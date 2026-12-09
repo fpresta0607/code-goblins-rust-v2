@@ -1330,3 +1330,53 @@ async fn a_show_alone_wakes_nobody_and_starts_no_ceo_turn() {
     assert!(ceo.message_queue.is_empty());
     assert!(f.questions.cards().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_wake_lists_the_newest_twelve_shows_not_in_the_chat_once() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.create_chat("goblin").await;
+    let name = f.chats.status("goblin").await.unwrap().name.unwrap();
+    let goblin = BridgeScope {
+        chat_id: "goblin".into(),
+        ..f.ceo_scope()
+    };
+    for number in 0..15 {
+        f.tool(
+            &goblin,
+            "goblins_show",
+            json!({"id":format!("step-{number}"),"kind":"progress","caption":format!("Step {number} done"),
+                "progress":{"happened":"A step passed"}}),
+        )
+        .await;
+    }
+    f.tick().await;
+    let before_any_change = f.wakes().await;
+    f.task("task-ready", "ready");
+
+    f.tick().await;
+
+    let wakes = f.wakes().await;
+    assert!(before_any_change.is_empty());
+    assert_eq!(wakes.len(), 1);
+    let listed: Vec<&str> = wakes[0]
+        .lines()
+        .filter(|line| line.starts_with("- Show "))
+        .collect();
+    assert_eq!(listed.len(), 12);
+    assert_eq!(listed[0], format!("- Show 15 by {name}: \"Step 14 done\"."));
+    assert_eq!(listed[11], format!("- Show 4 by {name}: \"Step 3 done\"."));
+    assert!(
+        wakes[0]
+            .lines()
+            .any(|line| line == "- And 3 more of the same kind.")
+    );
+    assert!(wakes[0].contains("goblins_present"));
+    let wake = f.dispatch_wake().await;
+    f.complete_turn(&wake).await;
+    f.task("task-cancelled", "cancelled");
+    f.tick().await;
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 2);
+    assert!(!wakes[1].contains("- Show "));
+}

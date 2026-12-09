@@ -83,6 +83,12 @@ The chat service copies the step into the chat record's `activity` field, which 
 A picture block that is not a bounded PNG or JPEG by its content becomes no show.
 Of the adapters installed on the development machine, codex-acp 2.13.0 sends an image block in a tool update when Codex generates an image, claude-agent-acp 0.115.1 sends one only when a model message carries an image, and pi-acp 0.0.35 sends none.
 
+The CEO is the owner's one voice, and four tools are its alone, refused to any other chat and to a read-only scope as the Away tools are.
+`goblins_crew` says who is doing what on the live quests, at which stage, since when and with which last step, and `goblins_quest` gives one quest's stages, its checks with their results and its project's rule counts.
+`goblins_shows` lists the newest shows that are not in the chat, and `goblins_present` puts one there with the CEO's own line of up to 240 characters, once per show and within the same limits.
+A presented show is a new row that carries the CEO's line, and the original row records which row presented it, so every client reads the same shows in the same order.
+A wake that happens for another reason lists at most twelve shows that arrived since the previous wake and are not in the chat, newest first, by number and subject; no shows are listed while Away is on, and those are listed at the first wake after it.
+
 ## Verification identity
 
 The workspace fingerprint records actual files, permissions, symlink targets and deletions, including nonignored untracked files. It does not rely on the Git index to represent unstaged edits. It refuses unsupported/incomplete states such as unresolved conflicts rather than issuing a partial receipt.

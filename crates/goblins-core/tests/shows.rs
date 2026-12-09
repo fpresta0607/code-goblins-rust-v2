@@ -5,6 +5,7 @@ use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     integrations::IntegrationService,
     mcp::McpService,
+    portfolio::{CeoBinding, Portfolio},
     projects::{ProjectService, RegisterProject},
     shows::ShowsService,
     state::{Clock, StateStore},
@@ -943,4 +944,241 @@ async fn a_quiet_chat_places_nothing_and_counts_nothing_as_withheld() {
 
     assert!(!placed);
     assert_eq!(away.report(None).await.unwrap().shows_withheld, Some(0));
+}
+
+impl Fixture {
+    async fn bind_ceo(&self) {
+        Portfolio::open(self.store.clone())
+            .await
+            .unwrap()
+            .bind(CeoBinding {
+                project_id: PROJECT.into(),
+                chat_id: CEO.into(),
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn tool(
+        &self,
+        chat: &str,
+        is_read_only: bool,
+        name: &str,
+        arguments: Value,
+    ) -> anyhow::Result<Value> {
+        self.bridge
+            .call(
+                &BridgeScope {
+                    chat_id: chat.into(),
+                    project_id: PROJECT.into(),
+                    server_ids: Default::default(),
+                    browser_ids: Default::default(),
+                    read_only: is_read_only,
+                },
+                AgentToolCall {
+                    name: name.into(),
+                    arguments: arguments.as_object().unwrap().clone(),
+                },
+            )
+            .await
+    }
+
+    async fn present(&self, show_id: i64, line: &str) -> anyhow::Result<Value> {
+        self.tool(
+            CEO,
+            false,
+            "goblins_present",
+            json!({"show_id": show_id, "line": line}),
+        )
+        .await
+    }
+}
+
+fn progress(id: &str, happened: &str) -> Value {
+    json!({"id": id, "kind": "progress", "caption": "Steady work", "progress": {"happened": happened}})
+}
+
+#[tokio::test]
+async fn the_ceo_presents_a_show_from_the_squares_in_its_own_words_once() {
+    let fixture = Fixture::new().await;
+    fixture.bind_ceo().await;
+    fixture
+        .show(PIP, progress("tests", "Unit tests passed"))
+        .await
+        .unwrap();
+
+    let waiting = fixture
+        .tool(CEO, false, "goblins_shows", json!({}))
+        .await
+        .unwrap();
+    fixture.at(1_001_000);
+    let presented = fixture
+        .present(
+            1,
+            "Pip's login fix passes its tests, so it goes to review next.",
+        )
+        .await
+        .unwrap();
+    let again = fixture.present(1, "Once more.").await.unwrap_err();
+    let after = fixture
+        .tool(CEO, false, "goblins_shows", json!({}))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        waiting,
+        json!({"shows": [{"show_id": 1, "chat_id": PIP, "goblin": "Pip", "quest_id": null, "stage": null,
+            "origin": "goblin", "kind": "progress", "subject": "Steady work", "created_at_ms": 1_000_000}], "more": false})
+    );
+    assert_eq!(presented, json!({"show_id": 2, "placed": true}));
+    assert!(
+        again
+            .to_string()
+            .contains("show 1 was already presented as show 2")
+    );
+    assert_eq!(after, json!({"shows": [], "more": false}));
+    let shows = fixture.shows().await;
+    assert_eq!(shows.len(), 2);
+    assert_eq!(
+        (&shows[0]["in_chat"], &shows[0]["line"]),
+        (&json!(false), &json!("An update from the crew."))
+    );
+    assert_eq!(
+        (
+            &shows[1]["in_chat"],
+            &shows[1]["line"],
+            &shows[1]["chat_id"],
+            &shows[1]["created_at_ms"]
+        ),
+        (
+            &json!(true),
+            &json!("Pip's login fix passes its tests, so it goes to review next."),
+            &json!(PIP),
+            &json!(1_001_000)
+        )
+    );
+    assert_eq!(shows[1]["progress"], shows[0]["progress"]);
+}
+
+#[tokio::test]
+async fn a_presentation_that_breaks_a_rule_is_refused_with_its_reason() {
+    let fixture = Fixture::new().await;
+    fixture.bind_ceo().await;
+    fixture.write("one.png", &png(20, 20));
+    fixture
+        .show(MOSS, progress("moss-progress", "Review started"))
+        .await
+        .unwrap();
+    fixture
+        .show(PIP, picture_show("picture", "one.png"))
+        .await
+        .unwrap();
+    fixture
+        .show(PIP, progress("pip-progress", "Unit tests passed"))
+        .await
+        .unwrap();
+
+    let long = "x".repeat(241);
+    let mut refusals = Vec::new();
+    for (show_id, line, reason) in [
+        (1, "Two\nlines", "the CEO's line is one line"),
+        (1, long.as_str(), "the CEO's line is one line"),
+        (99, "A line", "there is no show 99"),
+        (2, "A line", "show 2 is already in the owner's chat"),
+        (
+            3,
+            "A line",
+            "Pip already has a show in the owner's chat from the last 3 minutes",
+        ),
+    ] {
+        refusals.push((
+            fixture
+                .present(show_id, line)
+                .await
+                .unwrap_err()
+                .to_string(),
+            reason,
+        ));
+    }
+    fixture.shows.set_quiet(true).await.unwrap();
+    refusals.push((
+        fixture.present(1, "A line").await.unwrap_err().to_string(),
+        "the owner has quieted shows",
+    ));
+    fixture.shows.set_quiet(false).await.unwrap();
+    let away = Away::open(fixture.store.clone()).await.unwrap();
+    away.turn_on(Requester::OwnerApi).await.unwrap();
+    refusals.push((
+        fixture.present(1, "A line").await.unwrap_err().to_string(),
+        "Away is on",
+    ));
+
+    for (refused, reason) in refusals {
+        assert!(refused.contains(reason), "{refused}");
+    }
+    assert_eq!(fixture.shows().await.len(), 3);
+}
+
+#[tokio::test]
+async fn the_ceo_reads_the_newest_shows_not_in_the_chat_a_bounded_number_at_a_time() {
+    let fixture = Fixture::new().await;
+    fixture.bind_ceo().await;
+    let crew = fixture.crew(30);
+    for (number, chat) in crew.iter().enumerate() {
+        fixture.at(1_000_000 + number as i64);
+        fixture
+            .show(chat, progress("progress", &format!("Step {number} passed")))
+            .await
+            .unwrap();
+    }
+
+    let waiting = fixture
+        .tool(CEO, false, "goblins_shows", json!({}))
+        .await
+        .unwrap();
+
+    let ids: Vec<i64> = waiting["shows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|show| show["show_id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, (7..=30).rev().collect::<Vec<_>>());
+    assert_eq!(waiting["more"], true);
+}
+
+#[tokio::test]
+async fn only_the_assigned_ceo_reads_the_crew_and_quests_and_presents_shows() {
+    let fixture = Fixture::new().await;
+    fixture
+        .show(PIP, progress("progress", "Unit tests passed"))
+        .await
+        .unwrap();
+    let calls = [
+        ("goblins_crew", json!({})),
+        ("goblins_quest", json!({"quest_id": "quest"})),
+        ("goblins_shows", json!({})),
+        ("goblins_present", json!({"show_id": 1, "line": "A line"})),
+    ];
+
+    let mut refused = Vec::new();
+    for (name, arguments) in &calls {
+        refused.push(fixture.tool(CEO, false, name, arguments.clone()).await);
+    }
+    fixture.bind_ceo().await;
+    for (name, arguments) in &calls {
+        refused.push(fixture.tool(PIP, false, name, arguments.clone()).await);
+        refused.push(fixture.tool(CEO, true, name, arguments.clone()).await);
+    }
+
+    assert_eq!(refused.len(), 12);
+    for refusal in refused {
+        assert!(
+            refusal
+                .unwrap_err()
+                .to_string()
+                .contains("only the assigned CEO"),
+        );
+    }
+    assert_eq!(fixture.shows().await.len(), 1);
 }

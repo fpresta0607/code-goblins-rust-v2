@@ -399,6 +399,7 @@ A picture is fetched by its digest from `/v2/shows/pictures/{sha256}` with its t
 Each show's `in_chat` says whether the engine placed it in the CEO's chat; the limits of one show per goblin in three minutes and eight in ten minutes are in `crates/goblins-core/src/shows.rs` as `POLICY`.
 While Away is on nothing is placed, and the return report's `shows_withheld` says how many shows were held back.
 The engine also shows each passed stage and each check result as a progress update, an ACP agent's first plan and the pictures it sends, and every chat record carries `activity`, the step its agent last reported.
+The CEO answers questions about the crew from `goblins_crew` and `goblins_quest`, and only `goblins_present` puts a show that the engine left on the squares into the chat.
 Show pictures live in the state database, at most 64 MiB a project, and a show whose picture made room for a newer one says the picture is no longer served.
 
 ## What Away mode cannot check

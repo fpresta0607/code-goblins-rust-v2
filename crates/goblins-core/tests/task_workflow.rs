@@ -3411,3 +3411,92 @@ async fn a_stand_in_goblin_shows_its_first_plan_its_step_and_its_picture_in_a_re
         "Check the page"
     );
 }
+
+#[tokio::test]
+async fn the_ceo_reads_who_is_doing_what_and_a_quest_with_its_checks_and_rules() {
+    let fixture = Fixture::new().await;
+    let mut ceo_chat = fixture.request().worker;
+    ceo_chat.id = "ceo".into();
+    fixture.chats.create(ceo_chat).await.unwrap();
+    Portfolio::open(fixture.sessions.store.clone())
+        .await
+        .unwrap()
+        .bind(CeoBinding {
+            project_id: "source".into(),
+            chat_id: "ceo".into(),
+        })
+        .await
+        .unwrap();
+    let ceo = BridgeScope {
+        chat_id: "ceo".into(),
+        project_id: "source".into(),
+        server_ids: BTreeSet::new(),
+        browser_ids: BTreeSet::new(),
+        read_only: false,
+    };
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    let task = fixture.wait_running(TaskStepKind::Implement).await;
+    let builder = task.steps[1].chat_id.clone().unwrap();
+    let turn = task.steps[1].turn_id.clone().unwrap();
+    write_json(
+        &fixture.turn_directory(&builder, &turn).join("activity.json"),
+        &json!({"turn_id":turn,"label":"Running cargo test","reported_at_ms":1_700_000_000_000_i64}),
+    )
+    .unwrap();
+    fixture.chats.tick().await.unwrap();
+
+    let crew = agent_tool(&fixture, &ceo, "goblins_crew", json!({}))
+        .await
+        .unwrap();
+    let quest = agent_tool(&fixture, &ceo, "goblins_quest", json!({"quest_id":"task"}))
+        .await
+        .unwrap();
+    let worker = BridgeScope {
+        chat_id: builder.clone(),
+        ..ceo.clone()
+    };
+    let refused = agent_tool(&fixture, &worker, "goblins_crew", json!({}))
+        .await
+        .unwrap_err();
+
+    let names = fixture.names().await;
+    let member = &crew["crew"][0];
+    assert_eq!(crew["crew"].as_array().unwrap().len(), 1);
+    assert_eq!(crew["not_listed"], 0);
+    assert_eq!(member["goblin"], names[&builder].clone().unwrap().as_str());
+    assert_eq!(member["chat_id"], builder.as_str());
+    assert_eq!(
+        (
+            &member["quest_id"],
+            &member["quest"],
+            &member["stage"],
+            &member["stage_state"]
+        ),
+        (
+            &json!("task"),
+            &json!("Build a fixture feature"),
+            &json!("Build"),
+            &json!("running")
+        )
+    );
+    assert_eq!(member["activity"]["label"], "Running cargo test");
+    assert!(member["since_ms"].as_i64().unwrap() > 0);
+    assert_eq!(
+        quest["quest"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stage| (
+                stage["stage"].as_str().unwrap(),
+                stage["state"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [("Plan", "completed"), ("Build", "running")]
+    );
+    assert_eq!(quest["checks"]["stages"][0]["kind"], "plan");
+    assert!(quest["rules"].is_array());
+    assert!(refused.to_string().contains("only the assigned CEO"));
+}

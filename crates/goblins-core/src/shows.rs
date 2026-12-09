@@ -64,6 +64,8 @@ pub struct ShowPolicy {
     pub project_picture_bytes: i64,
     pub widget_bytes: usize,
     pub page: usize,
+    pub listed_for_ceo: usize,
+    pub listed_in_wake: usize,
 }
 
 pub const POLICY: ShowPolicy = ShowPolicy {
@@ -87,9 +89,12 @@ pub const POLICY: ShowPolicy = ShowPolicy {
     project_picture_bytes: 64 * 1024 * 1024,
     widget_bytes: 24 * 1024,
     page: 200,
+    listed_for_ceo: 24,
+    listed_in_wake: 12,
 };
 
 pub(crate) const MAX_CAPTION: usize = 180;
+const MAX_LINE: usize = 240;
 const ENGINE_PICTURE_CAPTION: &str = "A picture this goblin's agent made while it worked";
 const MAX_EXPLAIN_TITLE: usize = 80;
 const MAX_EXPLAIN_BODY: usize = 600;
@@ -247,6 +252,56 @@ pub struct ShowReceipt {
     pub placed: bool,
 }
 
+#[derive(Debug, Serialize)]
+pub struct WaitingShow {
+    pub show_id: i64,
+    pub chat_id: String,
+    pub goblin: String,
+    pub quest_id: Option<String>,
+    pub stage: Option<String>,
+    pub origin: Origin,
+    pub kind: ShowKind,
+    pub subject: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WaitingShows {
+    pub shows: Vec<WaitingShow>,
+    pub more: bool,
+}
+
+impl ShowBody {
+    pub(crate) fn subject(&self) -> String {
+        self.explain
+            .as_ref()
+            .map(|explain| explain.title.clone())
+            .or_else(|| self.caption.clone())
+            .or_else(|| {
+                self.progress
+                    .as_ref()
+                    .map(|progress| progress.happened.clone())
+            })
+            .unwrap_or_else(|| self.line.clone())
+    }
+}
+
+impl From<Show> for WaitingShow {
+    fn from(show: Show) -> Self {
+        Self {
+            subject: show.body.subject(),
+            show_id: show.seq,
+            chat_id: show.chat_id,
+            goblin: show.body.goblin,
+            quest_id: show.body.quest_id,
+            stage: show.body.stage,
+            origin: show.body.origin,
+            kind: show.body.kind,
+            created_at_ms: show.created_at_ms,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShowRequest {
@@ -303,10 +358,42 @@ struct Goblin {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placer {
+    Kind,
+    Ceo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unplaced {
+    Kind,
+    Quiet,
+    Goblin,
+    Chat,
+}
+
+impl Unplaced {
+    fn reason(self, goblin: &str) -> String {
+        match self {
+            Self::Kind => "this kind of show stays on the goblin's square".into(),
+            Self::Quiet => "the owner has quieted shows, so nothing is placed in his chat".into(),
+            Self::Goblin => format!(
+                "{goblin} already has a show in the owner's chat from the last {} minutes; present it later",
+                POLICY.per_goblin.within_ms / 60_000
+            ),
+            Self::Chat => format!(
+                "the owner's chat already holds {} shows from the last {} minutes; present it later",
+                POLICY.in_chat.shows,
+                POLICY.in_chat.within_ms / 60_000
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Placement {
     Placed,
     Withheld,
-    Unplaced,
+    Unplaced(Unplaced),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,18 +404,22 @@ struct Recent {
 
 fn placement(
     kind: ShowKind,
+    placer: Placer,
     is_quiet: bool,
     is_away: bool,
     recent: Recent,
     policy: &ShowPolicy,
 ) -> Placement {
-    if !policy.placed_kinds.contains(&kind) || is_quiet {
-        Placement::Unplaced
+    if placer == Placer::Kind && !policy.placed_kinds.contains(&kind) {
+        Placement::Unplaced(Unplaced::Kind)
+    } else if is_quiet {
+        Placement::Unplaced(Unplaced::Quiet)
     } else if is_away {
         Placement::Withheld
-    } else if recent.by_goblin >= policy.per_goblin.shows || recent.in_chat >= policy.in_chat.shows
-    {
-        Placement::Unplaced
+    } else if recent.by_goblin >= policy.per_goblin.shows {
+        Placement::Unplaced(Unplaced::Goblin)
+    } else if recent.in_chat >= policy.in_chat.shows {
+        Placement::Unplaced(Unplaced::Chat)
     } else {
         Placement::Placed
     }
@@ -523,6 +614,111 @@ impl ShowsService {
             })
             .await?)
     }
+
+    pub async fn unpresented(&self) -> Result<WaitingShows> {
+        Ok(self
+            .store
+            .call(|db, _| {
+                let mut statement = db.prepare(
+                    "SELECT seq,chat_id,body,in_chat,created_at_ms FROM shows_v1
+                     WHERE in_chat=0 AND presented_as IS NULL ORDER BY seq DESC LIMIT ?1",
+                )?;
+                let mut shows = statement
+                    .query_map([POLICY.listed_for_ceo as i64 + 1], show_row)?
+                    .map(|row| Ok(WaitingShow::from(row??)))
+                    .collect::<StateResult<Vec<_>>>()?;
+                let more = shows.len() > POLICY.listed_for_ceo;
+                shows.truncate(POLICY.listed_for_ceo);
+                Ok(WaitingShows { shows, more })
+            })
+            .await?)
+    }
+
+    pub async fn present(&self, show_id: i64, line: String) -> Result<ShowReceipt> {
+        one_line(&line, MAX_LINE, "the CEO's line")?;
+        self.store
+            .call(move |db, clock| present_show(db, clock.now_ms(), show_id, line))
+            .await?
+            .map_err(|reason| anyhow!(reason))
+    }
+}
+
+fn present_show(
+    db: &mut Connection,
+    now: i64,
+    seq: i64,
+    line: String,
+) -> StateResult<std::result::Result<ShowReceipt, String>> {
+    let tx = db.transaction()?;
+    let found: Option<(String, String, bool, Option<i64>)> = tx
+        .query_row(
+            "SELECT chat_id,body,in_chat,presented_as FROM shows_v1 WHERE seq=?1",
+            [seq],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((chat_id, body, in_chat, presented_as)) = found else {
+        return Ok(Err(format!("there is no show {seq}")));
+    };
+    let mut body: ShowBody = serde_json::from_str(&body)?;
+    if in_chat {
+        return Ok(Err(format!("show {seq} is already in the owner's chat")));
+    }
+    if let Some(copy) = presented_as {
+        return Ok(Err(format!(
+            "show {seq} was already presented as show {copy}"
+        )));
+    }
+    for picture in &body.pictures {
+        let is_kept: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM show_pictures_v1 WHERE sha256=?1)",
+            [&picture.sha256],
+            |row| row.get(0),
+        )?;
+        if !is_kept {
+            return Ok(Err(format!(
+                "a picture of show {seq} made room for newer ones and is no longer kept"
+            )));
+        }
+    }
+    let silence = crate::away::silence_id(&tx)?;
+    match placement(
+        body.kind,
+        Placer::Ceo,
+        is_quiet(&tx)?,
+        silence.is_some(),
+        recent(&tx, &chat_id, now)?,
+        &POLICY,
+    ) {
+        Placement::Placed => {}
+        Placement::Withheld => {
+            return Ok(Err(
+                "Away is on or its switch cannot be read, so nothing is placed in the owner's chat"
+                    .into(),
+            ));
+        }
+        Placement::Unplaced(unplaced) => return Ok(Err(unplaced.reason(&body.goblin))),
+    }
+    body.line = line;
+    tx.execute(
+        "INSERT INTO shows_v1(chat_id,request_id,request_digest,body,in_chat,created_at_ms) VALUES(?1,?2,?2,?3,1,?4)",
+        params![chat_id, format!("presented-{seq}"), serde_json::to_string(&body)?, now],
+    )?;
+    let copy = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO show_picture_uses_v1(sha256,project_id,show_seq)
+         SELECT sha256,project_id,?2 FROM show_picture_uses_v1 WHERE show_seq=?1",
+        params![seq, copy],
+    )?;
+    tx.execute(
+        "UPDATE shows_v1 SET presented_as=?2 WHERE seq=?1",
+        params![seq, copy],
+    )?;
+    tx.commit()?;
+    Ok(Ok(ShowReceipt {
+        show_id: copy,
+        placed: true,
+    }))
 }
 
 fn engine_show(
@@ -660,7 +856,7 @@ pub(crate) fn show_stage_progress(
     Ok(())
 }
 
-fn stage_name(kind: TaskStepKind) -> &'static str {
+pub(crate) fn stage_name(kind: TaskStepKind) -> &'static str {
     match kind {
         TaskStepKind::Plan => "Plan",
         TaskStepKind::Implement => "Build",
@@ -1095,6 +1291,7 @@ fn record(
     let silence = crate::away::silence_id(tx)?;
     let placed = placement(
         new.kind,
+        Placer::Kind,
         is_quiet(tx)?,
         silence.is_some(),
         recent(tx, &new.chat_id, now)?,
@@ -1195,35 +1392,59 @@ mod tests {
     fn placement_follows_kind_quiet_away_and_both_limits_in_every_combination() {
         let mut placed = 0;
         for (kind, is_important) in KINDS {
-            for is_quiet in [false, true] {
-                for is_away in [false, true] {
-                    for by_goblin in [0, 1, 2] {
-                        for in_chat in [0, 7, 8, 9] {
-                            let expected = match () {
-                                _ if !is_important || is_quiet => Placement::Unplaced,
-                                _ if is_away => Placement::Withheld,
-                                _ if by_goblin >= 1 || in_chat >= 8 => Placement::Unplaced,
-                                _ => Placement::Placed,
-                            };
+            for placer in [Placer::Kind, Placer::Ceo] {
+                for is_quiet in [false, true] {
+                    for is_away in [false, true] {
+                        for by_goblin in [0, 1, 2] {
+                            for in_chat in [0, 7, 8, 9] {
+                                let expected = match () {
+                                    _ if placer == Placer::Kind && !is_important => {
+                                        Placement::Unplaced(Unplaced::Kind)
+                                    }
+                                    _ if is_quiet => Placement::Unplaced(Unplaced::Quiet),
+                                    _ if is_away => Placement::Withheld,
+                                    _ if by_goblin >= 1 => Placement::Unplaced(Unplaced::Goblin),
+                                    _ if in_chat >= 8 => Placement::Unplaced(Unplaced::Chat),
+                                    _ => Placement::Placed,
+                                };
 
-                            let found = placement(
-                                kind,
-                                is_quiet,
-                                is_away,
-                                Recent { by_goblin, in_chat },
-                                &POLICY,
-                            );
+                                let found = placement(
+                                    kind,
+                                    placer,
+                                    is_quiet,
+                                    is_away,
+                                    Recent { by_goblin, in_chat },
+                                    &POLICY,
+                                );
 
-                            assert_eq!(
-                                found, expected,
-                                "{kind:?} quiet={is_quiet} away={is_away} goblin={by_goblin} chat={in_chat}"
-                            );
-                            placed += usize::from(found == Placement::Placed);
+                                assert_eq!(
+                                    found, expected,
+                                    "{kind:?} {placer:?} quiet={is_quiet} away={is_away} goblin={by_goblin} chat={in_chat}"
+                                );
+                                placed += usize::from(found == Placement::Placed);
+                            }
                         }
                     }
                 }
             }
         }
-        assert_eq!(placed, 5 * 2);
+        assert_eq!(placed, 5 * 2 + 8 * 2);
+    }
+
+    #[test]
+    fn a_refused_presentation_says_why_in_plain_words() {
+        for (unplaced, reason) in [
+            (Unplaced::Quiet, "the owner has quieted shows"),
+            (
+                Unplaced::Goblin,
+                "Moss already has a show in the owner's chat from the last 3 minutes",
+            ),
+            (
+                Unplaced::Chat,
+                "the owner's chat already holds 8 shows from the last 10 minutes",
+            ),
+        ] {
+            assert!(unplaced.reason("Moss").starts_with(reason), "{unplaced:?}");
+        }
     }
 }
