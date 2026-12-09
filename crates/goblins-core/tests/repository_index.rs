@@ -171,6 +171,73 @@ async fn committed_snapshot_is_opt_in_scoped_stale_aware_and_removable() {
 }
 
 #[tokio::test]
+async fn an_opted_in_project_reindexes_when_head_moves() {
+    let temp = tempfile::tempdir().unwrap();
+    let (a, b) = (temp.path().join("alpha"), temp.path().join("beta"));
+    repo(&a, "alphaneedle");
+    repo(&b, "betaneedle");
+    let state = StateStore::open(temp.path().join("state.sqlite3")).unwrap();
+    let projects = ProjectService::open(state, temp.path().join("state"))
+        .await
+        .unwrap();
+    for (id, path) in [("alpha", &a), ("beta", &b)] {
+        projects
+            .register(RegisterProject {
+                id: id.into(),
+                name: id.into(),
+                cwd: path.clone(),
+            })
+            .await
+            .unwrap();
+    }
+    let first = projects.refresh_repository_index("alpha").await.unwrap();
+    let commit = |path: &Path, file: &str, word: &str| {
+        fs::write(path.join(file), format!("pub fn {word}() {{}}\n")).unwrap();
+        git(path, &["add", file]);
+        git(path, &["commit", "-m", word]);
+    };
+    commit(&a, "moved.rs", "movedneedle");
+    commit(&b, "moved.rs", "betamovedneedle");
+
+    let moved = projects.run_index_upkeep().await.unwrap();
+    let settled = projects.run_index_upkeep().await.unwrap();
+    commit(&a, "queued.rs", "queuedneedle");
+    let is_beta_queued = projects.queue_index_upkeep("beta").await.unwrap();
+    let is_alpha_queued = projects.queue_index_upkeep("alpha").await.unwrap();
+    let queued = projects.run_index_upkeep().await.unwrap();
+
+    assert_eq!(moved.as_deref(), Some("alpha"));
+    assert_eq!(settled, None);
+    assert!(!is_beta_queued);
+    assert!(is_alpha_queued);
+    assert_eq!(queued.as_deref(), Some("alpha"));
+    let found = projects
+        .search_repository_index("alpha", "queuedneedle")
+        .await
+        .unwrap();
+    assert!(!found.stale);
+    assert_ne!(found.snapshot.unwrap().head, first.head);
+    assert_eq!(found.hits.len(), 1);
+    assert!(
+        projects
+            .search_repository_index("alpha", "movedneedle")
+            .await
+            .unwrap()
+            .hits
+            .len()
+            == 1
+    );
+    assert!(
+        projects
+            .search_repository_index("beta", "betamovedneedle")
+            .await
+            .unwrap()
+            .snapshot
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn live_hybrid_search_keeps_semantic_hits_when_keyword_results_are_full() {
     if std::env::var("GOBLINS_TEST_EMBEDDING").as_deref() != Ok("1") {
         return;
