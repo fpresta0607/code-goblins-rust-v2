@@ -141,6 +141,7 @@ async function pictureNote(on, note, name) {
     }
   }
   await on.setViewportSize(VIEWPORTS.desktop);
+  await expect(on.getByRole("complementary", { name: "Crew" })).toHaveCount(1);
   await setTheme("night", on);
 }
 

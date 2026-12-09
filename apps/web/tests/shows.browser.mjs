@@ -103,6 +103,7 @@ const review = async (name, beforePicture = async () => {}, shown = chat) => {
   }
   await setTheme(page, "night");
   await page.setViewportSize(DESKTOP);
+  await expect(page.getByRole("complementary", { name: "Crew" })).toHaveCount(1);
 };
 
 try {
