@@ -88,6 +88,19 @@ export function moveTile(layout: TileLayout, tile: Tile, anchorId: string | null
   return insertTile(removeTile(layout, tile.id), tile, anchorId, direction, createId);
 }
 
+export function swapTiles(layout: TileLayout, firstId: string, secondId: string): TileLayout {
+  const first = findTile(layout, (tile) => tile.id === firstId);
+  const second = findTile(layout, (tile) => tile.id === secondId);
+  if (!layout.root || !first || !second || first === second || layout.maximizedId !== null) return layout;
+  const exchange = (node: LayoutNode): LayoutNode => {
+    if (node.type === "split") return { ...node, children: node.children.map(exchange) };
+    if (node.tile.id === firstId) return { type: "tile", tile: second };
+    if (node.tile.id === secondId) return { type: "tile", tile: first };
+    return node;
+  };
+  return { ...layout, root: exchange(layout.root) };
+}
+
 export function toggleMaximized(layout: TileLayout, tileId: string): TileLayout {
   return { ...layout, maximizedId: layout.maximizedId === tileId ? null : tileId };
 }
