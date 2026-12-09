@@ -111,6 +111,9 @@ A newer version that refuses a session for want of sign-in does not take over: t
 `goblins agent list` shows every installed agent with its state, its version and the version the registry offers, and the agents that can be installed.
 `goblins agent models <id>` shows the models, modes and effort levels an installed agent reported.
 `goblins setup` reports each dependency as found or missing with its version, whether a CEO is assigned and how many projects are registered.
+Provider keys and secret variables are kept in the system keyring, or in an owner-only encrypted file in the state folder where no keyring can be reached.
+Under WSL, which is how Goblins runs on Windows, they are always kept in that file and the Linux keyring is never opened, so nothing asks for a keyring password when WSL starts, and a move to the system keyring is refused.
+A key an earlier version saved in the Linux keyring is not used under WSL: `GET /v2/keys` says so until a secret is saved again, and each such key is entered once more.
 
 For example, save the following as `route.json`:
 

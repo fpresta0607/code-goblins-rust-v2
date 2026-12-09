@@ -9,8 +9,8 @@ use goblins_core::{
     agents::{AgentConfig, Fetch, FetchFuture},
     resources::ResourcePolicy,
     secrets::{
-        Keyring, KeyringFuture, KeyringState, SecretAddress, SecretError, SecretValue, StoreChoice,
-        StoredSecret,
+        Host, Keyring, KeyringFuture, KeyringState, SecretAddress, SecretError, SecretValue,
+        StoreChoice, StoredSecret,
     },
     session::SessionService,
     workflow::WorkflowService,
@@ -156,6 +156,16 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new(keyring: Option<Arc<dyn Keyring>>) -> Self {
+        Self::with_store(|root| match keyring {
+            Some(keyring) => StoreChoice::Supplied(keyring),
+            None => StoreChoice::File {
+                directory: root.join("secrets"),
+            },
+        })
+        .await
+    }
+
+    async fn with_store(store: impl FnOnce(&Path) -> StoreChoice) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| root.path().join(name);
         fs::create_dir(path("tools")).unwrap();
@@ -209,12 +219,7 @@ impl Fixture {
         .await
         .unwrap();
         let workflows = WorkflowService::open(service.clone()).await.unwrap();
-        let store = match keyring {
-            Some(keyring) => StoreChoice::Supplied(keyring),
-            None => StoreChoice::File {
-                directory: path("secrets"),
-            },
-        };
+        let store = store(root.path());
         let application = goblinsd::application::Application::open_with_agents(
             service.clone(),
             std::env::current_exe().unwrap(),
@@ -640,4 +645,50 @@ async fn a_locked_keyring_is_reported_and_refuses_secrets_without_repeating_them
     assert_eq!(environment["keyring"], "locked");
     f.assert_never_shown(ACCEPTED_VALUE);
     f.assert_never_shown(REGISTRY_VALUE);
+}
+
+#[tokio::test]
+async fn under_wsl_keys_stay_in_the_engines_file_and_the_switch_route_refuses_the_keyring() {
+    let f = Fixture::with_store(|root| {
+        let record = root.join("secret-store.json");
+        fs::write(&record, json!({"kind": "system"}).to_string()).unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+        StoreChoice::Recorded {
+            fallback: root.join("secrets"),
+            record,
+            host: Host::Wsl,
+        }
+    })
+    .await;
+
+    let (_, before) = f.call("GET", "/v2/keys", None).await;
+    let (switch_status, switched) = f
+        .call("POST", "/v2/secret-store", Some(json!({"store": "system"})))
+        .await;
+    let (saved_status, saved) = f
+        .call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": ACCEPTED_VALUE})),
+        )
+        .await;
+    let (_, after) = f.call("GET", "/v2/keys", None).await;
+
+    assert_eq!(before["store"], "file");
+    assert_eq!(before["keyring"], "missing");
+    assert_eq!(
+        before["notice"],
+        "Keys saved in the Linux keyring by an earlier version of Goblins are not used on Windows; enter each one again."
+    );
+    assert_eq!(switch_status, StatusCode::CONFLICT, "{switched}");
+    assert_eq!(
+        switched["error"],
+        "on Windows, Goblins keeps keys in its own encrypted file and never uses the Linux keyring"
+    );
+    assert_eq!(saved_status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["key"]["is_set"], true);
+    assert_eq!(after["store"], "file");
+    assert!(after.get("notice").is_none(), "{after}");
+    assert!(f.root.path().join("secrets/secrets.json").exists());
+    f.assert_never_shown(ACCEPTED_VALUE);
 }

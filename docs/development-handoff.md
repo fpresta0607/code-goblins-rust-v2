@@ -57,7 +57,7 @@ The worktree `agent-aea95a29ead6f8fe5` is locked by a worker that no longer runs
 Later on December 9 the owner decided four things.
 He asked for the command to save his OpenRouter key and was given `wsl -d Ubuntu --cd ~ -e secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which reads the key at a prompt; `secrets/mod.rs` reads a provider key under exactly those two attributes.
 Whether he has saved it is not known: the Linux keyring was locked after that morning's WSL start, and a lookup on a locked keyring raises an unlock window on his screen and waits, so wait for his word before looking.
-Nothing in the shell unlocks the Linux keyring yet, which the contract asks of the Windows launcher.
+Nothing in the shell unlocks the Linux keyring, and after the decision below the contract no longer asks that of the Windows launcher.
 He wrote "Notifications on by default".
 On whether card titles may leave Ubuntu for the Windows shell he wrote "You tell me what the best approach is. I'll go with your recommendation."; the recommendation given to him was to allow it within the design's limits, one engine-written line of at most 120 characters, a tool request shown only as "Asks to run a tool" and nothing while Away, and that is what gets built.
 Asked "Shall I write both stable-release changes into the contract: Codex, Gemini CLI and OpenCode marked "not yet qualified", and the Mac installer added after Apple's change?", he answered "Yes...we can qualify open code I think tho".
@@ -495,7 +495,7 @@ Still to build, grouped by who can build it and ordered by what unblocks most.
 Engine, which needs a build slot: (a) owner session step 3 and the sandbox on by default with agent homes (B04, B10, E07); (b) the six-step qualification, then deleting the older drivers (B02, B03, A07); (c) the turn ledger, prices, accounts, usage, compact and storage routes (B05, B08, D07, E11, G09); (d) routes the web already calls: plan revise and questions, file save and history, the browser service, shows, uploads, updates (E05, E07, E08, C03, C05, H07); (e) the edit record, claims, overlap wake, child cap, code between stages and the loop stage (A03, A04); (f) tier stages that run, the Critical stop, landing and the merge train (G01, G06, A05); (g) shared rules and skills and note budgets (A01, D07); (h) housekeeping, shared caches and restore (F06, H08); (i) V1 classes, the decide block, the importer and its rehearsal (B06, B07, D01, H09); (j) the scheduling tool, root-issue filing, lasting permissions and search (A06, A08, B09, C09).
 Web on existing routes: message timestamp, copy and zoom; pictures and diagrams drawn in the stream; the `!` shell mode; the title count and notifications; What's New; the AG-UI client.
 Web waiting on the engine: the attach control and the skill list.
-Desktop: the updater plugin wired to `update.rs`; a versioned engine on Unix; the macOS sandbox; the Windows keyring unlock.
+Desktop: the updater plugin wired to `update.rs`; a versioned engine on Unix; the macOS sandbox.
 Release: the first signed pre-release, final screenshots and the website.
 Only the owner or a real machine: the merge to `main` and the tag; the company Apple certificate; provider sign-ins and an OpenRouter key; clean installs on three platforms; the V1 project mapping; the approval to publish.
 
