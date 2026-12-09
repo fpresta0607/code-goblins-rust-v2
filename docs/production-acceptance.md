@@ -140,10 +140,12 @@ Exercise child cap, independent routing, cancellation, priority and resource sta
 Verify AFK cannot grant owner-only authority, and wake reports do not imply a user instruction.
 Away is V1's AFK mode carried forward, taken from V1's own contract and tests and not redesigned.
 Only the owner switches it, from the app or his own terminal; the CEO can switch it only when it quotes the owner's own words asking for it, and never on its own judgment.
+The engine holds the CEO to that: it turns Away on only by quoting the whole of the owner's newest message in their conversation, and only when that message names the mode with the word away or afk; it turns Away off by quoting his newest message; and each message switches once.
 While Away the CEO answers every question a goblin or it would have asked and decides everything that has choices, including landing verified work, and records each decision with what it decided, the evidence and the options it weighed.
 What stays the owner's is only what a tool refuses or needs his own sign-in: credentials, sign-ins, spend his account refuses and updating Goblins itself; anything that deletes data runs only after a backup that can be restored.
 Nothing is asked of the owner and nothing is announced to him while Away; items already waiting are held, not expired.
 Turning Away off saves the return report before the switch flips: what finished, what was decided for him and for the goblins, what was spent, what still needs him and what is still under way, each decision listed with a way to change it that reaches the CEO or goblin once.
+A change arrives at the CEO as a request through the owner's API, which it confirms with the owner in their conversation before acting, and the report also lists everything done through the owner's API while Away was on.
 A switch state that cannot be read is an error, never off: nothing is decided or landed until the owner resets it.
 Preserve V1 directives, delivery posture and nondestructive cleanup.
 A root issue is filed as an issue on the project's host under a stable fingerprint, so a second machine finds the existing issue and does not file another.
