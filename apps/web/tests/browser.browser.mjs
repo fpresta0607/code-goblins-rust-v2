@@ -103,6 +103,7 @@ const waitForLive = async () => {
   await expect(canvas).toBeVisible();
   await expect.poll(isPainted, { message: "the frame is painted on the canvas" }).toBe(true);
   await expect.poll(() => lastSocket().isAwaitingAck, { message: "the painted frame is acknowledged" }).toBe(false);
+  assert.equal(lastSocket().isClosed, false, "the page shown is the open socket's");
 };
 
 const takeAndGrant = async () => {
@@ -145,6 +146,7 @@ try {
   assert.equal(lastSocket().framesSent, 2);
   assert.ok(sent("ack").every((message) => message.isAwaitingAck));
   await review("browser-watching", canvas);
+  await waitForLive();
 
   await expect(tile.getByText("Control needs a wider screen", { exact: true })).toHaveCount(0);
   tell({ type: "page", address: "http://localhost:3000/signup" });
