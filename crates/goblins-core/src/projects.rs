@@ -654,6 +654,13 @@ impl ProjectService {
         );
         bounded_text(&request.body, MAX_TEXT, true)?;
         ensure!(
+            !request
+                .body
+                .chars()
+                .any(|c| !matches!(c, '\t' | '\n' | '\r') && crate::shows::is_hidden(c)),
+            "a note's body holds no control, format or separator characters other than tabs and line breaks"
+        );
+        ensure!(
             request.pinned.is_none() || writer == NoteWriter::Owner,
             "only the owner pins a note"
         );

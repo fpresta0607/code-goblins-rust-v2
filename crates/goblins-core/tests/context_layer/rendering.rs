@@ -1,5 +1,6 @@
 use crate::fixture::{StageFixture, commit};
 use goblins_core::projects::{NoteWriter, WriteContext};
+use rusqlite::{Connection, params};
 
 const BREAKS_AND_HIDDEN: [(char, &str); 8] = [
     ('\r', "carriage-return"),
@@ -33,8 +34,10 @@ async fn every_line_break_and_hidden_character_is_shown_not_obeyed() {
     commit(&f.source, &borrowed);
     f.projects.refresh_repository_index("source").await.unwrap();
     let mut titles = Vec::new();
+    let mut bodies = Vec::new();
     for (character, name) in BREAKS_AND_HIDDEN {
-        f.projects
+        let written = f
+            .projects
             .put_context(
                 "source",
                 WriteContext {
@@ -46,8 +49,17 @@ async fn every_line_break_and_hidden_character_is_shown_not_obeyed() {
                 },
                 NoteWriter::Owner,
             )
-            .await
-            .unwrap();
+            .await;
+        if written.is_err() {
+            Connection::open(&f.database)
+                .unwrap()
+                .execute(
+                    "INSERT INTO context_entries_v1(project_id,id,title,body,updated_at_ms,author) VALUES('source',?1,?2,?3,1,'unrecorded')",
+                    params![format!("note-{name}"), format!("Lantern {name}"), carrier(character)],
+                )
+                .unwrap();
+        }
+        bodies.push((character, written.is_ok()));
         titles.push(
             f.projects
                 .put_context(
@@ -72,6 +84,9 @@ async fn every_line_break_and_hidden_character_is_shown_not_obeyed() {
 
     for title in titles {
         assert!(title.is_err(), "a title with a hidden character was kept");
+    }
+    for (character, is_kept) in bodies {
+        assert_eq!(is_kept, character == '\r', "{character:?}");
     }
     for (character, name) in BREAKS_AND_HIDDEN {
         assert!(!pack.contains(character), "{name} reached the pack raw");

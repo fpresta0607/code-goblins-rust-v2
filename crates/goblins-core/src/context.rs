@@ -6,7 +6,7 @@ use crate::{
         WriteContext, bounded_text,
     },
     redis_cache::Redis,
-    secrets::Scrubber,
+    secrets::{Scrubber, SecretValue},
     semantic_index,
     state::{Schema, StateStore},
 };
@@ -854,12 +854,22 @@ fn elapsed_ms(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+pub(crate) fn is_spacing(character: char) -> bool {
+    character.is_whitespace() || crate::shows::is_hidden(character)
+}
+
+#[derive(Clone, Default)]
+struct HeldSet {
+    scrubber: Scrubber,
+    squeezed: Scrubber,
+}
+
 pub struct ContextService {
     projects: Arc<ProjectService>,
     chats: Arc<ChatService>,
     store: StateStore,
     redis: Option<Redis>,
-    held: tokio::sync::Mutex<BTreeMap<String, (i64, Scrubber)>>,
+    held: tokio::sync::Mutex<BTreeMap<String, (i64, HeldSet)>>,
     repository: tokio::sync::Mutex<BTreeMap<(String, String), Arc<RepositoryNotes>>>,
     calls: std::sync::Mutex<BTreeMap<String, (Instant, u32)>>,
 }
@@ -928,19 +938,28 @@ impl ContextService {
     }
 
     pub(crate) async fn held_scrubber(&self, project_id: &str) -> Result<Scrubber> {
+        Ok(self.held(project_id).await?.scrubber)
+    }
+
+    async fn held(&self, project_id: &str) -> Result<HeldSet> {
         let Some(environment) = self.chats.environment() else {
-            return Ok(Scrubber::default());
+            return Ok(HeldSet::default());
         };
         let change = environment.change_count().await?;
         let mut held = self.held.lock().await;
-        if let Some((seen, scrubber)) = held.get(project_id)
+        if let Some((seen, set)) = held.get(project_id)
             && *seen == change
         {
-            return Ok(scrubber.clone());
+            return Ok(set.clone());
         }
-        let scrubber = Scrubber::new(&environment.held_secrets(project_id).await?);
-        held.insert(project_id.to_owned(), (change, scrubber.clone()));
-        Ok(scrubber)
+        let secrets = environment.held_secrets(project_id).await?;
+        let squeezed: Vec<SecretValue> = secrets.iter().filter_map(SecretValue::squeezed).collect();
+        let set = HeldSet {
+            scrubber: Scrubber::new(&secrets),
+            squeezed: Scrubber::new(&squeezed),
+        };
+        held.insert(project_id.to_owned(), (change, set.clone()));
+        Ok(set)
     }
 
     pub(crate) async fn write_note(
@@ -949,11 +968,14 @@ impl ContextService {
         request: WriteContext,
         writer: NoteWriter,
     ) -> Result<ContextEntry> {
-        let scrubber = self.held_scrubber(project_id).await?;
+        let held = self.held(project_id).await?;
         ensure!(
             [&request.id, &request.title, &request.body]
                 .into_iter()
-                .all(|text| scrubber.scrub(text) == *text),
+                .all(|text| {
+                    let squeezed: String = text.chars().filter(|c| !is_spacing(*c)).collect();
+                    held.squeezed.scrub(&squeezed) == squeezed
+                }),
             "the note holds a secret the engine keeps for this project or a provider key; take it out and write the note again"
         );
         self.projects.put_context(project_id, request, writer).await

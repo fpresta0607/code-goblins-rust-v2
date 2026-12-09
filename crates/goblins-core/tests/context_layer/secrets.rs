@@ -124,3 +124,64 @@ async fn a_held_secret_never_crosses_from_a_note_or_a_file_into_another_session(
     }
     assert!(!route.contains(&key));
 }
+
+#[tokio::test]
+async fn a_secret_split_by_spaces_or_hidden_characters_is_refused_on_write() {
+    let f = StageFixture::new(&[("README.md", "fixture\n")], &[("README.md", "other\n")]).await;
+    let key = f.hold_key().await;
+    let writer = f.session("writer", "source").await;
+    let split = |separator: &str| {
+        key.as_bytes()
+            .chunks(6)
+            .map(|part| std::str::from_utf8(part).unwrap())
+            .collect::<Vec<_>>()
+            .join(separator)
+    };
+    let write = |id: &str, title: String, body: String| {
+        f.tool(
+            &writer,
+            "goblins_context_write",
+            json!({"id":id,"title":title,"body":body}),
+        )
+    };
+
+    let spaced = write(
+        "agent-spaced",
+        "Cache".into(),
+        format!("Key: {}", split(" ")),
+    )
+    .await;
+    let lines = write(
+        "agent-lines",
+        "Cache".into(),
+        format!("Key:\n{}", split("\n\t")),
+    )
+    .await;
+    let zero_width = write(
+        "agent-zero",
+        "Cache".into(),
+        format!("Key: {}", split("\u{200b}")),
+    )
+    .await;
+    let titled = write("agent-titled", split(" "), "The cache index.".into()).await;
+    let hidden = write("agent-hidden", "Cache".into(), "Plain\u{202e}text.".into()).await;
+    let plain = write(
+        "agent-plain",
+        "Cache".into(),
+        "Rebuild the cache:\n\tmake cache\r\nthen check it.".into(),
+    )
+    .await;
+
+    for refused in [&spaced, &lines, &titled] {
+        let refusal = refused.as_ref().unwrap_err().to_string();
+        assert!(refusal.contains("holds a secret"), "{refusal}");
+        assert!(!refusal.contains(&key));
+    }
+    for refused in [&zero_width, &hidden] {
+        assert!(refused.is_err());
+    }
+    assert!(plain.is_ok(), "{plain:?}");
+    let stored = f.projects.context("source").await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].id, "agent-plain");
+}
