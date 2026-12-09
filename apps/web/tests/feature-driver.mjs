@@ -227,6 +227,14 @@ export function addPictureToStream(fixture, turnId) {
   fixture.turnEvents.get(turnId).push(row({ id: turnId }, 2, "message", `The login flow is drawn here.\n\n\`\`\`goblin-ui\n${JSON.stringify(widget)}\n\`\`\``));
 }
 
+export function addBrowsers(fixture) {
+  fixture.projects.push({ id: "shop", name: "Shop", cwd: "/projects/shop", created_at_ms: 0 });
+  fixture.browsers = new Map([
+    ["atlas", { address: "http://localhost:3000/login", driver: { who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 }, grantsControl: true, closeReason: null }],
+    ["shop", { address: "http://localhost:4000/", driver: { who: "nobody", chat_id: null, tool: null, refused: 0 }, grantsControl: true, closeReason: "the goblin's session ended" }],
+  ]);
+}
+
 export function addQuestWork(fixture) {
   fixture.projects.push({ id: QUEST_PROJECT, name: "Login timeout fix", cwd: "/worktrees/task-login-fix", created_at_ms: 0 });
   const turn = { id: "fix-turn", session_id: "fix-session", state: "completed", text: "Fix the login timeout.", created_at_ms: 5, updated_at_ms: 6 };
@@ -355,6 +363,11 @@ const FIXTURE_STATES = {
     addCeo(fixture);
     addQuestWork(fixture);
     addQuestHistory(fixture);
+  },
+  browsers: (fixture) => {
+    addCeo(fixture);
+    addGoblin(fixture);
+    addBrowsers(fixture);
   },
 };
 

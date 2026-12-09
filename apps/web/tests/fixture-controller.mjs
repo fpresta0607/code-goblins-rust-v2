@@ -3,6 +3,7 @@
 // provider, engine or Herdr daemon is involved.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -25,8 +26,11 @@ const UNSERVED_ROUTES = [
   /^\/v2\/projects\/[^/]+\/history(\/|$)/,
   /^\/v2\/projects\/[^/]+\/permissions$/,
   /^\/v2\/projects\/[^/]+\/notes$/,
+  /^\/v2\/browsers(\/|$)/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
+const SAMPLE_PAGE = readFileSync(new URL("../src/gallery/sample-page.jpg", import.meta.url));
+const PAGE_SIZE = { width: 800, height: 500 };
 const PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=";
 const digestOf = (content) => createHash("sha256").update(content).digest("hex");
 
@@ -341,8 +345,24 @@ export function createFixtureController() {
     commitDiffs: new Map(),
     editing: new Map(),
     notes: new Map(),
+    browsers: null,
+    browserSockets: [],
+    browserMessages: [],
+    sendBrowserFrame,
+    grantBrowser,
     install,
   };
+  function sendBrowserFrame(socket, frame = SAMPLE_PAGE) {
+    if (socket.isAwaitingAck) return false;
+    socket.isAwaitingAck = true;
+    socket.framesSent += 1;
+    socket.ws.send(frame);
+    return true;
+  }
+  function grantBrowser(socket, change = {}) {
+    socket.isOwner = true;
+    socket.ws.send(JSON.stringify({ type: "driver", ...socket.browser.driver, who: "owner", tool: null, ...change }));
+  }
   async function install(page) {
     await page.routeWebSocket(
       /ws:\/\/127\.0\.0\.1:49000\/v2\/sessions\/[^/]+\/terminal\/ws/,
@@ -362,6 +382,34 @@ export function createFixtureController() {
         );
       },
     );
+    await page.routeWebSocket(/ws:\/\/127\.0\.0\.1:49000\/v2\/browsers\/[^/]+\/ws/, (ws) => {
+      const id = decodeURIComponent(new URL(ws.url()).pathname.split("/")[3]);
+      const browser = fixture.browsers.get(id);
+      const socket = { id, ws, browser, url: ws.url(), isAwaitingAck: false, isOwner: false, isClosed: false, framesSent: 0 };
+      fixture.browserSockets.push(socket);
+      ws.onMessage((data) => {
+        const message = JSON.parse(String(data));
+        fixture.browserMessages.push({ id, isOwner: socket.isOwner, isAwaitingAck: socket.isAwaitingAck, ...message });
+        if (message.type === "ack") socket.isAwaitingAck = false;
+        if (message.type === "take" && browser.grantsControl) grantBrowser(socket);
+        if (message.type === "release") {
+          socket.isOwner = false;
+          ws.send(JSON.stringify({ type: "driver", who: "nobody", chat_id: null, tool: null, refused: 0 }));
+        }
+        if (message.type === "open") {
+          ws.send(JSON.stringify({ type: "page", address: message.address }));
+          sendBrowserFrame(socket);
+        }
+      });
+      ws.onClose(() => {
+        socket.isClosed = true;
+      });
+      ws.send(JSON.stringify({ type: "ready", ...PAGE_SIZE }));
+      ws.send(JSON.stringify({ type: "page", address: browser.address }));
+      ws.send(JSON.stringify({ type: "driver", ...browser.driver }));
+      sendBrowserFrame(socket);
+      if (browser.closeReason) ws.send(JSON.stringify({ type: "closed", reason: browser.closeReason }));
+    });
     await page.route("http://localhost:3000/**", (route) =>
       route.fulfill({
         contentType: "text/html",
@@ -730,6 +778,13 @@ export function createFixtureController() {
             path: `/v2/sessions/${parts[3]}/terminal/ws`,
             observe: body.observe,
           };
+        } else if (parts[2] === "browsers" && parts[4] === "ticket" && method === "POST" && fixture.browsers) {
+          if (!fixture.browsers.has(decodeURIComponent(parts[3]))) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: "no browser is running for this project" } });
+            return;
+          }
+          value = { ticket: `fixture-ticket-${requests.length}`, path: `/v2/browsers/${parts[3]}/ws` };
         } else if (url.pathname.endsWith("/read"))
           value = {
             text: `Snapshot of ${parts[3]}`,
@@ -1079,11 +1134,13 @@ export function createFixtureController() {
                 ? "image/webp"
                 : relative.endsWith(".png")
                   ? "image/png"
-                  : relative.endsWith(".svg")
-                    ? "image/svg+xml"
-                    : relative.endsWith(".woff2")
-                      ? "font/woff2"
-                      : "text/plain",
+                  : relative.endsWith(".jpg")
+                    ? "image/jpeg"
+                    : relative.endsWith(".svg")
+                      ? "image/svg+xml"
+                      : relative.endsWith(".woff2")
+                        ? "font/woff2"
+                        : "text/plain",
       });
     });
   }

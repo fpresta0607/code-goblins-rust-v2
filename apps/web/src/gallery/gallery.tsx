@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
+import { BrowserSection } from "./browser-section";
 import { CardsSection } from "./cards-section";
 import { CommandCenterScene } from "./command-center-scene";
 import { ComposerSection } from "./composer-section";
@@ -85,6 +86,7 @@ export function Gallery() {
       </GallerySection>
       <SettingsSection />
       <TerminalSection />
+      <BrowserSection />
       <ConnectionsSection />
       <FilesSection />
       <GitSection />

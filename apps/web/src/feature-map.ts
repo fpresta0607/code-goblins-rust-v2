@@ -1,6 +1,5 @@
 import type { Decision } from "./decision-queue";
 import type { FirstRunStep } from "./shell/first-run-cards";
-import type { UNAVAILABLE_TOOLS } from "./shell/launcher-tile";
 import type { TileContent } from "./shell/tile-layout";
 import type { Theme } from "./theme";
 import type { IdeaId } from "./ui/help/help-content";
@@ -22,9 +21,8 @@ export type FixtureState =
   | "terminals"
   | "connectors"
   | "files"
-  | "git";
-
-type OfferedTool = Exclude<LauncherToolId, (typeof UNAVAILABLE_TOOLS)[number]>;
+  | "git"
+  | "browsers";
 
 export type FeatureId =
   | "home"
@@ -67,7 +65,13 @@ export type FeatureId =
   | "git-new-file"
   | "git-history"
   | "git-delivery"
-  | `launcher-${OfferedTool}`
+  | "browser-page"
+  | "browser-control"
+  | "browser-refused"
+  | "browser-closed"
+  | "browser-stopped"
+  | "browser-unserved"
+  | `launcher-${LauncherToolId}`
   | `${Decision["kind"]}-card`
   | "first-run"
   | `first-run-${FirstRunStep}`
@@ -113,6 +117,9 @@ const OPEN_FILES: readonly Step[] = [NEW_TILE, press("Files", { within: "launche
 const IN_ATLAS_FILES: readonly Step[] = [...OPEN_FILES, press("Atlas", { isNamePrefix: true, within: "files" })];
 const OPEN_GIT: readonly Step[] = [NEW_TILE, press("Git", { within: "launcher" })];
 const IN_QUEST_GIT: readonly Step[] = [...OPEN_GIT, press("Login timeout fix", { isNamePrefix: true, within: "git" })];
+const OPEN_BROWSER: readonly Step[] = [NEW_TILE, press("Browser", { within: "launcher" })];
+const browserOf = (project: string): readonly Step[] => [...OPEN_BROWSER, press(project, { isNamePrefix: true, within: "browser" })];
+const IN_CONTROL: readonly Step[] = [...browserOf("Atlas"), press("Take control", { within: "browser" })];
 const OPEN_CEO: Reach = { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] };
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
@@ -207,6 +214,18 @@ export const FEATURES = {
   "git-new-file": { name: "New file diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("refresh.rs", { isNamePrefix: true, within: "git" })]) },
   "git-history": { name: "History", mark: "git-history", state: "git", reach: everywhere(IN_QUEST_GIT) },
   "git-delivery": { name: "Commit", mark: "git-delivery", state: "git", reach: everywhere(IN_QUEST_GIT) },
+  browser: { name: "Browser", mark: "browser", state: "browsers", reach: everywhere(OPEN_BROWSER) },
+  "browser-page": { name: "Live page", mark: "browser-page", state: "browsers", reach: everywhere(browserOf("Atlas")) },
+  "browser-control": { name: "Browser control", mark: "browser-control", state: "browsers", reach: { desktop: IN_CONTROL } },
+  "browser-refused": {
+    name: "Refused address",
+    mark: "browser-control",
+    state: "browsers",
+    reach: { desktop: [...IN_CONTROL, { kind: "type", field: "Address", text: "file:///etc/hosts" }, press("Open", { within: "browser" })] },
+  },
+  "browser-closed": { name: "Closed browser", mark: "browser", state: "browsers", reach: everywhere(browserOf("Shop")) },
+  "browser-stopped": { name: "No browser running", mark: "browser", state: "browsers", reach: everywhere(browserOf("Studio")) },
+  "browser-unserved": { name: "Browser not served", mark: "browser", state: "ready", reach: everywhere(browserOf("Atlas")) },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
   "launcher-goblin": { name: "Goblin tool", mark: "launcher", state: "crew", reach: everywhere([NEW_TILE, press("Goblin", { within: "launcher" })]) },
   "launcher-command-center": { name: "Command Center tool", mark: "command-center", state: "ready", reach: everywhere([NEW_TILE, press("Command Center", { within: "launcher" })]) },
@@ -216,6 +235,7 @@ export const FEATURES = {
   "launcher-connections": { name: "Connections tool", mark: "connections", state: "ready", reach: everywhere(OPEN_CONNECTIONS) },
   "launcher-files": { name: "Files tool", mark: "files", state: "ready", reach: everywhere(OPEN_FILES) },
   "launcher-git": { name: "Git tool", mark: "git", state: "ready", reach: everywhere(OPEN_GIT) },
+  "launcher-browser": { name: "Browser tool", mark: "browser", state: "ready", reach: everywhere(OPEN_BROWSER) },
   "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },
