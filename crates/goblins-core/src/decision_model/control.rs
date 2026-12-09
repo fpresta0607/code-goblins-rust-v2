@@ -186,23 +186,24 @@ impl DecisionService {
             None => None,
         };
         let ids = changes.project_ids.clone();
-        let (names, ceiling) = self
+        let (projects, ceiling) = self
             .store
             .call(move |db, _| {
-                let mut names = Vec::new();
+                let mut projects = Vec::new();
                 for id in &ids {
-                    let name: Option<String> = db
+                    let (name, path): (String, String) = db
                         .query_row(
-                            "SELECT name FROM projects_v1 WHERE id=?1 AND id NOT IN (SELECT project_id FROM project_archives_v1)",
+                            "SELECT name,cwd FROM projects_v1 WHERE id=?1 AND id NOT IN (SELECT project_id FROM project_archives_v1)",
                             [id],
-                            |row| row.get(0),
+                            |row| Ok((row.get(0)?, row.get(1)?)),
                         )
-                        .optional()?;
-                    names.push(name.ok_or_else(|| {
-                        StateError::InvalidInput(format!("{id} is not a registered project"))
-                    })?);
+                        .optional()?
+                        .ok_or_else(|| {
+                            StateError::InvalidInput(format!("{id} is not a registered project"))
+                        })?;
+                    projects.push(format!("{name} ({path})"));
                 }
-                Ok((names, read_ceiling(db)?))
+                Ok((projects, read_ceiling(db)?))
             })
             .await?;
         let mut parts = Vec::new();
@@ -215,9 +216,9 @@ impl DecisionService {
         if let Some(cap) = changes.daily_cap {
             parts.push(format!("make at most {cap} calls in any 24 hours"));
         }
-        parts.push(match names.as_slice() {
+        parts.push(match projects.as_slice() {
             [] => "send no project's briefs".to_owned(),
-            names => format!("send briefs from {}", names.join(", ")),
+            projects => format!("send briefs from {}", projects.join(", ")),
         });
         let text = format!(
             "The CEO proposes that the decision model {}.",

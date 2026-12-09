@@ -2173,3 +2173,26 @@ async fn housekeeping_prunes_old_cards_switches_scores_and_not_asked_calls() {
 
     assert_eq!(kept, ["new-card", "new-switch", "new-score", "new-call"]);
 }
+
+#[tokio::test]
+async fn a_card_names_each_projects_path() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    fixture.turn_on(None).await;
+
+    let card = fixture
+        .service
+        .propose_card(CardChanges {
+            model_id: None,
+            daily_cap: None,
+            project_ids: vec!["atlas".into(), "vault".into()],
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        card.text
+            .contains("send briefs from Atlas (/work/atlas), Vault (/work/vault)"),
+        "{}",
+        card.text
+    );
+}
