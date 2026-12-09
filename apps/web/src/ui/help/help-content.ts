@@ -101,6 +101,10 @@ export const WHATS_NEW: readonly ReleaseNote[] = [
   },
 ];
 
+export const PHONE_HELP = {
+  tailnet: "Your phone reaches this machine only inside your tailnet, served by this command you run yourself.",
+} as const;
+
 export const PLAN_REVIEW = {
   intro: (proposer: string) => `The ${proposer} gets them all at once when you send`,
   howToMark: "Select words, a stage or a spot on a picture",

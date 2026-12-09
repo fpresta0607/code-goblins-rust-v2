@@ -6,11 +6,12 @@ import { FoldLine } from "../ui/stream/fold-line";
 import { ConnectorRow } from "../ui/stream/connector-row";
 import { HelperRow } from "../ui/stream/helper-row";
 import { MessageFoot } from "../ui/stream/message-foot";
-import { Picture } from "../ui/stream/picture";
+import { Drawing } from "../ui/stream/drawing";
 import { PlanCard } from "../ui/stream/plan-card";
 import { Receipt } from "../ui/stream/receipt";
 import { WorkingLine } from "../ui/stream/working-line";
 import { ShellBlock } from "../ui/stream/shell-block";
+import { ShowPicture } from "../ui/stream/show-picture";
 import { StatGroup } from "../ui/stream/stat-group";
 import { Stream } from "../ui/stream/stream";
 import { UserMessage } from "../ui/stream/user-message";
@@ -18,7 +19,7 @@ import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GoblinActivitiesFixture } from "./goblin-activities-fixture";
 import { GallerySection } from "./gallery-section";
-import { PageSample } from "./page-sample";
+import samplePage from "./sample-page.jpg";
 import { ShowsFixture } from "./shows-fixture";
 
 const FINISHED_AT = Date.UTC(2026, 11, 8, 21, 40);
@@ -197,9 +198,18 @@ export function StreamSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Picture">
-        <Picture caption="login-after.png" onOpen={noop}>
-          <PageSample />
-        </Picture>
+        <ShowPicture url={samplePage} alt="login-after.png" width={800} height={500} label="login-after.png" onOpen={noop} />
+      </GalleryGroup>
+
+      <GalleryGroup title="Drawing: each tone">
+        <Drawing
+          label="Login flow sketch"
+          strokes={[
+            { tone: "muted", points: [{ x: 8, y: 20 }, { x: 92, y: 20 }, { x: 92, y: 80 }, { x: 8, y: 80 }, { x: 8, y: 20 }] },
+            { tone: "accent", points: [{ x: 20, y: 64 }, { x: 40, y: 40 }, { x: 60, y: 52 }, { x: 80, y: 30 }] },
+            { tone: "warning", points: [{ x: 80, y: 30 }, { x: 88, y: 12 }] },
+          ]}
+        />
       </GalleryGroup>
 
       <GalleryGroup title="Shows: a picture, a before and after, a diagram drawn and as a picture, a chart, a change, a route, a picture on its way, a goblin no longer listed, and a folded run">

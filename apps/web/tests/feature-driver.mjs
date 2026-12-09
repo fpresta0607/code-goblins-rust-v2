@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { addShowPicture, awayStretch, createFixtureController, isUnservedRoute, origin, sampleAwayReport, serveShows } from "./fixture-controller.mjs";
+import { addShowPicture, awayStretch, createFixtureController, isUnservedRoute, origin, phoneDevice, plainPng, sampleAwayReport, servePhone, serveShows } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -371,12 +371,123 @@ export function addPictureToStream(fixture, turnId) {
   fixture.turnEvents.get(turnId).push(row({ id: turnId }, 2, "message", `The login flow is drawn here.\n\n\`\`\`goblin-ui\n${JSON.stringify(widget)}\n\`\`\``));
 }
 
+const A2UI_VERSION = "v0.9.1";
+const QUEST_CATALOG_ID = "https://codegoblins.local/a2ui/quest/v0_9_1";
+const BASIC_CATALOG_ID = "https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json";
+const surface = (surfaceId, catalogId, components) =>
+  [
+    { version: A2UI_VERSION, createSurface: { surfaceId, catalogId } },
+    { version: A2UI_VERSION, updateComponents: { surfaceId, components } },
+  ]
+    .map((message) => JSON.stringify(message))
+    .join("\n");
+const fence = (label, body) => `\`\`\`${label}\n${body}\n\`\`\``;
+const pictureWidget = (title, path, bytes) => ({ version: 1, kind: "image", title, path, sha256: createHash("sha256").update(bytes).digest("hex") });
+
+export const ARTIFACT_PICTURES = { tall: plainPng(120, 900), wide: readFileSync(new URL("../src/gallery/sample-page.jpg", import.meta.url)) };
+export const RELEASE_PANEL = surface("release", QUEST_CATALOG_ID, [
+  { id: "root", component: "QuestPanel", title: "Release checklist", child: "steps" },
+  { id: "steps", component: "Column", children: ["built", "tested", "signed"] },
+  { id: "built", component: "Text", text: "The installer builds on all three systems." },
+  { id: "tested", component: "Text", text: "Login and checkout suites pass." },
+  { id: "signed", component: "Text", text: "Signing waits for the release key." },
+]);
+export const LAYOUT_PANEL = surface("layout", BASIC_CATALOG_ID, [
+  { id: "root", component: "Column", children: ["heading", "row"] },
+  { id: "heading", component: "Text", variant: "h3", text: "Two ways to lay out checkout" },
+  { id: "row", component: "Row", children: ["left", "right"] },
+  { id: "left", component: "Text", text: "One page with every step." },
+  { id: "right", component: "Text", text: "Three short pages." },
+]);
+export const SKETCH = {
+  version: 1,
+  kind: "drawing",
+  title: "Retry banner sketch",
+  strokes: [
+    { tone: "muted", points: [{ x: 6, y: 18 }, { x: 94, y: 18 }, { x: 94, y: 82 }, { x: 6, y: 82 }, { x: 6, y: 18 }] },
+    { tone: "accent", points: [{ x: 16, y: 34 }, { x: 84, y: 34 }] },
+    { tone: "warning", points: [{ x: 16, y: 58 }, { x: 52, y: 58 }, { x: 52, y: 70 }, { x: 16, y: 70 }, { x: 16, y: 58 }] },
+  ],
+};
+const ROUTE_DIAGRAM = {
+  version: 1,
+  kind: "diagram",
+  title: "Checkout retry",
+  nodes: [
+    { id: "cart", label: "Cart", x: 0, y: 0 },
+    { id: "charge", label: "Charge", x: 50, y: 0 },
+    { id: "retry", label: "Retry table", x: 50, y: 100 },
+  ],
+  edges: [
+    { from: "cart", to: "charge" },
+    { from: "charge", to: "retry" },
+  ],
+};
+const SUITE_TABLE = { version: 1, kind: "table", title: "Suite times", columns: ["Suite", "Before", "After"], rows: [["Login", "41 s", "12 s"], ["Checkout", "30 s", "9 s"]] };
+export const REPORT_LINK = { type: "resource_link", uri: "file:///projects/atlas/docs/report.md", name: "report.md", title: "Release report" };
+
+function addArtifactFiles(fixture) {
+  addProjectFiles(fixture);
+  fixture.pictures.set("docs/tall.png", ARTIFACT_PICTURES.tall);
+  fixture.pictures.set("docs/checkout.jpg", ARTIFACT_PICTURES.wide);
+  fixture.fileContents.set("docs/report.md", "# Release report\n\nEvery suite passes.\n");
+  fixture.projectFiles.get("atlas").push("docs/tall.png", "docs/checkout.jpg", "docs/report.md");
+}
+
+export function addArtifactsToStream(fixture, turnId) {
+  addArtifactFiles(fixture);
+  const message = [
+    "Here is what the crew made today.",
+    fence("goblin-ui", JSON.stringify(pictureWidget("Checkout as it looks now", "docs/checkout.jpg", ARTIFACT_PICTURES.wide))),
+    fence("goblin-ui", JSON.stringify(pictureWidget("The settings page, top to bottom", "docs/tall.png", ARTIFACT_PICTURES.tall))),
+    "How a failed charge travels:",
+    fence("goblin-ui", JSON.stringify(ROUTE_DIAGRAM)),
+    fence("goblin-ui", JSON.stringify(SKETCH)),
+    fence("goblin-ui", JSON.stringify(SUITE_TABLE)),
+    fence("a2ui", RELEASE_PANEL),
+    fence("a2ui", LAYOUT_PANEL),
+    "The full report is in the project.",
+  ].join("\n\n");
+  const events = fixture.turnEvents.get(turnId);
+  const at = events.at(-1).created_at_ms;
+  events.push(
+    row({ id: turnId }, events.length + 1, "message", message, {}, at),
+    row({ id: turnId }, events.length + 2, "message_content", null, { block: REPORT_LINK }, at),
+  );
+}
+
+export function addEvidenceToQuestion(fixture) {
+  addArtifactFiles(fixture);
+  fixture.question.answer = null;
+  fixture.question.prompt = [
+    "Which retry banner should ship?",
+    "- The sketch is the one Rollo prefers.",
+    fence("goblin-ui", JSON.stringify(SKETCH)),
+    fence("goblin-ui", JSON.stringify(pictureWidget("Checkout as it looks now", "docs/checkout.jpg", ARTIFACT_PICTURES.wide))),
+    fence("a2ui", RELEASE_PANEL),
+    fence("goblin-ui", '{"version":1,"kind":"html","title":"Page","body":"<b>bold</b>"}'),
+  ].join("\n\n");
+}
+
 export function addBrowsers(fixture) {
   fixture.projects.push({ id: "shop", name: "Shop", cwd: "/projects/shop", created_at_ms: 0 });
   fixture.browsers = new Map([
     ["atlas", { address: "http://localhost:3000/login", driver: { who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 }, grantsControl: true, closeReason: null }],
     ["shop", { address: "http://localhost:4000/", driver: { who: "nobody", chat_id: null, tool: null, refused: 0 }, grantsControl: true, closeReason: "the goblin's session ended" }],
   ]);
+}
+
+export function addPhones(fixture) {
+  const day = 24 * 60 * 60_000;
+  const at = Date.now();
+  return servePhone(fixture, {
+    devices: [
+      phoneDevice("phone-1", "Pocket phone"),
+      phoneDevice("phone-2", "Work phone", { push: false, last_seen_at_ms: null, created_at_ms: at - 3 * day }),
+      phoneDevice("phone-3", "Old phone", { status: "revoked", push: false, last_seen_at_ms: at - 2 * day, created_at_ms: at - 20 * day }),
+      phoneDevice("phone-4", "Travel phone", { status: "expired", push: false, last_seen_at_ms: at - 31 * day, created_at_ms: at - 60 * day }),
+    ],
+  });
 }
 
 export function addQuestWork(fixture) {
@@ -768,6 +879,13 @@ const FIXTURE_STATES = {
     addProjectFiles(fixture);
     addPictureToStream(fixture, ceo.turns[0].id);
   },
+  artifacts: (fixture) => {
+    addArtifactsToStream(fixture, addCeo(fixture).turns[0].id);
+  },
+  "waiting-evidence": (fixture) => {
+    addCeo(fixture);
+    addEvidenceToQuestion(fixture);
+  },
   git: (fixture) => {
     addCeo(fixture);
     addQuestWork(fixture);
@@ -780,6 +898,18 @@ const FIXTURE_STATES = {
   },
   shows: (fixture) => {
     addShowsWork(fixture);
+  },
+  "phone-not-set-up": (fixture) => {
+    addCeo(fixture);
+    servePhone(fixture, { origin: null });
+  },
+  "phone-running": (fixture) => {
+    addCeo(fixture);
+    addPhones(fixture);
+  },
+  "phone-not-running": (fixture) => {
+    addCeo(fixture);
+    addPhones(fixture).listener.running = false;
   },
 };
 

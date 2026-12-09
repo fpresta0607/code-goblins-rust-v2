@@ -57,20 +57,28 @@ test("a file the engine refuses keeps the engine's words", async () => {
 });
 
 const PNG = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=", "base64"));
-const pictureHeaders = (digest: string, type = "image/png") => ({ "content-type": type, "x-goblins-sha256": digest, "x-goblins-image-width": "1", "x-goblins-image-height": "1" });
+const PNG_DIGEST = createHash("sha256").update(PNG).digest("hex");
+const OVERSIZE = new Uint8Array(8 * 1024 * 1024 + 1);
+const SVG = new Uint8Array(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'));
+const pictureHeaders = (digest: string, type = "image/png", width = "1", height = "1") => ({ "content-type": type, "x-goblins-sha256": digest, "x-goblins-image-width": width, "x-goblins-image-height": height });
 
 test("a picture arrives with its size once its bytes match the engine's digest", async () => {
-  const digest = createHash("sha256").update(PNG).digest("hex");
-  await withResponses([{ body: null, raw: PNG, headers: pictureHeaders(digest) }], async (calls) => {
+  await withResponses([{ body: null, raw: PNG, headers: pictureHeaders(PNG_DIGEST) }], async (calls) => {
     const picture = await client.picture("atlas", "docs/logo.png");
-    assert.deepEqual({ width: picture.width, height: picture.height, size: picture.blob.size, sha256: picture.sha256 }, { width: 1, height: 1, size: PNG.byteLength, sha256: digest });
+    assert.deepEqual({ width: picture.width, height: picture.height, size: picture.blob.size, sha256: picture.sha256 }, { width: 1, height: 1, size: PNG.byteLength, sha256: PNG_DIGEST });
     assert.equal(calls[0].path, "/v2/projects/atlas/image?path=docs%2Flogo.png");
   });
 });
 
 const BAD_PICTURES: readonly { name: string; reply: Reply }[] = [
   { name: "bytes that do not match the digest", reply: { body: null, raw: PNG, headers: pictureHeaders(SHA) } },
-  { name: "a type that is not a raster picture", reply: { body: null, raw: PNG, headers: pictureHeaders(createHash("sha256").update(PNG).digest("hex"), "image/svg+xml") } },
+  { name: "a type that is not a raster picture", reply: { body: null, raw: PNG, headers: pictureHeaders(PNG_DIGEST, "image/svg+xml") } },
+  { name: "SVG markup served as a picture", reply: { body: null, raw: SVG, headers: pictureHeaders(createHash("sha256").update(SVG).digest("hex"), "image/svg+xml") } },
+  { name: "an HTML body", reply: { body: null, raw: SVG, headers: pictureHeaders(createHash("sha256").update(SVG).digest("hex"), "text/html") } },
+  { name: "a side wider than the bound", reply: { body: null, raw: PNG, headers: pictureHeaders(PNG_DIGEST, "image/png", "20000", "1") } },
+  { name: "more pixels than the bound", reply: { body: null, raw: PNG, headers: pictureHeaders(PNG_DIGEST, "image/png", "8000", "8000") } },
+  { name: "a size that is not a whole number", reply: { body: null, raw: PNG, headers: pictureHeaders(PNG_DIGEST, "image/png", "1.5", "1") } },
+  { name: "more bytes than the bound", reply: { body: null, raw: OVERSIZE, headers: pictureHeaders(createHash("sha256").update(OVERSIZE).digest("hex")) } },
 ];
 
 for (const { name, reply } of BAD_PICTURES) {
