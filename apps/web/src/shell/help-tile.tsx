@@ -9,7 +9,7 @@ import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
 
 export function HelpTile({ tileId }: { tileId: string }) {
-  const { api, intents, ceoChat, crewSources, isFresh, refresh, showCeo, showHome, newQuest, openCommandCenter, setMode, tiles, moveTour, openIdea } = useShell();
+  const { api, intents, ceoChat, crewSources, isFresh, refresh, showCeo, showHome, newQuest, openCommandCenter, away, tiles, moveTour, openIdea } = useShell();
   const [failure, setFailure] = useState("");
 
   const ask = (chatId: string) => (question: string) => {
@@ -27,7 +27,7 @@ export function HelpTile({ tileId }: { tileId: string }) {
   const start = (id: HelpStartId) => {
     if (id === "quest") newQuest();
     if (id === "card") openCommandCenter();
-    if (id === "away") setMode("away");
+    if (id === "away") away.turnOn();
     if (id === "tile") tiles.openLauncher(tileId);
   };
   const startTour = () => {
