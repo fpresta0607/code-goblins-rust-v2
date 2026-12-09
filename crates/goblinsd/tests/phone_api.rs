@@ -266,32 +266,100 @@ impl Fixture {
         headers: &[(&str, &str)],
         body: Option<Value>,
     ) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("Host", PHONE_HOST)
-            .header("Content-Type", "application/json")
-            .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
-            .unwrap();
-        if method != "GET" && method != "HEAD" {
-            request
-                .headers_mut()
-                .insert("origin", HeaderValue::from_static(PHONE_ORIGIN));
-        }
-        for (name, value) in headers {
-            request.headers_mut().insert(
-                HeaderName::from_bytes(name.as_bytes()).unwrap(),
-                HeaderValue::from_str(value).unwrap(),
-            );
-        }
-        let response = goblinsd::phone::router(self.control.clone())
-            .oneshot(request)
-            .await
-            .unwrap();
-        let (parts, body) = response.into_parts();
-        let body = body.collect().await.unwrap().to_bytes().to_vec();
-        (parts.status, parts.headers, body)
+        through(
+            &goblinsd::phone::router(self.control.clone()),
+            method,
+            path,
+            headers,
+            body,
+        )
+        .await
     }
+
+    async fn pair_phone(&self, label: &str) -> Paired {
+        let (status, issued) = self
+            .owner("POST", "/v2/phone/pairing", Some(json!({"label": label})))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{issued}");
+        let code = issued["pairing"]["code"].as_str().unwrap().to_owned();
+        let (status, headers, body) = self
+            .phone("POST", "/v2/device/pair", &[], Some(json!({"code": code})))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let set_cookie = headers["set-cookie"].to_str().unwrap().to_owned();
+        let reply: Value = serde_json::from_slice(&body).unwrap();
+        Paired {
+            id: reply["device"]["id"].as_str().unwrap().to_owned(),
+            cookie: set_cookie.split(';').next().unwrap().to_owned(),
+            key: reply["key"].as_str().unwrap().to_owned(),
+            set_cookie,
+        }
+    }
+}
+
+struct Paired {
+    id: String,
+    cookie: String,
+    key: String,
+    set_cookie: String,
+}
+
+impl Paired {
+    fn credential(&self) -> [(&str, &str); 2] {
+        [
+            ("Cookie", self.cookie.as_str()),
+            ("X-Goblins-Device", self.key.as_str()),
+        ]
+    }
+}
+
+async fn through(
+    router: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("Host", PHONE_HOST)
+        .header("Content-Type", "application/json")
+        .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+        .unwrap();
+    if method != "GET" && method != "HEAD" {
+        request
+            .headers_mut()
+            .insert("origin", HeaderValue::from_static(PHONE_ORIGIN));
+    }
+    for (name, value) in headers {
+        request.headers_mut().insert(
+            HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            HeaderValue::from_str(value).unwrap(),
+        );
+    }
+    let response = router.clone().oneshot(request).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let body = body.collect().await.unwrap().to_bytes().to_vec();
+    (parts.status, parts.headers, body)
+}
+
+fn json_of(body: &[u8]) -> Value {
+    serde_json::from_slice(body).unwrap_or(Value::Null)
+}
+
+fn is_crockford_code(code: &str) -> bool {
+    code.len() == 12
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b.is_ascii_uppercase() && !b"ILOU".contains(&b)))
+}
+
+fn is_secret(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 async fn over_tcp(port: u16, host: &str, path: &str) -> String {
@@ -455,10 +523,20 @@ async fn an_unpaired_phone_reaches_only_health_pairing_and_assets() {
             Some(json!({"code": unknown_code})),
         )
         .await;
+    let (device_pairing, _, device_pairing_body) = f
+        .phone(
+            "POST",
+            "/v2/device/pair",
+            &[],
+            Some(json!({"code": unknown_code[..12].to_uppercase()})),
+        )
+        .await;
     let mut elsewhere = Vec::new();
     for (method, path) in [
         ("GET", "/api/status"),
         ("GET", "/api/ceo"),
+        ("GET", "/v2/device"),
+        ("POST", "/v2/device/forget"),
         ("GET", "/v2/questions"),
         ("GET", "/v2/projects"),
         ("GET", "/v2/catalog"),
@@ -485,6 +563,8 @@ async fn an_unpaired_phone_reaches_only_health_pairing_and_assets() {
     }
     assert_eq!(pairing, StatusCode::UNAUTHORIZED);
     assert!(is_refusal(pairing, &pairing_body));
+    assert_eq!(device_pairing, StatusCode::UNAUTHORIZED);
+    assert!(is_refusal(device_pairing, &device_pairing_body));
     for (method, path, status, body) in elsewhere {
         assert!(
             is_refusal(status, &body),
@@ -493,5 +573,253 @@ async fn an_unpaired_phone_reaches_only_health_pairing_and_assets() {
         );
     }
     assert_eq!(wrong_host, StatusCode::FORBIDDEN);
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn the_owner_routes_answer_in_the_shapes_the_phone_tile_reads() {
+    let f = Fixture::new().await;
+    let (refused_while_stopped, stopped_reply) = f
+        .owner("POST", "/v2/phone/pairing", Some(json!({"label": "Pixel"})))
+        .await;
+    let port = f.set_up_phone().await;
+
+    let (status, issued) = f
+        .owner("POST", "/v2/phone/pairing", Some(json!({"label": "Pixel"})))
+        .await;
+    let (_, waiting) = f.owner("GET", "/v2/phone", None).await;
+    let pairing = &issued["pairing"];
+    let code = pairing["code"].as_str().unwrap().to_owned();
+    let (paired_status, headers, paired_body) = f
+        .phone(
+            "POST",
+            "/v2/device/pair",
+            &[],
+            Some(json!({"code": code.clone()})),
+        )
+        .await;
+    let (_, seen) = f.owner("GET", "/v2/phone", None).await;
+    let id = pairing["id"].as_str().unwrap();
+    let (revoked_status, revoked) = f
+        .owner(
+            "POST",
+            &format!("/v2/phone/devices/{id}/revoke"),
+            Some(json!({})),
+        )
+        .await;
+    let (missing, _) = f
+        .owner("POST", "/v2/phone/devices/unknown/revoke", Some(json!({})))
+        .await;
+
+    assert_eq!(refused_while_stopped, StatusCode::CONFLICT);
+    assert_eq!(stopped_reply["error"], "the phone listener is not running");
+    assert_eq!(status, StatusCode::OK, "{issued}");
+    let mut fields: Vec<&str> = pairing
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["address", "code", "expires_at_ms", "id", "qr_svg"]);
+    assert!(is_crockford_code(&code), "{code}");
+    assert_eq!(pairing["address"], format!("{PHONE_ORIGIN}/"));
+    let svg = pairing["qr_svg"].as_str().unwrap();
+    assert!(svg.starts_with("<?xml"), "{svg}");
+    assert!(
+        svg.contains("<svg xmlns=\"http://www.w3.org/2000/svg\""),
+        "{svg}"
+    );
+    assert!(svg.trim_end().ends_with("</svg>"));
+    assert!(!svg.contains(&code), "the picture is drawn, not written");
+    assert_eq!(
+        waiting["listener"],
+        json!({"port": port, "origin": PHONE_ORIGIN, "running": true})
+    );
+    assert_eq!(waiting["push"], json!({"enabled": false}));
+    let pending = &waiting["devices"][0];
+    assert_eq!(pending["id"], *id);
+    assert_eq!(pending["kind"], "owner_phone");
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["label"], "Pixel");
+    assert_eq!(pending["expires_at_ms"], pairing["expires_at_ms"]);
+    assert_eq!(pending["idle_expires_at_ms"], Value::Null);
+    assert_eq!(pending["last_seen_at_ms"], Value::Null);
+    assert_eq!(pending["push"], false);
+    assert_eq!(paired_status, StatusCode::OK);
+    let set_cookie = headers["set-cookie"].to_str().unwrap();
+    assert!(
+        set_cookie.starts_with("__Host-goblins-device="),
+        "{set_cookie}"
+    );
+    for attribute in [
+        "Path=/",
+        "Secure",
+        "HttpOnly",
+        "SameSite=Strict",
+        "Max-Age=2592000",
+    ] {
+        assert!(set_cookie.contains(attribute), "{set_cookie}");
+    }
+    let paired = json_of(&paired_body);
+    assert!(is_secret(paired["key"].as_str().unwrap()));
+    assert_eq!(paired["device"]["status"], "paired");
+    let device = &seen["devices"][0];
+    assert_eq!(device["status"], "paired");
+    assert!(device["last_seen_at_ms"].is_i64());
+    assert!(device["idle_expires_at_ms"].is_i64());
+    assert_eq!(revoked_status, StatusCode::OK);
+    assert_eq!(revoked["device"]["id"], *id);
+    assert_eq!(revoked["device"]["status"], "revoked");
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn the_cookie_alone_or_the_key_alone_is_refused() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    let other = f.pair_phone("Tablet").await;
+    let cookie_value = phone.cookie.split_once('=').unwrap().1.to_owned();
+    let key_as_cookie = format!("__Host-goblins-device={}", phone.key);
+    let attempts: [(&str, Vec<(&str, &str)>); 6] = [
+        ("cookie alone", vec![("Cookie", phone.cookie.as_str())]),
+        ("key alone", vec![("X-Goblins-Device", phone.key.as_str())]),
+        (
+            "cookie with another phone's key",
+            vec![
+                ("Cookie", phone.cookie.as_str()),
+                ("X-Goblins-Device", other.key.as_str()),
+            ],
+        ),
+        (
+            "cookie value as the key",
+            vec![("X-Goblins-Device", cookie_value.as_str())],
+        ),
+        (
+            "key sent as the cookie",
+            vec![
+                ("Cookie", key_as_cookie.as_str()),
+                ("X-Goblins-Device", phone.key.as_str()),
+            ],
+        ),
+        ("nothing", vec![]),
+    ];
+
+    let (both, _, body) = f
+        .phone("GET", "/v2/device", &phone.credential(), None)
+        .await;
+    let mut refusals = Vec::new();
+    for (name, headers) in &attempts {
+        let (status, _, body) = f.phone("GET", "/v2/device", headers, None).await;
+        refusals.push((name, status, body));
+    }
+
+    assert!(phone.set_cookie.contains("HttpOnly"));
+    assert_eq!(both, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(json_of(&body)["device"]["id"], phone.id);
+    for (name, status, body) in refusals {
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{name}");
+        assert!(is_refusal(status, &body), "{name}");
+    }
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn a_paired_device_never_counts_against_the_unpaired_limit() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    let listener = goblinsd::phone::router(f.control.clone());
+    let cookie_only = [("Cookie", phone.cookie.as_str())];
+
+    let mut unpaired = Vec::new();
+    for _ in 0..59 {
+        unpaired.push(through(&listener, "GET", "/v2/health", &[], None).await.0);
+    }
+    let mut paired = Vec::new();
+    for _ in 0..100 {
+        paired.push(
+            through(&listener, "GET", "/v2/device", &phone.credential(), None)
+                .await
+                .0,
+        );
+        paired.push(through(&listener, "GET", "/", &cookie_only, None).await.0);
+    }
+    let sixtieth = through(&listener, "GET", "/v2/health", &[], None).await.0;
+    let sixty_first = through(&listener, "GET", "/v2/health", &[], None).await;
+    let pairing_refused = through(
+        &listener,
+        "POST",
+        "/v2/device/pair",
+        &[],
+        Some(json!({"code": "0".repeat(12)})),
+    )
+    .await
+    .0;
+    let paired_after = through(&listener, "GET", "/v2/device", &phone.credential(), None)
+        .await
+        .0;
+    let (issuing, issued) = f
+        .owner(
+            "POST",
+            "/v2/phone/pairing",
+            Some(json!({"label": "Tablet"})),
+        )
+        .await;
+
+    assert!(unpaired.iter().all(|status| *status == StatusCode::OK));
+    assert!(paired.iter().all(|status| *status == StatusCode::OK));
+    assert_eq!(sixtieth, StatusCode::OK);
+    assert_eq!(sixty_first.0, StatusCode::TOO_MANY_REQUESTS);
+    assert!(json_of(&sixty_first.2)["error"].is_string());
+    assert_eq!(pairing_refused, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(paired_after, StatusCode::OK);
+    assert_eq!(issuing, StatusCode::OK, "{issued}");
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn five_wrong_codes_through_the_listener_void_the_code() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let (_, issued) = f
+        .owner("POST", "/v2/phone/pairing", Some(json!({"label": "Pixel"})))
+        .await;
+    let code = issued["pairing"]["code"].as_str().unwrap().to_owned();
+    let wrong = format!(
+        "{}{}",
+        if code.starts_with('Z') { 'Y' } else { 'Z' },
+        &code[1..]
+    );
+
+    let mut refusals = Vec::new();
+    for _ in 0..5 {
+        refusals.push(
+            f.phone(
+                "POST",
+                "/v2/device/pair",
+                &[],
+                Some(json!({"code": wrong.clone()})),
+            )
+            .await
+            .0,
+        );
+    }
+    let (voided, _, _) = f
+        .phone("POST", "/v2/device/pair", &[], Some(json!({"code": code})))
+        .await;
+    let (_, listed) = f.owner("GET", "/v2/phone", None).await;
+    let fresh = f.pair_phone("Pixel").await;
+
+    assert!(
+        refusals
+            .iter()
+            .all(|status| *status == StatusCode::UNAUTHORIZED)
+    );
+    assert_eq!(voided, StatusCode::UNAUTHORIZED);
+    assert_eq!(listed["devices"][0]["status"], "expired");
+    assert!(is_secret(&fresh.key));
     f.application.phone.stop().await;
 }

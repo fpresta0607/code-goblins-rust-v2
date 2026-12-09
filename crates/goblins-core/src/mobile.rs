@@ -12,7 +12,8 @@ use uuid::Uuid;
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "mobile",
-    migrations: &["CREATE TABLE IF NOT EXISTS mobile_devices_v1 (
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS mobile_devices_v1 (
                 id TEXT PRIMARY KEY, label TEXT NOT NULL, scope TEXT NOT NULL CHECK(json_valid(scope)),
                 created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL,
                 status TEXT NOT NULL CHECK(status IN ('pending','paired','revoked')),
@@ -23,7 +24,19 @@ pub(crate) const SCHEMA: Schema = Schema {
             );
             CREATE TABLE IF NOT EXISTS mobile_ceo_grants_v1 (
                 device_id TEXT PRIMARY KEY REFERENCES mobile_devices_v1(id) ON DELETE CASCADE
-            );"],
+            );",
+        "ALTER TABLE mobile_devices_v1 ADD COLUMN kind TEXT NOT NULL DEFAULT 'project_grants'
+                CHECK(kind IN ('project_grants','owner_phone'));
+            ALTER TABLE mobile_devices_v1 ADD COLUMN failures INTEGER NOT NULL DEFAULT 0 CHECK(failures >= 0);
+            ALTER TABLE mobile_devices_v1 ADD COLUMN last_seen_at_ms INTEGER;
+            ALTER TABLE mobile_devices_v1 ADD COLUMN key_hash TEXT;
+            ALTER TABLE mobile_devices_v1 ADD COLUMN push_subscription TEXT
+                CHECK(push_subscription IS NULL OR json_valid(push_subscription));
+            CREATE UNIQUE INDEX IF NOT EXISTS mobile_devices_key_hash_v1 ON mobile_devices_v1(key_hash);
+            CREATE TABLE IF NOT EXISTS phone_pairing_failures_v1 (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL
+            );",
+    ],
 };
 
 const PAIR_LIFETIME_MS: i64 = 10 * 60 * 1000;
@@ -82,7 +95,7 @@ type DeviceRow = (String, String, String, i64, i64, String, bool);
 
 fn read_device(db: &Connection, id: &str, now: i64) -> Result<Option<Device>> {
     let row: Option<DeviceRow> = db.query_row(
-        "SELECT d.id,d.label,d.scope,d.created_at_ms,d.expires_at_ms,d.status,EXISTS(SELECT 1 FROM mobile_ceo_grants_v1 g WHERE g.device_id=d.id) FROM mobile_devices_v1 d WHERE d.id=?1",
+        "SELECT d.id,d.label,d.scope,d.created_at_ms,d.expires_at_ms,d.status,EXISTS(SELECT 1 FROM mobile_ceo_grants_v1 g WHERE g.device_id=d.id) FROM mobile_devices_v1 d WHERE d.id=?1 AND d.kind='project_grants'",
         [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)),
     ).optional()?;
     row.map(
@@ -147,7 +160,7 @@ impl MobileService {
             // Limit persisted history; expiry removes unusable hashes, but
             // revocation history is retained until old rows are pruned.
             tx.execute("DELETE FROM mobile_devices_v1 WHERE expires_at_ms < ?1 AND status IN ('pending','revoked','paired')", [now.saturating_sub(DEVICE_LIFETIME_MS)])?;
-            let live: i64 = tx.query_row("SELECT count(*) FROM mobile_devices_v1 WHERE status<>'revoked' AND expires_at_ms>?1", [now], |r| r.get(0))?;
+            let live: i64 = tx.query_row("SELECT count(*) FROM mobile_devices_v1 WHERE kind='project_grants' AND status<>'revoked' AND expires_at_ms>?1", [now], |r| r.get(0))?;
             let total: i64 = tx.query_row("SELECT count(*) FROM mobile_devices_v1", [], |r| r.get(0))?;
             if live >= MAX_LIVE_DEVICES || total >= 1024 { return Err(invalid("device history or active pairing limit reached")); }
             let id = Uuid::new_v4().to_string();
@@ -171,7 +184,7 @@ impl MobileService {
         self.0.call(move |db, clock| {
             let tx = db.transaction()?;
             let now = clock.now_ms();
-            let id: Option<String> = tx.query_row("SELECT id FROM mobile_devices_v1 WHERE pair_hash=?1 AND status='pending' AND expires_at_ms>?2",
+            let id: Option<String> = tx.query_row("SELECT id FROM mobile_devices_v1 WHERE kind='project_grants' AND pair_hash=?1 AND status='pending' AND expires_at_ms>?2",
                 params![hash(&code),now], |r| r.get(0)).optional()?;
             let Some(id) = id else { return Ok(None); };
             let token = secret();
@@ -189,7 +202,7 @@ impl MobileService {
         }
         self.0.call(move |db, clock| {
             let now = clock.now_ms();
-            let id: Option<String> = db.query_row("SELECT id FROM mobile_devices_v1 WHERE token_hash=?1 AND status='paired' AND expires_at_ms>?2",
+            let id: Option<String> = db.query_row("SELECT id FROM mobile_devices_v1 WHERE kind='project_grants' AND token_hash=?1 AND status='paired' AND expires_at_ms>?2",
                 params![hash(&token),now], |r| r.get(0)).optional()?;
             match id { Some(id) => read_device(db, &id, now), None => Ok(None) }
         }).await
@@ -199,7 +212,7 @@ impl MobileService {
         self.0.call(move |db, clock| {
             let tx = db.transaction()?;
             let now = clock.now_ms();
-            tx.execute("UPDATE mobile_devices_v1 SET status='revoked',pair_hash=NULL,token_hash=NULL WHERE id=?1", [&id])?;
+            tx.execute("UPDATE mobile_devices_v1 SET status='revoked',pair_hash=NULL,token_hash=NULL WHERE id=?1 AND kind='project_grants'", [&id])?;
             let device = read_device(&tx, &id, now)?.ok_or_else(|| invalid("unknown mobile device"))?;
             tx.commit()?;
             Ok(device)
@@ -211,7 +224,7 @@ impl MobileService {
             .call(|db, clock| {
                 let now = clock.now_ms();
                 let mut stmt =
-                    db.prepare("SELECT id FROM mobile_devices_v1 ORDER BY created_at_ms DESC,id")?;
+                    db.prepare("SELECT id FROM mobile_devices_v1 WHERE kind='project_grants' ORDER BY created_at_ms DESC,id")?;
                 let ids = stmt
                     .query_map([], |r| r.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;

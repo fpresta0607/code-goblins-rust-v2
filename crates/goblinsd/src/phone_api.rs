@@ -1,31 +1,40 @@
-use crate::{control::Control, phone_listener::SetUpError};
+use crate::{
+    control::{ApiResult, Control},
+    phone_listener::SetUpError,
+};
+use anyhow::Context;
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use qrcode::{QrCode, render::svg};
 use serde::Deserialize;
 use serde_json::json;
+
+const QR_SIDE_PIXELS: u32 = 256;
 
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/phone", get(phone))
         .route("/v2/phone/setup", post(set_up))
+        .route("/v2/phone/pairing", post(pairing))
+        .route("/v2/phone/devices/{id}/revoke", post(revoke))
 }
 
 fn refused(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
-async fn phone(State(c): State<Control>) -> Response {
-    Json(json!({
+async fn phone(State(c): State<Control>) -> ApiResult<Response> {
+    Ok(Json(json!({
         "listener": c.app.phone.report().await,
-        "devices": [],
+        "devices": c.app.phone_devices.list().await?,
         "push": { "enabled": false },
     }))
-    .into_response()
+    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -46,4 +55,62 @@ async fn set_up(State(c): State<Control>, Json(request): Json<SetUp>) -> Respons
             refused(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pairing {
+    label: String,
+}
+
+fn qr_svg(text: &str) -> anyhow::Result<String> {
+    let code = QrCode::new(text.as_bytes()).map_err(|error| {
+        anyhow::anyhow!("the phone address does not fit a QR picture: {error:?}")
+    })?;
+    Ok(code
+        .render::<svg::Color<'_>>()
+        .min_dimensions(QR_SIDE_PIXELS, QR_SIDE_PIXELS)
+        .dark_color(svg::Color("#000000"))
+        .light_color(svg::Color("#ffffff"))
+        .build())
+}
+
+async fn pairing(State(c): State<Control>, Json(request): Json<Pairing>) -> ApiResult<Response> {
+    c.app.away.owners_step("Pairing a phone").await?;
+    let settings = c.app.phone.settings();
+    let (Some(settings), true) = (settings, c.app.phone.is_running().await) else {
+        return Ok(refused(
+            StatusCode::CONFLICT,
+            "the phone listener is not running",
+        ));
+    };
+    let issued = c.app.phone_devices.issue(request.label).await?;
+    let address = format!("{}/", settings.origin());
+    let qr_svg =
+        qr_svg(&format!("{address}#pair={}", issued.code)).context("draw the pairing picture")?;
+    Ok(Json(json!({
+        "pairing": {
+            "id": issued.device.id,
+            "code": issued.code,
+            "expires_at_ms": issued.device.expires_at_ms,
+            "address": address,
+            "qr_svg": qr_svg,
+        }
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revoke {}
+
+async fn revoke(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(_): Json<Revoke>,
+) -> ApiResult<Response> {
+    Ok(match c.app.phone_devices.revoke(id).await? {
+        Some(device) => Json(json!({ "device": device })).into_response(),
+        None => refused(StatusCode::NOT_FOUND, "no phone has that id"),
+    })
 }

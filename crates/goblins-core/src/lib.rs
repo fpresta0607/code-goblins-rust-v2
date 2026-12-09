@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod mobile;
 pub mod orchestration;
 pub mod phone;
+pub mod phone_devices;
 pub mod playbooks;
 pub mod portfolio;
 pub mod portfolio_queue;
