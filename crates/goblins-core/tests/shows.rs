@@ -1688,9 +1688,7 @@ async fn the_oldest_placed_pictures_make_room_so_the_pool_never_fills_and_a_with
     assert!(placed.iter().all(|is_placed| *is_placed), "{placed:?}");
     assert_eq!(fixture.kept(&[withheld]).await, [true]);
     let mut expected = vec![true; 20];
-    for evicted in 0..5 {
-        expected[evicted] = false;
-    }
+    expected[..5].fill(false);
     assert_eq!(fixture.kept(&digests).await, expected);
     assert_eq!(fixture.shows().await.len(), 21);
 }
