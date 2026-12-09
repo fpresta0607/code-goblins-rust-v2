@@ -403,6 +403,19 @@ fn queued_behind(node: &NodeRecord, tasks: &BTreeMap<String, TaskState>) -> Opti
         .then(|| behind.clone())
 }
 
+const HELD_BY_A_QUESTION: &str = "waiting for an answer to the question its goblin asked the owner";
+
+fn held_by_questions(db: &Connection) -> Result<BTreeSet<String>> {
+    Ok(db
+        .prepare(
+            "SELECT DISTINCT w.task_id FROM owner_questions q INDEXED BY owner_questions_open_v1
+             JOIN ceo_wake_worker_questions_v1 w ON w.project_id=q.project_id AND w.question_id=q.id
+             WHERE q.answer IS NULL",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 const OPEN: &str = "json_extract(body,'$.record.finished_at_ms') IS NULL";
 
 fn open_plans(db: &Connection) -> Result<Vec<StoredPlan>> {
@@ -868,7 +881,12 @@ impl PortfolioQueue {
                     follow_ups,
                     session_limit,
                 } = observe(&tx, tracked_nodes(&plans))?;
-                let active_count = tasks.values().filter(|state| active(**state)).count();
+                let held = held_by_questions(&tx)?;
+                let running = tasks.values().filter(|state| active(**state)).count();
+                let active_count = tasks
+                    .iter()
+                    .filter(|(id, state)| active(**state) && !held.contains(*id))
+                    .count();
                 let mut candidates = Vec::new();
                 let mut stalls = Vec::new();
                 let mut claimed_but_not_created = None;
@@ -892,7 +910,10 @@ impl PortfolioQueue {
                                 if let Some(state) = state {
                                     node.phase = Phase::Linked;
                                     node.task_state = Some(*state);
-                                    node.reason = None;
+                                    node.reason = (node.follows.is_none()
+                                        && active(*state)
+                                        && held.contains(&node.task_id))
+                                    .then(|| HELD_BY_A_QUESTION.into());
                                 } else if node.phase == Phase::Dispatching {
                                     claimed_but_not_created.get_or_insert((pi, ri, ni));
                                 } else if node.phase != Phase::Uncertain {
@@ -988,7 +1009,7 @@ impl PortfolioQueue {
                             node.waits_for = Some(behind);
                         } else if active_count >= record.max_active {
                             node.reason = Some("portfolio active-task limit reached".into());
-                        } else if active_count >= session_limit {
+                        } else if running >= session_limit {
                             node.reason = Some(format!(
                                 "waiting for a running task to finish: this machine runs {session_limit} session{} at once",
                                 if session_limit == 1 { "" } else { "s" }
