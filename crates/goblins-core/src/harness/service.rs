@@ -447,6 +447,7 @@ impl ChatService {
         let turn_encoded = serde_json::to_string(&turn)?;
         let chat_id = chat_id.to_owned();
         let turn_id = turn.record.id.clone();
+        let text = turn.record.text.clone();
         let ordinal = turns.len() as i64;
         self.store
             .call(move |connection, _| {
@@ -455,6 +456,7 @@ impl ChatService {
                     "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES(?1,?2,?3,?4)",
                     params![chat_id, turn_id, ordinal, turn_encoded],
                 )?;
+                crate::away::record_owner_turn(&tx, &chat_id, &turn_id, &text, now)?;
                 tx.execute(
                     "UPDATE harness_chats SET stored=?2 WHERE id=?1",
                     params![chat_id, chat_encoded],
@@ -831,7 +833,21 @@ impl ChatService {
         let active = turn.record.state == TurnState::Running
             && turn.cancel_operation.is_none()
             && !turn.interactive;
-        super::permission::answer(&turn.directory, turn_id, request_id, decision, active)
+        let is_new = super::permission::decision(&turn.directory, request_id)?.is_none();
+        let answered =
+            super::permission::answer(&turn.directory, turn_id, request_id, decision, active)?;
+        if is_new {
+            let act = crate::away::Act::AnsweredPermission {
+                chat_id: chat_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                request_id: request_id.to_owned(),
+                option_index: answered.option_index,
+            };
+            self.store
+                .call(move |db, clock| crate::away::record_act(db, &act, clock.now_ms()))
+                .await?;
+        }
+        Ok(answered)
     }
 
     pub async fn steer(

@@ -54,7 +54,7 @@ function goblinWithRole(name: string | undefined, kind: string): string | undefi
   return `${name} the ${ROLE_LABEL[role].toLowerCase()}`;
 }
 
-function byline(ranBy: string, commit: string | null): string {
+function byline(ranBy: string, commit: string | null | undefined): string {
   return commit ? `Run by ${ranBy} on commit ${commit.slice(0, COMMIT_LENGTH)}` : `Run by ${ranBy}`;
 }
 

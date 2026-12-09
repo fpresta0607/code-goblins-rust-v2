@@ -38,9 +38,11 @@ impl Clock for Ticking {
 enum Action {
     OwnerOn,
     OwnerOff,
-    OwnerSays,
+    OwnerSaysYes,
+    OwnerAsksForAway,
     CeoAtANewOwnerMessage,
-    CeoQuotesTheLastOwnerMessage,
+    CeoQuotesTheNewestOwnerMessage,
+    CeoQuotesAnOlderOwnerMessage,
     CeoWithoutAnOwnersMessage,
     ProposalArrives,
     CeoDecides,
@@ -52,12 +54,14 @@ enum Action {
     WholeStretchWithAHold,
 }
 
-const ACTIONS: [Action; 14] = [
+const ACTIONS: [Action; 16] = [
     Action::OwnerOn,
     Action::OwnerOff,
-    Action::OwnerSays,
+    Action::OwnerSaysYes,
+    Action::OwnerAsksForAway,
     Action::CeoAtANewOwnerMessage,
-    Action::CeoQuotesTheLastOwnerMessage,
+    Action::CeoQuotesTheNewestOwnerMessage,
+    Action::CeoQuotesAnOlderOwnerMessage,
     Action::CeoWithoutAnOwnersMessage,
     Action::ProposalArrives,
     Action::CeoDecides,
@@ -72,8 +76,25 @@ const ACTIONS: [Action; 14] = [
 #[derive(Clone, Debug)]
 struct Said {
     words: String,
+    is_naming_the_mode: bool,
     is_spent: bool,
     is_stale: bool,
+}
+
+fn may_ceo_switch(said: &[Said], quoted: &str, before: &Switch) -> bool {
+    let Some(newest) = said.last() else {
+        return false;
+    };
+    match before {
+        Switch::Off => {
+            newest.words == quoted
+                && newest.is_naming_the_mode
+                && !newest.is_spent
+                && !newest.is_stale
+        }
+        Switch::On { .. } => newest.words == quoted && !newest.is_spent && !newest.is_stale,
+        Switch::TurningOff { .. } | Switch::Unreadable { .. } => false,
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -252,12 +273,16 @@ impl World {
             .unwrap();
     }
 
-    fn owner_says(&self, said: &mut Vec<Said>) -> String {
-        let now = self.clock.load(Ordering::SeqCst);
-        let words = format!("Please flip Away, message {now}");
+    fn owner_says(&self, said: &mut Vec<Said>, is_naming_the_mode: bool) -> String {
+        let now = self.clock.fetch_add(1, Ordering::SeqCst);
+        let words = match is_naming_the_mode {
+            true => format!("Please flip Away, message {now}"),
+            false => "yes".to_owned(),
+        };
         self.says(&format!("owner-{now}"), &words);
         said.push(Said {
             words: words.clone(),
+            is_naming_the_mode,
             is_spent: false,
             is_stale: false,
         });
@@ -304,16 +329,24 @@ impl World {
             Action::OwnerOff => {
                 refused.push(self.away.turn_off(Requester::OwnerApi).await.is_err())
             }
-            Action::OwnerSays => {
-                self.owner_says(said);
+            Action::OwnerSaysYes => {
+                self.owner_says(said, false);
+            }
+            Action::OwnerAsksForAway => {
+                self.owner_says(said, true);
             }
             Action::CeoAtANewOwnerMessage => {
-                let words = self.owner_says(said);
+                let words = self.owner_says(said, true);
                 refused.push(self.ceo_quotes(format!("  {words}\n"), said).await);
             }
-            Action::CeoQuotesTheLastOwnerMessage => {
-                if let Some(last) = said.last() {
-                    refused.push(self.ceo_quotes(last.words.clone(), said).await);
+            Action::CeoQuotesTheNewestOwnerMessage => {
+                if let Some(newest) = said.last() {
+                    refused.push(self.ceo_quotes(newest.words.clone(), said).await);
+                }
+            }
+            Action::CeoQuotesAnOlderOwnerMessage => {
+                if let Some(older) = said.len().checked_sub(2).map(|index| &said[index]) {
+                    refused.push(self.ceo_quotes(older.words.clone(), said).await);
                 }
             }
             Action::CeoWithoutAnOwnersMessage => {
@@ -463,9 +496,9 @@ impl World {
         let mut spent = HashSet::new();
         for entry in entries {
             let entry: Value = serde_json::from_str(&entry).unwrap();
-            let by = match entry["to"].as_str().unwrap() {
-                "on" => &entry["stretch"]["turned_on_by"],
-                "turning_off" => &entry["ending"]["turned_off_by"],
+            let (by, mode_word) = match entry["to"].as_str().unwrap() {
+                "on" => (&entry["stretch"]["turned_on_by"], json!("away")),
+                "turning_off" => (&entry["ending"]["turned_off_by"], Value::Null),
                 "reset" => {
                     assert_eq!(
                         entry["ending"]["turned_off_by"]["by"], "owner_api",
@@ -488,6 +521,7 @@ impl World {
                 )
                 .unwrap();
             assert_eq!(by["owner_words"], text.as_str(), "{entry}");
+            assert_eq!(by["mode_word"], mode_word, "{entry}");
             assert!(spent.insert(turn.to_owned()), "{turn} switched Away twice");
         }
         let decided_unraised = count(
@@ -549,7 +583,8 @@ fn check(trace: &[Action], before: &Observation, refused: &[bool], after: &Obser
     }
     if matches!(
         action,
-        Action::OwnerSays
+        Action::OwnerSaysYes
+            | Action::OwnerAsksForAway
             | Action::CeoWithoutAnOwnersMessage
             | Action::CeoDecides
             | Action::CeoHolds
@@ -624,19 +659,28 @@ async fn every_sequence_of_switches_decisions_and_owner_acts_keeps_the_away_cont
             check(&next, &before, &refused, &after);
             world.check_switch_log();
             let may_switch = matches!(before.switch, Switch::Off | Switch::On { .. });
-            let quoted = said_before
-                .last()
-                .filter(|_| action == Action::CeoQuotesTheLastOwnerMessage);
+            let quoted = match action {
+                Action::CeoQuotesTheNewestOwnerMessage => said_before.last(),
+                Action::CeoQuotesAnOlderOwnerMessage => said_before
+                    .len()
+                    .checked_sub(2)
+                    .map(|index| &said_before[index]),
+                _ => None,
+            };
+            let is_quoting = matches!(
+                action,
+                Action::CeoQuotesTheNewestOwnerMessage | Action::CeoQuotesAnOlderOwnerMessage
+            );
             match (action, quoted) {
                 (Action::CeoAtANewOwnerMessage, _) => {
                     assert_eq!(refused, [!may_switch], "{next:?}")
                 }
-                (Action::CeoQuotesTheLastOwnerMessage, Some(last)) => assert_eq!(
+                (_, Some(quoted)) => assert_eq!(
                     refused,
-                    [!(may_switch && !last.is_spent && !last.is_stale)],
+                    [!may_ceo_switch(&said_before, &quoted.words, &before.switch)],
                     "{next:?} {said_before:?}"
                 ),
-                (Action::CeoQuotesTheLastOwnerMessage, None) => assert!(refused.is_empty()),
+                (_, None) if is_quoting => assert!(refused.is_empty()),
                 _ => {}
             }
             if after.switches > before.switches {
@@ -645,16 +689,39 @@ async fn every_sequence_of_switches_decisions_and_owner_acts_keeps_the_away_cont
                 }
             }
             checked += 1;
-            explored.insert(match (&before.switch, quoted) {
-                (Switch::Off | Switch::On { .. }, Some(last))
-                    if last.is_stale && !last.is_spent =>
+            let newest = said_before.last();
+            explored.insert(match (&before.switch, action, quoted, newest) {
+                (Switch::Off, Action::CeoQuotesTheNewestOwnerMessage, Some(quoted), _)
+                    if !quoted.is_naming_the_mode && !quoted.is_spent && !quoted.is_stale =>
+                {
+                    "a fresh yes that must not turn Away on"
+                }
+                (Switch::On { .. }, Action::CeoQuotesTheNewestOwnerMessage, Some(quoted), _)
+                    if !quoted.is_naming_the_mode && !quoted.is_spent && !quoted.is_stale =>
+                {
+                    "a fresh yes that turns Away off"
+                }
+                (
+                    Switch::Off | Switch::On { .. },
+                    Action::CeoQuotesAnOlderOwnerMessage,
+                    Some(quoted),
+                    Some(newest),
+                ) if quoted.words != newest.words && !quoted.is_spent && !quoted.is_stale => {
+                    "a fresh owner message that is not the newest"
+                }
+                (Switch::Off | Switch::On { .. }, _, Some(quoted), _)
+                    if quoted.is_stale && !quoted.is_spent =>
                 {
                     "an unused owner message from before the last switch"
                 }
-                (Switch::Off | Switch::On { .. }, Some(last)) if last.is_spent => {
+                (Switch::Off | Switch::On { .. }, _, Some(quoted), _) if quoted.is_spent => {
                     "an owner message that already switched"
                 }
-                (Switch::Off | Switch::On { .. }, Some(_)) => "a fresh owner message",
+                (Switch::Off, Action::CeoQuotesTheNewestOwnerMessage, Some(quoted), _)
+                    if quoted.is_naming_the_mode =>
+                {
+                    "a fresh owner message naming the mode"
+                }
                 _ => "",
             });
             explored.insert(match (&before.switch, action) {
@@ -695,7 +762,10 @@ async fn every_sequence_of_switches_decisions_and_owner_acts_keeps_the_away_cont
         "the same hold in a later stretch",
         "an unused owner message from before the last switch",
         "an owner message that already switched",
-        "a fresh owner message",
+        "a fresh yes that must not turn Away on",
+        "a fresh yes that turns Away off",
+        "a fresh owner message that is not the newest",
+        "a fresh owner message naming the mode",
     ] {
         assert!(explored.contains(case), "never explored {case}");
     }
@@ -714,6 +784,7 @@ fn the_transition_function_keeps_its_rules_over_every_sequence() {
         chat_id: "ceo".into(),
         turn_id: "owner-1".into(),
         owner_words: "turn Away on".into(),
+        mode_word: Some("away".into()),
     };
     let events = [
         Event::TurnOn(Switcher::OwnerApi),
@@ -804,6 +875,7 @@ fn a_switch_that_cannot_be_read_never_reads_as_off() {
         "{\"state\":\"sideways\"}",
         "{\"state\":\"on\",\"stretch\":{\"id\":\" \",\"since_ms\":1,\"turned_on_by\":{\"by\":\"owner_api\"}}}",
         "{\"state\":\"on\",\"stretch\":{\"id\":\"s\",\"since_ms\":1,\"turned_on_by\":{\"by\":\"ceo_at_owners_message\",\"chat_id\":\"ceo\",\"turn_id\":\"t\",\"owner_words\":\"two  spaces\"}}}",
+        "{\"state\":\"on\",\"stretch\":{\"id\":\"s\",\"since_ms\":1,\"turned_on_by\":{\"by\":\"ceo_at_owners_message\",\"chat_id\":\"ceo\",\"turn_id\":\"t\",\"owner_words\":\"yes\",\"mode_word\":\"away\"}}}",
     ] {
         let switch = Switch::decode(stored);
 

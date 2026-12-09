@@ -213,6 +213,7 @@ try {
   assert.equal(posts("/chats/pip-chat/queue").length, 2);
   assert.equal(posts("/steer").length, 1, "without live steering the key sends through the queue");
 
+  fileReads.length = 0;
   await pipField.fill("Look at @ma");
   await expect(files.getByRole("option")).toHaveText([/^main\.rs\s*src$/]);
   await expect(pipField).toHaveAttribute("aria-expanded", "true");
@@ -245,8 +246,43 @@ try {
   await review("mention-unserved");
   await pipField.fill("");
 
+  fixture.isServingFiles = true;
+  pipChat.name = "Pip";
+  const goblins = page.getByRole("listbox", { name: "Goblins", exact: true });
+  await expect(crew.getByRole("button", { name: /^Login tests/ })).toContainText("Pip");
+  await dockField.fill("Ask @");
+  await expect(goblins.getByRole("option")).toHaveText([/^Pip\s*Login tests$/]);
+  await expect(goblins.getByRole("option").locator("img")).toHaveCount(1);
+  await expect(files.getByRole("option")).toHaveCount(4);
+  const [goblinList, fileList] = [await goblins.boundingBox(), await files.boundingBox()];
+  assert.ok(goblinList.y + goblinList.height <= fileList.y, "the goblins sit above the files");
+  await expect(dockField).toHaveAttribute("aria-controls", /^\S+ \S+$/);
+  await expect(goblins.getByRole("option", { selected: true })).toContainText("Pip");
+  await page.mouse.move(0, 0);
+  await review("goblin-mentions");
+  await dockField.press("Control+End");
+  await expect(goblins.getByRole("option")).toHaveCount(1);
+  await dockField.press("ArrowDown");
+  await expect(files.getByRole("option", { selected: true })).toHaveCount(1);
+  await expect(goblins.getByRole("option", { selected: true })).toHaveCount(0);
+  await dockField.press("ArrowUp");
+  await dockField.press("Enter");
+  await expect(dockField).toHaveValue("Ask @Pip ");
+  await expect(page.locator("[data-feature='mention-menu']")).toHaveCount(0);
+  await dockField.pressSequentially("to rerun @lo");
+  await expect(goblins.getByRole("option")).toHaveText([/^Pip\s*Login tests$/]);
+  await dockField.press("Backspace");
+  await dockField.press("Backspace");
+  await dockField.pressSequentially("zzz");
+  await ceo.getByText("No matching files", { exact: true }).waitFor();
+  await expect(goblins).toHaveCount(0);
+  await dockField.fill("Ask @Pip to rerun the suite");
+  await dockField.press("Enter");
+  await ceo.getByText("Ask @Pip to rerun the suite").first().waitFor();
+  assert.equal(posts("/chats/ceo-chat/queue").at(-1).body.text, "Ask @Pip to rerun the suite", "a goblin mention reaches the CEO as the goblin's name in the text");
+
   assert.deepEqual(errors, []);
-  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, send now through live steering, and file mentions, in both themes at desktop and phone width.");
+  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, send now through live steering, and file and goblin mentions, in both themes at desktop and phone width.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

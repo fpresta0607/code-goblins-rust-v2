@@ -303,6 +303,18 @@
   background: var(--wall-tile);
 }
 
+@utility tile-focus {
+  &:focus-visible {
+    outline-offset: -2px;
+  }
+}
+
+@utility tile-drop {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+  background: var(--color-tint);
+}
+
 @utility composer-hero {
   border-color: transparent;
   background:
@@ -492,6 +504,10 @@
 
 @utility grid-route {
   grid-template-columns: minmax(0, 1fr) var(--route-width);
+}
+
+@utility grid-two-pane {
+  grid-template-columns: var(--pane-list-width) minmax(0, 1fr);
 }
 
 @utility grid-chat {

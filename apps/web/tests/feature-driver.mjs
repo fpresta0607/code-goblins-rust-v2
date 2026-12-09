@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
@@ -6,6 +8,50 @@ import { awayStretch, createFixtureController, isUnservedRoute, origin, sampleAw
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
+export const QUEST_PROJECT = "task-login-fix";
+export const QUEST_HEAD = "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20";
+const QUEST_CHAT = "fix-chat";
+const PICTURE = readFileSync(new URL("../src/assets/roster/brand/app-icon-192.png", import.meta.url));
+const SESSION_SOURCE = [
+  "use crate::auth::token::Token;",
+  "",
+  "pub struct Session {",
+  "    token: Token,",
+  "    refresh_at: u64,",
+  "}",
+  "",
+  "impl Session {",
+  "    pub fn new(token: Token) -> Self {",
+  "        let refresh_at = token.expiry().saturating_sub(60);",
+  "        Self { token, refresh_at }",
+  "    }",
+  "}",
+  "",
+].join("\n");
+const QUEST_DIFF = [
+  "diff --git a/src/auth/session.rs b/src/auth/session.rs",
+  "index 1111111..2222222 100644",
+  "--- a/src/auth/session.rs",
+  "+++ b/src/auth/session.rs",
+  "@@ -7,6 +7,7 @@ pub struct Session {",
+  " impl Session {",
+  "     pub fn new(token: Token) -> Self {",
+  "-        let refresh_at = token.expiry();",
+  "+        let refresh_at = token.expiry().saturating_sub(60);",
+  "+        tracing::debug!(refresh_at, \"session refresh scheduled\");",
+  "         Self { token, refresh_at }",
+  "     }",
+  " }",
+  "diff --git a/src/legacy.rs b/src/legacy.rs",
+  "deleted file mode 100644",
+  "index 3333333..0000000",
+  "--- a/src/legacy.rs",
+  "+++ /dev/null",
+  "@@ -1,2 +0,0 @@",
+  "-pub fn old_refresh() {}",
+  "-pub fn old_expiry() {}",
+  "",
+].join("\n");
 
 const AWAY_FOR_MS = (3 * 60 + 12) * 60_000;
 
@@ -162,6 +208,72 @@ function addConnectors(fixture) {
   fixture.approvals.push({ operation_id: "approval-search", project_id: "atlas", server_id: "github", tool: "search_issues", state: "awaiting_approval", arguments: { query: "login" }, created_at_ms: Date.now() });
 }
 
+export function addProjectFiles(fixture) {
+  fixture.projectFiles.set("atlas", [
+    "README.md",
+    "Cargo.toml",
+    "src/main.rs",
+    "src/auth/session.rs",
+    "src/auth/expiry.rs",
+    "docs/diagram.png",
+    "docs/manual.pdf",
+    "logs/build.log",
+  ]);
+  fixture.fileContents.set("src/auth/session.rs", SESSION_SOURCE);
+  fixture.fileRefusals.set("logs/build.log", "file exceeds the preview size limit");
+  fixture.pictures.set("docs/diagram.png", PICTURE);
+}
+
+export function addPictureToStream(fixture, turnId) {
+  const widget = { version: 1, kind: "image", title: "Login flow", path: "docs/diagram.png", sha256: createHash("sha256").update(PICTURE).digest("hex") };
+  fixture.turnEvents.get(turnId).push(row({ id: turnId }, 2, "message", `The login flow is drawn here.\n\n\`\`\`goblin-ui\n${JSON.stringify(widget)}\n\`\`\``));
+}
+
+export function addQuestWork(fixture) {
+  fixture.projects.push({ id: QUEST_PROJECT, name: "Login timeout fix", cwd: "/worktrees/task-login-fix", created_at_ms: 0 });
+  const turn = { id: "fix-turn", session_id: "fix-session", state: "completed", text: "Fix the login timeout.", created_at_ms: 5, updated_at_ms: 6 };
+  fixture.chats.push({ id: QUEST_CHAT, name: "Pip", title: "Login timeout fix", kind: "codex", cwd: "/worktrees/task-login-fix", model: null, created_at_ms: 5, updated_at_ms: 6, turns: [turn], takeovers: [] });
+  fixture.turnEvents.set(turn.id, []);
+  fixture.tasks.push({
+    id: "login-fix",
+    project_id: "atlas",
+    title: "Login timeout fix",
+    state: "reviewing",
+    worktree: null,
+    worktree_project_id: QUEST_PROJECT,
+    steps: [{ id: "build", kind: "implement", state: "completed", chat_id: QUEST_CHAT }],
+    repairs_used: 0,
+    repairs_by_signature: {},
+    freshness_restarts: 0,
+    cleanup: "retained",
+    created_at_ms: 9,
+    updated_at_ms: 10,
+  });
+  fixture.changes.set(QUEST_PROJECT, { head: QUEST_HEAD, branch: null, summary: " M src/auth/session.rs\n?? src/auth/refresh.rs\n D src/legacy.rs\n", diff: QUEST_DIFF, truncated: false });
+  fixture.fileContents.set("src/auth/refresh.rs", "pub fn refresh_before(expiry: u64) -> u64 {\n    expiry.saturating_sub(60)\n}\n");
+  fixture.gates.push({
+    id: "verify-login",
+    project_id: QUEST_PROJECT,
+    session_id: "format-check",
+    status: "passed",
+    command: ["cargo", "test"],
+    verified_fingerprint: "tree-login",
+    head: QUEST_HEAD,
+    environment_digest: "local-default-v1",
+    error: null,
+    created_at_ms: 1,
+    updated_at_ms: 2,
+  });
+}
+
+export function addQuestHistory(fixture) {
+  fixture.history.set(QUEST_PROJECT, [
+    { id: QUEST_HEAD, subject: "Read the token expiry once", author: "goblins-bot", chat_id: QUEST_CHAT, committed_at_ms: Date.now() - 2 * 3_600_000 },
+    { id: "9c1e44b0a7d2f5e8c3b6a9d0e1f2a3b4c5d6e7f8", subject: "Start the login timeout fix", author: "Moss", committed_at_ms: Date.now() - 26 * 3_600_000 },
+  ]);
+  fixture.commitDiffs.set(QUEST_HEAD, ["diff --git a/src/auth/token.rs b/src/auth/token.rs", "--- a/src/auth/token.rs", "+++ b/src/auth/token.rs", "@@ -3,2 +3,2 @@", " pub fn expiry(token: &Token) -> u64 {", "-    token.claims().exp", "+    token.expiry"].join("\n"));
+}
+
 const FIXTURE_STATES = {
   "first-run": (fixture) => {
     fixture.agents = {
@@ -253,6 +365,16 @@ const FIXTURE_STATES = {
     fixture.away.awayForMs = AWAY_FOR_MS;
     fixture.away.save(awayStretch("away-1", Date.now() - AWAY_FOR_MS), false);
   },
+  files: (fixture) => {
+    const ceo = addCeo(fixture);
+    addProjectFiles(fixture);
+    addPictureToStream(fixture, ceo.turns[0].id);
+  },
+  git: (fixture) => {
+    addCeo(fixture);
+    addQuestWork(fixture);
+    addQuestHistory(fixture);
+  },
 };
 
 export function fixtureFor(state) {
@@ -275,6 +397,14 @@ async function perform(page, step) {
     await page.getByRole("textbox", { name: step.field, exact: true }).fill(step.text);
     return;
   }
+  if (step.kind === "drag") {
+    const title = await page.getByRole("region", { name: step.tile, exact: true }).locator("header").getByRole("heading", { name: step.tile, exact: true }).boundingBox();
+    const over = await page.getByRole("region", { name: step.over, exact: true }).boundingBox();
+    await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(over.x + over.width / 2, over.y + over.height / 2, { steps: 8 });
+    return;
+  }
   const scope = step.within ? page.locator(`[data-feature="${step.within}"]`) : page;
   const name = step.isNamePrefix ? new RegExp(`^${escapeForPattern(step.name)}`) : step.name;
   await scope.getByRole(step.role, { name, exact: true }).click();
@@ -283,6 +413,7 @@ async function perform(page, step) {
 function describe(step) {
   if (step.kind === "open") return `opening ${step.address}`;
   if (step.kind === "type") return `typing ${step.text} into ${step.field}`;
+  if (step.kind === "drag") return `dragging ${step.tile} over ${step.over}`;
   return `pressing the ${step.role} ${step.name}${step.within ? ` in ${step.within}` : ""}`;
 }
 
@@ -336,7 +467,7 @@ export async function driveFeature(browser, id, { theme, width, out }) {
     if (feature.state !== null) await page.waitForFunction(hasLoaded);
     report.reached = true;
     activity = "running the design checks";
-    await page.mouse.move(0, 0);
+    if (steps.at(-1)?.kind !== "drag") await page.mouse.move(0, 0);
     await settle(page);
     report.checks = await page.evaluate(inspectUi);
   } catch (error) {

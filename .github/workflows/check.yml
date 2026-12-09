@@ -32,10 +32,12 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
       - name: Install pinned web dependencies
         run: npm --prefix apps/web ci --include=dev
-      - name: Isolated keyring test dependencies
+      - name: Keyring and sandbox test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --unshare-pid --ro-bind / / /bin/true
       - name: Locked source checks
         run: sh scripts/check.sh
       - name: Browser fixture qualification

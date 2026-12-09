@@ -9,7 +9,7 @@ import { useChatSession } from "../use-chat-session";
 import { useMentionFiles } from "../use-mention-files";
 import { useSlashMenu } from "../use-slash-menu";
 import { CrewDetail } from "./crew-detail";
-import { memberForChat, nameOrRole } from "./crew-model";
+import { memberForChat, mentionGoblins, nameOrRole } from "./crew-model";
 import { QueuedRow } from "./queued-row";
 import { SessionStream } from "./session-stream";
 import { useShell } from "./shell-context";
@@ -18,12 +18,12 @@ import { TileFrame } from "./tile-frame";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
 export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string }) {
-  const { api, token, projects, chats, crewSources, drafts, intents, isFresh, refresh, isPhone, away, openUsage } = useShell();
+  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, away, openUsage } = useShell();
   const chat = chats.find((candidate) => candidate.id === chatId);
   const member = memberForChat(chatId, crewSources);
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
-  const mention = useMentionFiles(token, projectOfChat(chat, projects), session.draft);
+  const mention = { ...useMentionFiles(token, projectOfChat(chat, projects), session.draft), goblins: mentionGoblins(crew) };
 
   if (!chat || !member) {
     return (

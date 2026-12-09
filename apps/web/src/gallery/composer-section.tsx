@@ -1,5 +1,6 @@
 import { Composer } from "../ui/composer";
 import type { ComposerMode } from "../ui/composer-mode";
+import type { MentionGoblin } from "../ui/goblin-mentions";
 import { ready, type Loadable } from "../ui/loadable";
 import { ComposerFixture } from "./composer-fixture";
 import { SLASH_COMMANDS } from "./card-fixtures";
@@ -10,6 +11,10 @@ import { GallerySection } from "./gallery-section";
 const UNSWITCHED_MODES: readonly ComposerMode[] = ["checking", "saving", "unreadable", "unknown"];
 
 const PROJECT_FILES: readonly string[] = ["README.md", "Cargo.toml", "src/main.rs", "src/auth/session.rs", "docs/release-checklist.md"];
+const GOBLINS_IN_PLAY: readonly MentionGoblin[] = [
+  { chatId: "pip-chat", name: "Pip", quest: "Login tests", persona: "builder" },
+  { chatId: "moss-chat", name: "Moss", quest: "Review the login fix", persona: "reviewer" },
+];
 
 const FILE_LIST_STATES: readonly { draft: string; files: Loadable<readonly string[]> }[] = [
   { draft: "@", files: { status: "loading" } },
@@ -63,6 +68,11 @@ export function ComposerSection() {
       <GalleryGroup title="Typing an at sign lists the project's files, filtered as you type">
         <div className="grid max-w-composer gap-4 pt-slash-menu">
           <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="Look at @" files={ready(PROJECT_FILES)} />
+        </div>
+      </GalleryGroup>
+      <GalleryGroup title="The goblins in play come first, by name with their quest and portrait, then the files">
+        <div className="grid max-w-composer gap-4 pt-slash-menu">
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="Ask @" files={ready(PROJECT_FILES)} goblins={GOBLINS_IN_PLAY} />
         </div>
       </GalleryGroup>
       <GalleryGroup title="The file list while it loads, when nothing matches, when the engine does not serve it, and when the read failed">

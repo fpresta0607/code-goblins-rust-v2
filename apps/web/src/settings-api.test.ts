@@ -206,7 +206,6 @@ const REFUSED_QUEST_CHECKS: readonly { name: string; report: unknown }[] = [
   { name: "a stage that waits for a stage the quest does not have", report: stagesOf([PLAN_STAGE, { ...BUILD_STAGE, depends_on: ["design"] }]) },
   { name: "a stage listed twice", report: stagesOf([PLAN_STAGE, { ...PLAN_STAGE, depends_on: ["plan"] }]) },
   { name: "a passed check with no evidence", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, evidence: undefined }] }]) },
-  { name: "a failed check with no commit", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, result: "failed", commit: undefined }] }]) },
   { name: "a commit that is not a commit hash", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, commit: "main" }] }]) },
   { name: "a check result the screen does not know", report: stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, result: "skipped" }] }]) },
   { name: "a checking tier the screen does not know", report: { ...questFixtures.QUEST_CHECKS, tier: "light" } },
@@ -259,6 +258,15 @@ test("a gate receipt with a status the engine does not write is refused", () => 
 
 test("a rule count below zero is refused", () => {
   assert.equal(projectRuleSchema.safeParse({ ...questFixtures.RULES[0], previous_count: -1 }).success, false);
+});
+
+test("a rule with no count before it is read", () => {
+  assert.equal(projectRuleSchema.parse({ ...questFixtures.RULES[0], previous_count: null }).previous_count, null);
+});
+
+test("a check run on work that is not committed yet is read without a commit", () => {
+  const [check] = questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, commit: undefined }] }])).stages[0].checks;
+  assert.equal(check.result === "passed" ? check.commit : "not passed", undefined);
 });
 
 test("an endpoint the engine does not serve yet fails as a 404", async () => {

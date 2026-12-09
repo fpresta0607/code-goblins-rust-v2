@@ -57,7 +57,10 @@ const ID_CASES: readonly (readonly [string, boolean])[] = [
   ["terminal-screen", true],
   ["connection-detail", true],
   ["launcher-browser", false],
-  ["launcher-git", false],
+  ["launcher-git", true],
+  ["launcher-files", true],
+  ["git-diff", true],
+  ["file-view", true],
   ["toString", false],
   ["constructor", false],
 ];
