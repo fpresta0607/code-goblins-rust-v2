@@ -67,37 +67,71 @@ for (const status of [404, 409, 500]) {
   });
 }
 
-const NOTICE_CASES: readonly (readonly [string, unknown])[] = [
-  ['{"type":"ready","width":1280,"height":800}', { type: "ready", width: 1280, height: 800 }],
-  ['{"type":"page","address":"http://localhost:3000/login"}', { type: "page", address: "http://localhost:3000/login" }],
+const PIP_TAB = { id: "pip-1", owner: "goblin", chat_id: "pip-chat", title: "Sign in", address: "http://localhost:3000/login" };
+const MY_TAB = { id: "you-1", owner: "you", chat_id: null, title: "", address: "about:blank" };
+const PAGE = { type: "page", tab: "pip-1", address: "http://localhost:3000/login", can_back: true, can_forward: false, local: true, started_by_chat_id: "pip-chat" };
+const DRIVER = { type: "driver", tab: "pip-1", who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 };
+const tabsOf = (tabs: readonly unknown[], shown: string | null) => ({ type: "tabs", tabs, shown });
+const ownTabs = (count: number) => Array.from({ length: count }, (_, index) => ({ ...MY_TAB, id: `you-${index}` }));
+const goblinTabs = (count: number) => Array.from({ length: count }, (_, index) => ({ ...PIP_TAB, id: `pip-${index}` }));
+
+const NOTICE_CASES: readonly (readonly [string, unknown, unknown])[] = [
+  ["the page size", { type: "ready", width: 1280, height: 800 }, { type: "ready", width: 1280, height: 800 }],
+  ["a goblin's tab and one of yours", tabsOf([PIP_TAB, MY_TAB], "pip-1"), tabsOf([PIP_TAB, MY_TAB], "pip-1")],
+  ["no tabs", tabsOf([], null), tabsOf([], null)],
+  ["four tabs of yours and four goblin tabs", tabsOf([...ownTabs(4), ...goblinTabs(4)], "you-0"), tabsOf([...ownTabs(4), ...goblinTabs(4)], "you-0")],
+  ["a fifth tab of yours", tabsOf(ownTabs(5), "you-0"), null],
+  ["a fifth goblin tab", tabsOf(goblinTabs(5), "pip-0"), null],
+  ["two tabs with one id", tabsOf([PIP_TAB, { ...MY_TAB, id: "pip-1" }], "pip-1"), null],
+  ["a shown tab that is not listed", tabsOf([PIP_TAB], "pip-2"), null],
+  ["tabs with none shown", tabsOf([PIP_TAB], null), null],
+  ["a shown tab with no tabs", tabsOf([], "pip-1"), null],
+  ["a goblin tab that names no goblin", tabsOf([{ ...PIP_TAB, chat_id: null }], "pip-1"), null],
+  ["your tab that names a goblin", tabsOf([{ ...MY_TAB, chat_id: "pip-chat" }], "you-1"), null],
+  ["a tab owned by someone else", tabsOf([{ ...PIP_TAB, owner: "admin" }], "pip-1"), null],
+  ["a tab id with a slash", tabsOf([{ ...PIP_TAB, id: "../x" }], "../x"), null],
+  ["a tab with an unknown field", tabsOf([{ ...PIP_TAB, html: "<b>x</b>" }], "pip-1"), null],
+  ["a title of 256 characters", tabsOf([{ ...PIP_TAB, title: "t".repeat(256) }], "pip-1"), tabsOf([{ ...PIP_TAB, title: "t".repeat(256) }], "pip-1")],
+  ["a title of 257 characters", tabsOf([{ ...PIP_TAB, title: "t".repeat(257) }], "pip-1"), null],
+  ["a title with a line break", tabsOf([{ ...PIP_TAB, title: `Sign in${String.fromCharCode(10)}now` }], "pip-1"), null],
+  ["an address of 4097 characters", tabsOf([{ ...PIP_TAB, address: `http://localhost/${"a".repeat(4080)}` }], "pip-1"), null],
+  ["the page of a tab", PAGE, PAGE],
+  ["a page that is no site of this project", { ...PAGE, local: false, started_by_chat_id: null }, { ...PAGE, local: false, started_by_chat_id: null }],
+  ["a page that is not on this machine", { ...PAGE, address: "https://example.org/", local: null }, { ...PAGE, address: "https://example.org/", local: null }],
+  ["a page with no tab", { ...PAGE, tab: undefined }, null],
+  ["a page in the old shape", { type: "page", address: "http://localhost:3000/login" }, null],
+  ["a page whose address turns text around", { ...PAGE, address: `http://localhost:3000/${String.fromCharCode(0x202e)}nigol` }, null],
+  ["a page that may go back as text", { ...PAGE, can_back: "yes" }, null],
+  ["a page with an unknown field", { ...PAGE, frame: "<img src=x>" }, null],
+  ["a goblin at work in its tab", DRIVER, DRIVER],
+  ["you in control of a goblin's tab", { ...DRIVER, who: "owner", tool: null, refused: 2 }, { ...DRIVER, who: "owner", tool: null, refused: 2 }],
+  ["nobody at work in a tab", { ...DRIVER, who: "nobody", chat_id: null, tool: null }, { ...DRIVER, who: "nobody", chat_id: null, tool: null }],
+  ["a driver with no tab", { ...DRIVER, tab: undefined }, null],
+  ["a driver who is someone else", { ...DRIVER, who: "admin" }, null],
+  ["a driver with no refused count", { ...DRIVER, refused: undefined }, null],
+  ["a negative refused count", { ...DRIVER, refused: -1 }, null],
+  ["the browser closing", { type: "closed", reason: "the session ended" }, { type: "closed", reason: "the session ended" }],
   [
-    '{"type":"driver","who":"goblin","chat_id":"pip-chat","tool":"browser_click","refused":0}',
-    { type: "driver", who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 },
+    "an address the engine refuses",
+    { type: "refused", address: "file:///etc/hosts", reason: "Files do not open here" },
+    { type: "refused", address: "file:///etc/hosts", reason: "Files do not open here" },
   ],
-  ['{"type":"driver","who":"owner","chat_id":"pip-chat","tool":null,"refused":2}', { type: "driver", who: "owner", chat_id: "pip-chat", tool: null, refused: 2 }],
-  ['{"type":"driver","who":"nobody","chat_id":null,"tool":null,"refused":0}', { type: "driver", who: "nobody", chat_id: null, tool: null, refused: 0 }],
-  ['{"type":"closed","reason":"the session ended"}', { type: "closed", reason: "the session ended" }],
-  [
-    '{"type":"refused","address":"http://127.0.0.1:49000/","reason":"The engine\'s own address does not open here"}',
-    { type: "refused", address: "http://127.0.0.1:49000/", reason: "The engine's own address does not open here" },
-  ],
-  ['{"type":"refused","address":"http://127.0.0.1:9222/","reason":""}', null],
-  ['{"type":"refused","reason":"no"}', null],
-  ['{"type":"ready","width":0,"height":800}', null],
-  ['{"type":"ready","width":1.5,"height":800}', null],
-  ['{"type":"ready","width":20000,"height":800}', null],
-  ['{"type":"page","address":7}', null],
-  ['{"type":"driver","who":"admin","chat_id":null,"tool":null,"refused":0}', null],
-  ['{"type":"driver","who":"goblin","chat_id":"pip-chat","tool":"browser_click"}', null],
-  ['{"type":"driver","who":"owner","chat_id":null,"tool":null,"refused":-1}', null],
-  ['{"type":"closed"}', null],
-  ['{"type":"frame","data":"<img src=x>"}', null],
-  ["not json", null],
-  ["[]", null],
+  ["a refusal with no reason", { type: "refused", address: "http://127.0.0.1:9222/", reason: "" }, null],
+  ["a refusal with no address", { type: "refused", reason: "no" }, null],
+  ["a zero width page", { type: "ready", width: 0, height: 800 }, null],
+  ["a fractional width page", { type: "ready", width: 1.5, height: 800 }, null],
+  ["a page wider than 16384", { type: "ready", width: 20000, height: 800 }, null],
+  ["a closing with no reason", { type: "closed" }, null],
+  ["a frame sent as text", { type: "frame", data: "<img src=x>" }, null],
+  ["a list", [], null],
 ];
 
-for (const [text, expected] of NOTICE_CASES) {
-  test(`the message ${text} reads as ${JSON.stringify(expected)}`, () => {
-    assert.deepEqual(readNotice(text), expected);
+for (const [name, sent, expected] of NOTICE_CASES) {
+  test(`${name} reads as ${expected === null ? "nothing" : "itself"}`, () => {
+    assert.deepEqual(readNotice(JSON.stringify(sent)), expected);
   });
 }
+
+test("text that is not a message reads as nothing", () => {
+  assert.equal(readNotice("not json"), null);
+});

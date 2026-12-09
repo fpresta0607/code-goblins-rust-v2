@@ -115,6 +115,7 @@
   --spacing-diagram-min: var(--diagram-min-width);
   --spacing-crew-step: var(--crew-step-height);
   --spacing-browser-page: var(--browser-page-min-height);
+  --spacing-address: var(--address-min-width);
   --spacing-bars: var(--bars-width);
   --spacing-scene: var(--scene-height);
   --spacing-scene-tall: var(--scene-height-tall);
@@ -648,6 +649,10 @@
   & .goblin-quest-content {
     padding: 0;
   }
+}
+
+@utility grid-site-cards {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--site-card-width)), 1fr));
 }
 
 @layer components {
