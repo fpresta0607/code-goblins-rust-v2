@@ -822,6 +822,7 @@ impl TaskService {
                 self.save(&task, "task.progress").await?;
             }
         }
+        crate::overlap::pass(&self.store).await?;
         Ok(())
     }
 
@@ -1454,8 +1455,23 @@ impl TaskService {
             .len()
             .checked_sub(1)
             .context("active task has no durable stage")?;
+        if task.record.steps[index].state == TaskStepState::Pending
+            && let Some(hold) = crate::overlap::hold(&self.store, &task.record.id).await?
+        {
+            task.record.waiting_reason = Some(hold.reason);
+            return Ok(());
+        }
         match task.actions[index].clone() {
             Action::Chat { request, turn } => {
+                if task.record.steps[index].state == TaskStepState::Pending {
+                    crate::overlap::bind_session(
+                        &self.store,
+                        &request.id,
+                        &task.record.id,
+                        &task.record.project_id,
+                    )
+                    .await?;
+                }
                 let chat = self.chats.create(*request).await?; // Also validates immutable launch identity on recovery.
                 ensure!(
                     owns_every_turn(task, &chat),
@@ -1477,6 +1493,24 @@ impl TaskService {
                         task.record.last_error=Some("agent turn failed or was cancelled; inspect its chat before continuing".into());
                     }
                     TurnState::Completed => {
+                        let worktree = self
+                            .projects
+                            .worktree_repo(
+                                task.record
+                                    .worktree
+                                    .as_ref()
+                                    .context("task worktree is missing")?,
+                            )
+                            .await?;
+                        crate::overlap::observe_boundary(
+                            &self.store,
+                            &worktree,
+                            &task.spec.base,
+                            &task.record.id,
+                            &task.record.project_id,
+                            &chat.id,
+                        )
+                        .await?;
                         if self
                             .bridge
                             .has_uncertain_operations(&task.record.worktree_project_id)
@@ -1776,6 +1810,16 @@ impl TaskService {
             text.push_str(NOTES_HINT);
             bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
         }
+        text.push_str(
+            &crate::overlap::digest(
+                &self.store,
+                &task.record.id,
+                &task.record.project_id,
+                &task.spec.tiering.touches,
+            )
+            .await?,
+        );
+        bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
         task.actions.push(Action::Chat {
             request: Box::new(request),
             turn: TurnRequest {
