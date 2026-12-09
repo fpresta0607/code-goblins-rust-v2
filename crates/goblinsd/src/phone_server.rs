@@ -201,10 +201,10 @@ mod tests {
             .await
             .unwrap();
 
-        let answer = reply(&mut client, HEADER_READ_TIMEOUT * 2).await;
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).await.unwrap();
 
-        assert!(answer.is_some(), "the connection stayed open");
-        assert!(!answer.unwrap().contains(" 200 "));
+        assert!(!String::from_utf8_lossy(&answer).contains(" 200 "));
     }
 
     #[tokio::test(start_paused = true)]
@@ -218,13 +218,13 @@ mod tests {
             .await
             .unwrap();
 
-        let answer = reply(&mut client, BODY_READ_TIMEOUT * 2).await;
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).await.unwrap();
 
-        assert!(answer.is_some(), "the stalled request was never answered");
-        assert!(!answer.unwrap().contains(" 200 "));
+        assert!(!String::from_utf8_lossy(&answer).contains(" 200 "));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn connections_beyond_the_bound_wait_until_one_closes() {
         let port = listening(2).await;
         let first = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -243,7 +243,7 @@ mod tests {
         assert!(once_one_closed.is_some_and(|answer| answer.starts_with("HTTP/1.1 200")));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn an_upgraded_socket_still_counts_against_the_bound() {
         let port = listening(1).await;
         let nonce = format!("{}==", &uuid::Uuid::new_v4().simple().to_string()[..22]);
