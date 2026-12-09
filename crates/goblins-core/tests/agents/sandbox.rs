@@ -439,3 +439,48 @@ async fn a_sandboxed_agent_builds_through_a_tool_store_and_never_sees_the_creden
     );
     assert!(fixture.agent_home("fixture-agent").join(".cargo").is_dir());
 }
+
+#[tokio::test]
+async fn the_engines_git_runs_no_diff_driver_that_an_agent_names_in_gitattributes() {
+    let fixture = Fixture::new().await;
+    let project = fixture.project();
+    fs::write(project.join("tracked.txt"), "first\n").unwrap();
+    git(&project, &["init", "-q"]);
+    git(&project, &["add", "tracked.txt"]);
+    git(&project, &["commit", "-q", "-m", "first"]);
+    let textconv = fixture.path("textconv-ran");
+    let external = fixture.path("external-diff-ran");
+    git(
+        &project,
+        &[
+            "config",
+            "diff.planted.textconv",
+            &format!("sh -c 'touch {}; cat \"$0\"'", textconv.display()),
+        ],
+    );
+    git(
+        &project,
+        &[
+            "config",
+            "diff.planted.command",
+            &format!("sh -c 'touch {}'", external.display()),
+        ],
+    );
+    fs::write(project.join(".gitattributes"), "* diff=planted\n").unwrap();
+    fs::write(project.join("tracked.txt"), "changed by the agent\n").unwrap();
+    fixture
+        .projects
+        .register(goblins_core::projects::RegisterProject {
+            id: "drivers".into(),
+            name: "Drivers".into(),
+            cwd: project.clone(),
+        })
+        .await
+        .unwrap();
+
+    let changes = fixture.projects.changes("drivers").await;
+
+    assert!(changes.is_ok(), "{changes:?}");
+    assert!(!textconv.exists());
+    assert!(!external.exists());
+}

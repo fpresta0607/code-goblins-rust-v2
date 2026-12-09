@@ -573,12 +573,9 @@ impl GateService {
         self.assert_fresh(&record.project_id, &request.gate_id)
             .await?;
         let push = format!("{}:refs/heads/{branch}", record.head);
+        let mut pushing = Command::from(self.projects.repo(cwd).await?.git_command());
         let pushed = run_read(
-            Command::new("git")
-                .arg("-C")
-                .arg(cwd)
-                .args(["push", "--porcelain", "origin", &push])
-                .env("GIT_TERMINAL_PROMPT", "0"),
+            pushing.args(["push", "--porcelain", "origin", &push]),
             128 * 1024,
             Duration::from_secs(120),
         )

@@ -129,6 +129,8 @@ pub(crate) async fn changed_since(repo: &Repo, base: &str) -> Result<Changes> {
             "-z",
             "--no-abbrev",
             "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
             "--ignore-submodules=all",
             base,
             "--",
