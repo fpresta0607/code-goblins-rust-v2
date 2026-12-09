@@ -110,6 +110,14 @@ enum Command {
     Doctor,
     /// Show which dependencies are found, whether a CEO is assigned and how many projects exist.
     Setup,
+    #[command(about = "Open Home in the browser with a single-use launch code")]
+    Open {
+        #[arg(
+            long,
+            help = "Write the address with its launch code to standard output instead"
+        )]
+        print: bool,
+    },
     /// Register local projects, inspect files, and manage shared context.
     Project {
         #[command(subcommand)]
@@ -380,6 +388,20 @@ async fn main() -> Result<()> {
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
+        Command::Open { print } => {
+            let address = connection(&state_dir)?.address;
+            let minted = call(&state_dir, "POST", "/v2/launch-code", None).await?;
+            let code = minted["code"]
+                .as_str()
+                .context("controller gave no launch code")?;
+            let home = format!("http://{address}/#launch={code}");
+            if print {
+                println!("{home}");
+            } else {
+                goblins_core::child_process::open_in_browser(&home)
+                    .context("open Home in the browser")?;
+            }
+        }
         Command::Agent { command } => commands::agent(&state_dir, command).await?,
         Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Away { command } => commands::away(&state_dir, command).await?,

@@ -1,4 +1,19 @@
-use std::process::Command;
+use std::{
+    io,
+    process::{Command, Stdio},
+};
+use url::Url;
+
+const DESKTOP_SESSION: [&str; 8] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "DESKTOP_SESSION",
+    "WSL_DISTRO_NAME",
+    "WSL_INTEROP",
+];
 
 pub const BASE_ENVIRONMENT: [&str; 45] = [
     "PATH",
@@ -56,6 +71,42 @@ pub(crate) fn inherit(command: &mut Command, names: &[impl AsRef<str>]) {
     }
 }
 
+pub fn open_in_browser(address: &str) -> io::Result<()> {
+    let refused = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "only a local http address or an https address opens in the browser",
+        )
+    };
+    let address = Url::parse(address).map_err(|_| refused())?;
+    let allowed = match address.scheme() {
+        "https" => true,
+        "http" => matches!(address.host_str(), Some("127.0.0.1" | "localhost")),
+        _ => false,
+    };
+    if !allowed || !address.username().is_empty() || address.password().is_some() {
+        return Err(refused());
+    }
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut command = crate::agents::agent_process(opener);
+    inherit(&mut command, &DESKTOP_SESSION);
+    let opened = command
+        .arg(address.as_str())
+        .stdin(Stdio::null())
+        .status()?;
+    if opened.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{opener} could not open the address"
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +131,27 @@ mod tests {
         );
         assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
         assert!(!names.contains(&"CARGO_MANIFEST_DIR".to_owned()));
+    }
+
+    #[test]
+    fn only_a_local_http_address_or_an_https_address_opens_in_the_browser() {
+        for address in [
+            "",
+            "--help",
+            "127.0.0.1:4729",
+            "http://example.com/",
+            "http://127.0.0.2:4729/",
+            "http://0.0.0.0:4729/",
+            "http://[::1]:4729/",
+            "http://owner@127.0.0.1:4729/",
+            "https://owner:pin@example.com/",
+            "ftp://127.0.0.1/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            let refused = open_in_browser(address).unwrap_err();
+
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{address}");
+        }
     }
 }
