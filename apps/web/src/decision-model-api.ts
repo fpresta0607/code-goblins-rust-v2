@@ -267,7 +267,7 @@ export function createDecisionModelClient(token: string) {
     settings: async (signal?: AbortSignal) => readDecisionModel(await request("/decision-model", undefined, signal)),
     change: async (change: SettingsChange) => readDecisionModel(await request("/decision-model", change)),
     grant: async (revision: number, projectIds: readonly string[]) => readDecisionModel(await request("/decision-model/projects", { revision, project_ids: projectIds })),
-    setCeiling: async (ceiling: Ceiling | null) => readDecisionModel(await request("/decision-model/ceiling", { ceiling })),
+    setCeiling: async (revision: number, ceiling: Ceiling | null) => readDecisionModel(await request("/decision-model/ceiling", { ceiling, revision })),
     decisions: async (limit: number, signal?: AbortSignal) => readDecisions(await request(`/decision-model/decisions?limit=${limit}`, undefined, signal)),
     cards: async (signal?: AbortSignal) => readCards(await request("/decision-model/cards", undefined, signal)),
     applyCard: async (card: ModelCard) => readDecisionModel(await request(`/decision-model/cards/${segment(card.id)}/apply`, { digest: card.digest })),

@@ -220,7 +220,8 @@ function answerDecisionModel(model, method, parts, body, url) {
     return reply();
   }
   if (method === "POST" && path === "ceiling") {
-    assert.deepEqual(Object.keys(body), ["ceiling"], "a ceiling carries the ceiling alone");
+    assert.deepEqual(Object.keys(body).sort(), ["ceiling", "revision"], "a ceiling carries the ceiling and the revision it was set at");
+    if (body.revision !== settings.revision) return { status: 400, error: staleSettings(body.revision) };
     settleModel(settings, { ceiling: body.ceiling, ownChoice: ownChoiceOf(settings) });
     return reply();
   }

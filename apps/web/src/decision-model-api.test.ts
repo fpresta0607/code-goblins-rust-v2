@@ -228,8 +228,8 @@ const CHANGE = { revision: 7, enabled: false, provider_id: model.provider.id, mo
 const WRITES: readonly (readonly [string, (client: ReturnType<typeof createDecisionModelClient>) => Promise<unknown>, string, unknown])[] = [
   ["a change", (client) => client.change(CHANGE), "/v2/decision-model", CHANGE],
   ["a grant", (client) => client.grant(7, ["atlas", "ledger"]), "/v2/decision-model/projects", { revision: 7, project_ids: ["atlas", "ledger"] }],
-  ["a ceiling", (client) => client.setCeiling({ per_million: 2, currency: "USD" }), "/v2/decision-model/ceiling", { ceiling: { per_million: 2, currency: "USD" } }],
-  ["no ceiling", (client) => client.setCeiling(null), "/v2/decision-model/ceiling", { ceiling: null }],
+  ["a ceiling at the revision shown", (client) => client.setCeiling(7, { per_million: 2, currency: "USD" }), "/v2/decision-model/ceiling", { ceiling: { per_million: 2, currency: "USD" }, revision: 7 }],
+  ["no ceiling at the revision shown", (client) => client.setCeiling(7, null), "/v2/decision-model/ceiling", { ceiling: null, revision: 7 }],
   ["an apply", (client) => client.applyCard(CARD), "/v2/decision-model/cards/card-1/apply", { digest: DIGEST }],
   ["a decline", (client) => client.declineCard(CARD), "/v2/decision-model/cards/card-1/decline", { digest: DIGEST }],
 ];

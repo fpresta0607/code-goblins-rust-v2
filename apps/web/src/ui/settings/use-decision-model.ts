@@ -51,7 +51,7 @@ export function useDecisionModel(client: DecisionModelClient): DecisionModelStat
       onSetEnabled: (isEnabled) => write(`enabled:${isEnabled}`, (model) => client.change(settingsChange(model, { enabled: isEnabled }))),
       onChooseModel: (modelId) => write(`model:${modelId ?? ""}`, (model) => client.change(settingsChange(model, { model_id: modelId }))),
       onSetCap: (cap) => write(`cap:${cap}`, (model) => client.change(settingsChange(model, { daily_cap: cap }))),
-      onSetCeiling: (ceiling) => write(`ceiling:${ceiling?.per_million ?? ""}`, () => client.setCeiling(ceiling)),
+      onSetCeiling: (ceiling) => write(`ceiling:${ceiling?.per_million ?? ""}`, (model) => client.setCeiling(model.revision, ceiling)),
       onSetGranted: (projectId, isGranted) => write(`grant:${projectId}:${isGranted}`, (model) => client.grant(model.revision, grantedIds(model, projectId, isGranted))),
       onRetry: () => {
         reload();

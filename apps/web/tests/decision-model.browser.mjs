@@ -237,7 +237,7 @@ try {
   const lowered = change({ daily_cap: 50 });
   await sectionButton("Lower cap").click();
   await expect(section.getByText("14 of 50 calls", { exact: true })).toBeVisible();
-  const raisedCeiling = { ceiling: { per_million: 2, currency: "USD" } };
+  const raisedCeiling = { ceiling: { per_million: 2, currency: "USD" }, revision: settingsOf().revision };
   await sectionButton("Raise ceiling").click();
   await expect(section.getByText("2 USD ceiling", { exact: true })).toBeVisible();
   assert.deepEqual(writes().slice(sent), [
@@ -287,6 +287,17 @@ try {
   assert.deepEqual(writes().slice(sent), [{ path: "/v2/decision-model", body: { ...change({ daily_cap: 25 }), revision: shownRevision } }], "the refused change was the one shown");
   await sectionButton("Raise cap").click();
   await expect(section.getByText("14 of 50 calls", { exact: true })).toBeVisible();
+  await expect(section.getByRole("alert")).toHaveCount(0);
+
+  const ceilingRevision = settingsOf().revision;
+  settingsOf().revision += 2;
+  sent = writes().length;
+  await sectionButton("Lower ceiling").click();
+  await expect(section.getByRole("alert"), "a ceiling written at an old revision is refused like any other change").toHaveText(staleSettings(ceilingRevision));
+  assert.deepEqual(writes().slice(sent), [{ path: "/v2/decision-model/ceiling", body: { ceiling: { per_million: 1, currency: "USD" }, revision: ceilingRevision } }]);
+  await expect(section.getByText("2 USD ceiling", { exact: true }), "and changes nothing").toBeVisible();
+  await sectionButton("Lower ceiling").click();
+  await expect(section.getByText("1 USD ceiling", { exact: true })).toBeVisible();
   await expect(section.getByRole("alert")).toHaveCount(0);
 
   const unpriced = structuredClone(DECISION_MODEL);
