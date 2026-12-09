@@ -6,7 +6,7 @@ The sections below it are older checkpoints and are kept for history.
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed, with draft pull request 43 against `main`.
-Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 53 gates for v2.0 and the architecture decisions the owner approved.
+Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 64 gates for v2.0 since December 9 and the architecture decisions the owner approved.
 The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
 V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in `C:\Users\fpres\Code Goblins kept`.
 
@@ -74,7 +74,11 @@ His Linux keyring stays installed and unused: it holds one item that could not b
 He also wrote "Make sure we have all the other remaining work that needs to be done for the release completed today."
 He was told that every gate cannot close in a day: the day's target is the signed pre-release, the stable release as scoped is about a week of continuous work, and everything on the after 2.0 list is about three weeks.
 On the context layer he wrote "I don't think it should be a scope change to add Redis. I think we should have the best context layer to start out with." and "I think we should have all of this, buttoned up in the first release."
-He was asked which he wants in the first release, the current scope with the Redis context layer or everything on the after 2.0 list, and had not answered when this was written; nothing has moved between the two lists on those words.
+He was asked which he wants in the first release, the current scope with the Redis context layer or everything on the after 2.0 list, and answered "current scope plus redis context layer and mobile...distributed execution will be 2.1".
+The contract and `scripts/production-preflight.py` now hold 64 gates for 2.0: D02 to D06, D08 and D09 and H01 to H04 moved in with the acceptance text they had on December 6, their boxes open, and the two results recorded in the release line for D04 and D06 sit under section D.
+The orchestrator's reading, for him to overrule: Redis and the embedding model are used when present and never required, as he was told before he chose; and the items he did not name (the code editor, shared browser profiles, image editing, the delivery extras G03, G07, G08 and G10 to G14, local speech to text and the live multi-machine tests) stay after 2.0.
+He was told the estimate grows to about ten days of continuous work for the stable release, mobile needing a real phone in his hand.
+He also asked whether JEV is implemented for decision modeling: `decision_model.rs` holds it as an optional classifier, off by default, with a daily call cap, a confidence floor and the built-in rules as the fallback, and gates B06 and B07 are open for what is missing, which is the import of his V1 decide block, seven of V1's eleven classes, and a provider's address written in engine code.
 On goblins working in the same files he wrote that "being smart about the exact line or places that you're working" is what a private product does and that "we can have a similar approach with our context layer that we can share if we design correctly".
 The orchestrator's reading, for him to overrule: the edit record keeps the lines changed against the base and not only the paths, two goblins in separate sections of one file both continue, the wake is for overlapping lines or a test merge in conflict, and a session's digest and a read tool say who has pending changes where.
 The contract's sentences under A say so, and the assignment and overlap worker on `worktree-agent-ad8d25ee1634ccc18` was told.

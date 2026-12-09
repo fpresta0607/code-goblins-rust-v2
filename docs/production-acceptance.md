@@ -4,7 +4,8 @@ Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
 On December 9 he narrowed two requirements for the 2.0 release: which agents must pass a live qualification, under B02, and when the macOS installer joins the stable release, under H05.
-The December 6 list had 79 gates; 53 of them are required for v2.0 and 26 are deferred until after the release.
+The same day he moved the Redis context layer (D02 to D06, D08 and D09) and mobile (H01 to H04) into 2.0, and named distributed execution for 2.1.
+The December 6 list had 79 gates; 64 of them are required for v2.0 and 15 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -73,7 +74,8 @@ Until the server emits tool, permission and sub-agent events over AG-UI, the tur
 A2UI describes the components the CEO generates, within an allowlisted Goblins catalog.
 In 2.0 each machine runs its own controller with its own state.
 Git and the project's host are the only layer an owner's machines share: branches, pull requests and issues.
-Running a task on a paired worker, and keeping two controllers in step, are after 2.0.
+Running a task on a paired worker, and keeping two controllers in step, are for 2.1.
+A paired phone is a client of the owner's controller in 2.0.
 Everything runs on the owner's machine, and Goblins starts no cloud machine.
 On Windows the engine and every agent run inside WSL2, the one virtual machine involved, which Windows provides and the app prepares on its first launch.
 Reviewers, and agents run through ACP, run inside a file sandbox that is read-only or limited to the project: Bubblewrap on Linux, and Apple's built-in sandbox with the same two modes on macOS.
@@ -95,7 +97,7 @@ The owner holds the update signing key, and it is exposed only to a protected re
 Windows builds are signed with V1's signing setup under a V2 identity, and Mac builds are signed and notarised under SIQstack's Apple Developer account.
 The owner places signing and notarisation credentials in the protected release environment himself; no agent reads or handles them.
 `DESIGN.md` is the single design authority.
-Redis and embeddings are optional, deferred until after 2.0, and must fall back to local full-text search.
+Redis and local embeddings are the context layer of 2.0: they are used when present and never required, and local full-text search serves whenever they are absent.
 Delivery inside Goblins goes only through its own gate, which follows V1's no-mistakes delivery policy.
 Goblins does not install, call or hand a goblin the no-mistakes program or skill, so a second gate cannot act on the same work.
 Do not build another terminal multiplexer, protocol, browser engine, or model engine.
@@ -246,14 +248,29 @@ V1 chat parity: tool calls as rows with the tool's logo and edit diffs, thinking
 ### D. Memory and shared context
 
 - [ ] D01 Import V1 rulings, memory files and startup catalog.
+- [ ] D02 Warm/cold retrieval with exact source provenance.
+- [ ] D03 Redis 8 HNSW vector index and shared cache.
+- [ ] D04 Local embedding provider with configurable model.
+- [ ] D05 Project, revision and embedding-model isolation.
+- [ ] D06 Hybrid keyword and semantic retrieval.
 - [ ] D07 Context budgets, stow and compaction recovery.
+- [ ] D08 Cache expiration, eviction and SQLite fallback.
+- [ ] D09 Memory health, hit rates and latency diagnostics.
 
 Acceptance: migrate a copied V1 home losslessly.
 Preserve original ruling bytes, project boundaries, retention and expiry, and pinned authority.
 Return only current authorized durable records.
 Project notes can be kept in an opt-in folder of the repository, so they travel between machines with Git.
 A note an agent wrote is marked as such, the number of notes per project is capped, and the owner is told when the prompt budget dropped any.
+Verify semantic recall and latency against a labeled corpus, with no external calls by default.
+Test cache miss, stale revision, changed embedding dimension, eviction, Redis down, poisoning and cross-project isolation.
+Test temporal state rollback, baseline and replay, same-project and portfolio observation boundaries, archive invalidation, and source-revision validation.
+Require live Redis 8 and multi-client latency and throughput qualification separately from inert cache fixtures.
+No approval and no writer lease is ever decided from the cache.
 Test single-machine operation without Redis.
+
+- Evidence D04 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1 with cloud disabled, all-minilm:22m pinned to SHA-256 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef, Redis 8.12.0 | Build a Git-snapshot semantic index through the configured loopback model and verify its reported model identity, digest and vector dimension | One pinned local embedding model and a synthetic repository | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
+- Evidence D06 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1, pinned all-minilm:22m, Redis 8.12.0 HNSW and SQLite FTS5 | Run keyword and hybrid searches against the same committed corpus and verify that a full keyword page retains its leading exact match and adds a relevant semantic-only document | Focused retrieval corpus and one pinned model, with broader recall and sustained-load qualification separate | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
 
 ### E. Desktop UI and development tools
 
@@ -365,8 +382,12 @@ Every task, branch and receipt records the installation that made it.
 - Evidence G02 | PASS | 620102de8e682ee442b528a274fbbb8d159409f0 | Ubuntu 24.04 x86_64 | Rust 1.95.0, pinned Herdr Core 0.1.23, two isolated Git projects and one controller concurrency slot | Start a real verification command, wait for the scheduler to report zero slots for a second project and verify that the queued command starts only after capacity is released | Local equipment with slot-based admission and bounded test commands | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47941593353/job/147056374620>
 - Evidence G05 | PASS | f85c511412866b1068c11bf0b91ef8c0555f5a5a | Ubuntu 24.04 x86_64 | Rust 1.95.0, pinned Herdr Core 0.1.23 executable and an isolated Git repository | Execute real verification commands and confirm the passing receipt binds the command, Git HEAD, worktree fingerprint and supplied environment digest, then verify that an edit during a successful command prevents a passing receipt | Local controller and Git operations with synthetic inputs | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47940578515/job/147052724605>
 
-### H. Installation and release
+### H. Mobile, installation and release
 
+- [ ] H01 Full mobile chat, terminal and browser interaction.
+- [ ] H02 Mobile code review and Command Center decisions.
+- [ ] H03 Private Tailscale access and device revocation.
+- [ ] H04 Push notifications and reconnect behavior.
 - [ ] H05 Linux and Windows/WSL2 installers in the stable release, with the macOS installer built and signed as a pre-release.
 - [ ] H06 Dependency and harness setup wizard.
 - [ ] H07 Signed update packages and verified rollback.
@@ -378,6 +399,7 @@ Every task, branch and receipt records the installation that made it.
 Acceptance: install on a clean machine for each platform the release is published for, then connect a real account and project.
 Crash and recover.
 Uninstall while preserving explicitly retained data and unlanded work.
+Pair a real phone over trusted HTTPS, raise a notification on it, refuse a revoked device, and reconnect without a decision recorded twice.
 A snapshot holds the whole state tree and restores on the same machine in a tested step; moving to another machine is a clone that gives the copy a new installation identity, new cache namespaces and new tokens.
 Every table has a version and ordered migrations, and an older build refuses a newer state.
 Finished tasks, sessions, journals and turn folders are archived on a schedule, so the controller's work per tick does not grow with history.
@@ -414,21 +436,12 @@ Harness and routing:
 Generative UI:
 - C10 Local speech-to-text and speech history.
 
-Memory:
-- D02 Warm/cold retrieval with exact source provenance.
-- D03 Redis 8 HNSW vector index and shared cache.
-- D04 Local embedding provider with configurable model.
-- D05 Project, revision and embedding-model isolation.
-- D06 Hybrid keyword and semantic retrieval.
-- D08 Cache expiration, eviction and SQLite fallback.
-- D09 Memory health, hit rates and latency diagnostics.
-
 Development tools:
 - E04 Code editor, syntax highlighting and LSP diagnostics.
 - E06 Shared agent/human browser profiles.
 - E09 Image editing.
 
-Distributed execution:
+Distributed execution, named for 2.1:
 - F01 Trusted machine pairing and host identity verification.
 - F02 Remote host capacity and resource monitoring.
 - F03 Authenticated worker dispatch with fenced leases.
@@ -453,11 +466,7 @@ Installation:
 - Live qualification of Codex and Gemini CLI, each when its account allows a run.
 - On Windows, the key of the encrypted key file held under the owner's Windows sign-in, so the file is protected while the machine is off.
 
-Mobile and updates:
-- H01 Full mobile chat, terminal and browser interaction.
-- H02 Mobile code review and Command Center decisions.
-- H03 Private Tailscale access and device revocation.
-- H04 Push notifications and reconnect behavior.
+Live tests:
 - H10 Live multi-machine, multi-provider and performance tests.
 
 ### Results already recorded for deferred items
@@ -465,8 +474,6 @@ Mobile and updates:
 These results are on commits in the release line and are kept for when the items are taken up.
 
 - Earlier result F01 and F02 | `6b3fee922467f0f66ceaa537e5ba9c7d6285175e` | Worker pairing and capacity admission, in the release line since the production candidate merge | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/39>
-- Evidence D04 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1 with cloud disabled, all-minilm:22m pinned to SHA-256 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef, Redis 8.12.0 | Build a Git-snapshot semantic index through the configured loopback model and verify its reported model identity, digest and vector dimension | One pinned local embedding model and a synthetic repository | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
-- Evidence D06 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1, pinned all-minilm:22m, Redis 8.12.0 HNSW and SQLite FTS5 | Run keyword and hybrid searches against the same committed corpus and verify that a full keyword page retains its leading exact match and adds a relevant semantic-only document | Focused retrieval corpus and one pinned model, with broader recall and sustained-load qualification separate | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
 
 ### Earlier results on commits outside the release line
 
