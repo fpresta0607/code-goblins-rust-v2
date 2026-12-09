@@ -1,0 +1,119 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createDraftStore, DRAFT_STORAGE_KEY, STORED_DRAFT_COUNT, STORED_DRAFT_LENGTH } from "./chat-drafts.ts";
+import { harmlessStorage, type PreferenceStorage } from "./shell/preferences.ts";
+
+function memoryStorage(initial: Record<string, string> = {}): PreferenceStorage & { stored: Map<string, string> } {
+  const stored = new Map(Object.entries(initial));
+  return { stored, getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => void stored.set(key, value) };
+}
+
+const storedDrafts = (storage: { stored: Map<string, string> }): unknown => JSON.parse(storage.stored.get(DRAFT_STORAGE_KEY) ?? "null");
+
+test("each conversation keeps its own draft", () => {
+  const store = createDraftStore(memoryStorage());
+  store.write("ceo", "Ship it");
+  store.write("pip", "Try again");
+  assert.equal(store.read("ceo"), "Ship it");
+  assert.equal(store.read("pip"), "Try again");
+  assert.equal(store.read("moss"), "");
+});
+
+test("a draft survives a reload on the same device", () => {
+  const storage = memoryStorage();
+  createDraftStore(storage).write("ceo", "Ship it\nafter the review");
+  const reloaded = createDraftStore(storage);
+  assert.equal(reloaded.read("ceo"), "Ship it\nafter the review");
+});
+
+test("a sent or cleared draft is removed from the device", () => {
+  const storage = memoryStorage();
+  const store = createDraftStore(storage);
+  store.write("ceo", "Ship it");
+  store.write("pip", "Try again");
+  store.write("ceo", "");
+  assert.equal(store.read("ceo"), "");
+  assert.deepEqual(storedDrafts(storage), [["pip", "Try again"]]);
+  assert.equal(createDraftStore(storage).read("ceo"), "");
+});
+
+test("past the count cap the draft written longest ago leaves the device but stays for this page", () => {
+  const storage = memoryStorage();
+  const store = createDraftStore(storage);
+  for (let index = 0; index <= STORED_DRAFT_COUNT; index += 1) store.write(`chat-${index}`, `draft ${index}`);
+  const reloaded = createDraftStore(storage);
+  assert.equal(reloaded.read("chat-0"), "");
+  assert.equal(reloaded.read("chat-1"), "draft 1");
+  assert.equal(reloaded.read(`chat-${STORED_DRAFT_COUNT}`), `draft ${STORED_DRAFT_COUNT}`);
+  assert.equal(store.read("chat-0"), "draft 0");
+});
+
+test("editing an older draft makes it the newest, so it outlasts the cap", () => {
+  const storage = memoryStorage();
+  const store = createDraftStore(storage);
+  for (let index = 0; index < STORED_DRAFT_COUNT; index += 1) store.write(`chat-${index}`, `draft ${index}`);
+  store.write("chat-0", "draft 0, edited");
+  store.write("newcomer", "hello");
+  const reloaded = createDraftStore(storage);
+  assert.equal(reloaded.read("chat-0"), "draft 0, edited");
+  assert.equal(reloaded.read("chat-1"), "");
+});
+
+test("past the length cap the device keeps the first characters and this page keeps all of them", () => {
+  const storage = memoryStorage();
+  const store = createDraftStore(storage);
+  const long = "a".repeat(STORED_DRAFT_LENGTH) + "tail";
+  store.write("ceo", long);
+  assert.equal(store.read("ceo"), long);
+  assert.equal(createDraftStore(storage).read("ceo"), "a".repeat(STORED_DRAFT_LENGTH));
+});
+
+test("drafts another page stored meanwhile are kept when this page writes", () => {
+  const storage = memoryStorage();
+  const thisPage = createDraftStore(storage);
+  const otherPage = createDraftStore(storage);
+  otherPage.write("pip", "From the other window");
+  thisPage.write("ceo", "From this window");
+  const reloaded = createDraftStore(storage);
+  assert.equal(reloaded.read("pip"), "From the other window");
+  assert.equal(reloaded.read("ceo"), "From this window");
+});
+
+const UNREADABLE_RECORDS: readonly (readonly [string, string])[] = [
+  ["text that is not JSON", "{not json"],
+  ["an object instead of a list", JSON.stringify({ ceo: "Ship it" })],
+  ["an entry that is not a pair", JSON.stringify([["ceo"]])],
+  ["an entry whose draft is not text", JSON.stringify([["ceo", 4]])],
+];
+
+for (const [name, record] of UNREADABLE_RECORDS) {
+  test(`a stored record holding ${name} opens with no drafts`, () => {
+    const store = createDraftStore(memoryStorage({ [DRAFT_STORAGE_KEY]: record }));
+    assert.equal(store.read("ceo"), "");
+    assert.doesNotThrow(() => store.write("ceo", "Ship it"));
+    assert.equal(store.read("ceo"), "Ship it");
+  });
+}
+
+test("a browser that refuses storage keeps drafts for this page only", () => {
+  const store = createDraftStore(
+    harmlessStorage(() => {
+      throw new DOMException("storage refused", "SecurityError");
+    }),
+  );
+  store.write("ceo", "Ship it");
+  assert.equal(store.read("ceo"), "Ship it");
+});
+
+test("subscribers hear every write until they unsubscribe", () => {
+  const store = createDraftStore(memoryStorage());
+  let calls = 0;
+  const unsubscribe = store.subscribe(() => {
+    calls += 1;
+  });
+  store.write("ceo", "a");
+  store.write("ceo", "ab");
+  unsubscribe();
+  store.write("ceo", "abc");
+  assert.equal(calls, 2);
+});

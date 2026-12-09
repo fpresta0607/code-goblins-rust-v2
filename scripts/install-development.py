@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Install signed development builds side by side; never restart an engine.
 
-Activation selects the binary for a future explicit launch. No state migration,
-service changes, downloads, native code-signing or running-job handoff occur.
+Activation selects the binary for a future explicit launch. The launch command
+rechecks that installed version and runs one foreground controller. No state
+migration, service changes, downloads, native code-signing or job handoff occur.
 """
 import argparse
 import contextlib
@@ -207,6 +208,32 @@ def status(root):
         return {**read_selection(root), "installed": sorted(p.name for p in (root / "versions").iterdir() if RELEASE.valid_commit(p.name) and p.is_dir() and not p.is_symlink()), "engine_changed": False}
 
 
+def launch_args(root, state_dir, hc, port=0, hc_session="goblins-v2", policy=None):
+    """Resolve and recheck the selected runtime; never switch or stop a daemon."""
+    require(state_dir.is_absolute() and state_dir != Path("/") and state_dir.resolve() == state_dir,
+            "state directory must be an absolute canonical path")
+    require(not state_dir.is_relative_to(root) and not root.is_relative_to(state_dir),
+            "state and installation directories must be disjoint")
+    require(hc.is_absolute() and hc.is_file() and os.access(hc, os.X_OK),
+            "provide the absolute path to the installed Herdr executable")
+    require(type(port) is int and 0 <= port <= 65535, "invalid loopback port")
+    with locked(root) as root:
+        selected = read_selection(root)["selected"]
+        require(RELEASE.valid_commit(selected), "select a verified installed version first")
+        version = root / "versions" / selected
+        require(version.is_dir() and not version.is_symlink(), "selected version not installed")
+        check_tree(version, selected)
+        binary = version / "bin/goblinsd"
+        require(os.access(binary, os.X_OK), "selected runtime is not executable")
+        argv = [str(binary), "--state-dir", str(state_dir), "serve",
+                "--hc", str(hc.resolve()), "--ui-dist", str(version / "web"),
+                "--listen", f"127.0.0.1:{port}", "--hc-session", hc_session]
+        if policy is not None:
+            require(policy.is_absolute() and policy.is_file(), "provide an absolute resource policy file")
+            argv.extend(["--policy", str(policy.resolve())])
+        return argv
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
@@ -218,6 +245,12 @@ def main():
     sub.add_parser("select").add_argument("--commit", required=True)
     sub.add_parser("rollback")
     sub.add_parser("status")
+    run = sub.add_parser("launch", help="explicitly start the selected verified development runtime")
+    run.add_argument("--state-dir", type=Path, required=True)
+    run.add_argument("--hc", type=Path, required=True)
+    run.add_argument("--port", type=int, default=0)
+    run.add_argument("--hc-session", default="goblins-v2")
+    run.add_argument("--policy", type=Path)
     args = parser.parse_args()
     try:
         if args.action == "install":
@@ -226,6 +259,10 @@ def main():
             result = select(args.root, args.commit)
         elif args.action == "rollback":
             result = select(args.root, rollback=True)
+        elif args.action == "launch":
+            argv = launch_args(args.root, args.state_dir, args.hc, args.port, args.hc_session, args.policy)
+            os.execv(argv[0], argv)
+            raise RuntimeError("exec unexpectedly returned")
         else:
             result = status(args.root)
         print(json.dumps(result, sort_keys=True))

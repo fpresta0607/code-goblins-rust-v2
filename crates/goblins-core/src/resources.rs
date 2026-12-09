@@ -311,6 +311,7 @@ pub enum WaitCode {
     MemoryHeadroom,
     CpuSlots,
     DiskSpace,
+    ProjectWriter,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

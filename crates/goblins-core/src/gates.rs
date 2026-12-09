@@ -2,29 +2,64 @@
 //! A zero exit is accepted only while the actual worktree fingerprint is fresh.
 
 mod delivery;
+pub(crate) use delivery::SCHEMA as DELIVERY_SCHEMA;
 pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "gates",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS gates_v1(project_id TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));
+          CREATE TABLE IF NOT EXISTS ships_v1(project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,operation_id));
+          CREATE TABLE IF NOT EXISTS ship_fence_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token INTEGER NOT NULL);
+          INSERT OR IGNORE INTO ship_fence_v1 VALUES(1,0);
+          CREATE INDEX IF NOT EXISTS gates_unsettled_v1 ON gates_v1(project_id,id) WHERE json_extract(data,'$.record.status') IN ('dispatching','queued','running','cancelling');",
+    ],
+};
 
 #[derive(Debug, thiserror::Error)]
 #[error("delivery operation not found")]
 pub struct OperationNotFound;
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "task {task_id} is {reason}, so the owner approves head {head} in the Command Center before it merges; the owner records decision {sha256} for project {project_id}"
+)]
+pub struct CriticalMergeRefused {
+    pub task_id: String,
+    pub project_id: String,
+    pub reason: String,
+    pub head: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the remote rejected the push: branch `{0}` already exists on the remote with different commits; use a new branch name or reconcile it with the remote"
+)]
+struct PushRejected(String);
+
 use crate::{
-    projects::{ProjectService, bounded_text, git_read, run_read, validate_id},
+    harness::ChatService,
+    projects::{ProjectService, bounded_text, git_read, is_default_branch, run_read, validate_id},
     resources::ResourceRequest,
     session::{SessionService, SessionStartRequest},
-    state::{StateError, StateStore, now_ms},
-    workspace::{self, WorkspaceFingerprint},
+    state::{Schema, StateError, StateStore, now_ms},
+    workspace::{self, Repo, WorkspaceFingerprint},
 };
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{process::Command, sync::Mutex};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunGate {
     pub id: String,
@@ -40,7 +75,7 @@ pub struct RunGate {
 fn default_environment() -> String {
     "local-default-v1".into()
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GateRecord {
     pub id: String,
     pub project_id: String,
@@ -72,6 +107,8 @@ pub struct ShipRequest {
     pub body: String,
     #[serde(default = "default_true")]
     pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 fn default_true() -> bool {
     true
@@ -92,6 +129,7 @@ pub struct GateService {
     store: StateStore,
     sessions: Arc<SessionService>,
     projects: Arc<ProjectService>,
+    chats: Arc<ChatService>,
     mutations: Mutex<()>,
     shipping: Mutex<()>,
 }
@@ -100,12 +138,9 @@ impl GateService {
     pub async fn open(
         sessions: Arc<SessionService>,
         projects: Arc<ProjectService>,
+        chats: Arc<ChatService>,
     ) -> Result<Arc<Self>> {
         let store = sessions.store.clone();
-        store.call(|db,_|{db.execute_batch("CREATE TABLE IF NOT EXISTS gates_v1(project_id TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));
-          CREATE TABLE IF NOT EXISTS ships_v1(project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,operation_id));
-          CREATE TABLE IF NOT EXISTS ship_fence_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token INTEGER NOT NULL);
-          INSERT OR IGNORE INTO ship_fence_v1 VALUES(1,0);")?;Ok(())}).await?;
         store.call(|db,_| {
             let mut statement=db.prepare("SELECT data FROM ships_v1")?;
             let saved=statement.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
@@ -124,6 +159,7 @@ impl GateService {
             store,
             sessions,
             projects,
+            chats,
             mutations: Mutex::new(()),
             shipping: Mutex::new(()),
         }))
@@ -131,19 +167,33 @@ impl GateService {
     pub async fn list(&self, project_id: &str) -> Result<Vec<GateRecord>> {
         self.projects.get(project_id).await?;
         Ok(self
-            .stored_all()
+            .select(
+                "SELECT data FROM gates_v1 WHERE project_id=?1 ORDER BY id",
+                vec![project_id.to_owned()],
+            )
             .await?
             .into_iter()
-            .filter(|g| g.record.project_id == project_id)
             .map(|g| g.record)
             .collect())
     }
-    pub async fn get(&self, project_id: &str, id: &str) -> Result<GateRecord> {
-        self.list(project_id)
+    pub async fn recorded(&self, project_id: &str) -> Result<Vec<GateRecord>> {
+        Ok(self
+            .select(
+                "SELECT data FROM gates_v1 WHERE project_id=?1 ORDER BY id",
+                vec![project_id.to_owned()],
+            )
             .await?
             .into_iter()
-            .find(|g| g.id == id)
-            .context("verification gate does not exist")
+            .map(|gate| gate.record)
+            .collect())
+    }
+    pub async fn get(&self, project_id: &str, id: &str) -> Result<GateRecord> {
+        self.projects.get(project_id).await?;
+        Ok(self
+            .stored(project_id, id)
+            .await?
+            .context("verification gate does not exist")?
+            .record)
     }
     pub async fn run(&self, project_id: &str, request: RunGate) -> Result<GateRecord> {
         validate_id(&request.id)?;
@@ -153,12 +203,7 @@ impl GateService {
         let project = self.projects.get(project_id).await?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
         let _guard = self.mutations.lock().await;
-        if let Some(old) = self
-            .stored_all()
-            .await?
-            .into_iter()
-            .find(|g| g.record.id == request.id && g.record.project_id == project_id)
-        {
+        if let Some(old) = self.stored(project_id, &request.id).await? {
             ensure!(
                 old.digest == digest,
                 "gate id is already bound to another request"
@@ -166,14 +211,23 @@ impl GateService {
             return Ok(old.record);
         }
         self.ensure_writers_idle(&project.cwd, None).await?;
-        let cwd = project.cwd.clone();
-        let input = tokio::task::spawn_blocking(move || workspace::fingerprint(&cwd)).await??;
+        let repo = self.projects.repo(&project.cwd).await?;
+        let input = tokio::task::spawn_blocking(move || workspace::fingerprint(&repo)).await??;
         let session_id = format!("gate-{}", Uuid::new_v4());
         let now = now_ms();
+        let mut command = request.argv.clone();
+        if command[0].contains('/') {
+            command[0] = crate::controller::executable_path(Path::new(&command[0]), &project.cwd)?
+                .to_string_lossy()
+                .into_owned();
+        }
         let session = SessionStartRequest {
             id: session_id.clone(),
             cwd: project.cwd.clone(),
-            argv: request.argv.clone(),
+            argv: self
+                .chats
+                .gate_launch(project_id, &project.cwd, &command)
+                .await?,
             resources: request.resources,
             priority: request.priority,
         };
@@ -183,7 +237,7 @@ impl GateService {
             project_id: project_id.into(),
             session_id,
             status: "dispatching".into(),
-            command: normalized.argv.clone(),
+            command,
             verified_fingerprint: None,
             head: None,
             created_at_ms: now,
@@ -206,7 +260,13 @@ impl GateService {
     }
     pub async fn tick(&self) -> Result<()> {
         let _guard = self.mutations.lock().await;
-        for mut gate in self.stored_all().await? {
+        for mut gate in self
+            .select(
+                "SELECT data FROM gates_v1 WHERE json_extract(data,'$.record.status') IN ('dispatching','queued','running','cancelling') ORDER BY project_id,id",
+                Vec::new(),
+            )
+            .await?
+        {
             if let Err(error) = self.advance_gate(&mut gate).await {
                 gate.record.status = "uncertain".into();
                 gate.record.error = Some(format!(
@@ -233,6 +293,7 @@ impl GateService {
             gate.record.status = "queued".into();
             self.save(gate).await?;
         }
+        let before = gate.record.clone();
         let session = self
             .sessions
             .status_matching(&gate.record.session_id, &gate.request)
@@ -256,11 +317,11 @@ impl GateService {
                     gate.record.error =
                         Some("verification has an unresolved control operation".into());
                 } else if code == Some(0) {
-                    let cwd = gate.request.cwd.clone();
+                    let repo = self.projects.repo(&gate.request.cwd).await?;
                     let scanned = tokio::task::spawn_blocking(move || {
                         Ok::<_, anyhow::Error>((
-                            workspace::fingerprint(&cwd)?,
-                            workspace::inspect(&cwd)?,
+                            workspace::fingerprint(&repo)?,
+                            workspace::inspect(&repo)?,
                         ))
                     })
                     .await?;
@@ -295,6 +356,9 @@ impl GateService {
             }
             _ => return Ok(()),
         }
+        if gate.record == before {
+            return Ok(());
+        }
         gate.record.updated_at_ms = now_ms();
         self.save(gate).await?;
         Ok(())
@@ -309,10 +373,8 @@ impl GateService {
         self.projects.get(project_id).await?;
         let _guard = self.mutations.lock().await;
         let mut gate = self
-            .stored_all()
+            .stored(project_id, gate_id)
             .await?
-            .into_iter()
-            .find(|g| g.record.project_id == project_id && g.record.id == gate_id)
             .context("verification gate does not exist")?;
         if let Some(saved) = &gate.cancel_operation {
             ensure!(
@@ -384,9 +446,9 @@ impl GateService {
         ensure!(gate.status == "passed", "gate has not passed");
         let project = self.projects.get(project_id).await?;
         self.ensure_writers_idle(&project.cwd, None).await?;
-        let cwd = project.cwd;
+        let repo = self.projects.repo(&project.cwd).await?;
         let (fingerprint, info) = tokio::task::spawn_blocking(move || {
-            Ok::<_, anyhow::Error>((workspace::fingerprint(&cwd)?, workspace::inspect(&cwd)?))
+            Ok::<_, anyhow::Error>((workspace::fingerprint(&repo)?, workspace::inspect(&repo)?))
         })
         .await??;
         ensure!(
@@ -400,6 +462,9 @@ impl GateService {
         validate_id(&request.operation_id)?;
         bounded_text(&request.title, 256, false)?;
         bounded_text(&request.body, 64 * 1024, true)?;
+        self.store
+            .call(|db, _| crate::away::require_readable(db))
+            .await?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
         let _guard = self.shipping.lock().await;
         let project = self.projects.get(project_id).await?;
@@ -414,18 +479,34 @@ impl GateService {
         }
         let gate = self.assert_fresh(project_id, &request.gate_id).await?;
         let head = gate.head.context("shipping requires a committed HEAD")?;
-        let cwd = project.cwd.clone();
-        let info = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
-        let branch = info
-            .branch
-            .context("create a named branch before shipping this detached worktree")?;
+        let repo = self.projects.repo(&project.cwd).await?;
+        let inspected = repo.clone();
+        let info = tokio::task::spawn_blocking(move || workspace::inspect(&inspected)).await??;
+        let branch = match &request.branch {
+            Some(branch) => {
+                bounded_text(branch, 256, false)?;
+                ensure!(!branch.starts_with('-'), "invalid branch name");
+                git_read(&repo, &["check-ref-format", "--branch", branch], 4096)
+                    .await?
+                    .checked()?;
+                branch.clone()
+            }
+            None => info
+                .branch
+                .context("create a named branch before shipping this detached worktree")?,
+        };
         ensure!(
-            !["main", "master"].contains(&branch.as_str()),
+            !is_default_branch(&repo, &branch).await?,
             "shipping requires a task branch, not the default branch"
         );
         let clean = git_read(
-            &project.cwd,
-            &["status", "--porcelain", "--untracked-files=normal"],
+            &repo,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--ignore-submodules=all",
+            ],
             1024 * 1024,
         )
         .await?
@@ -449,8 +530,18 @@ impl GateService {
         let digest_to_save = digest.clone();
         record.fence = self
             .store
-            .call(move |db, _| {
+            .call(move |db, clock| {
                 let tx = db.transaction()?;
+                crate::away::require_readable(&tx)?;
+                crate::away::record_act(
+                    &tx,
+                    &crate::away::Act::Delivery {
+                        operation: "ship".into(),
+                        project_id: to_save.project_id.clone(),
+                        operation_id: to_save.operation_id.clone(),
+                    },
+                    clock.now_ms(),
+                )?;
                 tx.execute(
                     "UPDATE ship_fence_v1 SET token=token+1 WHERE singleton=1",
                     [],
@@ -476,12 +567,16 @@ impl GateService {
             })
             .await?;
         let outcome = self
-            .perform_ship(&project.cwd, &branch, &request, &record)
+            .perform_ship(repo.source_checkout(), &branch, &request, &record)
             .await;
         match outcome {
             Ok(url) => {
                 record.state = "created".into();
                 record.url = Some(url);
+            }
+            Err(error) if error.is::<PushRejected>() => {
+                record.state = "failed".into();
+                record.error = Some(error.to_string());
             }
             Err(_) => {
                 record.state = "uncertain".into();
@@ -493,7 +588,7 @@ impl GateService {
     }
     async fn perform_ship(
         &self,
-        cwd: &PathBuf,
+        cwd: &std::path::Path,
         branch: &str,
         request: &ShipRequest,
         record: &ShipRecord,
@@ -502,17 +597,21 @@ impl GateService {
         self.assert_fresh(&record.project_id, &request.gate_id)
             .await?;
         let push = format!("{}:refs/heads/{branch}", record.head);
-        run_read(
-            Command::new("git")
-                .arg("-C")
-                .arg(cwd)
-                .args(["push", "--porcelain", "origin", &push])
-                .env("GIT_TERMINAL_PROMPT", "0"),
+        let mut pushing = Command::from(self.projects.repo(cwd).await?.git_command());
+        let pushed = run_read(
+            pushing.args(["push", "--porcelain", "origin", &push]),
             128 * 1024,
             Duration::from_secs(120),
         )
-        .await?
-        .checked()?;
+        .await?;
+        if pushed.status == 1
+            && String::from_utf8_lossy(&pushed.stdout)
+                .lines()
+                .any(|line| line.starts_with('!') && line.contains("[rejected]"))
+        {
+            return Err(PushRejected(branch.into()).into());
+        }
+        pushed.checked()?;
         self.assert_ship_fence(record).await?;
         self.assert_fresh(&record.project_id, &request.gate_id)
             .await?;
@@ -600,6 +699,7 @@ impl GateService {
         let expected = record.fence;
         self.store
             .call(move |db, _| {
+                crate::away::require_readable(db)?;
                 let token: i64 = db.query_row(
                     "SELECT token FROM ship_fence_v1 WHERE singleton=1",
                     [],
@@ -675,14 +775,24 @@ impl GateService {
         }
         Ok(())
     }
-    async fn stored_all(&self) -> Result<Vec<StoredGate>> {
+    async fn stored(&self, project_id: &str, id: &str) -> Result<Option<StoredGate>> {
+        Ok(self
+            .select(
+                "SELECT data FROM gates_v1 WHERE project_id=?1 AND id=?2",
+                vec![project_id.to_owned(), id.to_owned()],
+            )
+            .await?
+            .pop())
+    }
+    async fn select(&self, sql: &'static str, arguments: Vec<String>) -> Result<Vec<StoredGate>> {
         Ok(self
             .store
-            .call(|db, _| {
-                let mut statement =
-                    db.prepare("SELECT data FROM gates_v1 ORDER BY project_id,id")?;
+            .call(move |db, _| {
+                let mut statement = db.prepare(sql)?;
                 statement
-                    .query_map([], |r| r.get::<_, String>(0))?
+                    .query_map(rusqlite::params_from_iter(arguments), |r| {
+                        r.get::<_, String>(0)
+                    })?
                     .map(|r| Ok(serde_json::from_str(&r?)?))
                     .collect()
             })

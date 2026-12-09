@@ -153,6 +153,12 @@ export type ChatPart =
   | { kind: "a2ui"; raw: string }
   | { kind: "invalid"; raw: string }
   | { kind: "pending" };
+export type ProducedPart = { kind: "widget"; widget: Widget } | { kind: "a2ui"; raw: string } | { kind: "invalid" };
+export function producedPart(part: ChatPart): ProducedPart | null {
+  if (part.kind === "widget") return { kind: "widget", widget: part.widget };
+  if (part.kind === "a2ui") return { kind: "a2ui", raw: part.raw };
+  return part.kind === "invalid" ? { kind: "invalid" } : null;
+}
 /** Recognize only dedicated, complete fenced blocks, not inline snippets or
  * ordinary code fences. Pending blocks never create interactive controls.
  */
@@ -201,7 +207,7 @@ export function visualParts(source: string, streaming: boolean): ChatPart[] {
   return parts;
 }
 export function visualInstruction(prompt: string): string {
-  return prompt + "\n\nPresent the answer with explanatory Markdown and optionally up to 8 fenced goblin-ui JSON blocks. Each block is one version:1 object with kind and title. Allowed forms: metrics items[{label,value,note?}] (strings); bar or line with unit and items[{label,value}] (numeric values); diagram with nodes[{id,label,x,y}] and edges[{from,to}]; drawing with strokes[{tone,points:[{x,y}]}] (coordinates 0-100; tone accent, muted or warning); checklist items[{label,done}] (boolean); choice options[string]; table columns[string] and rows[string[]]; diff path and lines[{tone:context|add|remove,text}]; image path (project-relative PNG/JPEG) and exact SHA-256 sha256. Image evidence is only loaded in a scoped decision card. Use real data or label illustrative data clearly. No HTML, URLs, scripts, or tool actions in widgets. Choices only prepare an editable user reply. Keep each block under 24 KiB. For compatible external surfaces you may alternatively use an a2ui JSONL fence with A2UI v0.9.1, the basic catalog, createSurface, updateComponents with a root component, and updateDataModel. Use built-in layout and text components. A2UI surfaces must not request external resources or actions.";
+  return prompt + "\n\nPresent the answer with explanatory Markdown and optionally up to 8 fenced goblin-ui JSON blocks. Each block is one version:1 object with kind and title. Allowed forms: metrics items[{label,value,note?}] (strings); bar or line with unit and items[{label,value}] (numeric values); diagram with nodes[{id,label,x,y}] and edges[{from,to}]; drawing with strokes[{tone,points:[{x,y}]}] (coordinates 0-100; tone accent, muted or warning); checklist items[{label,done}] (boolean); choice options[string]; table columns[string] and rows[string[]]; diff path and lines[{tone:context|add|remove,text}]; image path (project-relative PNG/JPEG) and exact SHA-256 sha256. Image evidence is only loaded in a scoped decision card. Use real data or label illustrative data clearly. No HTML, URLs, scripts, or tool actions in widgets. Choices only prepare an editable user reply. Keep each block under 24 KiB. For compatible external surfaces you may alternatively use an a2ui JSONL fence with A2UI v0.9.1, the basic catalog, createSurface, updateComponents with a root component, and updateDataModel. Use built-in layout and text components. For a Goblins quest surface, use catalogId https://codegoblins.local/a2ui/quest/v0_9_1 and a QuestPanel component {id,component:QuestPanel,title,child} with a short literal title and a child component ID; the catalog also supports the bounded basic components. This is presentation only, not runtime state or approval. A2UI surfaces must not request external resources or actions.";
 }
 
 

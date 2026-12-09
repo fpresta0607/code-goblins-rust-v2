@@ -60,6 +60,12 @@ fn native_driver(profile: &HarnessProfile) -> bool {
     profile.protocol == HarnessProtocol::JsonLines && profile.vendor != HarnessVendor::Custom
 }
 
+// ACP runs in the same typed child wrapper as native structured drivers.
+// Environment admission must reflect that without applying native argv rules.
+fn child_environment_driver(profile: &HarnessProfile) -> bool {
+    native_driver(profile) || profile.protocol == HarnessProtocol::Acp
+}
+
 pub(super) fn environment_has_changes(environment: &EnvironmentProfile) -> bool {
     environment.mode != EnvironmentMode::InheritCore
         || !environment.inherit.is_empty()
@@ -420,6 +426,7 @@ fn candidate(
     profile: &HarnessProfile,
     request: &RouteRequest,
     cwd: &Path,
+    policy_profiles: &BTreeSet<String>,
 ) -> RouteCandidate {
     let mut reasons = Vec::new();
     if !profile.enabled {
@@ -435,10 +442,60 @@ fn candidate(
         "The harness profile",
         &mut reasons,
     );
-    let executable = executable_path(&profile.executable, cwd)
-        .ok()
-        .filter(|path| path.to_str().is_some());
-    if executable.is_none() {
+    // An agent installed from the registry is chosen like any other profile
+    // once a probe found it ready: its program is an absolute path, so
+    // looking at it scans nothing. A hand-added ACP adapter runs only when the
+    // request names it or an owner lane approves it, and one this request
+    // cannot choose is not looked for: a PATH miss scans every directory, and
+    // every decision would pay it for every adapter.
+    let installed_agent =
+        profile.protocol == HarnessProtocol::Acp && snapshot.agents.contains_key(&profile.id);
+    let acp_unselected = profile.protocol == HarnessProtocol::Acp
+        && !installed_agent
+        && match &request.selection {
+            RouteSelection::Auto => !policy_profiles.contains(&profile.id),
+            RouteSelection::Explicit { profile_id } => *profile_id != profile.id,
+        };
+    // An ACP agent runs from the absolute path its install recorded. A bare
+    // name is never looked up, so no program on PATH can stand in for one.
+    let acp_uninstalled =
+        profile.protocol == HarnessProtocol::Acp && !profile.executable.is_absolute();
+    // An agent installed from the registry gets work only after a probe of it
+    // passed. Its readiness is the probe's finding, never a declaration.
+    let acp_not_ready = snapshot.agents.get(&profile.id).filter(|agent| {
+        profile.protocol == HarnessProtocol::Acp
+            && !(agent.ready && agent.program.as_deref() == Some(profile.executable.as_path()))
+    });
+    let executable = if acp_unselected || acp_uninstalled || acp_not_ready.is_some() {
+        None
+    } else {
+        executable_path(&profile.executable, cwd)
+            .ok()
+            .filter(|path| path.to_str().is_some())
+    };
+    if acp_unselected {
+        block(
+            &mut reasons,
+            RouteReasonCode::DriverUnavailable,
+            "ACP requires an explicit adapter profile or an owner-configured task lane",
+        );
+    } else if acp_uninstalled {
+        block(
+            &mut reasons,
+            RouteReasonCode::ExecutableMissing,
+            "this ACP agent has no installed program; install it from the registry",
+        );
+    } else if let Some(agent) = acp_not_ready {
+        block(
+            &mut reasons,
+            RouteReasonCode::AgentNotReady,
+            if agent.ready {
+                "the catalog names a program other than the one a probe passed".to_owned()
+            } else {
+                agent.reason.clone()
+            },
+        );
+    } else if executable.is_none() {
         block(
             &mut reasons,
             RouteReasonCode::ExecutableMissing,
@@ -455,14 +512,6 @@ fn candidate(
             &mut reasons,
             RouteReasonCode::DriverUnavailable,
             "this vendor and protocol have no registered runtime driver",
-        );
-    }
-    if profile.protocol == HarnessProtocol::Acp && matches!(request.selection, RouteSelection::Auto)
-    {
-        block(
-            &mut reasons,
-            RouteReasonCode::DriverUnavailable,
-            "ACP chat requires explicit selection of a pinned adapter profile",
         );
     }
     let pi_rpc =
@@ -511,7 +560,7 @@ fn candidate(
         env,
         cwd,
         &snapshot.runtime,
-        native_driver(profile),
+        child_environment_driver(profile),
         &mut reasons,
     );
     let auth_profile = find_auth(&snapshot.document, &profile.auth_profile_id);
@@ -519,7 +568,7 @@ fn candidate(
         auth_profile,
         cwd,
         &snapshot.runtime,
-        if native_driver(profile) {
+        if child_environment_driver(profile) {
             AuthTarget::Native
         } else {
             AuthTarget::Terminal
@@ -538,7 +587,7 @@ fn candidate(
                 "the environment and authentication profiles conflict over the same child variable",
             );
         }
-        if auth.kind == AuthKind::ExternalLogin && native_driver(profile) {
+        if auth.kind == AuthKind::ExternalLogin && child_environment_driver(profile) {
             for key in super::dispatch::competing_api_keys(profile.vendor) {
                 if environment.set.contains_key(*key)
                     || environment.inherit.iter().any(|value| value == key)
@@ -633,7 +682,51 @@ fn candidate(
     }
 }
 
+/// Inspect each ACP profile as an explicit selection, without executing an
+/// adapter or claiming that its configured account has authenticated.
+pub fn diagnose_acp_profiles(
+    snapshot: &CatalogSnapshot,
+    cwd: PathBuf,
+) -> Result<Vec<RouteCandidate>> {
+    let mut request = RouteRequest {
+        project_dir: cwd,
+        selection: RouteSelection::Auto,
+        execution_target: ExecutionTarget::Local,
+        required_capabilities: BTreeSet::from([Capability::StructuredChat]),
+        required_mcp_server_ids: Vec::new(),
+        browser_profile_id: None,
+    };
+    let cwd = project_dir(&request)?;
+    let mut profiles = Vec::new();
+    for profile in &snapshot.document.harnesses {
+        if profile.protocol != HarnessProtocol::Acp {
+            continue;
+        }
+        request.selection = RouteSelection::Explicit {
+            profile_id: profile.id.clone(),
+        };
+        profiles.push(candidate(
+            snapshot,
+            profile,
+            &request,
+            &cwd,
+            &BTreeSet::new(),
+        ));
+    }
+    Ok(profiles)
+}
+
 pub(super) fn decide(snapshot: &CatalogSnapshot, request: &RouteRequest) -> Result<RouteDecision> {
+    decide_for_policy(snapshot, request, &BTreeSet::new())
+}
+
+/// This is an internal policy evaluation, not a browser-supplied route grant.
+/// The final chosen profile still undergoes explicit resolution at this revision.
+pub(super) fn decide_for_policy(
+    snapshot: &CatalogSnapshot,
+    request: &RouteRequest,
+    policy_profiles: &BTreeSet<String>,
+) -> Result<RouteDecision> {
     let cwd = project_dir(request)?;
     if let RouteSelection::Explicit { profile_id } = &request.selection {
         validate::id(profile_id)?;
@@ -677,7 +770,7 @@ pub(super) fn decide(snapshot: &CatalogSnapshot, request: &RouteRequest) -> Resu
         .document
         .harnesses
         .iter()
-        .map(|profile| candidate(snapshot, profile, request, &cwd))
+        .map(|profile| candidate(snapshot, profile, request, &cwd, policy_profiles))
         .collect::<Vec<_>>();
     candidates.sort_by(|a, b| {
         b.rank

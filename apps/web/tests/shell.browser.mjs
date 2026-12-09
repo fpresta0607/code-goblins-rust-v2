@@ -1,0 +1,866 @@
+// Browser contract test for the application shell. Every controller response
+// comes from the fixture controller: this validates the shell against the API
+// contract it reads, not a live engine, provider or Herdr daemon.
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { chromium, expect } from "@playwright/test";
+import { CEO_STEP, fixtureFor, WORKSHOP_OPENED_AT } from "./feature-driver.mjs";
+import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { inspectUi } from "./inspect-ui.mjs";
+import { contrastOverWall, failing } from "./wall-contrast.mjs";
+
+const output = process.env.GOBLINS_SCREENSHOT_DIR;
+const DESKTOP = { width: 1440, height: 900 };
+const PHONE = { width: 390, height: 844 };
+const NIGHT_CANVAS = "rgb(16, 11, 54)";
+const FOUND_AT = WORKSHOP_OPENED_AT + 6 * 60_000;
+const LIGHT_CANVAS = "rgb(255, 248, 234)";
+const GOLD = "rgb(255, 194, 51)";
+
+const fixture = createFixtureController();
+const { requests, chats, tasks, question } = fixture;
+// Nothing waits at first: the stock question is answered and no agent asks for permission.
+fixture.permissions = [];
+question.answer = { kind: "skip" };
+// Turns start running and their journals are written by this test, row by row.
+fixture.nextTurnState = "running";
+fixture.isScriptingTurns = true;
+
+const errors = [];
+const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
+// The fixture origin has no server behind it, so the offline worker cannot be fetched; tests/offline.browser.mjs covers it.
+const openPage = async (controller) => {
+  const opened = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
+  opened.on("pageerror", (error) => errors.push(error.message));
+  opened.on("console", (message) => {
+    if (message.type() !== "error") return;
+    if (isUnservedRoute(message.location().url) || controller.failedOnPurpose.has(message.location().url)) return;
+    errors.push(message.text());
+  });
+  await controller.install(opened);
+  return opened;
+};
+const page = await openPage(fixture);
+
+const crew = page.getByRole("complementary", { name: "Crew" });
+const ceo = page.getByRole("region", { name: "CEO", exact: true });
+const posts = (suffix) => requests.filter((request) => request.path.endsWith(suffix));
+const setTheme = (theme, on = page) => on.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
+const hasNoLoadingLine = () => ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^Loading\b/.test(line.textContent.trim()));
+const hasEveryImage = () => [...document.images].every((image) => image.complete);
+const settle = async (on) => {
+  await on.waitForFunction(hasNoLoadingLine);
+  await on.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
+    // A hover that just ended is still fading: wait for it so a screenshot shows the resting state.
+    await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
+  });
+  await on.waitForFunction(hasEveryImage);
+};
+
+// Runs in the page: controls and headings that reach past the sides of the window.
+function outsideViewport() {
+  return [...document.querySelectorAll(".ui button, .ui textarea, .ui input, .ui h1, .ui h2")]
+    .map((element) => ({ element, box: element.getBoundingClientRect() }))
+    .filter(({ box }) => box.width > 0 && (box.left < -1 || box.right > innerWidth + 1))
+    .map(({ element }) => `${element.tagName.toLowerCase()}:${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 30)}`);
+}
+
+// One state in both themes at desktop and phone width: saved when a folder is given, checked against the design rules always.
+const review = async (name, on = page) => {
+  const sidebar = on.getByRole("complementary", { name: "Crew" });
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme, on);
+    for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
+      await on.setViewportSize(viewport);
+      await expect(sidebar).toHaveCount(label === "phone" ? 0 : 1);
+      await settle(on);
+      const found = await on.evaluate(inspectUi);
+      for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${name} ${theme} ${label}: ${rule}`);
+      assert.ok(await on.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} ${theme} ${label}: no sideways scroll`);
+      assert.deepEqual(await on.evaluate(outsideViewport), [], `${name} ${theme} ${label}: every control is on screen`);
+      if (output) {
+        await mkdir(output, { recursive: true });
+        await on.screenshot({ path: path.join(output, `${name}-${theme}-${label}.png`) });
+      }
+    }
+  }
+  await setTheme("night", on);
+  await on.setViewportSize(DESKTOP);
+  await expect(sidebar).toHaveCount(1);
+};
+
+const row = (turn, seq, kind, text = null, data = {}, at = 0) => ({ seq, turn_id: turn.id, kind, text, data, created_at_ms: at });
+
+const SCENE_SIZE = "1672x941";
+const CHECKOUT_LINE = "The retry banner reads well. I am checking the charge path next.";
+const LONG_CONVERSATION = [
+  ["How are the login tests going?", "Pip found the cause: the session token refreshes after it has already expired, so the first request of a new session fails. The fix moves the refresh ahead of the expiry and keeps the old order for long sessions."],
+  ["And the checkout work?", "Moss is reviewing the checkout retry. The banner reads well and the totals stay in place. Moss is checking the charge path next, and I will bring you the review when it is ready."],
+  ["What should I look at first?", "Nothing needs you yet. When Moss finishes, the review will wait in the Command Center with its checks, the size of the change and its evidence. Until then the crew keeps working on its own."],
+  ["Summarise the day so far.", "Two quests are under way on atlas. Login tests is fixing the refresh order and has one step left. Checkout review is reading the retry path. No check has failed and nothing has been merged."],
+];
+const LONG_CONVERSATION_END = LONG_CONVERSATION.at(-1)[1];
+
+function addLongCeoConversation(target) {
+  const chat = target.chats.find((candidate) => candidate.id === "ceo-chat");
+  LONG_CONVERSATION.forEach(([asked, answer], index) => {
+    const turn = { id: `ceo-long-${index}`, session_id: "api-cleanup", state: "completed", text: asked, created_at_ms: 10 + index, updated_at_ms: 10 + index };
+    chat.turns.push(turn);
+    target.turnEvents.set(turn.id, [row(turn, 1, "message", answer, {}, WORKSHOP_OPENED_AT + (index + 1) * 60_000)]);
+  });
+}
+
+function addCheckoutReview(target) {
+  const turn = { id: "moss-turn", session_id: "moss-session", state: "running", text: "Review the login fix.", created_at_ms: 5, updated_at_ms: 5 };
+  const chat = { id: "moss-chat", name: "Moss", title: "Checkout review", kind: "claude_code", cwd: "/projects/atlas", model: null, created_at_ms: 5, updated_at_ms: 6, turns: [turn], takeovers: [] };
+  target.chats.push(chat);
+  target.tasks.push({
+    id: "checkout-quest",
+    project_id: "atlas",
+    title: "Checkout review",
+    state: "reviewing",
+    worktree: null,
+    worktree_project_id: "atlas-worktree",
+    steps: [{ id: "review", kind: "review", state: "running", chat_id: chat.id }],
+    repairs_used: 0,
+    repairs_by_signature: {},
+    freshness_restarts: 0,
+    cleanup: "retained",
+    created_at_ms: 5,
+    updated_at_ms: 6,
+  });
+  target.turnEvents.set(turn.id, [row(turn, 1, "message", CHECKOUT_LINE), row(turn, 2, "tool_start", null, { id: "m", name: "Read src/checkout/retry.rs" }, 1000)]);
+}
+
+// Where one region sits against another: to its right on the same row, below it in the same column, or neither.
+const placement = async (subject, anchor) => {
+  const [box, against] = [await subject.boundingBox(), await anchor.boundingBox()];
+  if (!box || !against) return "missing";
+  if (box.x >= against.x + against.width - 1 && Math.abs(box.y - against.y) < 2) return "right";
+  if (box.y >= against.y + against.height - 1 && Math.abs(box.x - against.x) < 2) return "below";
+  return "elsewhere";
+};
+
+try {
+  const setup = createFixtureController();
+  setup.permissions = [];
+  setup.question.answer = { kind: "skip" };
+  setup.projects.length = 0;
+  setup.agents = {
+    agents: [
+      { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null, sign_in: null },
+      { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null, sign_in: null },
+    ],
+    available: [
+      { id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null },
+      { id: "goose", name: "Goose", version: "1.9.0", state: "not_installed", installable: false, unavailable_reason: "no build for this platform", reason: null },
+    ],
+  };
+  setup.answerSignIn = () => ({ sign_in: { outcome: "not_signed_in", method_id: null, session_id: null } });
+  const setupPage = await openPage(setup);
+  const setupPosts = (suffix) => setup.requests.filter((request) => request.path.endsWith(suffix));
+  await setupPage.goto(origin);
+  await setupPage.getByRole("heading", { name: "Welcome to the workshop", exact: true }).waitFor();
+  await setupPage.getByText("First, your agents", { exact: true }).waitFor();
+  await setupPage.getByText("found on this computer", { exact: true }).waitFor();
+  await setupPage.getByText("not available here, no build for this platform", { exact: true }).waitFor();
+  await expect(setupPage.getByRole("button", { name: /Goose/ })).toHaveCount(0);
+  await expect(setupPage.getByRole("textbox")).toHaveCount(0);
+  assert.equal(setup.requests.length, 0, "the first run reads before the owner presses anything");
+  await setupPage.mouse.move(0, 0);
+  await review("first-run-agents", setupPage);
+  await setupPage.getByRole("button", { name: "Install OpenCode", exact: true }).click();
+  await setupPage.getByText("installed, not checked yet", { exact: true }).waitFor();
+  await expect(setupPage.getByRole("button", { name: "Install OpenCode", exact: true })).toHaveCount(0);
+  await setupPage.getByRole("button", { name: "Sign in Codex", exact: true }).click();
+  await expect.poll(() => setupPosts("/agents/codex/sign-in").length).toBe(1);
+  assert.equal(setupPosts("/agents/opencode/install").length, 1, "an install is sent once");
+  await setupPage.getByRole("button", { name: "Continue", exact: true }).click();
+
+  await setupPage.getByText("Next, your projects", { exact: true }).waitFor();
+  await setupPage.getByText("No projects yet", { exact: true }).waitFor();
+  await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  await setupPage.getByRole("button", { name: "Add a folder", exact: true }).click();
+  const folderField = setupPage.getByRole("textbox", { name: "Folder path", exact: true });
+  await folderField.fill("projects/atlas");
+  await folderField.press("Enter");
+  await setupPage.getByText("Type the folder's whole path", { exact: true }).waitFor();
+  assert.equal(setupPosts("/projects").length, 0, "a folder that is not a whole path is not sent");
+  await folderField.fill("/projects/atlas");
+  await setupPage.getByRole("button", { name: "New tile", exact: true }).click();
+  const setupCeo = setupPage.getByRole("region", { name: "CEO", exact: true });
+  await expect(setupCeo.getByRole("textbox", { name: "Folder path", exact: true })).toHaveValue("/projects/atlas");
+  setup.projectRegisterError = "the folder could not be read";
+  await setupCeo.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
+  await setupCeo.getByText("the folder could not be read", { exact: true }).waitFor();
+  await setupPage.getByRole("region", { name: "New tile", exact: true }).getByRole("button", { name: "Close tile", exact: true }).click();
+  await expect(folderField).toHaveValue("/projects/atlas");
+  await setupPage.getByText("the folder could not be read", { exact: true }).waitFor();
+  setup.projectRegisterError = null;
+  await folderField.press("Enter");
+  await setupPage.getByText("/projects/atlas", { exact: true }).waitFor();
+  const registrations = setupPosts("/projects").map((request) => request.body);
+  assert.equal(registrations.length, 2, "the folder is sent again only when the owner asks again");
+  assert.equal(registrations[1].id, registrations[0].id, "a retried folder names the same project");
+  const [registered] = registrations;
+  assert.deepEqual({ name: registered.name, cwd: registered.cwd }, { name: "atlas", cwd: "/projects/atlas" });
+  await expect(setupPage.getByRole("radio", { name: /^atlas/ })).toHaveAttribute("aria-checked", "false");
+  await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  await setupPage.getByRole("radio", { name: /^atlas/ }).click();
+  await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
+  await setupPage.mouse.move(0, 0);
+  await review("first-run-projects", setupPage);
+  await setupPage.getByRole("button", { name: "Continue", exact: true }).click();
+
+  await setupPage.getByText("Last, who runs your CEO", { exact: true }).waitFor();
+  const runners = setupPage.getByRole("radiogroup", { name: "Who runs your CEO", exact: true });
+  await expect(runners.getByRole("radio")).toHaveText(["Claude Code"]);
+  await expect(runners.getByRole("radio", { checked: true })).toHaveCount(0);
+  const start = setupPage.getByRole("button", { name: "Start", exact: true });
+  await expect(start).toBeDisabled();
+  await runners.getByRole("radio", { name: "Claude Code", exact: true }).click();
+  await expect(start).toBeEnabled();
+  await setupPage.mouse.move(0, 0);
+  await review("first-run-ceo", setupPage);
+  setup.ceoStartError = "the CEO's agent did not answer";
+  await start.click();
+  await setupPage.getByText("Set up, not started", { exact: true }).waitFor();
+  await setupPage.getByText("the CEO's agent did not answer", { exact: true }).waitFor();
+  await expect(setupPage.getByRole("textbox", { name: /^Tell the CEO/ })).toHaveCount(0);
+  setup.ceoStartError = null;
+  await start.click();
+  await setupCeo.getByRole("textbox", { name: "Tell the CEO", exact: true }).waitFor();
+  await expect(setupPage.getByText("Last, who runs your CEO", { exact: true })).toHaveCount(0);
+  assert.deepEqual(setupPosts("/portfolio/ceo/setup").map((request) => request.body), [{ project_id: registered.id, profile_id: "claude-code" }]);
+  assert.equal(setupPosts("/portfolio/ceo/start").length, 2, "the CEO is started again only when the owner presses Start again");
+  await setupPage.close();
+
+  // First open with no CEO and no chat: an honest Home, nothing invented.
+  await page.goto(origin);
+  await page.getByRole("heading", { name: "Welcome to the workshop", exact: true }).waitFor();
+  await page.getByText("Agents are not reported yet", { exact: true }).waitFor();
+  await expect(page.getByRole("textbox")).toHaveCount(0);
+  await expect(crew.getByRole("button", { name: /^CEO/ })).toContainText("not set up");
+  await crew.getByText("No goblins at work", { exact: true }).waitFor();
+  await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
+  await expect(page.locator("[data-keycap]")).toHaveText(["Continue"]);
+  assert.equal(await page.locator("html").getAttribute("data-theme"), null, "night is the default theme");
+  assert.equal(await page.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), NIGHT_CANVAS);
+  assert.equal(requests.length, 0, "opening the shell reads and never writes");
+  await review("first-open");
+
+  // The controller reports a CEO: Home offers its one composer.
+  const startupTurn = { id: "ceo-startup-v1", session_id: "api-cleanup", state: "completed", text: "Start the workshop.", created_at_ms: 1, updated_at_ms: 1 };
+  const ceoChat = { id: "ceo-chat", title: "Goblin CEO", kind: "claude_code", cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: 2, turns: [startupTurn], takeovers: [] };
+  fixture.turnEvents.set(startupTurn.id, [{ seq: 1, turn_id: startupTurn.id, kind: "message", text: "The workshop is open.", data: {}, created_at_ms: WORKSHOP_OPENED_AT }]);
+  chats.push(ceoChat);
+  fixture.ceoFixture = { project_id: "atlas", chat_id: ceoChat.id };
+  const heroField = page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
+  await heroField.waitFor();
+  await expect(heroField).toBeFocused();
+  await expect(crew.getByRole("button", { name: /^CEO/ })).toContainText("all projects");
+  await expect(page.getByRole("button", { name: "Attach", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+  await page.mouse.move(0, 0);
+  await review("home-empty");
+
+  // Shift Tab switches Ask first and Away. The composer's outline, the mode word and the sidebar row follow.
+  const composer = page.locator("[data-mode]");
+  const awayRow = crew.getByRole("button", { name: "Away", exact: true });
+  await expect(composer).toHaveAttribute("data-mode", "ask");
+  await expect(page.getByRole("button", { name: "Mode: Ask first. Shift Tab switches", exact: true })).toBeVisible();
+  await expect(awayRow).toHaveAttribute("aria-pressed", "false");
+  const askOutline = await composer.evaluate((node) => getComputedStyle(node).backgroundImage);
+  await heroField.focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(composer).toHaveAttribute("data-mode", "away");
+  await expect(heroField).toBeFocused();
+  await expect(page.getByRole("button", { name: "Mode: Away. Shift Tab switches", exact: true })).toBeVisible();
+  await expect(awayRow).toHaveAttribute("aria-pressed", "true");
+  const awayOutline = await composer.evaluate((node) => getComputedStyle(node).backgroundImage);
+  assert.notEqual(awayOutline, askOutline, "the outline changes with the mode");
+  assert.ok(awayOutline.includes(GOLD), "Away is outlined in gold");
+  assert.equal(posts("/away/on").length, 1, "the mode is the engine's: Shift Tab turns Away on once");
+  await page.reload();
+  await expect(page.locator("[data-mode]")).toHaveAttribute("data-mode", "away");
+  await awayRow.click();
+  await expect(composer).toHaveAttribute("data-mode", "ask");
+  assert.equal(posts("/away/off").length, 1, "the sidebar row turns Away off once");
+  const awayReport = page.getByRole("dialog", { name: "While you were away", exact: true });
+  await awayReport.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(awayReport).toHaveCount(0);
+  assert.equal(requests.length, 2, "switching Away is the only write");
+
+  await heroField.fill("/");
+  await expect(page.getByRole("listbox", { name: "Skills and commands", exact: true })).toHaveCount(0);
+  await heroField.fill("");
+
+  await expect(page.getByRole("status").filter({ hasText: "Lantern" })).toHaveCount(0);
+  fixture.updates = {
+    app_version: "2.0.0",
+    checked_at_ms: Date.now(),
+    updates: [{ kind: "agent", id: "lantern", name: "Lantern", installed_version: "0.4.1", available_version: "0.5.0", summary: "Faster startup", state: "ready", is_restart_required: false }],
+  };
+  await page.reload();
+  const updateNotice = page.getByRole("status").filter({ hasText: "Lantern 0.5.0" });
+  await updateNotice.waitFor();
+  await expect(updateNotice).toContainText("Faster startup");
+  await page.mouse.move(0, 0);
+  await review("update-notice");
+  await updateNotice.getByRole("button", { name: "Update", exact: true }).dblclick();
+  await expect(updateNotice).toHaveCount(0);
+  assert.equal(posts("/updates/agent/lantern/apply").length, 1, "the notice applies the one update it names, once");
+  const unreadable = "The controller returned a response this screen does not understand.";
+  fixture.updates = { app_version: "2.0.0", checked_at_ms: Date.now(), updates: [{ kind: "agent", id: "lantern", state: "half applied" }] };
+  await page.reload();
+  await page.getByRole("alert").filter({ hasText: unreadable }).waitFor();
+  fixture.updates = null;
+  await page.reload();
+  await heroField.waitFor();
+  await expect(page.getByRole("alert").filter({ hasText: unreadable })).toHaveCount(0);
+
+  // A streaming CEO turn that finishes.
+  await heroField.fill("Fix the failing login tests on atlas.");
+  await page.keyboard.press("Enter");
+  await ceo.getByText("Fix the failing login tests on atlas.").waitFor();
+  assert.deepEqual(posts("/chats/ceo-chat/queue").map((request) => request.body.text), ["Fix the failing login tests on atlas."]);
+  const ceoTurn = ceoChat.turns.at(-1);
+  assert.equal(ceoTurn.state, "running");
+  const working = ceo.getByRole("status").filter({ hasText: "Working" });
+  await working.waitFor();
+  const dockField = ceo.getByRole("textbox", { name: "Tell the CEO", exact: true });
+  await expect(dockField).toHaveValue("");
+  const ceoJournal = [row(ceoTurn, 1, "text_delta", "On it. Pip has the fix ")];
+  fixture.turnEvents.set(ceoTurn.id, ceoJournal);
+  await ceo.getByText("On it. Pip has the fix", { exact: true }).waitFor();
+  const workingGoblin = working.locator("[data-activity]");
+  await expect(workingGoblin).toHaveAttribute("data-activity", "thinking");
+  ceoJournal.push(
+    row(ceoTurn, 2, "text_delta", "and Moss will check the patch."),
+    row(ceoTurn, 3, "tool_start", null, { id: "t1", name: "Read" }, 1000),
+    row(ceoTurn, 4, "tool_end", null, { id: "t1" }, 1800),
+    row(ceoTurn, 5, "tool_start", null, { id: "t2", name: "mcp__github__search_issues" }, 2000),
+  );
+  await ceo.getByText("On it. Pip has the fix and Moss will check the patch.", { exact: true }).waitFor();
+  await ceo.getByText("0.8s", { exact: true }).waitFor();
+  await ceo.getByText("Search issues", { exact: true }).waitFor();
+  await expect(working).toBeVisible();
+  await expect(workingGoblin).toHaveAttribute("data-activity", "searching");
+  await page.mouse.move(0, 0);
+  await review("ceo-streaming");
+  const slashMenu = ceo.getByRole("listbox", { name: "Skills and commands", exact: true });
+  await dockField.fill("/");
+  await expect(dockField).toHaveAttribute("aria-expanded", "false");
+  ceoJournal.push(row(ceoTurn, 6, "available_commands", null, { commands: [{ name: "review", description: "Check the current changes", input_hint: "path" }, { name: "compact", description: "Free up context" }] }));
+  await expect(slashMenu.getByRole("option")).toHaveText([/^\/review\s*Check the current changes$/, /^\/compact\s*Free up context$/]);
+  await expect(dockField).toHaveAttribute("aria-expanded", "true");
+  await page.mouse.move(0, 0);
+  await review("slash-menu");
+  await dockField.fill("/comp");
+  await expect(slashMenu.getByRole("option")).toHaveCount(1);
+  await dockField.press("Enter");
+  await expect(dockField).toHaveValue("/compact ");
+  await expect(slashMenu).toHaveCount(0);
+  await dockField.fill("/");
+  await dockField.press("ArrowDown");
+  await expect(slashMenu.getByRole("option", { selected: true })).toContainText("/compact");
+  await dockField.press("Escape");
+  await expect(slashMenu).toHaveCount(0);
+  await expect(dockField).toHaveValue("/");
+  await dockField.fill("");
+  assert.equal(posts("/queue").length, 1, "picking a command sends nothing");
+  assert.equal(posts("/cancel").length, 0, "Escape on the menu stops nothing");
+  ceoJournal.push(
+    row(ceoTurn, 7, "tool_end", null, { id: "t2" }, 2400),
+    row(ceoTurn, 8, "tool_start", null, { id: "t3", name: "Bash" }, 2500),
+    row(ceoTurn, 9, "tool_end", null, { id: "t3" }, 5900),
+    row(ceoTurn, 10, "thought_chunk", "A kind this build does not know."),
+    row(ceoTurn, 11, "message", "Pip found the cause: the session token refreshes after it has already expired.", {}, FOUND_AT),
+  );
+  const feet = ceo.locator("[data-feature='message-foot']");
+  await expect(feet, "the turn that runs has no foot; the finished one before it has").toHaveCount(1);
+  ceoTurn.state = "completed";
+  await ceo.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
+  await working.waitFor({ state: "hidden" });
+  await expect(feet, "one foot per finished message, not one per tool row").toHaveCount(2);
+  await expect(feet.last().locator("time")).toHaveAttribute("datetime", new Date(FOUND_AT).toISOString());
+  await expect(feet.last().getByRole("img", { name: "CEO", exact: true })).toBeVisible();
+  await expect(feet.last().getByRole("button", { name: "Copy", exact: true })).toBeVisible();
+  assert.doesNotMatch(await feet.last().innerText(), /[·•]/, "the foot has no dot or bullet separators");
+  // A settled turn folds its finished actions to one line with their count, and an unknown event kind stays visible by name.
+  await ceo.getByRole("button", { name: "3 actions", exact: true }).click();
+  await ceo.getByText("3.4s", { exact: true }).waitFor();
+  await ceo.getByText("Thought chunk").waitFor();
+  await ceo.getByText("GitHub", { exact: true }).waitFor();
+  assert.equal(posts("/queue").length, 1, "a turn is sent once");
+
+  const atWork = fixtureFor("ceo-working");
+  const workPage = await openPage(atWork);
+  await workPage.goto(origin);
+  await workPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^CEO/ }).click();
+  const workingCeo = workPage.getByRole("region", { name: "CEO", exact: true });
+  const reportedStep = workingCeo.getByRole("status").filter({ hasText: CEO_STEP });
+  await reportedStep.waitFor();
+  await expect(reportedStep.locator("[data-activity]"), "the working goblin acts out what the turn last reported").toHaveAttribute("data-activity", "reading");
+  await expect(workingCeo.getByRole("status").filter({ hasText: /^Working$/ }), "the engine's step replaces the plain word").toHaveCount(0);
+  await expect(workingCeo.locator("[data-feature='message-foot']"), "only the finished message has a foot while a turn runs").toHaveCount(1);
+  const workingTurn = atWork.chats.find((chat) => chat.id === "ceo-chat").turns.at(-1);
+  atWork.turnEvents.get(workingTurn.id).push(row(workingTurn, 3, "message", "Pip has the fix.", {}, FOUND_AT));
+  workingTurn.state = "completed";
+  await workingCeo.getByText("Pip has the fix.", { exact: true }).waitFor();
+  await expect(workingCeo.locator("[data-feature='working-line']"), "no working line once the CEO's turn ends").toHaveCount(0);
+  await expect(workingCeo.locator("[data-activity]"), "no working goblin once the CEO's turn ends").toHaveCount(0);
+  await expect.poll(() => workingCeo.evaluate((node) => node.getAnimations({ subtree: true }).length), { message: "nothing keeps moving in the CEO's chat when no turn runs" }).toBe(0);
+  await expect(workingCeo.locator("[data-feature='message-foot']")).toHaveCount(2);
+  await workPage.close();
+
+  const asking = fixtureFor("waiting-question");
+  const askingPage = await openPage(asking);
+  await askingPage.goto(origin);
+  const askingHome = askingPage.locator("[data-feature='home']");
+  const askingField = askingHome.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
+  await askingField.waitFor();
+  const sidebarEntry = askingPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Command Center, 1 waiting", exact: true });
+  await expect(sidebarEntry, "a waiting card shows on the sidebar entry, green with its count").toHaveAttribute("data-keycap", "");
+  await expect(askingHome.getByRole("button", { name: /^Command Center/ }), "nothing sits under Home's composer").toHaveCount(0);
+  await askingField.focus();
+  for (let presses = 0; presses < 40 && !(await sidebarEntry.evaluate((node) => node === document.activeElement)); presses++) await askingPage.keyboard.press("Tab");
+  await expect(sidebarEntry, "the keyboard reaches the waiting card from Home").toBeFocused();
+  await askingPage.keyboard.press("Enter");
+  await askingPage.getByRole("region", { name: "Command Center", exact: true }).getByText("Which task should run first?", { exact: true }).waitFor();
+  await askingPage.setViewportSize(PHONE);
+  await askingPage.goto(origin);
+  await askingHome.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
+  await expect(askingHome.getByRole("button", { name: /^Command Center/ }), "nothing sits under Home's composer on a phone").toHaveCount(0);
+  await askingPage.getByRole("banner").getByRole("button", { name: "Command Center, 1 waiting", exact: true }).click();
+  await askingPage.getByText("Which task should run first?", { exact: true }).waitFor();
+  await askingPage.close();
+
+  const reading = fixtureFor("crew");
+  const readingPage = await openPage(reading);
+  await readingPage.goto(origin);
+  await readingPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Login tests/ }).click();
+  const readingCeo = readingPage.getByRole("region", { name: "CEO", exact: true });
+  const readingPip = readingPage.getByRole("region", { name: "Login tests", exact: true });
+  const PIP_WORDS = "The refresh timer starts after the token has expired.";
+  await readingPip.getByText(PIP_WORDS, { exact: true }).waitFor();
+  const textSize = (pane, words) => pane.getByText(words, { exact: true }).evaluate((node) => getComputedStyle(node).fontSize);
+  const conversationSizes = async () => [await textSize(readingCeo, "The workshop is open."), await textSize(readingPip, PIP_WORDS)];
+  assert.deepEqual(await conversationSizes(), ["16px", "14px"]);
+  await readingCeo.getByRole("textbox", { name: "Tell the CEO", exact: true }).press("Control+Equal");
+  assert.deepEqual(await conversationSizes(), ["20px", "16px"], "Ctrl Plus in a conversation makes every conversation's text a step larger");
+  await readingPage.reload();
+  await readingPip.getByText(PIP_WORDS, { exact: true }).waitFor();
+  assert.deepEqual(await conversationSizes(), ["20px", "16px"], "the step is kept in this browser");
+  const readingPipField = readingPip.getByRole("textbox", { name: "Message Pip", exact: true });
+  await readingPipField.press("Control+Minus");
+  await readingPipField.press("Control+Minus");
+  assert.deepEqual(await conversationSizes(), ["14px", "12px"], "Ctrl Minus in a goblin's tile makes the text smaller");
+  await readingPipField.press("Control+Minus");
+  assert.deepEqual(await conversationSizes(), ["14px", "12px"], "the text stops at its smallest step");
+  await readingPipField.press("Control+Digit0");
+  assert.deepEqual(await conversationSizes(), ["16px", "14px"], "Ctrl Zero puts the text back");
+  await readingPip.getByRole("button", { name: "New tile", exact: true }).click();
+  await readingPage.getByRole("region", { name: "New tile", exact: true }).getByRole("textbox", { name: "Search", exact: true }).press("Control+Equal");
+  assert.deepEqual(await conversationSizes(), ["16px", "14px"], "outside a conversation the keys are left to the browser");
+  await readingPage.close();
+
+  // A goblin at work appears in the crew. Clicking it opens its session as a tile right of the CEO.
+  const pipTurn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
+  const pipChat = { id: "pip-chat", name: "Pip", title: "Implement login fix", kind: "codex", cwd: "/projects/atlas", model: null, created_at_ms: 3, updated_at_ms: 4, turns: [pipTurn], takeovers: [] };
+  chats.push(pipChat);
+  tasks.push({
+    id: "login-quest",
+    project_id: "atlas",
+    title: "Login tests",
+    state: "implementing",
+    worktree: null,
+    worktree_project_id: "atlas-worktree",
+    steps: [{ id: "implement", kind: "implement", state: "running", chat_id: pipChat.id }],
+    repairs_used: 0,
+    repairs_by_signature: {},
+    freshness_restarts: 0,
+    cleanup: "retained",
+    created_at_ms: 3,
+    updated_at_ms: 4,
+  });
+  const metrics = JSON.stringify({ version: 1, kind: "metrics", title: "Suite", items: [{ label: "tests passed", value: "14" }, { label: "failed", value: "0" }] });
+  fixture.turnEvents.set(pipTurn.id, [
+    row(pipTurn, 1, "agent_plan", null, { entries: [{ content: "Find the cause", status: "completed" }, { content: "Fix the refresh", status: "in_progress" }, { content: "Run the suite", status: "pending" }], truncated: false }),
+    row(pipTurn, 2, "message", "The refresh timer starts after the token has expired."),
+    row(pipTurn, 3, "tool_start", null, { id: "a", name: "Read src/auth/session.rs" }, 1000),
+    row(pipTurn, 4, "tool_end", null, { id: "a" }, 1400),
+    row(pipTurn, 5, "tool_start", null, { id: "b", name: "Run cargo test login" }, 2000),
+    row(pipTurn, 6, "tool_end", null, { id: "b", is_error: true }, 5400),
+    row(pipTurn, 7, "message", `One test still assumed the old order.\n\n\`\`\`goblin-ui\n${metrics}\n\`\`\``),
+    row(pipTurn, 8, "available_commands", null, { commands: [{ name: "test", description: "Run the suite" }] }),
+  ]);
+  const pipRow = crew.getByRole("button", { name: /^Login tests/ });
+  await pipRow.waitFor();
+  await expect(pipRow).toContainText("Pip");
+  await expect(pipRow).toContainText("Atlas");
+  await expect(pipRow).toHaveAccessibleName("Login tests, Pip, Builder, Atlas, working");
+  await expect(pipRow.getByRole("img", { name: "working" })).toBeVisible();
+  const beforeTile = requests.length;
+  await pipRow.click();
+  const pipTile = page.getByRole("region", { name: "Login tests", exact: true });
+  await pipTile.waitFor();
+  await expect(pipRow).toHaveAttribute("aria-current", "true");
+  await expect(pipTile.locator("header .tile-detail")).toContainText("Pip");
+  await pipTile.getByText("The refresh timer starts after the token has expired.", { exact: true }).waitFor();
+  await pipTile.getByText("src/auth/session.rs", { exact: true }).waitFor();
+  await pipTile.getByText("cargo test login", { exact: true }).waitFor();
+  await pipTile.getByText("failed", { exact: true }).first().waitFor();
+  await pipTile.getByRole("img", { name: "1 of 3 done" }).waitFor();
+  await pipTile.getByRole("group", { name: "Suite" }).getByText("14", { exact: true }).waitFor();
+  await pipTile.getByRole("status").filter({ hasText: "Working" }).waitFor();
+  await expect.poll(() => placement(pipTile, ceo), { message: "the tile opens to the right of the CEO" }).toBe("right");
+  await pipRow.click();
+  await expect(page.getByRole("region", { name: "Login tests", exact: true })).toHaveCount(1);
+  assert.equal(requests.length, beforeTile, "opening a session is a view, not a request");
+  await page.mouse.move(0, 0);
+  await review("tile-open");
+
+  const pipField = pipTile.getByRole("textbox", { name: "Message Pip", exact: true });
+  await pipField.fill("/");
+  await expect(pipTile.getByRole("listbox", { name: "Skills and commands", exact: true }).getByRole("option")).toHaveText([/^\/test\s*Run the suite$/]);
+  await pipField.fill("");
+
+  // A message to a busy goblin queues, and the queue stays visible in its stream.
+  await pipField.fill("Also cover the expired case.");
+  await page.keyboard.press("Enter");
+  await pipTile.getByRole("button", { name: /^Queued/ }).waitFor();
+  assert.deepEqual(posts("/chats/pip-chat/queue").map((request) => request.body.text), ["Also cover the expired case."]);
+
+  // Tiles split right or down from the launcher, maximize, resize and close. Closing never stops a session.
+  await pipTile.getByRole("button", { name: "New tile", exact: true }).click();
+  const launcher = page.getByRole("region", { name: "New tile", exact: true });
+  await expect(launcher.getByRole("textbox", { name: "Search", exact: true })).toBeFocused();
+  await expect(launcher.getByRole("button", { name: "Browser", exact: true })).toBeEnabled();
+  await expect(launcher.getByRole("button", { name: "Terminal", exact: true })).toBeEnabled();
+  await launcher.getByRole("button", { name: /^Login tests/ }).waitFor();
+  await expect.poll(() => placement(launcher, pipTile), { message: "a new tile opens to the right" }).toBe("right");
+  await launcher.getByRole("button", { name: "Place below", exact: true }).click();
+  await expect.poll(() => placement(launcher, pipTile), { message: "the launcher moves below its tile" }).toBe("below");
+  await launcher.getByRole("button", { name: "Place right", exact: true }).click();
+  await expect.poll(() => placement(launcher, pipTile), { message: "the launcher moves back to the right" }).toBe("right");
+  await launcher.getByRole("button", { name: "Place below", exact: true }).click();
+  await expect.poll(() => placement(launcher, pipTile)).toBe("below");
+  await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("sett");
+  await launcher.getByRole("button", { name: /^Settings/ }).waitFor();
+  await expect(launcher.getByRole("button", { name: /^Login tests/ })).toHaveCount(0);
+  await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("");
+  await launcher.getByRole("button", { name: "Command Center", exact: true }).click();
+  const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
+  await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
+  await pipTile.getByRole("button", { name: "Maximize", exact: true }).click();
+  await expect(commandCenter).toBeHidden();
+  await expect(ceo, "a maximized tile takes the CEO's column too").toBeHidden();
+  await pipTile.getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(commandCenter).toBeVisible();
+  await expect(ceo).toBeVisible();
+  const divider = page.getByRole("separator").first();
+  const dividerBox = await divider.boundingBox();
+  const widthBefore = (await ceo.boundingBox()).width;
+  await page.mouse.move(dividerBox.x + dividerBox.width / 2, dividerBox.y + dividerBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(dividerBox.x + 90, dividerBox.y + dividerBox.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await ceo.boundingBox()).width, { message: "dragging the divider resizes the CEO and the tiles" }).toBeGreaterThan(widthBefore + 40);
+  await commandCenter.getByRole("button", { name: "Close tile", exact: true }).click();
+  await expect(commandCenter).toHaveCount(0);
+  await page.reload();
+  await pipTile.getByText("The refresh timer starts after the token has expired.", { exact: true }).waitFor();
+  assert.equal(posts("/cancel").length + posts("/kill").length, 0, "closing a tile and reloading stop nothing");
+
+  // A card waits: the Command Center turns green with its count, the chat points to it, and an answer goes through the question API.
+  question.answer = null;
+  fixture.permissions = [
+    {
+      id: "22222222-2222-4222-8222-222222222222",
+      chat_id: pipChat.id,
+      turn_id: pipTurn.id,
+      title: "cargo test login -- --nocapture",
+      tool_kind: "execute",
+      options: [{ index: 0, kind: "allow_once", label: "Run tests" }, { index: 1, kind: "reject_once", label: "Deny" }],
+      created_at_ms: Date.now(),
+      expires_at_ms: Date.now() + 300000,
+    },
+  ];
+  const greenButton = crew.getByRole("button", { name: "Command Center, 2 waiting", exact: true });
+  await greenButton.waitFor();
+  await expect(greenButton).toHaveAttribute("data-keycap", "");
+  await expect(ceo.getByRole("button", { name: /^Command Center/ })).toHaveCount(0);
+  await expect(ceo.getByText("2 cards wait in the Command Center", { exact: true })).toHaveCount(1);
+  await expect(ceo.getByText("Waits in the Command Center", { exact: true })).toHaveCount(0);
+  await expect(ceo.getByText(/^Run cargo test login -- --nocapture/)).toHaveCount(0);
+  await expect(pipRow.getByRole("img", { name: "waiting" })).toBeVisible();
+  await greenButton.click();
+
+  // A permission request expires, so it is the first card. It is a run card and it names the goblin that asks.
+  await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();
+  await commandCenter.getByText("1 of 2", { exact: true }).waitFor();
+  await expect(commandCenter.getByText("Login tests", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByRole("button", { name: "Previous card", exact: true })).toBeDisabled();
+  await commandCenter.getByRole("button", { name: "Next card", exact: true }).click();
+
+  // The question card: who it is for, the question, its evidence, radio answers with the recommended one marked.
+  await commandCenter.getByText("Which task should run first?", { exact: true }).waitFor();
+  await commandCenter.getByText("2 of 2", { exact: true }).waitFor();
+  await commandCenter.getByRole("img", { name: "Decision evidence, minutes" }).waitFor();
+  const recommended = commandCenter.getByRole("radio", { name: /^Run checks/ });
+  await expect(recommended).toHaveAttribute("aria-checked", "true");
+  await expect(recommended).toContainText("recommended");
+  // Beside another tile the title stays one line: the detail gives way before the name wraps.
+  const titleLines = await pipTile.getByRole("heading", { name: "Login tests", exact: true }).evaluate((node) => node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight));
+  assert.ok(titleLines < 1.5, "a narrow tile keeps its name on one line");
+  await page.mouse.move(0, 0);
+  await review("command-center");
+  await commandCenter.getByRole("radio", { name: "Review changes", exact: true }).click();
+  await commandCenter.getByRole("button", { name: "Send decision", exact: true }).click();
+  await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
+  assert.deepEqual(question.answer, { kind: "choice", index: 1 });
+  await expect(ceo.getByText(/^Run cargo test login -- --nocapture/)).toHaveCount(1);
+  await expect(ceo.getByText("Waits in the Command Center", { exact: true })).toHaveCount(1);
+  await expect(ceo.getByText(/cards wait in the Command Center$/)).toHaveCount(0);
+  await expect(ceo.getByRole("button", { name: /^Command Center/ })).toHaveCount(0);
+
+  // The last card needs no pager. Run allows the request once, through the permission API.
+  await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();
+  await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
+  await commandCenter.getByRole("button", { name: "Run", exact: true }).click();
+  await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
+  assert.deepEqual(fixture.permissionChoice, { option_index: 0 });
+  await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
+  await expect(page.locator("aside [data-keycap]")).toHaveCount(0);
+
+  const propose = (id, title, createdAtMs) => {
+    const task = (project_id, taskTitle, instruction) => ({ project_id, title: taskTitle, instruction, base: "HEAD", worker: { selection: { mode: "auto" } }, reviewer: { selection: { mode: "auto" } }, gate: { argv: ["cargo", "test"] }, repair_budget: { total: 3, per_signature: 3 } });
+    fixture.proposalSpecs.set(id, {
+      id: `plan-${id}`,
+      title,
+      max_active: 1,
+      nodes: [
+        { id: "charge", task: task("atlas", "Retry failed charges", "Retry a failed charge twice, then hand the order to support.") },
+        { id: "banner", depends_on: ["charge"], task: task("studio", "Show the retry banner", "Tell the customer the charge is being retried.") },
+      ],
+    });
+    fixture.proposals.push({ id, chat_id: ceoChat.id, created_at_ms: createdAtMs, plan_id: `plan-${id}`, title, node_count: 2, project_ids: ["atlas", "studio"], state: "pending" });
+  };
+  propose("retry", "Checkout retry", Date.now() - 2000);
+  propose("receipt", "Receipt banner", Date.now() - 1000);
+  await crew.getByRole("button", { name: "Command Center, 2 waiting", exact: true }).waitFor();
+  await commandCenter.getByRole("heading", { name: "Checkout retry", exact: true }).waitFor();
+  await commandCenter.getByText("The CEO proposes this plan", { exact: true }).waitFor();
+  await commandCenter.getByText("1 of 2", { exact: true }).waitFor();
+  await expect(commandCenter.getByText("Atlas", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByText("Studio", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
+  await expect(commandCenter.getByRole("button", { name: "Decline", exact: true })).toBeEnabled();
+  await expect(commandCenter.getByText("Notes are not reported yet", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByRole("button", { name: /^Send/ })).toHaveCount(0);
+  await page.mouse.move(0, 0);
+  await review("plan-card");
+  await commandCenter.getByRole("button", { name: "Approve", exact: true }).click();
+  await commandCenter.getByRole("status").filter({ hasText: "Approved" }).waitFor();
+  await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
+  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await expect(commandCenter.getByRole("button", { name: "Decline", exact: true })).toHaveCount(0);
+  assert.deepEqual(posts("/portfolio/proposals/retry/approve").map((request) => request.body), [{}]);
+  assert.equal(posts("/portfolio/plans").length, 0, "an approval is recorded on the proposal, never as a separately submitted plan");
+  assert.equal(fixture.proposals.find((proposal) => proposal.id === "retry").state, "approved");
+  assert.deepEqual(fixture.plans.map((plan) => plan.id), ["plan-retry"]);
+  await page.mouse.move(0, 0);
+  await review("plan-approved");
+
+  await commandCenter.getByRole("button", { name: "Next card", exact: true }).click();
+  await commandCenter.getByRole("heading", { name: "Receipt banner", exact: true }).waitFor();
+  await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
+  await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
+  const declineNote = commandCenter.getByRole("textbox", { name: "Decline note", exact: true });
+  await declineNote.waitFor();
+  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await commandCenter.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  assert.equal(posts("/decline").length, 0, "Back declines nothing");
+  await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
+  await declineNote.fill("Put the banner above the totals.");
+  await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
+  await commandCenter.getByRole("status").filter({ hasText: "Declined" }).waitFor();
+  await commandCenter.getByText("Put the banner above the totals.", { exact: true }).waitFor();
+  assert.deepEqual(posts("/portfolio/proposals/receipt/decline").map((request) => request.body), [{ note: "Put the banner above the totals." }]);
+  assert.equal(fixture.proposals.find((proposal) => proposal.id === "receipt").note, "Put the banner above the totals.");
+  assert.deepEqual(fixture.plans.map((plan) => plan.id), ["plan-retry"], "a decline admits nothing");
+  await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
+  await expect(page.locator("aside [data-keycap]")).toHaveCount(0);
+
+  // Esc in a goblin's field stops its turn through the cancel API.
+  await pipTile.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
+  await page.keyboard.press("Escape");
+  await pipTile.getByText("Stopped", { exact: true }).waitFor();
+  assert.equal(posts("/chats/pip-chat/turns/pip-turn/cancel").length, 1);
+
+  await commandCenter.getByRole("button", { name: "Close tile", exact: true }).click();
+  await expect(pipTile.getByRole("button", { name: /^Context/ })).toHaveCount(0);
+  pipChat.usage = { turn_id: pipTurn.id, used: 84_000, size: 200_000, cost: { amount: 0.42, currency: "USD" }, reported_at_ms: Date.now() };
+  const gauge = pipTile.getByRole("button", { name: "Context 42% full", exact: true });
+  await gauge.waitFor();
+  await gauge.click();
+  const usage = page.getByRole("region", { name: "Usage", exact: true });
+  await usage.getByText("Usage is not reported yet", { exact: true }).waitFor();
+  const contextRow = usage.getByRole("button", { name: /^Login tests/ });
+  await expect(contextRow).toHaveAttribute("aria-expanded", "true");
+  await expect(contextRow).toContainText("Pip, 84K of 200K, $0.42");
+  await usage.getByText("42%", { exact: true }).first().waitFor();
+  await expect(usage.getByRole("button", { name: /^Goblin CEO/ })).toHaveCount(0);
+  await expect(usage.getByRole("button", { name: "Compact now", exact: true })).toHaveCount(0);
+  assert.equal(posts("/compact").length, 0);
+  await pipTile.getByRole("button", { name: "Close tile", exact: true }).click();
+
+  await usage.getByRole("button", { name: "New tile", exact: true }).click();
+  await expect(launcher.getByRole("button", { name: "Usage", exact: true })).toBeEnabled();
+  await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("help");
+  await launcher.getByRole("button", { name: /^Help/ }).click();
+  const help = page.getByRole("region", { name: "Help", exact: true });
+  await help.getByRole("textbox", { name: "Ask the CEO", exact: true }).fill("How do I stop a goblin?");
+  await page.keyboard.press("Enter");
+  await ceo.getByText("How do I stop a goblin?").waitFor();
+  assert.equal(posts("/chats/ceo-chat/queue").at(-1).body.text, "How do I stop a goblin?");
+  const helpTurn = ceoChat.turns.at(-1);
+  fixture.turnEvents.set(helpTurn.id, [row(helpTurn, 1, "message", "Press Esc in its field.")]);
+  helpTurn.state = "completed";
+  await ceo.getByText("Press Esc in its field.", { exact: true }).waitFor();
+  await help.getByRole("button", { name: /^Go away/ }).click();
+  await expect(awayRow).toHaveAttribute("aria-pressed", "true");
+  await awayRow.click();
+  await expect(awayRow).toHaveAttribute("aria-pressed", "false");
+  await awayReport.getByRole("button", { name: "Close", exact: true }).click();
+  await help.getByRole("button", { name: "Close tile", exact: true }).click();
+
+  fixture.playbooks = [
+    { id: "bug-fix", title: "Bug fix", when_to_use: "A defect with a failing test", default_tier: "standard", rules: ["Write the failing test first"], stages: [{ id: "fix", title: "Fix", role: "implement", connectors: [] }] },
+  ];
+  await crew.getByRole("button", { name: "Settings", exact: true }).click();
+  const settingsList = page.getByRole("region", { name: "Settings", exact: true });
+  for (const line of ["Updates are not reported yet", "Accounts are not reported yet", "Agents are not reported yet", "Keys are not reported yet", "Storage is not reported yet"]) {
+    await settingsList.getByText(line, { exact: true }).waitFor();
+  }
+  await settingsList.getByRole("group", { name: "CEO", exact: true }).getByText("claude code", { exact: true }).waitFor();
+  await settingsList.getByRole("group", { name: "Playbooks", exact: true }).getByText("Bug fix", { exact: true }).waitFor();
+  await settingsList.getByRole("group", { name: "Connectors", exact: true }).getByText("Browser tools", { exact: true }).waitFor();
+  assert.equal(await settingsList.getByText(/[$%]|\d GB/).count(), 0, "Settings shows no figure the engine did not report");
+  await expect(settingsList.getByRole("button", { name: /^Help/ })).toBeVisible();
+  await page.mouse.move(0, 0);
+  await review("settings-usage");
+
+  // Both themes: Settings switches the theme and it holds across a reload.
+  await crew.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("region", { name: "Settings", exact: true });
+  await settings.getByRole("radio", { name: "Light", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  assert.equal(await page.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), LIGHT_CANVAS);
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(settings.getByRole("radio", { name: "Light", exact: true })).toHaveAttribute("aria-checked", "true");
+  await settings.getByRole("radio", { name: "Night", exact: true }).click();
+  assert.equal(await page.locator("html").getAttribute("data-theme"), null);
+  await expect(settings.getByRole("button", { name: /^Classic workspace/ })).toBeVisible();
+
+  // Phone width 390: one top bar, one pane, no sidebar and no bottom navigation.
+  question.answer = null;
+  await page.setViewportSize(PHONE);
+  await expect(crew).toHaveCount(0);
+  await expect(page.getByRole("navigation")).toHaveCount(0);
+  await expect(page.getByRole("banner")).toHaveCount(1);
+  await page.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+  await expect(page.getByRole("button", { name: "Command Center, 1 waiting", exact: true })).toBeVisible();
+  const smallTargets = await page.evaluate(() =>
+    [...document.querySelectorAll(".ui button")]
+      .map((button) => button.getBoundingClientRect())
+      .filter((box) => box.width > 0 && (box.width < 44 || box.height < 44))
+      .map((box) => `${Math.round(box.width)}x${Math.round(box.height)}`),
+  );
+  assert.deepEqual(smallTargets, [], "touch targets are 44px");
+  await page.getByRole("button", { name: "Login tests, Pip, Builder, Atlas", exact: true }).click();
+  await page.getByText("The refresh timer starts after the token has expired.", { exact: true }).waitFor();
+  await expect(page.getByRole("banner")).toContainText("Login tests");
+  await expect(page.getByRole("banner")).toContainText("Pip");
+  await expect(page.getByRole("textbox", { name: "Message Pip", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).click();
+  await page.getByText("Which task should run first?", { exact: true }).waitFor();
+  await expect(page.getByRole("banner")).toContainText("Command Center");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("button", { name: "CEO, conversation", exact: true }).click();
+  await page.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+  const wallFixture = fixtureFor("crew");
+  addCheckoutReview(wallFixture);
+  addLongCeoConversation(wallFixture);
+  const wallPage = await openPage(wallFixture);
+  const fetchedArt = [];
+  wallPage.on("response", (response) => {
+    const name = /\/assets\/(workshop-[a-z]+)-[\w-]+\.webp$/.exec(response.url())?.[1];
+    if (name) fetchedArt.push(`${name} ${response.status()}`);
+  });
+  const wall = wallPage.locator('[data-feature="wall"]');
+  const wallCrew = wallPage.getByRole("complementary", { name: "Crew" });
+  const wallScene = () =>
+    wall.evaluate(async (node) => {
+      const picture = new Image();
+      picture.src = /url\("([^"]+)"\)/.exec(getComputedStyle(node).backgroundImage)[1];
+      await picture.decode();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { scene: node.dataset.scene, size: `${picture.naturalWidth}x${picture.naturalHeight}` };
+    });
+  const expectReadable = async (label, scope) => {
+    await wallPage.mouse.move(0, 0);
+    await settle(wallPage);
+    assert.deepEqual(failing(await contrastOverWall(wallPage, scope)), [], `${label}: every line of text keeps 4.5 to 1, and every mark 3 to 1, against what is behind it`);
+  };
+  await wallPage.goto(origin);
+  await wallPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+  assert.deepEqual(await wallScene(), { scene: "regular", size: SCENE_SIZE }, "Home draws the regular scene, and it decodes whole");
+  await expectReadable("Home", "main");
+  await wallPage.setViewportSize(PHONE);
+  await expect(wallCrew).toHaveCount(0);
+  assert.deepEqual(await wallScene(), { scene: "regular", size: SCENE_SIZE }, "Home on a phone draws the same scene");
+  await expectReadable("Home on a phone", ".ui");
+  assert.deepEqual(fetchedArt, ["workshop-regular 200"], "Home fetches its own scene once, and neither the working nor the Away scene");
+
+  await wallPage.setViewportSize(DESKTOP);
+  await wallCrew.getByRole("button", { name: /^CEO/ }).click();
+  await wallPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
+  assert.deepEqual(await wallScene(), { scene: "working", size: SCENE_SIZE }, "an open conversation draws the working scene");
+  await expectReadable("the CEO's conversation down to the composer", "main");
+  await wallCrew.getByRole("button", { name: /^Login tests/ }).click();
+  await wallCrew.getByRole("button", { name: /^Checkout review/ }).click();
+  await wallPage.getByRole("region", { name: "Checkout review", exact: true }).getByText(CHECKOUT_LINE, { exact: true }).waitFor();
+  await wallPage.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
+  assert.equal(await wall.count(), 1, "the CEO's column and every tile share one wall");
+  await expectReadable("the CEO's column and two goblin tiles", "main");
+  await wallPage.setViewportSize(PHONE);
+  await expect(wallCrew).toHaveCount(0);
+  await expectReadable("a goblin's stream and plan on a phone", ".ui");
+  assert.deepEqual(fetchedArt, ["workshop-regular 200", "workshop-working 200"], "open work fetches the working scene once, and never the Away scene");
+  await wallPage.close();
+
+  assert.deepEqual(errors, []);
+  console.log(
+    "Shell browser check passed against the fixture controller: first open, mode switch, a streaming CEO turn, a goblin tile, tile split, maximize, resize and close, Command Center question and permission cards, stop, both themes and phone width 390.",
+  );
+} catch (error) {
+  if (output) {
+    await mkdir(output, { recursive: true });
+    await page.screenshot({ path: path.join(output, "failure.png") });
+  }
+  console.error(await page.locator("body").innerText());
+  throw error;
+} finally {
+  await browser.close();
+}

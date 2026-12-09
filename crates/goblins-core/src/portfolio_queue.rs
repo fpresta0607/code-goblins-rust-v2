@@ -1,10 +1,10 @@
 //! Owner-authorized portfolio DAGs over the existing TaskService. A claim is
-//! durable before dispatch; an unobserved claim is never automatically replayed.
+//! durable before dispatch, and its task is created under the claim's own ID.
 //! No provider credentials, remote execution, or independent process launcher.
 use crate::{
     projects::validate_id,
-    state::{Result, StateError, StateStore},
-    tasks::TaskState,
+    state::{Result, Schema, StateError, StateStore},
+    tasks::{FIRST_STAGE, FOLLOW_UP_STAGE, TaskState, TaskStepKind},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -12,10 +12,24 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-const MAX_PLANS: usize = 64;
-const MAX_PROPOSALS: usize = 64;
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "portfolio_queue",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS portfolio_plans_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
+                CREATE TABLE IF NOT EXISTS portfolio_proposals_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
+                CREATE TABLE IF NOT EXISTS portfolio_proposal_resolutions_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,proposal_id TEXT NOT NULL UNIQUE REFERENCES portfolio_proposals_v1(id),decision TEXT NOT NULL CHECK(decision IN ('approved','declined')),note TEXT,resolved_at_ms INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS portfolio_open_plans_v1 ON portfolio_plans_v1(id) WHERE json_extract(body,'$.record.finished_at_ms') IS NULL;
+                CREATE INDEX IF NOT EXISTS portfolio_finished_plans_v1 ON portfolio_plans_v1(json_extract(body,'$.record.finished_at_ms')) WHERE json_extract(body,'$.record.finished_at_ms') IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS portfolio_stalls_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,plan_id TEXT NOT NULL,node_id TEXT NOT NULL,project_id TEXT NOT NULL,title TEXT NOT NULL,reason TEXT NOT NULL,created_at_ms INTEGER NOT NULL);",
+    ],
+};
+
+const MAX_OPEN_PLANS: usize = 64;
+const MAX_PENDING_PROPOSALS: usize = 64;
+const MAX_LISTED_HISTORY: usize = 64;
 const MAX_PROPOSAL_BYTES: usize = 64 * 1024;
-const MAX_NODES: usize = 32;
+const MAX_DECLINE_NOTE_BYTES: usize = 512;
+pub(crate) const MAX_NODES: usize = 32;
 const MAX_RUNS: u32 = 16;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -44,6 +58,8 @@ pub struct NodeSpec {
     /// TaskRequest without its id. The application validates the typed request
     /// at submission and routes it again at dispatch using current policy.
     pub task: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -63,10 +79,12 @@ pub enum Phase {
     Stopped,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct NodeRecord {
     pub id: String,
     pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
     pub project_id: String,
     pub title: String,
     pub priority: i32,
@@ -74,9 +92,11 @@ pub struct NodeRecord {
     pub phase: Phase,
     pub task_state: Option<TaskState>,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_stage: Option<TaskStepKind>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct RunRecord {
     pub number: u32,
     pub due_at_ms: i64,
@@ -84,7 +104,7 @@ pub struct RunRecord {
     pub nodes: Vec<NodeRecord>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PlanRecord {
     pub id: String,
     pub title: String,
@@ -92,6 +112,8 @@ pub struct PlanRecord {
     pub deadline_ms: Option<i64>,
     pub total_runs: u32,
     pub stopped: bool,
+    #[serde(default)]
+    pub finished_at_ms: Option<i64>,
     pub runs: Vec<RunRecord>,
 }
 
@@ -105,17 +127,69 @@ struct StoredPlan {
 pub struct Dispatch {
     pub plan_id: String,
     pub task_id: String,
+    pub follows: Option<String>,
     pub task: Value,
+}
+
+#[derive(Debug)]
+pub struct Tracked {
+    pub task_id: String,
+    pub follows: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Observed {
+    pub tasks: BTreeMap<String, TaskState>,
+    pub follow_ups: BTreeSet<String>,
+    pub session_limit: usize,
 }
 
 /// A CEO-authored graph is a proposal only. Its immutable task templates do
 /// not create reservations, grant credentials, or authorize execution.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct PlanProposal {
     pub id: String,
     pub chat_id: String,
     pub created_at_ms: i64,
     pub spec: PlanSpec,
+    #[serde(flatten)]
+    pub status: ProposalStatus,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredProposal {
+    id: String,
+    chat_id: String,
+    created_at_ms: i64,
+    spec: PlanSpec,
+}
+
+/// The owner's one recorded answer to a proposal. It never changes afterwards.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ProposalStatus {
+    Pending,
+    Approved {
+        resolved_at_ms: i64,
+    },
+    Declined {
+        resolved_at_ms: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProposalDecision {
+    Approve,
+    Decline { note: Option<String> },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProposalOutcome {
+    pub proposal: PlanProposal,
+    /// The submitted plan of an approved proposal.
+    pub plan: Option<PlanRecord>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -127,6 +201,19 @@ pub struct ProposalSummary {
     pub title: String,
     pub node_count: usize,
     pub project_ids: BTreeSet<String>,
+    #[serde(flatten)]
+    pub status: ProposalStatus,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WaitingNode {
+    pub plan_id: String,
+    pub node_id: String,
+    pub project_id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
+    pub reason: Option<String>,
 }
 
 pub struct PortfolioQueue(StateStore);
@@ -177,6 +264,21 @@ fn validate(spec: &PlanSpec) -> Result<()> {
     }
     for node in &spec.nodes {
         validate_id(&node.id).map_err(|_| invalid("invalid node ID"))?;
+        if let Some(held) = &node.follows
+            && (validate_id(held).is_err()
+                || spec.repeat.is_some()
+                || node.task.as_object().is_none_or(|task| {
+                    task.len() != 3
+                        || task
+                            .get("instruction")
+                            .and_then(Value::as_str)
+                            .is_none_or(|text| text.trim().is_empty())
+                }))
+        {
+            return Err(invalid(
+                "a follow-up names one existing task, carries only project_id, title and instruction, and cannot repeat",
+            ));
+        }
         if !(-1000..=1000).contains(&node.priority)
             || node
                 .task
@@ -233,6 +335,7 @@ fn new_run(spec: &PlanSpec, number: u32, due_at_ms: i64) -> RunRecord {
             .map(|node| NodeRecord {
                 id: node.id.clone(),
                 task_id: format!("portfolio-{}", Uuid::new_v4().simple()),
+                follows: node.follows.clone(),
                 project_id: node.task["project_id"].as_str().unwrap().into(),
                 title: node.task["title"].as_str().unwrap().into(),
                 priority: node.priority,
@@ -240,15 +343,41 @@ fn new_run(spec: &PlanSpec, number: u32, due_at_ms: i64) -> RunRecord {
                 phase: Phase::Pending,
                 task_state: None,
                 reason: None,
+                first_stage: Some(if node.follows.is_some() {
+                    FOLLOW_UP_STAGE
+                } else {
+                    FIRST_STAGE
+                }),
             })
             .collect(),
     }
 }
 
-fn all(db: &Connection) -> Result<Vec<StoredPlan>> {
-    let mut stmt = db.prepare("SELECT body FROM portfolio_plans_v1 ORDER BY id")?;
+const OPEN: &str = "json_extract(body,'$.record.finished_at_ms') IS NULL";
+
+fn open_plans(db: &Connection) -> Result<Vec<StoredPlan>> {
+    let mut stmt = db.prepare(&format!(
+        "SELECT body FROM portfolio_plans_v1 WHERE {OPEN} ORDER BY id"
+    ))?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+}
+
+fn is_finished(record: &PlanRecord) -> bool {
+    record
+        .runs
+        .iter()
+        .flat_map(|run| &run.nodes)
+        .all(|node| match node.phase {
+            Phase::Stopped => true,
+            Phase::Pending | Phase::Dispatching => false,
+            Phase::Uncertain => record.stopped,
+            Phase::Linked => match node.task_state {
+                Some(TaskState::Ready | TaskState::Cancelled) => true,
+                Some(state) => record.stopped && !active(state),
+                None => false,
+            },
+        })
 }
 
 fn load(db: &Connection, id: &str) -> Result<Option<StoredPlan>> {
@@ -263,24 +392,182 @@ fn load(db: &Connection, id: &str) -> Result<Option<StoredPlan>> {
 }
 
 fn save(db: &Connection, plan: &StoredPlan) -> Result<()> {
-    db.execute("INSERT INTO portfolio_plans_v1(id,body) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE body<>excluded.body",
+    db.execute("INSERT INTO portfolio_plans_v1(id,body) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
         params![plan.spec.id, serde_json::to_string(plan)?])?;
     Ok(())
 }
 
+fn tracked_nodes(plans: &[StoredPlan]) -> Vec<Tracked> {
+    plans
+        .iter()
+        .flat_map(|plan| &plan.record.runs)
+        .flat_map(|run| &run.nodes)
+        .filter(|node| match node.phase {
+            Phase::Stopped => false,
+            Phase::Pending => node.follows.is_some(),
+            Phase::Dispatching | Phase::Linked | Phase::Uncertain => true,
+        })
+        .map(|node| Tracked {
+            task_id: node.task_id.clone(),
+            follows: node.follows.clone(),
+        })
+        .collect()
+}
+
+fn why_a_follow_up_cannot_run(held: Option<&TaskState>) -> Option<&'static str> {
+    match held {
+        None => Some("the task it follows up no longer exists; propose new work instead"),
+        Some(TaskState::Cancelled) => {
+            Some("the task it follows up was cancelled; propose new work instead")
+        }
+        Some(TaskState::NeedsAttention) => Some(
+            "the task it follows up needs attention; propose the follow-up again once it is ready",
+        ),
+        Some(TaskState::Uncertain) => {
+            Some("the task it follows up is uncertain; inspect it before proposing new work")
+        }
+        Some(_) => None,
+    }
+}
+
+fn record_stall(db: &Connection, now: i64, plan_id: &str, node: &NodeRecord) -> Result<()> {
+    db.execute(
+        "INSERT INTO portfolio_stalls_v1(plan_id,node_id,project_id,title,reason,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![plan_id, node.id, node.project_id, node.title, node.reason, now],
+    )?;
+    Ok(())
+}
+
+/// The one admission path for a plan, shared by a direct owner submission and
+/// an approved proposal. The caller owns the transaction.
+fn submit_plan(db: &Connection, now: i64, spec: PlanSpec) -> Result<PlanRecord> {
+    validate(&spec)?;
+    if let Some(existing) = load(db, &spec.id)? {
+        if existing.spec != spec {
+            return Err(invalid("plan ID already describes different work"));
+        }
+        return Ok(existing.record);
+    }
+    let open: i64 = db.query_row(
+        &format!("SELECT count(*) FROM portfolio_plans_v1 WHERE {OPEN}"),
+        [],
+        |r| r.get(0),
+    )?;
+    if open >= MAX_OPEN_PLANS as i64 {
+        return Err(invalid(
+            "too many portfolio plans are still open; stop one or let one finish",
+        ));
+    }
+    if spec.deadline_ms.is_some_and(|deadline| deadline <= now) {
+        return Err(invalid("portfolio deadline has already passed"));
+    }
+    let record = PlanRecord {
+        id: spec.id.clone(),
+        title: spec.title.clone(),
+        max_active: spec.max_active,
+        deadline_ms: spec.deadline_ms,
+        total_runs: spec.repeat.as_ref().map_or(1, |r| r.runs),
+        stopped: false,
+        finished_at_ms: None,
+        runs: vec![new_run(&spec, 1, spec.not_before_ms.unwrap_or(now))],
+    };
+    save(
+        db,
+        &StoredPlan {
+            spec,
+            record: record.clone(),
+        },
+    )?;
+    Ok(record)
+}
+
+const PROPOSAL_ROWS: &str = "SELECT p.body,r.decision,r.note,r.resolved_at_ms FROM portfolio_proposals_v1 p LEFT JOIN portfolio_proposal_resolutions_v1 r ON r.proposal_id=p.id";
+
+fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
+    let stored: StoredProposal = serde_json::from_str(&row.get::<_, String>(0)?)?;
+    let decision: Option<String> = row.get(1)?;
+    let status = match (decision.as_deref(), row.get::<_, Option<i64>>(3)?) {
+        (None, None) => ProposalStatus::Pending,
+        (Some("approved"), Some(resolved_at_ms)) => ProposalStatus::Approved { resolved_at_ms },
+        (Some("declined"), Some(resolved_at_ms)) => ProposalStatus::Declined {
+            resolved_at_ms,
+            note: row.get(2)?,
+        },
+        _ => return Err(invalid("stored proposal resolution is invalid")),
+    };
+    Ok(PlanProposal {
+        id: stored.id,
+        chat_id: stored.chat_id,
+        created_at_ms: stored.created_at_ms,
+        spec: stored.spec,
+        status,
+    })
+}
+
+pub(crate) fn load_proposal(db: &Connection, id: &str) -> Result<Option<PlanProposal>> {
+    let mut statement = db.prepare(&format!("{PROPOSAL_ROWS} WHERE p.id=?1"))?;
+    let mut rows = statement.query([id])?;
+    rows.next()?.map(read_proposal).transpose()
+}
+
+pub(crate) fn resolve_in(
+    db: &Connection,
+    id: &str,
+    decision: &ProposalDecision,
+    now: i64,
+) -> Result<ProposalOutcome> {
+    let mut proposal =
+        load_proposal(db, id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
+    match (&proposal.status, decision) {
+        (ProposalStatus::Pending, ProposalDecision::Approve) => {
+            db.execute(
+                "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,resolved_at_ms) VALUES(?1,'approved',?2)",
+                params![id, now],
+            )?;
+            proposal.status = ProposalStatus::Approved {
+                resolved_at_ms: now,
+            };
+        }
+        (ProposalStatus::Pending, ProposalDecision::Decline { note }) => {
+            db.execute(
+                "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,note,resolved_at_ms) VALUES(?1,'declined',?2,?3)",
+                params![id, note, now],
+            )?;
+            proposal.status = ProposalStatus::Declined {
+                resolved_at_ms: now,
+                note: note.clone(),
+            };
+        }
+        (ProposalStatus::Approved { .. }, ProposalDecision::Approve) => {}
+        (ProposalStatus::Declined { note: recorded, .. }, ProposalDecision::Decline { note }) => {
+            if recorded != note {
+                return Err(invalid(
+                    "proposal was already declined with a different note",
+                ));
+            }
+        }
+        (ProposalStatus::Approved { .. }, ProposalDecision::Decline { .. }) => {
+            return Err(invalid("proposal was already approved"));
+        }
+        (ProposalStatus::Declined { .. }, ProposalDecision::Approve) => {
+            return Err(invalid("proposal was already declined"));
+        }
+    }
+    let plan = match decision {
+        ProposalDecision::Approve => Some(submit_plan(db, now, proposal.spec.clone())?),
+        ProposalDecision::Decline { .. } => None,
+    };
+    Ok(ProposalOutcome { proposal, plan })
+}
+
 impl PortfolioQueue {
     pub async fn open(store: StateStore) -> Result<Self> {
-        store.call(|db, _| {
-            db.execute_batch("CREATE TABLE IF NOT EXISTS portfolio_plans_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));
-                CREATE TABLE IF NOT EXISTS portfolio_proposals_v1(id TEXT PRIMARY KEY,body TEXT NOT NULL CHECK(json_valid(body)));")?;
-            Ok(())
-        }).await?;
         Ok(Self(store))
     }
 
     /// The MCP caller must verify that the source is the currently bound
-    /// CEO chat. This service only persists a proposal. `submit` is a
-    /// separate owner operation even if an agent asks to run the graph.
+    /// CEO chat. This service only persists a proposal. `submit` and `resolve`
+    /// are separate owner operations even if an agent asks to run the graph.
     pub async fn propose(
         &self,
         id: String,
@@ -296,28 +583,23 @@ impl PortfolioQueue {
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
-                let previous: Option<String> = tx
-                    .query_row(
-                        "SELECT body FROM portfolio_proposals_v1 WHERE id=?1",
-                        [&id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(previous) = previous {
-                    let proposal: PlanProposal = serde_json::from_str(&previous)?;
+                if let Some(proposal) = load_proposal(&tx, &id)? {
                     if proposal.chat_id != chat_id || proposal.spec != spec {
                         return Err(invalid("proposal ID already identifies another graph"));
                     }
                     return Ok(proposal);
                 }
-                let count: i64 =
-                    tx.query_row("SELECT count(*) FROM portfolio_proposals_v1", [], |r| {
-                        r.get(0)
-                    })?;
-                if count >= MAX_PROPOSALS as i64 {
-                    return Err(invalid("portfolio proposal history limit reached"));
+                let pending: i64 = tx.query_row(
+                    "SELECT (SELECT count(*) FROM portfolio_proposals_v1)-(SELECT count(*) FROM portfolio_proposal_resolutions_v1)",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if pending >= MAX_PENDING_PROPOSALS as i64 {
+                    return Err(invalid(
+                        "too many portfolio proposals await the owner's answer",
+                    ));
                 }
-                let proposal = PlanProposal {
+                let stored = StoredProposal {
                     id,
                     chat_id,
                     created_at_ms: clock.now_ms(),
@@ -325,10 +607,62 @@ impl PortfolioQueue {
                 };
                 tx.execute(
                     "INSERT INTO portfolio_proposals_v1(id,body) VALUES(?1,?2)",
-                    params![proposal.id, serde_json::to_string(&proposal)?],
+                    params![stored.id, serde_json::to_string(&stored)?],
+                )?;
+                crate::away::route_while_silenced(
+                    &tx,
+                    crate::away::RoutedKind::Proposal,
+                    "",
+                    &stored.id,
+                    None,
                 )?;
                 tx.commit()?;
-                Ok(proposal)
+                Ok(PlanProposal {
+                    id: stored.id,
+                    chat_id: stored.chat_id,
+                    created_at_ms: stored.created_at_ms,
+                    spec: stored.spec,
+                    status: ProposalStatus::Pending,
+                })
+            })
+            .await
+    }
+
+    /// The owner's answer to a stored proposal. Approval admits exactly the
+    /// stored plan in the transaction that records the answer; a decline admits
+    /// nothing. An identical repeat returns the recorded outcome.
+    pub async fn resolve(&self, id: String, decision: ProposalDecision) -> Result<ProposalOutcome> {
+        if let ProposalDecision::Decline { note: Some(note) } = &decision
+            && (note.trim().is_empty()
+                || note.len() > MAX_DECLINE_NOTE_BYTES
+                || note.contains('\0'))
+        {
+            return Err(invalid(
+                "decline note must contain 1 to 512 bytes of text without NUL",
+            ));
+        }
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                crate::away::require_readable(&tx)?;
+                let was_pending = load_proposal(&tx, &id)?
+                    .is_some_and(|proposal| proposal.status == ProposalStatus::Pending);
+                let outcome = resolve_in(&tx, &id, &decision, clock.now_ms())?;
+                if was_pending {
+                    crate::away::record_act(
+                        &tx,
+                        &crate::away::Act::ResolvedProposal {
+                            proposal_id: id,
+                            decision: match decision {
+                                ProposalDecision::Approve => "approved".into(),
+                                ProposalDecision::Decline { .. } => "declined".into(),
+                            },
+                        },
+                        clock.now_ms(),
+                    )?;
+                }
+                tx.commit()?;
+                Ok(outcome)
             })
             .await
     }
@@ -336,11 +670,25 @@ impl PortfolioQueue {
     pub async fn proposals(&self) -> Result<Vec<ProposalSummary>> {
         self.0
             .call(|db, _| {
-                let mut stmt = db.prepare("SELECT body FROM portfolio_proposals_v1 ORDER BY id")?;
-                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                let mut stmt = db.prepare(&format!(
+                    "SELECT body,decision,note,resolved_at_ms FROM (
+                        SELECT p.body,NULL AS decision,NULL AS note,NULL AS resolved_at_ms FROM portfolio_proposals_v1 p
+                        WHERE NOT EXISTS(SELECT 1 FROM portfolio_proposal_resolutions_v1 r WHERE r.proposal_id=p.id))
+                     UNION ALL
+                     SELECT body,decision,note,resolved_at_ms FROM (
+                        SELECT p.body,r.decision,r.note,r.resolved_at_ms FROM portfolio_proposal_resolutions_v1 r
+                        JOIN portfolio_proposals_v1 p ON p.id=r.proposal_id
+                        ORDER BY r.seq DESC LIMIT {MAX_LISTED_HISTORY})"
+                ))?;
+                let routed_to_ceo =
+                    crate::away::silenced_items(db, &[crate::away::RoutedKind::Proposal])?;
+                let mut rows = stmt.query([])?;
                 let mut proposals = Vec::new();
-                for row in rows {
-                    let proposal: PlanProposal = serde_json::from_str(&row?)?;
+                while let Some(row) = rows.next()? {
+                    let proposal = read_proposal(row)?;
+                    if routed_to_ceo.contains(&(String::new(), proposal.id.clone())) {
+                        continue;
+                    }
                     proposals.push(ProposalSummary {
                         id: proposal.id,
                         chat_id: proposal.chat_id,
@@ -354,6 +702,7 @@ impl PortfolioQueue {
                             .iter()
                             .filter_map(|node| node.task["project_id"].as_str().map(str::to_owned))
                             .collect(),
+                        status: proposal.status,
                     });
                 }
                 proposals
@@ -363,59 +712,25 @@ impl PortfolioQueue {
             .await
     }
 
+    pub async fn has_proposal(&self, id: String) -> Result<bool> {
+        self.0
+            .call(move |db, _| Ok(load_proposal(db, &id)?.is_some()))
+            .await
+    }
+
     pub async fn proposal(&self, id: String) -> Result<PlanProposal> {
         self.0
             .call(move |db, _| {
-                let body: Option<String> = db
-                    .query_row(
-                        "SELECT body FROM portfolio_proposals_v1 WHERE id=?1",
-                        [&id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                Ok(serde_json::from_str(
-                    &body.ok_or_else(|| invalid("unknown portfolio proposal"))?,
-                )?)
+                load_proposal(db, &id)?.ok_or_else(|| invalid("unknown portfolio proposal"))
             })
             .await
     }
 
     pub async fn submit(&self, spec: PlanSpec) -> Result<PlanRecord> {
-        validate(&spec)?;
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
-                if let Some(existing) = load(&tx, &spec.id)? {
-                    if existing.spec != spec {
-                        return Err(invalid("plan ID already describes different work"));
-                    }
-                    return Ok(existing.record);
-                }
-                let count: i64 =
-                    tx.query_row("SELECT count(*) FROM portfolio_plans_v1", [], |r| r.get(0))?;
-                if count >= MAX_PLANS as i64 {
-                    return Err(invalid("portfolio plan history limit reached"));
-                }
-                let now = clock.now_ms();
-                if spec.deadline_ms.is_some_and(|deadline| deadline <= now) {
-                    return Err(invalid("portfolio deadline has already passed"));
-                }
-                let record = PlanRecord {
-                    id: spec.id.clone(),
-                    title: spec.title.clone(),
-                    max_active: spec.max_active,
-                    deadline_ms: spec.deadline_ms,
-                    total_runs: spec.repeat.as_ref().map_or(1, |r| r.runs),
-                    stopped: false,
-                    runs: vec![new_run(&spec, 1, spec.not_before_ms.unwrap_or(now))],
-                };
-                save(
-                    &tx,
-                    &StoredPlan {
-                        spec,
-                        record: record.clone(),
-                    },
-                )?;
+                let record = submit_plan(&tx, clock.now_ms(), spec)?;
                 tx.commit()?;
                 Ok(record)
             })
@@ -424,7 +739,41 @@ impl PortfolioQueue {
 
     pub async fn list(&self) -> Result<Vec<PlanRecord>> {
         self.0
-            .call(|db, _| Ok(all(db)?.into_iter().map(|plan| plan.record).collect()))
+            .call(|db, _| {
+                let mut plans = open_plans(db)?;
+                let mut stmt = db.prepare(&format!(
+                    "SELECT body FROM portfolio_plans_v1 WHERE json_extract(body,'$.record.finished_at_ms') IS NOT NULL
+                     ORDER BY json_extract(body,'$.record.finished_at_ms') DESC LIMIT {MAX_LISTED_HISTORY}"
+                ))?;
+                for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                    plans.push(serde_json::from_str(&row?)?);
+                }
+                Ok(plans.into_iter().map(|plan| plan.record).collect())
+            })
+            .await
+    }
+
+    pub async fn waiting(&self) -> Result<Vec<WaitingNode>> {
+        self.0
+            .call(|db, _| {
+                let mut waiting = Vec::new();
+                for plan in open_plans(db)? {
+                    let record = plan.record;
+                    for node in record.runs.into_iter().flat_map(|run| run.nodes) {
+                        if node.phase == Phase::Pending {
+                            waiting.push(WaitingNode {
+                                plan_id: record.id.clone(),
+                                node_id: node.id,
+                                project_id: node.project_id,
+                                title: node.title,
+                                follows: node.follows,
+                                reason: node.reason,
+                            });
+                        }
+                    }
+                }
+                Ok(waiting)
+            })
             .await
     }
 
@@ -432,7 +781,7 @@ impl PortfolioQueue {
     /// tasks are retained and must be cancelled through their own owner.
     pub async fn stop(&self, id: String) -> Result<PlanRecord> {
         self.0
-            .call(move |db, _| {
+            .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let mut plan = load(&tx, &id)?.ok_or_else(|| invalid("unknown portfolio plan"))?;
                 plan.record.stopped = true;
@@ -440,6 +789,7 @@ impl PortfolioQueue {
                     if node.phase == Phase::Pending {
                         node.phase = Phase::Stopped;
                         node.reason = Some("future dispatch stopped by owner".into());
+                        record_stall(&tx, clock.now_ms(), &id, node)?;
                     }
                 }
                 save(&tx, &plan)?;
@@ -453,34 +803,59 @@ impl PortfolioQueue {
     /// node across plans. Caller is the sole scheduler and must await dispatch
     /// before the next advance. The cap includes observed active manual tasks;
     /// direct manual admission and actual resource reservations remain separate.
-    pub async fn advance(&self, tasks: BTreeMap<String, TaskState>) -> Result<Option<Dispatch>> {
+    pub async fn advance<F>(&self, observe: F) -> Result<Option<Dispatch>>
+    where
+        F: FnOnce(&Connection, Vec<Tracked>) -> Result<Observed> + Send + 'static,
+    {
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let now = clock.now_ms();
-                let mut plans = all(&tx)?;
+                let mut plans = open_plans(&tx)?;
+                let read: Vec<PlanRecord> = plans.iter().map(|plan| plan.record.clone()).collect();
+                let Observed {
+                    tasks,
+                    follow_ups,
+                    session_limit,
+                } = observe(&tx, tracked_nodes(&plans))?;
                 let active_count = tasks.values().filter(|state| active(**state)).count();
                 let mut candidates = Vec::new();
+                let mut stalls = Vec::new();
+                let mut claimed_but_not_created = None;
                 for (pi, plan) in plans.iter_mut().enumerate() {
                     let record = &mut plan.record;
                     // Keep the entire run history reconcilable across restarts.
-                    for run in &mut record.runs {
-                        for node in &mut run.nodes {
+                    for (ri, run) in record.runs.iter_mut().enumerate() {
+                        for (ni, node) in run.nodes.iter_mut().enumerate() {
                             if matches!(
                                 node.phase,
                                 Phase::Dispatching | Phase::Linked | Phase::Uncertain
                             ) {
-                                if let Some(state) = tasks.get(&node.task_id) {
+                                let state = match &node.follows {
+                                    None => tasks.get(&node.task_id),
+                                    Some(held) => follow_ups
+                                        .contains(&node.task_id)
+                                        .then(|| tasks.get(held))
+                                        .flatten(),
+                                };
+                                if let Some(state) = state {
                                     node.phase = Phase::Linked;
                                     node.task_state = Some(*state);
                                     node.reason = None;
+                                } else if node.phase == Phase::Dispatching {
+                                    claimed_but_not_created.get_or_insert((pi, ri, ni));
                                 } else if node.phase != Phase::Uncertain {
                                     node.phase = Phase::Uncertain;
                                     node.task_state = None;
                                     node.reason = Some(
-                                        "claimed task not observed; inspect before any new plan"
-                                            .into(),
+                                        if node.follows.is_some() {
+                                            "applied follow-up no longer observed; inspect the task before proposing it again"
+                                        } else {
+                                            "linked task no longer observed; inspect before any new plan"
+                                        }
+                                        .into(),
                                     );
+                                    stalls.push((record.id.clone(), node.clone()));
                                 }
                             }
                         }
@@ -523,20 +898,43 @@ impl PortfolioQueue {
                         if node.phase != Phase::Pending {
                             continue;
                         }
-                        if tasks.contains_key(&node.task_id) {
+                        let is_held_ready = node
+                            .follows
+                            .as_ref()
+                            .is_none_or(|held| tasks.get(held) == Some(&TaskState::Ready));
+                        if tasks.contains_key(&node.task_id) || follow_ups.contains(&node.task_id)
+                        {
                             node.phase = Phase::Stopped;
                             node.reason = Some(
                                 "reserved task identifier already exists; refusing dispatch".into(),
                             );
+                            stalls.push((record.id.clone(), node.clone()));
                         } else if record.stopped {
                             node.phase = Phase::Stopped;
                             node.reason = Some("plan stopped or deadline reached".into());
+                            stalls.push((record.id.clone(), node.clone()));
+                        } else if let Some(reason) = node
+                            .follows
+                            .as_ref()
+                            .and_then(|held| why_a_follow_up_cannot_run(tasks.get(held)))
+                        {
+                            node.phase = Phase::Stopped;
+                            node.reason = Some(reason.into());
+                            stalls.push((record.id.clone(), node.clone()));
                         } else if now < run.due_at_ms {
                             node.reason = Some("scheduled for later".into());
                         } else if !node.depends_on.iter().all(|id| ready.contains(id)) {
                             node.reason = Some("waiting for recorded Ready dependencies".into());
+                        } else if !is_held_ready {
+                            node.reason =
+                                Some("waiting for the held task to be ready for a follow-up".into());
                         } else if active_count >= record.max_active {
                             node.reason = Some("portfolio active-task limit reached".into());
+                        } else if active_count >= session_limit {
+                            node.reason = Some(format!(
+                                "waiting for a running task to finish: this machine runs {session_limit} session{} at once",
+                                if session_limit == 1 { "" } else { "s" }
+                            ));
                         } else {
                             node.reason = Some("eligible for priority dispatch".into());
                             candidates.push((
@@ -558,21 +956,35 @@ impl PortfolioQueue {
                         .then(a.5.cmp(&b.5))
                         .then(a.6.cmp(&b.6))
                 });
-                let dispatch = candidates.first().map(|candidate| {
-                    let plan = &mut plans[candidate.0];
-                    let node = &mut plan.record.runs.last_mut().unwrap().nodes[candidate.1];
+                let claim = claimed_but_not_created.or_else(|| {
+                    candidates
+                        .first()
+                        .map(|candidate| (candidate.0, plans[candidate.0].record.runs.len() - 1, candidate.1))
+                });
+                let dispatch = claim.map(|(pi, ri, ni)| {
+                    let plan = &mut plans[pi];
+                    let node = &mut plan.record.runs[ri].nodes[ni];
                     node.phase = Phase::Dispatching;
                     node.reason = None;
-                    let mut task = plan.spec.nodes[candidate.1].task.clone();
+                    let mut task = plan.spec.nodes[ni].task.clone();
                     task["id"] = Value::String(node.task_id.clone());
                     Dispatch {
                         plan_id: plan.spec.id.clone(),
                         task_id: node.task_id.clone(),
+                        follows: node.follows.clone(),
                         task,
                     }
                 });
-                for plan in &plans {
-                    save(&tx, plan)?;
+                for (plan, read) in plans.iter_mut().zip(&read) {
+                    if is_finished(&plan.record) {
+                        plan.record.finished_at_ms = Some(now);
+                    }
+                    if plan.record != *read {
+                        save(&tx, plan)?;
+                    }
+                }
+                for (plan_id, node) in &stalls {
+                    record_stall(&tx, now, plan_id, node)?;
                 }
                 tx.commit()?;
                 Ok(dispatch)
@@ -589,7 +1001,7 @@ impl PortfolioQueue {
         error: String,
     ) -> Result<()> {
         self.0
-            .call(move |db, _| {
+            .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let mut plan =
                     load(&tx, &plan_id)?.ok_or_else(|| invalid("unknown portfolio plan"))?;
@@ -603,8 +1015,9 @@ impl PortfolioQueue {
                 if node.phase == Phase::Dispatching {
                     node.phase = Phase::Uncertain;
                     node.reason = Some(error.chars().take(512).collect());
+                    record_stall(&tx, clock.now_ms(), &plan_id, node)?;
+                    save(&tx, &plan)?;
                 }
-                save(&tx, &plan)?;
                 tx.commit()?;
                 Ok(())
             })

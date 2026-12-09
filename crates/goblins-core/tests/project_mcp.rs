@@ -457,9 +457,184 @@ async fn managed_worktrees_support_detached_heads_and_never_force_remove_dirty_w
         .unwrap();
     assert_eq!(worktree.state, "ready");
     fs::write(worktree.path.join("code.txt"), "new work").unwrap();
-    let cleanup = f.projects.remove_worktree("project", "task").await.unwrap();
+    let cleanup = f
+        .projects
+        .remove_worktree("project", "task", None)
+        .await
+        .unwrap();
     assert_eq!(cleanup.state, "cleanup_pending");
     assert!(worktree.path.join("code.txt").is_file());
+}
+
+#[tokio::test]
+async fn cleanup_preserves_clean_detached_commits_until_the_source_contains_them() {
+    let fixture = Fixture::new().await;
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let root = &fixture.project;
+    git(root, &["init", "--initial-branch=main", "-q"]);
+    git(root, &["config", "user.name", "Fixture"]);
+    git(root, &["config", "user.email", "fixture@example.invalid"]);
+    git(root, &["commit", "--allow-empty", "-qm", "base"]);
+
+    let worktree = fixture
+        .projects
+        .create_worktree("project", "task", "HEAD")
+        .await
+        .unwrap();
+    fs::write(worktree.path.join("unlanded.txt"), "retained work\n").unwrap();
+    git(&worktree.path, &["add", "unlanded.txt"]);
+    git(&worktree.path, &["commit", "-qm", "detached task result"]);
+    let head = git(&worktree.path, &["rev-parse", "HEAD"]);
+    assert!(git(&worktree.path, &["status", "--porcelain"]).is_empty());
+
+    let retained = fixture
+        .projects
+        .remove_worktree("project", "task", None)
+        .await
+        .unwrap();
+    assert_eq!(retained.state, "cleanup_pending");
+    assert_eq!(git(&worktree.path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("unlanded.txt")).unwrap(),
+        "retained work\n"
+    );
+
+    git(root, &["merge", "--no-ff", "--no-edit", &head]);
+    let removed = fixture
+        .projects
+        .remove_worktree("project", "task", None)
+        .await
+        .unwrap();
+    assert_eq!(removed.state, "removed");
+    assert!(!worktree.path.exists());
+    assert_eq!(
+        fs::read_to_string(root.join("unlanded.txt")).unwrap(),
+        "retained work\n"
+    );
+}
+
+#[tokio::test]
+async fn cleanup_removes_a_squash_landed_worktree_only_with_a_completed_merge_receipt() {
+    let fixture = Fixture::new().await;
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let root = &fixture.project;
+    git(root, &["init", "--initial-branch=main", "-q"]);
+    git(root, &["config", "user.name", "Fixture"]);
+    git(root, &["config", "user.email", "fixture@example.invalid"]);
+    git(root, &["commit", "--allow-empty", "-qm", "base"]);
+
+    let mut heads = Vec::new();
+    for id in ["landed", "unlanded"] {
+        let worktree = fixture
+            .projects
+            .create_worktree("project", id, "HEAD")
+            .await
+            .unwrap();
+        git(&worktree.path, &["config", "user.name", "Fixture"]);
+        git(
+            &worktree.path,
+            &["config", "user.email", "fixture@example.invalid"],
+        );
+        fs::write(worktree.path.join(format!("{id}.txt")), "work\n").unwrap();
+        git(&worktree.path, &["add", "."]);
+        git(&worktree.path, &["commit", "-qm", id]);
+        fixture
+            .projects
+            .register(RegisterProject {
+                id: format!("task-{id}"),
+                name: id.into(),
+                cwd: worktree.path.clone(),
+            })
+            .await
+            .unwrap();
+        heads.push(git(&worktree.path, &["rev-parse", "HEAD"]));
+    }
+    git(root, &["merge", "--squash", &heads[0]]);
+    git(root, &["commit", "-qm", "squash landed"]);
+    assert!(
+        !Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["merge-base", "--is-ancestor", &heads[0], "HEAD"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let receipt = |project: &str, head: &str, state: &str| {
+        let database =
+            rusqlite::Connection::open(fixture.root.path().join("state.sqlite3")).unwrap();
+        database
+            .execute_batch("CREATE TABLE IF NOT EXISTS delivery_operations_v1(kind TEXT NOT NULL,project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(kind,project_id,operation_id));")
+            .unwrap();
+        database
+            .execute(
+                "INSERT OR REPLACE INTO delivery_operations_v1 VALUES('merge',?1,'merge','digest',?2)",
+                rusqlite::params![
+                    project,
+                    json!({"operation_id":"merge","project_id":project,"head":head,"state":state}).to_string()
+                ],
+            )
+            .unwrap();
+    };
+
+    let state_of = |id: &'static str| {
+        let projects = fixture.projects.clone();
+        async move {
+            projects
+                .remove_worktree("project", id, None)
+                .await
+                .unwrap()
+                .state
+        }
+    };
+    assert_eq!(state_of("landed").await, "cleanup_pending");
+
+    receipt("task-landed", &heads[0], "requested");
+    assert_eq!(state_of("landed").await, "cleanup_pending");
+
+    receipt("task-landed", &heads[1], "merged");
+    assert_eq!(state_of("landed").await, "cleanup_pending");
+
+    receipt("task-landed", &heads[0], "merged");
+    assert_eq!(state_of("landed").await, "removed");
+
+    assert_eq!(state_of("unlanded").await, "cleanup_pending");
+    let retained = fixture
+        .projects
+        .worktrees("project")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|worktree| worktree.id == "unlanded")
+        .unwrap();
+    assert!(retained.path.join("unlanded.txt").is_file());
 }
 
 #[tokio::test]

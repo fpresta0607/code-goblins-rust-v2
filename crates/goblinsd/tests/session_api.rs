@@ -235,6 +235,54 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn quick_connect_profiles_are_project_scoped_and_attempts_are_idempotent() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let base = "/v2/projects/project/quick-connect/ssh";
+    let profile = json!({"id":"test-host","label":"Test host","hostname":"host.example","username":"worker","port":22});
+    let (status, value) = f.call("POST", base, Some(profile.clone())).await;
+    assert!(status.is_success(), "{value}");
+    assert_eq!(value["hosts"][0]["profile"], profile);
+    let (status, _) = f.call("POST", base, Some(json!({"id":"bad","label":"Bad","hostname":"-oProxyCommand=bad","username":"worker","port":22}))).await;
+    assert!(!status.is_success());
+    let (status, _) = f
+        .call("GET", "/v2/projects/unregistered/quick-connect/ssh", None)
+        .await;
+    assert!(!status.is_success());
+    if std::path::Path::new("/usr/bin/ssh").is_file() {
+        let path = format!("{base}/test-host/open");
+        let body = json!({"operation_id":"ssh-11111111-1111-4111-8111-111111111111"});
+        let (status, first) = f.call("POST", &path, Some(body.clone())).await;
+        assert!(status.is_success(), "{first}");
+        let (status, second) = f.call("POST", &path, Some(body)).await;
+        assert!(status.is_success(), "{second}");
+        assert_eq!(first["session"]["id"], second["session"]["id"]);
+        assert_eq!(f.service.list().await.unwrap().len(), 1);
+        let reopened = goblins_core::integrations::ssh::SshConnections::open(
+            f.application.projects.clone(),
+            f.service.clone(),
+        )
+        .await
+        .unwrap();
+        let hosts = reopened.list("project").await.unwrap();
+        assert_eq!(hosts[0].attempts.len(), 1);
+        assert!(hosts[0].attempts[0].session_exists);
+    }
+    let (status, _) = f
+        .call("POST", &format!("{base}/test-host/revoke"), Some(json!({})))
+        .await;
+    assert!(status.is_success());
+    let (status, _) = f
+        .call(
+            "POST",
+            &format!("{base}/test-host/open"),
+            Some(json!({"operation_id":"ssh-22222222-2222-4222-8222-222222222222"})),
+        )
+        .await;
+    assert!(!status.is_success());
+}
+
+#[tokio::test]
 async fn native_chat_routes_all_three_vendors_through_server_owned_configuration() {
     let f = Fixture::new().await;
     f.register().await;
@@ -354,6 +402,149 @@ async fn native_chat_routes_all_three_vendors_through_server_owned_configuration
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
+#[tokio::test]
+async fn full_access_is_granted_only_on_the_owners_route_never_through_a_bridge() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let path = f
+        .application
+        .bridge
+        .prepare(goblins_core::bridge::BridgeScope {
+            chat_id: "goblin".into(),
+            project_id: "project".into(),
+            server_ids: Default::default(),
+            browser_ids: Default::default(),
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let capability = descriptor["capability_token"].as_str().unwrap();
+    let with_capability = |uri: &str, body: Value| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("Host", "127.0.0.1:32123")
+            .header("Origin", "http://127.0.0.1:32123")
+            .header("Authorization", format!("Bearer {capability}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    let by_route = f
+        .app
+        .clone()
+        .oneshot(with_capability(
+            "/v2/chats/chat-full/full-access",
+            json!({"cwd": f.project}),
+        ))
+        .await
+        .unwrap();
+    let by_tool = f
+        .app
+        .clone()
+        .oneshot(with_capability(
+            "/v2/agent/tools/call",
+            json!({"name": "goblins_grant_full_access", "arguments": {"chat_id": "chat-full"}}),
+        ))
+        .await
+        .unwrap();
+    let before = goblins_core::state::now_ms();
+    let (status, granted) = f
+        .call(
+            "POST",
+            "/v2/chats/chat-full/full-access",
+            Some(json!({"cwd": f.project})),
+        )
+        .await;
+
+    assert_eq!(by_route.status(), StatusCode::FORBIDDEN);
+    assert!(!by_tool.status().is_success());
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    assert_eq!(granted["grant"]["chat_id"], "chat-full");
+    assert!(granted["grant"]["granted_at_ms"].as_i64().unwrap() >= before);
+}
+
+#[tokio::test]
+async fn tool_stores_change_only_on_the_owners_route_and_never_hold_the_home_or_the_state() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let path = f
+        .application
+        .bridge
+        .prepare(goblins_core::bridge::BridgeScope {
+            chat_id: "goblin".into(),
+            project_id: "project".into(),
+            server_ids: Default::default(),
+            browser_ids: Default::default(),
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let capability = descriptor["capability_token"].as_str().unwrap();
+    let by_capability = Request::builder()
+        .method("POST")
+        .uri("/v2/tool-stores")
+        .header("Host", "127.0.0.1:32123")
+        .header("Origin", "http://127.0.0.1:32123")
+        .header("Authorization", format!("Bearer {capability}"))
+        .header("Content-Type", "application/json")
+        .body(Body::from(json!({"path": f.project}).to_string()))
+        .unwrap();
+    let state = f.root.path().join("state").canonicalize().unwrap();
+    let home = std::env::var("HOME").unwrap();
+    let tools = tempfile::Builder::new()
+        .prefix(".goblins-test-tools-")
+        .tempdir_in(&home)
+        .unwrap();
+    let tools = tools.path().canonicalize().unwrap();
+
+    let by_bridge = f.app.clone().oneshot(by_capability).await.unwrap();
+    let mut refused = Vec::new();
+    for folder in [
+        json!(state.join("agents")),
+        json!(state),
+        json!(home),
+        json!("/"),
+        json!("/proc"),
+        json!(f.project),
+    ] {
+        refused.push(
+            f.call("POST", "/v2/tool-stores", Some(json!({"path": folder})))
+                .await,
+        );
+    }
+    let (added_status, added) = f
+        .call("POST", "/v2/tool-stores", Some(json!({"path": tools})))
+        .await;
+    let (removed_status, removed) = f
+        .call(
+            "POST",
+            "/v2/tool-stores/remove",
+            Some(json!({"path": tools})),
+        )
+        .await;
+
+    assert_eq!(by_bridge.status(), StatusCode::FORBIDDEN);
+    for (status, answer) in &refused {
+        assert_eq!(*status, StatusCode::BAD_REQUEST, "{answer}");
+    }
+    assert_eq!(added_status, StatusCode::OK, "{added}");
+    let owner_stores = |list: &Value| -> Vec<Value> {
+        list["tool_stores"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|store| store["source"] == "owner")
+            .map(|store| store["path"].clone())
+            .collect()
+    };
+    assert_eq!(owner_stores(&added), [json!(tools)]);
+    assert_eq!(removed_status, StatusCode::OK, "{removed}");
+    assert!(owner_stores(&removed).is_empty());
+}
 #[tokio::test]
 async fn scoped_agent_endpoint_cannot_use_the_full_controller_token_or_mutate_other_projects() {
     let f = Fixture::new().await;
@@ -656,7 +847,7 @@ async fn authentication_covers_bootstrap_mutations_and_read_only_data() {
             .to_vec(),
     )
     .unwrap();
-    assert!(html.contains("name=\"goblins-instance\" content=\"test-instance-token\""));
+    assert!(!html.contains("test-instance-token"));
     assert_eq!(
         f.call("GET", "/escape.txt", None).await.0,
         StatusCode::NOT_FOUND
@@ -1749,6 +1940,11 @@ async fn message_queue_persists_edits_and_dispatches_once() {
     let reopened = goblins_core::harness::ChatService::open(
         f.service.clone(),
         std::env::current_exe().unwrap(),
+        goblins_core::harness::Sandbox::start(
+            std::path::Path::new("bwrap"),
+            std::path::PathBuf::from("/nonexistent/owner-home"),
+        )
+        .await,
     )
     .await
     .unwrap();
@@ -1921,4 +2117,312 @@ async fn acp_chat_requires_explicit_profile_and_freezes_its_adapter_command() {
     assert_eq!(resolved.cwd, f.project);
     let chat = f.application.chats.create(resolved).await.unwrap();
     assert_eq!(chat.kind, goblins_core::harness::HarnessKind::Acp);
+}
+
+#[tokio::test]
+async fn worker_gateway_authenticates_pins_and_exposes_no_owner_routes() {
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+    use goblins_core::{
+        state::now_ms,
+        worker_ledger::{HostSample, WorkerMessage, WorkerUpdate, enrollment_challenge},
+    };
+
+    let fixture = Fixture::new().await;
+    fixture.register().await;
+    let gateway = goblinsd::worker::router(fixture.service.workers.clone());
+    let clock = gateway
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/clock")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(clock.status(), StatusCode::OK);
+    let clock: i64 =
+        serde_json::from_slice(&clock.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!((clock..=clock + 5000).contains(&now_ms()));
+    let key = Ed25519KeyPair::from_seed_unchecked(&[52; 32]).unwrap();
+    let invitation = json!({
+        "worker_id":"worker-a", "public_key":hex::encode(key.public_key().as_ref()),
+        "project_ids":["project"], "max_jobs":1,
+    });
+    let request = |path: &str, body: &Value| {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("Host", "127.0.0.1:32123")
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let owner_path = "/v2/workers/enrollments";
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(request(owner_path, &invitation))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = gateway
+        .clone()
+        .oneshot(request(owner_path, &invitation))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let (status, ticket) = fixture.call("POST", owner_path, Some(invitation)).await;
+    assert_eq!(status, StatusCode::OK);
+    let id = ticket["enrollment_id"].as_str().unwrap();
+    let code = ticket["code"].as_str().unwrap();
+    let proof = json!({"enrollment_id":id,"code":code,"signature":hex::encode(key.sign(&enrollment_challenge(id, code)).as_ref())});
+    let mut browser = request("/v1/pair", &proof);
+    browser
+        .headers_mut()
+        .insert("Origin", "https://example.invalid".parse().unwrap());
+    assert_eq!(
+        gateway.clone().oneshot(browser).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let mut invalid = proof.clone();
+    invalid["signature"] = json!("ff".repeat(64));
+    assert_eq!(
+        gateway
+            .clone()
+            .oneshot(request("/v1/pair", &invalid))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        gateway
+            .clone()
+            .oneshot(request("/v1/pair", &proof))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        gateway
+            .clone()
+            .oneshot(request("/v1/pair", &proof))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let mut message = WorkerMessage {
+        enrollment_id: id.into(),
+        sequence: 1,
+        update: WorkerUpdate::Heartbeat(HostSample {
+            observed_at_ms: now_ms(),
+            free_memory_mib: 2048,
+            free_disk_mib: 4096,
+            free_cpu_slots: 1,
+        }),
+    };
+    let signed = json!({"message":message,"signature":hex::encode(key.sign(&message.signing_bytes().unwrap()).as_ref())});
+    let response = gateway
+        .clone()
+        .oneshot(request("/v1/update", &signed))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(
+        gateway
+            .clone()
+            .oneshot(request("/v1/update", &signed))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let (status, _) = fixture
+        .call("POST", "/v2/workers/worker-a/revoke", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    message.sequence = 2;
+    let signed = json!({"message":message,"signature":hex::encode(key.sign(&message.signing_bytes().unwrap()).as_ref())});
+    assert_eq!(
+        gateway
+            .oneshot(request("/v1/update", &signed))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+async fn agent_tool(f: &Fixture, token: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v2/agent/tools/call")
+        .header("Host", "127.0.0.1:32123")
+        .header("Origin", "http://127.0.0.1:32123")
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            json!({"name":name,"arguments":arguments}).to_string(),
+        ))
+        .unwrap();
+    let response = f.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})),
+    )
+}
+
+#[tokio::test]
+async fn playbooks_are_listed_with_stages_and_connectors_to_authenticated_clients_only() {
+    let f = Fixture::new().await;
+
+    let (status, listing) = f.call("GET", "/v2/playbooks", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{listing}");
+    let playbooks = listing["playbooks"].as_array().unwrap();
+    let mut ids: Vec<_> = playbooks
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["bug-fix", "design-work", "new-feature", "security-review"]
+    );
+    let design = playbooks.iter().find(|p| p["id"] == "design-work").unwrap();
+    assert_eq!(design["default_tier"], "deep");
+    assert_eq!(design["stages"][0]["role"], "plan");
+    assert_eq!(design["stages"][0]["connectors"][0]["id"], "mobbin");
+    assert_eq!(design["stages"][0]["connectors"][0]["is_optional"], true);
+
+    let unauthenticated = f
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v2/playbooks")
+                .header("Host", "127.0.0.1:32123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_ceo_proposes_a_playbook_through_the_same_owner_review_path_as_a_graph() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    let profile = json!({"id":"ceo-fixture","label":"CEO","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
+    let (status, updated) = f
+        .call(
+            "POST",
+            "/v2/catalog",
+            Some(
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, setup) = f
+        .call(
+            "POST",
+            "/v2/portfolio/ceo/setup",
+            Some(json!({"project_id":"project","profile_id":"ceo-fixture"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{setup}");
+    let mut tokens = Vec::new();
+    for (chat_id, read_only) in [
+        (setup["ceo"]["chat_id"].as_str().unwrap(), false),
+        ("ordinary-worker", false),
+        ("read-only-reviewer", true),
+    ] {
+        let path = f
+            .application
+            .bridge
+            .prepare(goblins_core::bridge::BridgeScope {
+                chat_id: chat_id.into(),
+                project_id: "project".into(),
+                server_ids: Default::default(),
+                browser_ids: Default::default(),
+                read_only,
+            })
+            .await
+            .unwrap();
+        let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        tokens.push(descriptor["capability_token"].as_str().unwrap().to_owned());
+    }
+    let (ceo, worker, reviewer) = (&tokens[0], &tokens[1], &tokens[2]);
+    let request = json!({"id":"design-request","playbook_id":"design-work","project_id":"project","objective":"Rework the pricing page"});
+
+    let (_, listing) = f.call("GET", "/v2/playbooks", None).await;
+    let (status, tool_listing) = agent_tool(&f, ceo, "goblins_playbooks", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{tool_listing}");
+    assert_eq!(tool_listing, listing);
+    for token in [worker, reviewer] {
+        let (status, _) = agent_tool(&f, token, "goblins_playbooks", json!({})).await;
+        assert!(!status.is_success());
+        let (status, _) = agent_tool(&f, token, "goblins_propose_playbook", request.clone()).await;
+        assert!(!status.is_success());
+    }
+    for bad in [
+        json!({"id":"a","playbook_id":"missing","project_id":"project","objective":"x"}),
+        json!({"id":"a","playbook_id":"bug-fix","project_id":"project","objective":" "}),
+        json!({"id":"a","playbook_id":"bug-fix","project_id":"project","objective":"x","approved":true}),
+    ] {
+        let (status, _) = agent_tool(&f, ceo, "goblins_propose_playbook", bad).await;
+        assert!(!status.is_success());
+    }
+    assert_eq!(
+        f.call("GET", "/v2/portfolio/proposals", None).await.1["proposals"],
+        json!([])
+    );
+
+    let (status, proposed) = agent_tool(&f, ceo, "goblins_propose_playbook", request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{proposed}");
+    assert_eq!(proposed["status"], "owner_review_required");
+    assert_eq!(proposed["dispatched"], false);
+    let (_, repeated) = agent_tool(&f, ceo, "goblins_propose_playbook", request).await;
+    assert_eq!(repeated["proposal_id"], proposed["proposal_id"]);
+
+    let proposals = f.call("GET", "/v2/portfolio/proposals", None).await.1;
+    assert_eq!(proposals["proposals"].as_array().unwrap().len(), 1);
+    assert_eq!(proposals["proposals"][0]["node_count"], 5);
+    let id = proposed["proposal_id"].as_str().unwrap();
+    let saved = f
+        .call("GET", &format!("/v2/portfolio/proposals/{id}"), None)
+        .await
+        .1;
+    let spec = saved["proposal"]["spec"].clone();
+    assert_eq!(spec["id"], "design-request");
+    for node in spec["nodes"].as_array().unwrap() {
+        let mut task = node["task"].clone();
+        task["id"] = json!("playbook-validation");
+        serde_json::from_value::<goblinsd::application::TaskRequest>(task).unwrap();
+    }
+    assert_eq!(
+        f.call("GET", "/v2/portfolio/plans", None).await.1["plans"],
+        json!([])
+    );
+    let (status, submitted) = f.call("POST", "/v2/portfolio/plans", Some(spec)).await;
+    assert_eq!(status, StatusCode::OK, "{submitted}");
+    assert_eq!(
+        submitted["plan"]["runs"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
 }

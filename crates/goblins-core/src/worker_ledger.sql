@@ -15,6 +15,14 @@ CREATE TABLE IF NOT EXISTS worker_project_grants_v1 (
     project_id TEXT NOT NULL,
     PRIMARY KEY(worker_id,project_id)
 );
+CREATE TABLE IF NOT EXISTS worker_enrollments_v1 (
+    enrollment_id TEXT PRIMARY KEY,
+    worker_id TEXT UNIQUE NOT NULL REFERENCES trusted_workers_v1(id),
+    public_key BLOB UNIQUE NOT NULL CHECK(length(public_key)=32),
+    code_hash BLOB UNIQUE CHECK(code_hash IS NULL OR length(code_hash)=32),
+    expires_at_ms INTEGER NOT NULL,
+    last_sequence INTEGER NOT NULL DEFAULT 0 CHECK(last_sequence>=0)
+);
 CREATE TABLE IF NOT EXISTS worker_leases_v1 (
     fence INTEGER PRIMARY KEY AUTOINCREMENT,
     operation_id TEXT UNIQUE NOT NULL,

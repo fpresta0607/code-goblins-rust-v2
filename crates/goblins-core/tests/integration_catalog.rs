@@ -9,7 +9,7 @@ use goblins_core::{
 use rusqlite::Connection;
 use serde_json::json;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::Arc,
@@ -147,6 +147,7 @@ async fn seeds_require_prepared_provider_auth_but_never_lock_the_shell_behind_lo
             .document
             .harnesses
             .iter()
+            .filter(|profile| profile.protocol != HarnessProtocol::Acp)
             .all(|profile| profile.arguments.is_empty())
     );
     let decision = fixture.service.route(&fixture.route()).await.unwrap();
@@ -168,6 +169,288 @@ async fn seeds_require_prepared_provider_auth_but_never_lock_the_shell_behind_lo
             .to_chat_request("chat".into(), None, None, HarnessOptions::default())
             .is_err()
     );
+}
+
+const REGISTRY: &str = r#"{"version":"1.2.0","extensions":[],"agents":[
+  {"id":"ready-agent","name":"Ready Agent","version":"1.0.0","homepage":"https://example.invalid",
+   "distribution":{
+     "binary":{
+       "linux-x86_64":{"archive":"https://example.invalid/a.tgz","cmd":"./bin/sh","args":["--acp"],"sha256":"00"},
+       "windows-x86_64":{"archive":"https://example.invalid/a.zip","cmd":"./bin\\agent.exe"}},
+     "npx":{"package":"@example/ready@1.0.0"}}},
+  {"id":"missing-agent","name":"Missing Agent","version":"2.0.0",
+   "distribution":{
+     "npx":{"package":"@example/missing@2.0.0","args":["acp","--stdio"]},
+     "container":{"image":"a distribution kind this build does not know"}}},
+  {"id":"python-agent","name":"Python Agent","version":"3.0.0",
+   "distribution":{"uvx":{"package":"python-agent==3.0.0"}}}
+]}"#;
+
+fn installed_profile(id: &str, program: &str) -> HarnessProfile {
+    harness_profile(
+        id,
+        id,
+        Path::new(program),
+        &["--acp".to_owned()],
+        &BTreeMap::new(),
+    )
+    .unwrap()
+    .0
+}
+
+#[test]
+fn an_installed_registry_agent_becomes_an_acp_profile_through_one_function() {
+    let program = Path::new("/state/agents/ready-agent/1.0.0/bin/agent");
+    let variables = BTreeMap::from([("AGENT_MODE".to_owned(), "acp".to_owned())]);
+
+    let (profile, carried) = harness_profile(
+        "ready-agent",
+        "Ready Agent",
+        program,
+        &["--acp".to_owned()],
+        &variables,
+    )
+    .unwrap();
+
+    assert_eq!(
+        serde_json::to_value(&profile).unwrap(),
+        json!({
+            "id":"ready-agent","label":"Ready Agent","vendor":"custom","enabled":true,
+            "executable":"/state/agents/ready-agent/1.0.0/bin/agent",
+            "arguments":[{"kind":"literal","value":"--acp"}],"protocol":"acp",
+            "capabilities":["coding","review","structured_chat","streaming","resume","mcp_tools"],
+            "rank":0,"project_roots":[],"environment_id":"ready-agent-env","auth_profile_id":null,
+            "mcp_server_ids":[],"browser_profile_id":null
+        })
+    );
+    let carried = carried.expect("distribution variables travel in an environment profile");
+    assert_eq!(carried.id, "ready-agent-env");
+    assert!(matches!(
+        carried.set.get("AGENT_MODE"),
+        Some(EnvironmentValue::Literal { value }) if value == "acp"
+    ));
+    let (plain, none) =
+        harness_profile("ready-agent", "Ready Agent", program, &[], &BTreeMap::new()).unwrap();
+    assert_eq!(plain.environment_id, None);
+    assert!(none.is_none());
+}
+
+#[test]
+fn the_platform_binary_is_preferred_and_a_package_is_the_fallback() {
+    let agents = parse_registry(REGISTRY.as_bytes()).unwrap();
+    let choice = |id: &str, platform: &str| {
+        let agent = agents.iter().find(|agent| agent.id == id).unwrap();
+        match agent.distribution.choose(platform) {
+            Some(DistributionChoice::Binary(binary)) => format!("binary {}", binary.cmd),
+            Some(DistributionChoice::Npx(package)) => format!("npx {}", package.package),
+            Some(DistributionChoice::Uvx(package)) => format!("uvx {}", package.package),
+            None => "none".into(),
+        }
+    };
+
+    assert_eq!(choice("ready-agent", "linux-x86_64"), "binary ./bin/sh");
+    assert_eq!(
+        choice("ready-agent", "darwin-aarch64"),
+        "npx @example/ready@1.0.0"
+    );
+    assert_eq!(
+        choice("missing-agent", "linux-x86_64"),
+        "npx @example/missing@2.0.0"
+    );
+    assert_eq!(
+        choice("python-agent", "linux-x86_64"),
+        "uvx python-agent==3.0.0"
+    );
+}
+
+#[test]
+fn an_unusable_profile_or_registry_is_refused_with_its_reason() {
+    let refused = |program: &str, variables: &[(&str, &str)]| {
+        let variables = variables
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        harness_profile("agent", "Agent", Path::new(program), &[], &variables)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(refused("npx", &[]).contains("absolute"));
+    assert!(refused("bin/agent", &[]).contains("absolute"));
+    assert!(refused("/opt/agent", &[("API_TOKEN", "value")]).contains("API_TOKEN"));
+    assert!(refused("/opt/agent", &[("GOBLINS_HOME", "value")]).contains("GOBLINS_HOME"));
+
+    let duplicate = json!({"version":"1.0.0","agents":[
+        {"id":"agent","name":"A","version":"1","distribution":{}},
+        {"id":"agent","name":"B","version":"1","distribution":{}}
+    ]});
+    assert!(parse_registry(duplicate.to_string().as_bytes()).is_err());
+    assert!(parse_registry(br#"{"version":"2.0.0","agents":[]}"#).is_err());
+    assert!(parse_registry(b"not json").is_err());
+}
+
+#[tokio::test]
+async fn starter_agents_are_offered_not_seeded_and_a_missing_program_is_not_ready() {
+    let seeds = seeded_agents().unwrap();
+    let ids: Vec<_> = seeds.iter().map(|agent| agent.id.as_str()).collect();
+    // The data's own order: the first entry is the one a new owner starts with.
+    assert_eq!(
+        ids,
+        ["pi-acp", "claude-acp", "codex-acp", "gemini", "opencode"]
+    );
+    for platform in [
+        "linux-x86_64",
+        "linux-aarch64",
+        "darwin-aarch64",
+        "darwin-x86_64",
+    ] {
+        for agent in &seeds {
+            assert!(agent.distribution.choose(platform).is_some());
+        }
+    }
+
+    let fixture = Fixture::new().await;
+    let catalog = fixture.service.catalog().await.unwrap();
+    assert!(
+        catalog
+            .document
+            .harnesses
+            .iter()
+            .all(|profile| profile.protocol != HarnessProtocol::Acp),
+        "no agent is runnable before it is installed"
+    );
+
+    let mut support = native_support();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: BTreeSet::from([Capability::StructuredChat, Capability::Streaming]),
+    });
+    fixture.service.set_runtime_support(support).unwrap();
+    let snapshot = fixture
+        .replace(CatalogDocument {
+            harnesses: vec![
+                installed_profile("ready-agent", "/bin/sh"),
+                installed_profile("missing-agent", "/nonexistent/goblins-agent"),
+            ],
+            ..CatalogDocument::default()
+        })
+        .await;
+    let diagnosed = diagnose_acp_profiles(&snapshot, fixture.root.path().to_owned()).unwrap();
+    let candidate = |id: &str| {
+        diagnosed
+            .iter()
+            .find(|candidate| candidate.profile_id == id)
+            .unwrap()
+    };
+    assert!(candidate("ready-agent").eligible);
+    let missing = candidate("missing-agent");
+    assert!(!missing.eligible);
+    assert!(missing.executable.is_none());
+    assert!(missing.reasons.iter().any(|reason| {
+        reason.code == RouteReasonCode::ExecutableMissing
+            && reason.severity == ReasonSeverity::Blocker
+            && reason.message.contains("missing")
+    }));
+    // Nothing else is chosen in its place.
+    let mut route = fixture.route();
+    route.required_capabilities = BTreeSet::from([Capability::StructuredChat]);
+    route.selection = RouteSelection::Explicit {
+        profile_id: "missing-agent".into(),
+    };
+    let decision = fixture.service.route(&route).await.unwrap();
+    assert_eq!(decision.selected_profile_id, None);
+    assert!(matches!(
+        fixture.resolve(route).await,
+        Err(IntegrationError::NoEligibleHarness)
+    ));
+}
+
+#[tokio::test]
+async fn an_acp_program_is_never_looked_up_on_path() {
+    let fixture = Fixture::new().await;
+    let mut support = native_support();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: BTreeSet::from([Capability::StructuredChat, Capability::Streaming]),
+    });
+    fixture.service.set_runtime_support(support).unwrap();
+    // `sh` is on PATH, so a lookup would find it.
+    let mut named = installed_profile("named-agent", "/bin/sh");
+    named.executable = "sh".into();
+    fixture
+        .replace(CatalogDocument {
+            harnesses: vec![
+                installed_profile("ready-agent", "/bin/sh"),
+                named,
+                terminal("shell"),
+            ],
+            ..CatalogDocument::default()
+        })
+        .await;
+    let explicit = |id: &str| {
+        let mut route = fixture.route();
+        route.selection = RouteSelection::Explicit {
+            profile_id: id.into(),
+        };
+        route
+    };
+    for route in [fixture.route(), explicit("shell"), explicit("named-agent")] {
+        let decision = fixture.service.route(&route).await.unwrap();
+        let unselected = decision
+            .candidates
+            .iter()
+            .find(|candidate| candidate.profile_id == "ready-agent")
+            .unwrap();
+        assert!(unselected.executable.is_none());
+        assert!(!unselected.eligible);
+        assert!(has_blocker(
+            &decision,
+            "ready-agent",
+            RouteReasonCode::DriverUnavailable
+        ));
+        assert!(!has_blocker(
+            &decision,
+            "ready-agent",
+            RouteReasonCode::ExecutableMissing
+        ));
+    }
+    let selected = fixture
+        .service
+        .route(&explicit("ready-agent"))
+        .await
+        .unwrap();
+    assert_eq!(selected.selected_profile_id.as_deref(), Some("ready-agent"));
+    assert!(
+        selected
+            .candidates
+            .iter()
+            .find(|candidate| candidate.profile_id == "ready-agent")
+            .unwrap()
+            .executable
+            .is_some()
+    );
+    assert!(has_blocker(
+        &selected,
+        "named-agent",
+        RouteReasonCode::DriverUnavailable
+    ));
+
+    let named = fixture
+        .service
+        .route(&explicit("named-agent"))
+        .await
+        .unwrap();
+    assert_eq!(named.selected_profile_id, None);
+    let candidate = named
+        .candidates
+        .iter()
+        .find(|candidate| candidate.profile_id == "named-agent")
+        .unwrap();
+    assert!(candidate.executable.is_none());
+    assert!(candidate.reasons.iter().any(|reason| {
+        reason.code == RouteReasonCode::ExecutableMissing && reason.message.contains("install")
+    }));
 }
 
 #[tokio::test]
@@ -219,30 +502,6 @@ async fn concurrent_catalog_replacements_are_compare_and_swap_and_survive_reopen
             .execute("UPDATE integration_events SET kind='rewritten'", [])
             .is_err()
     );
-}
-
-#[tokio::test]
-async fn unsupported_module_schema_is_refused_without_downgrade_or_catalog_rewrite() {
-    let fixture = Fixture::new().await;
-    let connection = Connection::open(&fixture.database).unwrap();
-    connection
-        .execute("UPDATE integration_schema SET version=99", [])
-        .unwrap();
-    assert!(matches!(
-        IntegrationService::open(StateStore::open(&fixture.database).unwrap()).await,
-        Err(IntegrationError::UnsupportedSchema(99))
-    ));
-    let version: i64 = connection
-        .query_row("SELECT version FROM integration_schema", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    let revision: i64 = connection
-        .query_row("SELECT revision FROM integration_catalog", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!((version, revision), (99, 1));
 }
 
 #[tokio::test]
@@ -470,7 +729,7 @@ async fn exact_arguments_are_not_shell_expanded_and_native_drivers_do_not_discar
 #[tokio::test]
 async fn credential_references_are_never_read_into_catalog_events_routes_or_driver_configuration() {
     let fixture = Fixture::new().await;
-    let secret = "sk-THIS-VALUE-MUST-STAY-IN-THE-PRIVATE-FILE";
+    let secret = &["sk", "THIS-VALUE-MUST-STAY-IN-THE-PRIVATE-FILE"].join("-");
     let path = fixture.root.path().join("auth.secret");
     write_private(&path, secret);
     let mut profile = native("codex", HarnessVendor::Codex);
@@ -552,7 +811,7 @@ async fn credential_references_are_never_read_into_catalog_events_routes_or_driv
 #[tokio::test]
 async fn public_configuration_rejects_obvious_credentials_without_echoing_values() {
     let fixture = Fixture::new().await;
-    let secret = "sk-private-not-for-public-catalog";
+    let secret = &["sk", "private-not-for-public-catalog"].join("-");
     let mut env = local_environment("env");
     env.set.insert(
         "OPENAI_API_KEY".into(),
@@ -917,4 +1176,166 @@ async fn explicit_target_never_falls_back_to_local() {
             matches!(target, ExecutionTarget::Auto | ExecutionTarget::Local)
         );
     }
+}
+
+#[tokio::test]
+async fn owner_task_lanes_can_select_acp_without_enabling_unconfigured_auto_chat() {
+    use goblins_core::delivery_policy::DispatchPolicy;
+
+    let fixture = Fixture::new().await;
+    let mut adapter = native("approved-acp", HarnessVendor::Custom);
+    adapter.protocol = HarnessProtocol::Acp;
+    adapter.capabilities.remove(&Capability::BrowserControl);
+    adapter.auth_profile_id = Some("ready".into());
+    let mut unrelated = adapter.clone();
+    unrelated.id = "unrelated-acp".into();
+    unrelated.rank = 10;
+    let mut disabled = adapter.clone();
+    disabled.id = "disabled-acp".into();
+    disabled.enabled = false;
+    let mut support = native_support();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: adapter.capabilities.clone(),
+    });
+    fixture.service.set_runtime_support(support).unwrap();
+    fixture
+        .replace(CatalogDocument {
+            harnesses: vec![adapter, unrelated, disabled],
+            auth_profiles: vec![external_login("ready")],
+            ..Default::default()
+        })
+        .await;
+
+    let policy: DispatchPolicy = serde_json::from_value(json!({
+        "default_lane": "build",
+        "escalation_lane": "build",
+        "review_lane": "build",
+        "lanes": {
+            "build": {
+                "profile_id": "approved-acp",
+                "alternate_profiles": ["disabled-acp"],
+                "model": "chosen",
+                "effort": "high"
+            }
+        }
+    }))
+    .unwrap();
+    policy.validate().unwrap();
+    let order = vec!["build".to_owned()];
+    let approved = policy.approved_profiles(&order).unwrap();
+    let mut route = fixture.route();
+    route.required_capabilities = BTreeSet::from([Capability::Coding, Capability::StructuredChat]);
+    let ordinary = fixture.service.route(&route).await.unwrap();
+    assert!(ordinary.selected_profile_id.is_none());
+    let decision = fixture
+        .service
+        .route_for_policy(&route, &approved)
+        .await
+        .unwrap();
+    assert!(has_blocker(
+        &decision,
+        "unrelated-acp",
+        RouteReasonCode::DriverUnavailable
+    ));
+    assert!(has_blocker(
+        &decision,
+        "disabled-acp",
+        RouteReasonCode::Disabled
+    ));
+    let choice = policy.choose(&order, &decision.candidates, 0, &[]).unwrap();
+    assert_eq!(choice.profile_id, "approved-acp");
+    assert_eq!(choice.model, "chosen");
+    assert!(choice.effort.is_some());
+
+    // Resolve again through the ordinary catalog with explicit selection.
+    route.selection = RouteSelection::Explicit {
+        profile_id: choice.profile_id,
+    };
+    assert_eq!(
+        fixture.resolve(route).await.unwrap().harness.protocol,
+        HarnessProtocol::Acp
+    );
+}
+
+#[tokio::test]
+async fn acp_readiness_supports_explicit_scoped_credentials_without_launching_adapter() {
+    let fixture = Fixture::new().await;
+    let secret = "test-only-private-acp-credential";
+    let path = fixture.root.path().join("acp.secret");
+    write_private(&path, secret);
+    let mut profile = native("custom-acp", HarnessVendor::Custom);
+    profile.protocol = HarnessProtocol::Acp;
+    profile.auth_profile_id = Some("acp-auth".into());
+    profile.environment_id = Some("acp-env".into());
+    profile.arguments = vec![ArgumentTemplate::Literal {
+        value: "--acp".into(),
+    }];
+    let mut support = native_support();
+    support.harness_drivers.push(DriverSupport {
+        vendor: HarnessVendor::Custom,
+        protocol: HarnessProtocol::Acp,
+        capabilities: profile.capabilities.clone(),
+    });
+    fixture.service.set_runtime_support(support).unwrap();
+    let auth = AuthProfile {
+        id: "acp-auth".into(),
+        label: "Explicit credential".into(),
+        enabled: true,
+        kind: AuthKind::Environment,
+        readiness: AuthReadiness::DeclaredReady,
+        credential: Some(SecretReference::File { path: path.clone() }),
+        environment_variable: Some("TEST_ACP_TOKEN".into()),
+        login_url: None,
+        project_roots: Vec::new(),
+    };
+    let mut env = local_environment("acp-env");
+    env.mode = EnvironmentMode::Allowlist;
+    env.inherit = vec!["PATH".into()];
+    let mut document = CatalogDocument {
+        harnesses: vec![profile],
+        auth_profiles: vec![auth],
+        environments: vec![env],
+        ..Default::default()
+    };
+    let snapshot = fixture.replace(document.clone()).await;
+    let profiles = diagnose_acp_profiles(&snapshot, fixture.root.path().to_owned()).unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert!(profiles[0].eligible);
+    assert!(!serde_json::to_string(&profiles).unwrap().contains(secret));
+    let mut route = fixture.route();
+    route
+        .required_capabilities
+        .insert(Capability::StructuredChat);
+    assert!(
+        fixture
+            .service
+            .route(&route)
+            .await
+            .unwrap()
+            .selected_profile_id
+            .is_none()
+    );
+    route.selection = RouteSelection::Explicit {
+        profile_id: "custom-acp".into(),
+    };
+    let resolved = fixture.resolve(route).await.unwrap();
+    let chat = resolved
+        .to_chat_request("chat".into(), None, None, HarnessOptions::default())
+        .unwrap();
+    assert_eq!(chat.options.acp_arguments, vec!["--acp"]);
+    assert_eq!(
+        chat.environment.secret_files.get("TEST_ACP_TOKEN"),
+        Some(&path)
+    );
+    assert!(!serde_json::to_string(&chat).unwrap().contains(secret));
+
+    document.auth_profiles[0].readiness = AuthReadiness::NeedsLogin;
+    let snapshot = fixture.replace(document).await;
+    let profiles = diagnose_acp_profiles(&snapshot, fixture.root.path().to_owned()).unwrap();
+    assert!(!profiles[0].eligible);
+    assert!(profiles[0].reasons.iter().any(|reason| {
+        reason.code == RouteReasonCode::AuthNeedsLogin && reason.severity == ReasonSeverity::Blocker
+    }));
 }

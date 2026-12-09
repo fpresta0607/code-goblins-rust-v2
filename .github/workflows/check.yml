@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Rust minimum supported toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -30,13 +32,31 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
       - name: Install pinned web dependencies
         run: npm --prefix apps/web ci --include=dev
+      - name: Keyring and sandbox test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --unshare-pid --ro-bind / / /bin/true
       - name: Locked source checks
         run: sh scripts/check.sh
       - name: Browser fixture qualification
         working-directory: apps/web
         run: |
-          npx --no-install playwright install --with-deps chromium
+          npx --no-install playwright install --with-deps chromium webkit firefox
+          export GOBLINS_SCREENSHOT_DIR="$RUNNER_TEMP/goblins-ui-evidence"
           npm run test:browser
+          GOBLINS_TEST_ENGINE=webkit node tests/copy.browser.mjs
+          GOBLINS_TEST_ENGINE=firefox node tests/copy.browser.mjs
+          git rev-parse HEAD > "$GOBLINS_SCREENSHOT_DIR/SOURCE_COMMIT"
+          printf '%s\n' 'Compiled browser fixture screenshots, not live accounts or physical devices.' > "$GOBLINS_SCREENSHOT_DIR/QUALIFICATION.txt"
+      - name: Upload exact-commit UI evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: goblins-ui-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/goblins-ui-evidence/
+          if-no-files-found: error
+          retention-days: 30
       - name: Optimized binary
         run: |
           cargo build --locked --release
@@ -46,3 +66,50 @@ jobs:
         run: |
           printf 'Source commit: %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           printf '\nLocal/fixture checks only. No authenticated provider, live Herdr, distributed worker, signed desktop, or mobile pairing qualification.\n' >> "$GITHUB_STEP_SUMMARY"
+  models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pinned TLC
+        run: |
+          mkdir -p "$RUNNER_TEMP/tla"
+          cd "$RUNNER_TEMP/tla"
+          curl --fail --silent --show-error --location --max-time 60 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o tla2tools.jar
+          printf '%s\n' '28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b  tla2tools.jar' | sha256sum --check
+          java -version
+      - name: Model checks
+        run: TLA_TOOLS_JAR="$RUNNER_TEMP/tla/tla2tools.jar" sh scripts/check-models.sh
+  macos-sandbox:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Facts about the macOS sandbox that the Seatbelt design depends on
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/macos-sandbox-evidence"
+          bash scripts/macos-sandbox-facts.sh | tee "$RUNNER_TEMP/macos-sandbox-evidence/facts.txt"
+      - name: Collect the sandbox denials the system logged during this job
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/macos-sandbox-evidence"
+          log show --last 30m --style compact --predicate 'sender == "Sandbox" OR subsystem == "com.apple.sandbox.reporting"' > "$RUNNER_TEMP/macos-sandbox-denials-all.txt"
+          head -c 2000000 "$RUNNER_TEMP/macos-sandbox-denials-all.txt" > "$RUNNER_TEMP/macos-sandbox-evidence/denials.txt"
+          printf 'The system logged %s lines (%s bytes) from the Sandbox sender or the sandbox reporting subsystem in the last 30 minutes; the artifact keeps the first 2000000 bytes.\n' \
+            "$(wc -l < "$RUNNER_TEMP/macos-sandbox-denials-all.txt" | tr -d ' ')" "$(wc -c < "$RUNNER_TEMP/macos-sandbox-denials-all.txt" | tr -d ' ')"
+      - name: Upload the sandbox facts and denials
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-sandbox-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/macos-sandbox-evidence/
+          if-no-files-found: error
+          retention-days: 30

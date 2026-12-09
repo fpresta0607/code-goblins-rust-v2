@@ -4,7 +4,7 @@ This describes the implemented standalone workspace, not every possible feature 
 
 ## Included
 
-- Optional owner-configured pre-dispatch routing lanes, optional closed-set JEV/chat classification, ordered same-model account profiles, explicit model/effort options, imported quota observations, role-specific agent selection and project-scoped task skills with frozen fingerprints. See [dispatch policy](dispatch-policy.md). These new paths require compilation and live qualification.
+- Optional owner-configured pre-dispatch routing lanes, optional closed-set JEV/chat classification, ordered same-model account profiles, explicit model/effort options, imported quota observations, role-specific agent selection and project-scoped task skills with frozen fingerprints. See [dispatch policy](dispatch-policy.md). Provider/account behavior still requires live qualification; consult the exact-commit CI record for source tests.
 - CEO-authored graph proposals, portfolio dependency diagram and freshness labels for local resource measurements and imported account observations; none implies live distributed worker or direct provider quota monitoring.
 
 - A Rust core/daemon/CLI, independent React build, one Home workspace, and saved project layouts.
@@ -12,13 +12,13 @@ This describes the implemented standalone workspace, not every possible feature 
 - A durable autonomous task coordinator with isolated worktrees, frozen base commits, separate plan/worker/reviewer conversations, deterministic gates, bounded repairs, strict review verdicts, approval stops, and explicit resumption.
 - Project registration, safe relative text-file views, changes, managed worktree lifecycle, context notes, and SQLite FTS5 search.
 - Temporal task/session/turn/takeover observations with transactional SQLite history and authenticated cursor replay. Optional Redis 8 uses persistent native async connections for revision-checked snapshots and scoped HNSW repository search. See [temporal coordination](temporal-coordination.md).
-- Opt-in ACP v1 conversations through explicitly selected local adapter profiles. Account qualification, interactive permissions and filesystem callbacks remain open.
+- Opt-in ACP v1 conversations and explicitly configured task lanes, with adapter capability, plan, context and model/effort observations. Connections Doctor evaluates configuration without invoking a model. Contained writable turns can surface single-use permission requests in the authenticated Command Center; unrestricted, read-only and unsupported requests cancel. Live account and callback qualification, mobile ACP permissions and generic ACP live steering remain open.
 - Completed A2UI v0.9/v0.9.1 JSONL fences can render a bounded basic catalog in chat. Layout, text and local input state use the official renderer. Decision cards allow display components and whole-surface annotations. Agent functions, external media and actions remain outside this surface.
 - A versioned integration catalog with capability routing, declared login readiness, explicit credential references, environment handling, MCP allowlists, and browser profiles.
 - The official MCP Rust SDK for stdio and streamable HTTP clients and for a per-chat stdio bridge. Bridge tokens grant one project and its assigned tools, not the controller API.
 - Live xterm terminal views over Herdr's framed attach protocol, bounded flow control, observation mode, resize, and view-only detach.
 - Resource measurements, admission reservations, priority and queue reasons, plus required Linux systemd scopes where supported.
-- Required Bubblewrap profiles on suitable Linux hosts, explicit credential/runtime mounts, and private HOME.
+- Bubblewrap for every agent on Linux by default, mounts taken only from the engine's own records, and a home per agent; full access only with the owner's grant for a chat.
 - Content-bound gate receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through established Git/`gh` commands.
 - Owner-authorized portfolio task graphs with dependency ordering, deadlines, bounded recurrence and durable dispatch claims.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
@@ -36,9 +36,20 @@ A provider login remains in the provider's own storage unless a configured secre
 
 The managed MCP broker enforces its own exact allowlists, project scopes, and approvals. Native harness tools or separately configured plugins are governed by the harness. Restricted reviewers constrain known provider configuration/tool surfaces, and Linux filesystem isolation adds a separate boundary; shared networking is not an outbound-service firewall.
 
-A reviewer sandbox has a private HOME. It needs explicit, narrowly scoped credential and runtime mounts when the provider requires them. Mounting a project does not grant the whole user's home, the whole Goblins state directory, or Windows drives.
+A reviewer sandbox has a private HOME.
+No request can add a credential or runtime mount to it.
+Mounting a project does not grant the whole user's home, the whole Goblins state directory, or Windows drives.
 
 Browser preview URLs are registered origins with sandboxed frames or external links. Some sites refuse embedding. Controlled browser actions require a configured MCP provider, such as Playwright MCP. A URL registration alone is not browser control. Changing preview origins requires reloading Home's origin policy.
+
+## What the sandbox does not buy
+
+The sandbox protects the host from an agent; it does not make a gate's pass trustworthy.
+A gate runs the project's own commands, and an agent that can edit the worktree can edit the scripts and configuration the gate runs, so a pass proves only what those files say.
+A project that wants a trustworthy gate lists its check scripts under a `fixed_files` rule, so they cannot change without the owner's decision.
+The network is shared: a sandboxed agent reaches loopback services, the engine's port included, every host abstract socket, the local network and cloud metadata addresses.
+On macOS, Goblins 2.0.0-1 launches an agent only under the owner's recorded full-access grant, because the sandbox for macOS is not built yet: the sandbox status there is unavailable with that reason, and every probe, sign-in, install, gate, takeover and sandboxed chat is refused.
+Still open, all low: agents can create nested user namespaces because the profile has no general seccomp filter, one agent's home is shared by all its chats so a configuration it writes in one project is read in the next, and agent homes have no disk quota.
 
 ## Verification boundaries
 

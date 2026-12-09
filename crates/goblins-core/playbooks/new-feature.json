@@ -1,0 +1,58 @@
+{
+  "id": "new-feature",
+  "title": "New feature",
+  "when_to_use": "A new capability or a meaningful change in behavior that needs a plan, an independent review and a test before it lands.",
+  "default_tier": "standard",
+  "stages": [
+    {
+      "id": "plan",
+      "title": "Plan with an acceptance contract",
+      "role": "plan",
+      "depends_on": [],
+      "task_class": "build",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Plan this feature: {objective}\n\nInspect the actual project first. Write an acceptance contract of checks that must pass, the files likely to change and the risks, before any code is written. Do not change application code."
+    },
+    {
+      "id": "build",
+      "title": "Build the feature",
+      "role": "implement",
+      "depends_on": ["plan"],
+      "task_class": "build",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Build this feature: {objective}\n\nWrite the acceptance checks from the plan first and watch them fail, then implement until they pass. Keep the change scoped to the plan."
+    },
+    {
+      "id": "review",
+      "title": "Independent review",
+      "role": "review",
+      "depends_on": ["build"],
+      "task_class": "build",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Review the implementation of this feature: {objective}\n\nCompare it with the acceptance contract and look for correctness, security and regression problems and missing test evidence. Report concrete findings only and do not edit the candidate."
+    },
+    {
+      "id": "test",
+      "title": "Test the feature",
+      "role": "verify",
+      "depends_on": ["review"],
+      "task_class": "build",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Verify this feature against its acceptance contract: {objective}\n\nExercise it the way a user would and run the project checks. Report the evidence for each acceptance check."
+    },
+    {
+      "id": "finish",
+      "title": "Finish and hand over",
+      "role": "implement",
+      "depends_on": ["test"],
+      "task_class": "mechanical",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Finish this feature: {objective}\n\nAddress any remaining review or test findings, update the project documentation the feature touches, and summarize what changed and how it was checked."
+    }
+  ]
+}

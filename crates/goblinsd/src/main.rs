@@ -16,6 +16,7 @@ use std::{
 use uuid::Uuid;
 
 mod commands;
+mod worker_client;
 
 #[derive(Parser)]
 #[command(
@@ -38,6 +39,10 @@ enum Command {
     /// Private interactive provider resume inside an owned Herdr PTY.
     #[command(hide = true)]
     InternalHarnessInteractive { descriptor: PathBuf },
+    #[command(hide = true)]
+    InternalAgentLogin { descriptor: PathBuf },
+    #[command(hide = true)]
+    InternalOpenLink { link: String },
     /// Serve project-scoped MCP over stdio using a private bridge descriptor.
     Mcp {
         #[arg(long)]
@@ -64,11 +69,24 @@ enum Command {
         /// Exact public HTTPS origin of the separate mobile gateway.
         #[arg(long, requires = "mobile_listen")]
         mobile_origin: Option<String>,
+        /// Separate worker gateway, on loopback behind a trusted HTTPS proxy.
+        #[arg(long)]
+        worker_listen: Option<SocketAddr>,
+    },
+    /// Manage a separate authenticated execution-worker identity.
+    Worker {
+        #[command(subcommand)]
+        command: worker_client::WorkerCommand,
     },
     /// Inspect resource headroom, reservations, queue and enforcement capabilities.
     Resources,
     /// List agent distributions from the official ACP registry.
     AcpRegistry,
+    /// Install agents from the ACP registry and inspect them.
+    Agent {
+        #[command(subcommand)]
+        command: commands::AgentCommand,
+    },
     /// Negotiate ACP v1 with an installed adapter on stdio and print its advertised capabilities.
     AcpProbe {
         /// Trusted local executable followed by its exact arguments.
@@ -92,6 +110,16 @@ enum Command {
     },
     /// Inspect actual runtime capabilities and routing without calling a model.
     Doctor,
+    /// Show which dependencies are found, whether a CEO is assigned and how many projects exist.
+    Setup,
+    #[command(about = "Open Home in the browser with a single-use launch code")]
+    Open {
+        #[arg(
+            long,
+            help = "Write the address with its launch code to standard output instead"
+        )]
+        print: bool,
+    },
     /// Register local projects, inspect files, and manage shared context.
     Project {
         #[command(subcommand)]
@@ -101,6 +129,13 @@ enum Command {
     Question {
         #[command(subcommand)]
         command: commands::QuestionCommand,
+    },
+    #[command(
+        about = "Switch Away, the owner's mode for running the fleet while he is away, and read its return report"
+    )]
+    Away {
+        #[command(subcommand)]
+        command: commands::AwayCommand,
     },
     /// Export, import, and explain the integration catalog.
     Catalog {
@@ -234,7 +269,15 @@ enum SessionCommand {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args = Args::parse();
+    let mut arguments: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if arguments
+        .first()
+        .and_then(|program| std::path::Path::new(program).file_name())
+        == Some("xdg-open".as_ref())
+    {
+        arguments.insert(1, "internal-open-link".into());
+    }
+    let args = Args::parse_from(arguments);
     // A required global clap argument is propagated into every subcommand and
     // can reject a value supplied before the subcommand. Keep the option global
     // and enforce the controller requirement once after command parsing.
@@ -291,6 +334,14 @@ async fn main() -> Result<()> {
             let code = goblins_core::harness::run_interactive(descriptor).await?;
             std::process::exit(code);
         }
+        Command::InternalAgentLogin { descriptor } => {
+            use std::os::unix::process::CommandExt;
+            let mut login = goblins_core::agents::login_command(descriptor).await?;
+            return Err(login.exec().into());
+        }
+        Command::InternalOpenLink { link } => {
+            return Ok(goblins_core::agents::hand_out_link(link)?);
+        }
         Command::Mcp { bridge } => {
             // A provider's terminal interrupt also reaches pipe-based MCP
             // children in its foreground group. The provider controls this
@@ -314,6 +365,8 @@ async fn main() -> Result<()> {
     match args.command {
         Command::InternalHarnessRun { .. }
         | Command::InternalHarnessInteractive { .. }
+        | Command::InternalAgentLogin { .. }
+        | Command::InternalOpenLink { .. }
         | Command::AcpRegistry
         | Command::AcpProbe { .. }
         | Command::AcpQualify { .. }
@@ -326,6 +379,7 @@ async fn main() -> Result<()> {
             ui_dist,
             mobile_listen,
             mobile_origin,
+            worker_listen,
         } => {
             let policy = match policy {
                 Some(path) => serde_json::from_slice::<ResourcePolicy>(
@@ -335,11 +389,36 @@ async fn main() -> Result<()> {
                 None => ResourcePolicy::default(),
             };
             let sessions = SessionService::open(&state_dir, &hc, &hc_session, policy).await?;
-            control::serve(sessions, listen, ui_dist, mobile_listen.zip(mobile_origin)).await?;
+            control::serve(
+                sessions,
+                listen,
+                ui_dist,
+                mobile_listen.zip(mobile_origin),
+                worker_listen,
+            )
+            .await?;
         }
+        Command::Worker { command } => worker_client::run(&state_dir, command).await?,
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
+        Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
+        Command::Open { print } => {
+            let address = connection(&state_dir)?.address;
+            let minted = call(&state_dir, "POST", "/v2/launch-code", None).await?;
+            let code = minted["code"]
+                .as_str()
+                .context("controller gave no launch code")?;
+            let home = format!("http://{address}/#launch={code}");
+            if print {
+                println!("{home}");
+            } else {
+                goblins_core::child_process::open_in_browser(&home)
+                    .context("open Home in the browser")?;
+            }
+        }
+        Command::Agent { command } => commands::agent(&state_dir, command).await?,
         Command::Question { command } => commands::question(&state_dir, command).await?,
+        Command::Away { command } => commands::away(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
         Command::Chat { command } => commands::chat(&state_dir, command).await?,
@@ -552,12 +631,22 @@ fn connection(state_dir: &Path) -> Result<ConnectionInfo> {
 }
 
 async fn call(state_dir: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+    call_within(state_dir, method, path, body, Duration::from_secs(120)).await
+}
+
+async fn call_within(
+    state_dir: &Path,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    limit: Duration,
+) -> Result<Value> {
     let info = connection(state_dir)?;
     let origin = format!("http://{}", info.address);
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(120))
+        .timeout(limit)
         .build()?;
     let mut request = client
         .request(method.parse()?, format!("{origin}{path}"))
@@ -717,9 +806,19 @@ mod tests {
         assert!(
             Args::try_parse_from(["goblinsd", "mcp", "--bridge", "/private/bridge.json"]).is_ok()
         );
+        assert!(Args::try_parse_from(["goblinsd", "agent", "install", "codex-acp"]).is_ok());
+        assert!(Args::try_parse_from(["goblinsd", "agent", "install"]).is_err());
         assert!(
             Args::try_parse_from(["goblinsd", "internal-harness-run", "/private/launch.json"])
                 .is_ok()
+        );
+        assert!(
+            Args::try_parse_from([
+                "goblinsd",
+                goblins_core::agents::LOGIN_COMMAND,
+                "/private/login.json"
+            ])
+            .is_ok()
         );
     }
 

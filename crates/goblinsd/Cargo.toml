@@ -10,6 +10,8 @@ description = "Local Goblins daemon, HTTP API, and CLI"
 [dependencies]
 goblins-core = { path = "../goblins-core" }
 anyhow.workspace = true
+aws-lc-rs = { version = "1", default-features = false }
+hex.workspace = true
 axum.workspace = true
 clap.workspace = true
 futures-util.workspace = true
@@ -23,6 +25,7 @@ url = "2"
 agent-client-protocol = { version = "=5.6.1", features = ["process"] }
 
 [dev-dependencies]
+rusqlite.workspace = true
 tempfile.workspace = true
 tower.workspace = true
 http-body-util.workspace = true

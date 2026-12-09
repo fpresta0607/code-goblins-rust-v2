@@ -1,0 +1,425 @@
+import type {
+  Account,
+  AgentModels,
+  AgentOverview,
+  AvailableAgent,
+  CeoChoice,
+  CeoRunner,
+  Connector,
+  Environment,
+  GoblinContext,
+  InstalledAgent,
+  PendingUpdate,
+  Playbook,
+  ProjectRef,
+  ProviderKey,
+  RegistryAgent,
+  SignInMethod,
+  StorageReport,
+  UpdatesReport,
+  UsageReport,
+} from "../settings-api";
+
+const HOUR_MS = 3_600_000;
+
+/** Tuesday 8 December 2026. Every fixture time is midday UTC, so a day reads the same in any time zone. */
+export const FIXTURE_NOW = Date.UTC(2026, 11, 8, 12);
+const THURSDAY = Date.UTC(2026, 11, 10, 12);
+const NEXT_WEEK = Date.UTC(2026, 11, 18, 12);
+
+export const APP_UPDATE: PendingUpdate = {
+  kind: "app",
+  id: "goblins",
+  name: "Goblins",
+  installed_version: "2.0.0",
+  available_version: "2.0.1",
+  summary: "faster tile resize",
+  state: "ready",
+  is_restart_required: true,
+};
+
+export const AGENT_UPDATE: PendingUpdate = {
+  kind: "agent",
+  id: "codex",
+  name: "Codex",
+  installed_version: "0.147.0",
+  available_version: "0.148.0",
+  summary: "resume survives compaction",
+  state: "ready",
+  is_restart_required: false,
+};
+
+const CONNECTOR_UPDATE: PendingUpdate = {
+  kind: "connector",
+  id: "github",
+  name: "GitHub",
+  installed_version: "1.3.2",
+  available_version: "1.4.0",
+  summary: "adds review comments",
+  state: "ready",
+  is_restart_required: false,
+};
+
+const TERMINAL_UPDATE: PendingUpdate = {
+  kind: "terminal_service",
+  id: "herdr-core",
+  name: "Herdr Core",
+  installed_version: "0.1.23",
+  available_version: "0.1.24",
+  summary: "quieter reconnects",
+  state: "waiting",
+  is_restart_required: false,
+};
+
+const BROWSER_UPDATE: PendingUpdate = {
+  kind: "browser",
+  id: "chromium",
+  name: "Chromium",
+  installed_version: "131.0",
+  available_version: "132.0",
+  summary: "security fixes",
+  state: "failed",
+  reason: "its check opened no page in 30 seconds",
+  is_restart_required: false,
+};
+
+export const UPDATES_NONE: UpdatesReport = { app_version: "2.0.0", checked_at_ms: FIXTURE_NOW - 2 * HOUR_MS, updates: [] };
+export const UPDATES_ONE: UpdatesReport = { ...UPDATES_NONE, updates: [APP_UPDATE] };
+export const UPDATES_TWO: UpdatesReport = { ...UPDATES_NONE, updates: [AGENT_UPDATE, APP_UPDATE] };
+/** Out of order on purpose: the screen puts the app first, then agents. */
+export const UPDATES_SEVERAL: UpdatesReport = { ...UPDATES_NONE, updates: [CONNECTOR_UPDATE, AGENT_UPDATE, APP_UPDATE] };
+export const UPDATES_IN_FLIGHT: UpdatesReport = {
+  ...UPDATES_NONE,
+  updates: [{ ...AGENT_UPDATE, state: "applying" }, TERMINAL_UPDATE, BROWSER_UPDATE],
+};
+
+export const AGENTS: readonly InstalledAgent[] = [
+  { id: "claude-code", name: "Claude Code", version: "2.1.228", billing: "plan", state: "ready", reason: null, sign_in: null },
+  { id: "codex", name: "Codex", version: "0.147.0", billing: "plan", state: "ready", reason: null, sign_in: null },
+  { id: "gemini", name: "Gemini CLI", version: "0.9.1", state: "needs_sign_in", reason: null, sign_in: null },
+  { id: "pi", name: "Pi", version: "1.4.0", billing: "per_use", state: "ready", reason: null, sign_in: null },
+];
+
+export const AGENTS_EVERY_STATE: readonly InstalledAgent[] = [
+  ...AGENTS,
+  { id: "lantern", name: "Lantern", version: "0.4.1", state: "installed", reason: null, sign_in: null },
+  { id: "quill", name: "Quill", version: "1.2.0", billing: "per_use", state: "failed", reason: { message: "no reply to its probe" }, sign_in: null },
+];
+
+export const AGENT_SIGNING_IN: InstalledAgent = {
+  ...AGENTS[2],
+  sign_in: { session_id: "agent-sign-in-gallery", method_id: "device-login", started_at_ms: Date.UTC(2026, 11, 8, 9, 30) },
+};
+
+export const SIGN_IN_METHODS: readonly SignInMethod[] = [
+  { id: "device-login", name: "Device code", description: "a login page and a code", kind: "terminal" },
+  { id: "api-key", name: "API key", description: null, kind: "agent" },
+];
+
+export const SIGN_IN_LINK = "https://login.example.test/device?code=WXYZ-1234";
+
+export const AVAILABLE_AGENTS: readonly AvailableAgent[] = [
+  { id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null },
+  { id: "goose", name: "Goose", version: "1.9.0", state: "not_installed", installable: false, unavailable_reason: "no build for this platform", reason: null },
+  { id: "lantern", name: "Lantern", version: "0.4.1", state: "failed", installable: true, unavailable_reason: null, reason: { message: "the download stopped" } },
+];
+
+export const AGENT_OVERVIEW: AgentOverview = { agents: AGENTS.slice(0, 3), available: [...AVAILABLE_AGENTS] };
+
+export const REGISTRY: readonly RegistryAgent[] = [
+  { id: "claude-code", name: "Claude Code", version: "2.1.228", description: "" },
+  { id: "codex", name: "Codex", version: "0.148.0", description: "" },
+  { id: "gemini", name: "Gemini CLI", version: "0.9.1", description: "" },
+  { id: "lantern", name: "Lantern", version: "0.4.1", description: "" },
+  { id: "pi", name: "Pi", version: "1.4.0", description: "" },
+  { id: "quill", name: "Quill", version: "1.2.0", description: "" },
+];
+
+const DANA_ANTHROPIC: Account = {
+  id: "anthropic-dana",
+  agent_id: "claude-code",
+  provider: "anthropic",
+  provider_name: "Anthropic",
+  identity: "dana@atlas.example",
+  billing: "plan",
+  plan_name: "Max",
+  state: "signed_in",
+  usage: { kind: "allowance", window: "week", used_ratio: 0.62, resets_at_ms: THURSDAY },
+};
+
+const TEAM_ANTHROPIC: Account = {
+  ...DANA_ANTHROPIC,
+  id: "anthropic-team",
+  identity: "team@atlas.example",
+  usage: { kind: "allowance", window: "week", used_ratio: 1, resets_at_ms: THURSDAY },
+};
+
+const DANA_OPENAI: Account = {
+  id: "openai-dana",
+  agent_id: "codex",
+  provider: "openai",
+  provider_name: "OpenAI",
+  identity: "dana@atlas.example",
+  billing: "plan",
+  plan_name: "Plus",
+  state: "signed_in",
+  usage: { kind: "allowance", window: "week", used_ratio: 0.38, resets_at_ms: NEXT_WEEK },
+};
+
+const MAIN_OPENROUTER: Account = {
+  id: "openrouter-main",
+  agent_id: "pi",
+  provider: "openrouter",
+  provider_name: "OpenRouter",
+  identity: "goblins-main",
+  billing: "per_use",
+  state: "signed_in",
+  usage: { kind: "spend", currency: "USD", spent: 18.4, cap: 50 },
+};
+
+const DANA_GOOGLE: Account = {
+  id: "google-dana",
+  agent_id: "gemini",
+  provider: "google",
+  provider_name: "Google",
+  identity: "dana@atlas.example",
+  billing: "per_use",
+  state: "signed_out",
+};
+
+export const ACCOUNT_ONE: readonly Account[] = [DANA_ANTHROPIC];
+export const ACCOUNTS: readonly Account[] = [DANA_ANTHROPIC, DANA_OPENAI, TEAM_ANTHROPIC, MAIN_OPENROUTER, DANA_GOOGLE];
+export const ACCOUNTS_AT_LIMIT: readonly Account[] = [TEAM_ANTHROPIC, DANA_ANTHROPIC];
+export const OPEN_ACCOUNT_ID = DANA_ANTHROPIC.id;
+
+export const MODELS: AgentModels = {
+  models: [
+    { id: "opus-5-5", name: "Opus 5.5", context_tokens: 1_000_000, input_price: 5, output_price: 25 },
+    { id: "sonnet-5-5", name: "Sonnet 5.5", context_tokens: 1_000_000, input_price: 3, output_price: 15 },
+    { id: "haiku-5", name: "Haiku 5", context_tokens: 200_000, input_price: 1, output_price: 5 },
+    { id: "opus-next", name: "Opus preview" },
+  ],
+  modes: [
+    { id: "default", name: "Default" },
+    { id: "plan", name: "Plan" },
+    { id: "accept-edits", name: "Accept edits" },
+  ],
+  efforts: [
+    { id: "low", name: "Low" },
+    { id: "medium", name: "Medium" },
+    { id: "high", name: "High" },
+  ],
+  price_list: { source: "models.dev", dated_ms: Date.UTC(2026, 11, 1, 12), currency: "USD" },
+};
+
+export const KEYS: readonly ProviderKey[] = [
+  { provider: "openrouter", provider_name: "OpenRouter", is_set: true, name: "goblins-main", suffix: "4f2a", used_for: ["images", "routing"] },
+  { provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"] },
+];
+export const KEYS_ALL_SET: readonly ProviderKey[] = [KEYS[0]];
+
+export const CEO_RUNNER: CeoRunner = { chat_id: "ceo-1", harness: "claude-code", model: "Opus 5.5" };
+
+export const CEO_RUNNER_CHOICES: readonly CeoChoice[] = [
+  { id: "opus", name: "Opus 5.5", harness: "claude-code", is_recommended: true, is_current: true },
+  { id: "codex", name: "GPT-5.5 Codex", harness: "codex", is_recommended: false, is_current: false },
+  { id: "pi", name: "Pi", harness: "pi", is_recommended: false, is_current: false },
+];
+
+export const USAGE: UsageReport = {
+  month: "2026-12",
+  plans: [
+    { account_id: "anthropic-dana", provider: "anthropic", identity: "dana", window: "week", used_ratio: 0.62, resets_at_ms: THURSDAY },
+    { account_id: "anthropic-team", provider: "anthropic", identity: "team", window: "week", used_ratio: 1, resets_at_ms: THURSDAY },
+    { account_id: "openai-dana", provider: "openai", identity: "dana", window: "week", used_ratio: 1, resets_at_ms: NEXT_WEEK },
+  ],
+  keys: [{ provider: "openrouter", name: "goblins-main", currency: "USD", spent: 18.4, cap: 50 }],
+  actions: {
+    currency: "USD",
+    repositories: [
+      { repository: "atlas", minutes: 412, cost: 3.3 },
+      { repository: "shop-api", minutes: 338, cost: 2.7 },
+    ],
+  },
+};
+
+export const USAGE_EMPTY: UsageReport = { month: "2026-12", plans: [], keys: [] };
+
+/** A plan, a key and a host that document no way to read their figures. */
+export const USAGE_UNSOURCED: UsageReport = {
+  month: "2026-12",
+  plans: [USAGE.plans[0], { account_id: "google-dana", provider: "google", identity: "dana" }],
+  keys: [{ provider: "elevenlabs", name: "voices-main" }],
+};
+
+export const CONTEXTS: readonly GoblinContext[] = [
+  {
+    chat_id: "login",
+    quest: "Login tests",
+    goblin_name: "Pip",
+    persona: "builder",
+    window_tokens: 1_000_000,
+    used_tokens: 843_000,
+    compacts_at_ratio: 0.9,
+    parts: [
+      { kind: "messages", tokens: 772_000 },
+      { kind: "tools", tokens: 47_000 },
+      { kind: "system", tokens: 11_000 },
+      { kind: "skills", tokens: 10_000 },
+      { kind: "memory", tokens: 3_000 },
+    ],
+  },
+  {
+    chat_id: "checkout",
+    quest: "Checkout review",
+    goblin_name: "Moss",
+    persona: "reviewer",
+    window_tokens: 200_000,
+    used_tokens: 61_000,
+    cost: { amount: 1.84, currency: "USD" },
+    compacts_at_ratio: 0.9,
+    parts: [
+      { kind: "messages", tokens: 38_000 },
+      { kind: "tools", tokens: 9_000 },
+      { kind: "system", tokens: 8_000 },
+      { kind: "skills", tokens: 4_000 },
+      { kind: "memory", tokens: 2_000 },
+    ],
+  },
+  {
+    chat_id: "deploy",
+    quest: "Deploy script",
+    goblin_name: "Rook",
+    persona: "operations",
+    window_tokens: 1_000_000,
+    used_tokens: 912_000,
+    compacts_at_ratio: 0.9,
+    parts: [
+      { kind: "messages", tokens: 861_000 },
+      { kind: "tools", tokens: 30_000 },
+      { kind: "system", tokens: 12_000 },
+      { kind: "skills", tokens: 6_000 },
+      { kind: "memory", tokens: 3_000 },
+    ],
+  },
+  {
+    chat_id: "export",
+    quest: "Export speed",
+    goblin_name: "Fig",
+    persona: "tester",
+    window_tokens: 200_000,
+    used_tokens: 18_000,
+    parts: [
+      { kind: "messages", tokens: 6_000 },
+      { kind: "system", tokens: 12_000 },
+    ],
+  },
+];
+
+export const STORAGE: StorageReport = {
+  kinds: [
+    { kind: "worktrees", bytes: 8_100_000_000, is_regenerable: false },
+    { kind: "build_caches", bytes: 6_400_000_000, is_regenerable: true },
+    { kind: "package_stores", bytes: 3_900_000_000, is_regenerable: true },
+    { kind: "agents", bytes: 1_200_000_000, is_regenerable: false },
+    { kind: "logs", bytes: 310_000_000, is_regenerable: true },
+    { kind: "history", bytes: 2_200_000_000, is_regenerable: false },
+  ],
+  regenerable_limit_bytes: 20_000_000_000,
+  measured_at_ms: FIXTURE_NOW,
+};
+
+export const PROJECTS: readonly ProjectRef[] = [
+  { id: "atlas", name: "atlas" },
+  { id: "shop-api", name: "shop-api" },
+  { id: "notes-site", name: "notes-site" },
+];
+
+export const ENVIRONMENT_EMPTY: Environment = { variables: [], requests: [] };
+
+export const ENVIRONMENT_SHARED: Environment = {
+  variables: [
+    { name: "LOG_LEVEL", is_secret: false, value: "info", updated_at_ms: Date.UTC(2026, 10, 20, 12), agent_ids: [] },
+    { name: "NODE_ENV", is_secret: false, value: "development", updated_at_ms: Date.UTC(2026, 10, 20, 12), agent_ids: [] },
+    { name: "REGISTRY_TOKEN", is_secret: true, updated_at_ms: Date.UTC(2026, 11, 2, 12), agent_ids: [] },
+  ],
+  requests: [],
+};
+
+export const ENVIRONMENT_ATLAS: Environment = {
+  variables: [
+    { name: "DATABASE_URL", is_secret: true, updated_at_ms: Date.UTC(2026, 11, 5, 12), agent_ids: ["claude-code", "codex"] },
+    { name: "LOG_LEVEL", is_secret: false, value: "debug", updated_at_ms: Date.UTC(2026, 11, 6, 12), agent_ids: [] },
+  ],
+  requests: [],
+};
+
+export const ENVIRONMENT_WAITING: Environment = {
+  variables: ENVIRONMENT_ATLAS.variables,
+  requests: [{ name: "PAYMENTS_TOKEN", quest: "Checkout review", card_id: "card-7" }],
+};
+
+export const CONNECTORS: readonly Connector[] = [
+  { id: "github", label: "GitHub", enabled: true, allowed_tools: ["search_issues", "get_pull_request", "create_review"] },
+  { id: "supabase", label: "Supabase", enabled: true, allowed_tools: ["list_projects", "run_query"] },
+  { id: "context7", label: "Context7", enabled: true, allowed_tools: ["query_docs"] },
+  { id: "vercel", label: "Vercel", enabled: false, allowed_tools: [] },
+];
+
+const STAGE = { connectors: [] };
+
+export const PLAYBOOKS: readonly Playbook[] = [
+  {
+    id: "design-work",
+    title: "Design work",
+    when_to_use: "A new or reworked screen where the look matters.",
+    default_tier: "deep",
+    rules: ["Read DESIGN.md first."],
+    stages: [
+      { ...STAGE, id: "research", title: "Research references", role: "plan" },
+      { ...STAGE, id: "direction", title: "Propose a direction as pictures", role: "plan" },
+      { ...STAGE, id: "build", title: "Build from tokens", role: "implement" },
+      { ...STAGE, id: "critique", title: "Critique against DESIGN.md", role: "review" },
+      { ...STAGE, id: "browser-test", title: "Browser test with screenshots", role: "verify" },
+    ],
+  },
+  {
+    id: "bug-fix",
+    title: "Bug fix",
+    when_to_use: "Something that should work is broken.",
+    default_tier: "standard",
+    rules: [],
+    stages: [
+      { ...STAGE, id: "reproduce", title: "Reproduce with a failing test", role: "implement" },
+      { ...STAGE, id: "fix", title: "Fix the root cause", role: "implement" },
+      { ...STAGE, id: "review", title: "Independent review", role: "review" },
+      { ...STAGE, id: "test", title: "Test the fix", role: "verify" },
+    ],
+  },
+  {
+    id: "new-feature",
+    title: "New feature",
+    when_to_use: "A new capability that needs a plan.",
+    default_tier: "standard",
+    rules: [],
+    stages: [
+      { ...STAGE, id: "plan", title: "Plan with an acceptance contract", role: "plan" },
+      { ...STAGE, id: "build", title: "Build the feature", role: "implement" },
+      { ...STAGE, id: "review", title: "Independent review", role: "review" },
+      { ...STAGE, id: "test", title: "Test the feature", role: "verify" },
+      { ...STAGE, id: "finish", title: "Finish and hand over", role: "implement" },
+    ],
+  },
+  {
+    id: "security-review",
+    title: "Security review",
+    when_to_use: "An audit where the result is a report.",
+    default_tier: "critical",
+    rules: [],
+    stages: [
+      { ...STAGE, id: "scan", title: "Read-only scan", role: "review" },
+      { ...STAGE, id: "review", title: "Independent review of the scan", role: "review" },
+      { ...STAGE, id: "report", title: "Write the report", role: "plan" },
+    ],
+  },
+];

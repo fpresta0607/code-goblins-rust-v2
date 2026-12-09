@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Icon } from "../Icon";
+import { ProviderMark } from "../design-system/provider-mark";
 import type {
+  AcpDoctorReport,
   AcpListing,
   Approval,
   CatalogDocument,
@@ -14,6 +16,7 @@ import {
   useViewState,
   useWorkspace,
 } from "../workspace-state";
+import { canFramePreview } from "../preview-frame";
 import {
   Empty,
   ErrorText,
@@ -154,7 +157,50 @@ function AccountQuotas() {
   </details>;
 }
 
-function AcpDirectory() {
+function AcpDoctor({ projectId, onSelect }: {
+  projectId: string;
+  onSelect: (id: string) => void;
+}) {
+  const { api, connected, catalog } = useWorkspace();
+  const [report, setReport] = useState<AcpDoctorReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const check = async () => {
+    if (!connected || !catalog || busy) return;
+    setBusy(true);
+    setReport(null);
+    setError("");
+    try { setReport(await api.acpDoctor()); }
+    catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  };
+  const project = report?.harnesses.find(row => row.project_id === projectId);
+  const current = connected && !!catalog && !!project &&
+    report?.catalog_revision === catalog.revision &&
+    project.acp_catalog_revision === catalog.revision &&
+    project.acp_qualification === "configuration_only";
+  const profiles = current ? project.acp_profiles : null;
+  return <details className="compact-form">
+    <summary>ACP connection Doctor</summary>
+    <p className="muted small">Check local executable, account declarations, project scope, environment and registered driver support. This does not launch an adapter, log in, send a prompt or spend provider allowance.</p>
+    <button type="button" disabled={!connected || !catalog || busy} onClick={() => void check()}>
+      {busy ? "Checking…" : "Check ACP readiness"}
+    </button>
+    <ErrorText>{error}</ErrorText>
+    {report && !current && <p role="status" className="callout">This report is unavailable for the current project or catalog revision. Run Doctor again.</p>}
+    {current && <ErrorText>{project.acp_error}</ErrorText>}
+    {profiles?.length === 0 && <p>No ACP profiles configured. Discover or add a trusted adapter first.</p>}
+    {profiles?.map(profile => <article className="attention-card" key={profile.profile_id}>
+      <strong>{profile.label}</strong>
+      <p>{profile.eligible ? "Configuration eligible · live login not verified" : "Configuration blocked"}</p>
+      <ul>{profile.reasons.filter(reason => reason.severity === "blocker" || reason.severity === "warning")
+        .map((reason, index) => <li key={reason.code + ":" + index}>{reason.message}</li>)}</ul>
+      <button type="button" onClick={() => onSelect(profile.profile_id)}>Edit {profile.label}</button>
+    </article>)}
+  </details>;
+}
+
+function AcpDirectory({ onSelect }: { onSelect: (agent: AcpListing) => void }) {
   const { api } = useWorkspace();
   const [rows, setRows] = useState<AcpListing[] | null>(null);
   const [filter, setFilter] = useState("");
@@ -172,13 +218,13 @@ function AcpDirectory() {
     <ErrorText>{error}</ErrorText>
     {rows && <><input aria-label="Search ACP agents" placeholder="Search agents" value={filter} onChange={e => setFilter(e.target.value)} />
       <ul>{rows.filter(row => (row.name + " " + row.id).toLowerCase().includes(filter.trim().toLowerCase())).map(row =>
-        <li key={row.id}><strong>{row.name}</strong> · {row.version} · {row.distributions.join(", ")}<p>{row.description}</p></li>)}</ul>
+        <li key={row.id}><strong>{row.name}</strong> · {row.version} · {row.distributions.join(", ")}<p>{row.description}</p><button type="button" onClick={() => onSelect(row)}>Configure agent</button></li>)}</ul>
     </>}
   </details>;
 }
 
 export function ConnectionsPane({ view, project }: PaneProps) {
-  const { api, catalog, connected, refresh, notify } = useWorkspace();
+  const { api, catalog, connected, refresh, notify, openProject } = useWorkspace();
   const [state, patch] = useViewState(view.view_id, {
     category: "harnesses" as Category,
     selected: "",
@@ -196,6 +242,33 @@ export function ConnectionsPane({ view, project }: PaneProps) {
     patch({
       selected: selected?.id || "",
       draft: selected ? structuredClone(selected) : newItem(state.category),
+      revision: catalog?.revision || 0,
+      raw: "",
+    });
+    setError("");
+  };
+  const configureAcp = (agent: AcpListing) => {
+    // Registry metadata is discovery only. Never install, execute or enable
+    // a command obtained from the directory without owner configuration.
+    const id = ("acp-" + agent.id.replace(/[^A-Za-z0-9_-]/g, "-")).slice(0, 64);
+    const existing = rows.find(row => row.id === id);
+    if (existing) {
+      setError("That profile ID already exists. Select it explicitly to edit, or choose a different ID.");
+      return;
+    }
+    patch({
+      selected: "",
+      draft: {
+        ...newItem("harnesses"),
+        id,
+        label: Array.from(agent.name.replace(/[\u0000-\u001f\u007f]/g, "").trim()).slice(0, 40).join("") || "ACP agent",
+        vendor: "custom",
+        protocol: "acp",
+        enabled: false,
+        executable: "",
+        arguments: [],
+        capabilities: ["structured_chat", "streaming"],
+      },
       revision: catalog?.revision || 0,
       raw: "",
     });
@@ -313,6 +386,7 @@ export function ConnectionsPane({ view, project }: PaneProps) {
   return (
     <section className="pane connections-pane" aria-label="Connections">
       <Toolbar>
+        <button type="button" className="arcade-keycap" onClick={() => openProject(project.id, "quick-connect")}><Icon name="plug" /> Quick Connect</button>
         <div className="category-tabs" aria-label="Connection type">
           {categories.map((category) => (
             <button
@@ -338,7 +412,14 @@ export function ConnectionsPane({ view, project }: PaneProps) {
           onClick={() => select(null)}
         />
       </Toolbar>
-      {state.category === "harnesses" && <><AcpDirectory /><AccountQuotas /></>}
+      {state.category === "harnesses" && <>
+        <AcpDirectory onSelect={configureAcp} />
+        <AcpDoctor key={project.id} projectId={project.id} onSelect={id => {
+          const profile = rows.find(row => row.id === id);
+          if (profile) select(profile);
+        }} />
+        <AccountQuotas />
+      </>}
       <div className="connection-workspace">
         <nav className="connection-list" aria-label="Connection profiles">
           {rows.map((row) => (
@@ -347,9 +428,8 @@ export function ConnectionsPane({ view, project }: PaneProps) {
               className={state.selected === row.id ? "selected" : ""}
               onClick={() => select(row)}
             >
-              <span
-                className={`connection-dot ${row.enabled ? "enabled" : ""}`}
-              />
+              <ProviderMark name={String(row.vendor || row.id)} fallback={String(row.label || row.id)}/>
+              <span className={`connection-dot ${row.enabled ? "enabled" : ""}`} title={row.enabled?"Enabled":"Disabled"}/>
               <span>
                 {row.label || row.id}
                 <small>
@@ -428,7 +508,8 @@ export function ConnectionsPane({ view, project }: PaneProps) {
                         "terminal",
                       ])}
                     </div>
-                    {field("executable", "Executable", "claude")}
+                    {item.protocol === "acp" && <p className="muted small">Install the trusted adapter yourself, sign in using its supported account flow, enter its local executable and arguments, and select an authentication profile before enabling. Use this profile for chat or CEO. To opt into task stages, declare coding or review capabilities and configure required worktree containment. Live account qualification, approval callbacks and native takeover remain separate.</p>}
+                    {field("executable", "Executable", item.protocol === "acp" ? "/path/to/adapter" : "claude")}
                     <label>
                       Arguments, one per line
                       <textarea
@@ -1213,7 +1294,8 @@ export function BrowserPane({ view, project }: PaneProps) {
         </Empty>
       ) : profile.kind === "preview" &&
         url &&
-        url.origin !== window.location.origin ? (
+        url.origin !== window.location.origin &&
+        canFramePreview(url) ? (
         <>
           <div className="browser-address">
             <span>{url.href}</span>

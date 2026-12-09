@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Code Goblins</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<header><img src="goblin-mark.svg" alt="" width="64" height="64"><div><span>Code Goblins development preview</span><h1>Open your workshop</h1></div></header>
+
+<div class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+<section class="state wait" id="setup-plan">
+<h3>Before it starts, Code Goblins will</h3>
+<ol class="plan"></ol>
+<p>Nothing on this computer changes until you press Prepare.</p>
+<a class="action" href="retry">Prepare</a>
+</section>
+
+<ol class="steps">
+<li>
+<h2>Linux support</h2>
+<p class="state step" id="step-wsl">Checking Linux support in Windows</p>
+<p class="state step" id="setup-components-running">Turning on Linux support in Windows</p>
+<section class="state problem" id="setup-components-failed">
+<h3>Linux support in Windows could not be turned on</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="setup-components-unknown">
+<h3>Windows may not have finished turning on Linux support</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<p class="state step" id="setup-update-running">Updating Linux support in Windows</p>
+<section class="state problem" id="setup-update-failed">
+<h3>Linux support in Windows could not be updated</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="setup-update-unknown">
+<h3>Windows may not have finished updating Linux support</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state wait" id="setup-busy">
+<h3>Windows is still turning on Linux support</h3>
+<p>Another window of Code Goblins started it.</p>
+<a class="action" href="retry">Check again</a>
+</section>
+<section class="state wait" id="setup-declined">
+<h3>Windows did not get your permission</h3>
+<p>Nothing was changed.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state wait" id="setup-restart">
+<h3>Restart Windows to finish</h3>
+<p>Code Goblins opens again after you sign in.</p>
+<a class="action" href="retry">Restart</a>
+</section>
+<section class="state wait" id="setup-restart-manual">
+<h3>Restart Windows to finish</h3>
+<p>Then open Code Goblins again.</p>
+<a class="action" href="retry">Restart</a>
+</section>
+<p class="state step" id="setup-restart-running">Restarting Windows</p>
+<section class="state problem" id="setup-restart-failed">
+<h3>Windows did not restart</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="wsl-unreadable">
+<h3>Linux support in Windows gave no readable answer</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="wsl-version-one">
+<h3>Ubuntu runs on the older WSL 1</h3>
+<p>Code Goblins needs WSL 2. In PowerShell run <code>wsl --set-version Ubuntu 2</code>.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+</li>
+<li>
+<h2>Ubuntu</h2>
+<p class="state step" id="step-distribution">Starting Ubuntu</p>
+<p class="state step" id="setup-distribution-running">Installing Ubuntu 24.04 LTS</p>
+<section class="state problem" id="setup-distribution-failed">
+<h3>Ubuntu could not be installed</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="setup-distribution-unknown">
+<h3>Ubuntu may not have finished installing</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="ubuntu-unavailable">
+<h3>Ubuntu did not answer</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+</li>
+<li>
+<h2>Linux user</h2>
+<p class="state step" id="step-account">Checking your Linux user</p>
+<p class="state step" id="setup-user-running">Creating your Linux user</p>
+<section class="state problem" id="setup-user-failed">
+<h3>Your Linux user could not be created</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="setup-user-unknown">
+<h3>Your Linux user may not have been created</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+</li>
+<li>
+<h2>Programs</h2>
+<p class="state step" id="step-tools">Checking the programs Code Goblins needs</p>
+<p class="state step" id="setup-packages-running">Adding the programs Ubuntu lacks</p>
+<section class="state problem" id="setup-packages-failed">
+<h3>The programs Ubuntu lacks could not be added</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="setup-packages-unknown">
+<h3>The programs Ubuntu lacks may not have been added</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+</li>
+<li>
+<h2>Engine</h2>
+<p class="state step" id="step-engine">Looking for a running engine</p>
+<p class="state step" id="step-install">Installing the engine in Ubuntu</p>
+<p class="state step" id="step-herdr">Placing Herdr Core, which keeps terminals open, beside the engine</p>
+<p class="state step" id="step-start">Starting the engine</p>
+<p class="state step" id="step-wait">Waiting for the engine to answer</p>
+<section class="state problem" id="engine-files-missing">
+<h3>This installation has no engine files</h3>
+<p>Install Code Goblins again.</p>
+</section>
+<section class="state problem" id="install-failed">
+<h3>The engine could not be installed</h3>
+<p>Install Code Goblins again.</p>
+</section>
+<section class="state problem" id="herdr-failed">
+<h3>Herdr Core could not be placed beside the engine</h3>
+<p>Install Code Goblins again.</p>
+</section>
+<section class="state problem" id="engine-unverified">
+<h3>An engine record exists that could not be verified</h3>
+<p>No second engine was started.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="engine-unanswered">
+<h3>The engine is running but does not answer</h3>
+<p>No second engine was started.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="start-failed">
+<h3>The engine could not be started</h3>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="engine-exited">
+<h3>The engine stopped while it was starting</h3>
+<p>The reason is in <code>desktop-engine.log</code> in the engine's private state folder.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="update-rolled-back">
+<h3>The new engine version did not start</h3>
+<p>The previous version is selected again.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="start-unconfirmed">
+<h3>The engine did not answer in time</h3>
+<p>It may still be starting, so it was not started a second time.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+</li>
+<li>
+<h2>Connection</h2>
+<p class="state step" id="step-loopback">Connecting Windows to the engine</p>
+<section class="state problem" id="loopback-blocked">
+<h3>Windows cannot reach the engine in Ubuntu</h3>
+<p>Check that <code>localhostForwarding</code> is not turned off in your <code>.wslconfig</code> file.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="port-taken">
+<h3>Another program answers on the engine's port</h3>
+<p>Windows reached a program that is not your engine, so Home was not opened there. Close the program that holds the port.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+<section class="state problem" id="launch-refused">
+<h3>The engine did not give this window a launch code</h3>
+<p>Home opens with a single-use code from the engine. The engine is still running; nothing was started a second time.</p>
+<a class="action" href="retry">Try again</a>
+</section>
+</li>
+</ol>
+
+<p class="default">Opening your workshop</p>
+</main>
+</body>
+</html>

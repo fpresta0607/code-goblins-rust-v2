@@ -5,10 +5,12 @@ use crate::{
     control::{ApiResult, Control},
 };
 use anyhow::{Context, ensure};
+use aws_lc_rs::hmac;
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{
-        Path, Query, State, WebSocketUpgrade,
+        DefaultBodyLimit, Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
@@ -16,7 +18,7 @@ use axum::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
@@ -25,8 +27,10 @@ use goblins_core::{
     harness::{QueueAction, TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
+    portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus},
     projects::{RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
+    worker_ledger::{EnrollmentTicket, WorkerEnrollment},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,20 +41,61 @@ use std::{
 };
 use uuid::Uuid;
 
+const LAUNCH_BODY_LIMIT: usize = 256;
+const ENGINE_PROOF_CONTEXT: &[u8] = b"goblins-engine-proof:";
+
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/doctor", get(doctor))
+        .route(
+            "/v2/projects/{id}/speech",
+            get(speech_history)
+                .post(recognize_speech)
+                .layer(DefaultBodyLimit::max(goblins_core::speech::MAX_WAV_BYTES)),
+        )
+        .route(
+            "/v2/projects/{id}/speech/{entry}/delete",
+            post(delete_speech),
+        )
         .route("/v2/acp/registry", get(acp_registry))
+        .route("/v2/setup", get(setup_status))
+        .route("/v2/agents", get(agents))
+        .route("/v2/agents/{id}", get(agent))
+        .route("/v2/agents/{id}/models", get(agent_models))
+        .route("/v2/agents/{id}/install", post(install_agent))
+        .route("/v2/agents/{id}/probe", post(probe_agent))
+        .route("/v2/agents/{id}/update", post(update_agent))
+        .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
+        .route("/v2/agents/{id}/sign-in-link", get(sign_in_link))
+        .route("/v2/tool-stores", get(tool_stores).post(add_tool_store))
+        .route("/v2/tool-stores/remove", post(remove_tool_store))
+        .route("/v2/acp/permissions", get(acp_permissions))
+        .route(
+            "/v2/chats/{id}/turns/{turn}/permissions/{request}",
+            post(decide_acp_permission),
+        )
+        .route("/v2/playbooks", get(playbooks))
         .route("/v2/portfolio/ceo", get(ceo).post(bind_ceo))
         .route("/v2/portfolio/ceo/setup", post(setup_ceo))
         .route("/v2/portfolio/ceo/start", post(start_ceo))
+        .route("/v2/portfolio/ceo/successor", post(succeed_ceo))
         .route("/v2/portfolio/proposals", get(portfolio_proposals))
         .route("/v2/portfolio/proposals/{id}", get(portfolio_proposal))
+        .route(
+            "/v2/portfolio/proposals/{id}/approve",
+            post(approve_portfolio_proposal),
+        )
+        .route(
+            "/v2/portfolio/proposals/{id}/decline",
+            post(decline_portfolio_proposal),
+        )
         .route(
             "/v2/portfolio/plans",
             get(portfolio_plans).post(submit_portfolio_plan),
         )
         .route("/v2/portfolio/plans/{id}/stop", post(stop_portfolio_plan))
+        .route("/v2/workers/enrollments", post(issue_worker_enrollment))
+        .route("/v2/workers/{id}/revoke", post(revoke_worker))
         .route("/v2/mobile/devices", get(mobile_devices))
         .route("/v2/mobile/pairing", post(mobile_pairing))
         .route("/v2/mobile/pairing/ceo", post(mobile_ceo_pairing))
@@ -70,10 +115,40 @@ pub fn routes() -> Router<Control> {
         .route("/v2/tasks", get(tasks).post(create_task))
         .route("/v2/projects/{id}/task-skills", get(task_skills))
         .route("/v2/tasks/{id}", get(task))
+        .route("/v2/tasks/{id}/checks", get(task_checks))
+        .route("/v2/projects/{id}/rules", get(project_rules))
+        .route(
+            "/v2/projects/{id}/rules/decisions",
+            post(record_rule_decision),
+        )
         .route("/v2/tasks/{id}/cancel", post(cancel_task))
         .route("/v2/tasks/{id}/resume", post(resume_task))
         .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
+        .route("/v2/tasks/{id}/land", post(land_task))
+        .route("/v2/merge-train", get(merge_train))
+        .route("/v2/merge-train/{id}", get(merge_train_entry))
+        .route(
+            "/v2/merge-train/{id}/remove",
+            post(remove_merge_train_entry),
+        )
         .route("/v2/projects", get(projects).post(register_project))
+        .route(
+            "/v2/projects/{id}/quick-connect/ssh",
+            get(ssh_hosts).post(register_ssh),
+        )
+        .route(
+            "/v2/projects/{id}/quick-connect/ssh/{host}/open",
+            post(open_ssh),
+        )
+        .route(
+            "/v2/projects/{id}/quick-connect/ssh/{host}/revoke",
+            post(revoke_ssh),
+        )
+        .route("/v2/projects/{id}/quick-connect/workers", get(worker_hosts))
+        .route(
+            "/v2/quick-connect/workers/{id}/revoke",
+            post(revoke_quick_connect_worker),
+        )
         .route("/v2/projects/{id}/files", get(files))
         .route("/v2/projects/{id}/file", get(file))
         .route("/v2/projects/{id}/image", get(project_image))
@@ -108,6 +183,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/dispatch/quotas", get(dispatch_quotas))
         .route("/v2/chats", get(chats).post(create_chat))
         .route("/v2/chats/{id}", get(chat))
+        .route("/v2/chats/{id}/full-access", post(grant_full_access))
         .route("/v2/chats/{id}/turns", post(turn))
         .route("/v2/chats/{id}/queue", post(queue_message))
         .route("/v2/chats/{id}/queue/{message}", post(queue_action))
@@ -146,8 +222,114 @@ pub fn routes() -> Router<Control> {
         .route("/v2/approvals/{id}/decide", post(decide))
         .route("/v2/browser/{id}/action", post(browser))
         .route("/v2/agent/tools/call", post(agent_tool))
+        .route("/v2/shows", get(shows))
+        .route("/v2/shows/pictures/{sha256}", get(show_picture))
+        .route("/v2/shows/quiet", put(quiet_shows))
+        .route("/v2/launch-code", post(launch_code))
+        .route(
+            "/v2/launch",
+            post(launch).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
+        )
+        .route(
+            "/v2/engine-proof",
+            post(engine_proof).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
+        )
         .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
+}
+
+async fn ssh_hosts(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"hosts":c.app.ssh.list(&id).await?})))
+}
+
+async fn register_ssh(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(profile): Json<goblins_core::integrations::ssh::SshProfile>,
+) -> ApiResult<Json<Value>> {
+    c.app.ssh.register(&id, profile).await?;
+    Ok(Json(json!({"hosts":c.app.ssh.list(&id).await?})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenSsh {
+    operation_id: String,
+}
+
+async fn open_ssh(
+    State(c): State<Control>,
+    Path((id, host)): Path<(String, String)>,
+    Json(request): Json<OpenSsh>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"session":c.app.ssh.connect(&id,&host,request.operation_id).await?}),
+    ))
+}
+
+async fn revoke_ssh(
+    State(c): State<Control>,
+    Path((id, host)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    c.app.ssh.revoke(&id, &host).await?;
+    Ok(Json(
+        json!({"revoked":true,"running_sessions_changed":false}),
+    ))
+}
+
+async fn worker_hosts(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    c.app.projects.get(&id).await?;
+    Ok(Json(
+        json!({"workers":c.app.workers.inventory(id).await?,"transport_available":false}),
+    ))
+}
+
+async fn revoke_quick_connect_worker(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.app.workers.revoke(id).await?;
+    Ok(Json(json!({"revoked":true,"process_stop_confirmed":false})))
+}
+
+async fn speech_history(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.app.projects.get(&id).await?;
+    Ok(Json(json!({
+        "status":c.app.speech.status(),
+        "entries":c.app.speech.history(id).await?
+    })))
+}
+
+async fn recognize_speech(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    wav: Bytes,
+) -> ApiResult<Json<Value>> {
+    c.app.projects.get(&id).await?;
+    if headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        != Some("audio/wav")
+    {
+        return Err(anyhow::anyhow!("expected audio/wav").into());
+    }
+    Ok(Json(
+        json!({"entry":c.app.speech.recognize(id,&wav).await?}),
+    ))
+}
+
+async fn delete_speech(
+    State(c): State<Control>,
+    Path((id, entry)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Deleting dictation history").await?;
+    c.app.projects.get(&id).await?;
+    c.app.speech.delete(id, entry).await?;
+    Ok(Json(json!({"deleted":true})))
 }
 
 async fn acp_registry() -> ApiResult<Json<Value>> {
@@ -155,8 +337,153 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
         json!({"agents": crate::acp_registry::discover().await?}),
     ))
 }
+
+/// Every dependency as found or missing with its version, whether a CEO is
+/// assigned, and how many projects are registered.
+async fn setup_status(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    let mut dependencies = crate::setup::programs().await;
+    // The controller cannot run without Herdr Core, so it is found; what is
+    // asked here is whether it answers, and with which version.
+    let herdr = c.sessions.runtime_version().await;
+    dependencies.push(crate::setup::Dependency {
+        id: "herdr_core",
+        name: "Herdr Core",
+        found: true,
+        detail: Some(match &herdr {
+            Ok(_) => format!("requires {}", goblins_core::herdr::PINNED_VERSION),
+            Err(error) => format!("did not answer: {error}"),
+        }),
+        version: herdr.ok(),
+    });
+    dependencies.push(crate::setup::keyring().await);
+    let ceo = c.app.portfolio.ceo().await?;
+    Ok(Json(json!({
+        "dependencies": dependencies,
+        "ceo": {
+            "assigned": ceo.is_some(),
+            "project_id": ceo.as_ref().map(|ceo| &ceo.project_id),
+            "chat_id": ceo.as_ref().map(|ceo| &ceo.chat_id)
+        },
+        "projects": {"registered": c.app.projects.list().await?.len()}
+    })))
+}
+
+async fn agents(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(c.app.agents.overview().await?)?))
+}
+
+async fn agent_models(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(c.app.agents.models(&id).await?)?))
+}
+
+async fn agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({
+        "agent": c.app.agents.status(&id).await?,
+        "installs": c.app.agents.installs(&id).await?,
+        "events": c.app.agents.events(&id, 50).await?
+    })))
+}
+
+async fn install_agent(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<Operation>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Installing an agent").await?;
+    let agents = c.app.agents.clone();
+    // The install runs to its end even when the request is abandoned, so a
+    // closed window cannot leave it half done.
+    let status =
+        tokio::spawn(async move { agents.install(&id, &request.operation_id).await }).await??;
+    Ok(Json(json!({"agent": status})))
+}
+
+async fn update_agent(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<Operation>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Updating an agent").await?;
+    let agents = c.app.agents.clone();
+    let status =
+        tokio::spawn(async move { agents.update(&id, &request.operation_id).await }).await??;
+    Ok(Json(json!({"agent": status})))
+}
+
+async fn probe_agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let agents = c.app.agents.clone();
+    let status = tokio::spawn(async move { agents.probe(&id).await }).await??;
+    Ok(Json(json!({"agent": status})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignInAgent {
+    operation_id: String,
+    #[serde(default)]
+    method_id: Option<String>,
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+async fn sign_in_agent(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<SignInAgent>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Signing an agent in").await?;
+    if request.account_id.is_some() {
+        return Err(goblins_core::agents::AgentError::Unsupported(
+            "an agent is signed in as one account in this build, so account_id is not accepted"
+                .into(),
+        )
+        .into());
+    }
+    let agents = c.app.agents.clone();
+    let signed = tokio::spawn(async move {
+        agents
+            .sign_in(&id, &request.operation_id, request.method_id.as_deref())
+            .await
+    })
+    .await??;
+    Ok(Json(json!({
+        "agent": signed.agent,
+        "sign_in": {
+            "outcome": signed.outcome,
+            "method_id": signed.method_id,
+            "session_id": signed.session_id
+        },
+        "methods": signed.methods
+    })))
+}
+
+async fn sign_in_link(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"link": c.app.agents.sign_in_link(&id).await?})))
+}
+
+async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"permissions":c.app.chats.permissions().await?}),
+    ))
+}
+
+async fn decide_acp_permission(
+    State(c): State<Control>,
+    Path((id, turn, request)): Path<(String, String, String)>,
+    Json(decision): Json<goblins_core::harness::PermissionDecision>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({
+        "decision":c.app.chats.decide_permission(&id,&turn,&request,decision).await?,
+        "provider_execution_confirmed":false
+    })))
+}
+
 async fn ceo(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"ceo":c.app.portfolio.ceo().await?})))
+    Ok(Json(json!({
+        "ceo":c.app.portfolio.ceo().await?,
+        "previous":c.app.portfolio.predecessors().await?,
+        "wake":c.app.ceo_wake.status().await?
+    })))
 }
 async fn bind_ceo(
     State(c): State<Control>,
@@ -199,7 +526,42 @@ async fn setup_ceo(State(c): State<Control>, Json(r): Json<SetupCeo>) -> ApiResu
     ))
 }
 
-const CEO_STARTUP_PROMPT: &str = "You are the Goblins CEO, the portfolio coordinator. Read the available project-scoped and CEO portfolio orchestration tools, inspect current tasks and their recent history, and summarize actionable priorities. Continue only work already authorized by durable policy. Propose plans for owner review; do not authorize tools, deploy, merge, or repeat uncertain operations yourself. Ask the owner only when an unresolved decision requires human judgment or permission. Use rich evidence and specific choices with a recommendation. Routine progress belongs in the board, not the decision inbox.";
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SucceedCeo {
+    project_id: String,
+    chat_id: String,
+    profile_id: String,
+}
+
+async fn succeed_ceo(
+    State(c): State<Control>,
+    Json(r): Json<SucceedCeo>,
+) -> ApiResult<Json<Value>> {
+    let current = goblins_core::portfolio::CeoBinding {
+        project_id: r.project_id,
+        chat_id: r.chat_id,
+    };
+    if c.app.portfolio.ceo().await?.as_ref() != Some(&current) {
+        return Err(anyhow::anyhow!("CEO assignment changed; refresh Home").into());
+    }
+    let request: CreateChat = serde_json::from_value(json!({
+        "id":format!("ceo-{}", Uuid::new_v4()),
+        "title":"Goblin CEO",
+        "project_id":current.project_id,
+        "selection":{"mode":"explicit","profile_id":r.profile_id},
+        "execution_target":"local"
+    }))?;
+    let chat = c
+        .app
+        .chats
+        .create_ceo_successor(c.app.resolve_chat(request).await?)
+        .await?;
+    let successor = c.app.portfolio.succeed(current.clone(), chat.id).await?;
+    Ok(Json(json!({"ceo":successor,"previous":current})))
+}
+
+const CEO_STARTUP_PROMPT: &str = "You are the Goblins CEO, the portfolio coordinator and the owner's one voice for the workshop; read goblins_ceo_playbook topic ceo-voice for how to answer him about the goblins and what to show him. Read the available project-scoped and CEO portfolio orchestration tools, inspect current tasks and their recent history, and summarize actionable priorities. Use goblins_task_messages to read worker reports, acknowledge receipt with goblins_task_message_ack, and use goblins_task_message_send for instructions within a task's authorized goals. Task messages do not grant permissions. Continue only work already authorized by durable policy. Propose plans for owner review; do not authorize tools, deploy, merge, or repeat uncertain operations yourself. Ask the owner only when an unresolved decision requires human judgment or permission. Use rich evidence and specific choices with a recommendation. Routine progress belongs in the board, not the decision inbox.";
 
 async fn start_ceo(
     State(c): State<Control>,
@@ -216,7 +578,7 @@ async fn start_ceo(
         .first_turn(
             &existing.chat_id,
             TurnRequest {
-                id: "ceo-startup-v1".into(),
+                id: goblins_core::ceo_wake::CEO_STARTUP_TURN_ID.into(),
                 text: CEO_STARTUP_PROMPT.into(),
             },
         )
@@ -226,6 +588,11 @@ async fn start_ceo(
 
 async fn dispatch_quotas(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"accounts": c.app.account_quota_status()?})))
+}
+async fn playbooks() -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"playbooks": goblins_core::playbooks::builtin_summaries()?}),
+    ))
 }
 async fn portfolio_proposals(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(
@@ -240,32 +607,78 @@ async fn portfolio_proposal(
         json!({"proposal": c.app.portfolio_queue.proposal(id).await?}),
     ))
 }
+async fn approve_portfolio_proposal(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let proposal = c.app.portfolio_queue.proposal(id.clone()).await?;
+    if proposal.status == ProposalStatus::Pending {
+        validate_task_templates(&c, &proposal.spec).await?;
+    }
+    Ok(Json(serde_json::to_value(
+        c.app
+            .portfolio_queue
+            .resolve(id, ProposalDecision::Approve)
+            .await?,
+    )?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclineProposal {
+    #[serde(default)]
+    note: Option<String>,
+}
+async fn decline_portfolio_proposal(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<DeclineProposal>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app
+            .portfolio_queue
+            .resolve(id, ProposalDecision::Decline { note: r.note })
+            .await?,
+    )?))
+}
 async fn portfolio_plans(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"plans": c.app.portfolio_queue.list().await?})))
 }
-async fn submit_portfolio_plan(
-    State(c): State<Control>,
-    Json(spec): Json<goblins_core::portfolio_queue::PlanSpec>,
-) -> ApiResult<Json<Value>> {
+/// The typed checks every plan passes before admission, whether the owner
+/// submits it directly or approves a stored proposal.
+async fn validate_task_templates(c: &Control, spec: &PlanSpec) -> anyhow::Result<()> {
     for node in &spec.nodes {
-        if !node.task.is_object() || node.task.get("id").is_some() {
-            return Err(anyhow::anyhow!("portfolio tasks must omit id").into());
+        ensure!(
+            node.task.is_object() && node.task.get("id").is_none(),
+            "portfolio tasks must omit id"
+        );
+        if let Some(held) = &node.follows {
+            let task = c.app.tasks.get(held).await?;
+            c.app.projects.get(&task.project_id).await?;
+            ensure!(
+                node.task["project_id"] == task.project_id,
+                "a follow-up must stay in the project of the task it continues"
+            );
+            continue;
         }
         let mut template = node.task.clone();
         template["id"] = json!("portfolio-validation");
         let task: TaskRequest =
             serde_json::from_value(template).context("invalid portfolio task template")?;
         c.app.projects.get(&task.project_id).await?;
-        if task.title.trim().is_empty()
-            || task.instruction.trim().is_empty()
-            || task.gate.argv.is_empty()
-        {
-            return Err(anyhow::anyhow!(
-                "task requires a title, instruction, and verification command"
-            )
-            .into());
-        }
+        ensure!(
+            !task.title.trim().is_empty()
+                && !task.instruction.trim().is_empty()
+                && !task.gate.argv.is_empty(),
+            "task requires a title, instruction, and verification command"
+        );
     }
+    Ok(())
+}
+async fn submit_portfolio_plan(
+    State(c): State<Control>,
+    Json(spec): Json<PlanSpec>,
+) -> ApiResult<Json<Value>> {
+    validate_task_templates(&c, &spec).await?;
     Ok(Json(
         json!({"plan": c.app.portfolio_queue.submit(spec).await?}),
     ))
@@ -276,6 +689,28 @@ async fn stop_portfolio_plan(
 ) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"plan": c.app.portfolio_queue.stop(id).await?})))
 }
+async fn issue_worker_enrollment(
+    State(control): State<Control>,
+    Json(request): Json<WorkerEnrollment>,
+) -> ApiResult<Json<EnrollmentTicket>> {
+    control
+        .app
+        .away
+        .owners_step("Enrolling a worker machine")
+        .await?;
+    Ok(Json(
+        control.sessions.workers.issue_enrollment(request).await?,
+    ))
+}
+
+async fn revoke_worker(
+    State(control): State<Control>,
+    Path(worker): Path<String>,
+) -> ApiResult<Json<Value>> {
+    control.sessions.workers.revoke(worker.clone()).await?;
+    Ok(Json(json!({"revoked":worker})))
+}
+
 async fn mobile_devices(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(
         json!({"origin": c.app.mobile_origin.get(), "devices": c.app.mobile.list().await?}),
@@ -285,6 +720,7 @@ async fn mobile_pairing(
     State(c): State<Control>,
     Json(request): Json<goblins_core::mobile::PairRequest>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Pairing a phone").await?;
     let origin = c
         .app
         .mobile_origin
@@ -301,6 +737,7 @@ async fn mobile_ceo_pairing(
     State(c): State<Control>,
     Json(request): Json<goblins_core::mobile::PairRequest>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Pairing a phone").await?;
     let origin = c
         .app
         .mobile_origin
@@ -541,6 +978,10 @@ async fn clear_repository_index(
     State(c): State<Control>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Clearing a repository index")
+        .await?;
     c.app.projects.clear_repository_index(&id).await?;
     Ok(Json(json!({"cleared":true})))
 }
@@ -590,13 +1031,22 @@ async fn create_worktree(
         json!({"worktree":c.app.projects.create_worktree(&id,&r.id,&r.base).await?}),
     ))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemovalQuery {
+    discard_ignored: Option<String>,
+}
 async fn remove_worktree(
     State(c): State<Control>,
     Path((id, worktree)): Path<(String, String)>,
+    Query(q): Query<RemovalQuery>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"worktree":c.app.projects.remove_worktree(&id,&worktree).await?}),
-    ))
+    c.app.away.owners_step("Removing a worktree").await?;
+    Ok(Json(json!({"worktree":c
+        .app
+        .projects
+        .remove_worktree(&id, &worktree, q.discard_ignored.as_deref())
+        .await?})))
 }
 
 async fn catalog(State(c): State<Control>) -> ApiResult<Json<Value>> {
@@ -632,6 +1082,57 @@ async fn create_chat(
 ) -> ApiResult<Json<Value>> {
     let request = c.app.resolve_chat(r).await?;
     Ok(Json(json!({"chat":c.app.chats.create(request).await?})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolStoreRequest {
+    path: std::path::PathBuf,
+}
+
+async fn tool_stores(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"tool_stores": c.app.chats.tool_stores().await?}),
+    ))
+}
+
+async fn add_tool_store(
+    State(c): State<Control>,
+    Json(request): Json<ToolStoreRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Adding a tool store").await?;
+    Ok(Json(
+        json!({"tool_stores": c.app.chats.add_tool_store(&request.path).await?}),
+    ))
+}
+
+async fn remove_tool_store(
+    State(c): State<Control>,
+    Json(request): Json<ToolStoreRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Removing a tool store").await?;
+    Ok(Json(
+        json!({"tool_stores": c.app.chats.remove_tool_store(&request.path).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FullAccessRequest {
+    cwd: std::path::PathBuf,
+}
+
+async fn grant_full_access(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<FullAccessRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Granting a chat full access")
+        .await?;
+    Ok(Json(
+        json!({"grant": c.app.chats.grant_full_access(&id, &request.cwd).await?}),
+    ))
 }
 async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"chat":c.app.chats.status(&id).await?})))
@@ -852,6 +1353,141 @@ async fn agent_tool(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ShowsQuery {
+    #[serde(default)]
+    after_seq: u64,
+}
+
+async fn shows(
+    State(c): State<Control>,
+    Query(query): Query<ShowsQuery>,
+) -> ApiResult<Json<Value>> {
+    let after_seq = i64::try_from(query.after_seq).context("after_seq is too large")?;
+    Ok(Json(serde_json::to_value(
+        c.app.shows.page(after_seq).await?,
+    )?))
+}
+
+async fn show_picture(State(c): State<Control>, Path(sha256): Path<String>) -> ApiResult<Response> {
+    if sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(anyhow::anyhow!(
+            "a show picture is named by its SHA-256 digest in lowercase hex"
+        )
+        .into());
+    }
+    let Some(picture) = c.app.shows.picture(&sha256).await? else {
+        let (status, error) = if c.app.shows.made_room(&sha256).await? {
+            (StatusCode::GONE, goblins_core::shows::MADE_ROOM)
+        } else {
+            (StatusCode::NOT_FOUND, "no show picture has that digest")
+        };
+        return Ok((status, Json(json!({ "error": error }))).into_response());
+    };
+    Ok((
+        [
+            ("content-type", picture.media_type),
+            ("x-goblins-sha256", sha256),
+            ("x-goblins-image-width", picture.width.to_string()),
+            ("x-goblins-image-height", picture.height.to_string()),
+            ("content-disposition", "inline".to_owned()),
+        ],
+        picture.bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuietShows {
+    quiet: bool,
+}
+
+async fn quiet_shows(
+    State(c): State<Control>,
+    Json(request): Json<QuietShows>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"quiet": c.app.shows.set_quiet(request.quiet).await?}),
+    ))
+}
+
+fn ticket_digest(ticket: &str) -> String {
+    hex::encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        ticket.as_bytes(),
+    ))
+}
+
+async fn launch_code(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"code":c.app.launch_codes.mint().await?})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProofRequest {
+    nonce: String,
+    code_sha256: String,
+}
+async fn engine_proof(
+    State(c): State<Control>,
+    Json(r): Json<ProofRequest>,
+) -> ApiResult<Response> {
+    let is_hex = |value: &str| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if !is_hex(&r.nonce) || !is_hex(&r.code_sha256) {
+        return Err(anyhow::anyhow!(
+            "an engine proof needs a nonce and a code digest of 64 lowercase hex characters each"
+        )
+        .into());
+    }
+    let held = hex::decode(&r.code_sha256).context("the code digest is not hex")?;
+    if !c.app.launch_codes.holds(&held).await {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"engine proof refused"})),
+        )
+            .into_response());
+    }
+    let address = format!("http://{}", c.connection.address);
+    let key = hmac::Key::new(hmac::HMAC_SHA256, c.connection.instance.as_bytes());
+    let signed = [
+        ENGINE_PROOF_CONTEXT,
+        r.nonce.as_bytes(),
+        r.code_sha256.as_bytes(),
+        address.as_bytes(),
+    ]
+    .concat();
+    let proof = hmac::sign(&key, &signed);
+    Ok(Json(json!({"proof":hex::encode(proof.as_ref())})).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LaunchRequest {
+    code: String,
+}
+async fn launch(State(c): State<Control>, Json(r): Json<LaunchRequest>) -> Response {
+    if c.app.launch_codes.redeem(&r.code).await {
+        Json(json!({"token":c.connection.instance})).into_response()
+    } else {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"launch code refused"})),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TicketRequest {
     #[serde(default)]
     observe: bool,
@@ -874,7 +1510,7 @@ async fn terminal_ticket(
         return Err(anyhow::anyhow!("too many pending terminal attachments").into());
     }
     tickets.insert(
-        ticket.clone(),
+        ticket_digest(&ticket),
         TerminalTicket {
             session_id: id.clone(),
             expires: Instant::now() + Duration::from_secs(30),
@@ -917,7 +1553,7 @@ async fn terminal_ws(
         .tickets
         .lock()
         .await
-        .remove(key)
+        .remove(&ticket_digest(key))
         .context("terminal ticket is missing or was already used")?;
     if ticket.session_id != id || ticket.expires <= Instant::now() {
         return Err(
@@ -984,6 +1620,31 @@ async fn tasks(State(c): State<Control>) -> ApiResult<Json<Value>> {
 async fn task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"task":c.app.tasks.get(&id).await?})))
 }
+async fn task_checks(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(c.app.tasks.checks(&id).await?)?))
+}
+async fn project_rules(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let project = c.app.projects.get(&id).await?;
+    let repo = c.app.projects.repo(&project.cwd).await?;
+    Ok(Json(
+        json!({"rules": goblins_core::rules::rule_counts(&repo).await?}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleDecisionRequest {
+    sha256: String,
+}
+async fn record_rule_decision(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<RuleDecisionRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app.projects.get(&id).await?;
+    Ok(Json(json!({
+        "decision": c.app.tasks.rule_decisions().record(&id, &request.sha256).await?
+    })))
+}
 async fn create_task(
     State(c): State<Control>,
     Json(r): Json<TaskRequest>,
@@ -998,8 +1659,63 @@ async fn create_task(
 async fn cancel_task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"task":c.app.tasks.cancel(&id).await?})))
 }
-async fn cleanup_task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"task":c.app.tasks.cleanup(&id).await?})))
+async fn cleanup_task(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Query(q): Query<RemovalQuery>,
+) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Cleaning up a task's worktree")
+        .await?;
+    Ok(Json(
+        json!({"task":c.app.tasks.cleanup(&id, q.discard_ignored.as_deref()).await?}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerLanding {
+    id: String,
+}
+async fn land_task(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<OwnerLanding>,
+) -> ApiResult<Json<Value>> {
+    let request = goblins_core::tasks::LandRequest {
+        id: request.id,
+        evidence: None,
+    };
+    Ok(Json(json!({
+        "entry": c.app.tasks.land(&id, request, goblins_core::tasks::Lander::Owner).await?
+    })))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrainQuery {
+    project: String,
+}
+async fn merge_train(
+    State(c): State<Control>,
+    Query(q): Query<TrainQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.tasks.train(&q.project).await?,
+    )?))
+}
+async fn merge_train_entry(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"entry": c.app.tasks.landing(&id).await?})))
+}
+async fn remove_merge_train_entry(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"entry": c.app.tasks.remove_landing(&id).await?}),
+    ))
 }
 async fn cancel_gate(
     State(c): State<Control>,
@@ -1031,6 +1747,8 @@ async fn doctor(State(c): State<Control>) -> ApiResult<Json<Value>> {
     let snapshot = c.app.catalog.catalog().await?;
     let mut harnesses = Vec::new();
     for project in c.app.projects.list().await? {
+        let acp_profiles =
+            goblins_core::integrations::diagnose_acp_profiles(&snapshot, project.cwd.clone());
         let decision = c
             .app
             .catalog
@@ -1045,12 +1763,20 @@ async fn doctor(State(c): State<Control>) -> ApiResult<Json<Value>> {
                 browser_profile_id: None,
             })
             .await;
-        harnesses.push(json!({"project_id":project.id,"routing":decision.as_ref().ok(),"error":decision.err().map(|e|e.to_string())}));
+        harnesses.push(json!({
+            "project_id":project.id,
+            "routing":decision.as_ref().ok(),
+            "error":decision.err().map(|e|e.to_string()),
+            "acp_profiles":acp_profiles.as_ref().ok(),
+            "acp_error":acp_profiles.err().map(|e|e.to_string()),
+            "acp_catalog_revision":snapshot.revision,
+            "acp_qualification":"configuration_only"
+        }));
     }
     Ok(Json(
         json!({"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,
         "runtime":{"name":"herdr-core","required_version":goblins_core::herdr::PINNED_VERSION,"protocol_generation":goblins_core::herdr::PROTOCOL_GENERATION},
-        "resources":c.sessions.resources().await?,"catalog_revision":snapshot.revision,"harnesses":harnesses,
+        "resources":c.sessions.resources().await?,"catalog_revision":snapshot.revision,"harnesses":harnesses,"dictation":c.app.speech.status(),
         "features":{"native_chat":["claude_code","codex","pi"],"terminal_attach":true,"mcp_transports":["stdio","http"],"browser_control":"mcp","autonomous_tasks":true,"remote_execution_nodes":false,"acp_driver":true}}),
     ))
 }

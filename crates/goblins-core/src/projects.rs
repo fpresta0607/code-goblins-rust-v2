@@ -3,8 +3,8 @@
 
 use crate::{
     controller::private_dir,
-    state::{StateError, StateStore, now_ms},
-    workspace,
+    state::{Schema, StateError, StateStore, now_ms},
+    workspace::{self, Repo},
 };
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -18,8 +18,33 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
 
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "projects",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS projects_v1(id TEXT PRIMARY KEY, name TEXT NOT NULL, cwd TEXT NOT NULL UNIQUE, created_at_ms INTEGER NOT NULL);
+              CREATE TABLE IF NOT EXISTS project_archives_v1(project_id TEXT PRIMARY KEY REFERENCES projects_v1(id),reason TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS context_entries_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(project_id,id));
+              CREATE VIRTUAL TABLE IF NOT EXISTS context_search_v1 USING fts5(title,body,content='context_entries_v1',content_rowid='rowid');
+              CREATE TRIGGER IF NOT EXISTS context_ai_v1 AFTER INSERT ON context_entries_v1 BEGIN INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
+              CREATE TRIGGER IF NOT EXISTS context_ad_v1 AFTER DELETE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); END;
+              CREATE TRIGGER IF NOT EXISTS context_au_v1 AFTER UPDATE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
+              CREATE TABLE IF NOT EXISTS managed_worktrees_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));",
+    ],
+};
+
 const MAX_TEXT: usize = 512 * 1024;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_IGNORED_SHOWN: usize = 8;
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "worktree {worktree_id} holds {count} paths Git ignores ({shown}), and removing it deletes them with no backup; remove it only if they may go, by confirming discard_ignored={worktree_id}"
+)]
+pub struct IgnoredFilesKept {
+    pub worktree_id: String,
+    pub shown: String,
+    pub count: usize,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -84,6 +109,8 @@ pub struct ManagedWorktree {
     pub base_head: String,
     pub state: String,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_dir: Option<PathBuf>,
 }
 
 /// A bounded raster image for authenticated owner preview; not a chat upload.
@@ -143,6 +170,103 @@ fn image_dimensions(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
     bail!("only bounded PNG and JPEG raster previews are supported")
 }
 
+pub(crate) fn raster(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
+    let (media_type, width, height) = image_dimensions(bytes)?;
+    ensure!(
+        width > 0
+            && height > 0
+            && width <= 8192
+            && height <= 8192
+            && u64::from(width) * u64::from(height) <= 32_000_000,
+        "image dimensions exceed the preview limit"
+    );
+    Ok((media_type, width, height))
+}
+
+pub(crate) enum FileChange {
+    Diff(String),
+    Added(String),
+}
+
+fn open_entry(directory: &cap_std::fs::Dir, name: &Path, is_folder: bool) -> Result<std::fs::File> {
+    let seen = directory
+        .symlink_metadata(name)
+        .with_context(|| format!("{} does not exist", name.display()))?;
+    ensure!(
+        !seen.file_type().is_symlink(),
+        "{} is a symbolic link, and a link is never followed",
+        name.display()
+    );
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(
+            libc::O_NOFOLLOW
+                | libc::O_CLOEXEC
+                | if is_folder {
+                    libc::O_DIRECTORY
+                } else {
+                    libc::O_NONBLOCK
+                },
+        );
+    }
+    let file = directory.open_with(name, &options)?.into_std();
+    let opened = file.metadata()?;
+    ensure!(
+        opened.is_dir() == is_folder,
+        "{} is not the kind of entry the path names",
+        name.display()
+    );
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt;
+        use std::os::unix::fs::MetadataExt as _;
+        ensure!(
+            opened.dev() == seen.dev() && opened.ino() == seen.ino(),
+            "{} changed while it was opened",
+            name.display()
+        );
+    }
+    Ok(file)
+}
+
+fn read_inside_without_links(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut root_options = std::fs::OpenOptions::new();
+    root_options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        root_options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let root = root_options.open(root).context("open the worktree")?;
+    let mut directory = cap_std::fs::Dir::from_std_file(root);
+    let parts: Vec<&Path> = Path::new(relative)
+        .components()
+        .map(|part| Path::new(part.as_os_str()))
+        .collect();
+    let (name, folders) = parts.split_last().context("the path names no file")?;
+    for folder in folders {
+        directory = cap_std::fs::Dir::from_std_file(open_entry(&directory, folder, true)?);
+    }
+    let file = open_entry(&directory, name, false)?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "{relative} is not a regular file");
+    ensure!(
+        metadata.len() <= limit as u64,
+        "{relative} is larger than {limit} bytes"
+    );
+    let mut content = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut content)?;
+    ensure!(
+        content.len() <= limit,
+        "{relative} is larger than {limit} bytes"
+    );
+    Ok(content)
+}
+
 pub struct ProjectService {
     pub store: StateStore,
     state_dir: PathBuf,
@@ -153,18 +277,6 @@ pub struct ProjectService {
 impl ProjectService {
     pub async fn open(store: StateStore, state_dir: PathBuf) -> Result<Arc<Self>> {
         private_dir(&state_dir.join("worktrees"))?;
-        store.call(|db,_| {
-            db.execute_batch("CREATE TABLE IF NOT EXISTS projects_v1(id TEXT PRIMARY KEY, name TEXT NOT NULL, cwd TEXT NOT NULL UNIQUE, created_at_ms INTEGER NOT NULL);
-              CREATE TABLE IF NOT EXISTS project_archives_v1(project_id TEXT PRIMARY KEY REFERENCES projects_v1(id),reason TEXT NOT NULL);
-              CREATE TABLE IF NOT EXISTS context_entries_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(project_id,id));
-              CREATE VIRTUAL TABLE IF NOT EXISTS context_search_v1 USING fts5(title,body,content='context_entries_v1',content_rowid='rowid');
-              CREATE TRIGGER IF NOT EXISTS context_ai_v1 AFTER INSERT ON context_entries_v1 BEGIN INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
-              CREATE TRIGGER IF NOT EXISTS context_ad_v1 AFTER DELETE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); END;
-              CREATE TRIGGER IF NOT EXISTS context_au_v1 AFTER UPDATE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
-              CREATE TABLE IF NOT EXISTS managed_worktrees_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));")?;
-            Ok(())
-        }).await?;
-        crate::repository_index::initialize(&store).await?;
         Ok(Arc::new(Self {
             store,
             state_dir,
@@ -228,11 +340,26 @@ impl ProjectService {
     }
     pub async fn get(&self, id: &str) -> Result<Project> {
         validate_id(id)?;
+        let key = id.to_owned();
         let project = self
-            .list()
+            .store
+            .call(move |db, _| {
+                Ok(db
+                    .query_row(
+                        "SELECT id,name,cwd,created_at_ms FROM projects_v1 WHERE id=?1 AND id NOT IN (SELECT project_id FROM project_archives_v1)",
+                        [key],
+                        |r| {
+                            Ok(Project {
+                                id: r.get(0)?,
+                                name: r.get(1)?,
+                                cwd: PathBuf::from(r.get::<_, String>(2)?),
+                                created_at_ms: r.get(3)?,
+                            })
+                        },
+                    )
+                    .optional()?)
+            })
             .await?
-            .into_iter()
-            .find(|p| p.id == id)
             .context("project is not registered")?;
         ensure!(
             project
@@ -244,6 +371,29 @@ impl ProjectService {
             "project root changed; register the intended directory explicitly"
         );
         Ok(project)
+    }
+
+    pub async fn owner_of(&self, directory: &Path) -> Result<Option<String>> {
+        let directory = directory.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let mut worktrees = db.prepare("SELECT data FROM managed_worktrees_v1")?;
+                for data in worktrees.query_map([], |r| r.get::<_, String>(0))? {
+                    let worktree: ManagedWorktree = serde_json::from_str(&data?)?;
+                    if worktree.path == directory {
+                        return Ok(Some(worktree.project_id));
+                    }
+                }
+                Ok(db
+                    .query_row(
+                        "SELECT id FROM projects_v1 WHERE cwd=?1 AND id NOT IN (SELECT project_id FROM project_archives_v1)",
+                        [directory.to_string_lossy()],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+            })
+            .await?)
     }
 
     /// A managed task worktree may use integrations authorized for its source
@@ -267,8 +417,8 @@ impl ProjectService {
             .find(|r| r.state == "ready" && r.path == project.cwd)
         {
             let source = self.get(&record.project_id).await?;
-            let child = project.cwd;
-            let parent = source.cwd.clone();
+            let child = self.worktree_repo(&record).await?;
+            let parent = Repo::checkout(&source.cwd);
             let same = tokio::task::spawn_blocking(move || {
                 Ok::<_, anyhow::Error>(
                     workspace::inspect(&child)?.common_dir.canonicalize()?
@@ -340,7 +490,7 @@ impl ProjectService {
         let project = self.get(id).await?;
         validate_relative(prefix, true)?;
         let output = git_read(
-            &project.cwd,
+            &self.repo(&project.cwd).await?,
             &[
                 "ls-files",
                 "-z",
@@ -470,15 +620,7 @@ impl ProjectService {
         let content = self
             .read_project_bytes(id, relative, 8 * 1024 * 1024)
             .await?;
-        let (media_type, width, height) = image_dimensions(&content)?;
-        ensure!(
-            width > 0
-                && height > 0
-                && width <= 8192
-                && height <= 8192
-                && u64::from(width) * u64::from(height) <= 32_000_000,
-            "image dimensions exceed the preview limit"
-        );
+        let (media_type, width, height) = raster(&content)?;
         let sha256 = hex::encode(Sha256::digest(&content));
         Ok(ProjectImage {
             content,
@@ -488,27 +630,122 @@ impl ProjectService {
             sha256,
         })
     }
+
+    pub(crate) async fn read_picture(
+        &self,
+        id: &str,
+        relative: &str,
+        limit: usize,
+    ) -> Result<ProjectImage> {
+        let project = self.get(id).await?;
+        validate_relative(relative, false)?;
+        let relative = relative.to_owned();
+        let content = tokio::task::spawn_blocking(move || {
+            read_inside_without_links(&project.cwd, &relative, limit)
+        })
+        .await??;
+        let (media_type, width, height) = raster(&content)?;
+        Ok(ProjectImage {
+            sha256: hex::encode(Sha256::digest(&content)),
+            content,
+            media_type,
+            width,
+            height,
+        })
+    }
+
+    pub(crate) async fn file_change(&self, id: &str, relative: &str) -> Result<FileChange> {
+        let project = self.get(id).await?;
+        validate_relative(relative, false)?;
+        let repo = self.repo(&project.cwd).await?;
+        let diff = git_read(
+            &repo,
+            &[
+                "--literal-pathspecs",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "HEAD",
+                "--",
+                relative,
+            ],
+            MAX_OUTPUT,
+        )
+        .await?
+        .checked()?;
+        if !diff.is_empty() {
+            return Ok(FileChange::Diff(
+                String::from_utf8(diff).context("the change is not UTF-8 text")?,
+            ));
+        }
+        let untracked = git_read(
+            &repo,
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+                relative,
+            ],
+            8192,
+        )
+        .await?
+        .checked()?;
+        if untracked.is_empty() {
+            return Ok(FileChange::Diff(String::new()));
+        }
+        let relative = relative.to_owned();
+        let content = tokio::task::spawn_blocking(move || {
+            read_inside_without_links(&project.cwd, &relative, MAX_TEXT)
+        })
+        .await??;
+        Ok(FileChange::Added(
+            String::from_utf8(content).context("the new file is not UTF-8 text")?,
+        ))
+    }
     pub async fn changes(&self, id: &str) -> Result<Changes> {
         let project = self.get(id).await?;
-        let cwd = project.cwd.clone();
-        let info = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+        let repo = self.repo(&project.cwd).await?;
+        let inspected = repo.clone();
+        let info = tokio::task::spawn_blocking(move || workspace::inspect(&inspected)).await??;
         let summary = git_read(
-            &project.cwd,
-            &["status", "--short", "--untracked-files=normal"],
+            &repo,
+            &[
+                "status",
+                "--short",
+                "--untracked-files=normal",
+                "--ignore-submodules=all",
+            ],
             MAX_OUTPUT,
         )
         .await?
         .checked()?;
         let diff = git_read(
-            &project.cwd,
-            &["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"],
+            &repo,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+                "HEAD",
+                "--",
+            ],
             MAX_OUTPUT,
         )
         .await?;
         let diff = if diff.status != 0 && info.head.is_none() {
             git_read(
-                &project.cwd,
-                &["diff", "--no-ext-diff", "--no-textconv", "--"],
+                &repo,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-submodules=all",
+                    "--",
+                ],
                 MAX_OUTPUT,
             )
             .await?
@@ -549,9 +786,10 @@ impl ProjectService {
         bounded_text(base, 256, false)?;
         ensure!(!base.starts_with('-'), "invalid base revision");
         let project = self.get(project_id).await?;
+        let source = Repo::checkout(&project.cwd);
         let _guard = self.mutations.lock().await;
         let resolved = git_read(
-            &project.cwd,
+            &source,
             &[
                 "rev-parse",
                 "--verify",
@@ -587,11 +825,12 @@ impl ProjectService {
             base_head,
             state: "creating".into(),
             created_at_ms: now_ms(),
+            git_dir: None,
         };
         ensure!(!record.path.exists(), "worktree path already exists");
         self.save_worktree(&record).await?;
         let output = git_read(
-            &project.cwd,
+            &source,
             &[
                 "worktree",
                 "add",
@@ -607,11 +846,48 @@ impl ProjectService {
             self.save_worktree(&record).await?;
             bail!("git worktree creation failed; inspect the retained worktree record");
         }
+        record.git_dir = Some(administrative_directory(&project.cwd, &record.path).await?);
         record.state = "ready".into();
         self.save_worktree(&record).await?;
         Ok(record)
     }
-    pub async fn remove_worktree(&self, project_id: &str, id: &str) -> Result<ManagedWorktree> {
+
+    pub(crate) async fn worktree_repo(&self, record: &ManagedWorktree) -> Result<Repo> {
+        let source = self.get(&record.project_id).await?;
+        let git_dir = match &record.git_dir {
+            Some(git_dir) => git_dir.clone(),
+            None => administrative_directory(&source.cwd, &record.path).await?,
+        };
+        Ok(Repo::managed_worktree(&record.path, &git_dir, &source.cwd))
+    }
+
+    pub async fn repo(&self, cwd: &Path) -> Result<Repo> {
+        let records: Vec<ManagedWorktree> = self
+            .store
+            .call(|db, _| {
+                let mut statement = db.prepare("SELECT data FROM managed_worktrees_v1")?;
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .map(|r| Ok(serde_json::from_str(&r?)?))
+                    .collect::<std::result::Result<Vec<_>, StateError>>()
+            })
+            .await?;
+        let canonical = cwd.canonicalize().ok();
+        match records.into_iter().find(|record| {
+            record.state != "removed"
+                && (record.path == cwd
+                    || canonical.is_some() && record.path.canonicalize().ok() == canonical)
+        }) {
+            Some(record) => self.worktree_repo(&record).await,
+            None => Ok(Repo::checkout(cwd)),
+        }
+    }
+    pub async fn remove_worktree(
+        &self,
+        project_id: &str,
+        id: &str,
+        discard_ignored_files_of: Option<&str>,
+    ) -> Result<ManagedWorktree> {
         let project = self.get(project_id).await?;
         let _guard = self.mutations.lock().await;
         let mut record = self
@@ -629,8 +905,59 @@ impl ProjectService {
         if record.state == "removed" {
             return Ok(record);
         }
+        let repo = self.worktree_repo(&record).await?;
+        let tip = git_read(&repo, &["rev-parse", "--verify", "HEAD^{commit}"], 4096)
+            .await?
+            .checked()?;
+        let tip = std::str::from_utf8(&tip)?.trim();
+        let source = Repo::checkout(&project.cwd);
+        let ancestry =
+            git_read(&source, &["merge-base", "--is-ancestor", tip, "HEAD"], 4096).await?;
+        if ancestry.status == 1 {
+            if !self.has_completed_merge(&record.path, tip).await? {
+                record.state = "cleanup_pending".into();
+                self.save_worktree(&record).await?;
+                return Ok(record);
+            }
+        } else {
+            ancestry.checked()?;
+        }
+        if discard_ignored_files_of != Some(record.id.as_str()) {
+            let ignored = git_read(
+                &repo,
+                &[
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "--directory",
+                    "-z",
+                ],
+                MAX_OUTPUT,
+            )
+            .await?
+            .checked()?;
+            let files: Vec<String> = ignored
+                .split(|byte| *byte == 0)
+                .filter(|name| !name.is_empty())
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+                .collect();
+            if !files.is_empty() {
+                return Err(IgnoredFilesKept {
+                    worktree_id: record.id,
+                    shown: files
+                        .iter()
+                        .take(MAX_IGNORED_SHOWN)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    count: files.len(),
+                }
+                .into());
+            }
+        }
         let output = git_read(
-            &project.cwd,
+            &source,
             &[
                 "worktree",
                 "remove",
@@ -658,6 +985,29 @@ impl ProjectService {
             }).await?;
         }
         Ok(record)
+    }
+    /// A squash merge leaves the task tip outside the source history, so the
+    /// engine's own completed merge receipt for exactly that head proves it landed.
+    async fn has_completed_merge(&self, worktree: &Path, head: &str) -> Result<bool> {
+        let (path, head) = (worktree.to_string_lossy().into_owned(), head.to_owned());
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let has_receipts: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_operations_v1')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if !has_receipts {
+                    return Ok(false);
+                }
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM delivery_operations_v1 d JOIN projects_v1 p ON p.id=d.project_id WHERE d.kind='merge' AND p.cwd=?1 AND json_extract(d.data,'$.state')='merged' AND json_extract(d.data,'$.head')=?2)",
+                    params![path, head],
+                    |r| r.get(0),
+                )?)
+            })
+            .await?)
     }
     async fn save_worktree(&self, record: &ManagedWorktree) -> Result<()> {
         let record = record.clone();
@@ -708,6 +1058,55 @@ fn validate_relative(value: &str, allow_empty: bool) -> Result<()> {
     Ok(())
 }
 
+/// `main` and `master` are always protected; the remote's own default branch
+/// is protected too when `origin/HEAD` is known.
+async fn administrative_directory(source: &Path, worktree: &Path) -> Result<PathBuf> {
+    let common = git_read(
+        &Repo::checkout(source),
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        4096,
+    )
+    .await?
+    .checked()?;
+    let common = PathBuf::from(String::from_utf8(common)?.trim());
+    let expected = worktree.canonicalize()?;
+    for entry in std::fs::read_dir(common.join("worktrees"))? {
+        let directory = entry?.path();
+        let Ok(pointer) = std::fs::read_to_string(directory.join("gitdir")) else {
+            continue;
+        };
+        if Path::new(pointer.trim())
+            .parent()
+            .and_then(|folder| folder.canonicalize().ok())
+            .as_ref()
+            == Some(&expected)
+        {
+            return Ok(directory);
+        }
+    }
+    bail!(
+        "the managed worktree {} has no Git metadata in its source repository",
+        worktree.display()
+    )
+}
+
+pub(crate) async fn is_default_branch(repo: &Repo, branch: &str) -> Result<bool> {
+    if ["main", "master"].contains(&branch) {
+        return Ok(true);
+    }
+    let remote_head = git_read(
+        repo,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        4096,
+    )
+    .await?;
+    Ok(remote_head.status == 0
+        && String::from_utf8_lossy(&remote_head.stdout)
+            .trim()
+            .strip_prefix("origin/")
+            == Some(branch))
+}
+
 pub(crate) struct CommandOutput {
     pub status: i32,
     pub stdout: Vec<u8>,
@@ -723,29 +1122,9 @@ impl CommandOutput {
         Ok(self.stdout)
     }
 }
-pub(crate) async fn git_read(cwd: &Path, args: &[&str], limit: usize) -> Result<CommandOutput> {
-    let mut command = Command::new("git");
-    command
-        .arg("-c")
-        .arg("core.fsmonitor=false")
-        .arg("-c")
-        .arg("core.hooksPath=/dev/null")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_NO_LAZY_FETCH", "1");
-    for key in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_PARAMETERS",
-    ] {
-        command.env_remove(key);
-    }
+pub(crate) async fn git_read(repo: &Repo, args: &[&str], limit: usize) -> Result<CommandOutput> {
+    let mut command = Command::from(repo.git_command());
+    command.args(args);
     run_read(&mut command, limit, Duration::from_secs(30)).await
 }
 pub(crate) async fn run_read(

@@ -3,7 +3,7 @@
 //! Policy never probes a provider, grants a tool, or retries an accepted turn.
 use crate::{
     decision_model::DecisionConfig,
-    integrations::{HarnessVendor, RouteCandidate},
+    integrations::{HarnessProtocol, HarnessVendor, RouteCandidate},
     tasks::TaskStepKind,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -272,6 +272,8 @@ pub struct DispatchPolicy {
     pub decide: Option<DecisionConfig>,
     #[serde(default)]
     pub skills: BTreeMap<String, SkillDefinition>,
+    #[serde(default)]
+    pub risk_paths: Vec<String>,
 }
 fn default_floor() -> u8 {
     10
@@ -387,9 +389,12 @@ impl DispatchPolicy {
             }
         }
         ensure!(
-            self.quota.len() <= 512 && self.skills.len() <= 64,
-            "too many quota observations or skills"
+            self.quota.len() <= 512 && self.skills.len() <= 64 && self.risk_paths.len() <= 64,
+            "too many quota observations, skills or risk paths"
         );
+        self.risk_paths
+            .iter()
+            .try_for_each(|pattern| crate::rules::validate_pattern(pattern))?;
         let mut seen = BTreeSet::new();
         for q in &self.quota {
             ensure!(
@@ -532,6 +537,18 @@ impl DispatchPolicy {
         unique(order)
     }
 
+    /// Only profiles explicitly named in these owner-approved lanes may opt
+    /// into ACP policy routing; this is not an authorization or health receipt.
+    pub fn approved_profiles(&self, order: &[String]) -> Result<BTreeSet<String>> {
+        let mut profiles = BTreeSet::new();
+        for name in order {
+            let lane = self.lanes.get(name).context("unknown routing lane")?;
+            profiles.insert(lane.profile_id.clone());
+            profiles.extend(lane.alternate_profiles.iter().cloned());
+        }
+        Ok(profiles)
+    }
+
     /// Only pre-dispatch selection. Unknown/stale quota is noted, not treated
     /// as a verified allowance. An independent review cannot use the same
     /// vendor/model as the lead or any writing agent in the provided list.
@@ -563,9 +580,10 @@ impl DispatchPolicy {
                     ));
                     continue;
                 };
-                // Pi effort requires installed CLI capability probing, not yet
-                // provided by this native driver. Never ignore a requested effort.
+                // ACP confirms the advertised thought_level selector before
+                // submitting the prompt. Native Pi cannot qualify effort yet.
                 if lane.effort.is_some()
+                    && candidate.protocol != HarnessProtocol::Acp
                     && !matches!(
                         candidate.vendor,
                         HarnessVendor::ClaudeCode | HarnessVendor::Codex

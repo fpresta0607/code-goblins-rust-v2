@@ -1,0 +1,643 @@
+#![cfg(unix)]
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use goblins_core::{
+    agents::{AgentConfig, Fetch, FetchFuture},
+    resources::ResourcePolicy,
+    secrets::{
+        Keyring, KeyringFuture, KeyringState, SecretAddress, SecretError, SecretValue, StoreChoice,
+        StoredSecret,
+    },
+    session::SessionService,
+    workflow::WorkflowService,
+};
+use goblinsd::control::{ConnectionInfo, Control, router};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const STAND_IN_AGENT_RECORDS: &str = "state/agents/fixture-agent/home/default/agent-state";
+const FAKE_NPM: &str = include_str!("../../goblins-core/tests/fixtures/fake_npm.py");
+const FAKE_AGENT: &str = include_str!("../../goblins-core/tests/fixtures/acp_agent.py");
+const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
+const REGISTRY_URL: &str = "https://registry.fixture.invalid/registry.json";
+const ACCEPTED_VALUE: &str = "or-good-recognisable-route-9043";
+const REGISTRY_VALUE: &str = "token-recognisable-route-6620";
+
+fn script(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
+#[derive(Default)]
+struct LocalFetch {
+    documents: Mutex<BTreeMap<String, PathBuf>>,
+}
+
+impl Fetch for LocalFetch {
+    fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, _limit: u64) -> FetchFuture<'a> {
+        Box::pin(async move {
+            let source = self.documents.lock().unwrap().get(url).cloned();
+            let source = source.ok_or_else(|| anyhow::anyhow!("fixture network is offline"))?;
+            fs::copy(source, destination)?;
+            Ok(())
+        })
+    }
+}
+
+#[derive(Default)]
+struct MemoryKeyring {
+    locked: AtomicBool,
+    items: Mutex<BTreeMap<SecretAddress, SecretValue>>,
+}
+
+impl MemoryKeyring {
+    fn unlocked(&self) -> goblins_core::secrets::Result<()> {
+        if self.locked.load(Ordering::SeqCst) {
+            return Err(SecretError::Locked);
+        }
+        Ok(())
+    }
+}
+
+impl Keyring for MemoryKeyring {
+    fn state(&self) -> KeyringFuture<'_, KeyringState> {
+        Box::pin(async {
+            Ok(if self.locked.load(Ordering::SeqCst) {
+                KeyringState::Locked
+            } else {
+                KeyringState::Available
+            })
+        })
+    }
+
+    fn find<'a>(&'a self, address: &'a SecretAddress) -> KeyringFuture<'a, Option<StoredSecret>> {
+        Box::pin(async move {
+            Ok(self
+                .items
+                .lock()
+                .unwrap()
+                .get(address)
+                .map(|_| StoredSecret { modified_ms: None }))
+        })
+    }
+
+    fn read<'a>(&'a self, address: &'a SecretAddress) -> KeyringFuture<'a, Option<SecretValue>> {
+        Box::pin(async move {
+            self.unlocked()?;
+            Ok(self.items.lock().unwrap().get(address).cloned())
+        })
+    }
+
+    fn write<'a>(
+        &'a self,
+        address: &'a SecretAddress,
+        value: &'a SecretValue,
+    ) -> KeyringFuture<'a, ()> {
+        Box::pin(async move {
+            self.unlocked()?;
+            self.items
+                .lock()
+                .unwrap()
+                .insert(address.clone(), value.clone());
+            Ok(())
+        })
+    }
+
+    fn delete<'a>(&'a self, address: &'a SecretAddress) -> KeyringFuture<'a, bool> {
+        Box::pin(async move {
+            self.unlocked()?;
+            Ok(self.items.lock().unwrap().remove(address).is_some())
+        })
+    }
+
+    fn addresses(&self) -> KeyringFuture<'_, Vec<SecretAddress>> {
+        Box::pin(async {
+            self.unlocked()?;
+            Ok(self.items.lock().unwrap().keys().cloned().collect())
+        })
+    }
+}
+
+struct Fixture {
+    root: TempDir,
+    app: Router,
+    answers: Mutex<Vec<String>>,
+}
+
+fn writable(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            writable(&entry.path());
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        writable(self.root.path());
+    }
+}
+
+impl Fixture {
+    async fn new(keyring: Option<Arc<dyn Keyring>>) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        fs::create_dir(path("tools")).unwrap();
+        let npm = script(FAKE_NPM).replacen(
+            "#!/usr/bin/python3\n",
+            &format!(
+                "#!/usr/bin/python3\nCHANNEL = None\nAGENT = {}\n",
+                json!(script(FAKE_AGENT))
+            ),
+            1,
+        );
+        for (name, source) in [("hc", script(PEER)), ("npm", npm)] {
+            fs::write(path("tools").join(name), source).unwrap();
+            fs::set_permissions(path("tools").join(name), fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        fs::create_dir(path("project")).unwrap();
+        let agent = json!({
+            "id": "fixture-agent", "name": "Fixture Agent", "version": "1.0.0",
+            "description": "A fixture agent",
+            "distribution": {"npx": {
+                "package": "@fixture/fixture-agent@1.0.0", "args": ["agent-key"],
+                "env": {"FAKE_AGENT_STATE": root.path().canonicalize().unwrap().join(STAND_IN_AGENT_RECORDS)}
+            }}
+        });
+        fs::write(
+            path("registry.json"),
+            json!({"version": "1.0.0", "agents": [agent]}).to_string(),
+        )
+        .unwrap();
+        let fetch = Arc::new(LocalFetch::default());
+        fetch
+            .documents
+            .lock()
+            .unwrap()
+            .insert(REGISTRY_URL.into(), path("registry.json"));
+        let service = SessionService::open(
+            &path("state"),
+            &path("tools/hc"),
+            "goblins-environment-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(1024 * 1024 * 1024),
+                cpu_slot_budget: Some(1),
+                max_concurrent_jobs: 1,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 5_000,
+            },
+        )
+        .await
+        .unwrap();
+        let workflows = WorkflowService::open(service.clone()).await.unwrap();
+        let store = match keyring {
+            Some(keyring) => StoreChoice::Supplied(keyring),
+            None => StoreChoice::File {
+                directory: path("secrets"),
+            },
+        };
+        let application = goblinsd::application::Application::open_with_agents(
+            service.clone(),
+            std::env::current_exe().unwrap(),
+            "http://127.0.0.1:32123".into(),
+            AgentConfig {
+                npm: path("tools/npm"),
+                registry_url: REGISTRY_URL.into(),
+                fetch,
+                agent_variables: json!({"fixture-agent": ["OPENROUTER_API_KEY"]}).to_string(),
+                ..AgentConfig::default()
+            },
+            store,
+        )
+        .await
+        .unwrap();
+        let app = router(Control {
+            app: application,
+            sessions: service,
+            workflows,
+            connection: ConnectionInfo {
+                protocol_version: 1,
+                address: "127.0.0.1:32123".parse().unwrap(),
+                instance: "test-instance-token".into(),
+                pid: 1,
+            },
+            stopping: Arc::new(AtomicBool::new(false)),
+            ui_dist: None,
+        });
+        Self {
+            root,
+            app,
+            answers: Mutex::new(Vec::new()),
+        }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Host", "127.0.0.1:32123")
+            .header("Origin", "http://127.0.0.1:32123")
+            .header("X-Goblins-Token", "test-instance-token")
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        self.answers.lock().unwrap().push(text.clone());
+        (
+            status,
+            serde_json::from_str(&text).unwrap_or_else(|_| json!({"text": text})),
+        )
+    }
+
+    fn files_containing(&self, needle: &str) -> Vec<PathBuf> {
+        fn walk(root: &Path, needle: &str, found: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(root).unwrap() {
+                let path = entry.unwrap().path();
+                let kind = fs::symlink_metadata(&path).unwrap().file_type();
+                if path.ends_with(STAND_IN_AGENT_RECORDS) {
+                    continue;
+                } else if kind.is_dir() {
+                    walk(&path, needle, found);
+                } else if kind.is_file()
+                    && fs::read(&path)
+                        .unwrap()
+                        .windows(needle.len())
+                        .any(|window| window == needle.as_bytes())
+                {
+                    found.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for place in ["state", "secrets"] {
+            let root = self.root.path().join(place);
+            if root.exists() {
+                walk(&root, needle, &mut found);
+            }
+        }
+        found
+    }
+
+    fn assert_never_shown(&self, secret: &str) {
+        for answer in self.answers.lock().unwrap().iter() {
+            assert!(
+                !answer.contains(secret),
+                "a response held the secret: {answer}"
+            );
+        }
+        let holding = self.files_containing(secret);
+        assert!(holding.is_empty(), "the secret is stored in {holding:?}");
+    }
+
+    fn last_launch(&self) -> Value {
+        let launches = fs::read_to_string(
+            self.root
+                .path()
+                .join(STAND_IN_AGENT_RECORDS)
+                .join("launches.jsonl"),
+        )
+        .unwrap();
+        serde_json::from_str(launches.lines().last().unwrap()).unwrap()
+    }
+}
+
+fn key_row<'a>(keys: &'a Value, provider: &str) -> &'a Value {
+    keys["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["provider"] == provider)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn every_key_route_keeps_the_key_out_of_answers_records_and_errors() {
+    let f = Fixture::new(None).await;
+    let (status, installed) = f
+        .call(
+            "POST",
+            "/v2/agents/fixture-agent/install",
+            Some(json!({"operation_id": "press-1"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{installed}");
+    assert_eq!(installed["agent"]["state"], "needs_sign_in");
+
+    let (_, before) = f.call("GET", "/v2/keys", None).await;
+    let (saved_status, saved) = f
+        .call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": ACCEPTED_VALUE})),
+        )
+        .await;
+    let (_, listed) = f.call("GET", "/v2/keys", None).await;
+    let (_, agent) = f.call("GET", "/v2/agents/fixture-agent", None).await;
+    let received = f.last_launch();
+    let (_, overview) = f.call("GET", "/v2/agents", None).await;
+    let (taken_status, taken) = f
+        .call(
+            "POST",
+            "/v2/keys/openrouter/agents/fixture-agent/remove",
+            Some(json!({})),
+        )
+        .await;
+    let (_, after_taking) = f.call("GET", "/v2/agents/fixture-agent", None).await;
+    let (switch_status, _) = f
+        .call("POST", "/v2/secret-store", Some(json!({"store": "system"})))
+        .await;
+    let refusals = [
+        f.call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": format!("{ACCEPTED_VALUE} with a space")})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": ACCEPTED_VALUE, "note": ACCEPTED_VALUE})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": [ACCEPTED_VALUE]})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": format!("{ACCEPTED_VALUE}\u{0}")})),
+        )
+        .await,
+    ];
+    let unknown = f
+        .call(
+            "POST",
+            "/v2/keys/nobody",
+            Some(json!({"secret": ACCEPTED_VALUE})),
+        )
+        .await;
+    let (removed_status, removed) = f
+        .call("POST", "/v2/keys/openrouter/remove", Some(json!({})))
+        .await;
+    let (_, signed_out) = f.call("GET", "/v2/agents/fixture-agent", None).await;
+
+    assert_eq!(before["keyring"], "missing");
+    let row = key_row(&before, "openrouter");
+    assert_eq!(row["is_set"], false);
+    assert_eq!(row["used_for"], json!(["sets OPENROUTER_API_KEY"]));
+    assert_eq!(saved_status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["key"]["is_set"], true);
+    assert_eq!(
+        saved["key"]["used_for"],
+        json!(["sets OPENROUTER_API_KEY", "signs in Fixture Agent"])
+    );
+    assert!(saved["key"].get("suffix").is_none());
+    assert!(saved["key"]["updated_at_ms"].as_i64().is_some());
+    assert_eq!(key_row(&listed, "openrouter")["is_set"], true);
+    assert_eq!(agent["agent"]["state"], "ready");
+    assert_eq!(received["key"], ACCEPTED_VALUE);
+    assert_eq!(overview["agents"][0]["state"], "ready");
+    assert_eq!(taken_status, StatusCode::OK, "{taken}");
+    assert_eq!(taken["key"]["used_for"], json!(["sets OPENROUTER_API_KEY"]));
+    assert_eq!(after_taking["agent"]["state"], "needs_sign_in");
+    assert_eq!(switch_status, StatusCode::BAD_REQUEST);
+    assert_eq!(listed["store"], "file");
+    for (status, body) in &refusals {
+        assert_eq!(*status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND, "{}", unknown.1);
+    assert_eq!(removed_status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["key"]["is_set"], false);
+    assert_eq!(signed_out["agent"]["state"], "needs_sign_in");
+    f.assert_never_shown(ACCEPTED_VALUE);
+}
+
+#[tokio::test]
+async fn every_environment_route_keeps_secret_values_out_of_answers_and_records() {
+    let f = Fixture::new(None).await;
+    let project = f.root.path().join("project").canonicalize().unwrap();
+    let (status, registered) = f
+        .call(
+            "POST",
+            "/v2/projects",
+            Some(json!({"id": "shop", "name": "Shop", "cwd": project})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{registered}");
+    let secret = |value: &str| json!({"is_secret": true, "value": value, "agent_ids": []});
+
+    let (saved_status, saved) = f
+        .call(
+            "POST",
+            "/v2/environment/REGISTRY_TOKEN",
+            Some(secret(REGISTRY_VALUE)),
+        )
+        .await;
+    let (plain_status, plain) = f
+        .call(
+            "POST",
+            "/v2/environment/LOG_LEVEL",
+            Some(json!({"is_secret": false, "value": "debug", "agent_ids": ["fixture-agent"]})),
+        )
+        .await;
+    let (project_status, _) = f
+        .call(
+            "POST",
+            "/v2/projects/shop/environment/REGISTRY_TOKEN",
+            Some(secret(&format!("{REGISTRY_VALUE}-project"))),
+        )
+        .await;
+    let (_, all_projects) = f.call("GET", "/v2/environment", None).await;
+    let (_, shop) = f.call("GET", "/v2/projects/shop/environment", None).await;
+    let (sensitive_status, sensitive) = f
+        .call(
+            "POST",
+            "/v2/environment/API_TOKEN",
+            Some(json!({"is_secret": false, "value": "plain", "agent_ids": []})),
+        )
+        .await;
+    let refusals = [
+        f.call(
+            "POST",
+            "/v2/environment/HOST_NAME",
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": REGISTRY_VALUE})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/HOST_NAME",
+            Some(json!({"is_secret": false, "value": format!("sk-{REGISTRY_VALUE}"), "agent_ids": []})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/HOST_NAME",
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": ["not an id"]})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/1BAD",
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": []})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/LD_PRELOAD",
+            Some(json!({"is_secret": false, "value": "/tmp/hook.so", "agent_ids": []})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/NODE_OPTIONS",
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": []})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/GITHUB_PAT",
+            Some(json!({"is_secret": false, "value": "plain", "agent_ids": []})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/HOST_NAME",
+            Some(json!({"is_secret": false, "value": "postgres://admin:hunter2@db/app", "agent_ids": []})),
+        )
+        .await,
+        f.call(
+            "POST",
+            "/v2/environment/GOBLINS_TOKEN",
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": []})),
+        )
+        .await,
+    ];
+    let unknown_project = f
+        .call(
+            "POST",
+            "/v2/projects/nowhere/environment/REGISTRY_TOKEN",
+            Some(secret(REGISTRY_VALUE)),
+        )
+        .await;
+    let (removed_status, removed) = f
+        .call(
+            "POST",
+            "/v2/environment/REGISTRY_TOKEN/remove",
+            Some(json!({})),
+        )
+        .await;
+    let (missing_status, _) = f
+        .call(
+            "POST",
+            "/v2/environment/REGISTRY_TOKEN/remove",
+            Some(json!({})),
+        )
+        .await;
+    let (_, after) = f.call("GET", "/v2/environment", None).await;
+
+    assert_eq!(saved_status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["variable"]["is_secret"], true);
+    assert!(saved["variable"].get("value").is_none());
+    assert!(saved["variable"]["updated_at_ms"].as_i64().is_some());
+    assert_eq!(plain_status, StatusCode::OK, "{plain}");
+    assert_eq!(plain["variable"]["value"], "debug");
+    assert_eq!(plain["variable"]["agent_ids"], json!(["fixture-agent"]));
+    assert_eq!(project_status, StatusCode::OK);
+    assert_eq!(all_projects["keyring"], "missing");
+    assert_eq!(all_projects["requests"], json!([]));
+    let names: Vec<&str> = all_projects["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|variable| variable["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["LOG_LEVEL", "REGISTRY_TOKEN"]);
+    assert_eq!(shop["variables"].as_array().unwrap().len(), 1);
+    assert_eq!(shop["variables"][0]["name"], "REGISTRY_TOKEN");
+    assert_eq!(sensitive_status, StatusCode::BAD_REQUEST);
+    assert!(
+        sensitive["error"]
+            .as_str()
+            .unwrap()
+            .contains("only be saved as a secret")
+    );
+    for (status, body) in &refusals {
+        assert_eq!(*status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(
+        unknown_project.0,
+        StatusCode::NOT_FOUND,
+        "{}",
+        unknown_project.1
+    );
+    assert_eq!(removed_status, StatusCode::OK, "{removed}");
+    assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    assert_eq!(after["variables"].as_array().unwrap().len(), 1);
+    f.assert_never_shown(REGISTRY_VALUE);
+}
+
+#[tokio::test]
+async fn a_locked_keyring_is_reported_and_refuses_secrets_without_repeating_them() {
+    let keyring = Arc::new(MemoryKeyring::default());
+    keyring.locked.store(true, Ordering::SeqCst);
+    let f = Fixture::new(Some(keyring)).await;
+
+    let (_, keys) = f.call("GET", "/v2/keys", None).await;
+    let (key_status, key) = f
+        .call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": ACCEPTED_VALUE})),
+        )
+        .await;
+    let (secret_status, secret) = f
+        .call(
+            "POST",
+            "/v2/environment/REGISTRY_TOKEN",
+            Some(json!({"is_secret": true, "value": REGISTRY_VALUE, "agent_ids": []})),
+        )
+        .await;
+    let (plain_status, _) = f
+        .call(
+            "POST",
+            "/v2/environment/LOG_LEVEL",
+            Some(json!({"is_secret": false, "value": "debug", "agent_ids": []})),
+        )
+        .await;
+    let (_, environment) = f.call("GET", "/v2/environment", None).await;
+
+    assert_eq!(keys["keyring"], "locked");
+    assert_eq!(key_status, StatusCode::LOCKED, "{key}");
+    assert_eq!(key["keyring"], "locked");
+    assert_eq!(secret_status, StatusCode::LOCKED, "{secret}");
+    assert_eq!(secret["keyring"], "locked");
+    assert_eq!(plain_status, StatusCode::OK);
+    assert_eq!(environment["keyring"], "locked");
+    f.assert_never_shown(ACCEPTED_VALUE);
+    f.assert_never_shown(REGISTRY_VALUE);
+}

@@ -1,0 +1,39 @@
+/* The packaged page shown before a controller is reachable. Every color, size
+   and radius comes from tokens.css, which the build copies from apps/web. The
+   page has no script: the shell names a block in the address and the block
+   that is the target is the one shown. */
+@font-face{font-family:"Pixelify Sans";src:url("pixelify-sans.woff2") format("woff2");font-display:swap}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:var(--space-6);background:var(--color-canvas);color:var(--color-text);font:var(--text-md)/1.5 var(--font-body)}
+main{width:100%;max-width:var(--setup-width)}
+header{display:flex;gap:var(--space-4);align-items:center;margin-bottom:var(--space-8)}
+header span{display:block;font-size:var(--text-xs);color:var(--color-muted)}
+h1{margin:0;font:var(--text-xl)/1.2 var(--font-display);background:var(--gradient-brand);-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{margin:0;font:600 var(--text-md)/1.5 var(--font-body);color:var(--color-muted)}
+h3{margin:0 0 var(--space-2);font:600 var(--text-lg)/1.3 var(--font-body);color:var(--color-text)}
+p{margin:0;color:var(--color-muted)}
+code{font-family:var(--font-mono);font-size:var(--text-sm);color:var(--color-working);overflow-wrap:anywhere}
+.state{display:none}
+.state:target,.default{display:block}
+.state:target~.default,main:has(.state:target) .default{display:none}
+.action{display:inline-block;margin-top:var(--space-6);padding:var(--space-1) var(--space-4);border:2px solid var(--color-action-edge);border-bottom-width:var(--keycap-edge);border-radius:var(--radius-control);background:var(--color-action);color:var(--color-on-action);font-weight:600;text-decoration:none}
+.action:active{transform:translateY(var(--keycap-press));border-bottom-width:2px}
+.action:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}
+.meter{display:flex;gap:var(--space-1);margin-bottom:var(--space-6)}
+.meter i{flex:1;height:var(--space-2);background:var(--color-divider)}
+main:has(.steps>li:nth-child(2) .state:target) .meter i:nth-child(-n+1),main:has(.steps>li:nth-child(3) .state:target) .meter i:nth-child(-n+2),main:has(.steps>li:nth-child(4) .state:target) .meter i:nth-child(-n+3),main:has(.steps>li:nth-child(5) .state:target) .meter i:nth-child(-n+4),main:has(.steps>li:nth-child(6) .state:target) .meter i:nth-child(-n+5){background:var(--color-action)}
+main:has(.steps>li:nth-child(1) .state:target) .meter i:nth-child(1),main:has(.steps>li:nth-child(2) .state:target) .meter i:nth-child(2),main:has(.steps>li:nth-child(3) .state:target) .meter i:nth-child(3),main:has(.steps>li:nth-child(4) .state:target) .meter i:nth-child(4),main:has(.steps>li:nth-child(5) .state:target) .meter i:nth-child(5),main:has(.steps>li:nth-child(6) .state:target) .meter i:nth-child(6){background:var(--color-working)}
+main:has(.steps>li:nth-child(1) .problem:target) .meter i:nth-child(1),main:has(.steps>li:nth-child(2) .problem:target) .meter i:nth-child(2),main:has(.steps>li:nth-child(3) .problem:target) .meter i:nth-child(3),main:has(.steps>li:nth-child(4) .problem:target) .meter i:nth-child(4),main:has(.steps>li:nth-child(5) .problem:target) .meter i:nth-child(5),main:has(.steps>li:nth-child(6) .problem:target) .meter i:nth-child(6){background:var(--color-danger)}
+.steps{list-style:none;margin:0 0 var(--space-6);padding:0;display:grid;gap:var(--space-3)}
+.steps>li{display:grid;grid-template-columns:var(--space-3) 1fr;column-gap:var(--space-3);align-items:start}
+.steps>li::before{content:"";grid-row:1;width:var(--space-3);height:var(--space-3);margin-top:var(--space-1);box-shadow:inset 0 0 0 1px var(--color-muted)}
+.steps>li>*{grid-column:2}
+.steps>li .state:target{margin-top:var(--space-1)}
+.steps>li:has(~li .state:target)::before{background:var(--color-action);box-shadow:none}
+.steps>li:has(.state:target)::before{background:var(--color-working);box-shadow:none}
+.steps>li:has(.problem:target)::before{background:var(--color-danger)}
+.steps>li:has(.state:target) h2{color:var(--color-text)}
+main:has(#setup-plan:target) .steps{display:none}
+.plan{list-style:none;margin:var(--space-4) 0;padding:0;display:grid;gap:var(--space-3)}
+.plan li{display:grid;grid-template-columns:var(--space-3) 1fr;column-gap:var(--space-3);color:var(--color-text)}
+.plan li::before{content:"";width:var(--space-3);height:var(--space-3);margin-top:var(--space-1);box-shadow:inset 0 0 0 1px var(--color-muted)}

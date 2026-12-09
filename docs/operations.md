@@ -95,7 +95,22 @@ goblins catalog import --file catalog.json
 
 The import replaces the catalog only if its revision still matches. Another edit requires a new export and reconciliation. Export never overwrites an existing file. A plain `CatalogDocument` can also be imported with an explicit `--expected-revision`; this replaces the entire document, so preserve the entries you need.
 
-Each harness profile selects its executable, protocol, allowed project roots, environment/auth profiles, declared capabilities, optional MCP server IDs, browser profile, and routing rank. Native structured profiles use `json_lines` with empty argument templates; custom executable arguments belong to terminal profiles. Effective capabilities come from the installed Goblins runtime, so a catalog cannot enable an unimplemented driver merely by declaring one.
+Each harness profile selects its executable, protocol, allowed project roots, environment/auth profiles, declared capabilities, optional MCP server IDs, browser profile, and routing rank. Native structured profiles use `json_lines` with empty argument templates. ACP profiles use `acp` with the exact trusted adapter executable and arguments; terminal profiles may also configure custom arguments. In Connections, discover registry entries, configure the installed adapter explicitly, then run ACP connection Doctor to identify local blockers. A configuration-eligible result is not an authenticated provider call. Effective capabilities come from the installed Goblins runtime, so a catalog cannot enable an unimplemented driver merely by declaring one.
+
+An ACP agent from the registry needs no catalog edit: `goblins agent install <id>` installs the version the registry offers and adds its profile.
+Each version goes into `agents/<id>/<version>/` under the state directory, and the profile names the absolute program in that folder.
+An agent published as an `npx` package needs npm on PATH to install; one published as a binary needs `tar` or `unzip`.
+`goblins agent status <id>` shows the agent's state and every version an install was started for.
+A newly installed agent is probed, and it gets work only while its last probe passed; its readiness is never declared by hand.
+`goblins agent probe <id>` asks the installed agent what it is again, without sending a prompt.
+`goblins agent sign-in <id> --method <method>` signs the agent in through a method it advertises.
+A terminal method opens the agent's own login as a session you attach to like any other, and the agent is probed again when that session ends.
+`goblins agent update <id>` installs the version the registry now offers beside the running one and probes it there.
+It takes over once no turn of the agent is queued, running or uncertain; a version that cannot be fetched or fails its probe never takes over, and the agent keeps the version it ran with the reason recorded.
+A newer version that refuses a session for want of sign-in does not take over: the agent keeps the version it ran with, and the newer one waits for the owner's sign-in.
+`goblins agent list` shows every installed agent with its state, its version and the version the registry offers, and the agents that can be installed.
+`goblins agent models <id>` shows the models, modes and effort levels an installed agent reported.
+`goblins setup` reports each dependency as found or missing with its version, whether a CEO is assigned and how many projects are registered.
 
 For example, save the following as `route.json`:
 
@@ -171,7 +186,70 @@ Closing the terminal tile only detaches; it does not end the provider. A missing
 
 ## Run an autonomous development task
 
-A task creates an isolated managed worktree and runs Plan, Implement, deterministic Verify, bounded Repair when needed, and an independent Review. The reviewer gets a separate conversation. Reaching `ready` requires fresh deterministic evidence and an approved structured review; it does not commit, push, merge, or deploy.
+A task creates an isolated managed worktree and runs Plan, Implement, deterministic Verify, bounded Repair when needed, and an independent Review. The reviewer gets a separate conversation.
+Reaching `ready` requires fresh deterministic evidence, the project's rules passing on the verified content and an approved structured review; it does not commit, push, merge, or deploy.
+After the review approves, the task runs the further stages its checking tier requires, each in a new read-only conversation from the reviewer's template, in this order: a product test for Deep and Critical, then a security review and an adversarial test for Critical.
+Each of them ends in the same JSON verdict as the review and is bound to the same fresh gate receipt; a stage that requests changes sends its findings to a repair, and every stage runs again after the repair's verification.
+The product test receives no diff and is told to use the product without reading the code; it passes only when its verdict carries `attachments`, each `{name, text}` with the exact output it saw, and the check keeps each attachment's name and the SHA-256 of its text.
+An approved product test without attachments counts as not run and stops the task for inspection.
+For the Standard, Deep and Critical tiers the plan prompt asks the planner to end the plan with a line `Acceptance checks:` and one `- ` line per check below it: three to five for Standard and at least three for Deep and Critical.
+The plan stage reports them as the check `tier:acceptance-first`, passed when the count is what the tier asks for, failed when it is not, and not run when the plan wrote none; the task goes on to implementation either way.
+
+A project keeps its rules in `.goblins/rules.json` in its repository, as `{"rules": [...], "risk_paths": [...], "features": {...}}`.
+Each rule has an `id`, a `name` and a `kind`: `forbidden_text` with `text`, `paths` and `except`; `count_down` with `text`, `paths`, `except` and `counts` per file; or `fixed_files` with `files`.
+A rule's `paths`, `except` and `files` may name `feature:<name>` from `features`, and an empty `paths` covers the whole repository.
+The rules are read at the task's base commit and checked only over the files changed since it.
+A rules file at the base that cannot be read or parsed fails the check with a finding, for a repair or the owner to deal with.
+A rule's `text` is matched byte for byte, so a `\n` in a rule never matches a carriage return and line feed pair.
+A changed file over 8 MiB (8388608 bytes) is not read, and fails every rule that would read it with a finding that names the file and the limit.
+One check reads at most 64 MiB (67108864 bytes) of changed files in all, and a file past that total fails the same way.
+A nested Git repository in the worktree fails the check with a finding that names its folder; remove the folder or its `.git`.
+Git-ignored files are not checked, because delivery stages with `git add --all`, which never includes them.
+The engine's status and diff ignore submodules, so it never runs Git inside a folder an agent could replace with its own repository.
+A risk path, feature path or claim written as a bare folder covers the files under it.
+In a path pattern, `*` and `?` stay within one folder name and `**` crosses folders only as a whole segment; a pattern holds at most four `**` segments and eight other wildcards.
+Rule matching runs off the engine's request workers with a bound on its work, and a check that reaches the bound fails with a finding instead of running on.
+Findings print paths, names and rule text quoted and escaped, cut at 200 characters.
+A task may lower a count, add a rule or add a path to a feature in its own edit of the file; raising a count, removing or changing a rule, adding an exception, releasing a fixed file, or removing a risk path, a feature or a feature's path fails until the owner records a decision with `POST /v2/projects/{id}/rules/decisions` and `{"sha256": "<digest named by the failed check>"}`.
+A fixed file changes only under such a decision for that file.
+The failed check carries each digest the owner would approve in `evidence.decisions_needed`, as `{kind, path, sha256}` with `kind` either `rules_file` or `fixed_file`, so a screen reads it from that field and never from a finding's text.
+The digest covers whether the subject is the rules file or a fixed file, its path, its blob at the base, whether it is deleted or present with which file mode, and its new content, so a decision never approves another file, a deletion, a mode change, or the same edit against another base.
+An owner's decision stands for the project, so the same base and content is approved for any quest.
+That route takes the owner's instance token like every other owner route, and no agent bridge tool reaches it.
+Until the owner session lands, an owner decision is only as strong as the instance token.
+`POST /v2/projects/{id}/merge` refuses the checkout of a Critical task, or of a task with no recorded tier, with 409 until the owner records on that route the digest the refusal names, which covers the source project, the task, the gate and the exact head, so a new commit needs a new decision.
+The task is found by its worktree project id or by its worktree path, so a worktree registered under another id is still stopped, and Away changes nothing about it.
+
+### Land a ready task
+
+`POST /v2/tasks/{id}/land` with `{"id": "<landing id>"}` puts a ready task on its project's merge train, and the assigned CEO does the same with the bridge tool `goblins_land`, giving the evidence it lands on.
+Goblins refuses, with 409 and the reason, a task that is not `ready`, whose worktree is gone, that has already landed, whose verification receipt is stale, or that has a required check that has not passed: on the plan stage and on every stage from the last verification on, each check must be `passed`, so a plan that wrote no acceptance checks keeps a Standard task from landing.
+The Deep and Critical tiers, and a task with no recorded tier, are refused until the merge train and the owner's approval land them.
+While Away is on, the CEO's landing records its decision, with the subject `{kind: "landing", task_id}` and its evidence, in the same transaction as the entry; `goblins_away_decide` refuses that subject, so no other path decides a landing.
+An unreadable Away switch refuses every landing.
+The landing id is the entry's id: repeating the same call returns the same entry, and an id that already lands another task is refused.
+Each controller tick starts the first queued entry of a project when the project has no active entry, and drives it one step: commit the verified fingerprint on the branch `goblins/<task id>`, run the task's gate again on the new head, ship a pull request that is not a draft, merge it with the exact head, and read the merge status while a merge queue holds it.
+Every step uses an operation id made from the entry id (`<id>-commit`, `<id>-verify`, `<id>-ship`, `<id>-merge`), so a restart repeats a lookup and never a push or a merge.
+A step that reports an unconfirmed outcome makes the entry `uncertain`; it keeps its project's train stopped and is never retried until the owner inspects it and removes it with `POST /v2/merge-train/{id}/remove`.
+A step whose call fails before it acts, such as a host that does not answer or a worktree that is briefly busy, is tried again on the next tick, and the entry keeps the error in `note`; such an error never fails the entry, and one project's errors never hold another project's train.
+Each step records its `deadline_ms`: an hour for the commit, ship and merge steps, twelve hours for verification and a day in a host's merge queue; an entry still in that step past its deadline becomes `uncertain`.
+The owner removes a queued, verifying, merge-queued, uncertain or parked entry; an entry in its commit, ship or merge step cannot be removed, since that step may be acting.
+A failed step makes the entry `failed` and frees the train, and the task keeps its work.
+It can be landed again with a new landing id: when the failed or removed landing had committed, the new one resumes from that commit, as long as the worktree still holds exactly that commit and content, and verifies it again before it ships.
+While a merge of the task's pull request may have happened, only the owner lands it again.
+A head the owner has not approved parks the entry as `awaiting_owner` and frees the train.
+Landing never removes the task's worktree: the entry ends as `landed` and the worktree stays until the owner removes it himself.
+`GET /v2/merge-train/{id}` returns the entry, and every entry that lands, fails, parks, becomes uncertain or is removed wakes the CEO once.
+`GET /v2/merge-train?project=<id>` lists the project's train: every entry that has not ended and its twenty latest ended ones, each with its state, reason, last error and deadline.
+The Away return report lists, under what needs the owner, every entry that is uncertain or parked and every failed entry that is its task's latest landing.
+`GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
+The stage kinds are `plan`, `implement`, `verify`, `repair`, `review`, `product_test`, `security_review` and `adversarial_test`.
+A task created before checking tiers answers with a `null` tier and a `tier_note` saying that no tier was recorded.
+Check ids carry their source as a prefix (`gate:`, `rule:`, `engine:`, `tier:` or `review:`), so a rule can never take a gate's id, and the rows of every receipt are kept, so a repaired step shows each attempt.
+A check names a `commit` only when the checked worktree was clean at that commit.
+Task stages are not asked to commit, and sandboxed stages cannot write the shared Git directory or the worktree's `.git` file, so a check of uncommitted work carries no commit.
+The engine reads a worktree's repository configuration only from the Git directory it recorded when it created the worktree, so a `.git` an agent puts in the worktree is never used, and the owner's own global configuration still applies.
+`GET /v2/projects/{id}/rules` lists each rule of the project's checkout with the count its record allows now and in the previous version of the file, and `previous_count` is `null` when the rule did not exist before or the previous version cannot be read.
 
 Save `task.json`, replacing the instruction and repository command:
 
@@ -204,7 +282,8 @@ goblins task status fix-parser
 
 Using the same provider for worker and reviewer still uses separate conversations. Choose another eligible profile for cross-provider review. The coordinator enables restricted review switches: Codex uses native read-only execution; Claude and Pi require the Linux read-only filesystem profile. They need provider versions that implement the configured switches. A Mac-only installation can use native Codex review or a Linux environment for the required Bubblewrap profiles; Goblins does not pretend that macOS provides Bubblewrap.
 
-The task status identifies its managed worktree, its separately registered worktree project ID, each stage, repair counts, the final gate, and any uncertainty. Use that worktree project ID for inspection, commit, gates, and publication. Your source project remains the source of the task's integration authorization.
+The task status identifies its managed worktree, its separately registered worktree project ID, each stage, repair counts, the final gate, and any uncertainty.
+It also carries `checking`, the tier with its reasons and every later raise, and, before the first stage starts, `next_stage`. While the current stage waits for capacity, `waiting_reason` repeats what admission recorded for its queued session. Use that worktree project ID for inspection, commit, gates, and publication. Your source project remains the source of the task's integration authorization.
 
 ```sh
 goblins task cancel fix-parser
@@ -212,8 +291,16 @@ goblins task cleanup fix-parser
 ```
 
 Cleanup is an explicit action and waits for owned processes and uncertain operations to be resolved. Retained worktrees give you a chance to inspect or publish the result. Task cancellation does not assert that earlier remote effects were undone.
+Removing a worktree deletes the files Git ignores in it, such as a local environment file or a local database, and Goblins keeps no backup of them.
+So cleanup, `goblins task cleanup` and `POST /v2/projects/{id}/worktrees/{worktree}/remove` refuse with 409 while such files exist, naming some of them and the worktree id.
+Removal goes ahead only when the owner confirms it for that worktree, with `goblins task cleanup fix-parser --discard-ignored <worktree id>` or `?discard_ignored=<worktree id>` on either route.
 
 A task in `needs_attention` can be resumed with `task resume fix-parser` after resolving its blocker. The default starts fresh verification and retains the existing repair budget. For a specific repair, use `--file resume.json` with `{"instruction":"Your precise follow-up","reset_repair_budget":false}`. Resetting the budget requires explicit `true`; lifetime repair counts remain recorded. Uncertain or still-active child work must be reconciled before resume.
+
+A task that is `ready` and has not landed takes more work as a follow-up, through a portfolio plan node that names it in `follows`.
+The follow-up is one more turn in the conversation that last wrote in the task's worktree, so the agent keeps its context, and verification and an independent review in a new conversation run again before the task is `ready`.
+The task status lists the applied follow-ups in `follow_ups`, and a follow-up keeps the task's existing repair budget.
+See [Follow-ups to held work](portfolio-and-mobile.md#follow-ups-to-held-work).
 
 ## Verification and explicit publication
 
@@ -258,43 +345,78 @@ goblins session events local-shell
 
 Home's terminal tile attaches through Herdr's framed byte protocol. Closing a tile detaches the viewer. It does not kill the session. Terminal text is never substituted for a structured assistant transcript.
 
-`workflow submit --id checks --file examples/workflow.json` runs a dependency graph of sessions and explicit approvals. Use `workflow --help` for status, cancellation, and node approval. This is the generic command graph; `task` adds the development-specific policy and verification loop over the same session queue.
+`workflow submit --id checks --file examples/workflow.json` stores a dependency graph of sessions and explicit approvals.
+The controller no longer advances workflow graphs, so a stored graph does not start or continue its nodes, and every workflow reply carries `"scheduler": "stopped"`.
+Use `task` or a portfolio plan to run work; they are the single orchestration path.
+`workflow --help` still lists status, cancellation, and node approval for graphs that are already stored.
 
 ## Linux resource limits and filesystem isolation
 
 Job resource requests default to admission reservations. To require OS limits, set `resources.enforcement` to `required`; the job must enter a supported systemd user scope. The controller checks delegated controllers and rejects unsupported required enforcement. A pending resource wait consumes no provider invocation. An uncertain job keeps its reservation until its lifetime is reconciled.
 
-Filesystem sandboxing is a separate chat/task-agent `sandbox` option. `project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces. Choose explicit `runtime_readonly_paths` for runtime dependencies outside standard system locations and `credential_mounts` for the provider's login storage. A credential mount can be writable when token refresh needs it. Do not expose your entire home directory or the Goblins state directory; those broad mounts are rejected.
+Every chat and task agent runs in the Bubblewrap profile unless the owner granted its chat full access.
+The `sandbox` option has a `mode` and a `network`.
+The mode is `project_readonly` for Plan, `project_write` for Standard, which is the default, or `full_access` for Full.
+`full_access` runs the agent with the owner's account and needs the owner's grant, made with `POST /v2/chats/{id}/full-access` and a body `{"cwd": "<folder>"}` before the chat is created.
+A grant covers exactly one chat and the folder it names: the chat created next under that ID takes it for its own instance, so a chat created again under the same ID, or one in another folder, does not inherit it.
+A grant ends eight hours after it was made; after that every turn and takeover of the chat is refused until the owner grants it again, and a grant is deleted with its chat.
+That route takes only the instance token and has no agent bridge tool, so a task stage or a CEO plan cannot obtain full access.
+`project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces.
+A request cannot name mounts.
+The engine mounts only what its own records give for the agent: the project or worktree in the chosen mode, an installed agent's writable home under `agents/<id>/home/default` in the state folder, and read-only the agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder.
+A project inside or around the Goblins state folder is refused, apart from the engine's own worktrees, and so is any other path inside the state folder, `secrets` included.
+Whole-root and whole-home mounts are refused.
+The project's `.git` is read-only inside the sandbox, so a goblin cannot commit in a registered project directly; the engine commits for it in a managed worktree.
+Inside the sandbox `HOME` is the agent's own home, and the owner's `XDG_*` folders and session bus address are not passed on.
+An interactive takeover and a sign-in terminal run the sandboxed program in the terminal's own session, so Ctrl+C, Ctrl+\ and a window resize reach it as they would outside: Bubblewrap and its launcher ignore Ctrl+C and Ctrl+\, and the program gets them back through `/usr/bin/env --default-signal`, which needs GNU coreutils 8.31 or later.
+Because these two kinds of launch keep the terminal, Bubblewrap loads a seccomp filter for them that refuses the `TIOCSTI` and `TIOCLINUX` ioctls, so the program cannot type into your terminal even where the kernel still allows it.
+On a processor other than x86_64 and aarch64 such a session is refused, and every other launch runs in a session of its own.
+A verification gate runs in the same profile with the same tool stores: its worktree writable, the worktree's `.git` and the Git common folder read-only, and a home of its own under `gates/<project>/home` in the state folder for build caches.
+A gate starts from an empty environment plus the base list, without proxy settings, because its command is stored with the session.
 
-### Provider login mounts
+At start the engine runs the profile once on `/bin/true`.
+If Bubblewrap is missing, cannot create its namespaces, lives where your account could replace it, or a session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
+The engine looks for such a bus in its own `DBUS_SESSION_BUS_ADDRESS` and among the abstract sockets in `/proc/net/unix` whose name contains `dbus`; a bus under another name is not found.
+The Bubblewrap it found at start is used for every launch only because it and every folder above it belong to root and nobody else can write them.
+On macOS the same field says the sandbox is unavailable because the sandbox for macOS is not built yet, with the step to grant a chat full access or run Goblins on Linux or in WSL: every agent shows as not ready, routing refuses them, no probe, sign-in, install, gate, takeover or sandboxed chat starts, and only a chat under your recorded full-access grant runs, with your account's access.
 
-An existing login outside the sandbox is not automatically visible inside its empty home directory. The task reviewer defaults matter here: Claude and Pi require the Linux filesystem profile, whereas native Codex read-only review can use its existing login without Bubblewrap. Declaring host login readiness is not evidence that a sandbox has the necessary mounts.
+Probes, agent sign-ins and terminal logins run in the same profile, with the agent's own home as `HOME` and working folder and its version folder read-only.
+An npm install runs in the profile too, with only its staging folder writable and a throwaway `HOME`, so npm sees neither your `~/.npmrc` nor your npm cache.
+npm must therefore live under `/usr`, `/usr/local` or a tool store such as `~/.nvm/versions`.
+An agent that opens a sign-in page calls `xdg-open` or `$BROWSER`, which inside the sandbox is `goblinsd internal-open-link`.
+It accepts only an https address to a public host and leaves it for your browser; any other address, such as `file:`, `http:`, `javascript:` or a loopback host, is refused and the agent sees the open fail.
+`GET /v2/agents/{id}/sign-in-link` returns the newest address the agent handed out since its last sign-in started.
+While that agent's login terminal is open, the first run and Settings show the address's host in plain text beside Open and Copy; Open opens it in a new browser tab only when pressed, and only an https address is offered.
+The desktop app refuses new windows, so there Open does nothing today and Copy puts the address on the clipboard for your browser.
 
-| Provider | Documented account location | Explicit sandbox choice |
-| --- | --- | --- |
-| Claude Code on Linux | `~/.claude/.credentials.json`, or `.credentials.json` under `CLAUDE_CONFIG_DIR`; `~/.claude.json` holds additional account/configuration state | Select the actual Claude account directory as a credential mount, plus the account-state file if that installation needs it. A writable account directory allows credential/session refresh. |
-| Codex | `auth.json` under its existing Codex account directory, normally `~/.codex`, or the OS credential store | Native Codex review needs no additional Goblins mount. For Bubblewrap, explicitly supply the account directory/file used by that Linux installation; an outer host's keychain does not become available through a file mount. |
-| Pi | `auth.json` under its agent directory, normally `~/.pi/agent`; `PI_CODING_AGENT_DIR` can select another directory | Select the actual agent directory as a credential mount when OAuth refresh needs directory writes. Restricted Pi review disables discovered extensions and MCP even when this directory is mounted. |
+### Provider logins
 
-For example, a Linux Pi reviewer using `/home/alex/.pi/agent` could include:
+Each installed agent keeps its logins in its own home, so the owner signs each agent in once more after the sandbox is turned on; a login made outside the sandbox is not copied into that home and is not visible there, and no request can mount a login folder into it.
+The system keyring is out of reach too, because the session bus socket under `/run/user` is hidden.
+Authenticate inside the Linux environment you intend to run; a Mac Keychain login is not a portable Linux credential file.
 
-```json
-{
-  "sandbox": {
-    "mode": "project_readonly",
-    "credential_mounts": [
-      {"path": "/home/alex/.pi/agent", "writable": true}
-    ],
-    "runtime_readonly_paths": []
-  }
-}
-```
+### Toolchains under your home
 
-Replace the path with an existing private directory belonging to the execution account. Add only the installed provider's needed package/runtime directories to `runtime_readonly_paths` when they live outside standard system paths; a Node-based executable may need its package tree as well as the executable file. This depends on your installation, so Goblins does not invent or auto-mount a package-manager path. Missing mounts or unavailable credentials fail the turn; there is no silent expansion to the whole home directory. Mounting a refreshable credential directory permits that provider to update those credentials and its colocated state; choose a dedicated provider profile if you need to separate it from your normal interactive configuration.
+The owner's home is not visible in the sandbox; only the tool stores are, read-only, at the same paths, in every chat, probe, sign-in, install and gate.
+The list starts from `crates/goblins-core/catalog/tool-stores.json`: `~/.rustup` (as `RUSTUP_HOME`), `~/.cargo/bin`, `~/.nvm/versions`, `~/.volta`, `~/.local/share/fnm`, `~/.local/share/pnpm`, `/usr/local/go`, `~/go/bin`, `~/.local/share/uv/python` and `~/.pyenv`, each mounted only when it exists.
+Only the named folder is mounted, never its parent: `~/.cargo` stays out, so `~/.cargo/credentials.toml` is not visible, and `~/.local/bin` with your own scripts stays out.
+A global `npmrc` inside an nvm or fnm Node version is covered with an empty file.
+Each store's `bin` folders go first on `PATH` inside the sandbox, and its home variable, such as `RUSTUP_HOME`, points at the mounted folder.
+Writable caches stay in the agent's own home, because `HOME` is that home: `~/.cargo` there holds the registry and Git checkouts, `~/.npm` the npm cache.
+`GET /v2/tool-stores` lists the effective stores with their source and whether they exist.
+`POST /v2/tool-stores` with `{"path": "<folder>"}` adds a folder of your own, or brings back a catalog store you removed, and `POST /v2/tool-stores/remove` with the same body removes one.
+Both need the instance token, no agent bridge tool can call them, and while Away mode is on they are refused as steps only you take.
+A tool store must lie inside your home, `/opt` or `/usr/local`, and is refused when it or the folder a link leads to is your home or holds it, lies in `/proc`, `/sys`, `/dev`, `/run`, `/etc`, `/var` or `/mnt`, is `/home`, holds or lies inside the state folder or a registered project, or holds or lies inside a credentials location such as `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.npmrc` or `~/.cargo/credentials.toml`.
+There are at most 32 stores, each path at most 1024 bytes, and a folder of your own named `bin` also goes on `PATH`.
+At each launch a store's path is resolved once and the folder it then leads to is mounted at its own path, so a link changed afterwards cannot move the mount.
+A catalog store that a link has turned into such a folder makes every launch fail with that reason until you remove it.
+nvm, pyenv and fnm choose a version per shell: the sandbox keeps the engine's own `PATH` after the stores, so the Node or Python version the engine was started with is the one a goblin gets, and the uv binary itself, usually in `~/.local/bin`, is not a store.
+Toolchains under `/usr` and `/usr/local` work as before, and `/etc/alternatives` is mounted so that `cc` resolves.
 
-The paths above come from [Claude authentication and Linux credential storage](https://code.claude.com/docs/en/authentication), [Claude configuration locations](https://code.claude.com/docs/en/settings), [Codex configuration/auth locations](https://developers.openai.com/codex/config-advanced/), and [Pi configuration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md). Authenticate inside the Linux environment you intend to run; a Mac Keychain login is not a portable Linux credential file.
-
-The default sandbox network is `shared`, which allows model requests and the scoped local MCP bridge. It is a filesystem boundary, not a network firewall. `disabled` creates a network namespace and is incompatible with the current local MCP bridge. Review tool restrictions also do not guarantee that every possible remote mutation is prevented; managed provider settings and network authorization are distinct concerns. See [structured harness behavior](harness-protocols.md).
+The default sandbox network is `shared`, which allows model requests and the scoped local MCP bridge. It is a filesystem boundary, not a network firewall.
+With it a sandboxed agent still reaches every host abstract socket, such as an X11 display's or systemd's, every loopback service, the engine's port included, the local network and cloud metadata addresses.
+The profile has no seccomp filter, so an agent can create nested user namespaces and make every system call its account can.
+One agent's home is shared by all its chats, so a configuration it writes there in one project is read in the next, and agent homes have no disk quota yet. `disabled` creates a network namespace and is incompatible with the current local MCP bridge. Review tool restrictions also do not guarantee that every possible remote mutation is prevented; managed provider settings and network authorization are distinct concerns. See [structured harness behavior](harness-protocols.md).
 
 On WSL2, put state, repositories, and worktrees in the Linux filesystem, such as `~/projects`, for native filesystem behavior. Check actual systemd/controller/namespace capabilities with the running environment. A Windows path mounted under `/mnt` is not automatically shared into a Bubblewrap job.
 
@@ -335,6 +457,22 @@ Use `systemctl --user show <unit-name> --property=MainPID --property=ControlGrou
 System logout or host/guest shutdown can still stop jobs; enable user lingering only if your operating policy permits running after logout. A Linux user service does not itself keep an outer WSL VM or Mac VM running indefinitely.
 
 These are installation instructions and a template; the build does not install services or change your login configuration. This service ownership has been checked against source, not exercised with a live Herdr binary in this build environment. For the underlying behavior, see the [pinned Herdr startup path](https://github.com/herdrdev/herdr-core/blob/23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46/crates/herdr-core/src/client.rs), [systemd adapter](https://github.com/herdrdev/herdr-core/blob/23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46/crates/herdr-core/src/platform/systemd.rs), and [systemd process cleanup documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
+
+## Shows
+
+Goblins show the owner their work with the bridge tool `goblins_show`, and Home reads the shows from `GET /v2/shows?after_seq=`, which takes the owner's instance token like every other owner route.
+Each reply holds at most 200 shows after the given sequence and the quiet switch; ask again from the last sequence until a reply is empty.
+A picture is fetched by its digest from `/v2/shows/pictures/{sha256}` with its type, digest, width and height in `x-goblins-*` headers, and `PUT /v2/shows/quiet` with `{"quiet":true}` quiets the shows.
+Each show's `in_chat` says whether the engine placed it in the CEO's chat; the limits of one show per goblin in three minutes and two in ten, and eight in ten minutes of which the last two are kept for the CEO's presentations, are in `crates/goblins-core/src/shows.rs` as `POLICY`.
+While Away is on nothing is placed, and the return report's `shows_withheld` says how many shows were held back.
+The engine also shows each passed stage and each check result as a progress update, an ACP agent's first plan and the pictures it sends, and every chat record carries `activity`, the step its agent last reported.
+The CEO answers questions about the crew from `goblins_crew` and `goblins_quest`, and only `goblins_present` puts a show that the engine left on the squares into the chat.
+Show pictures live in the state database, at most 64 MiB a project and 16 MiB a chat, and the picture of a show that made room for a newer one is answered with 410 and that reason.
+
+## What Away mode cannot check
+
+Whether an answer or an approved plan deletes data is declared by the CEO when it decides while Away is on, and the engine cannot check that declaration.
+Any newest owner message in the CEO's conversation that contains the word away or afk lets the CEO turn Away on, so the judgment that the owner asked for it stays with the CEO.
 
 ## Recovery and diagnosis
 

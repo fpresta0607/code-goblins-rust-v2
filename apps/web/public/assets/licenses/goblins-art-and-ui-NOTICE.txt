@@ -17,9 +17,9 @@ The approval dates and original production history above are recorded in the don
 
 ## Open-source UI components
 
-- FlexLayout React 0.11.2 — MIT, https://github.com/caplin/FlexLayout. Owns desktop docking, tabs, dragging, resizing, and layout serialization.
-- xterm.js 6.0.0 and FitAddon 0.11.0 — MIT, https://github.com/xtermjs/xterm.js. Renders and sizes the real Herdr terminal attachment; it does not create or supervise processes.
-- React and React DOM 19.3.0 — MIT, https://github.com/facebook/react.
-- react-markdown 10.1.0 — MIT, https://github.com/remarkjs/react-markdown. Renders structured agent messages with raw HTML disabled.
+- FlexLayout React 0.11.2 - MIT, https://github.com/caplin/FlexLayout. Owns desktop docking, tabs, dragging, resizing, and layout serialization.
+- xterm.js 6.0.0 and FitAddon 0.11.0 - MIT, https://github.com/xtermjs/xterm.js. Renders and sizes the real Herdr terminal attachment; it does not create or supervise processes.
+- React and React DOM 19.3.0 - MIT, https://github.com/facebook/react.
+- react-markdown 10.1.0 - MIT, https://github.com/remarkjs/react-markdown. Renders structured agent messages with raw HTML disabled.
 
 Exact versions and registry integrity hashes are recorded in `package-lock.json`. Dependency packages include their upstream license notices. Home uses the standalone Rust `/v2` API and has no runtime import from another checkout.

@@ -90,11 +90,22 @@ def require_ed25519(path, public=False):
     require(len(der) == 44 and der.startswith(bytes.fromhex("302a300506032b6570032100")), "expected Ed25519 key")
 
 
+def describe(archive, commit, platform):
+    size, digest = archive_hash(archive)
+    return validate_manifest({"schema": 1, "channel": CHANNEL, "platform": platform, "source_commit": commit, "archive": archive.name, "bytes": size, "sha256": digest})
+
+
+def write_manifest(archive, commit, platform, manifest):
+    require(not manifest.exists(), "refusing to overwrite manifest")
+    value = describe(archive, commit, platform)
+    publish_new(manifest, canonical(value))
+    return value
+
+
 def sign(archive, commit, platform, key, manifest, signature):
     require(not manifest.exists() and not signature.exists() and manifest.absolute() != signature.absolute(), "refusing to overwrite signature or manifest")
     private = read_regular(key, MAX_MANIFEST, private=True)
-    size, digest = archive_hash(archive)
-    value = validate_manifest({"schema": 1, "channel": CHANNEL, "platform": platform, "source_commit": commit, "archive": archive.name, "bytes": size, "sha256": digest})
+    value = describe(archive, commit, platform)
     # Sign an immutable snapshot; temporary private key copy is owner-only
     # and never included in the output package. It is deleted on exit.
     with tempfile.TemporaryDirectory() as root:
@@ -155,17 +166,21 @@ def verify(archive, expected_commit, platform, public_key, manifest, signature):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["sign", "verify"])
+    parser.add_argument("action", choices=["manifest", "sign", "verify"])
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
-    parser.add_argument("--key", type=Path, required=True, help="sign: private key; verify: independently trusted public key")
+    parser.add_argument("--key", type=Path, help="sign: private key; verify: independently trusted public key")
     parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--signature", type=Path, required=True)
+    parser.add_argument("--signature", type=Path)
     args = parser.parse_args()
     try:
-        operation = sign if args.action == "sign" else verify
-        result = operation(args.archive, args.commit, args.platform, args.key, args.manifest, args.signature)
+        if args.action == "manifest":
+            result = write_manifest(args.archive, args.commit, args.platform, args.manifest)
+        else:
+            require(args.key is not None and args.signature is not None, f"{args.action} needs --key and --signature")
+            operation = sign if args.action == "sign" else verify
+            result = operation(args.archive, args.commit, args.platform, args.key, args.manifest, args.signature)
         print(json.dumps(result, indent=2))
         print("Development archive only; no installation or production certification performed.")
     except (ValueError, OSError, TypeError, subprocess.TimeoutExpired) as exc:

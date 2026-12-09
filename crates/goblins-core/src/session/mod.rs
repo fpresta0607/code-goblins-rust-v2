@@ -14,6 +14,7 @@ use crate::{
     herdr::{self, Herdr, ListRequest, RunRequest, SubscribeRequest, Terminal},
     resources::{self, EnforcementMode, ResourceMonitor, ResourcePolicy, ResourceRequest},
     state::{StateStore, now_ms},
+    worker_ledger::WorkerLedger,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -31,6 +32,7 @@ use uuid::Uuid;
 pub struct SessionService {
     pub state_dir: PathBuf,
     pub store: StateStore,
+    pub workers: WorkerLedger,
     controller: Controller,
     herdr: Herdr,
     policy: ResourcePolicy,
@@ -50,6 +52,7 @@ impl SessionService {
         policy.validate()?;
         let controller = Controller::open(state_dir)?;
         let store = StateStore::open(controller.state_dir.join("state.sqlite3"))?;
+        let workers = WorkerLedger::open(store.clone()).await?;
         let hc_path = executable_path(
             hc_path,
             &std::env::current_dir().map_err(anyhow::Error::from)?,
@@ -64,6 +67,7 @@ impl SessionService {
         Ok(Arc::new(Self {
             state_dir: controller.state_dir.clone(),
             store,
+            workers,
             controller,
             herdr,
             policy,
@@ -179,6 +183,10 @@ impl SessionService {
             .collect())
     }
 
+    pub fn session_limit(&self) -> usize {
+        self.policy.max_concurrent_jobs as usize
+    }
+
     /// Status is durable local truth. It does not launch a core or repeat work.
     pub async fn status(&self, id: &str) -> Result<SessionRecord> {
         Ok(store::get(&self.store, id).await?.record)
@@ -199,6 +207,12 @@ impl SessionService {
             ));
         }
         Ok(value.record)
+    }
+
+    /// The version the configured Herdr Core answers with. Asking may
+    /// start the core, as any session launch would.
+    pub async fn runtime_version(&self) -> Result<String> {
+        Ok(self.herdr.hello().await?.version)
     }
 
     pub async fn resources(&self) -> Result<ResourceOverview> {
@@ -229,9 +243,12 @@ impl SessionService {
     /// A blocked large task does not prevent a smaller independent task running.
     pub async fn tick(&self) -> Result<()> {
         let _tick = self.scheduler.lock().await;
-        for observed in store::all(&self.store).await? {
+        for observed in store::unsettled(&self.store).await? {
             // Keep one scheduler but release operation ownership between
             // sessions. A queued control need not wait for the whole fleet.
+            if !observed.record.reservation_held {
+                continue;
+            }
             let _guard = self.operations.lock().await;
             let mut value = store::get(&self.store, &observed.record.id).await?;
             if !value.record.reservation_held {
@@ -239,14 +256,25 @@ impl SessionService {
             }
             if let Err(error) = self.reconcile(&mut value).await {
                 let message = error.to_string();
-                if value.record.last_error.as_deref() != Some(&message) {
+                if value.record.last_error.as_deref() != Some(&message)
+                    || value.record.launch_state == "launching"
+                {
+                    if value.record.launch_state == "launching" {
+                        value.record.launch_state = "uncertain".into();
+                    }
                     value.record.last_error = Some(message);
                     value.record.updated_at_ms = now_ms();
                     store::save(&self.store, &value, "session.reconciliation_needed").await?;
                 }
             }
         }
-        for observed in store::all(&self.store).await? {
+        let unsettled = store::unsettled(&self.store).await?;
+        let mut active = reservations(&unsettled);
+        let mut snapshots: BTreeMap<PathBuf, resources::ResourceSnapshot> = BTreeMap::new();
+        for observed in unsettled {
+            if observed.record.launch_state != "queued" {
+                continue;
+            }
             let _guard = self.operations.lock().await;
             let mut value = store::get(&self.store, &observed.record.id).await?;
             if value.record.launch_state != "queued" {
@@ -263,8 +291,14 @@ impl SessionService {
                 }
                 continue;
             }
-            let active = reservations(&store::all(&self.store).await?);
-            let snapshot = self.monitor.lock().await.snapshot(&value.request.cwd);
+            let snapshot = match snapshots.get(&value.request.cwd) {
+                Some(snapshot) => snapshot.clone(),
+                None => {
+                    let snapshot = self.monitor.lock().await.snapshot(&value.request.cwd);
+                    snapshots.insert(value.request.cwd.clone(), snapshot.clone());
+                    snapshot
+                }
+            };
             let admission = resources::admit(
                 &snapshot,
                 &self.policy,
@@ -316,7 +350,10 @@ impl SessionService {
             value.record.updated_at_ms = now_ms();
             value.run = Some(run.clone());
             // Once this intent is durable, only reconciliation may recover it.
-            store::save(&self.store, &value, "session.launch_intent").await?;
+            if !store::claim_launch(&self.store, &value).await? {
+                continue;
+            }
+            active.push(value.request.resources.clone());
             match self.herdr.run(&run).await {
                 Ok(snapshot) => self.apply_terminal(&mut value, &snapshot.terminal).await?,
                 Err(error) => {

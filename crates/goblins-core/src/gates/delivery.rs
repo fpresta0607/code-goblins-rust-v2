@@ -2,6 +2,10 @@
 //! intent is recorded before effects; an ambiguous response is never replayed.
 
 use super::*;
+use crate::{
+    checking::{self, CheckingTier},
+    rules::{self, RuleDecisions},
+};
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,9 +54,15 @@ pub struct MergeRecord {
     pub created_at_ms: i64,
 }
 
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "delivery",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS delivery_operations_v1(kind TEXT NOT NULL,project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(kind,project_id,operation_id));",
+    ],
+};
+
 pub(super) async fn initialize(store: &StateStore) -> Result<()> {
     store.call(|db,_| {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS delivery_operations_v1(kind TEXT NOT NULL,project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(kind,project_id,operation_id));")?;
         let mut statement=db.prepare("SELECT kind,project_id,operation_id,data FROM delivery_operations_v1 WHERE json_extract(data,'$.state')='pending'")?;
         let values=statement.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         drop(statement);
@@ -72,8 +82,13 @@ impl GateService {
         validate_id(&request.operation_id)?;
         bounded_text(&request.branch, 256, false)?;
         bounded_text(&request.message, 64 * 1024, false)?;
+        self.store
+            .call(|db, _| crate::away::require_readable(db))
+            .await?;
+        let project = self.projects.get(project_id).await?;
+        let repo = self.projects.repo(&project.cwd).await?;
         ensure!(
-            !["main", "master"].contains(&request.branch.as_str()),
+            !is_default_branch(&repo, &request.branch).await?,
             "use a task branch for the commit"
         );
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
@@ -88,23 +103,22 @@ impl GateService {
             );
             return Ok(serde_json::from_value(data)?);
         }
-        let project = self.projects.get(project_id).await?;
         self.ensure_writers_idle(&project.cwd, None).await?;
-        self.assert_content(&project.cwd, &request.expected_fingerprint)
+        self.assert_content(&repo, &request.expected_fingerprint)
             .await?;
         git_read(
-            &project.cwd,
+            &repo,
             &["check-ref-format", "--branch", &request.branch],
             4096,
         )
         .await?
         .checked()?;
-        let cwd = project.cwd.clone();
-        let info = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+        let inspected = repo.clone();
+        let info = tokio::task::spawn_blocking(move || workspace::inspect(&inspected)).await??;
         if info.branch.as_deref() != Some(&request.branch) {
             let reference = format!("refs/heads/{}", request.branch);
             let existing = git_read(
-                &project.cwd,
+                &repo,
                 &["show-ref", "--verify", "--quiet", &reference],
                 4096,
             )
@@ -136,24 +150,24 @@ impl GateService {
             .await?;
         let result = async {
             self.assert_delivery_fence(record.fence).await?;
-            self.assert_content(&project.cwd, &request.expected_fingerprint)
+            self.assert_content(&repo, &request.expected_fingerprint)
                 .await?;
             if info.branch.as_deref() != Some(&request.branch) {
-                git_read(&project.cwd, &["switch", "-c", &request.branch], 64 * 1024)
+                git_read(&repo, &["switch", "-c", &request.branch], 64 * 1024)
                     .await?
                     .checked()?;
             }
-            git_read(&project.cwd, &["add", "--all", "--"], 64 * 1024)
+            git_read(&repo, &["add", "--all", "--"], 64 * 1024)
                 .await?
                 .checked()?;
-            self.assert_content(&project.cwd, &request.expected_fingerprint)
+            self.assert_content(&repo, &request.expected_fingerprint)
                 .await?;
             self.assert_delivery_fence(record.fence).await?;
             let directory = self.sessions.state_dir.join("shipping");
             crate::controller::private_dir(&directory)?;
             let file = private_text(&directory, &request.message)?;
             let result = git_read(
-                &project.cwd,
+                &repo,
                 &[
                     "commit",
                     "--file",
@@ -164,18 +178,24 @@ impl GateService {
             .await;
             let _ = std::fs::remove_file(file);
             result?.checked()?;
-            self.assert_content(&project.cwd, &request.expected_fingerprint)
+            self.assert_content(&repo, &request.expected_fingerprint)
                 .await?;
-            let cwd = project.cwd.clone();
-            let after = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+            let inspected = repo.clone();
+            let after =
+                tokio::task::spawn_blocking(move || workspace::inspect(&inspected)).await??;
             ensure!(
                 after.branch.as_deref() == Some(request.branch.as_str()),
                 "branch changed while committing"
             );
             ensure!(
                 git_read(
-                    &project.cwd,
-                    &["status", "--porcelain", "--untracked-files=normal"],
+                    &repo,
+                    &[
+                        "status",
+                        "--porcelain",
+                        "--untracked-files=normal",
+                        "--ignore-submodules=all",
+                    ],
                     128 * 1024
                 )
                 .await?
@@ -226,6 +246,9 @@ impl GateService {
             !request.auto,
             "Goblins does not arm auto-merge for future unverified commits; request a merge of the verified HEAD with auto=false"
         );
+        self.store
+            .call(|db, _| crate::away::require_readable(db))
+            .await?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
         let _guard = self.shipping.lock().await;
         if let Some((old, data)) = self
@@ -240,17 +263,69 @@ impl GateService {
         }
         let project = self.projects.get(project_id).await?;
         let gate = self.assert_fresh(project_id, &request.gate_id).await?;
+        ensure!(
+            gate.head.as_deref() == Some(request.expected_head.as_str()),
+            "merge must reference a created PR and its freshly verified exact HEAD"
+        );
+        let merged = project_id.to_owned();
+        let owners = self
+            .store
+            .call(move |db, _| crate::tasks::checkout_owner(db, &merged))
+            .await?;
+        let decisions = RuleDecisions::open(self.store.clone()).await?;
+        for owner in owners {
+            let tier = owner
+                .checking
+                .as_ref()
+                .map_or(CheckingTier::Critical, |checking| checking.tier);
+            if !checking::requires_owner(tier) {
+                continue;
+            }
+            let sha256 = rules::critical_merge_digest(
+                &owner.project_id,
+                &owner.task_id,
+                &request.gate_id,
+                &request.expected_head,
+            );
+            if decisions
+                .approved(&owner.project_id)
+                .await?
+                .contains(&sha256)
+            {
+                continue;
+            }
+            let reason = match owner.checking {
+                None => "Critical because it has no recorded tier".to_owned(),
+                Some(checking) => format!(
+                    "Critical: {}",
+                    checking
+                        .reasons
+                        .into_iter()
+                        .chain(checking.raises.into_iter().flat_map(|raise| raise.reasons))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+            };
+            return Err(CriticalMergeRefused {
+                task_id: owner.task_id,
+                project_id: owner.project_id,
+                reason,
+                head: request.expected_head,
+                sha256,
+            }
+            .into());
+        }
         let ship = self
             .ship_status(project_id, &request.ship_operation_id)
             .await?;
         ensure!(
-            ship.state == "created"
-                && ship.head == request.expected_head
-                && gate.head.as_deref() == Some(request.expected_head.as_str()),
+            ship.state == "created" && ship.head == request.expected_head,
             "merge must reference a created PR and its freshly verified exact HEAD"
         );
         let url = ship.url.context("created PR has no URL")?;
-        let snapshot = pr_snapshot(&project.cwd, &url).await?;
+        let repo = self.projects.repo(&project.cwd).await?;
+        let source = repo.source_checkout();
+        let snapshot = pr_snapshot(source, &url).await?;
         ensure!(
             snapshot["headRefOid"].as_str() == Some(request.expected_head.as_str()),
             "PR HEAD changed; verify the new commit before merging"
@@ -286,7 +361,7 @@ impl GateService {
             if snapshot["isDraft"] == true {
                 run_read(
                     Command::new("gh")
-                        .current_dir(&project.cwd)
+                        .current_dir(source)
                         .args(["pr", "ready", &record.url]),
                     64 * 1024,
                     Duration::from_secs(30),
@@ -297,7 +372,7 @@ impl GateService {
                 self.assert_fresh(project_id, &request.gate_id).await?;
             }
             let mut command = Command::new("gh");
-            command.current_dir(&project.cwd).args([
+            command.current_dir(source).args([
                 "pr",
                 "merge",
                 &record.url,
@@ -311,7 +386,7 @@ impl GateService {
             run_read(&mut command, 64 * 1024, Duration::from_secs(120))
                 .await?
                 .checked()?;
-            let observed = pr_snapshot(&project.cwd, &record.url).await?;
+            let observed = pr_snapshot(source, &record.url).await?;
             ensure!(
                 observed["headRefOid"].as_str() == Some(record.head.as_str()),
                 "PR HEAD changed while merging"
@@ -348,7 +423,8 @@ impl GateService {
             .ok_or(OperationNotFound)?;
         let mut record: MergeRecord = serde_json::from_value(value)?;
         if record.state == "requested" {
-            let observed = pr_snapshot(&project.cwd, &record.url).await?;
+            let repo = self.projects.repo(&project.cwd).await?;
+            let observed = pr_snapshot(repo.source_checkout(), &record.url).await?;
             if observed["headRefOid"].as_str() != Some(record.head.as_str()) {
                 record.state = "head_changed".into();
                 record.error=Some("PR HEAD changed after the request; the previous verification does not cover it".into());
@@ -366,10 +442,38 @@ impl GateService {
         Ok(record)
     }
 
-    async fn assert_content(&self, cwd: &Path, expected: &str) -> Result<()> {
-        let cwd = cwd.to_owned();
+    pub(crate) async fn has_merged(&self, project_id: &str) -> Result<bool> {
+        let project_id = project_id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM delivery_operations_v1 WHERE kind='merge' AND project_id=?1 AND json_extract(data,'$.state')='merged')",
+                    [project_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .await?)
+    }
+
+    pub(crate) async fn may_have_merged(&self, project_id: &str) -> Result<bool> {
+        let project_id = project_id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM delivery_operations_v1 WHERE kind='merge' AND project_id=?1 AND json_extract(data,'$.state') IN ('pending','uncertain','requested'))",
+                    [project_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .await?)
+    }
+
+    async fn assert_content(&self, repo: &Repo, expected: &str) -> Result<()> {
+        let repo = repo.clone();
         let fingerprint =
-            tokio::task::spawn_blocking(move || workspace::fingerprint(&cwd)).await??;
+            tokio::task::spawn_blocking(move || workspace::fingerprint(&repo)).await??;
         ensure!(
             fingerprint.digest == expected,
             "worktree changed; inspect and verify it before committing"
@@ -379,6 +483,7 @@ impl GateService {
     async fn assert_delivery_fence(&self, expected: u64) -> Result<()> {
         self.store
             .call(move |db, _| {
+                crate::away::require_readable(db)?;
                 let token: i64 = db.query_row(
                     "SELECT token FROM ship_fence_v1 WHERE singleton=1",
                     [],
@@ -410,8 +515,18 @@ impl GateService {
         );
         Ok(self
             .store
-            .call(move |db, _| {
+            .call(move |db, clock| {
                 let tx = db.transaction()?;
+                crate::away::require_readable(&tx)?;
+                crate::away::record_act(
+                    &tx,
+                    &crate::away::Act::Delivery {
+                        operation: kind.clone(),
+                        project_id: project.clone(),
+                        operation_id: id.clone(),
+                    },
+                    clock.now_ms(),
+                )?;
                 tx.execute(
                     "UPDATE ship_fence_v1 SET token=token+1 WHERE singleton=1",
                     [],

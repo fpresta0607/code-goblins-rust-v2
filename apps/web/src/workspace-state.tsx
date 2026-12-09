@@ -9,10 +9,14 @@ import {
   type ReactNode,
 } from "react";
 import { ApiError, type Overview, type Session, type Workflow } from "./client";
+import { createOperationIntents } from "./operation-intents";
+import { ownerToken } from "./owner-session";
 import {
   createWorkspaceClient,
   type Catalog,
   type Chat,
+  type CeoBinding,
+  type TaskRecord,
   type Project,
   type WorkspaceClient,
 } from "./workspace-api";
@@ -32,6 +36,9 @@ interface WorkspaceState {
   sessions: Session[];
   workflows: Workflow[];
   chats: Chat[];
+  ceoBinding: CeoBinding | null;
+  taskRecords: TaskRecord[];
+  crewFresh: boolean;
   catalog: Catalog | null;
   resources: Overview | null;
   connected: boolean;
@@ -43,7 +50,7 @@ interface WorkspaceState {
   completeOperation: (scope: string) => void;
   drafts: Record<string, Record<string, unknown>>;
   updateDraft: (view: string, patch: Record<string, unknown>) => void;
-  open: (kind: PaneKind, reference?: string) => void;
+  open: (kind: PaneKind, reference?: string, placement?: "context" | "right") => void;
   openProject: (project: string, kind: PaneKind, reference?: string) => void;
 }
 const Runtime = createContext<WorkspaceState | null>(null);
@@ -59,17 +66,18 @@ export function WorkspaceProvider({
   onProject,
 }: {
   children: ReactNode;
-  onOpen: (kind: PaneKind, reference?: string) => void;
+  onOpen: (kind: PaneKind, reference?: string, placement?: "context" | "right") => void;
   onProject: (project: string, kind: PaneKind, reference?: string) => void;
 }) {
-  const token =
-    document.querySelector<HTMLMetaElement>('meta[name="goblins-instance"]')
-      ?.content || "";
+  const token = ownerToken();
   const api = useMemo(() => createWorkspaceClient(token), [token]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [chats, setChats] = useState<Chat[]>([]);
+  const [ceoBinding, setCeoBinding] = useState<CeoBinding | null>(null);
+  const [taskRecords, setTaskRecords] = useState<TaskRecord[]>([]);
+  const [crewFresh, setCrewFresh] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const initialPreviewOrigins = useRef<string | null>(null);
   const previewOrigins = (value: Catalog | null) =>
@@ -104,7 +112,7 @@ export function WorkspaceProvider({
   const [drafts, setDrafts] = useState<Record<string, Record<string, unknown>>>(
     {},
   );
-  const intents = useRef(new Map<string, { payload: string; id: string }>());
+  const [intents] = useState(() => createOperationIntents(() => uniqueId("operation")));
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const updateDraft = useCallback(
     (view: string, patch: Record<string, unknown>) =>
@@ -114,17 +122,7 @@ export function WorkspaceProvider({
       })),
     [],
   );
-  const operation = useCallback((scope: string, payload: unknown) => {
-    const text = JSON.stringify(payload);
-    const existing = intents.current.get(scope);
-    if (existing?.payload === text) return existing.id;
-    const id = uniqueId("operation");
-    intents.current.set(scope, { payload: text, id });
-    return id;
-  }, []);
-  const completeOperation = useCallback((scope: string) => {
-    intents.current.delete(scope);
-  }, []);
+  const { operation, complete: completeOperation } = intents;
   useEffect(() => {
     if (!token) {
       setError("Open Home from the address printed by goblinsd.");
@@ -140,6 +138,8 @@ export function WorkspaceProvider({
         api.chats(controller.signal),
         api.catalog(controller.signal),
         api.resources(controller.signal),
+        api.ceo(controller.signal),
+        api.tasks(controller.signal),
       ]);
       if (controller.signal.aborted) return;
       if (
@@ -154,12 +154,15 @@ export function WorkspaceProvider({
         setChats,
         setCatalog,
         setResources,
+        setCeoBinding,
+        setTaskRecords,
       ];
       results.forEach((result, index) => {
         if (result.status === "fulfilled")
           (setters[index] as (value: unknown) => void)(result.value);
       });
-      const failed = results.find((result) => result.status === "rejected");
+      setCrewFresh([3, 6, 7].every(index => results[index].status === "fulfilled"));
+      const failed = results.slice(0, 6).find((result) => result.status === "rejected");
       const unavailable = failed?.status === "rejected" ? failed.reason : null;
       setConnected(
         results[0].status === "fulfilled" && results[1].status === "fulfilled",
@@ -185,6 +188,9 @@ export function WorkspaceProvider({
     sessions,
     workflows,
     chats,
+    ceoBinding,
+    taskRecords,
+    crewFresh,
     catalog,
     resources,
     connected,

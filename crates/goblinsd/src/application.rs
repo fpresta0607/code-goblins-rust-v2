@@ -1,16 +1,26 @@
 //! The application composition root. Runtime implementations, not client
 //! declarations, determine which integration capabilities can be routed.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use aws_lc_rs::{
+    constant_time::verify_slices_are_equal,
+    digest::{Digest, SHA256, digest},
+    rand::{SecureRandom, SystemRandom},
+};
 use goblins_core::{
+    agents::{AgentConfig, AgentService},
     bridge::{BridgeScope, BridgeService},
+    checking::{CheckingTier, TierRequest},
     decision_model::DecisionService,
     delivery_policy::{
-        DispatchChoice, DispatchPolicy, Effort, SkillSummary, available_skills, classify,
-        freeze_skills,
+        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, available_skills,
+        classify, freeze_skills,
     },
+    environment::EnvironmentService,
     gates::{GateService, RunGate},
-    harness::{ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, SandboxPolicy},
+    harness::{
+        ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, Sandbox, SandboxPolicy,
+    },
     integrations::{
         BrowserControlProtocol, Capability, DriverSupport, HarnessProtocol, HarnessVendor,
         IntegrationService, McpTransportKind, ResolveRequest, RouteRequest, RouteSelection,
@@ -19,33 +29,47 @@ use goblins_core::{
     mcp::McpService,
     projects::ProjectService,
     resources::ResourceRequest,
+    secrets::{SecretStore, StoreChoice},
     session::SessionService,
-    tasks::{CreateTask, RepairBudget, TaskService, TaskStepKind},
+    state::{Clock, SystemClock},
+    tasks::{CreateTask, FollowUp, RepairBudget, TaskService, TaskStepKind},
 };
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::Instant,
 };
 use tokio::sync::Mutex;
 
+const LAUNCH_CODE_LIFETIME_MS: i64 = 60_000;
+const OUTSTANDING_LAUNCH_CODES: usize = 8;
+
 pub struct Application {
     pub projects: Arc<ProjectService>,
     pub portfolio: goblins_core::portfolio::Portfolio,
     pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
+    pub ceo_wake: goblins_core::ceo_wake::CeoWake,
+    pub away: goblins_core::away::Away,
     pub questions: goblins_core::questions::QuestionInbox,
     pub mobile: goblins_core::mobile::MobileService,
     pub mobile_origin: std::sync::OnceLock<String>,
     pub catalog: Arc<IntegrationService>,
+    pub agents: Arc<AgentService>,
+    pub environment: Arc<EnvironmentService>,
+    pub ssh: goblins_core::integrations::ssh::SshConnections,
+    pub workers: goblins_core::worker_ledger::WorkerLedger,
     pub chats: Arc<ChatService>,
     pub gates: Arc<GateService>,
     pub mcp: Arc<McpService>,
     pub bridge: Arc<BridgeService>,
     pub orchestration: Arc<goblins_core::orchestration::Orchestration>,
     pub tasks: Arc<TaskService>,
+    pub shows: goblins_core::shows::ShowsService,
+    pub speech: goblins_core::speech::SpeechService,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
+    pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
     decision_model: DecisionService,
@@ -57,6 +81,59 @@ pub(crate) struct TerminalTicket {
     pub observe: bool,
     pub cols: u16,
     pub rows: u16,
+}
+
+pub(crate) struct LaunchCodes {
+    clock: Arc<dyn Clock>,
+    outstanding: Mutex<VecDeque<(Digest, i64)>>,
+}
+
+impl LaunchCodes {
+    pub(crate) fn new(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            outstanding: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    pub(crate) async fn mint(&self) -> Result<String> {
+        let mut random = [0_u8; 32];
+        SystemRandom::new()
+            .fill(&mut random)
+            .map_err(|_| anyhow::anyhow!("the system random source gave no launch code"))?;
+        let code = hex::encode(random);
+        let now = self.clock.now_ms();
+        let mut outstanding = self.outstanding.lock().await;
+        outstanding.retain(|(_, expires_at_ms)| now < *expires_at_ms);
+        if outstanding.len() == OUTSTANDING_LAUNCH_CODES {
+            outstanding.pop_front();
+        }
+        outstanding.push_back((
+            digest(&SHA256, code.as_bytes()),
+            now + LAUNCH_CODE_LIFETIME_MS,
+        ));
+        Ok(code)
+    }
+
+    pub(crate) async fn redeem(&self, code: &str) -> bool {
+        let presented = digest(&SHA256, code.as_bytes());
+        let now = self.clock.now_ms();
+        let mut outstanding = self.outstanding.lock().await;
+        outstanding.retain(|(_, expires_at_ms)| now < *expires_at_ms);
+        let found = outstanding.iter().position(|(kept, _)| {
+            verify_slices_are_equal(kept.as_ref(), presented.as_ref()).is_ok()
+        });
+        found.and_then(|index| outstanding.remove(index)).is_some()
+    }
+
+    pub(crate) async fn holds(&self, code_sha256: &[u8]) -> bool {
+        let now = self.clock.now_ms();
+        let mut outstanding = self.outstanding.lock().await;
+        outstanding.retain(|(_, expires_at_ms)| now < *expires_at_ms);
+        outstanding
+            .iter()
+            .any(|(kept, _)| verify_slices_are_equal(kept.as_ref(), code_sha256).is_ok())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -145,6 +222,12 @@ pub struct TaskRequest {
     pub repair_budget: RepairBudget,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub touches: Vec<String>,
+    #[serde(default)]
+    pub class: Option<TaskClass>,
+    #[serde(default)]
+    pub tier_floor: Option<CheckingTier>,
 }
 impl TaskAgent {
     fn automatic(&self) -> bool {
@@ -177,9 +260,39 @@ impl Application {
         executable: PathBuf,
         origin: String,
     ) -> Result<Arc<Self>> {
+        let secrets = StoreChoice::Recorded {
+            fallback: sessions.state_dir.join("secrets"),
+            record: sessions.state_dir.join("secret-store.json"),
+        };
+        Self::open_with_agents(
+            sessions,
+            executable,
+            origin,
+            AgentConfig::default(),
+            secrets,
+        )
+        .await
+    }
+
+    /// The same composition with a chosen agent source, so a test can supply
+    /// a local registry and package fixture in place of the network.
+    pub async fn open_with_agents(
+        sessions: Arc<SessionService>,
+        executable: PathBuf,
+        origin: String,
+        agent_config: AgentConfig,
+        secrets: StoreChoice,
+    ) -> Result<Arc<Self>> {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
+        let ssh = goblins_core::integrations::ssh::SshConnections::open(
+            projects.clone(),
+            sessions.clone(),
+        )
+        .await?;
+        let workers =
+            goblins_core::worker_ledger::WorkerLedger::open(sessions.store.clone()).await?;
         let mut support = RuntimeSupport::default();
         for vendor in [
             HarnessVendor::ClaudeCode,
@@ -210,6 +323,11 @@ impl Application {
                 vendor,
                 protocol: HarnessProtocol::Acp,
                 capabilities: BTreeSet::from([
+                    // TaskService enforces read-only plan/review and scoped
+                    // worktree writes for ACP stages. Routing still requires
+                    // explicit selection of an enabled local adapter profile.
+                    Capability::Coding,
+                    Capability::Review,
                     Capability::StructuredChat,
                     Capability::Streaming,
                     Capability::Resume,
@@ -235,8 +353,27 @@ impl Application {
         support.mcp_transports = BTreeSet::from([McpTransportKind::Stdio, McpTransportKind::Http]);
         support.browser_controls = BTreeSet::from([BrowserControlProtocol::Mcp]);
         catalog.set_runtime_support(support)?;
-        let chats = ChatService::open(sessions.clone(), executable.clone()).await?;
-        let gates = GateService::open(sessions.clone(), projects.clone()).await?;
+        let owner_home = std::env::var_os("HOME")
+            .context("HOME is not set, so the engine cannot find your tool stores")?;
+        let sandbox = Sandbox::start(std::path::Path::new("bwrap"), owner_home.into()).await;
+        let chats = ChatService::open(sessions.clone(), executable.clone(), sandbox).await?;
+        let environment = EnvironmentService::open(
+            sessions.store.clone(),
+            Arc::new(SecretStore::new(secrets)),
+            projects.clone(),
+            &sessions.state_dir,
+        )
+        .await?;
+        chats.attach_environment(environment.clone())?;
+        let agents = AgentService::open(
+            sessions.clone(),
+            chats.clone(),
+            catalog.clone(),
+            environment.clone(),
+            agent_config,
+        )
+        .await?;
+        let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone()).await?;
         let mcp =
             McpService::open(sessions.store.clone(), catalog.clone(), projects.clone()).await?;
         let bridge = BridgeService::open(
@@ -267,24 +404,40 @@ impl Application {
             goblins_core::orchestration::Orchestration::open(sessions.store.clone()).await?,
         );
         bridge.attach_orchestration(orchestration.clone())?;
+        let ceo_wake = goblins_core::ceo_wake::CeoWake::open(sessions.store.clone()).await?;
+        let away = goblins_core::away::Away::open(sessions.store.clone()).await?;
+        let speech =
+            goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir)
+                .await?;
+        let shows =
+            goblins_core::shows::ShowsService::new(sessions.store.clone(), projects.clone());
         Ok(Arc::new(Self {
             projects,
             portfolio,
             portfolio_queue,
+            ceo_wake,
+            away,
             questions,
             mobile,
             mobile_origin: std::sync::OnceLock::new(),
             catalog,
+            agents,
+            environment,
+            ssh,
+            workers,
             chats,
             gates,
             mcp,
             bridge,
             orchestration,
             tasks,
+            shows,
+            speech,
             executable,
             dispatch_policy_path,
             decision_model,
             tickets: Mutex::new(BTreeMap::new()),
+            launch_codes: LaunchCodes::new(Arc::new(SystemClock)),
         }))
     }
 
@@ -340,11 +493,12 @@ impl Application {
             .await?;
         anyhow::ensure!(
             request.effort.is_none()
+                || resolved.harness.protocol == HarnessProtocol::Acp
                 || matches!(
                     resolved.harness.vendor,
                     HarnessVendor::Codex | HarnessVendor::ClaudeCode
                 ),
-            "effort is not supported by this native driver"
+            "effort is unavailable on this harness profile"
         );
         let descriptor = self
             .bridge
@@ -356,10 +510,6 @@ impl Application {
                 read_only: false,
             })
             .await?;
-        let mut sandbox = request.sandbox;
-        sandbox
-            .runtime_readonly_paths
-            .push(descriptor.parent().unwrap().to_owned());
         let options = HarnessOptions {
             effort: request.effort,
             mcp_bridge: Some(McpBridgeConfig {
@@ -370,7 +520,7 @@ impl Application {
                     descriptor.to_string_lossy().into_owned(),
                 ],
             }),
-            sandbox,
+            sandbox: request.sandbox,
             timeout_seconds: request.timeout_seconds,
             claude_strict_mcp: resolved.harness.protocol == HarnessProtocol::JsonLines
                 && resolved.harness.vendor == HarnessVendor::ClaudeCode,
@@ -380,20 +530,66 @@ impl Application {
     }
 
     pub async fn tick(&self) -> Result<()> {
-        self.chats.tick().await?;
-        self.gates.tick().await?;
-        self.tasks.tick().await?;
-        let observed = self
-            .tasks
-            .list()
-            .await?
+        let steps = [
+            ("held permissions", self.hold_permissions().await),
+            (
+                "chats",
+                self.chats.tick().await.map_err(anyhow::Error::from),
+            ),
+            ("gates", self.gates.tick().await),
+            ("tasks", self.tasks.tick().await),
+            ("landing", self.tasks.tick_landing().await),
+            ("portfolio", self.dispatch_portfolio().await),
+            ("away", self.away.tick().await.map_err(anyhow::Error::from)),
+            (
+                "ceo wake",
+                match self.portfolio.ceo().await {
+                    Ok(ceo) => self.ceo_wake.tick(&self.chats, ceo.as_ref()).await,
+                    Err(error) => Err(error.into()),
+                },
+            ),
+        ];
+        let failures = steps
             .into_iter()
-            .map(|task| (task.id, task.state))
-            .collect();
-        if let Some(dispatch) = self.portfolio_queue.advance(observed).await? {
-            let result = match serde_json::from_value::<TaskRequest>(dispatch.task) {
-                Ok(request) => self.create_task(request).await,
-                Err(error) => Err(error.into()),
+            .filter_map(|(step, result)| result.err().map(|error| format!("{step}: {error:#}")))
+            .collect::<Vec<_>>();
+        anyhow::ensure!(failures.is_empty(), "{}", failures.join("; "));
+        Ok(())
+    }
+
+    async fn hold_permissions(&self) -> Result<()> {
+        let held = self.chats.hold_permissions().await?;
+        self.away.note_held_permissions(held).await?;
+        Ok(())
+    }
+
+    async fn dispatch_portfolio(&self) -> Result<()> {
+        if let Some(dispatch) = self.portfolio_queue.advance(self.tasks.observer()?).await? {
+            let result = match dispatch.follows {
+                Some(held) => match (
+                    dispatch.task["project_id"].as_str(),
+                    dispatch.task["instruction"].as_str(),
+                ) {
+                    (Some(project_id), Some(instruction)) => {
+                        self.tasks
+                            .follow_up(
+                                &held,
+                                FollowUp {
+                                    id: dispatch.task_id.clone(),
+                                    project_id: project_id.into(),
+                                    instruction: instruction.into(),
+                                },
+                            )
+                            .await
+                    }
+                    _ => Err(anyhow::anyhow!(
+                        "follow-up node has no project or instruction"
+                    )),
+                },
+                None => match serde_json::from_value::<TaskRequest>(dispatch.task) {
+                    Ok(request) => self.create_task(request).await,
+                    Err(error) => Err(error.into()),
+                },
             };
             if let Err(error) = result {
                 self.portfolio_queue
@@ -414,7 +610,11 @@ impl Application {
     ) -> Result<(ChatCreateRequest, Option<DispatchChoice>)> {
         if let Some((policy, order, exclude)) = policy {
             let route = self.route_request(&chat, Some(capability)).await?;
-            let decision = self.catalog.route(&route).await?;
+            let approved_profiles = policy.approved_profiles(order)?;
+            let decision = self
+                .catalog
+                .route_for_policy(&route, &approved_profiles)
+                .await?;
             let choice = policy.choose(
                 order,
                 &decision.candidates,
@@ -581,6 +781,15 @@ impl Application {
             priority: request.gate.priority,
             environment_digest: request.gate.environment_digest,
         };
+        let tiering = TierRequest {
+            classes: request.class.into_iter().chain([class]).collect(),
+            touches: request.touches,
+            floor: request.tier_floor,
+            risk_paths: policy
+                .as_ref()
+                .map(|policy| policy.risk_paths.clone())
+                .unwrap_or_default(),
+        };
         self.tasks
             .create(CreateTask {
                 id: request.id,
@@ -596,7 +805,140 @@ impl Application {
                 routing,
                 gate,
                 repair_budget: request.repair_budget,
+                tiering,
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    struct TestClock(AtomicI64);
+    impl Clock for TestClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    const MINTED_AT_MS: i64 = 1_000;
+
+    fn launch_codes() -> (Arc<TestClock>, LaunchCodes) {
+        let clock = Arc::new(TestClock(AtomicI64::new(MINTED_AT_MS)));
+        (clock.clone(), LaunchCodes::new(clock))
+    }
+
+    async fn mint(codes: &LaunchCodes) -> String {
+        codes.mint().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_launch_code_is_thirty_two_random_bytes_in_lowercase_hex() {
+        let (_, codes) = launch_codes();
+
+        let mut minted = BTreeSet::new();
+        for _ in 0..OUTSTANDING_LAUNCH_CODES {
+            minted.insert(mint(&codes).await);
+        }
+
+        assert_eq!(minted.len(), OUTSTANDING_LAUNCH_CODES);
+        for code in &minted {
+            assert_eq!(code.len(), 64, "{code}");
+            assert!(
+                code.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{code}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_launch_code_expires_sixty_seconds_after_it_is_minted() {
+        let (clock, codes) = launch_codes();
+        let early = mint(&codes).await;
+        let late = mint(&codes).await;
+
+        clock.0.store(MINTED_AT_MS + 59_999, Ordering::SeqCst);
+        let just_before = codes.redeem(&early).await;
+        clock.0.store(MINTED_AT_MS + 60_000, Ordering::SeqCst);
+        let at_expiry = codes.redeem(&late).await;
+
+        assert!(just_before);
+        assert!(!at_expiry);
+    }
+
+    #[tokio::test]
+    async fn only_a_live_unspent_code_is_held() {
+        let (clock, codes) = launch_codes();
+        let live = mint(&codes).await;
+        let spent = mint(&codes).await;
+        assert!(codes.redeem(&spent).await);
+        let held = |code: &str| digest(&SHA256, code.as_bytes()).as_ref().to_vec();
+
+        let is_live_held = codes.holds(&held(&live)).await;
+        let is_spent_held = codes.holds(&held(&spent)).await;
+        let is_unknown_held = codes.holds(&held("never minted")).await;
+        clock.0.store(MINTED_AT_MS + 60_000, Ordering::SeqCst);
+        let is_expired_held = codes.holds(&held(&live)).await;
+
+        assert!(is_live_held);
+        assert!(!is_spent_held && !is_unknown_held && !is_expired_held);
+    }
+
+    #[tokio::test]
+    async fn an_expired_code_is_purged_by_the_next_mint_or_redemption() {
+        for is_minting in [true, false] {
+            let (clock, codes) = launch_codes();
+            let expired = mint(&codes).await;
+            clock.0.store(MINTED_AT_MS + 70_000, Ordering::SeqCst);
+            if is_minting {
+                mint(&codes).await;
+            } else {
+                codes.redeem(&"0123456789abcdef".repeat(4)).await;
+            }
+
+            clock.0.store(MINTED_AT_MS + 30_000, Ordering::SeqCst);
+            let redeemed = codes.redeem(&expired).await;
+
+            assert!(!redeemed, "minting: {is_minting}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_ninth_outstanding_launch_code_drops_the_first() {
+        let (_, codes) = launch_codes();
+        let mut minted = Vec::new();
+        for _ in 0..9 {
+            minted.push(mint(&codes).await);
+        }
+
+        let mut redeemed = Vec::new();
+        for code in &minted {
+            redeemed.push(codes.redeem(code).await);
+        }
+
+        assert_eq!(
+            redeemed,
+            [false, true, true, true, true, true, true, true, true]
+        );
+    }
+
+    #[tokio::test]
+    async fn wrong_used_and_expired_launch_codes_are_refused_alike() {
+        let (clock, codes) = launch_codes();
+        let used = mint(&codes).await;
+        assert!(codes.redeem(&used).await);
+        let expired = mint(&codes).await;
+        clock.0.store(MINTED_AT_MS + 60_000, Ordering::SeqCst);
+        let wrong = "0123456789abcdef".repeat(4);
+
+        let refusals = [
+            codes.redeem(&wrong).await,
+            codes.redeem(&used).await,
+            codes.redeem(&expired).await,
+        ];
+
+        assert_eq!(refusals, [false; 3]);
     }
 }

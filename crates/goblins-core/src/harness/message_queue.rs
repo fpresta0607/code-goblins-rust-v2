@@ -10,18 +10,6 @@ use crate::{
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 
-pub(super) const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS harness_message_queue_v1 (
-    chat_id TEXT NOT NULL REFERENCES harness_chats(id),
-    id TEXT NOT NULL,
-    ordinal INTEGER NOT NULL,
-    stored TEXT NOT NULL,
-    PRIMARY KEY(chat_id,id),
-    UNIQUE(chat_id,ordinal)
-);
-CREATE INDEX IF NOT EXISTS harness_pending_messages_v1 ON harness_message_queue_v1(chat_id,ordinal) WHERE json_extract(stored,'$.record.state')='pending';
-";
-
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct StoredMessage {
     pub(super) record: QueuedMessage,
@@ -118,6 +106,18 @@ pub(super) fn mark_dispatched(
 
 impl ChatService {
     pub async fn enqueue(&self, chat: &str, request: TurnRequest) -> Result<QueuedMessage> {
+        self.enqueue_guarded(chat, request, |_| Ok(())).await
+    }
+
+    pub(crate) async fn enqueue_guarded<F>(
+        &self,
+        chat: &str,
+        request: TurnRequest,
+        guard: F,
+    ) -> Result<QueuedMessage>
+    where
+        F: FnOnce(&rusqlite::Connection) -> crate::state::Result<()> + Send + 'static,
+    {
         validate_message(&request)?;
         let original_digest = digest(&request)?;
         let _guard = self.operations.lock().await;
@@ -131,6 +131,14 @@ impl ChatService {
                     "queue ID already describes another message".into(),
                 ));
             }
+            self.store
+                .call(move |db, _| {
+                    let tx = db.transaction()?;
+                    guard(&tx)?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await?;
             return Ok(previous.record.clone());
         }
         let turns = load_turns(&self.store, chat).await?;
@@ -168,10 +176,13 @@ impl ChatService {
         let saved = message.clone();
         self.store
             .call(move |db, _| {
-                db.execute(
+                let tx = db.transaction()?;
+                guard(&tx)?;
+                tx.execute(
                     "INSERT INTO harness_message_queue_v1(chat_id,id,ordinal,stored) VALUES(?1,?2,?3,?4)",
                     params![chat, saved.record.id, saved.ordinal, serde_json::to_string(&saved)?],
                 )?;
+                tx.commit()?;
                 Ok(())
             })
             .await?;

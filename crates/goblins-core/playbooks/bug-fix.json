@@ -1,0 +1,48 @@
+{
+  "id": "bug-fix",
+  "title": "Bug fix",
+  "when_to_use": "Something that used to work or should work is broken and the failure can be shown with a test.",
+  "default_tier": "standard",
+  "stages": [
+    {
+      "id": "reproduce",
+      "title": "Reproduce with a failing test",
+      "role": "implement",
+      "depends_on": [],
+      "task_class": "debug",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Reproduce this bug as closely as possible to the way a user meets it: {objective}\n\nAdd a test that fails for the reported reason. Trace the failure to its root cause and record it. Do not fix the bug in this stage."
+    },
+    {
+      "id": "fix",
+      "title": "Fix the root cause",
+      "role": "implement",
+      "depends_on": ["reproduce"],
+      "task_class": "debug",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Fix the root cause of this bug: {objective}\n\nMake the failing reproduction test pass without weakening it or any other check, and keep the change narrowly scoped."
+    },
+    {
+      "id": "review",
+      "title": "Independent review",
+      "role": "review",
+      "depends_on": ["fix"],
+      "task_class": "build",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Review the fix for this bug: {objective}\n\nCheck that it addresses the root cause, that the regression test would fail without it, and that nothing else regressed. Report concrete findings only and do not edit the candidate."
+    },
+    {
+      "id": "test",
+      "title": "Test the fix",
+      "role": "verify",
+      "depends_on": ["review"],
+      "task_class": "build",
+      "skills": [],
+      "connectors": [],
+      "instruction": "Project {project}. Verify the fix for this bug: {objective}\n\nRun the original reproduction path and the project checks, and report the evidence for each result."
+    }
+  ]
+}

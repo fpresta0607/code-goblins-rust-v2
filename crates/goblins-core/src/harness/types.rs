@@ -19,6 +19,8 @@ pub enum HarnessError {
     #[error(transparent)]
     State(#[from] StateError),
     #[error(transparent)]
+    Environment(#[from] crate::environment::EnvironmentError),
+    #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
 impl From<std::io::Error> for HarnessError {
@@ -98,13 +100,22 @@ pub struct McpBridgeConfig {
     pub args: Vec<String>,
 }
 
+/// Plan, Standard and Full; Full needs the owner's grant for the chat.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
-    #[default]
-    Disabled,
     ProjectReadonly,
+    #[default]
     ProjectWrite,
+    FullAccess,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FullAccessGrant {
+    pub chat_id: String,
+    pub cwd: PathBuf,
+    pub granted_at_ms: i64,
+    pub ends_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -115,16 +126,7 @@ pub enum SandboxNetwork {
     Disabled,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CredentialMount {
-    pub path: PathBuf,
-    #[serde(default)]
-    pub writable: bool,
-}
-
-/// An opt-in required filesystem boundary. Unsupported hosts or failed bwrap
-/// creation fail before the provider starts; there is no uncontained fallback.
+/// A filesystem boundary whose mounts come only from the engine's own records.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxPolicy {
@@ -132,10 +134,28 @@ pub struct SandboxPolicy {
     pub mode: SandboxMode,
     #[serde(default)]
     pub network: SandboxNetwork,
-    #[serde(default)]
-    pub runtime_readonly_paths: Vec<PathBuf>,
-    #[serde(default)]
-    pub credential_mounts: Vec<CredentialMount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Containment {
+    Bubblewrap {
+        program: PathBuf,
+        readable: Vec<PathBuf>,
+        home: Option<PathBuf>,
+        #[serde(default)]
+        tools: ToolMounts,
+    },
+    Uncontained,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolMounts {
+    pub folders: Vec<PathBuf>,
+    pub hidden: Vec<PathBuf>,
+    pub bins: Vec<PathBuf>,
+    pub variables: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -307,17 +327,85 @@ pub struct TurnRecord {
     pub provider_session_id: Option<String>,
     pub exit_code: Option<i32>,
     pub error: Option<String>,
+    /// Why the turn failed, when the agent or its provider said why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::agents::AgentFailure>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TurnPosition {
+    pub updated_at_ms: i64,
+    pub chat_id: String,
+    pub ordinal: i64,
+}
+
+/// A finished turn that failed for a stated reason, with the program it ran.
+#[derive(Debug, Clone)]
+pub struct FinishedTurn {
+    pub position: TurnPosition,
+    pub turn_id: String,
+    pub executable: PathBuf,
+    pub failure: Option<crate::agents::AgentFailure>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TurnRow {
+    pub position: TurnPosition,
+    pub record: TurnRecord,
+    pub program: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UsageCost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+/// The latest context window and cost figures an agent reported, named like
+/// the `context_usage` journal event. They are the agent's own numbers, not a
+/// quota, an allowance or a bill.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatUsage {
+    pub turn_id: String,
+    pub used: u64,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<UsageCost>,
+    pub reported_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatActivity {
+    pub turn_id: String,
+    pub label: String,
+    pub reported_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PlanReport {
+    pub turn_id: String,
+    pub entries: usize,
+    pub done: usize,
+    pub next: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRecord {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub title: Option<String>,
     pub kind: HarnessKind,
     pub cwd: PathBuf,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ChatUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ChatActivity>,
     pub turns: Vec<TurnRecord>,
     #[serde(default)]
     pub takeovers: Vec<TakeoverRecord>,
@@ -329,8 +417,9 @@ pub struct ChatRecord {
     pub updated_at_ms: i64,
 }
 
-/// Public projection of a provider event. Raw protocol records, environment,
-/// provider reasoning, and tool input/output are deliberately not copied here.
+/// Public projection of a provider event. Raw protocol records, environment
+/// and provider metadata are deliberately not copied here. ACP turns carry
+/// bounded thought text and tool content; native turns carry neither.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatEvent {
     pub seq: u64,
@@ -355,7 +444,10 @@ pub(super) struct LaunchDescriptor {
     pub resume_id: Option<String>,
     pub pi_session_file: PathBuf,
     pub environment: ChildEnvironment,
+    #[serde(default)]
+    pub delivered: crate::environment::Delivery,
     pub options: HarnessOptions,
+    pub containment: Containment,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

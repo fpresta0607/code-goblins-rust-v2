@@ -1,10 +1,26 @@
+import { z } from "zod";
 import {
   createClient,
   createRequester,
   object,
   type ResourceRequest,
+  type Session,
 } from "./client";
+import { consumeJournalSse } from "./agui-observation";
+import { reviseInputSchema, reviseReplySchema, type ReviseInput } from "./plan-notes";
 
+export interface SshProfile {
+  id: string; label: string; hostname: string; username: string; port: number;
+}
+export interface SshHost {
+  profile: SshProfile; enabled: boolean;
+  attempts: {id: string; state: string; session_exists: boolean}[];
+}
+export interface WorkerHost {
+  id: string; enabled: boolean; max_jobs: number; project_ids: string[];
+  sample: {observed_at_ms: number; free_memory_mib: number; free_disk_mib: number; free_cpu_slots: number} | null;
+  sample_fresh: boolean; active_leases: number; uncertain_leases: number;
+}
 export interface Project {
   id: string;
   name: string;
@@ -53,6 +69,7 @@ export interface TaskRecord {
   } | null;
   cleanup: "retained" | "pending" | "removed";
   last_error?: string | null;
+  waiting_reason?: string | null;
   created_at_ms: number;
   updated_at_ms: number;
 }
@@ -79,11 +96,7 @@ export interface TaskRequest {
   instruction: string;
   base: string;
   worker: { selection: RouteSelection; model?: string };
-  reviewer: {
-    selection: RouteSelection;
-    model?: string;
-    sandbox?: SandboxPolicy;
-  };
+  reviewer: { selection: RouteSelection; model?: string };
   gate: { argv: string[]; environment_digest?: string };
   repair_budget: { per_signature: number; total: number };
   skills?: string[];
@@ -116,16 +129,28 @@ export interface PortfolioSpec {
   deadline_ms?: number;
   repeat?: { runs: number; interval_seconds: number };
   nodes: { id: string; priority?: number; depends_on?: string[]; task: Omit<TaskRequest, "id"> }[];
+  questions?: unknown;
 }
-export interface PortfolioProposalSummary {
-  id: string;
-  chat_id: string;
-  created_at_ms: number;
-  plan_id: string;
-  title: string;
-  node_count: number;
-  project_ids: string[];
-}
+const proposalAnswerFields = {
+  state: z.enum(["pending", "approved", "declined", "revising"]),
+  resolved_at_ms: z.number().optional(),
+  note: z.string().optional(),
+};
+const proposalSummarySchema = z.object({
+  id: z.string(),
+  chat_id: z.string(),
+  created_at_ms: z.number(),
+  plan_id: z.string(),
+  title: z.string(),
+  node_count: z.number(),
+  project_ids: z.array(z.string()),
+  revision: z.number().int().positive().optional(),
+  ...proposalAnswerFields,
+});
+export type PortfolioProposalSummary = z.infer<typeof proposalSummarySchema>;
+const proposalAnswerSchema = z.object({ id: z.string(), ...proposalAnswerFields });
+export type ProposalAnswer = z.infer<typeof proposalAnswerSchema>;
+export const DECLINE_NOTE_MAX_BYTES = 512;
 export interface PortfolioProposal {
   id: string;
   chat_id: string;
@@ -148,12 +173,6 @@ export interface MobileDevices {
 export interface MobilePairTicket {
   origin: string;
   ticket: { code: string; device: MobileDevice };
-}
-export interface SandboxPolicy {
-  mode: "disabled" | "project_readonly" | "project_write";
-  network: "shared" | "disabled";
-  runtime_readonly_paths: string[];
-  credential_mounts: { path: string; writable: boolean }[];
 }
 export interface ProjectFile {
   path: string;
@@ -268,10 +287,13 @@ export interface SteeringOperation {
 }
 export interface Chat {
   id: string;
+  name?: string | null;
   title?: string | null;
   kind: "claude_code" | "codex" | "pi" | "acp";
   cwd: string;
   model?: string | null;
+  usage?: unknown;
+  activity?: unknown;
   created_at_ms: number;
   updated_at_ms: number;
   turns: ChatTurn[];
@@ -345,6 +367,17 @@ export interface McpCall {
   result: unknown;
   error: string | null;
 }
+export interface AcpPermission {
+  id: string;
+  chat_id: string;
+  turn_id: string;
+  title: string;
+  tool_kind: string;
+  options: { index: number; kind: "allow_once" | "reject_once"; label: string }[];
+  created_at_ms: number;
+  expires_at_ms: number;
+}
+
 export interface AcpListing {
   id: string;
   name: string;
@@ -353,6 +386,10 @@ export interface AcpListing {
   distributions: string[];
 }
 export interface CeoBinding { project_id: string; chat_id: string }
+const ceoStatusSchema = z.object({
+  ceo: z.object({ project_id: z.string(), chat_id: z.string() }).nullable(),
+  wake: z.object({ last_error: z.string().nullable() }).optional(),
+});
 export type OwnerDecision = { kind: "choice"; index: number } | { kind: "custom"; text: string } | { kind: "skip" };
 export interface DecisionAnnotation {
   target: string;
@@ -367,6 +404,7 @@ export interface OwnerQuestion {
   choices: string[];
   recommended: number | null;
   answer: OwnerAnswer | null;
+  created_at_ms: number;
 }
 export interface Approval {
   operation_id: string;
@@ -394,6 +432,17 @@ export interface RouteDecision {
   }[];
 }
 
+export interface AcpDoctorReport {
+  catalog_revision: number;
+  harnesses: {
+    project_id: string;
+    acp_profiles?: RouteDecision["candidates"] | null;
+    acp_error?: string | null;
+    acp_catalog_revision?: number;
+    acp_qualification?: string;
+  }[];
+}
+
 function list<T>(value: unknown, key: string): T[] {
   const rows = object(value)[key];
   if (!Array.isArray(rows))
@@ -403,13 +452,49 @@ function list<T>(value: unknown, key: string): T[] {
 function record<T>(value: unknown, key: string): T {
   return object(object(value)[key]) as T;
 }
+function checked<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value: unknown): Output {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new Error("The controller returned a response this build does not understand.");
+  return result.data;
+}
 const segment = encodeURIComponent;
 
 /** Every pane uses this authenticated controller client; layout storage never owns runtime work. */
+export interface SpeechEntry { id: string; text: string; created_at_ms: number }
+export interface SpeechHistory {
+  status: { configuration_ready: boolean; engine: string; message: string };
+  entries: SpeechEntry[];
+}
+
 export function createWorkspaceClient(token: string) {
   const request = createRequester(token);
   return {
     ...createClient(token),
+    sshHosts: async (project: string, signal?: AbortSignal) =>
+      list<SshHost>(await request(`/projects/${segment(project)}/quick-connect/ssh`, undefined, signal), "hosts"),
+    saveSshHost: async (project: string, profile: SshProfile) =>
+      list<SshHost>(await request(`/projects/${segment(project)}/quick-connect/ssh`, profile), "hosts"),
+    openSsh: async (project: string, host: string, operation_id: string) =>
+      record<Session>(await request(`/projects/${segment(project)}/quick-connect/ssh/${segment(host)}/open`, {operation_id}), "session"),
+    revokeSsh: (project: string, host: string) =>
+      request(`/projects/${segment(project)}/quick-connect/ssh/${segment(host)}/revoke`, {}),
+    workerHosts: async (project: string, signal?: AbortSignal) =>
+      list<WorkerHost>(await request(`/projects/${segment(project)}/quick-connect/workers`, undefined, signal), "workers"),
+    revokeWorker: (id: string) => request(`/quick-connect/workers/${segment(id)}/revoke`, {}),
+    speechHistory: async (project: string, signal?: AbortSignal) =>
+      object(await request(`/projects/${segment(project)}/speech`, undefined, signal)) as unknown as SpeechHistory,
+    recognizeSpeech: async (project: string, wav: Blob, signal?: AbortSignal) => {
+      if (!token) throw new Error("Open Home from the local controller.");
+      const response = await fetch(`/v2/projects/${segment(project)}/speech`, {
+        method: "POST", body: wav, signal, cache: "no-store", redirect: "error",
+        headers: {"X-Goblins-Token":token,"Content-Type":"audio/wav"},
+      });
+      const value = object(await response.json());
+      if (!response.ok) throw new Error(typeof value.error === "string" ? value.error : "Dictation failed.");
+      return record<SpeechEntry>(value,"entry");
+    },
+    deleteSpeech: (project: string, id: string) =>
+      request(`/projects/${segment(project)}/speech/${segment(id)}/delete`, {}),
     commit: async (
       project: string,
       input: {
@@ -458,10 +543,22 @@ export function createWorkspaceClient(token: string) {
       object(await request(portfolioCeo ? "/mobile/pairing/ceo" : "/mobile/pairing", input)) as unknown as MobilePairTicket,
     revokeMobileDevice: async (id: string) =>
       record<MobileDevice>(await request(`/mobile/devices/${segment(id)}/revoke`, {}), "device"),
+    acpPermissions: async (signal?: AbortSignal) =>
+      list<AcpPermission>(await request("/acp/permissions", undefined, signal), "permissions"),
+    decideAcpPermission: async (permission: AcpPermission, option_index: number | null) =>
+      request(`/chats/${segment(permission.chat_id)}/turns/${segment(permission.turn_id)}/permissions/${segment(permission.id)}`, { option_index }),
+    acpDoctor: async (signal?: AbortSignal) =>
+      object(await request("/doctor", undefined, signal)) as unknown as AcpDoctorReport,
     accountQuotas: async (signal?: AbortSignal) =>
       list<AccountQuotaStatus>(await request("/dispatch/quotas", undefined, signal), "accounts"),
     portfolioProposals: async (signal?: AbortSignal) =>
-      list<PortfolioProposalSummary>(await request("/portfolio/proposals", undefined, signal), "proposals"),
+      checked(z.object({ proposals: z.array(proposalSummarySchema) }), await request("/portfolio/proposals", undefined, signal)).proposals,
+    approveProposal: async (id: string) =>
+      checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/approve`, {})).proposal,
+    declineProposal: async (id: string, note: string | null) =>
+      checked(z.object({ proposal: proposalAnswerSchema }), await request(`/portfolio/proposals/${segment(id)}/decline`, note === null ? {} : { note })).proposal,
+    reviseProposal: async (id: string, input: ReviseInput) =>
+      checked(reviseReplySchema, await request(`/portfolio/proposals/${segment(id)}/revise`, reviseInputSchema.parse(input))).proposal,
     portfolioProposal: async (id: string) =>
       record<PortfolioProposal>(await request(`/portfolio/proposals/${segment(id)}`), "proposal"),
     portfolioPlans: async (signal?: AbortSignal) =>
@@ -656,6 +753,19 @@ export function createWorkspaceClient(token: string) {
       record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue`, input), "message"),
     queueAction: async (chat: string, id: string, action: QueueAction) =>
       record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue/${segment(id)}`, action), "message"),
+    observeTurn: async (chat: string, turn: string, after: number, signal: AbortSignal,
+      publish: (rows: ChatEvent[]) => void) => {
+      if (!token) throw new Error("Open Home from the running Goblins controller.");
+      const response = await fetch(`/v2/chats/${segment(chat)}/turns/${segment(turn)}/agui?journal_after=${after}`, {
+        signal, cache: "no-store", redirect: "error",
+        headers: {"X-Goblins-Token": token, Accept: "text/event-stream"},
+      });
+      if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error("AG-UI observation unavailable.");
+      }
+      await consumeJournalSse(response.body, chat, turn, after, signal, publish);
+    },
     turnEvents: async (
       chat: string,
       turn: string,
@@ -722,6 +832,10 @@ export function createWorkspaceClient(token: string) {
     ceo: async (signal?: AbortSignal) => {
       const result = object(await request("/portfolio/ceo", undefined, signal));
       return result.ceo === null ? null : record<CeoBinding>(result, "ceo");
+    },
+    ceoStatus: async (signal?: AbortSignal) => {
+      const status = checked(ceoStatusSchema, await request("/portfolio/ceo", undefined, signal));
+      return { ceo: status.ceo, wakeError: status.wake?.last_error ?? null };
     },
     setupCeo: async (project_id: string, profile_id: string) =>
       record<CeoBinding>(await request("/portfolio/ceo/setup", {project_id, profile_id}), "ceo"),

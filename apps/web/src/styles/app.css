@@ -1,0 +1,731 @@
+@layer theme, base, legacy, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+/* Tokens sit in base, above theme, so the real values beat the same-named
+   variables Tailwind emits for the inline mappings below. */
+@import "./tokens.css" layer(base);
+@import "@fontsource/ibm-plex-sans/latin-400.css";
+@import "@fontsource/ibm-plex-sans/latin-500.css";
+@import "@fontsource/ibm-plex-sans/latin-600.css";
+
+@import "flexlayout-react/style/alpha_dark.css" layer(legacy);
+@import "../styles.css" layer(legacy);
+@import "../arcade-keycaps.css" layer(legacy);
+@import "../design-system/workshop.css" layer(legacy);
+@import "../design-system/workspace-skin.css" layer(legacy);
+
+@source "../gallery";
+@source "../shell";
+@source "../ui";
+
+@theme {
+  --color-*: initial;
+  --spacing: initial;
+  --spacing-*: initial;
+  --text-*: initial;
+  --font-*: initial;
+  --radius-*: initial;
+}
+
+@theme inline {
+  --color-canvas: var(--color-canvas);
+  --color-sunk: var(--color-sunk);
+  --color-surface: var(--color-surface);
+  --color-text: var(--color-text);
+  --color-muted: var(--color-muted);
+  --color-edge: var(--color-edge);
+  --color-divider: var(--color-divider);
+  --color-tint: var(--color-tint);
+  --color-focus: var(--color-focus);
+  --color-action: var(--color-action);
+  --color-action-edge: var(--color-action-edge);
+  --color-on-action: var(--color-on-action);
+  --color-working: var(--color-working);
+  --color-waiting: var(--color-waiting);
+  --color-danger: var(--color-danger);
+  --color-added: var(--color-added);
+  --color-removed: var(--color-removed);
+  --color-compacting: var(--color-compacting);
+  --color-sprite-skin: var(--color-sprite-skin);
+  --color-sprite-shade: var(--color-sprite-shade);
+  --color-sprite-ink: var(--color-sprite-ink);
+  --color-sprite-glow: var(--color-sprite-glow);
+
+  --color-background: var(--color-canvas);
+  --color-foreground: var(--color-text);
+  --color-primary: var(--color-action);
+  --color-primary-foreground: var(--color-on-action);
+  --color-muted-foreground: var(--color-muted);
+  --color-border: var(--color-divider);
+  --color-ring: var(--color-focus);
+  --color-popover: var(--color-surface);
+  --color-popover-foreground: var(--color-text);
+  --color-accent: var(--color-tint);
+  --color-accent-foreground: var(--color-text);
+  --color-destructive: var(--color-danger);
+
+  --font-display: var(--font-display);
+  --font-body: var(--font-body);
+  --font-mono: var(--font-mono);
+
+  --text-xs: var(--text-xs);
+  --text-sm: var(--text-sm);
+  --text-md: var(--text-md);
+  --text-lg: var(--text-lg);
+  --text-xl: var(--text-xl);
+  --text-hero: var(--text-hero);
+
+  --radius-control: var(--radius-control);
+  --radius-surface: var(--radius-surface);
+
+  /* Zero is not a step of the scale. It lets min-w-0, min-h-0 and px-0 exist, which nothing generated before. */
+  --spacing-0: 0px;
+  --spacing-1: var(--space-1);
+  --spacing-2: var(--space-2);
+  --spacing-3: var(--space-3);
+  --spacing-4: var(--space-4);
+  --spacing-6: var(--space-6);
+  --spacing-8: var(--space-8);
+  --spacing-control-md: var(--control-md);
+  --spacing-control-lg: var(--control-lg);
+  --spacing-touch: var(--touch-target);
+  --spacing-icon-md: var(--icon-md);
+  --spacing-icon-lg: var(--icon-lg);
+  --spacing-portrait-sm: var(--portrait-sm);
+  --spacing-portrait-md: var(--portrait-md);
+  --spacing-portrait-lg: var(--portrait-lg);
+  --spacing-portrait-hero: var(--portrait-hero);
+  --spacing-sidebar: var(--sidebar-width);
+  --spacing-sidebar-collapsed: var(--sidebar-collapsed);
+  --spacing-tile-title: var(--tile-title-height);
+  --spacing-tile: var(--tile-min-width);
+  --spacing-composer: var(--composer-width);
+  --spacing-composer-input: var(--composer-input-height);
+  --spacing-slash-menu: var(--slash-menu-height);
+  --spacing-notes: var(--notes-width);
+  --spacing-route: var(--route-width);
+  --spacing-setup: var(--setup-width);
+  --spacing-launcher: var(--launcher-width);
+  --spacing-measure: var(--measure);
+  --spacing-shot: var(--shot-width);
+  --spacing-qr: var(--qr-size);
+  --spacing-phone: var(--phone-width);
+  --spacing-diagram: var(--diagram-width);
+  --spacing-diagram-min: var(--diagram-min-width);
+  --spacing-crew-step: var(--crew-step-height);
+  --spacing-browser-page: var(--browser-page-min-height);
+  --spacing-address: var(--address-min-width);
+  --spacing-bars: var(--bars-width);
+  --spacing-scene: var(--scene-height);
+  --spacing-scene-tall: var(--scene-height-tall);
+  --spacing-press: var(--keycap-press);
+  --default-transition-duration: var(--dur-fast);
+
+  --background-image-brand: var(--gradient-brand);
+}
+
+/* One frame of the working goblin: a square window onto its strip of frames. */
+@utility sprite {
+  --px: var(--sprite-cell);
+  --sprite-frame: calc(var(--sprite-grid) * var(--px));
+  display: inline-block;
+  flex: none;
+  width: var(--sprite-frame);
+  height: var(--sprite-frame);
+  overflow: hidden;
+  vertical-align: middle;
+  &[data-large] {
+    --px: calc(2 * var(--sprite-cell));
+  }
+}
+
+/* The frames side by side. The component steps it a whole frame at a time. */
+@utility sprite-strip {
+  display: block;
+  width: auto;
+  max-width: none;
+  height: 100%;
+  shape-rendering: crispEdges;
+}
+
+@utility pip {
+  width: var(--space-1);
+  height: var(--space-1);
+  background: var(--color-working);
+  animation: pip 0.9s steps(1) infinite;
+  &:nth-child(2) {
+    animation-delay: 0.3s;
+  }
+  &:nth-child(3) {
+    animation-delay: 0.6s;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@keyframes pip {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@utility stage-line {
+  position: absolute;
+  background: var(--color-divider);
+  transition: background-color var(--dur-base);
+  &[data-reached="true"] {
+    background: var(--color-action);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+@utility stage-rail {
+  width: var(--stage-line);
+  background: var(--color-divider);
+  transition: background-color var(--dur-base);
+  &[data-reached="true"] {
+    background: var(--color-action);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+@utility stage-across-node-before {
+  top: calc(var(--stage-axis) - var(--stage-line) / 2);
+  right: calc(50% + var(--stage-axis) + var(--space-1));
+  left: 0;
+  height: var(--stage-line);
+}
+
+@utility stage-across-node-after {
+  top: calc(var(--stage-axis) - var(--stage-line) / 2);
+  right: 0;
+  left: calc(50% + var(--stage-axis) + var(--space-1));
+  height: var(--stage-line);
+}
+
+@utility stage-across-gap-before {
+  top: calc(var(--stage-axis) - var(--stage-line) / 2);
+  right: calc(50% - var(--stage-line) / 2);
+  left: 0;
+  height: var(--stage-line);
+}
+
+@utility stage-across-gap-after {
+  top: calc(var(--stage-axis) - var(--stage-line) / 2);
+  right: 0;
+  left: calc(50% - var(--stage-line) / 2);
+  height: var(--stage-line);
+}
+
+@utility stage-across-gap-up {
+  top: 0;
+  left: calc(50% - var(--stage-line) / 2);
+  width: var(--stage-line);
+  height: calc(var(--stage-axis) + var(--stage-line) / 2);
+}
+
+@utility stage-across-gap-down {
+  top: calc(var(--stage-axis) - var(--stage-line) / 2);
+  bottom: 0;
+  left: calc(50% - var(--stage-line) / 2);
+  width: var(--stage-line);
+}
+
+@utility stage-down-node-after {
+  top: calc(var(--portrait-md) + var(--space-2));
+  bottom: 0;
+  left: calc(var(--stage-axis) - var(--stage-line) / 2);
+  width: var(--stage-line);
+}
+
+@utility stage-down-gap-before {
+  top: 0;
+  bottom: calc(50% - var(--stage-line) / 2);
+  left: calc(var(--stage-axis) - var(--stage-line) / 2);
+  width: var(--stage-line);
+}
+
+@utility stage-down-gap-after {
+  top: calc(50% - var(--stage-line) / 2);
+  bottom: 0;
+  left: calc(var(--stage-axis) - var(--stage-line) / 2);
+  width: var(--stage-line);
+}
+
+@utility stage-down-gap-up {
+  top: calc(50% - var(--stage-line) / 2);
+  right: calc(100% - var(--stage-axis) - var(--stage-line) / 2);
+  left: 0;
+  height: var(--stage-line);
+}
+
+@utility stage-down-gap-down {
+  top: calc(50% - var(--stage-line) / 2);
+  right: 0;
+  left: calc(var(--stage-axis) - var(--stage-line) / 2);
+  height: var(--stage-line);
+}
+
+@utility dialogue-frame {
+  --step: var(--frame-step);
+  padding: 2px;
+  background: var(--color-edge);
+  clip-path: polygon(
+    0 calc(2 * var(--step)),
+    var(--step) calc(2 * var(--step)),
+    var(--step) var(--step),
+    calc(2 * var(--step)) var(--step),
+    calc(2 * var(--step)) 0,
+    calc(100% - 2 * var(--step)) 0,
+    calc(100% - 2 * var(--step)) var(--step),
+    calc(100% - var(--step)) var(--step),
+    calc(100% - var(--step)) calc(2 * var(--step)),
+    100% calc(2 * var(--step)),
+    100% calc(100% - 2 * var(--step)),
+    calc(100% - var(--step)) calc(100% - 2 * var(--step)),
+    calc(100% - var(--step)) calc(100% - var(--step)),
+    calc(100% - 2 * var(--step)) calc(100% - var(--step)),
+    calc(100% - 2 * var(--step)) 100%,
+    calc(2 * var(--step)) 100%,
+    calc(2 * var(--step)) calc(100% - var(--step)),
+    var(--step) calc(100% - var(--step)),
+    var(--step) calc(100% - 2 * var(--step)),
+    0 calc(100% - 2 * var(--step))
+  );
+}
+
+@utility dialogue-inner {
+  background: var(--color-surface);
+  clip-path: inherit;
+}
+
+@utility panel-dialog {
+  width: min(var(--panel-width), calc(100vw - 2 * var(--space-8)));
+  max-width: none;
+  max-height: calc(100dvh - 2 * var(--space-8));
+  margin: auto;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+  color: var(--color-text);
+  overflow: hidden;
+  &[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  &::backdrop {
+    background: var(--panel-scrim);
+  }
+  &[data-full] {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    border-radius: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+}
+
+@utility tile-focus {
+  &:focus-visible {
+    outline-offset: -2px;
+  }
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 1;
+    height: var(--tile-focus-line);
+    background: var(--color-focus);
+    transform: scaleX(0);
+    transform-origin: left;
+    pointer-events: none;
+  }
+  &:focus-within::before {
+    transform: none;
+    transition: transform var(--dur-focus-light) ease-out;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    &:focus-within::before {
+      transition: none;
+    }
+  }
+}
+
+@utility tile-drop {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+  background: var(--color-tint);
+}
+
+@utility composer-hero {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+    var(--composer-hero-edge) border-box;
+  box-shadow: var(--composer-hero-glow);
+}
+
+@utility composer-hero-away {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+    var(--composer-away-edge) border-box;
+  box-shadow: var(--composer-away-glow);
+}
+
+@utility wall {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  contain: strict;
+  will-change: transform;
+  pointer-events: none;
+  background: var(--color-canvas) var(--wall-scene) var(--wall-anchor) / cover no-repeat;
+}
+
+@utility wall-veiled {
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-color: var(--color-canvas);
+    mask-image: linear-gradient(rgb(0 0 0 / var(--wall-veil-top)), rgb(0 0 0 / var(--wall-veil-foot))), var(--wall-veil-map);
+    mask-position: 0 0, var(--wall-anchor);
+    mask-size: auto, cover;
+    mask-repeat: no-repeat;
+    mask-composite: add;
+  }
+}
+
+@utility wall-regular {
+  --wall-scene: url("../assets/roster/backgrounds/workshop-regular.webp");
+  --wall-veil-map: url("../assets/roster/backgrounds/workshop-regular-veil.png");
+  [data-theme="light"] & {
+    --wall-scene: none;
+    --wall-veil-map: none;
+  }
+}
+
+@utility wall-working {
+  --wall-scene: url("../assets/roster/backgrounds/workshop-working.webp");
+  --wall-veil-map: url("../assets/roster/backgrounds/workshop-working-veil.png");
+  [data-theme="light"] & {
+    --wall-scene: none;
+    --wall-veil-map: none;
+  }
+}
+
+@utility wall-afk {
+  --wall-scene: url("../assets/roster/backgrounds/workshop-afk.webp");
+  --wall-veil-map: url("../assets/roster/backgrounds/workshop-afk-veil.png");
+  [data-theme="light"] & {
+    --wall-scene: none;
+    --wall-veil-map: none;
+  }
+}
+
+@utility tile-divider {
+  flex: none;
+  background: var(--color-divider);
+  transition: background-color var(--dur-fast);
+  &[data-separator="hover"],
+  &[data-separator="active"] {
+    background: var(--color-focus);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+/* A field inside a frame shows its focus on the frame, so no box sits inside a box. */
+@utility glyph-key {
+  border: 2px solid var(--color-action-edge);
+  border-bottom-width: 4px;
+  border-radius: var(--radius-control);
+  background: var(--color-action);
+  color: var(--color-on-action);
+  box-shadow: inset 0 2px 0 var(--color-key-shine);
+  transition: box-shadow 160ms ease-out;
+  &:hover:not(:disabled) {
+    box-shadow: inset 0 2px 0 var(--color-key-shine), 0 0 16px var(--color-send-glow);
+  }
+  &:active:not(:disabled) {
+    transform: translateY(2px);
+    border-bottom-width: 2px;
+  }
+  &:disabled {
+    cursor: not-allowed;
+    border-color: transparent;
+    background: var(--color-sunk);
+    color: var(--color-muted);
+    box-shadow: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+@utility glyph-key-stop {
+  border-color: var(--color-stop-edge);
+  background: var(--color-stop);
+}
+
+@utility field-frame {
+  &:has(:is(input, textarea):focus-visible) {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  & :is(input, textarea):focus-visible {
+    outline: none;
+  }
+}
+
+@utility touch-targets {
+  & button {
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+  }
+}
+
+@utility copied-note {
+  translate: -50% calc(-100% - var(--space-2));
+}
+
+@utility composer-dock {
+  padding: 0 var(--composer-inset) var(--composer-inset);
+}
+
+@utility dock-safe {
+  padding-bottom: max(var(--space-4), env(safe-area-inset-bottom));
+}
+
+@utility stream-text {
+  font-size: var(--text-md);
+  [data-text-zoom="-1"] & {
+    font-size: var(--text-sm);
+  }
+  [data-text-zoom="1"] & {
+    font-size: var(--text-lg);
+  }
+  [data-text-zoom="2"] & {
+    font-size: var(--text-xl);
+  }
+}
+
+@utility stream-text-dense {
+  font-size: var(--text-sm);
+  [data-text-zoom="-1"] & {
+    font-size: var(--text-xs);
+  }
+  [data-text-zoom="1"] & {
+    font-size: var(--text-md);
+  }
+  [data-text-zoom="2"] & {
+    font-size: var(--text-lg);
+  }
+}
+
+@utility grid-app {
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+}
+
+@utility grid-app-collapsed {
+  grid-template-columns: var(--sidebar-collapsed) minmax(0, 1fr);
+}
+
+@utility grid-work {
+  grid-template-columns: minmax(var(--chat-min-width), 5fr) minmax(0, 7fr);
+}
+
+@utility grid-work-tiled {
+  grid-template-columns: minmax(var(--chat-tiled-min-width), 4fr) minmax(0, 9fr);
+}
+
+@utility grid-tile {
+  grid-template: minmax(var(--tile-title-height), auto) minmax(0, 1fr) auto / minmax(0, 1fr);
+}
+
+/* A tile's detail gives way to its name: an item that does not fit drops whole to a second line that is never shown. */
+@utility tile-detail {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-1);
+  min-width: 0;
+  height: 1lh;
+  overflow: hidden;
+  /* An empty first item holds the shown line, so the first real item wraps away too instead of being cut. */
+  &::before {
+    content: "";
+    height: 100%;
+    margin-right: calc(var(--space-1) * -1);
+  }
+}
+
+@utility grid-bars {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+@utility grid-review {
+  grid-template-columns: minmax(0, 1fr) var(--notes-width);
+}
+
+@utility grid-route {
+  grid-template-columns: minmax(0, 1fr) var(--route-width);
+}
+
+@utility grid-two-pane {
+  grid-template-columns: var(--pane-list-width) minmax(0, 1fr);
+}
+
+@utility grid-chat {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+@utility a2ui {
+  --a2ui-color-background: transparent;
+  --a2ui-color-on-background: var(--color-text);
+  --a2ui-color-surface: var(--color-tint);
+  --a2ui-color-on-surface: var(--color-text);
+  --a2ui-color-primary: var(--color-action);
+  --a2ui-color-on-primary: var(--color-on-action);
+  --a2ui-color-secondary: var(--color-tint);
+  --a2ui-color-on-secondary: var(--color-text);
+  --a2ui-color-border: var(--color-divider);
+  --a2ui-color-input: var(--color-sunk);
+  --a2ui-color-on-input: var(--color-text);
+  --a2ui-text-color-text: var(--color-text);
+  --a2ui-text-caption-color: var(--color-muted);
+  --a2ui-text-a-color: inherit;
+  --a2ui-border-width: 1px;
+  --a2ui-border-radius: var(--radius-control);
+  --a2ui-card-border: none;
+  --a2ui-card-box-shadow: none;
+  --a2ui-card-margin: 0;
+  --a2ui-card-padding: var(--space-3);
+  --a2ui-card-border-radius: var(--radius-surface);
+  --a2ui-card-background: var(--color-tint);
+  --a2ui-tabs-border: 1px solid var(--color-divider);
+  --a2ui-icon-size: var(--icon-lg);
+  --a2ui-font-family-title: var(--font-body);
+  --a2ui-font-family-monospace: var(--font-mono);
+  --a2ui-font-size-xs: var(--text-xs);
+  --a2ui-font-size-s: var(--text-sm);
+  --a2ui-font-size-m: 1em;
+  --a2ui-font-size-l: 1em;
+  --a2ui-font-size-xl: var(--text-lg);
+  --a2ui-font-size-2xl: var(--text-lg);
+  --a2ui-label-font-size: var(--text-xs);
+  --a2ui-line-height-headings: 1.375;
+  --a2ui-line-height-body: 1.5;
+  --a2ui-spacing-xs: var(--space-1);
+  --a2ui-spacing-s: var(--space-2);
+  --a2ui-spacing-m: var(--space-3);
+  --a2ui-spacing-l: var(--space-4);
+  --a2ui-spacing-xl: var(--space-6);
+  & :is(h1, h2, h3, h4, h5, h6) {
+    font-weight: 600;
+  }
+  & .goblin-quest-surface {
+    display: grid;
+    gap: var(--space-2);
+    margin: 0;
+  }
+  & .goblin-quest-plaque {
+    gap: var(--space-2);
+    font-weight: 600;
+  }
+  & .goblin-quest-plaque .icon {
+    flex: none;
+  }
+  & .goblin-quest-content {
+    padding: 0;
+  }
+}
+
+@utility grid-site-cards {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--site-card-width)), 1fr));
+}
+
+@layer components {
+  .ui {
+    line-height: 1.5;
+  }
+
+  .ui .icon {
+    width: var(--icon-md);
+    height: var(--icon-md);
+    stroke-width: 1.75;
+  }
+
+  .ui .font-mono {
+    font-variant-ligatures: none;
+  }
+
+  .ui :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  .ui,
+  .ui *,
+  .ui *::before,
+  .ui *::after {
+    box-sizing: border-box;
+  }
+
+  .ui h1,
+  .ui h2,
+  .ui h3,
+  .ui h4,
+  .ui h5,
+  .ui h6,
+  .ui p {
+    margin: 0;
+    font: inherit;
+  }
+
+  .ui ul,
+  .ui ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .ui button {
+    justify-content: flex-start;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .ui input,
+  .ui select,
+  .ui textarea {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+  }
+
+  /* A typed secret is never shown, not even by the browser's own reveal control. */
+  .ui input[type="password"]::-ms-reveal,
+  .ui input[type="password"]::-ms-clear {
+    display: none;
+  }
+}

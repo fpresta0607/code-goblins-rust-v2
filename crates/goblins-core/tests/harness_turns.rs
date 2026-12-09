@@ -3,14 +3,18 @@
 use goblins_core::{
     controller::write_json,
     harness::{
-        ChatCreateRequest, ChatService, TakeoverRequest, TurnRequest, TurnState, run_interactive,
-        run_wrapper,
+        ChatCreateRequest, ChatRecord, ChatService, TakeoverRequest, TurnRequest, TurnState,
+        choose_goblin_name, goblin_names, run_interactive, run_wrapper,
     },
+    projects::{ProjectService, RegisterProject},
     resources::ResourcePolicy,
     session::{SessionService, SessionStartRequest},
+    shows::ShowsService,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -31,7 +35,7 @@ if cfg.get('check_sandbox'):
     print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps({'outside_visible':visible,'project_writable':writable})}}),flush=True)
     print(json.dumps({'type':'turn.completed'}),flush=True)
     sys.exit(0)
-(root/'observed.json').write_text(json.dumps({'argv':sys.argv[1:],'prompt':prompt,'secret':os.environ.get('TASK_SECRET'),'blocked':os.environ.get('BLOCKED'),'path':os.environ.get('PATH')}))
+(root/'observed.json').write_text(json.dumps({'argv':sys.argv[1:],'prompt':prompt,'secret':os.environ.get('TASK_SECRET'),'blocked':os.environ.get('BLOCKED'),'path':os.environ.get('PATH'),'engine':os.environ.get('CARGO_MANIFEST_DIR')}))
 if cfg.get('delay'): time.sleep(cfg['delay'])
 if cfg.get('oversized'): sys.stdout.write('x'*(1024*1024+2)+'\n'); sys.stdout.flush(); sys.exit(0)
 for event in cfg.get('events',[]):
@@ -88,8 +92,11 @@ fn descriptor(root: &Path, kind: &str, config: Value) -> PathBuf {
     fs::create_dir(&turn).unwrap();
     fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
     let path = turn.join("launch.json");
-    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{}})).unwrap();
+    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{"sandbox":{"mode":"full_access"}},"containment":"uncontained"})).unwrap();
     path
+}
+fn bwrap() -> PathBuf {
+    goblins_core::controller::executable_path(Path::new("bwrap"), Path::new("/")).unwrap()
 }
 fn result(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path.parent().unwrap().join("result.json")).unwrap()).unwrap()
@@ -123,6 +130,26 @@ async fn claude_streams_private_stdin_and_preserves_session_id() {
         run_wrapper(&path).await.is_err(),
         "claimed turns must never execute twice"
     );
+}
+
+#[tokio::test]
+async fn claude_final_result_does_not_repeat_the_last_assistant_message() {
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(
+        root.path(),
+        "claude_code",
+        json!({"events":[{"type":"system","subtype":"init","session_id":"claude-session"},{"type":"assistant","message":{"content":[{"type":"text","text":"Working"},{"type":"tool_use","id":"tool-1","name":"Read"}]}},{"type":"assistant","message":{"content":[{"type":"text","text":"Done"}]}},{"type":"result","subtype":"success","is_error":false,"session_id":"claude-session","result":"Done","usage":{"input_tokens":10}}]}),
+    );
+
+    assert_eq!(run_wrapper(&path).await.unwrap(), 0);
+
+    let messages: Vec<String> = events(&path)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["kind"] == "message")
+        .map(|event| event["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(messages, ["Working", "Done"]);
 }
 
 #[tokio::test]
@@ -238,17 +265,43 @@ async fn services(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::Ar
     let sessions = SessionService::open(&root.join("state"), &executables().1, "chat-test", policy)
         .await
         .unwrap();
-    let chats = ChatService::open(sessions.clone(), executables().0)
-        .await
-        .unwrap();
+    let chats = ChatService::open(
+        sessions.clone(),
+        executables().0,
+        goblins_core::harness::Sandbox::start(
+            Path::new("bwrap"),
+            std::path::PathBuf::from("/nonexistent/owner-home"),
+        )
+        .await,
+    )
+    .await
+    .unwrap();
     (sessions, chats)
 }
 async fn create(chats: &ChatService, root: &Path) {
-    let request: ChatCreateRequest = serde_json::from_value(
-        json!({"id":"chat-one","kind":"codex","executable":executables().0,"cwd":root}),
-    )
+    create_goblin(chats, root, "chat-one").await;
+}
+async fn create_goblin(chats: &ChatService, root: &Path, id: &str) -> ChatRecord {
+    chats.grant_full_access(id, root).await.unwrap();
+    let request: ChatCreateRequest = serde_json::from_value(json!({"id":id,"kind":"codex",
+        "executable":executables().0,"cwd":root,"options":{"sandbox":{"mode":"full_access"}}}))
     .unwrap();
-    chats.create(request).await.unwrap();
+    chats.create(request).await.unwrap()
+}
+fn newest_descriptor(root: &Path) -> Value {
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+    let newest = terminals
+        .as_object()
+        .unwrap()
+        .values()
+        .max_by_key(|terminal| {
+            terminal["address"].as_str().unwrap()[1..]
+                .parse::<u32>()
+                .unwrap()
+        })
+        .unwrap();
+    serde_json::from_slice(&fs::read(newest["argv"][2].as_str().unwrap()).unwrap()).unwrap()
 }
 fn finish(root: &Path) {
     let path = root.join("terminals.json");
@@ -879,44 +932,226 @@ async fn restricted_review_uses_native_discovery_controls_and_rejects_pi_mcp() {
     );
 }
 
+#[test]
+fn a_chat_request_cannot_name_its_own_mounts() {
+    for named in [
+        json!({"runtime_readonly_paths": ["/opt/tool"]}),
+        json!({"credential_mounts": [{"path": "/home/avery/.pi/agent", "writable": true}]}),
+    ] {
+        let mut sandbox = json!({"mode": "project_write"});
+        sandbox
+            .as_object_mut()
+            .unwrap()
+            .extend(named.as_object().unwrap().clone());
+
+        let parsed = serde_json::from_value::<ChatCreateRequest>(json!({
+            "id": "chat-mounts", "kind": "codex", "executable": "/bin/true", "cwd": "/srv/project",
+            "options": {"sandbox": sandbox}
+        }));
+
+        let error = parsed.unwrap_err().to_string();
+        assert!(error.contains("unknown field"), "{named}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn a_sandboxed_project_inside_or_around_the_state_folder_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let state = sessions.state_dir.canonicalize().unwrap();
+    let project = root.path().join("project");
+    for folder in [
+        state.join("secrets"),
+        state.join("agents/other-agent/home/default"),
+        project.clone(),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+    }
+    for (id, cwd, admitted) in [
+        ("chat-secrets", state.join("secrets"), false),
+        (
+            "chat-other-home",
+            state.join("agents/other-agent/home/default"),
+            false,
+        ),
+        ("chat-around", root.path().to_owned(), false),
+        ("chat-project", project.clone(), true),
+    ] {
+        let request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": id, "kind": "codex", "executable": executables().0, "cwd": cwd,
+            "options": {"sandbox": {"mode": "project_write"}}
+        }))
+        .unwrap();
+
+        let created = chats.create(request).await;
+
+        match created {
+            Ok(_) => assert!(admitted, "{id} was created"),
+            Err(error) => {
+                assert!(!admitted, "{id}: {error}");
+                assert!(error.to_string().contains("state folder"), "{id}: {error}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_chat_saved_with_caller_mounts_or_no_sandbox_opens_sandboxed_without_them() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    drop(chats);
+    let database = rusqlite::Connection::open(sessions.state_dir.join("state.sqlite3")).unwrap();
+    database
+        .execute_batch(
+            "UPDATE harness_chats SET stored=json_set(stored,'$.spec.options.sandbox.mode','disabled','$.spec.options.sandbox.runtime_readonly_paths',json('[\"/opt/tool\"]'),'$.spec.options.sandbox.credential_mounts',json('[]'));
+             CREATE TABLE harness_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+
+    let reopened = ChatService::open(
+        sessions.clone(),
+        executables().0,
+        goblins_core::harness::Sandbox::start(
+            Path::new("bwrap"),
+            std::path::PathBuf::from("/nonexistent/owner-home"),
+        )
+        .await,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(reopened.status("chat-one").await.unwrap().id, "chat-one");
+    let stored: String = database
+        .query_row("SELECT stored FROM harness_chats", [], |row| row.get(0))
+        .unwrap();
+    assert!(!stored.contains("runtime_readonly_paths"), "{stored}");
+    assert!(!stored.contains("credential_mounts"), "{stored}");
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(
+        stored["spec"]["options"]["sandbox"]["mode"],
+        "project_write"
+    );
+}
+
+#[tokio::test]
+async fn plan_standard_and_full_map_to_the_three_modes() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    chats
+        .grant_full_access("chat-full", &project)
+        .await
+        .unwrap();
+    for (id, sandbox, mode, contained) in [
+        ("chat-unsaid", json!({}), "project_write", true),
+        (
+            "chat-plan",
+            json!({"mode": "project_readonly"}),
+            "project_readonly",
+            true,
+        ),
+        (
+            "chat-standard",
+            json!({"mode": "project_write"}),
+            "project_write",
+            true,
+        ),
+        (
+            "chat-full",
+            json!({"mode": "full_access"}),
+            "full_access",
+            false,
+        ),
+    ] {
+        let request: ChatCreateRequest = serde_json::from_value(json!({"id": id, "kind": "codex",
+            "executable": executables().0, "cwd": project, "options": {"sandbox": sandbox}}))
+        .unwrap();
+        chats.create(request).await.unwrap();
+
+        chats
+            .turn(
+                id,
+                TurnRequest {
+                    id: "first".into(),
+                    text: "Work".into(),
+                },
+            )
+            .await
+            .unwrap();
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+
+        let launched = newest_descriptor(root.path());
+        assert_eq!(launched["options"]["sandbox"]["mode"], mode, "{id}");
+        assert_eq!(
+            launched["containment"].get("bubblewrap").is_some(),
+            contained,
+            "{id}"
+        );
+        assert_eq!(launched["containment"] == "uncontained", !contained, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn full_access_is_bound_to_one_chat_instance_and_folder_until_it_ends() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let other = root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let request = || -> ChatCreateRequest {
+        serde_json::from_value(json!({"id": "chat-full", "kind": "codex",
+            "executable": executables().0, "cwd": root.path(),
+            "options": {"sandbox": {"mode": "full_access"}}}))
+        .unwrap()
+    };
+    let database = || rusqlite::Connection::open(root.path().join("state/state.sqlite3")).unwrap();
+    let first_turn = || TurnRequest {
+        id: "first".into(),
+        text: "Work".into(),
+    };
+    let before = goblins_core::state::now_ms();
+
+    let ungranted = chats.create(request()).await.unwrap_err();
+    chats.grant_full_access("chat-full", &other).await.unwrap();
+    let elsewhere = chats.create(request()).await.unwrap_err();
+    let grant = chats
+        .grant_full_access("chat-full", root.path())
+        .await
+        .unwrap();
+    chats.create(request()).await.unwrap();
+    database()
+        .execute(
+            "UPDATE full_access_grants_v2 SET ends_at_ms=?1",
+            [before - 1],
+        )
+        .unwrap();
+    let ended = chats.turn("chat-full", first_turn()).await.unwrap_err();
+    database()
+        .execute("DELETE FROM harness_chats WHERE id='chat-full'", [])
+        .unwrap();
+    let held: i64 = database()
+        .query_row("SELECT count(*) FROM full_access_grants_v2", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let recreated = chats.create(request()).await.unwrap_err();
+
+    for refused in [&ungranted, &elsewhere, &ended, &recreated] {
+        assert!(refused.to_string().contains("live grant"), "{refused}");
+    }
+    assert_eq!(grant.chat_id, "chat-full");
+    assert_eq!(grant.cwd, root.path().canonicalize().unwrap());
+    assert!(grant.granted_at_ms >= before);
+    assert!(grant.ends_at_ms > grant.granted_at_ms);
+    assert_eq!(held, 0);
+    drop(sessions);
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
-    if !Path::new("/usr/bin/bwrap").exists() {
-        return;
-    }
-    let namespaces_work = std::process::Command::new("/usr/bin/bwrap")
-        .args([
-            "--die-with-parent",
-            "--new-session",
-            "--unshare-user",
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--unshare-uts",
-            "--unshare-net",
-            "--cap-drop",
-            "ALL",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--ro-bind",
-            "/lib",
-            "/lib",
-            "--ro-bind",
-            "/lib64",
-            "/lib64",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--",
-            "/usr/bin/true",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success();
     let outside = tempfile::tempdir().unwrap();
     let outside_file = outside.path().join("private-other-project");
     fs::write(&outside_file, "not visible").unwrap();
@@ -928,25 +1163,11 @@ async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
             json!({"check_sandbox":true,"outside":outside_file}),
         );
         modify(&path, |v| {
-            v["options"]["sandbox"] = json!({"mode":mode,"network":"disabled"})
+            v["options"]["sandbox"] = json!({"mode":mode,"network":"disabled"});
+            v["containment"] = json!({"bubblewrap":{"program":bwrap(),"readable":[]}});
         });
         let code = run_wrapper(&path).await.unwrap();
-        if namespaces_work {
-            assert_eq!(
-                code,
-                0,
-                "working bwrap namespaces must run the configured provider profile: {}",
-                result(&path)
-            );
-        }
-        if code != 0 {
-            // Some CI/container kernels forbid user namespaces. The required
-            // policy must fail before the provider, never launch uncontained.
-            assert!(!root.path().join("observed.json").exists());
-            assert!(!root.path().join("sandbox-write").exists());
-            assert_eq!(result(&path)["state"], "failed");
-            continue;
-        }
+        assert_eq!(code, 0, "{}", result(&path));
         let lines = events(&path);
         let answer = lines
             .lines()
@@ -960,6 +1181,46 @@ async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
     }
 }
 
+#[tokio::test]
+async fn a_sandboxed_provider_gets_no_variable_of_the_engines_environment() {
+    for kind in ["codex", "claude_code"] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), kind, json!({}));
+        modify(&path, |v| {
+            v["options"]["sandbox"] = json!({"mode":"project_write"});
+            v["containment"] = json!({"bubblewrap":{"program":bwrap(),"readable":[]}});
+            v["environment"] = json!({"set":{"BLOCKED":"value"}});
+        });
+
+        run_wrapper(&path).await.unwrap();
+
+        let observed: Value =
+            serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap()).unwrap();
+        assert_eq!(observed["engine"], Value::Null, "{kind}");
+        assert_eq!(observed["blocked"], "value", "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn a_child_environment_cannot_steer_the_loader_or_set_the_path() {
+    for set in [
+        json!({"LD_PRELOAD":"/tmp/planted.so"}),
+        json!({"ld_library_path":"/tmp"}),
+        json!({"DYLD_INSERT_LIBRARIES":"/tmp/planted.dylib"}),
+        json!({"GCONV_PATH":"/tmp"}),
+        json!({"HOSTALIASES":"/tmp/hosts"}),
+        json!({"PATH":"/tmp"}),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), "codex", json!({}));
+        modify(&path, |v| v["environment"] = json!({"set": set}));
+
+        let refused = run_wrapper(&path).await;
+
+        assert!(refused.is_err(), "{set}");
+        assert!(!root.path().join("observed.json").exists(), "{set}");
+    }
+}
 #[tokio::test]
 async fn reasoning_effort_is_bound_to_the_native_provider_invocation() {
     for (kind, flag, value) in [
@@ -995,68 +1256,34 @@ async fn reasoning_effort_is_bound_to_the_native_provider_invocation() {
     assert!(!root.path().join("observed.json").exists());
 }
 
-const ACP_FIXTURE: &str = r#"import json, sys
-from pathlib import Path
-
-def read(method):
-    request = json.loads(sys.stdin.readline())
-    assert request['method'] == method, request
-    return request
-
-def send(**fields):
-    print(json.dumps(dict(jsonrpc='2.0', **fields)), flush=True)
-
-def reply(request, **result):
-    send(id=request['id'], result=result)
-
-def update(session_id, text):
-    send(method='session/update', params={'sessionId': session_id, 'update': {
-        'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': text}}})
-
-mode = sys.argv[1]
-reply(read('initialize'), protocolVersion=1, agentCapabilities={'loadSession': mode != 'unsupported'})
-if mode == 'unsupported':
-    assert sys.stdin.readline() == ''
-    sys.exit(0)
-
-if mode == 'resume':
-    load = read('session/load')
-    assert load['params']['sessionId'] == 'saved-acp'
-    update('saved-acp', 'old history')
-    reply(load)
-else:
-    reply(read('session/new'), sessionId='saved-acp')
-
-prompt = read('session/prompt')
-assert prompt['params']['sessionId'] == 'saved-acp'
-assert prompt['params']['prompt'][0]['text'] == 'private prompt\nwith a second line'
-Path('submitted').write_text(mode)
-if mode == 'disconnect':
-    sys.exit(0)
-if mode == 'cancel':
-    assert read('session/cancel')['params']['sessionId'] == 'saved-acp'
-    reply(prompt, stopReason='cancelled')
-else:
-    update('other-session', 'foreign output')
-    update('saved-acp', 'current output')
-    send(id=111, method='session/request_permission', params={'sessionId': 'saved-acp',
-        'toolCall': {'toolCallId': 'tool', 'title': 'fixture'},
-        'options': [{'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}]})
-    response = json.loads(sys.stdin.readline())
-    assert response['id'] == 111 and response['result']['outcome']['outcome'] == 'cancelled'
-    reply(prompt, stopReason='end_turn')
-"#;
+const ACP_FIXTURE: &str = include_str!("fixtures/acp_agent.py");
 
 async fn acp_fixture(mode: &str, resume: bool) -> (tempfile::TempDir, PathBuf) {
+    acp_fixture_with(mode, resume, |_| {}).await
+}
+
+async fn acp_fixture_with(
+    mode: &str,
+    resume: bool,
+    configure: impl FnOnce(&mut Value),
+) -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let path = descriptor(root.path(), "acp", json!({}));
+    // The script outgrew the per-argument bound, so the adapter reads it from a file.
+    let script = root.path().join("acp-agent.py");
+    fs::write(&script, ACP_FIXTURE).unwrap();
     modify(&path, |value| {
         value["executable"] = json!("/usr/bin/python3");
-        value["options"]["acp_arguments"] = json!(["-c", ACP_FIXTURE, mode]);
+        value["options"]["acp_arguments"] = json!([script, mode]);
         value["options"]["timeout_seconds"] = json!(1);
+        if mode.starts_with("config-") {
+            value["model"] = json!("chosen");
+            value["options"]["effort"] = json!("high");
+        }
         if resume {
             value["resume_id"] = json!("saved-acp");
         }
+        configure(value);
     });
     run_wrapper(&path).await.unwrap();
     (root, path)
@@ -1072,14 +1299,503 @@ async fn acp_binds_streaming_to_the_loaded_session_and_denies_permissions() {
         let journal = events(&path);
         assert!(journal.contains("current output"));
         assert!(journal.contains("permission_denied"));
+        assert!(journal.contains("acp_capabilities"));
+        assert!(journal.contains("agent_plan"));
+        assert!(journal.contains("fixture plan"));
+        assert!(!journal.contains("foreign plan"));
         assert!(!journal.contains("old history"));
         assert!(!journal.contains("foreign output"));
     }
 }
 
 #[tokio::test]
-async fn restricted_acp_rejects_a_writable_or_disabled_sandbox_before_launch() {
-    for mode in ["disabled", "project_write"] {
+async fn acp_sessions_receive_the_same_scoped_bridge_as_native_drivers() {
+    let bridge = json!({
+        "command": executables().0,
+        "args": ["mcp", "--bridge", "/run/goblins/chat/bridge.json"]
+    });
+    let root = tempfile::tempdir().unwrap();
+    let native = descriptor(root.path(), "claude_code", json!({}));
+    modify(&native, |value| {
+        value["options"]["mcp_bridge"] = bridge.clone()
+    });
+    run_wrapper(&native).await.unwrap();
+    let config: Value =
+        serde_json::from_slice(&fs::read(native.parent().unwrap().join("mcp.json")).unwrap())
+            .unwrap();
+    let native_servers: Vec<_> = config["mcpServers"].as_object().unwrap().values().collect();
+    assert_eq!(native_servers.len(), 1);
+
+    let secret = root.path().join("secret");
+    fs::write(
+        &secret,
+        "example-private-token
+",
+    )
+    .unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    for (mode, resume) in [("new", false), ("resume", true)] {
+        let (root, path) = acp_fixture_with(mode, resume, |value| {
+            value["options"]["mcp_bridge"] = bridge.clone();
+            value["environment"] = json!({"secret_files":{"TASK_SECRET":secret}});
+        })
+        .await;
+        assert_eq!(result(&path)["state"], "completed");
+        let offered: Value =
+            serde_json::from_slice(&fs::read(root.path().join("mcp-servers.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            offered,
+            json!([{
+                "name": "goblins",
+                "command": native_servers[0]["command"],
+                "args": native_servers[0]["args"],
+                "env": []
+            }])
+        );
+        let written = format!(
+            "{offered}{}{}{}",
+            fs::read_to_string(&path).unwrap(),
+            events(&path),
+            result(&path)
+        );
+        assert!(!written.contains("example-private-token"));
+    }
+}
+
+#[tokio::test]
+async fn acp_journals_every_session_update_as_a_typed_event() {
+    let (_root, path) = acp_fixture("updates", false).await;
+    assert_eq!(result(&path)["state"], "completed");
+    let journal = events(&path);
+    let rows: Vec<Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let one = |kind: &str| -> &Value {
+        let found: Vec<_> = rows.iter().filter(|row| row["kind"] == kind).collect();
+        assert_eq!(found.len(), 1, "expected exactly one {kind} event");
+        found[0]
+    };
+    assert_eq!(one("user_delta")["text"], "echoed prompt");
+    assert_eq!(one("thought_delta")["text"], "weighing options");
+    assert_eq!(
+        one("message_content")["data"]["block"],
+        json!({"type":"resource_link","uri":"file:///report.md","name":"report.md"})
+    );
+    assert_eq!(
+        one("tool_start")["data"],
+        json!({
+            "id": "tool-1", "name": "Edit notes", "status": "in_progress", "kind": "edit",
+            "content": [
+                {"type":"text","text":"editing"},
+                {"type":"diff","path":"/project/notes.md","old_text":"before","new_text":"after"},
+                {"type":"terminal","terminal_id":"term-1"}
+            ],
+            "locations": [{"path":"/project/notes.md","line":3}]
+        })
+    );
+    assert!(!journal.contains("raw-input-marker"));
+    assert_eq!(
+        one("tool_end")["data"],
+        json!({
+            "id": "tool-1", "name": null, "status": "completed",
+            "content": [{"type":"text","text":"terminal says done"}]
+        })
+    );
+    assert_eq!(
+        one("agent_plan")["data"]["entries"],
+        json!([{"content":"fixture plan","status":"in_progress","priority":"high"}])
+    );
+    assert_eq!(
+        one("agent_plan_update")["data"],
+        json!({
+            "plan_id": "plan-1", "format": "items", "truncated": false,
+            "entries": [{"content":"identified step","status":"pending","priority":"low"}]
+        })
+    );
+    assert_eq!(
+        one("agent_plan_removed")["data"],
+        json!({"plan_id":"plan-1"})
+    );
+    assert_eq!(
+        one("available_commands")["data"],
+        json!({"commands":[{"name":"review","description":"Review changes","input_hint":"scope"}]})
+    );
+    assert_eq!(one("current_mode")["data"], json!({"mode_id":"plan-mode"}));
+    let reported = rows
+        .iter()
+        .find(|row| row["kind"] == "acp_config_options" && row["data"]["source"] == "update")
+        .expect("config option update is journaled");
+    assert_eq!(reported["data"]["options"][0]["selected"], "preset");
+    assert_eq!(
+        one("session_info")["data"],
+        json!({"title":"Fixture session"})
+    );
+    assert_eq!(
+        one("context_usage")["data"],
+        json!({"used":1200,"size":200000,"cost":{"amount":0.42,"currency":"USD"}})
+    );
+    assert_eq!(
+        one("notice")["data"],
+        json!({"severity":"warning","title":"Rate limited","description":"Retrying soon"})
+    );
+    assert_eq!(
+        one("compaction")["data"],
+        json!({"id":"c1","status":"in_progress"})
+    );
+    let summary = one("compaction_summary_delta");
+    assert_eq!(summary["text"], "summary so far");
+    assert_eq!(summary["data"], json!({"id":"c1"}));
+    assert_eq!(
+        one("subagent")["data"],
+        json!({"session_id":"child-1","title":"Helper"})
+    );
+    assert_eq!(
+        one("session_message")["data"],
+        json!({
+            "message_id": "m1", "sender_session_id": "child-1",
+            "content": [{"type":"text","text":"helper says hi"}]
+        })
+    );
+    let chunk = one("session_message_delta");
+    assert_eq!(chunk["text"], " and more");
+    assert_eq!(chunk["data"], json!({"message_id":"m1"}));
+    assert_eq!(
+        one("unhandled_update")["data"],
+        json!({"kind":"future_update","parsed":false})
+    );
+    assert_eq!(one("text_delta")["text"], "final answer");
+    assert_eq!(one("message")["text"], "final answer");
+}
+
+async fn usage_chat(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::Arc<ChatService>) {
+    let script = root.join("acp-agent.py");
+    fs::write(&script, ACP_FIXTURE).unwrap();
+    let (sessions, chats) = services(root).await;
+    chats.grant_full_access("acp-usage", root).await.unwrap();
+    let profile = serde_json::from_value(json!({
+        "id":"acp-usage","kind":"acp","executable":"/usr/bin/python3","cwd":root,
+        "options":{"acp_arguments":[script,"usage"],"timeout_seconds":10,
+                   "sandbox":{"mode":"full_access"}}
+    }))
+    .unwrap();
+    chats.create(profile).await.unwrap();
+    (sessions, chats)
+}
+
+async fn run_usage_turn(
+    root: &Path,
+    sessions: &SessionService,
+    chats: &ChatService,
+    turn: &str,
+    terminal: &str,
+) -> PathBuf {
+    let request = TurnRequest {
+        id: turn.into(),
+        text: "Work".into(),
+    };
+    chats.turn("acp-usage", request).await.unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+    let launch = PathBuf::from(terminals[terminal]["argv"][2].as_str().unwrap());
+    assert_eq!(run_wrapper(&launch).await.unwrap(), 0);
+    launch
+}
+
+#[tokio::test]
+async fn acp_chat_reports_the_latest_usage_without_replaying_the_journal() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = usage_chat(root.path()).await;
+    let usage = |chats: std::sync::Arc<ChatService>| async move {
+        let mut chat = serde_json::to_value(chats.status("acp-usage").await.unwrap()).unwrap();
+        // The report time is the wrapper's clock; only its presence is stable.
+        if let Some(reported) = chat["usage"].get_mut("reported_at_ms") {
+            assert!(reported.as_i64().unwrap() > 0);
+            *reported = Value::Null;
+        }
+        chat["usage"].take()
+    };
+    assert_eq!(usage(chats.clone()).await, Value::Null);
+
+    let mut previous = Value::Null;
+    for (index, (turn, used, amount)) in [("first", 1000, 0.25), ("second", 2000, 0.5)]
+        .into_iter()
+        .enumerate()
+    {
+        let terminal = format!("t{}", index + 1);
+        let launch = run_usage_turn(root.path(), &sessions, &chats, turn, &terminal).await;
+        // Until the controller looks again the chat keeps its earlier figures.
+        assert_eq!(usage(chats.clone()).await, previous);
+        fs::remove_file(launch.parent().unwrap().join("events.jsonl")).unwrap();
+
+        let expected = json!({
+            "turn_id": turn, "used": used, "size": 200000,
+            "cost": {"amount": amount, "currency": "USD"}, "reported_at_ms": null
+        });
+        // Read while the session is still live, then again once it is durable.
+        chats.tick().await.unwrap();
+        let live = chats.status("acp-usage").await.unwrap();
+        assert_eq!(live.turns[index].state, TurnState::Running);
+        assert_eq!(usage(chats.clone()).await, expected);
+        finish(root.path());
+        sessions.tick().await.unwrap();
+        chats.tick().await.unwrap();
+        let done = chats.status("acp-usage").await.unwrap();
+        assert_eq!(done.turns[index].state, TurnState::Completed);
+        assert_eq!(usage(chats.clone()).await, expected);
+        previous = expected;
+    }
+}
+
+#[tokio::test]
+async fn an_acp_turn_reports_its_step_and_shows_its_first_plan_and_its_pictures() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("acp-agent.py");
+    fs::write(&script, ACP_FIXTURE).unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let projects = ProjectService::open(sessions.store.clone(), root.path().join("state"))
+        .await
+        .unwrap();
+    projects
+        .register(RegisterProject {
+            id: "shows".into(),
+            name: "Shows".into(),
+            cwd: root.path().into(),
+        })
+        .await
+        .unwrap();
+    chats
+        .grant_full_access("acp-shows", root.path())
+        .await
+        .unwrap();
+    let profile = serde_json::from_value(json!({
+        "id":"acp-shows","kind":"acp","executable":"/usr/bin/python3","cwd":root.path(),
+        "options":{"acp_arguments":[script,"shows"],"timeout_seconds":10,
+                   "sandbox":{"mode":"full_access"}}
+    }))
+    .unwrap();
+    chats.create(profile).await.unwrap();
+    chats
+        .turn(
+            "acp-shows",
+            TurnRequest {
+                id: "draw".into(),
+                text: "Draw the page".into(),
+            },
+        )
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+    let launch = PathBuf::from(terminals["t1"]["argv"][2].as_str().unwrap());
+
+    assert_eq!(run_wrapper(&launch).await.unwrap(), 0);
+    chats.tick().await.unwrap();
+    finish(root.path());
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    chats.tick().await.unwrap();
+
+    let chat = chats.status("acp-shows").await.unwrap();
+    let page = ShowsService::new(sessions.store.clone(), projects)
+        .page(0)
+        .await
+        .unwrap();
+    let shows = serde_json::to_value(page).unwrap()["shows"].clone();
+    let png = [
+        &b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..],
+        &64u32.to_be_bytes(),
+        &32u32.to_be_bytes(),
+        &[8, 2, 0, 0, 0, 0, 0, 0, 0],
+    ]
+    .concat();
+    assert_eq!(chat.turns[0].state, TurnState::Completed);
+    assert_eq!(
+        chat.activity
+            .map(|activity| (activity.turn_id, activity.label)),
+        Some(("draw".to_owned(), "Check the page".to_owned()))
+    );
+    assert_eq!(shows.as_array().unwrap().len(), 4, "{shows}");
+    assert_eq!(
+        (
+            &shows[3]["kind"],
+            &shows[3]["caption"],
+            &shows[3]["progress"]["happened"]
+        ),
+        (
+            &json!("progress"),
+            &json!("A picture this goblin's agent made could not be kept"),
+            &json!(
+                "the agent sent a picture that is not a PNG or JPEG of a size the screen can show"
+            )
+        )
+    );
+    assert_eq!(
+        (
+            &shows[0]["origin"],
+            &shows[0]["kind"],
+            &shows[0]["caption"],
+            &shows[0]["in_chat"],
+            &shows[0]["progress"]
+        ),
+        (
+            &json!("progress"),
+            &json!("progress"),
+            &Value::Null,
+            &json!(false),
+            &json!({"steps_done":1,"steps_total":3,"happened":"Made a plan of 3 steps","next":"Draw the sign-in page"})
+        )
+    );
+    assert_eq!(
+        (&shows[1]["origin"], &shows[1]["kind"], &shows[1]["in_chat"]),
+        (&json!("picture"), &json!("picture"), &json!(true))
+    );
+    assert_eq!(
+        shows[1]["pictures"],
+        json!([{"sha256":hex::encode(Sha256::digest(&png)),"width":64,"height":32}])
+    );
+    assert_eq!(
+        (&shows[2]["pictures"][0]["width"], &shows[2]["in_chat"]),
+        (&json!(96), &json!(false))
+    );
+    assert!(
+        shows
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|show| show["goblin"] == chat.name.clone().unwrap().as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_picture_an_acp_agent_sent_that_cannot_be_kept_leaves_a_note_on_its_square() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("acp-agent.py");
+    fs::write(&script, ACP_FIXTURE).unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let projects = ProjectService::open(sessions.store.clone(), root.path().join("state"))
+        .await
+        .unwrap();
+    chats
+        .grant_full_access("acp-unregistered", root.path())
+        .await
+        .unwrap();
+    let profile = serde_json::from_value(json!({
+        "id":"acp-unregistered","kind":"acp","executable":"/usr/bin/python3","cwd":root.path(),
+        "options":{"acp_arguments":[script,"shows"],"timeout_seconds":10,
+                   "sandbox":{"mode":"full_access"}}
+    }))
+    .unwrap();
+    chats.create(profile).await.unwrap();
+    chats
+        .turn(
+            "acp-unregistered",
+            TurnRequest {
+                id: "draw".into(),
+                text: "Draw the page".into(),
+            },
+        )
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+    let launch = PathBuf::from(terminals["t1"]["argv"][2].as_str().unwrap());
+
+    assert_eq!(run_wrapper(&launch).await.unwrap(), 0);
+    chats.tick().await.unwrap();
+    finish(root.path());
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    chats.tick().await.unwrap();
+
+    let page = ShowsService::new(sessions.store.clone(), projects)
+        .page(0)
+        .await
+        .unwrap();
+    let shows = serde_json::to_value(page).unwrap()["shows"].clone();
+    let notes: Vec<(&str, &str, &str, &str, bool)> = shows
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|show| {
+            (
+                show["origin"].as_str().unwrap(),
+                show["kind"].as_str().unwrap(),
+                show["caption"].as_str().unwrap(),
+                show["progress"]["happened"].as_str().unwrap(),
+                show["pictures"].as_array().unwrap().is_empty(),
+            )
+        })
+        .collect();
+    let unregistered =
+        "this goblin's project is not registered, so its pictures have no place to be kept";
+    let not_a_picture =
+        "the agent sent a picture that is not a PNG or JPEG of a size the screen can show";
+    let note = "A picture this goblin's agent made could not be kept";
+    assert_eq!(
+        notes,
+        [
+            ("picture", "progress", note, unregistered, true),
+            ("picture", "progress", note, unregistered, true),
+            ("picture", "progress", note, not_a_picture, true),
+        ]
+    );
+    assert_eq!(shows[0]["origin"], "progress");
+}
+
+#[tokio::test]
+async fn a_usage_report_for_another_turn_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = usage_chat(root.path()).await;
+    let launch = run_usage_turn(root.path(), &sessions, &chats, "first", "t1").await;
+    write_json(
+        &launch.parent().unwrap().join("usage.json"),
+        &json!({"turn_id":"other","used":1,"size":2,"reported_at_ms":1}),
+    )
+    .unwrap();
+    chats.tick().await.unwrap();
+    let chat = chats.status("acp-usage").await.unwrap();
+    assert!(chat.usage.is_none());
+    assert_eq!(chat.turns[0].state, TurnState::Uncertain);
+    assert!(
+        chat.turns[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("usage report belongs to another turn")
+    );
+}
+
+#[tokio::test]
+async fn acp_confirms_model_and_effort_before_new_and_resumed_prompts() {
+    for (mode, resume) in [("config-new", false), ("config-resume", true)] {
+        let (root, path) = acp_fixture(mode, resume).await;
+        assert_eq!(result(&path)["state"], "completed");
+        assert_eq!(
+            fs::read_to_string(root.path().join("submitted")).unwrap(),
+            mode
+        );
+        assert!(events(&path).contains("\"kind\":\"configuration\""));
+    }
+    for mode in ["config-missing", "config-mismatch"] {
+        let (root, path) = acp_fixture(mode, false).await;
+        assert_eq!(result(&path)["state"], "failed");
+        assert_eq!(result(&path)["provider_session_id"], "saved-acp");
+        assert!(!root.path().join("submitted").exists());
+    }
+}
+
+#[tokio::test]
+async fn restricted_acp_rejects_a_writable_or_full_access_sandbox_before_launch() {
+    for mode in ["full_access", "project_write"] {
         let root = tempfile::tempdir().unwrap();
         let path = descriptor(root.path(), "acp", json!({}));
         modify(&path, |value| {
@@ -1108,6 +1824,131 @@ async fn acp_distinguishes_rejected_resume_confirmed_cancel_and_lost_reply() {
         "disconnect"
     );
     assert!(run_wrapper(&disconnected).await.is_err());
+}
+
+fn failure_events(path: &Path) -> Vec<Value> {
+    events(path)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["kind"] == "agent_failure")
+        .collect()
+}
+
+#[tokio::test]
+async fn acp_journals_a_refusal_for_want_of_sign_in_in_the_agents_own_words() {
+    let (_root, path) = acp_fixture("auth-required", false).await;
+
+    let failures = failure_events(&path);
+    let receipt = result(&path);
+
+    assert_eq!(receipt["state"], "failed");
+    assert_eq!(failures.len(), 1);
+    let failure = &failures[0]["data"];
+    assert_eq!(failure["category"], "not_signed_in");
+    assert_eq!(failure["retry_at_ms"], Value::Null);
+    let words = failure["message"].as_str().unwrap();
+    assert!(words.contains("Run the fixture login first"), "{words}");
+    // A credential-looking value in the agent's words is never written down.
+    assert!(!events(&path).contains("sk-fixture-secret"));
+    let shown = receipt["error"].as_str().unwrap();
+    assert!(shown.starts_with("The agent is not signed in: "), "{shown}");
+    assert!(!shown.contains("sk-fixture-secret"));
+    let kept: Value =
+        serde_json::from_slice(&fs::read(path.parent().unwrap().join("failure.json")).unwrap())
+            .unwrap();
+    assert_eq!(kept["turn_id"], "t1");
+    assert_eq!(kept["category"], "not_signed_in");
+}
+
+#[tokio::test]
+async fn acp_journals_a_usage_limit_with_the_time_the_provider_stated() {
+    let (root, path) = acp_fixture("limit", false).await;
+
+    let failures = failure_events(&path);
+    let receipt = result(&path);
+
+    // The agent answered the prompt with an error: an outcome, not a lost reply.
+    assert_eq!(receipt["state"], "failed");
+    assert!(root.path().join("submitted").exists());
+    assert_eq!(failures.len(), 1);
+    let failure = &failures[0];
+    assert_eq!(failure["data"]["category"], "usage_limit");
+    let wait = failure["data"]["retry_at_ms"].as_i64().unwrap()
+        - failure["created_at_ms"].as_i64().unwrap();
+    assert!((7_490_000..=7_500_000).contains(&wait), "{wait}");
+    let shown = receipt["error"].as_str().unwrap();
+    assert!(
+        shown.contains("usage limit") && shown.contains("Try again in 2 hours 5 minutes"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn acp_says_so_when_the_agents_program_is_missing_or_it_stops_mid_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let missing = descriptor(root.path(), "acp", json!({}));
+    modify(&missing, |value| {
+        value["executable"] = json!("/nonexistent/goblins-fixture-agent");
+    });
+    run_wrapper(&missing).await.unwrap();
+    let (_root, stopped) = acp_fixture("disconnect", false).await;
+
+    let not_installed = failure_events(&missing);
+    let crashed = failure_events(&stopped);
+
+    assert_eq!(result(&missing)["state"], "failed");
+    assert_eq!(not_installed.len(), 1);
+    assert_eq!(not_installed[0]["data"]["category"], "not_installed");
+    // A reply that never came leaves the turn uncertain, and says the agent stopped.
+    assert_eq!(result(&stopped)["state"], "uncertain");
+    assert_eq!(crashed.len(), 1);
+    assert_eq!(crashed[0]["data"]["category"], "crashed");
+}
+
+#[tokio::test]
+async fn acp_journals_no_failure_for_a_turn_that_completed_or_was_cancelled() {
+    for mode in ["new", "cancel"] {
+        let (_root, path) = acp_fixture(mode, false).await;
+
+        assert!(failure_events(&path).is_empty(), "{mode}");
+        assert!(!path.parent().unwrap().join("failure.json").exists());
+    }
+}
+
+#[tokio::test]
+async fn acp_says_so_when_a_turn_ends_without_an_answer() {
+    let (_root, path) = acp_fixture("banner", false).await;
+
+    let failures = failure_events(&path);
+    let receipt = result(&path);
+    let journal: Vec<Value> = events(&path)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+
+    // The agent's own completion signal stands; what is missing is said beside it.
+    assert_eq!(receipt["state"], "completed");
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0]["data"]["category"], "no_answer");
+    // What the agent sent before it had the prompt is not an answer to it.
+    assert!(journal.iter().all(|event| event["kind"] != "message"));
+    let kept: Value =
+        serde_json::from_slice(&fs::read(path.parent().unwrap().join("failure.json")).unwrap())
+            .unwrap();
+    assert_eq!(kept["category"], "no_answer");
+}
+
+#[tokio::test]
+async fn acp_keeps_what_the_agent_says_right_after_its_session_reply_every_time() {
+    for _ in 0..10 {
+        let (_root, path) = acp_fixture("greeting", false).await;
+
+        let journal = events(&path);
+
+        assert_eq!(result(&path)["state"], "completed");
+        assert!(journal.contains("hello after setup"), "{journal}");
+        assert!(failure_events(&path).is_empty(), "{journal}");
+    }
 }
 
 const PI_RPC_FIXTURE: &str = r#"#!/usr/bin/python3
@@ -1160,8 +2001,13 @@ async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect()
             fs::write(root.path().join("disconnect"), "").unwrap();
         }
         let (sessions, chats) = services(root.path()).await;
+        chats
+            .grant_full_access("pi-live", root.path())
+            .await
+            .unwrap();
         let profile = serde_json::from_value(json!({"id":"pi-live","kind":"pi","executable":pi,
-            "cwd":root.path(), "options":{"pi_rpc":true,"timeout_seconds":10}}))
+            "cwd":root.path(), "options":{"pi_rpc":true,"timeout_seconds":10,
+            "sandbox":{"mode":"full_access"}}}))
         .unwrap();
         chats.create(profile).await.unwrap();
         chats
@@ -1249,4 +2095,179 @@ async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect()
             1
         );
     }
+}
+
+#[tokio::test]
+async fn every_goblin_keeps_its_name_across_a_restart_even_past_the_end_of_the_list() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let names = goblin_names();
+    let mut created = Vec::new();
+    for number in 0..names.len() + 2 {
+        let id = format!("goblin-{number}");
+        let chat = create_goblin(&chats, root.path(), &id).await;
+        created.push((id, chat.name.unwrap()));
+    }
+
+    let again = create_goblin(&chats, root.path(), "goblin-0").await;
+    drop(chats);
+    drop(sessions);
+    let (_sessions, chats) = services(root.path()).await;
+    let restored: Vec<_> = chats
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|chat| (chat.id, chat.name.unwrap()))
+        .collect();
+
+    let (within, beyond) = created.split_at(names.len());
+    let distinct: BTreeSet<_> = within.iter().map(|(_, name)| name).collect();
+    assert_eq!(distinct.len(), names.len());
+    for (id, name) in beyond {
+        assert_eq!(name, choose_goblin_name(names, id, &BTreeSet::new()));
+    }
+    assert_eq!(again.name.as_ref(), Some(&created[0].1));
+    assert_eq!(restored, created);
+}
+
+#[tokio::test]
+async fn an_old_goblin_holds_its_name_while_it_has_open_work_or_its_last_turn_failed() {
+    let root = tempfile::tempdir().unwrap();
+    let (_sessions, chats) = completed_chat(root.path()).await;
+    let name = chats.status("chat-one").await.unwrap().name.unwrap();
+    let database = rusqlite::Connection::open(root.path().join("state/state.sqlite3")).unwrap();
+    let mut probes = (0..)
+        .map(|number| format!("probe-{number}"))
+        .filter(|id| choose_goblin_name(goblin_names(), id, &BTreeSet::new()) == name);
+    let pending = json!({"record":{"state":"pending"}}).to_string();
+    let open = json!({"record":{"state":"running","updated_at_ms":0}}).to_string();
+
+    for (case, turn_state, work, is_held) in [
+        ("a completed last turn", "completed", None, false),
+        ("a failed last turn", "failed", None, true),
+        ("a running turn", "running", None, true),
+        ("a cancelled last turn", "cancelled", None, false),
+        (
+            "a message waiting in its queue",
+            "completed",
+            Some(("harness_message_queue_v1", &pending)),
+            true,
+        ),
+        (
+            "an open takeover",
+            "completed",
+            Some(("harness_takeovers", &open)),
+            true,
+        ),
+    ] {
+        database
+            .execute_batch(&format!(
+                "DELETE FROM harness_message_queue_v1; DELETE FROM harness_takeovers;
+                 UPDATE harness_chats SET stored=json_set(stored,'$.updated_at_ms',0);
+                 UPDATE harness_turns SET stored=json_set(stored,'$.record.state','{turn_state}');"
+            ))
+            .unwrap();
+        if let Some((table, stored)) = work {
+            database
+                .execute(
+                    &format!(
+                        "INSERT INTO {table}(chat_id,id,ordinal,stored) VALUES('chat-one','work',0,?1)"
+                    ),
+                    [stored],
+                )
+                .unwrap();
+        }
+
+        let probe = create_goblin(&chats, root.path(), &probes.next().unwrap()).await;
+
+        assert_eq!(probe.name.as_ref() != Some(&name), is_held, "{case}");
+    }
+}
+const STEPS_A_DEEPER_INDEX_CAN_ADD: u64 = 256;
+
+async fn steps_to_create_a_goblin_after(finished: usize) -> u64 {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let mut database = rusqlite::Connection::open(root.path().join("state/state.sqlite3")).unwrap();
+    let history = database.transaction().unwrap();
+    for number in 0..finished {
+        let id = format!("finished-{number}");
+        let chat = json!({"name":"Pip","created_at_ms":number,"updated_at_ms":0});
+        let turn = json!({"record":{"state":"completed","updated_at_ms":0}});
+        history
+            .execute(
+                "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
+                rusqlite::params![id, chat.to_string()],
+            )
+            .unwrap();
+        history
+            .execute(
+                "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES(?1,'turn',0,?2)",
+                rusqlite::params![id, turn.to_string()],
+            )
+            .unwrap();
+    }
+    history.commit().unwrap();
+    create_goblin(&chats, root.path(), "warm").await;
+
+    let before = sessions.store.steps();
+    create_goblin(&chats, root.path(), "measured").await;
+    sessions.store.steps() - before
+}
+
+#[tokio::test]
+async fn a_tick_rewrites_no_turn_that_did_not_change() {
+    for (case, is_receipt_for_another_turn, settled_state) in [
+        ("a running turn", false, TurnState::Running),
+        (
+            "an uncertain turn whose receipt names another turn",
+            true,
+            TurnState::Uncertain,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (sessions, chats) = services(root.path()).await;
+        create(&chats, root.path()).await;
+        let request = TurnRequest {
+            id: "first".into(),
+            text: "Work".into(),
+        };
+        chats.turn("chat-one", request).await.unwrap();
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+        if is_receipt_for_another_turn {
+            let terminals: Value =
+                serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap())
+                    .unwrap();
+            let launch = PathBuf::from(terminals["t1"]["argv"][2].as_str().unwrap());
+            write_json(
+                &launch.with_file_name("result.json"),
+                &json!({"version":1,"turn_id":"another","state":"completed","provider_session_id":null,"exit_code":0,"error":null}),
+            )
+            .unwrap();
+            finish(root.path());
+            sessions.tick().await.unwrap();
+        }
+        chats.tick().await.unwrap();
+        let settled = chats.status("chat-one").await.unwrap().turns.remove(0);
+
+        let before = sessions.store.rows_written();
+        chats.tick().await.unwrap();
+        let written = sessions.store.rows_written() - before;
+
+        assert_eq!(settled.state, settled_state, "{case}");
+        assert_eq!(written, 0, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn creating_a_goblin_reads_the_goblins_in_play_not_every_finished_session() {
+    let few = steps_to_create_a_goblin_after(100).await;
+    let many = steps_to_create_a_goblin_after(2_000).await;
+
+    assert!(
+        many <= few + STEPS_A_DEEPER_INDEX_CAN_ADD,
+        "SQLite steps to create a goblin after 100 and 2000 finished sessions: {few}, {many}"
+    );
 }

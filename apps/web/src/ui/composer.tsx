@@ -1,0 +1,279 @@
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { DictationPhase } from "../dictation";
+import { escapeAction, isSendNowKey } from "./composer-keys";
+import { isModeShortcut, type ComposerMode } from "./composer-mode";
+import { insertMention, mentionAt, mentionItems, type MentionToken } from "./file-mentions";
+import { GlyphKey } from "./glyph-key";
+import { goblinMentionItems, type MentionGoblin } from "./goblin-mentions";
+import { recall, type RecallWalk } from "./history-recall";
+import { IconButton } from "./icon-button";
+import { joinClasses } from "./join-classes";
+import { Keycap } from "./keycap";
+import type { Loadable } from "./loadable";
+import { MentionMenu } from "./mention-menu";
+import { ModeButton } from "./mode-button";
+import { SEND_KEY_LABELS, sendKeyKind } from "./send-key-kind";
+import { SlashMenu, type SlashItem } from "./slash-menu";
+
+export type ComposerSlash = { items: readonly SlashItem[]; onPick: (id: string) => void };
+export type ComposerMention = { files: Loadable<readonly string[]>; goblins: readonly MentionGoblin[]; onRetry: () => void };
+
+type OpenMenu =
+  | { kind: "slash"; items: readonly SlashItem[] }
+  | { kind: "mention"; goblins: readonly SlashItem[]; files: readonly SlashItem[]; items: readonly SlashItem[]; token: MentionToken; mention: ComposerMention };
+
+function mentionMenu(mention: ComposerMention, token: MentionToken): OpenMenu {
+  const goblins = goblinMentionItems(mention.goblins, token.query);
+  const files = mention.files.status === "ready" ? mentionItems(mention.files.data, token.query) : [];
+  return { kind: "mention", goblins, files, items: [...goblins, ...files], token, mention };
+}
+
+type ComposerProps = {
+  variant: "hero" | "dock";
+  mode: ComposerMode;
+  draft: string;
+  placeholder: string;
+  canSend?: boolean;
+  slash?: ComposerSlash;
+  mention?: ComposerMention;
+  history?: readonly string[];
+  onDraftChange: (draft: string) => void;
+  onModeSwitch?: () => void;
+  onAttach?: () => void;
+  onDictate?: () => void;
+  dictationPhase?: DictationPhase;
+  onSend: () => void;
+  onSendNow?: () => void;
+  onStop?: () => void;
+  onDismiss?: () => void;
+};
+
+const NO_HISTORY: readonly string[] = [];
+
+const DOCK_EDGES: Readonly<Record<ComposerMode, string>> = {
+  checking: "border-edge",
+  ask: "border-edge",
+  away: "border-waiting",
+  saving: "border-edge",
+  unreadable: "border-danger",
+  unknown: "border-edge",
+};
+
+const HERO_EDGES: Readonly<Record<ComposerMode, string>> = {
+  checking: "border-edge bg-surface",
+  ask: "composer-hero",
+  away: "composer-hero-away",
+  saving: "border-edge bg-surface",
+  unreadable: "border-danger bg-surface",
+  unknown: "border-edge bg-surface",
+};
+
+const hasModifier = (event: KeyboardEvent) => event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
+
+export function Composer({
+  variant,
+  mode,
+  draft,
+  placeholder,
+  canSend = true,
+  slash,
+  mention,
+  history = NO_HISTORY,
+  onDraftChange,
+  onModeSwitch,
+  onAttach,
+  onDictate,
+  dictationPhase = "idle",
+  onSend,
+  onSendNow,
+  onStop,
+  onDismiss,
+}: ComposerProps) {
+  const menuId = useId();
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const caretAfterDraft = useRef<number | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [caret, setCaret] = useState(draft.length);
+  const [walk, setWalk] = useState<RecallWalk | null>(null);
+  const [draftWithMenuClosed, setDraftWithMenuClosed] = useState<string | null>(null);
+
+  useLayoutEffect(() => {
+    const placed = caretAfterDraft.current;
+    if (placed === null) return;
+    caretAfterDraft.current = null;
+    fieldRef.current?.setSelectionRange(placed, placed);
+  }, [draft]);
+
+  const token = mention ? mentionAt(draft, caret) : null;
+  const slashItems = slash?.items ?? [];
+  const isShowingRecalled = walk?.shown === draft;
+  const menu: OpenMenu | null =
+    draft === draftWithMenuClosed || isShowingRecalled
+      ? null
+      : slashItems.length > 0
+        ? { kind: "slash", items: slashItems }
+        : token && mention
+          ? mentionMenu(mention, token)
+          : null;
+  const menuItems = menu?.items ?? [];
+  const goblinsMenuId = `${menuId}-goblins`;
+  const listIds = menu?.kind === "mention" ? [menu.goblins.length > 0 && goblinsMenuId, menu.files.length > 0 && menuId] : [menuItems.length > 0 && menuId];
+  const controlledIds = listIds.filter((listId) => listId !== false).join(" ");
+  const active = menuItems.at(Math.min(activeIndex, menuItems.length - 1));
+  const isHero = variant === "hero";
+  const keyKind = sendKeyKind(draft, onStop !== undefined, onSendNow !== undefined);
+  const isListening = dictationPhase === "starting" || dictationPhase === "listening";
+  const dictate = (isLarge: boolean) => (
+    <IconButton
+      isLarge={isLarge}
+      isStrong
+      icon={isListening ? "stop-circle" : "mic"}
+      label="Dictate"
+      aria-pressed={isListening}
+      disabled={!onDictate || dictationPhase === "transcribing"}
+      onClick={onDictate}
+    />
+  );
+
+  const pick = (id: string) => {
+    setActiveIndex(0);
+    if (menu?.kind !== "mention") {
+      slash?.onPick(id);
+      return;
+    }
+    const placed = insertMention(draft, menu.token, menu.goblins.find((goblin) => goblin.id === id)?.name ?? id);
+    caretAfterDraft.current = placed.caret;
+    setCaret(placed.caret);
+    onDraftChange(placed.text);
+  };
+  const handleMenuKey = (event: KeyboardEvent<HTMLTextAreaElement>, chosen: SlashItem): boolean => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActiveIndex((menuItems.indexOf(chosen) + step + menuItems.length) % menuItems.length);
+    } else if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
+      pick(chosen.id);
+    } else {
+      return false;
+    }
+    return true;
+  };
+  const recallMessage = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    const field = event.currentTarget;
+    const step = recall(history, walk, draft, { start: field.selectionStart, end: field.selectionEnd }, event.key === "ArrowUp" ? "older" : "newer");
+    if (!step) return;
+    event.preventDefault();
+    setWalk(step.walk);
+    setCaret(step.draft.length);
+    onDraftChange(step.draft);
+  };
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      const action = escapeAction({ isMenuOpen: menu !== null, canDismiss: onDismiss !== undefined, canStop: onStop !== undefined });
+      if (action === "none") return;
+      event.preventDefault();
+      if (action === "close-menu") setDraftWithMenuClosed(draft);
+      if (action === "dismiss") onDismiss?.();
+      if (action === "stop") onStop?.();
+    } else if (active && handleMenuKey(event, active)) {
+      event.preventDefault();
+    } else if (isModeShortcut(event)) {
+      event.preventDefault();
+      onModeSwitch?.();
+    } else if (isSendNowKey(event) && onSendNow) {
+      event.preventDefault();
+      onSendNow();
+    } else if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (canSend) onSend();
+    } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !hasModifier(event) && !menu) {
+      recallMessage(event);
+    }
+  };
+  const field = (
+    <textarea
+      ref={fieldRef}
+      aria-label={placeholder}
+      aria-controls={controlledIds || undefined}
+      aria-expanded={slash || mention ? menu !== null : undefined}
+      aria-keyshortcuts={onSendNow ? "Control+Enter Meta+Enter" : undefined}
+      value={draft}
+      placeholder={placeholder}
+      rows={1}
+      onChange={(event) => {
+        setActiveIndex(0);
+        setCaret(event.target.selectionStart);
+        onDraftChange(event.target.value);
+      }}
+      onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+      onKeyDown={handleKeyDown}
+      className={joinClasses(
+        "block field-sizing-content max-h-portrait-hero w-full resize-none bg-transparent p-1 text-text outline-none placeholder:text-muted",
+        isHero ? "min-h-composer-input text-lg" : "flex-1 text-md",
+      )}
+    />
+  );
+  const menuPanel = menu && (
+    <div className="absolute inset-x-0 bottom-full z-10 mb-2">
+      {menu.kind === "slash" ? (
+        <SlashMenu id={menuId} items={menu.items} activeId={active?.id ?? ""} onPick={pick} />
+      ) : (
+        <MentionMenu
+          id={menuId}
+          goblinsId={goblinsMenuId}
+          files={menu.mention.files}
+          goblins={menu.goblins}
+          items={menu.files}
+          activeId={active?.id ?? ""}
+          onPick={pick}
+          onRetry={menu.mention.onRetry}
+        />
+      )}
+    </div>
+  );
+
+  if (!isHero) {
+    return (
+      <div
+        data-mode={mode}
+        className={joinClasses("relative flex items-center gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}
+      >
+        {menuPanel}
+        <IconButton isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
+        {field}
+        {dictate(false)}
+        {keyKind === "now" ? (
+          <GlyphKey data-feature="send-now" glyph="now" label={SEND_KEY_LABELS.now} onClick={onSendNow} />
+        ) : (
+          <GlyphKey glyph={keyKind} label={SEND_KEY_LABELS[keyKind]} disabled={keyKind === "send" && !canSend} onClick={keyKind === "stop" ? onStop : onSend} />
+        )}
+      </div>
+    );
+  }
+
+  const isHeroSendNow = keyKind === "now";
+  return (
+    <div
+      data-mode={mode}
+      className={joinClasses(
+        "relative grid w-composer max-w-full gap-2 rounded-surface border-2 px-4 pt-4 pb-3",
+        HERO_EDGES[mode],
+      )}
+    >
+      {menuPanel}
+      {field}
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2">
+          <IconButton isLarge isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
+          <ModeButton isLarge mode={mode} onClick={onModeSwitch} />
+        </span>
+        <span className="flex flex-none items-center gap-2">
+          {dictate(true)}
+          <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
+            {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
+          </Keycap>
+        </span>
+      </div>
+    </div>
+  );
+}

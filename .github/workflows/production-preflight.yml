@@ -1,0 +1,27 @@
+name: Production checklist preflight
+
+# Read-only. This workflow receives no signing credentials, cannot create a
+# release, and cannot certify live-provider or physical-device evidence.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checklist:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify preflight behavior
+        run: python3 -m unittest discover -s scripts -p 'test_production_preflight.py'
+      - name: Require frozen main revision and complete checklist
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/production-preflight.py --require-complete

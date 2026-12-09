@@ -169,3 +169,79 @@ async fn committed_snapshot_is_opt_in_scoped_stale_aware_and_removable() {
         1
     );
 }
+
+#[tokio::test]
+async fn live_hybrid_search_keeps_semantic_hits_when_keyword_results_are_full() {
+    if std::env::var("GOBLINS_TEST_EMBEDDING").as_deref() != Ok("1") {
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("alpha");
+    repo(&root, "initial");
+    for position in 0..20 {
+        fs::write(
+            root.join(format!("glossary-{position:02}.md")),
+            "A gardening worksheet explains watering, compost and pruning. The archive tags are electric automobile.",
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("vehicles.md"),
+        "A battery-powered car uses rechargeable cells to run a motor that drives the vehicle. Drivers can use charging stations instead of buying gasoline.",
+    )
+    .unwrap();
+    git(&root, &["add", "--", "."]);
+    git(&root, &["commit", "-m", "add retrieval corpus"]);
+
+    let state = StateStore::open(temp.path().join("state.sqlite3")).unwrap();
+    let projects = ProjectService::open(state, temp.path().join("state"))
+        .await
+        .unwrap();
+    projects
+        .register(RegisterProject {
+            id: "alpha".into(),
+            name: "alpha".into(),
+            cwd: root,
+        })
+        .await
+        .unwrap();
+    let snapshot = projects.refresh_repository_index("alpha").await.unwrap();
+    let semantic = projects.refresh_semantic_index("alpha").await.unwrap();
+    assert_eq!(semantic.head, snapshot.head);
+    assert_eq!(
+        semantic.model,
+        std::env::var("GOBLINS_EMBED_MODEL").unwrap()
+    );
+    assert_eq!(
+        semantic.model_digest,
+        std::env::var("GOBLINS_EMBED_DIGEST").unwrap(),
+    );
+    assert!(semantic.dimension > 0);
+
+    let query = "electric automobile";
+    let lexical = projects
+        .search_repository_index("alpha", query)
+        .await
+        .unwrap();
+    assert_eq!(lexical.hits.len(), 20);
+    assert!(
+        lexical
+            .hits
+            .iter()
+            .all(|hit| hit.path.starts_with("glossary-"))
+    );
+
+    let hybrid = projects
+        .hybrid_repository_search("alpha", query)
+        .await
+        .unwrap();
+    assert!(!hybrid.stale);
+    assert_eq!(hybrid.current_head, snapshot.head);
+    assert_eq!(hybrid.hits.len(), 20);
+    assert_eq!(
+        hybrid.hits.first().unwrap().path,
+        lexical.hits.first().unwrap().path
+    );
+    assert!(hybrid.hits.iter().any(|hit| hit.path == "vehicles.md"));
+}

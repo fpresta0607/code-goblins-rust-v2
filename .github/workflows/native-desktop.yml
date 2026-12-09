@@ -1,0 +1,340 @@
+name: Native desktop candidate qualification
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/**'
+      - 'apps/web/**'
+      - 'crates/**'
+      - 'Cargo.*'
+      - 'scripts/native-desktop-smoke.sh'
+      - 'scripts/native-desktop-smoke-macos.sh'
+      - 'scripts/macos-window.swift'
+      - 'scripts/mark-msi-program.py'
+      - '.github/workflows/native-desktop.yml'
+      - '.github/workflows/check-windows-installer-content.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            bundle: deb
+          - os: macos-15
+            bundle: dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Linux webview build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf xvfb imagemagick openbox xdotool x11-utils dbus-x11
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          rustup override set 1.95.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build existing engine and UI
+        run: |
+          npm --prefix apps/web ci --include=dev
+          npm --prefix apps/web run build
+          cargo build --locked --release -p goblinsd
+          mkdir -p apps/desktop/src-tauri/runtime/web
+          cp target/release/goblinsd apps/desktop/src-tauri/runtime/goblinsd
+          cp -R apps/web/dist/. apps/desktop/src-tauri/runtime/web/
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+          cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
+          cp apps/web/NOTICE.md apps/desktop/src-tauri/runtime/NOTICE.md
+          cp apps/web/src/assets/pixelify-sans-OFL.txt apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt apps/desktop/src-tauri/runtime/
+      - name: Install pinned Tauri CLI and prepare native icons
+        working-directory: apps/desktop
+        run: |
+          cargo install tauri-cli --version 2.13.0 --locked
+          cargo tauri icon ../web/src/assets/goblin-app.png
+      - name: Resolve candidate desktop lock
+        working-directory: apps/desktop/src-tauri
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          sha256sum Cargo.lock 2>/dev/null || shasum -a 256 Cargo.lock
+          # Public dependency inventory only. Capture once for committing the lock.
+          printf 'GOBLINS_NATIVE_LOCK_BEGIN\\n'
+          cat Cargo.lock
+          printf 'GOBLINS_NATIVE_LOCK_END\\n'
+      - name: Retain candidate lock for reproducibility review
+        uses: actions/upload-artifact@v4
+        with:
+          name: goblins-native-lock-${{ matrix.os }}-${{ github.sha }}
+          path: apps/desktop/src-tauri/Cargo.lock
+          if-no-files-found: error
+          retention-days: 30
+      - name: Run locked native shell tests
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Bundle development desktop
+        working-directory: apps/desktop
+        run: cargo tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
+      - name: Linux install and visible native WebView smoke
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find apps/desktop/src-tauri/target/release/bundle -name '*.deb' -type f -print)"
+          test -f "$package"
+          sudo dpkg -i "$package"
+          mkdir -m 700 "$RUNNER_TEMP/goblins-native-state"
+          export GOBLINS_STATE_DIR="$RUNNER_TEMP/goblins-native-state"
+          export SCREENSHOT="$RUNNER_TEMP/goblins-native-offline.png"
+          export GOBLINS_TEST_RUNTIME="/usr/lib/Code Goblins/runtime"
+          mkdir -p "$RUNNER_TEMP/native-herdr"
+          curl --fail --silent --show-error --location --max-time 60 \
+            https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz \
+            -o "$RUNNER_TEMP/native-herdr/herdr.tar.gz"
+          (cd "$RUNNER_TEMP/native-herdr" && printf '%s\n' 'c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  herdr.tar.gz' | sha256sum --check)
+          tar -xzf "$RUNNER_TEMP/native-herdr/herdr.tar.gz" -C "$RUNNER_TEMP/native-herdr" herdr-core
+          export GOBLINS_TEST_HERDR="$RUNNER_TEMP/native-herdr/herdr-core"
+          "$GOBLINS_TEST_HERDR" --version
+          # Use software rendering for the isolated test display, not as a
+          # production runtime default. Capture the actual mapped window.
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" bash scripts/native-desktop-smoke.sh
+      - name: macOS mount native package and inspect bundled runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find apps/desktop/src-tauri/target/release/bundle -name '*.dmg' -type f -print)"
+          test -f "$package"
+          mount="$RUNNER_TEMP/goblins-dmg"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$package"
+          trap 'hdiutil detach "$mount" || true' EXIT
+          app="$mount/Code Goblins.app"
+          test -x "$app/Contents/MacOS/goblins-desktop"
+          test -x "$app/Contents/Resources/runtime/goblinsd"
+          test -s "$app/Contents/Resources/runtime/web/index.html"
+          "$app/Contents/Resources/runtime/goblinsd" --version
+          file "$app/Contents/MacOS/goblins-desktop"
+          file "$app/Contents/Resources/runtime/goblinsd"
+          echo "Mounted development DMG, verified runtime and Home assets. No notarization or physical-device claim."
+      - name: macOS launch from the dmg without Herdr, its window title and a picture
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          package="$(find apps/desktop/src-tauri/target/release/bundle -name '*.dmg' -type f -print)"
+          test -f "$package"
+          SCREENSHOT="$RUNNER_TEMP/goblins-native-offline.png" bash scripts/native-desktop-smoke-macos.sh "$package"
+      - name: Keep the macOS launch evidence when the launch check fails
+        if: failure() && runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goblins-macos-launch-failure-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/goblins-native-offline.png
+            ${{ runner.temp }}/goblins-macos-failure-screen.png
+            ${{ runner.temp }}/goblins-macos-shell.log
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Record qualification scope
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/native-evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/native-evidence/SOURCE_COMMIT"
+          uname -a > "$RUNNER_TEMP/native-evidence/PLATFORM"
+          cp apps/desktop/src-tauri/Cargo.lock "$RUNNER_TEMP/native-evidence/Cargo.lock"
+          printf '%s\n' 'Development bundle only; no production signing, physical-device, authenticated-provider, or full lifecycle qualification.' > "$RUNNER_TEMP/native-evidence/QUALIFICATION.txt"
+          if [ -f "$RUNNER_TEMP/goblins-native-offline.png" ]; then cp "$RUNNER_TEMP"/goblins-native-offline*.png "$RUNNER_TEMP/native-evidence/"; fi
+      - name: Upload native candidate and exact lock/evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: goblins-native-preview-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/**/*.deb
+            apps/desktop/src-tauri/target/release/bundle/**/*.dmg
+            ${{ runner.temp }}/native-evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  # A hosted Windows runner is not relied on for WSL2. This job proves that the
+  # shell builds for Windows and that the logic which reads wsl.exe output is
+  # right for recorded output. It starts no engine and builds no installer.
+  windows-shell:
+    name: Windows shell build and recorded-output tests (no WSL2, no installer)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy
+          rustup override set 1.95.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare what the build embeds (offline page assets, icons, a runtime folder with no engine)
+        run: |
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+          mkdir -p apps/desktop/src-tauri/runtime
+          cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
+          cd apps/desktop
+          npx --yes @tauri-apps/cli@2.13.0 icon ../web/src/assets/goblin-app.png
+      - name: Resolve candidate desktop lock
+        working-directory: apps/desktop/src-tauri
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          sha256sum Cargo.lock
+      - name: Build the Windows shell (build only, no installer bundle, no code signing)
+        working-directory: apps/desktop/src-tauri
+        run: cargo build --locked
+      - name: Test the WSL logic against recorded output (no WSL2 here, no live engine start)
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+
+  windows-installer:
+    name: Windows MSI build, unsigned, for the installer content check
+    runs-on: windows-2022
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.placed.outputs.version }}
+      msi_version: ${{ steps.placed.outputs.msi_version }}
+      archive: ${{ steps.placed.outputs.archive }}
+      program_sha256: ${{ steps.placed.outputs.program_sha256 }}
+      archive_sha256: ${{ steps.placed.outputs.archive_sha256 }}
+      manifest_sha256: ${{ steps.placed.outputs.manifest_sha256 }}
+      signature_sha256: ${{ steps.placed.outputs.signature_sha256 }}
+      license_sha256: ${{ steps.placed.outputs.license_sha256 }}
+      install_script_sha256: ${{ steps.placed.outputs.install_script_sha256 }}
+      manifest_script_sha256: ${{ steps.placed.outputs.manifest_script_sha256 }}
+      release_key_sha256: ${{ steps.placed.outputs.release_key_sha256 }}
+      herdr_sha256: ${{ steps.placed.outputs.herdr_sha256 }}
+      installer_sha256: ${{ steps.installer.outputs.installer_sha256 }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out files with the line endings git stores, as the release bundle does
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.13.0'
+      - name: Install the locked Tauri CLI
+        working-directory: apps/desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Prepare what the program embeds and the icons the installer uses
+        run: |
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+          mkdir -p apps/desktop/src-tauri/runtime
+          cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
+          cd apps/desktop
+          ./node_modules/.bin/tauri icon ../web/src/assets/goblin-app.png
+      - name: Build the Windows program without an installer, as the release does
+        working-directory: apps/desktop
+        run: ./node_modules/.bin/tauri build --ci --no-bundle -- --locked
+      - name: Mark the program for MSI updates and place stand-in engine files under their release names
+        id: placed
+        run: |
+          set -euo pipefail
+          tauri=apps/desktop/src-tauri
+          program="$tauri/target/release/goblins-desktop.exe"
+          python scripts/mark-msi-program.py "$program"
+          archive="code-goblins-v2-dev-linux-x86_64-${GITHUB_SHA:0:12}.tar.gz"
+          engine="$tauri/runtime/engine"
+          mkdir -p "$engine"
+          for name in "$archive" manifest.json manifest.sig release-key.pem herdr-core-linux-x86_64.tar.gz; do
+            printf 'Stand-in for %s in a pull request build; no engine is built or signed here.\n' "$name" > "$engine/$name"
+          done
+          cp scripts/install-development.py scripts/release-manifest.py "$engine/"
+          version="$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$tauri/tauri.conf.json")"
+          digest() { sha256sum "$1" | cut -d ' ' -f 1; }
+          {
+            echo "version=$version"
+            echo "msi_version=${version/-/.}"
+            echo "archive=$archive"
+            echo "program_sha256=$(digest "$program")"
+            echo "archive_sha256=$(digest "$engine/$archive")"
+            echo "manifest_sha256=$(digest "$engine/manifest.json")"
+            echo "signature_sha256=$(digest "$engine/manifest.sig")"
+            echo "license_sha256=$(digest "$tauri/runtime/LICENSE")"
+            echo "install_script_sha256=$(digest "$engine/install-development.py")"
+            echo "manifest_script_sha256=$(digest "$engine/release-manifest.py")"
+            echo "release_key_sha256=$(digest "$engine/release-key.pem")"
+            echo "herdr_sha256=$(digest "$engine/herdr-core-linux-x86_64.tar.gz")"
+          } >> "$GITHUB_OUTPUT"
+      - name: Bundle the unsigned MSI around the marked program, as the release does
+        working-directory: apps/desktop
+        run: ./node_modules/.bin/tauri bundle --ci --bundles msi --no-sign --no-binary-patching
+      - name: Name the MSI as the release does and hand over its SHA-256
+        id: installer
+        env:
+          VERSION: ${{ steps.placed.outputs.version }}
+        run: |
+          set -euo pipefail
+          installer="$(find apps/desktop/src-tauri/target/release/bundle/msi -maxdepth 1 -name '*.msi' -type f -print)"
+          test -f "$installer"
+          mkdir windows-installer
+          named="windows-installer/Code-Goblins_${VERSION}_x64.msi"
+          cp "$installer" "$named"
+          echo "installer_sha256=$(sha256sum "$named" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Keep the unsigned MSI for the content check
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-installer-development
+          path: windows-installer/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-installer-content:
+    name: Check the Windows MSI holds exactly the expected content
+    needs: windows-installer
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-windows-installer-content.yml
+    with:
+      ref: ${{ github.sha }}
+      artifact: windows-installer-development
+      file: Code-Goblins_${{ needs.windows-installer.outputs.version }}_x64.msi
+      sha256: ${{ needs.windows-installer.outputs.installer_sha256 }}
+      signed: false
+      msi-version: ${{ needs.windows-installer.outputs.msi_version }}
+      program-sha256: ${{ needs.windows-installer.outputs.program_sha256 }}
+      archive: ${{ needs.windows-installer.outputs.archive }}
+      archive-sha256: ${{ needs.windows-installer.outputs.archive_sha256 }}
+      manifest-sha256: ${{ needs.windows-installer.outputs.manifest_sha256 }}
+      signature-sha256: ${{ needs.windows-installer.outputs.signature_sha256 }}
+      license-sha256: ${{ needs.windows-installer.outputs.license_sha256 }}
+      install-script-sha256: ${{ needs.windows-installer.outputs.install_script_sha256 }}
+      manifest-script-sha256: ${{ needs.windows-installer.outputs.manifest_script_sha256 }}
+      release-key-sha256: ${{ needs.windows-installer.outputs.release_key_sha256 }}
+      herdr-sha256: ${{ needs.windows-installer.outputs.herdr_sha256 }}

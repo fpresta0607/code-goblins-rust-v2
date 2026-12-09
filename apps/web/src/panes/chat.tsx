@@ -1,9 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { VisualMessage } from "./visual-message";
 import { visualInstruction } from "../visual-schema";
 import { assistantText } from "../chat-text";
+import { useTurnObservation } from "../use-turn-observation";
+import { readProviderConfig } from "../provider-config";
 import { Icon } from "../Icon";
-import { GoblinPortrait, GoblinWelcome } from "../GoblinArt";
+import { ActivityPips, MetadataLine, QuietStatus, QuestWelcome } from "../design-system/primitives";
+import { ProviderIdentity, ProviderMark } from "../design-system/provider-mark";
+import { HomeCrewStrip } from "./home-crew";
+import { GoblinWelcome } from "../GoblinArt";
+import { PixelGoblin } from "../ArcadeUI";
+import { SpeechControls } from "../SpeechControls";
+import { roleForChat, ROLE_LABEL, providerLabel, type CrewRole } from "../session-identity";
 import { PANE_META, type PaneKind } from "../workspace-layout";
 import {
   activeTurn,
@@ -12,7 +20,7 @@ import {
   useViewState,
   useWorkspace,
 } from "../workspace-state";
-import type { ChatEvent, ChatTurn, ExecutionTarget, RouteSelection, QueuedMessage, QueueAction } from "../workspace-api";
+import type { ChatTurn, ExecutionTarget, RouteSelection, QueuedMessage, QueueAction } from "../workspace-api";
 import {
   ErrorText,
   IconButton,
@@ -21,58 +29,35 @@ import {
   type PaneProps,
 } from "./shared";
 
-function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTurn; agent: string; onChoice?: (text: string) => void }) {
+function Turn({ chatId, projectId, turn, agent, role, fresh, onChoice }: { chatId: string; projectId: string; turn: ChatTurn; agent: string; role: CrewRole; fresh: boolean; onChoice?: (text: string) => void }) {
   const { api, open } = useWorkspace();
-  const [events, setEvents] = useState<ChatEvent[]>([]);
-  const [error, setError] = useState("");
-  const stage = useRef(turn.state);
-  stage.current = turn.state;
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    let cursor = 0;
-    setEvents([]);
-    setError("");
-    const read = async () => {
-      try {
-        const additions: ChatEvent[] = [];
-        for (let page = 0; page < 8; page += 1) {
-          const rows = await api.turnEvents(
-            chatId,
-            turn.id,
-            cursor,
-            controller.signal,
-          );
-          for (const event of rows)
-            if (event.seq > cursor) {
-              additions.push(event);
-              cursor = event.seq;
-            }
-          if (rows.length < 500) break;
-        }
-        if (controller.signal.aborted) return;
-        if (additions.length) setEvents((old) => [...old, ...additions]);
-        setError("");
-      } catch (error) {
-        if (!controller.signal.aborted) setError(message(error));
-      }
-      if (!controller.signal.aborted)
-        timer = setTimeout(
-          () => void read(),
-          ["queued", "running", "cancelling"].includes(stage.current)
-            ? 800
-            : 5000,
-        );
-    };
-    void read();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [api, chatId, turn.id]);
+  const {events,error} = useTurnObservation(api,chatId,turn);
   const text = assistantText(events);
+  // Snapshots replace earlier reports, and are never interpreted as
+  // authorization, verification, or subscription allowance.
+  const latest = (kind: string) => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].kind === kind) return events[i].data;
+    }
+    return undefined;
+  };
+  const plan = latest("agent_plan");
+  const context = latest("context_usage");
+  const capability = latest("acp_capabilities");
+  const reportedConfig = readProviderConfig(latest("acp_config_options"));
+  const reportedModel = reportedConfig.find(option=>option.category==="model");
+  const confirmedConfig = latest("configuration");
+  const confirmedModel = typeof confirmedConfig?.model === "string" ? confirmedConfig.model.slice(0,128) : undefined;
+  const confirmedEffort = typeof confirmedConfig?.effort === "string" ? confirmedConfig.effort.slice(0,128) : undefined;
+  const entries = Array.isArray(plan?.entries) ? plan.entries.slice(0, 32).filter((entry): entry is { content: string; status: string } =>
+    !!entry && typeof entry === "object" && typeof entry.content === "string" &&
+    ["pending", "in_progress", "completed"].includes(entry.status)) : [];
+  const used = context?.used;
+  const size = context?.size;
+  const contextKnown = typeof used === "number" && Number.isSafeInteger(used) && used >= 0 &&
+    typeof size === "number" && Number.isSafeInteger(size) && size > 0;
   const tools = events.filter((event) =>
-    ["tool_start", "tool_end", "permission_denied", "error"].includes(
+    ["tool_start", "tool_update", "tool_end", "permission_requested", "permission_response", "permission_denied", "error"].includes(
       event.kind,
     ),
   );
@@ -84,10 +69,40 @@ function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTur
       </div>
       <div className="assistant-message">
         <div className="message-author">
-          <GoblinPortrait motion={turn.state === "running" ? "working" : turn.state === "queued" ? "waiting" : turn.state === "uncertain" ? "attention" : undefined} />
-          <strong>{agent}</strong>
-          <Status value={turn.state} />
+          <PixelGoblin role={role} activity={fresh && turn.state === "running" ? "Working" : fresh && turn.state === "queued" ? "Queued" : undefined} />
+          <div className="session-author-copy"><strong>{ROLE_LABEL[role]}</strong><MetadataLine items={[<ProviderIdentity name={agent} label={agent}/>,reportedModel?.selected_name,<QuietStatus tone={!fresh?"neutral":turn.state==="running"?"live":turn.state==="uncertain"?"attention":turn.state==="failed"?"error":"neutral"}>{!fresh&&["running","queued","cancelling"].includes(turn.state)?"Last reported: "+turn.state:turn.state==="uncertain"?"Needs your attention":turn.state==="running"?"Working":turn.state.replaceAll("_"," ")}</QuietStatus>]}/></div>
         </div>
+        {entries.length > 0 && (
+          <details className="tool-activity" open={turn.state === "running"}>
+            <summary>Agent plan · {entries.filter(entry => entry.status === "completed").length}/{entries.length} reported complete</summary>
+            <ol>
+              {entries.map((entry, index) => (
+                <li key={index}><Status value={entry.status} /> {entry.content}</li>
+              ))}
+            </ol>
+            {plan?.truncated === true && <p className="muted small">Additional plan entries omitted.</p>}
+            <p className="muted small">Agent-reported progress, not verification.</p>
+          </details>
+        )}
+        {contextKnown && (
+          <p className="muted small">Context: {used.toLocaleString()} / {size.toLocaleString()} tokens (agent-reported, not account quota)</p>
+        )}
+        {capability && (
+          <details className="tool-activity">
+            <summary>ACP connection · v1</summary>
+            {reportedConfig.length ? <div className="provider-config-summary">
+              {reportedConfig.map(option=><details key={option.category}>
+                <summary><MetadataLine items={[({model:"Model",mode:"Mode",thought_level:"Effort"})[option.category],option.selected_name]}/></summary>
+                <small className="muted">{option.truncated?"Partial provider-reported options":"Provider-reported options"} · read only</small>
+                <ul>{option.choices.map(choice=><li key={choice.value}>{choice.name}{choice.value===option.selected?" · Selected":""}</li>)}</ul>
+              </details>)}
+            </div> : (confirmedModel || confirmedEffort) && <p><MetadataLine items={["Confirmed at setup",confirmedModel,confirmedEffort]}/></p>}
+            <p>Session loading: {capability.load_session === true ? "Advertised" : "Not advertised"}.</p>
+            <p>Permission callbacks: {capability.permission_policy === "owner_once" ? "Single-use owner decision in Command Center" : "Cancelled"}. Direct filesystem and terminal callbacks: disabled.</p>
+            {capability.permission_policy === "owner_once" && <button type="button" onClick={() => open("command-center")}>Open Command Center</button>}
+            <p className="muted small">Negotiated capabilities do not prove live account qualification.</p>
+          </details>
+        )}
         {tools.length > 0 && (
           <details className="tool-activity">
             <summary>
@@ -103,11 +118,15 @@ function Turn({ chatId, turn, agent, onChoice }: { chatId: string; turn: ChatTur
           </details>
         )}
         {text ? (
-          <VisualMessage text={text} streaming={["queued", "running", "cancelling"].includes(turn.state)} onChoice={onChoice} />
+          <>
+            <VisualMessage projectId={projectId} text={text} streaming={["queued", "running", "cancelling"].includes(turn.state)} onChoice={onChoice} />
+            {fresh && turn.state === "running" && <p className="muted arcade-activity" data-live="true" role="status"><ActivityPips live={true}>Receiving response…</ActivityPips></p>}
+          </>
         ) : ["queued", "running"].includes(turn.state) ? (
-          <p className="muted thinking">
-            <span />
-            {turn.state === "queued" ? "Waiting for capacity…" : "Working…"}
+          <p className="muted arcade-activity" data-live={fresh && turn.state === "running"} role="status">
+            <ActivityPips live={fresh && turn.state === "running"}>
+              {!fresh ? "Last reported activity; refresh to confirm." : turn.state === "queued" ? "Waiting for capacity…" : "Working…"}
+            </ActivityPips>
           </p>
         ) : (
           <p className="muted">No assistant message was recorded.</p>
@@ -138,6 +157,9 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     api,
     catalog,
     chats,
+    ceoBinding,
+    taskRecords,
+    crewFresh,
     connected,
     refresh,
     notify,
@@ -157,7 +179,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
     steer_id: "",
   });
   const chat = chats.find(
-    (chat) => chat.id === (view.reference_id || state.chat_id),
+    (chat) => chat.cwd === project.cwd && chat.id === (view.reference_id || state.chat_id),
   );
   const projectChats = chats.filter((chat) => chat.cwd === project.cwd);
   const harnesses =
@@ -188,11 +210,23 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   const toolsMenu = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
+  const pendingSelection = useRef<{field: HTMLTextAreaElement; value: string; position: number} | null>(null);
+  // Restore selection after the controlled value commits, not in a later frame
+  // that could steal the selection from the owner's next edit.
+  useLayoutEffect(() => {
+    const selection = pendingSelection.current;
+    if (!selection) return;
+    pendingSelection.current = null;
+    if (messageInput.current !== selection.field || selection.field.value !== selection.value) return;
+    selection.field.focus();
+    selection.field.setSelectionRange(selection.position, selection.position);
+  });
   const profile = harnesses.find((item) => item.id === harness);
   const isNew = !chat?.turns.length;
-  const agentLabel = chat
-    ? ({ claude_code: "Claude Code", codex: "Codex", pi: "Pi", acp: "ACP" }[chat.kind] || chat.kind)
-    : String(profile?.name || profile?.label || "Agent");
+  const [historyWindow, setHistoryWindow] = useState(30);
+  useEffect(() => setHistoryWindow(30), [chat?.id]);
+  const role = chat ? roleForChat(chat.id, ceoBinding, taskRecords) : "neutral";
+  const agentLabel = chat ? providerLabel(chat.kind) : String(profile?.name || profile?.label || "Agent");
   useEffect(() => {
     if (!toolsOpen) return;
     const close = (event: PointerEvent) => {
@@ -336,10 +370,11 @@ export function ChatPane({ view, project, bind }: PaneProps) {
   };
   return (
     <section
-      className={`pane chat-pane ${isNew ? "is-new" : "has-conversation"}`}
+      className={`pane chat-pane ${isNew ? "is-new" : "has-conversation"}${role==="ceo"?" ceo-chat":""}`}
       aria-label={chat?.title ? `Chat: ${chat.title}` : "New chat"}
     >
       <Toolbar>
+        <PixelGoblin role={role} />
         <select
           aria-label="Chat conversation"
           value={chat?.id || ""}
@@ -387,8 +422,17 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           onClick={() => setOptions((old) => !old)}
         />
       </Toolbar>
+      {role==="ceo" && chat && <HomeCrewStrip projectId={project.id}/>}
       {options && (
         <div className="routing-options">
+          {chat ? <>
+            <dl className="compact-definition">
+              <div><dt>Agent</dt><dd>{providerLabel(chat.kind)}</dd></div>
+              <div><dt>Recorded model</dt><dd>{chat.model || "Not reported"}</dd></div>
+              <div><dt>Session configuration</dt><dd>Controller-managed</dd></div>
+            </dl>
+            <p className="muted small">The saved session's full profile is not exposed here.</p>
+          </> : <>
           <label>
             Model
             <input
@@ -424,6 +468,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               </dd>
             </div>
           </dl>
+          </>}
           <button onClick={() => open("connections")}>
             Manage connections
           </button>
@@ -431,15 +476,15 @@ export function ChatPane({ view, project, bind }: PaneProps) {
       )}
       <div className="chat-messages" ref={scroll}>
         {chat?.turns.length ? (
-          chat.turns.map((turn) => (
-            <Turn key={turn.id} chatId={chat.id} turn={turn} agent={agentLabel} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
-          ))
+          <>
+            {chat.turns.length > historyWindow && <button className="history-earlier" onClick={() => setHistoryWindow(count => count + 30)}>Show earlier messages ({chat.turns.length - historyWindow})</button>}
+            {chat.turns.slice(-historyWindow).map((turn) => (
+            <Turn key={turn.id} chatId={chat.id} projectId={project.id} turn={turn} agent={agentLabel} role={role} fresh={connected && crewFresh} onChoice={connected && !busy && !active && !takeover ? (choice) => { patch({ text: state.text ? state.text + "\n" + choice : choice }); messageInput.current?.focus(); } : undefined} />
+          ))}
+          </>
         ) : (
-          <div className="chat-welcome">
-            <GoblinWelcome />
-            <div className="welcome-project"><Icon name="folder" />{project.name}</div>
-            <h2>What are we building?</h2>
-          </div>
+          <QuestWelcome className="chat-welcome" character={role} portrait={<GoblinWelcome role={role}/>} title={role==="ceo"?"What should the Goblins work on today?":"What are we building?"}
+            context={role==="ceo"?undefined:<div className="welcome-project"><Icon name="folder" />{project.name}</div>} />
         )}
       </div>
       <div className="chat-compose">
@@ -495,7 +540,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
           ref={messageInput}
           aria-label="Message"
           value={state.text}
-          onChange={(event) => patch({ text: event.target.value })}
+          onChange={(event) => { pendingSelection.current = null; patch({ text: event.target.value }); }}
           onKeyDown={(event) => {
             if (
               event.key === "Enter" &&
@@ -530,8 +575,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             </button>
             {toolsOpen && (
               <div className="composer-menu" role="menu" aria-label="Project tools">
-                <span>Open beside your conversation</span>
-                {(["files", "context", "terminal", "browser", "board", "verification"] as PaneKind[]).map((kind) => (
+                {(["files", "context", "terminal", "browser", "connections", "board", "verification"] as PaneKind[]).map((kind) => (
                   <button key={kind} role="menuitem" onClick={() => {
                     setToolsOpen(false);
                     open(kind);
@@ -543,16 +587,11 @@ export function ChatPane({ view, project, bind }: PaneProps) {
               </div>
             )}
           </div>
-          <select
+          {chat ? <ProviderIdentity name={chat.kind} label={agentLabel}/> : <><ProviderMark name={String(profile?.vendor || profile?.id || "")}/><select
             aria-label="Coding agent"
-            value={
-              chat
-                ? harnesses.find((item) => item.vendor === chat.kind)?.id ||
-                  harness
-                : harness
-            }
+            value={harness}
             onChange={(event) => patch({ harness: event.target.value })}
-            disabled={!!chat || busy}
+            disabled={busy}
           >
             {!harness && !!harnesses.length && <option value="">Select an agent</option>}
             {harnesses.length ? (
@@ -564,9 +603,21 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             ) : (
               <option value="">Configure an agent</option>
             )}
-          </select>
+          </select></>}
           <button type="button" className="visual-toggle" aria-pressed={state.visual} disabled={busy} title="Ask the agent for validated visual widgets" onClick={() => patch({ visual: !state.visual })}><Icon name="arrange" /> Visual</button>
           <span className="toolbar-spacer" />
+          <SpeechControls key={JSON.stringify([project.id,view.reference_id || state.chat_id])} api={api} project={project.id} disabled={busy || !connected} input={messageInput}
+            onInsert={words=>{
+              const field=messageInput.current;
+              if (!field || busy) return;
+              const value=field.value;
+              const at=field.selectionStart ?? value.length, end=field.selectionEnd ?? at;
+              const before=value.slice(0,at),after=value.slice(end);
+              const inserted=(before && !/\s$/.test(before)?" ":"")+words+(after && !/^\s/.test(after)?" ":"");
+              const next = before + inserted + after;
+              pendingSelection.current = {field, value: next, position: at + inserted.length};
+              patch({text: next});
+            }} />
           {(active && active.state !== "uncertain") ||
           (takeover && takeover.state !== "uncertain") ? (
             <button
@@ -599,15 +650,7 @@ export function ChatPane({ view, project, bind }: PaneProps) {
             </button>
         </div>
         </div>
-        {isNew ? (
-          <div className="chat-quick-actions">
-            <button onClick={() => open("files")}><Icon name="folder" />Browse files</button>
-            <button onClick={() => open("board")}><Icon name="task" />Plan a task</button>
-            <button onClick={() => open("terminal")}><Icon name="terminal" />Open terminal</button>
-          </div>
-        ) : (
-          <div className="composer-hint">Enter to send<span>Shift + Enter for a new line</span></div>
-        )}
+        {/* Contextual tools are available from the plus menu. Avoid duplicate controls. */}
       </div>
     </section>
   );

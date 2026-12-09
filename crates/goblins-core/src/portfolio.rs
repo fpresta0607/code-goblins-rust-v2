@@ -1,8 +1,21 @@
-//! The installation has one owner-selected CEO conversation. Existing task and
-//! chat services retain ownership of provider sessions and execution policy.
-use crate::state::{Result, StateError, StateStore};
+use crate::state::{Result, Schema, StateError, StateStore};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "portfolio",
+    migrations: &["CREATE TABLE IF NOT EXISTS portfolio_ceo_v1 (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                project_id TEXT NOT NULL REFERENCES projects_v1(id),
+                chat_id TEXT NOT NULL REFERENCES harness_chats(id)
+            );
+            CREATE TABLE IF NOT EXISTS portfolio_ceo_history_v1 (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                replaced_at_ms INTEGER NOT NULL
+            );"],
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -13,20 +26,16 @@ pub struct CeoBinding {
 
 pub struct Portfolio(StateStore);
 
+fn forget_goblin_name(db: &rusqlite::Connection, chat_id: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE harness_chats SET stored=json_remove(stored,'$.name') WHERE id=?1",
+        [chat_id],
+    )?;
+    Ok(())
+}
+
 impl Portfolio {
     pub async fn open(store: StateStore) -> Result<Self> {
-        store
-            .call(|db, _| {
-                db.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS portfolio_ceo_v1 (
-                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                project_id TEXT NOT NULL REFERENCES projects_v1(id),
-                chat_id TEXT NOT NULL REFERENCES harness_chats(id)
-            );",
-                )?;
-                Ok(())
-            })
-            .await?;
         Ok(Self(store))
     }
 
@@ -73,8 +82,81 @@ impl Portfolio {
                         "a different CEO conversation is already assigned".into(),
                     ));
                 }
+                forget_goblin_name(&tx, &existing.chat_id)?;
                 tx.commit()?;
                 Ok(existing)
+            })
+            .await
+    }
+
+    pub async fn succeed(
+        &self,
+        current: CeoBinding,
+        successor_chat_id: String,
+    ) -> Result<CeoBinding> {
+        if current.chat_id == successor_chat_id {
+            return Err(StateError::InvalidInput(
+                "a CEO conversation cannot succeed itself".into(),
+            ));
+        }
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let existing = tx
+                    .query_row(
+                        "SELECT project_id,chat_id FROM portfolio_ceo_v1 WHERE singleton=1",
+                        [],
+                        |r| {
+                            Ok(CeoBinding {
+                                project_id: r.get(0)?,
+                                chat_id: r.get(1)?,
+                            })
+                        },
+                    )
+                    .optional()?
+                    .ok_or_else(|| StateError::InvalidInput("no CEO is assigned".into()))?;
+                let successor = CeoBinding {
+                    project_id: current.project_id.clone(),
+                    chat_id: successor_chat_id,
+                };
+                let last_replaced: Option<String> = tx
+                    .query_row(
+                        "SELECT chat_id FROM portfolio_ceo_history_v1 ORDER BY seq DESC LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if existing == successor && last_replaced.as_ref() == Some(&current.chat_id) {
+                    return Ok(existing);
+                }
+                if existing != current {
+                    return Err(StateError::InvalidInput(
+                        "the CEO assignment changed; refresh before handing it over".into(),
+                    ));
+                }
+                tx.execute(
+                    "UPDATE portfolio_ceo_v1 SET chat_id=?1 WHERE singleton=1",
+                    [&successor.chat_id],
+                )?;
+                forget_goblin_name(&tx, &successor.chat_id)?;
+                tx.execute(
+                    "INSERT INTO portfolio_ceo_history_v1(project_id,chat_id,replaced_at_ms) VALUES(?1,?2,?3)",
+                    params![current.project_id, current.chat_id, clock.now_ms()],
+                )?;
+                tx.commit()?;
+                Ok(successor)
+            })
+            .await
+    }
+
+    pub async fn predecessors(&self) -> Result<Vec<String>> {
+        self.0
+            .call(|db, _| {
+                let mut statement =
+                    db.prepare("SELECT chat_id FROM portfolio_ceo_history_v1 ORDER BY seq DESC")?;
+                Ok(statement
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
             })
             .await
     }

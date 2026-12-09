@@ -97,3 +97,18 @@ test("Review tile preserves project and raster reference across layout restorati
   const blank = newView("picker", "one");
   assert.equal(selectTool(blank.config, "review").config.kind, "review");
 });
+
+
+test("fresh workspace is chat-first without permanent tools", () => {
+  for (const ceoId of [undefined,"ceo-chat"]) {
+    const layout=defaultLayout("one",ceoId);
+    assert.equal(layout.layout.children?.length,1);
+    const model=Model.fromJson(layout);
+    const tabset=model.getActiveTabset();
+    assert.equal(tabset?.getChildren().length,1);
+    const tab=tabset?.getSelectedNode();
+    assert.equal(tab?.getConfig().kind,"chat");
+    assert.equal(tab?.getConfig().reference_id,ceoId);
+    assert.ok(readLayout(serializeLayout(model.toJson()),"one"));
+  }
+});

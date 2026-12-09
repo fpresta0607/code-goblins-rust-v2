@@ -15,7 +15,11 @@ import {
 } from "flexlayout-react";
 import { Icon } from "./Icon";
 import { GoblinMark, GoblinWelcome } from "./GoblinArt";
+import { APPEARANCE_KEY, PixelGoblin, readAppearance, type Appearance } from "./ArcadeUI";
+import { projectForChat, roleForChat, sessionActivity } from "./session-identity";
+import { CrewPane } from "./panes/crew";
 import { bytes } from "./client";
+import { usePhone } from "./use-phone";
 import type { Project } from "./workspace-api";
 import {
   defaultLayout,
@@ -49,9 +53,11 @@ import {
 } from "./panes/project";
 import { ApprovalList, BrowserPane, ConnectionsPane } from "./panes/connections";
 import { TilePicker } from "./panes/tile-picker";
+import { QuickConnectPane } from "./panes/quick-connect";
 import { TaskBoard } from "./panes/tasks";
 import { CommandCenterPane } from "./panes/command-center";
 import { SetupHelp } from "./panes/setup-help";
+import { WhatsNewDialog } from "./panes/whats-new";
 import { SettingsPanel, CEO_STARTUP_KEY, restoreCeoPreference } from "./panes/settings";
 import { Empty, ErrorText, IconButton, type PaneProps } from "./panes/shared";
 
@@ -66,6 +72,7 @@ type ProjectNavigation = (
   kind: PaneKind,
   reference?: string,
 ) => void;
+const NAVIGATION_KEY = "goblins.preferences.navigation.v1";
 const getStored = (key: string) => {
   try {
     return localStorage.getItem(key);
@@ -87,25 +94,13 @@ function tabs(model: Model) {
   });
   return result;
 }
-function usePhone() {
-  const [phone, setPhone] = useState(
-    () => matchMedia("(max-width: 760px)").matches,
-  );
-  useEffect(() => {
-    const query = matchMedia("(max-width: 760px)");
-    const update = () => setPhone(query.matches);
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-  return phone;
-}
 
 export function Home() {
   const commands = useRef<WorkspaceCommands | null>(null);
   const navigation = useRef<ProjectNavigation | null>(null);
   const open = useCallback(
-    (kind: PaneKind, reference?: string) =>
-      commands.current?.open(kind, reference, "context"),
+    (kind: PaneKind, reference?: string, placement: "context" | "right" = "context") =>
+      commands.current?.open(kind, reference, placement),
     [],
   );
   const openProject = useCallback(
@@ -131,6 +126,9 @@ function HomeShell({
     api,
     projects,
     chats,
+    ceoBinding,
+    taskRecords,
+    crewFresh,
     resources,
     connected,
     error,
@@ -141,12 +139,17 @@ function HomeShell({
   const [projectId, setProjectId] = useState(
     () => getStored(PROJECT_SELECTION_KEY) || "",
   );
-  const [sidebar, setSidebar] = useState(true);
+  const [sidebar, setSidebar] = useState(() => getStored(NAVIGATION_KEY) === "open");
+  useEffect(() => { setStored(NAVIGATION_KEY, sidebar ? "open" : "closed"); }, [sidebar]);
   const [mobileSidebar, setMobileSidebar] = useState(false);
   const [register, setRegister] = useState(false);
   const [help, setHelp] = useState(false);
+  const [whatsNew, setWhatsNew] = useState(false);
   const [settings, setSettings] = useState(false);
   const [restoreCeo, setRestoreCeo] = useState(restoreCeoPreference);
+  const [appearance, setAppearance] = useState<Appearance>(readAppearance);
+  useEffect(() => { document.documentElement.dataset.appearance = appearance; }, [appearance]);
+  const chooseAppearance = (value: Appearance) => { setAppearance(value); setStored(APPEARANCE_KEY, value); };
   const startupChecked = useRef(false);
   const chooseStartup = (enabled: boolean) => {
     setRestoreCeo(enabled);
@@ -162,10 +165,10 @@ function HomeShell({
   const phone = usePhone();
   const project =
     projects.find((project) => project.id === projectId) || projects[0];
-  const localChats = chats
-    .filter((chat) => chat.cwd === project?.cwd)
+  const recentChats = chats
+    .filter(chat => chat.id !== ceoBinding?.chat_id && !!projectForChat(chat, projects))
     .slice()
-    .sort((a, b) => b.updated_at_ms - a.updated_at_ms);
+    .sort((a,b) => b.updated_at_ms-a.updated_at_ms || a.id.localeCompare(b.id));
   useEffect(() => {
     navigation.current = (id, kind, reference) => {
       setProjectId(id);
@@ -216,6 +219,16 @@ function HomeShell({
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [layoutMenu]);
+  const openCeo = () => {
+    startupChecked.current = true;
+    setMobileSidebar(false);
+    void api.ceo().then(binding => {
+      if (binding && projects.some(item => item.id === binding.project_id)) {
+        if (binding.project_id === project?.id) commands.current?.open("chat", binding.chat_id);
+        else navigation.current?.(binding.project_id, "chat", binding.chat_id);
+      } else open("ceo");
+    }).catch(() => open("ceo"));
+  };
   const selectProject = (id: string) => {
     startupChecked.current = true;
     setProjectId(id);
@@ -249,15 +262,8 @@ function HomeShell({
           New chat
           <Icon name="plus" />
         </button>
-        <button className="sidebar-new-chat" disabled={!project} onClick={() => {
-          startupChecked.current = true;
-          setMobileSidebar(false);
-          void api.ceo().then(binding => {
-            if (binding && projects.some(item => item.id === binding.project_id))
-              navigation.current?.(binding.project_id, "chat", binding.chat_id);
-            else open("ceo");
-          }).catch(() => open("ceo"));
-        }}><Icon name="comment" /> CEO</button>
+        <button className="sidebar-new-chat" disabled={!project} onClick={openCeo}><PixelGoblin role="ceo" /> CEO</button>
+        <button className="sidebar-new-chat" disabled={!project} onClick={() => { open("crew"); setMobileSidebar(false); }}><Icon name="stacked" /> Live crew</button>
         <button
           className="sidebar-new-chat sidebar-command-center"
           disabled={!project}
@@ -270,7 +276,41 @@ function HomeShell({
           Command Center
         </button>
         <div className="sidebar-section-heading">
-          <span>Projects</span>
+          <span>Conversations</span>
+          <IconButton
+            icon="plus"
+            title="New conversation"
+            disabled={!project}
+            onClick={() => {
+              open("chat");
+              setMobileSidebar(false);
+            }}
+          />
+        </div>
+        <nav className="recent-chats">
+          {recentChats.map((chat) => (
+            <button
+              key={chat.id}
+              title={chat.title || chat.id}
+              onClick={() => {
+                const scope=projectForChat(chat,projects);
+                if(!scope)return;
+                if(scope.id===project?.id)open("chat",chat.id);
+                else navigation.current?.(scope.id,"chat",chat.id);
+                setMobileSidebar(false);
+              }}
+            >
+              <PixelGoblin role={roleForChat(chat.id, ceoBinding, taskRecords)} activity={sessionActivity(chat, connected && crewFresh)} />
+              <span className="sidebar-chat-copy"><strong>{chat.title || "Untitled conversation"}</strong><small>{projectForChat(chat,projects)?.name}</small></span>
+              {connected && crewFresh && activeTurn(chat) && <span className="activity-dot" title={sessionActivity(chat,true)} />}
+            </button>
+          ))}
+          {!recentChats.length && <p className="muted small sidebar-note">No recent conversations.</p>}
+        </nav>
+        <details className="sidebar-project-settings">
+          <summary><Icon name="folder" /> Projects</summary>
+        <div className="sidebar-section-heading">
+          <span>Project folders</span>
           <IconButton
             icon="plus"
             title="Add project"
@@ -296,41 +336,11 @@ function HomeShell({
             </p>
           )}
         </nav>
-        <div className="sidebar-section-heading">
-          <span>Conversations</span>
-          <IconButton
-            icon="plus"
-            title="New conversation"
-            disabled={!project}
-            onClick={() => {
-              open("chat");
-              setMobileSidebar(false);
-            }}
-          />
-        </div>
-        <nav className="recent-chats">
-          {localChats.map((chat) => (
-            <button
-              key={chat.id}
-              title={chat.title || chat.id}
-              onClick={() => {
-                open("chat", chat.id);
-                setMobileSidebar(false);
-              }}
-            >
-              <Icon name="comment" />
-              <span>{chat.title || "Untitled conversation"}</span>
-              {activeTurn(chat) && <span className="activity-dot" />}
-            </button>
-          ))}
-          {!localChats.length && (
-            <p className="muted small sidebar-note">
-              Your conversations appear here.
-            </p>
-          )}
-        </nav>
+        </details>
         <div className="sidebar-bottom">
+          <button onClick={() => { window.location.hash = ""; }}><Icon name="home" /><span>New shell</span></button>
           <button onClick={() => { setSettings(true); setMobileSidebar(false); }}><Icon name="settings" /><span>Settings</span></button>
+          <button onClick={() => { setWhatsNew(true); setMobileSidebar(false); }}><Icon name="sparkle" /><span>What's New</span></button>
           <button onClick={() => { setHelp(true); setMobileSidebar(false); }}>
             <Icon name="question" />
             <span>Help &amp; setup</span>
@@ -392,9 +402,10 @@ function HomeShell({
                 : setSidebar((value) => !value)
             }
           />
+          {(!sidebar || phone) && <button type="button" className="icon-button header-ceo" aria-label="Open CEO" title="Open CEO" disabled={!project} onClick={openCeo}><PixelGoblin role="ceo"/></button>}
           <div className="workspace-breadcrumb">
-            <span>Home</span>
-            <span className="breadcrumb-separator">/</span>
+            <span className="workspace-home-label">Home</span>
+            <span className="breadcrumb-separator">·</span>
             <strong title={project?.cwd}>{project?.name || "Workspace"}</strong>
           </div>
           <span className="toolbar-spacer" />
@@ -405,6 +416,10 @@ function HomeShell({
             <span />
             {connected ? "Connected" : "Disconnected"}
           </div>
+          {(!sidebar || phone) && <>
+            <IconButton icon="stacked" title="Open live crew" disabled={!project} onClick={()=>open("crew")}/>
+            <IconButton icon="command-center" title="Open Command Center" disabled={!project} onClick={()=>open("command-center")}/>
+          </>}
           <button
             className="add-tile"
             aria-label="Add tile"
@@ -536,7 +551,8 @@ function HomeShell({
           </span>
         </footer>
       </main>
-      {settings && <SettingsPanel close={() => setSettings(false)} restoreCeo={restoreCeo} onRestoreCeo={chooseStartup} navigate={kind => open(kind)} help={() => setHelp(true)} />}
+      {settings && <SettingsPanel close={() => setSettings(false)} restoreCeo={restoreCeo} onRestoreCeo={chooseStartup} appearance={appearance} onAppearance={chooseAppearance} navigate={kind => open(kind)} help={() => setHelp(true)} />}
+      {whatsNew && <WhatsNewDialog close={() => setWhatsNew(false)} />}
       {help && <SetupHelp close={() => setHelp(false)} addProject={() => setRegister(true)} connections={() => open("connections")} ceo={() => open("ceo")} />}
       {register && (
         <RegisterProject
@@ -655,9 +671,10 @@ function Pane({
       ),
   };
   if (view.kind === "picker") return (
-    <TilePicker select={(kind) => perform(Actions.updateNodeAttributes(node.getId(), selectTool(view, kind)))} />
+    <TilePicker projectId={project.id} select={(kind, reference, title) => perform(Actions.updateNodeAttributes(node.getId(), selectTool(view, kind, reference, title)))} />
   );
   if (view.kind === "ceo") return <CeoPane />;
+  if (view.kind === "crew") return <CrewPane />;
   if (view.kind === "command-center") return <CommandCenterPane />;
   if (view.kind === "tasks") return <section className="pane scroll-pane" aria-label="Tasks"><TaskBoard {...props} /></section>;
   if (view.kind === "chat") return <ChatPane {...props} />;
@@ -665,6 +682,7 @@ function Pane({
   if (view.kind === "browser") return <BrowserPane {...props} />;
   if (view.kind === "board") return <BoardPane {...props} />;
   if (view.kind === "resources") return <ResourcesPane />;
+  if (view.kind === "quick-connect") return <QuickConnectPane key={project.id} {...props} />;
   if (view.kind === "connections") return view.reference_id ? (
     <section className="pane scroll-pane" aria-label="Tool approval"><ApprovalList projectId={project.id} operationId={view.reference_id} /></section>
   ) : <ConnectionsPane {...props} />;
@@ -687,11 +705,12 @@ function DockWorkspace({
   phone: boolean;
   onViewCount: (count: number) => void;
 }) {
-  const { notify } = useWorkspace();
+  const { notify, chats, ceoBinding, taskRecords, crewFresh, connected } = useWorkspace();
+  const firstCeo = restoreCeoPreference() && crewFresh && ceoBinding?.project_id === project.id && chats.some(chat => chat.id === ceoBinding.chat_id && chat.cwd === project.cwd) ? ceoBinding.chat_id : undefined;
   const [model, setModel] = useState(() =>
     Model.fromJson(
       readLayout(getStored(layoutKey(project.id)), project.id) ||
-        defaultLayout(project.id),
+        defaultLayout(project.id, firstCeo),
     ),
   );
   const [, setRevision] = useState(0);
@@ -747,16 +766,19 @@ function DockWorkspace({
               ? node.getConfig().kind === "chat"
               : node.getConfig().kind !== "chat")?.getParent()
           : undefined;
-        const target = contextual?.getId()
+        const ceoAnchor = placement === "right" && kind === "chat" && firstCeo
+          ? tabs(model).find(node=>node.getConfig().kind==="chat" && node.getConfig().reference_id===firstCeo)?.getParent()
+          : undefined;
+        const target = ceoAnchor?.getId() || contextual?.getId()
           || model.getActiveTabset()?.getId() || model.getRootRow()?.getId();
         if (!target || !view.id) return;
         perform(
           Actions.addTab(
             view,
             target,
-            placement === "right" || (placement === "context" && kind !== "chat" && !contextual && !phone)
+            !phone && (placement === "right" || (placement === "context" && kind !== "chat" && !contextual))
               ? DockLocation.RIGHT
-              : placement === "below"
+              : !phone && placement === "below"
                 ? DockLocation.BOTTOM
                 : DockLocation.CENTER,
             -1,
@@ -786,7 +808,7 @@ function DockWorkspace({
         );
       },
       reset: () => {
-        const fresh = Model.fromJson(defaultLayout(project.id));
+        const fresh = Model.fromJson(defaultLayout(project.id, firstCeo));
         setModel(fresh);
         setFocused(tabs(fresh)[0]?.getId() || "");
       },
@@ -795,7 +817,7 @@ function DockWorkspace({
     return () => {
       if (commands.current === service) commands.current = null;
     };
-  }, [commands, model, notify, perform, phone, project.id]);
+  }, [commands, model, notify, perform, phone, project.id, firstCeo]);
   const views = tabs(model);
   const active = views.find((node) => node.getId() === focused) || views[0];
   const factory = (node: TabNode) => (
@@ -851,8 +873,9 @@ function DockWorkspace({
           supportsPopout={false}
           realtimeResize
           onRenderTab={(node, values) => {
-            const kind = (node.getConfig() as ViewConfig).kind;
-            values.leading = <Icon name={PANE_META[kind].icon} />;
+            const view = node.getConfig() as ViewConfig;
+            const chat = view.kind === "chat" ? chats.find(item => item.id === view.reference_id && item.cwd === project.cwd) : undefined;
+            values.leading = chat ? <PixelGoblin role={roleForChat(chat.id,ceoBinding,taskRecords)} activity={sessionActivity(chat,connected && crewFresh)} /> : <Icon name={PANE_META[view.kind].icon} />;
           }}
           onTabSetPlaceHolder={() => (
             <Empty icon="arrange" title="Drop a tab here" />

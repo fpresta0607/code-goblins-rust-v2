@@ -1,0 +1,66 @@
+name: Mobile HTTPS and WebKit qualification
+
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'apps/web/tests/mobile-https.browser.mjs'
+      - 'apps/web/package*.json'
+      - 'Cargo.*'
+      - '.github/workflows/mobile-webkit.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-webkit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pinned Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Build real mobile gateway
+        run: |
+          cargo build --locked -p goblinsd
+          npm --prefix apps/web ci --include=dev
+          (cd apps/web && npx --no-install playwright install --with-deps webkit)
+      - name: Fetch and verify pinned Herdr executable
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/herdr"
+          cd "$RUNNER_TEMP/herdr"
+          curl --fail --silent --show-error --location --max-time 60 https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz -o herdr.tar.gz
+          printf '%s\n' 'c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  herdr.tar.gz' | sha256sum --check
+          tar -xzf herdr.tar.gz herdr-core
+          ./herdr-core --version
+      - name: Exercise actual HTTPS gateway with mobile WebKit
+        working-directory: apps/web
+        run: |
+          export GOBLINS_TEST_BINARY="$GITHUB_WORKSPACE/target/debug/goblinsd"
+          export GOBLINS_TEST_HERDR="$RUNNER_TEMP/herdr/herdr-core"
+          export GOBLINS_SCREENSHOT_DIR="$RUNNER_TEMP/mobile-evidence"
+          node tests/mobile-https.browser.mjs
+          git rev-parse HEAD > "$GOBLINS_SCREENSHOT_DIR/SOURCE_COMMIT"
+          printf '%s\n' 'Real Rust gateway with self-signed test TLS proxy and WebKit iPhone emulation. Not physical iOS, production TLS, provider or push qualification.' > "$GOBLINS_SCREENSHOT_DIR/QUALIFICATION.txt"
+      - name: Upload mobile evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: goblins-mobile-webkit-${{ github.sha }}
+          path: ${{ runner.temp }}/mobile-evidence/
+          if-no-files-found: error
+          retention-days: 30

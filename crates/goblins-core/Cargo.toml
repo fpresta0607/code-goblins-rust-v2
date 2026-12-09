@@ -9,7 +9,10 @@ description = "Durable orchestration and resource scheduling over Herdr Core"
 
 [dependencies]
 agent-client-protocol = "=5.6.1"
+aws-lc-rs = { version = "1", default-features = false }
+base64 = "0.22"
 cap-std = "4.0.3"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 anyhow.workspace = true
 hex.workspace = true
 libc.workspace = true
@@ -24,8 +27,14 @@ tokio.workspace = true
 tokio-util = { version = "0.7", features = ["compat"] }
 uuid.workspace = true
 url = "2"
+zeroize = "1"
 reqwest_mcp = { package = "reqwest", version = "0.13", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "3", default-features = false, features = ["client", "server", "macros", "reqwest", "transport-io", "transport-child-process", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
 
-[dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"

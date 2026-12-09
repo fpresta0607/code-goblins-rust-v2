@@ -1,0 +1,1258 @@
+<!doctype html>
+<html lang="en" data-theme="night">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Goblins shell: for approval</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="../src/styles/tokens.css">
+  <link rel="stylesheet" href="./shell.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 10 3 2.5-3 2.5M13 15h4"/></symbol>
+    <symbol id="i-diff" viewBox="0 0 24 24"><path d="M12 4v7M8.5 7.5h7M8.5 18h7"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-quests" viewBox="0 0 24 24"><path d="M10 6h10M10 12h10M10 18h10M4 6h2M4 12h2M4 18h2"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0"/><path d="m12 17 4-6"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/></symbol>
+    <symbol id="i-repo" viewBox="0 0 24 24"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+    <symbol id="i-commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M3 12h5.5M15.5 12H21"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13h4l1.5 3h5L16 13h4"/><path d="M5.5 5h13L20 13v6H4v-6z"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+    <symbol id="i-attach" viewBox="0 0 24 24"><path d="M20.5 11.5 12 20a5.5 5.5 0 0 1-7.8-7.8l8.6-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 20 4l-6 16-3-7z"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7zM14 3v5h5"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M14 9l2 2"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m4 17 5-4 4 3 3-2 4 3"/></symbol>
+    <symbol id="i-reload" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+    <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7M6 8.5c0 3 6 3.5 9.5 3.5"/></symbol>
+    <symbol id="i-claude" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4M8.6 3.7l6.8 16.6M15.4 3.7 8.6 20.3M3.7 8.6l16.6 6.8M3.7 15.4l16.6-6.8"/></symbol>
+    <symbol id="i-codex" viewBox="0 0 24 24"><path d="M14.02 4.47A4.62 4.62 0 0 1 19.53 9.98 4.62 4.62 0 0 1 17.52 17.52 4.62 4.62 0 0 1 9.98 19.53 4.62 4.62 0 0 1 4.47 14.02 4.62 4.62 0 0 1 6.48 6.48 4.62 4.62 0 0 1 14.02 4.47ZM8.7 9.7l1.5 2.3-1.5 2.3M13 14.3h2.8"/></symbol>
+    <symbol id="i-pi" viewBox="0 0 24 24"><path d="M5 7h14M9.5 7v11M14.5 7v8.5a2.5 2.5 0 0 0 2.5 2.5"/></symbol>
+    <symbol id="l-anthropic" viewBox="0 0 24 24"><path d="M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z"/></symbol>
+    <symbol id="l-openai" viewBox="0 0 24 24"><path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></symbol>
+    <symbol id="l-gemini" viewBox="0 0 24 24"><path d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/></symbol>
+    <symbol id="l-github" viewBox="0 0 24 24"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol>
+    <symbol id="l-supabase" viewBox="0 0 24 24"><path d="M11.9 1.036c-.015-.986-1.26-1.41-1.874-.637L.764 12.05C-.33 13.427.65 15.455 2.409 15.455h9.579l.113 7.51c.014.985 1.259 1.408 1.873.636l9.262-11.653c1.093-1.375.113-3.403-1.645-3.403h-9.642z"/></symbol>
+    <symbol id="l-vercel" viewBox="0 0 24 24"><path d="m12 1.608 12 20.784H0Z"/></symbol>
+    <symbol id="l-context7" viewBox="4 4 20 20"><path d="M10.5724 15.2565C10.5724 17.5025 9.6613 19.3778 8.17805 21.1047H11.6319L11.6319 22.7786H6.33459V21.1895C7.95557 19.3566 8.58065 17.8628 8.58065 15.2565L10.5724 15.2565ZM17.4276 15.2565C17.4276 17.5025 18.3387 19.3778 19.822 21.1047H16.3681V22.7786H21.6654V21.1895C20.0444 19.3566 19.4194 17.8628 19.4194 15.2565H17.4276ZM10.5724 12.7435C10.5724 10.4975 9.66131 8.62224 8.17807 6.89532L11.6319 6.89532V5.22137L6.33461 5.22137V6.81056C7.95558 8.64343 8.58066 10.1373 8.58066 12.7435L10.5724 12.7435ZM17.4276 12.7435C17.4276 10.4975 18.3387 8.62224 19.822 6.89532L16.3681 6.89532L16.3681 5.22138L21.6654 5.22138V6.81056C20.0444 8.64343 19.4194 10.1373 19.4194 12.7435H17.4276Z"/></symbol>
+    <symbol id="l-openrouter" viewBox="0 0 401.4 293.7"><path d="M303.9475,17.19926c42.79734,0,77.48933,34.69327,77.48933,77.48933s-34.69199,77.48933-77.48933,77.48933l76.86166,76.86244c9.76367,9.76313,2.84903,26.45667-10.95697,26.45667h-220.88335c-71.32686,0-129.14889-57.82202-129.14889-129.14889S77.64197,17.19926,148.96884,17.19926h154.97866ZM148.96884,68.85881c-42.79607,0-77.48933,34.69327-77.48933,77.48933s34.69327,77.48933,77.48933,77.48933,77.48933-34.69327,77.48933-77.48933-34.69327-77.48933-77.48933-77.48933Z"/></symbol>
+    <symbol id="l-elevenlabs" viewBox="0 0 24 24"><path d="M4.6035 0v24h4.9317V0zm9.8613 0v24h4.9317V0z"/></symbol>
+  </svg>
+
+  <header class="review">
+    <span class="review-title">Goblins shell, for approval</span>
+    <span class="review-group">Theme
+      <button type="button" data-set="theme:night" aria-pressed="true">Night</button>
+      <button type="button" data-set="theme:light" aria-pressed="false">Light</button>
+    </span>
+  </header>
+
+  <main class="scenes">
+
+    <section class="scene">
+      <h2 class="scene-title">Install: one window and no terminal. On Windows it sets up the Linux subsystem for you</h2>
+      <div class="installers">
+        <div class="installer">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text">Goblins</span></div>
+          <h3 class="pixel-heading">Setting up</h3>
+          <span class="meter is-wide" role="img" aria-label="7 of 12 steps done"><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i></i><i></i><i></i><i></i><i></i></span>
+          <div class="facts">
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Linux subsystem ready</span>
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Engine installed</span>
+            <span class="fact is-now"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span>Installing the terminal service</span>
+            <span class="fact">Your shortcut</span>
+          </div>
+          <div class="dialogue-foot"><span class="spacer"></span><button type="button" class="keycap" disabled>Open Goblins</button></div>
+        </div>
+        <div class="installer">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text">Goblins</span></div>
+          <div class="installer-done"><img class="goblin lg" src="../src/assets/roster/animations/ceo/idle.webp" alt=""><h3 class="pixel-heading">Ready</h3></div>
+          <span class="meter is-wide" role="img" aria-label="All steps done"><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i></span>
+          <div class="facts">
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Linux subsystem ready</span>
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Engine installed</span>
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Terminal service installed</span>
+            <span class="fact is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Shortcut on your desktop</span>
+          </div>
+          <div class="dialogue-foot"><span class="spacer"></span><button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-play"/></svg>Open Goblins</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">First launch: the CEO greets you and sets up the workshop in three cards</h2>
+      <div class="app">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row crew-foot" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="stage">
+          <div class="hello">
+            <img class="goblin hero" src="../src/assets/roster/animations/ceo/idle.webp" alt="">
+            <h1 class="pixel-heading">Welcome to the workshop</h1>
+          </div>
+          <div class="dialogue setup">
+            <div class="dialogue-body">
+              <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">First, your agents</span><span class="spacer"></span><span class="tile-meta">1 of 3</span></div>
+              <div class="account"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg><span class="crew-text"><span class="crew-name">Claude Code</span><span class="crew-meta">found on this computer</span></span><span class="spacer"></span><span class="is-added" role="img" aria-label="signed in"><svg aria-hidden="true"><use href="#i-check"/></svg></span></div>
+              <div class="account"><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg><span class="crew-text"><span class="crew-name">Codex</span><span class="crew-meta">found, not signed in</span></span><span class="spacer"></span><button type="button" class="text-btn">Sign in</button></div>
+              <div class="account"><svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg><span class="crew-text"><span class="crew-name">Gemini CLI</span><span class="crew-meta">not installed</span></span><span class="spacer"></span><button type="button" class="text-btn">Install</button></div>
+              <div class="account"><svg aria-hidden="true"><use href="#i-pi"/></svg><span class="crew-text"><span class="crew-name">Pi</span><span class="crew-meta">found on this computer</span></span><span class="spacer"></span><span class="is-added" role="img" aria-label="signed in"><svg aria-hidden="true"><use href="#i-check"/></svg></span></div>
+              <div class="dialogue-foot">
+                <button type="button" class="text-btn">Skip</button>
+                <span class="spacer"></span>
+                <button type="button" class="keycap">Continue</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">The rest of setup: your projects, then your CEO</h2>
+      <div class="cards">
+        <div class="dialogue">
+          <div class="dialogue-body">
+            <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">Next, your projects</span><span class="spacer"></span><span class="tile-meta">2 of 3</span></div>
+            <div class="options">
+              <button type="button" class="option" role="checkbox" aria-checked="true"><span class="box is-on"><svg aria-hidden="true"><use href="#i-check"/></svg></span><span>atlas<span class="option-hint">~/code/atlas</span></span></button>
+              <button type="button" class="option" role="checkbox" aria-checked="true"><span class="box is-on"><svg aria-hidden="true"><use href="#i-check"/></svg></span><span>shop-api<span class="option-hint">~/code/shop-api</span></span></button>
+              <button type="button" class="option" role="checkbox" aria-checked="false"><span class="box"></span><span>notes-site<span class="option-hint">~/code/notes-site</span></span></button>
+              <button type="button" class="option"><svg aria-hidden="true"><use href="#i-plus"/></svg>Add a folder</button>
+            </div>
+            <div class="dialogue-foot">
+              <button type="button" class="text-btn">Back</button>
+              <span class="spacer"></span>
+              <button type="button" class="keycap">Continue</button>
+            </div>
+          </div>
+        </div>
+        <div class="dialogue">
+          <div class="dialogue-body">
+            <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">Last, who runs your CEO</span><span class="spacer"></span><span class="tile-meta">3 of 3</span></div>
+            <div class="options" role="radiogroup">
+              <button type="button" class="option" role="radio" aria-checked="true"><span class="radio"></span><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Opus 5.5<span class="option-note">recommended</span></button>
+              <button type="button" class="option" role="radio" aria-checked="false"><span class="radio"></span><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>GPT-5.5 Codex</button>
+              <button type="button" class="option" role="radio" aria-checked="false"><span class="radio"></span><svg aria-hidden="true"><use href="#i-pi"/></svg>Pi</button>
+            </div>
+            <div class="dialogue-foot">
+              <button type="button" class="text-btn">Back</button>
+              <span class="spacer"></span>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-play"/></svg>Start</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">Home</h2>
+      <div class="app">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row" aria-label="New quest"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">New quest</span></button>
+          <button type="button" class="row" aria-label="Search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="label">Search</span><span class="row-hint label">Ctrl K</span></button>
+          <button type="button" class="row keycap-row" aria-label="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Command Center</span><span class="row-count label">1</span></button>
+          <div class="crew-list">
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="label crew-text"><span class="crew-name">CEO</span><span class="crew-meta">all projects</span></span><span class="label crew-state"></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="label crew-text"><span class="crew-name">Export speed</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg aria-hidden="true"><use href="#i-pi"/></svg></span></span><span class="label crew-state"><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="label crew-text"><span class="crew-name">Deploy script</span><span class="crew-meta">Rook<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <button type="button" class="row crew-foot" aria-label="Away mode" aria-pressed="false"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="label">Away</span></button>
+          <button type="button" class="row" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="stage">
+          <button type="button" class="icon-btn stage-new" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+          <div class="toast dialogue" role="status">
+            <div class="dialogue-body">
+              <img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt="">
+              <span class="crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss needs your call</span></span>
+              <button type="button" class="keycap">Open</button>
+              <button type="button" class="icon-btn" aria-label="Dismiss" title="Dismiss"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+            </div>
+          </div>
+          <div class="hello">
+            <img class="goblin hero" src="../src/assets/roster/animations/ceo/idle.webp" alt="">
+            <h1 class="pixel-heading">What are we building?</h1>
+          </div>
+          <div class="composer is-hero" data-mode="ask">
+            <div class="composer-input">Tell the CEO what to build</div>
+            <div class="composer-foot">
+              <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+              <button type="button" class="mode" aria-label="Mode: Ask first. Shift Tab switches" title="Shift Tab"><svg aria-hidden="true"><use href="#i-shield"/></svg>Ask first</button>
+              <span class="spacer"></span>
+              <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+            </div>
+          </div>
+          <button type="button" class="keycap is-large" aria-label="Command Center, 1 waiting"><svg aria-hidden="true"><use href="#i-inbox"/></svg>Command Center<span class="keycap-count">1</span></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">Dig in: a goblin's live work beside the CEO. Actions, shell output, numbers and pictures stream in the chat</h2>
+      <div class="app is-tall">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row" aria-label="New quest"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">New quest</span></button>
+          <button type="button" class="row" aria-label="Search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="label">Search</span><span class="row-hint label">Ctrl K</span></button>
+          <button type="button" class="row keycap-row" aria-label="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Command Center</span><span class="row-count label">1</span></button>
+          <div class="crew-list">
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/animations/ceo/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">CEO</span><span class="crew-meta">all projects</span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="label crew-text"><span class="crew-name">Export speed</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg aria-hidden="true"><use href="#i-pi"/></svg></span></span><span class="label crew-state"><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="label crew-text"><span class="crew-name">Deploy script</span><span class="crew-meta">Rook<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <button type="button" class="row crew-foot" aria-label="Away mode" aria-pressed="false"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="label">Away</span></button>
+          <button type="button" class="row" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="work">
+          <div class="chat">
+            <div class="stream">
+              <p class="you"><span class="prompt">&gt;</span>Fix the failing login tests on atlas, then open a pull request.</p>
+              <p>On it. Pip has the fix and Moss will check the patch before anything merges.</p>
+              <button type="button" class="tool-line"><span class="tool-mark"></span>3 actions</button>
+              <p>Pip found the cause: the session token refreshes after it has already expired. Moss also finished the checkout review, and it needs your call.</p>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-inbox"/></svg>Command Center<span class="keycap-count">1</span></button>
+            </div>
+            <div class="dock">
+              <div class="composer">
+                <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <div class="composer-input">Tell the CEO</div>
+                <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="tiles">
+            <div class="tile">
+              <div class="tile-title">
+                <img class="goblin sm" src="../src/assets/roster/animations/builder/working.webp" alt="">
+                <span class="tile-name">Login tests</span>
+                <span class="tile-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span>
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="stream is-dense">
+                <p>The refresh timer starts after the token has expired, so the first request of a new session fails.</p>
+                <button type="button" class="tool-line"><svg aria-hidden="true"><use href="#i-spark"/></svg>Thought 6s</button>
+                <div class="acts">
+                  <button type="button" class="act"><svg class="logo" aria-hidden="true"><use href="#l-github"/></svg><span class="act-verb">GitHub</span><span class="act-tool">Search issues</span><span class="act-note">0.8s</span></button>
+                  <button type="button" class="act"><svg aria-hidden="true"><use href="#i-file"/></svg><span class="act-verb">Read</span><span class="act-target">src/auth/session.rs</span></button>
+                  <button type="button" class="act"><svg aria-hidden="true"><use href="#i-edit"/></svg><span class="act-verb">Edit</span><span class="act-target">src/auth/session.rs</span><span class="act-note"><span class="is-added">+9</span><span class="is-removed">-2</span></span></button>
+                  <button type="button" class="act is-open"><svg aria-hidden="true"><use href="#i-terminal"/></svg><span class="act-verb">Run</span><span class="act-target">cargo test login</span><span class="act-note">3.4s</span></button>
+                  <div class="shell"><span class="dim">$</span> cargo test login
+running 14 tests
+test login::renews_expired_session ... <span class="is-added">ok</span>
+test login::rejects_bad_password ... <span class="is-added">ok</span>
+test login::keeps_old_order ... <span class="is-removed">FAILED</span></div>
+                  <button type="button" class="tool-line fold">38 more lines</button>
+                  <button type="button" class="act"><svg aria-hidden="true"><use href="#i-edit"/></svg><span class="act-verb">Edit</span><span class="act-target">tests/login.rs</span><span class="act-note"><span class="is-added">+4</span><span class="is-removed">-1</span></span></button>
+                </div>
+                <p>One test still assumed the old order. I fixed it and ran the suite again.</p>
+                <div class="stats">
+                  <span class="stat"><span class="stat-value is-added">14</span><span class="stat-label">tests passed</span></span>
+                  <span class="stat"><span class="stat-value">0</span><span class="stat-label">failed</span></span>
+                  <span class="stat"><span class="stat-value">3</span><span class="stat-label">files changed</span></span>
+                </div>
+                <div class="bars" role="img" aria-label="Suite time in seconds: before 41, after 12">
+                  <span>before</span><span class="bar is-before"><i style="width:100%"></i></span><span>41s</span>
+                  <span>after</span><span class="bar"><i style="width:29%"></i></span><span>12s</span>
+                </div>
+                <button type="button" class="shot" aria-label="Open login-after.png">
+                <span class="page">
+                  <span class="page-brand">Atlas</span>
+                  <span class="page-title">Welcome back, Dana</span>
+                  <span class="page-note"><svg aria-hidden="true"><use href="#i-check"/></svg>Session renewed</span>
+                  <span class="page-row"><span>Open invoices</span><span>12</span></span>
+                  <span class="page-row"><span>Exports today</span><span>3</span></span>
+                </span>
+                  <span class="shot-caption"><svg aria-hidden="true"><use href="#i-image"/></svg>login-after.png</span>
+                </button>
+                <p>Sign-in survives an expired session now. Handing the patch to Moss.</p>
+                <div class="working"><span class="sprite" role="img" aria-label="Forging"><i></i><i></i><i></i><i></i><i class="s" style="--d:0"></i><i class="s" style="--d:8"></i><i class="s" style="--d:2"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:6"></i><i class="s" style="--d:12"></i><i class="s" style="--d:4"></i><i class="s" style="--d:14"></i><i class="s" style="--d:6"></i><i></i><i></i><i></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i></i><i class="s" style="--d:9"></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i class="s" style="--d:9"></i><i></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i></i><i></i><i></i><i class="s" style="--d:2"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:0"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:14"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:12"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:1"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:3"></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i></i><i></i><i></i><i class="eyes"></i></span><span class="working-word">Forging</span></div>
+              </div>
+              <div class="tile-input"><button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button><span class="spacer">Message Pip</span><button type="button" class="icon-btn" aria-label="Pause" title="Pause"><svg aria-hidden="true"><use href="#i-pause"/></svg></button><button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">Three tiles, sidebar collapsed: the live browser a goblin is driving, a terminal you can type in, and Git</h2>
+      <div class="app is-collapsed">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row" aria-label="New quest"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">New quest</span></button>
+          <button type="button" class="row" aria-label="Search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="label">Search</span><span class="row-hint label">Ctrl K</span></button>
+          <button type="button" class="row" aria-label="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Command Center</span></button>
+          <div class="crew-list">
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/animations/ceo/working.webp" alt=""><span class="label crew-text"><span class="crew-name">CEO</span><span class="crew-meta">all projects</span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="label crew-text"><span class="crew-name">Export speed</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg aria-hidden="true"><use href="#i-pi"/></svg></span></span><span class="label crew-state"><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="label crew-text"><span class="crew-name">Deploy script</span><span class="crew-meta">Rook<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <button type="button" class="row crew-foot" aria-label="Away mode" aria-pressed="false"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="label">Away</span></button>
+          <button type="button" class="row" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="work is-tiled">
+          <div class="chat">
+            <div class="stream">
+              <p class="you"><span class="prompt">&gt;</span>Merge it.</p>
+              <div class="receipt">
+                <span class="sprite is-large is-still" role="img" aria-label="Quest complete"><i></i><i></i><i></i><i></i><i class="s" style="--d:0"></i><i class="s" style="--d:8"></i><i class="s" style="--d:2"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:6"></i><i class="s" style="--d:12"></i><i class="s" style="--d:4"></i><i class="s" style="--d:14"></i><i class="s" style="--d:6"></i><i></i><i></i><i></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i></i><i class="s" style="--d:9"></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i class="s" style="--d:9"></i><i></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i></i><i></i><i></i><i class="s" style="--d:2"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:0"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:14"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:12"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:1"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:3"></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i></i><i></i><i></i><i class="eyes"></i></span>
+                <div class="receipt-lines">
+                  <span class="receipt-title">quest complete</span>
+                  <span class="leader"><span>checkout review</span><i></i><span class="is-added">212 passed</span></span>
+                  <span class="leader"><span>reviewed by</span><i></i><span>Moss</span></span>
+                  <span class="leader"><span>merged into</span><i></i><span>main</span></span>
+                </div>
+              </div>
+              <p>The login fix is one test away. I'll open its pull request when the suite is green.</p>
+              <div class="working"><span class="sprite" role="img" aria-label="Scheming"><i></i><i></i><i></i><i></i><i class="s" style="--d:0"></i><i class="s" style="--d:8"></i><i class="s" style="--d:2"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:6"></i><i class="s" style="--d:12"></i><i class="s" style="--d:4"></i><i class="s" style="--d:14"></i><i class="s" style="--d:6"></i><i></i><i></i><i></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i></i><i class="s" style="--d:9"></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i class="s" style="--d:9"></i><i></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i></i><i></i><i></i><i class="s" style="--d:2"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:0"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:14"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:12"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:1"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:3"></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i></i><i></i><i></i><i class="eyes"></i></span><span class="working-word">Scheming</span></div>
+            </div>
+            <div class="dock">
+              <div class="composer">
+                <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <div class="composer-input">Tell the CEO</div>
+                <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="tiles is-three">
+            <div class="tile" style="grid-area:a">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-globe"/></svg>
+                <span class="tile-name">Browser</span>
+                <span class="tile-meta">localhost:5173/home<span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span>
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="Reload" title="Reload"><svg aria-hidden="true"><use href="#i-reload"/></svg></button><button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="browser">
+                <span class="page">
+                  <span class="page-brand">Atlas</span>
+                  <span class="page-title">Welcome back, Dana</span>
+                  <span class="page-note"><svg aria-hidden="true"><use href="#i-check"/></svg>Session renewed</span>
+                  <span class="page-row"><span>Open invoices</span><span>12</span></span>
+                  <span class="page-row"><span>Exports today</span><span>3</span></span>
+                </span>
+                <div class="browser-status"><img class="goblin sm" src="../src/assets/roster/animations/builder/working.webp" alt="">Pip is checking sign-in</div>
+              </div>
+            </div>
+            <div class="tile" style="grid-area:b">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-terminal"/></svg>
+                <span class="tile-name">Terminal</span>
+                <span class="tile-meta"><svg aria-hidden="true"><use href="#i-repo"/></svg>atlas</span>
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="term"><span class="dim">atlas $</span> cargo test login
+   Compiling atlas v0.1.0
+    Finished test profile in 3.41s
+     Running tests/login.rs
+
+running 14 tests
+<span class="is-added">test result: ok. 14 passed; 0 failed</span>
+
+<span class="dim">atlas $</span> <span class="caret" aria-hidden="true"></span></div>
+            </div>
+            <div class="tile" style="grid-area:c">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-repo"/></svg>
+                <span class="tile-name">Git</span>
+                <span class="tile-meta">fix/login-refresh</span>
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="changes">
+                <div class="changes-files">
+                  <span class="group-label">Changes<span>3</span></span>
+                  <button type="button" class="change is-open"><span class="change-letter is-waiting">M</span>src/auth/session.rs<span class="change-counts"><span class="is-added">+9</span><span class="is-removed">-2</span></span></button>
+                  <button type="button" class="change"><span class="change-letter is-waiting">M</span>tests/login.rs<span class="change-counts"><span class="is-added">+4</span><span class="is-removed">-1</span></span></button>
+                  <button type="button" class="change"><span class="change-letter is-added">A</span>src/auth/refresh.rs<span class="change-counts"><span class="is-added">+21</span></span></button>
+                  <span class="group-label">History</span>
+                  <button type="button" class="commit"><svg aria-hidden="true"><use href="#i-commit"/></svg><span class="commit-text">Refresh token before expiry</span><span class="commit-meta">Pip 2m</span></button>
+                  <button type="button" class="commit"><svg aria-hidden="true"><use href="#i-commit"/></svg><span class="commit-text">Cover expired session</span><span class="commit-meta">Pip 9m</span></button>
+                  <button type="button" class="commit"><svg aria-hidden="true"><use href="#i-merge"/></svg><span class="commit-text">Merge checkout retry</span><span class="commit-meta">Moss 1h</span></button>
+                </div>
+                <div class="diff">
+                  <div class="diff-line"><span>41</span><span>    pub fn token(&amp;mut self) -&gt; Result&lt;&amp;Token&gt; {</span></div>
+                  <div class="diff-line is-removed"><span>42</span><span>        if self.token.is_expired() {</span></div>
+                  <div class="diff-line is-removed"><span>43</span><span>            return Err(Error::Expired);</span></div>
+                  <div class="diff-line is-added"><span>42</span><span>        if self.token.expires_within(REFRESH_WINDOW) {</span></div>
+                  <div class="diff-line is-added"><span>43</span><span>            self.token = self.refresh()?;</span></div>
+                  <div class="diff-line"><span>44</span><span>        }</span></div>
+                  <div class="diff-line"><span>45</span><span>        Ok(&amp;self.token)</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">Command Center: everything that needs you, one card at a time</h2>
+      <div class="app">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row" aria-label="New quest"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">New quest</span></button>
+          <button type="button" class="row" aria-label="Search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="label">Search</span><span class="row-hint label">Ctrl K</span></button>
+          <button type="button" class="row keycap-row" aria-label="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Command Center</span><span class="row-count label">1</span></button>
+          <div class="crew-list">
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/animations/ceo/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">CEO</span><span class="crew-meta">all projects</span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="label crew-text"><span class="crew-name">Export speed</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg aria-hidden="true"><use href="#i-pi"/></svg></span></span><span class="label crew-state"><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="label crew-text"><span class="crew-name">Deploy script</span><span class="crew-meta">Rook<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <button type="button" class="row crew-foot" aria-label="Away mode" aria-pressed="false"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="label">Away</span></button>
+          <button type="button" class="row" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="work">
+          <div class="chat">
+            <div class="stream">
+              <p class="you"><span class="prompt">&gt;</span>Fix the failing login tests on atlas, then open a pull request.</p>
+              <p>On it. Pip has the fix and Moss will check the patch before anything merges.</p>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-inbox"/></svg>Command Center<span class="keycap-count">1</span></button>
+            </div>
+            <div class="dock">
+              <div class="composer">
+                <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <div class="composer-input">Tell the CEO</div>
+                <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="tiles">
+            <div class="tile">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-inbox"/></svg>
+                <span class="tile-name">Command Center</span>
+                
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="cc">
+                <div class="cc-head"><img class="goblin lg" src="../src/assets/roster/animations/ceo/waiting.webp" alt=""><h3 class="pixel-heading">Command Center</h3></div>
+                <div class="dialogue">
+                  <div class="dialogue-body">
+                    <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">The CEO asks</span><span class="spacer"></span><span class="tile-meta">4m</span></div>
+                    <p class="cc-question">Fix the checkout race now, or quarantine the test and ship?</p>
+                    <ul class="cc-notes">
+                      <li>The checkout test fails about 1 run in 12.</li>
+                      <li><strong>Fixing it holds the release about 40 minutes.</strong></li>
+                    </ul>
+                    <div class="options" role="radiogroup">
+                      <button type="button" class="option" role="radio" aria-checked="true"><span class="radio"></span>Fix the race first<span class="option-note">recommended</span></button>
+                      <button type="button" class="option" role="radio" aria-checked="false"><span class="radio"></span>Quarantine the test and ship</button>
+                      <button type="button" class="option" role="radio" aria-checked="false"><span class="radio"></span>Wait for the next release</button>
+                      <button type="button" class="option" role="radio" aria-checked="false"><span class="radio"></span><span>Other<span class="option-hint">Write your own answer</span></span></button>
+                    </div>
+                    <div class="dialogue-foot">
+                      <button type="button" class="icon-btn" aria-label="Previous card" title="Previous"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+                      <span class="pager">1 of 4</span>
+                      <button type="button" class="icon-btn" aria-label="Next card" title="Next"><svg aria-hidden="true"><use href="#i-next"/></svg></button>
+                      <span class="spacer"></span>
+                      <button type="button" class="icon-btn" aria-label="Dismiss" title="Dismiss"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+                      <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-send"/></svg>Send decision</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">The other cards: a command to run, a sign-in step, a key the CEO asks for when a quest needs it, a finished quest to review, and the recap after Away mode</h2>
+      <div class="cards">
+        <div class="dialogue">
+          <div class="dialogue-body">
+            <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/animations/operations/waiting.webp" alt=""><span class="crew-name">Rook asks you to run this</span></div>
+            <div class="cmd"><span class="cmd-text">npm run migrate -- --env staging</span><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+            <div class="facts">
+              <span class="fact"><svg aria-hidden="true"><use href="#i-folder"/></svg>shop-api</span>
+              <span class="fact"><svg aria-hidden="true"><use href="#i-terminal"/></svg>bash</span>
+              <span class="fact"><svg aria-hidden="true"><use href="#i-shield"/></svg>Changes the staging database</span>
+            </div>
+            <div class="dialogue-foot">
+              <button type="button" class="text-btn">Skip</button>
+              <span class="spacer"></span>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-play"/></svg>Run</button>
+            </div>
+          </div>
+        </div>
+        <div class="dialogue">
+          <div class="dialogue-body">
+            <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/animations/integrations/waiting.webp" alt=""><span class="crew-name">Sign in to Vercel</span></div>
+            <ol class="steps">
+              <li class="step is-done"><span class="step-text">Open the sign-in page</span><svg aria-hidden="true"><use href="#i-check"/></svg></li>
+              <li class="step"><span class="step-text">Approve the code on your phone</span><button type="button" class="icon-btn" aria-label="Open Vercel" title="Open"><svg aria-hidden="true"><use href="#i-open"/></svg></button></li>
+              <li class="step"><span class="secret"><svg aria-hidden="true"><use href="#i-key"/></svg>Paste the deploy token</span></li>
+            </ol>
+            <div class="facts">
+              <span class="fact"><svg aria-hidden="true"><use href="#i-shield"/></svg>Kept in your keychain. Goblins never see it.</span>
+            </div>
+            <div class="dialogue-foot">
+              <button type="button" class="text-btn">Skip</button>
+              <span class="spacer"></span>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-check"/></svg>Done</button>
+            </div>
+          </div>
+        </div>
+        <div class="dialogue">
+          <div class="dialogue-body">
+            <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/animations/designer/waiting.webp" alt=""><span class="crew-name">Iris needs a key to make images</span></div>
+            <div class="account"><svg class="logo" aria-hidden="true"><use href="#l-openrouter"/></svg><span class="crew-text"><span class="crew-name">OpenRouter</span><span class="crew-meta">your Claude plan cannot make images</span></span></div>
+            <ol class="steps">
+              <li class="step"><span class="step-text">Get a key</span><button type="button" class="icon-btn" aria-label="Open OpenRouter" title="Open"><svg aria-hidden="true"><use href="#i-open"/></svg></button></li>
+              <li class="step"><span class="secret"><svg aria-hidden="true"><use href="#i-key"/></svg>Paste the key</span></li>
+            </ol>
+            <div class="facts">
+              <span class="fact"><svg aria-hidden="true"><use href="#i-shield"/></svg>Kept in your keychain. Goblins never see it.</span>
+            </div>
+            <div class="dialogue-foot">
+              <button type="button" class="text-btn">Skip</button>
+              <span class="spacer"></span>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-check"/></svg>Save</button>
+            </div>
+          </div>
+        </div>
+        <div class="dialogue">
+          <div class="dialogue-body">
+            <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/reviewer.png" alt=""><span class="crew-name">Moss reviewed Login tests</span></div>
+            <div class="facts">
+              <span class="fact is-added"><svg aria-hidden="true"><use href="#i-check"/></svg>Build, 14 tests, review by Moss</span>
+              <span class="fact"><svg aria-hidden="true"><use href="#i-diff"/></svg><span class="is-added">+34</span><span class="is-removed">-3</span>in 3 files</span>
+              <span class="fact"><svg aria-hidden="true"><use href="#i-repo"/></svg>fix/login-refresh into main</span>
+            </div>
+            <button type="button" class="shot" aria-label="Open login-after.png">
+            <span class="page">
+                  <span class="page-brand">Atlas</span>
+                  <span class="page-title">Welcome back, Dana</span>
+                  <span class="page-note"><svg aria-hidden="true"><use href="#i-check"/></svg>Session renewed</span>
+                  <span class="page-row"><span>Open invoices</span><span>12</span></span>
+                  <span class="page-row"><span>Exports today</span><span>3</span></span>
+                </span>
+            </button>
+            <div class="dialogue-foot">
+              <button type="button" class="icon-btn" aria-label="Open changes" title="Changes"><svg aria-hidden="true"><use href="#i-diff"/></svg></button>
+              <button type="button" class="text-btn">Send back</button>
+              <span class="spacer"></span>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-merge"/></svg>Merge</button>
+            </div>
+          </div>
+        </div>
+        <div class="dialogue">
+          <div class="dialogue-body">
+            <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/animations/ceo/afk.webp" alt=""><span class="crew-name">While you were away</span><span class="spacer"></span><span class="tile-meta">3h 12m</span></div>
+            <div class="stats">
+              <span class="stat"><span class="stat-value is-added">2</span><span class="stat-label">merged</span></span>
+              <span class="stat"><span class="stat-value is-waiting">1</span><span class="stat-label">needs you</span></span>
+              <span class="stat"><span class="stat-value">0</span><span class="stat-label">failed</span></span>
+            </div>
+            <div class="facts">
+              <span class="fact"><svg aria-hidden="true"><use href="#i-check"/></svg>Login tests merged after review by Moss</span>
+              <span class="fact"><svg aria-hidden="true"><use href="#i-check"/></svg>Export speed merged, 3 times faster</span>
+              <span class="fact is-waiting"><svg aria-hidden="true"><use href="#i-alert"/></svg>Checkout review waits on your call</span>
+            </div>
+            <div class="dialogue-foot">
+              <button type="button" class="text-btn">Full report</button>
+              <span class="spacer"></span>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-check"/></svg>Got it</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">Review a plan in the Command Center: mark up text, a diagram or a picture, type a note, send it back</h2>
+      <div class="app is-collapsed">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row" aria-label="New quest"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">New quest</span></button>
+          <button type="button" class="row" aria-label="Search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="label">Search</span><span class="row-hint label">Ctrl K</span></button>
+          <button type="button" class="row keycap-row" aria-label="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Command Center</span><span class="row-count label">1</span></button>
+          <div class="crew-list">
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/animations/ceo/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">CEO</span><span class="crew-meta">all projects</span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="label crew-text"><span class="crew-name">Export speed</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg aria-hidden="true"><use href="#i-pi"/></svg></span></span><span class="label crew-state"><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="label crew-text"><span class="crew-name">Deploy script</span><span class="crew-meta">Rook<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <button type="button" class="row crew-foot" aria-label="Away mode" aria-pressed="false"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="label">Away</span></button>
+          <button type="button" class="row" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="work is-tiled">
+          <div class="chat">
+            <div class="stream">
+              <p class="you"><span class="prompt">&gt;</span>Plan the checkout retry before anyone builds it.</p>
+              <p>Sage wrote the plan. It changes how failed charges are handled, so I want your eyes on it first.</p>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-inbox"/></svg>Command Center<span class="keycap-count">1</span></button>
+            </div>
+            <div class="dock">
+              <div class="composer">
+                <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <div class="composer-input">Tell the CEO</div>
+                <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="tiles">
+            <div class="tile">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-inbox"/></svg>
+                <span class="tile-name">Command Center</span>
+                <span class="tile-meta">plan review</span>
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="review-card">
+                <div class="doc">
+                  <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/animations/planner/waiting.webp" alt=""><span class="crew-name">Sage asks you to review this plan</span></div>
+                  <h3 class="doc-title">Checkout retry</h3>
+                  <p>Retry a failed charge <mark>up to three times</mark><span class="pin">1</span> with a growing delay, then hand the order to support.</p>
+                  <svg class="dgm" viewBox="0 0 520 150" role="img" aria-label="Cart to Charge to Receipt, with a Retry queue under Charge">
+                    <path d="M130 40h60M330 40h60M260 62v36"/>
+                    <rect x="10" y="18" width="120" height="44" rx="8"/><text x="70" y="45">Cart</text>
+                    <rect x="200" y="18" width="120" height="44" rx="8"/><text x="260" y="45">Charge</text>
+                    <rect x="400" y="18" width="110" height="44" rx="8"/><text x="455" y="45">Receipt</text>
+                    <rect class="is-marked" x="190" y="100" width="140" height="44" rx="8"/><text x="260" y="127">Retry queue</text>
+                    <rect class="pin-box" x="322" y="92" width="16" height="16"/><text class="pin-text" x="330" y="104">2</text>
+                  </svg>
+                  <p>The retry queue is a new table. Orders in it show a banner on the receipt page.</p>
+                  <div class="marked">
+                    <span class="page">
+                  <span class="page-brand">Atlas</span>
+                  <span class="page-title">Welcome back, Dana</span>
+                  <span class="page-note"><svg aria-hidden="true"><use href="#i-check"/></svg>Session renewed</span>
+                  <span class="page-row"><span>Open invoices</span><span>12</span></span>
+                  <span class="page-row"><span>Exports today</span><span>3</span></span>
+                </span>
+                    <span class="pin is-placed">3</span>
+                  </div>
+                </div>
+                <div class="notes">
+                  <span class="group-label">Your notes<span>3</span></span>
+                  <div class="note"><span class="pin">1</span><span><span class="note-target">up to three times</span>Two is enough. The bank blocks the third.</span></div>
+                  <div class="note"><span class="pin">2</span><span><span class="note-target">Retry queue</span>Reuse the jobs table instead of a new one.</span></div>
+                  <div class="note"><span class="pin">3</span><span><span class="note-target">Receipt page</span>Put the banner above the totals.</span></div>
+                  <div class="tile-input"><span class="spacer">Add a note</span><button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button></div>
+                  <div class="dialogue-foot">
+                    <button type="button" class="text-btn">Approve</button>
+                    <span class="spacer"></span>
+                    <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-send"/></svg>Send notes</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">The CEO proposes a graph from a playbook. Each stage has its goblin, model, skills and connectors, and the radar shows why that model was routed</h2>
+      <div class="app is-collapsed">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row" aria-label="New quest"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">New quest</span></button>
+          <button type="button" class="row" aria-label="Search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="label">Search</span><span class="row-hint label">Ctrl K</span></button>
+          <button type="button" class="row keycap-row" aria-label="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Command Center</span><span class="row-count label">1</span></button>
+          <div class="crew-list">
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/animations/ceo/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">CEO</span><span class="crew-meta">all projects</span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="label crew-text"><span class="crew-name">Export speed</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg aria-hidden="true"><use href="#i-pi"/></svg></span></span><span class="label crew-state"><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="label crew-text"><span class="crew-name">Deploy script</span><span class="crew-meta">Rook<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <button type="button" class="row crew-foot" aria-label="Away mode" aria-pressed="false"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="label">Away</span></button>
+          <button type="button" class="row" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="work is-tiled">
+          <div class="chat">
+            <div class="stream">
+              <p class="you"><span class="prompt">&gt;</span>Redesign the checkout page.</p>
+              <p>This is design work, so I picked the Design work playbook: five stages, with Iris on the design itself.</p>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-inbox"/></svg>Command Center<span class="keycap-count">1</span></button>
+            </div>
+            <div class="dock">
+              <div class="composer">
+                <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <div class="composer-input">Tell the CEO</div>
+                <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="tiles">
+            <div class="tile">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-inbox"/></svg>
+                <span class="tile-name">Command Center</span>
+                <span class="tile-meta">plan</span>
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="route-card">
+                <div class="graph">
+                  <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">The CEO proposes Checkout redesign</span></div>
+                  <div class="piece-row">
+                    <button type="button" class="pick" aria-label="Playbook" title="Playbook"><svg aria-hidden="true"><use href="#i-quests"/></svg>Design work<span class="pick-note">playbook</span></button>
+                    <button type="button" class="pick" aria-label="Checking tier" title="Checking"><svg aria-hidden="true"><use href="#i-shield"/></svg>Deep<span class="pick-note">checking</span></button>
+                  </div>
+                  <button type="button" class="graph-stage"><img class="goblin" src="../src/assets/roster/portraits/researcher.png" alt=""><span class="crew-text"><span class="crew-name">Research</span><span class="crew-meta">Wren<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg>Gemini 3 Pro</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-plug"/></svg>2</span></button>
+                  <button type="button" class="graph-stage is-open"><img class="goblin" src="../src/assets/roster/portraits/designer.png" alt=""><span class="crew-text"><span class="crew-name">Design</span><span class="crew-meta">Iris<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Opus 5.5 high</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-spark"/></svg>2<svg aria-hidden="true"><use href="#i-plug"/></svg>1</span></button>
+                  <button type="button" class="graph-stage"><img class="goblin" src="../src/assets/roster/portraits/builder.png" alt=""><span class="crew-text"><span class="crew-name">Build</span><span class="crew-meta">Pip<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>GPT-5.5 Codex</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-spark"/></svg>1</span></button>
+                  <div class="stage-pair">
+                    <button type="button" class="graph-stage"><img class="goblin" src="../src/assets/roster/portraits/reviewer.png" alt=""><span class="crew-text"><span class="crew-name">Review</span><span class="crew-meta">Moss<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Sonnet 5.5</span></span><span class="stage-kit"></span></button>
+                    <button type="button" class="graph-stage"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="crew-text"><span class="crew-name">Test</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-pi"/></svg>Pi</span></span><span class="stage-kit"><svg aria-hidden="true"><use href="#i-plug"/></svg>1</span></button>
+                  </div>
+                  <div class="dialogue-foot">
+                    <button type="button" class="text-btn">Edit</button>
+                    <button type="button" class="text-btn">Save playbook</button>
+                    <span class="spacer"></span>
+                    <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-check"/></svg>Approve</button>
+                  </div>
+                </div>
+                <div class="route">
+                  <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/designer.png" alt=""><span class="crew-name">Design</span><span class="tile-meta">Iris</span></div>
+                  <svg class="radar" viewBox="0 0 320 256" role="img" aria-label="What the Design stage needs against Opus 5.5 high"><polygon class="ring" points="160.0,100.7 183.7,114.3 183.7,141.7 160.0,155.3 136.3,141.7 136.3,114.3"/><polygon class="ring" points="160.0,73.3 207.3,100.7 207.3,155.3 160.0,182.7 112.7,155.3 112.7,100.7"/><polygon class="ring" points="160.0,46.0 231.0,87.0 231.0,169.0 160.0,210.0 89.0,169.0 89.0,87.0"/><line class="ring" x1="160" y1="128" x2="160.0" y2="46.0"/><line class="ring" x1="160" y1="128" x2="231.0" y2="87.0"/><line class="ring" x1="160" y1="128" x2="231.0" y2="169.0"/><line class="ring" x1="160" y1="128" x2="160.0" y2="210.0"/><line class="ring" x1="160" y1="128" x2="89.0" y2="169.0"/><line class="ring" x1="160" y1="128" x2="89.0" y2="87.0"/><polygon class="need" points="160.0,82.9 220.4,93.2 184.9,142.3 160.0,160.8 110.3,156.7 96.1,91.1"/><polygon class="fit" points="160.0,54.2 227.5,89.1 195.5,148.5 160.0,156.7 103.2,160.8 96.1,91.1"/><rect class="dot" x="157.0" y="51.2" width="6" height="6"/><rect class="dot" x="224.5" y="86.1" width="6" height="6"/><rect class="dot" x="192.5" y="145.5" width="6" height="6"/><rect class="dot" x="157.0" y="153.7" width="6" height="6"/><rect class="dot" x="100.2" y="157.8" width="6" height="6"/><rect class="dot" x="93.1" y="88.1" width="6" height="6"/><text x="160.0" y="27.9">coding</text><text x="250.2" y="79.9">reasoning</text><text x="250.2" y="184.1">speed</text><text x="160.0" y="236.1">cost</text><text x="69.8" y="184.1">context</text><text x="69.8" y="79.9">tools</text></svg>
+                  <div class="legend">
+                    <span><i class="swatch is-need"></i>what this stage needs</span>
+                    <span><i class="swatch"></i>Opus 5.5 high</span>
+                  </div>
+                  <div class="facts">
+                    <span class="fact"><svg aria-hidden="true"><use href="#i-gauge"/></svg>Deep lane, classed by JEV</span>
+                    <span class="fact"><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>Falls back to Codex</span>
+                    <span class="fact"><svg aria-hidden="true"><use href="#i-spark"/></svg>frontend-design, shadcn</span>
+                    <span class="fact"><svg aria-hidden="true"><use href="#i-plug"/></svg>Mobbin</span>
+                  </div>
+                  <div class="tile-input"><span class="spacer">Add a note</span><button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">Settings and Help: every account and key in one list with its logo, and help that starts with asking the CEO</h2>
+      <div class="app is-collapsed">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row" aria-label="New quest"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">New quest</span></button>
+          <button type="button" class="row" aria-label="Search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="label">Search</span><span class="row-hint label">Ctrl K</span></button>
+          <button type="button" class="row" aria-label="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Command Center</span></button>
+          <div class="crew-list">
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="label crew-text"><span class="crew-name">CEO</span><span class="crew-meta">all projects</span></span><span class="label crew-state"></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="label crew-text"><span class="crew-name">Export speed</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg aria-hidden="true"><use href="#i-pi"/></svg></span></span><span class="label crew-state"><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="label crew-text"><span class="crew-name">Deploy script</span><span class="crew-meta">Rook<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <button type="button" class="row crew-foot" aria-label="Away mode" aria-pressed="false"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="label">Away</span></button>
+          <button type="button" class="row" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="work is-tiled">
+          <div class="chat">
+            <div class="stream">
+              <p class="you"><span class="prompt">&gt;</span>Why did Pip use Codex for that?</p>
+              <p>The quest was classed as a build, and your routing sends builds to Codex first. You can change that in Settings.</p>
+            </div>
+            <div class="dock">
+              <div class="composer">
+                <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <div class="composer-input">Tell the CEO</div>
+                <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="tiles is-two">
+            <div class="tile">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-settings"/></svg>
+                <span class="tile-name">Settings</span>
+                
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="settings">
+                <div class="settings-group"><span class="group-label">Goblins</span><div class="account"><img class="app-mark" src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="crew-text"><span class="crew-name">Goblins 2.0.0</span><span class="crew-meta">2.0.1 is ready</span></span><span class="spacer"></span><button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-reload"/></svg>Update</button></div></div>
+                <div class="settings-group"><span class="group-label">Anthropic</span><div class="account"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg><span class="crew-text"><span class="crew-name">dana@atlas.example</span><span class="crew-meta">Max plan, Claude Code 2.1.228</span></span><span class="spacer"></span><span class="is-added" role="img" aria-label="signed in"><svg aria-hidden="true"><use href="#i-check"/></svg></span></div><div class="account"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg><span class="crew-text"><span class="crew-name">team@atlas.example</span><span class="crew-meta">Max plan, limit reached until Thursday</span></span><span class="spacer"></span><span class="is-waiting" role="img" aria-label="limit reached"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></div><button type="button" class="row"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="crew-text"><span class="crew-name">Add an account</span></span></button></div>
+                <div class="settings-group"><span class="group-label">OpenAI</span><div class="account"><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg><span class="crew-text"><span class="crew-name">dana@atlas.example</span><span class="crew-meta">Plus plan, Codex 0.147.0</span></span><span class="spacer"></span><button type="button" class="text-btn">Update</button></div></div>
+                <div class="settings-group"><span class="group-label">Keys</span><div class="account"><svg class="logo" aria-hidden="true"><use href="#l-openrouter"/></svg><span class="crew-text"><span class="crew-name">OpenRouter</span><span class="crew-meta">key goblins-main, images and routing</span></span><span class="spacer"></span><button type="button" class="text-btn">Change</button></div><div class="account"><svg class="logo" aria-hidden="true"><use href="#l-elevenlabs"/></svg><span class="crew-text"><span class="crew-name">ElevenLabs</span><span class="crew-meta">no key, voices</span></span><span class="spacer"></span><button type="button" class="text-btn">Add key</button></div><button type="button" class="row"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="crew-text"><span class="crew-name">Add an agent</span><span class="crew-meta">from the agent registry</span></span></button></div>
+                <div class="facts"><span class="fact"><svg aria-hidden="true"><use href="#i-shield"/></svg>Keys stay in your keychain. Goblins never see them.</span></div>
+              </div>
+            </div>
+            <div class="tile">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-spark"/></svg>
+                <span class="tile-name">Help</span>
+                
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="settings">
+                <div class="launcher-search"><svg aria-hidden="true"><use href="#i-search"/></svg>Ask how anything works</div>
+                <div class="settings-group"><span class="group-label">Start here</span><button type="button" class="row"><svg aria-hidden="true"><use href="#i-send"/></svg><span class="crew-text"><span class="crew-name">Give the CEO a quest</span><span class="crew-meta">say what you want built</span></span></button><button type="button" class="row"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="crew-text"><span class="crew-name">Answer a card</span><span class="crew-meta">the green button means one is waiting</span></span></button><button type="button" class="row"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="crew-text"><span class="crew-name">Go away</span><span class="crew-meta">the CEO decides and reports back</span></span></button><button type="button" class="row"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="crew-text"><span class="crew-name">Open a tile</span><span class="crew-meta">terminal, browser, files, Git</span></span></button></div>
+                <div class="settings-group">
+                  <span class="group-label">Keys</span>
+                  <span class="keyrow"><kbd>Ctrl</kbd><kbd>K</kbd><span>Open anything</span></span>
+                  <span class="keyrow"><kbd>Shift</kbd><kbd>Tab</kbd><span>Ask first or Away</span></span>
+                  <span class="keyrow"><kbd>Enter</kbd><span>Send</span></span>
+                  <span class="keyrow"><kbd>Esc</kbd><span>Stop a goblin</span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">Usage: what each plan and key has used this month, GitHub Actions by repository, and how full a goblin's context is</h2>
+      <div class="app is-collapsed">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row" aria-label="New quest"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">New quest</span></button>
+          <button type="button" class="row" aria-label="Search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="label">Search</span><span class="row-hint label">Ctrl K</span></button>
+          <button type="button" class="row" aria-label="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Command Center</span></button>
+          <div class="crew-list">
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="label crew-text"><span class="crew-name">CEO</span><span class="crew-meta">all projects</span></span><span class="label crew-state"></span></button>
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="label crew-text"><span class="crew-name">Export speed</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg aria-hidden="true"><use href="#i-pi"/></svg></span></span><span class="label crew-state"><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="label crew-text"><span class="crew-name">Deploy script</span><span class="crew-meta">Rook<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <button type="button" class="row crew-foot" aria-label="Away mode" aria-pressed="false"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="label">Away</span></button>
+          <button type="button" class="row" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="work is-tiled">
+          <div class="chat">
+            <div class="stream">
+              <p class="you"><span class="prompt">&gt;</span>How much have we spent this month?</p>
+              <p>18 dollars on OpenRouter and 6 on GitHub Actions. Your main Claude plan is at 62 percent of its week, and the second one is spent until Thursday.</p>
+            </div>
+            <div class="dock">
+              <div class="composer">
+                <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <div class="composer-input">Tell the CEO</div>
+                <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="tiles is-two">
+            <div class="tile">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-gauge"/></svg>
+                <span class="tile-name">Usage</span>
+                <span class="tile-meta">December</span>
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="settings">
+                <div class="settings-group"><span class="group-label">Plans</span>
+                  <div class="bars is-wide"><span><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>dana</span><span class="bar"><i style="width:62%"></i></span><span>62% of week</span><span><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>team</span><span class="bar is-full"><i style="width:100%"></i></span><span>until Thursday</span><span><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>dana</span><span class="bar is-full"><i style="width:100%"></i></span><span>until Dec 11</span></div>
+                </div>
+                <div class="settings-group"><span class="group-label">Per use</span>
+                  <div class="bars is-wide"><span><svg class="logo" aria-hidden="true"><use href="#l-openrouter"/></svg>goblins-main</span><span class="bar"><i style="width:37%"></i></span><span>$18.40 of $50</span></div>
+                </div>
+                <div class="settings-group"><span class="group-label">GitHub Actions</span>
+                  <div class="bars is-wide"><span><svg class="logo" aria-hidden="true"><use href="#l-github"/></svg>atlas</span><span class="bar"><i style="width:48%"></i></span><span>412 min, $3.30</span><span><svg class="logo" aria-hidden="true"><use href="#l-github"/></svg>shop-api</span><span class="bar"><i style="width:39%"></i></span><span>338 min, $2.70</span></div>
+                </div>
+                <div class="facts"><span class="fact"><svg aria-hidden="true"><use href="#i-shield"/></svg>Figures come from each provider. Nothing is estimated.</span></div>
+              </div>
+            </div>
+            <div class="tile">
+              <div class="tile-title">
+                <img class="goblin sm" src="../src/assets/roster/animations/builder/working.webp" alt="">
+                <span class="tile-name">Login tests</span>
+                <span class="tile-meta">context</span>
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="settings">
+                <div class="stats">
+                  <span class="stat"><span class="stat-value">84%</span><span class="stat-label">843K of 1M</span></span>
+                  <span class="stat"><span class="stat-value">90%</span><span class="stat-label">compacts at</span></span>
+                </div>
+                <div class="bars is-wide"><span>Messages</span><span class="bar"><i style="width:76%"></i></span><span>759K</span><span>Tools</span><span class="bar"><i style="width:5%"></i></span><span>47K</span><span>System</span><span class="bar"><i style="width:1%"></i></span><span>11K</span><span>Skills</span><span class="bar"><i style="width:1%"></i></span><span>10K</span><span>Memory</span><span class="bar"><i style="width:1%"></i></span><span>3K</span><span>Free</span><span class="bar is-before"><i style="width:12%"></i></span><span>124K</span></div>
+                <div class="dialogue-foot"><span class="spacer"></span><button type="button" class="text-btn">Compact now</button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">New tile: plus opens a tile, and the empty tile is the launcher and the search</h2>
+      <div class="app">
+        <aside class="crew">
+          <div class="wordmark"><img src="../src/assets/roster/brand/app-icon-192.png" alt=""><span class="wordmark-text label">Goblins</span></div>
+          <button type="button" class="row" aria-label="New quest"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">New quest</span></button>
+          <button type="button" class="row" aria-label="Search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="label">Search</span><span class="row-hint label">Ctrl K</span></button>
+          <button type="button" class="row keycap-row" aria-label="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Command Center</span><span class="row-count label">1</span></button>
+          <div class="crew-list">
+            <button type="button" class="row is-open"><img class="goblin" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="label crew-text"><span class="crew-name">CEO</span><span class="crew-meta">all projects</span></span><span class="label crew-state"></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="label crew-text"><span class="crew-name">Checkout review</span><span class="crew-meta">Moss<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg></span></span><span class="label crew-state"><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="label crew-text"><span class="crew-name">Export speed</span><span class="crew-meta">Fig<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg aria-hidden="true"><use href="#i-pi"/></svg></span></span><span class="label crew-state"><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></span></button>
+            <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="label crew-text"><span class="crew-name">Deploy script</span><span class="crew-meta">Rook<svg aria-hidden="true"><use href="#i-repo"/></svg>shop-api<svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <button type="button" class="row crew-foot" aria-label="Away mode" aria-pressed="false"><svg aria-hidden="true"><use href="#i-moon"/></svg><span class="label">Away</span></button>
+          <button type="button" class="row" aria-label="Settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span class="label">Settings</span></button>
+        </aside>
+        <div class="work">
+          <div class="chat">
+            <div class="stream">
+              <p class="you"><span class="prompt">&gt;</span>Fix the failing login tests on atlas, then open a pull request.</p>
+              <p>On it. Pip has the fix and Moss will check the patch before anything merges.</p>
+              <button type="button" class="tool-line"><span class="tool-mark"></span>3 actions</button>
+            </div>
+            <div class="dock">
+              <div class="composer">
+                <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <div class="composer-input">Tell the CEO</div>
+                <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="tiles">
+            <div class="tile">
+              <div class="tile-title">
+                <svg aria-hidden="true"><use href="#i-plus"/></svg>
+                <span class="tile-name">New tile</span>
+                
+                <span class="spacer"></span>
+                
+                <button type="button" class="icon-btn" aria-label="Close tile" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+              </div>
+              <div class="launcher">
+                <h3 class="launcher-title">Open what?</h3>
+                <div class="launcher-search"><svg aria-hidden="true"><use href="#i-search"/></svg>Search goblins, files, quests, settings</div>
+                <div class="launcher-grid">
+                  <button type="button" class="launcher-cell"><img src="../src/assets/roster/portraits/general.png" alt="">Goblin</button>
+                  <button type="button" class="launcher-cell"><svg aria-hidden="true"><use href="#i-terminal"/></svg>Terminal</button>
+                  <button type="button" class="launcher-cell"><svg aria-hidden="true"><use href="#i-globe"/></svg>Browser</button>
+                  <button type="button" class="launcher-cell"><svg aria-hidden="true"><use href="#i-folder"/></svg>Files</button>
+                  <button type="button" class="launcher-cell"><svg aria-hidden="true"><use href="#i-repo"/></svg>Git</button>
+                  <button type="button" class="launcher-cell"><svg aria-hidden="true"><use href="#i-quests"/></svg>Quests</button>
+                  <button type="button" class="launcher-cell"><svg aria-hidden="true"><use href="#i-inbox"/></svg>Command Center</button>
+                  <button type="button" class="launcher-cell"><svg aria-hidden="true"><use href="#i-plug"/></svg>Connections</button>
+                  <button type="button" class="launcher-cell"><svg aria-hidden="true"><use href="#i-gauge"/></svg>Usage</button>
+                </div>
+                <div class="launcher-list">
+                  <span class="launcher-label">From your work</span>
+                  <button type="button" class="row"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="label crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span><span class="label crew-state"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+                  <button type="button" class="row"><svg aria-hidden="true"><use href="#i-diff"/></svg><span class="crew-text"><span class="crew-name">session.rs</span><span class="crew-meta"><svg aria-hidden="true"><use href="#i-repo"/></svg>fix/login-refresh</span></span></button>
+                  <button type="button" class="row"><svg aria-hidden="true"><use href="#i-globe"/></svg><span class="crew-text"><span class="crew-name">localhost:5173</span><span class="crew-meta"><svg aria-hidden="true"><use href="#i-repo"/></svg>atlas</span></span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">Phone: one top bar, one pane at a time, the same cards</h2>
+      <div class="phones">
+        <div class="phone">
+          <div class="phone-top">
+            <img class="phone-icon" src="../src/assets/roster/brand/app-icon-192.png" alt="">
+            <span class="crew-text"><span class="crew-name">Goblins</span></span>
+            <span class="spacer"></span>
+            <button type="button" class="keycap" aria-label="Command Center, 1 waiting"><svg aria-hidden="true"><use href="#i-inbox"/></svg>1</button>
+            <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+          </div>
+          <div class="phone-home">
+            <img class="goblin lg" src="../src/assets/roster/animations/ceo/idle.webp" alt="">
+            <h3 class="pixel-heading">What are we building?</h3>
+            <div class="composer">
+              <div class="composer-input">Tell the CEO what to build</div>
+              <div class="composer-foot">
+                <button type="button" class="icon-btn" aria-label="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <button type="button" class="mode" aria-label="Mode: Ask first. Shift Tab switches" title="Shift Tab"><svg aria-hidden="true"><use href="#i-shield"/></svg>Ask first</button>
+                <span class="spacer"></span>
+                <button type="button" class="icon-btn" aria-label="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+            <div class="faces"><button type="button" class="face" aria-label="Login tests, Pip"><img class="goblin" src="../src/assets/roster/animations/builder/working.webp" alt=""><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></button><button type="button" class="face" aria-label="Checkout review, Moss"><img class="goblin" src="../src/assets/roster/animations/reviewer/waiting.webp" alt=""><span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span></button><button type="button" class="face" aria-label="Export speed, Fig"><img class="goblin" src="../src/assets/roster/portraits/tester.png" alt=""><span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span></button><button type="button" class="face" aria-label="Deploy script, Rook"><img class="goblin" src="../src/assets/roster/animations/operations/thinking.webp" alt=""><span class="pips" role="img" aria-label="thinking"><i></i><i></i><i></i></span></button></div>
+          </div>
+        </div>
+        <div class="phone">
+          <div class="phone-top">
+            <button type="button" class="icon-btn" aria-label="Back"><svg aria-hidden="true"><use href="#i-back"/></svg></button><img class="goblin sm" src="../src/assets/roster/animations/builder/working.webp" alt="">
+            <span class="crew-text"><span class="crew-name">Login tests</span><span class="crew-meta">Pip<svg aria-hidden="true"><use href="#i-repo"/></svg>atlas<svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg></span></span>
+            <span class="spacer"></span>
+            <button type="button" class="keycap" aria-label="Command Center, 1 waiting"><svg aria-hidden="true"><use href="#i-inbox"/></svg>1</button>
+            <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+          </div>
+          <div class="stream is-dense">
+                <p>The refresh timer starts after the token has expired, so the first request of a new session fails.</p>
+                <div class="acts">
+                  <button type="button" class="act"><svg aria-hidden="true"><use href="#i-edit"/></svg><span class="act-verb">Edit</span><span class="act-target">src/auth/session.rs</span><span class="act-note"><span class="is-added">+9</span><span class="is-removed">-2</span></span></button>
+                  <button type="button" class="act is-open"><svg aria-hidden="true"><use href="#i-terminal"/></svg><span class="act-verb">Run</span><span class="act-target">cargo test login</span><span class="act-note">3.4s</span></button>
+                  <div class="shell"><span class="dim">$</span> cargo test login
+running 14 tests
+test login::keeps_old_order ... <span class="is-removed">FAILED</span></div>
+                  <button type="button" class="tool-line fold">38 more lines</button>
+                </div>
+                <div class="stats">
+                  <span class="stat"><span class="stat-value is-added">14</span><span class="stat-label">tests passed</span></span>
+                  <span class="stat"><span class="stat-value">0</span><span class="stat-label">failed</span></span>
+                </div>
+                <p>Sign-in survives an expired session now.<span class="caret" aria-hidden="true"></span></p>
+          </div>
+            <div class="dock">
+              <div class="composer">
+                <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+                <div class="composer-input">Message Pip</div>
+                <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button type="button" class="icon-btn is-send" aria-label="Send" title="Send"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+        </div>
+        <div class="phone">
+          <div class="phone-top">
+            <button type="button" class="icon-btn" aria-label="Back"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+            <span class="crew-text"><span class="crew-name">Command Center</span></span>
+            <span class="spacer"></span>
+            <button type="button" class="icon-btn" aria-label="Command Center" title="Command Center"><svg aria-hidden="true"><use href="#i-inbox"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="New tile" title="New tile"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+          </div>
+          <div class="cc">
+            <div class="dialogue">
+              <div class="dialogue-body">
+                <div class="cc-asker"><img class="goblin sm" src="../src/assets/roster/portraits/ceo.png" alt=""><span class="crew-name">The CEO asks</span><span class="spacer"></span><span class="tile-meta">4m</span></div>
+                <p class="cc-question">Fix the checkout race now, or quarantine the test and ship?</p>
+                <div class="options" role="radiogroup">
+                  <button type="button" class="option" role="radio" aria-checked="true"><span class="radio"></span>Fix the race first<span class="option-note">recommended</span></button>
+                  <button type="button" class="option" role="radio" aria-checked="false"><span class="radio"></span>Quarantine the test and ship</button>
+                  <button type="button" class="option" role="radio" aria-checked="false"><span class="radio"></span>Other</button>
+                </div>
+                <div class="dialogue-foot">
+                  <button type="button" class="icon-btn" aria-label="Previous card"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+                  <span class="pager">1 of 4</span>
+                  <button type="button" class="icon-btn" aria-label="Next card"><svg aria-hidden="true"><use href="#i-next"/></svg></button>
+                  <span class="spacer"></span>
+                  <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene">
+      <h2 class="scene-title">Pieces</h2>
+      <div class="pieces">
+        <div class="piece is-wide">
+          <h3 class="piece-title">The crew: 22 goblins</h3>
+          <div class="states">
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/ceo.png" alt="">ceo</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/builder.png" alt="">builder</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/reviewer.png" alt="">reviewer</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/tester.png" alt="">tester</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/planner.png" alt="">planner</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/finisher.png" alt="">finisher</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/general.png" alt="">general</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/debugger.png" alt="">debugger</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/security.png" alt="">security</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/database.png" alt="">database</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/designer.png" alt="">designer</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/documentation.png" alt="">documentation</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/operations.png" alt="">operations</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/researcher.png" alt="">researcher</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/performance.png" alt="">performance</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/integrations.png" alt="">integrations</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/git.png" alt="">git</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/accessibility.png" alt="">accessibility</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/releases.png" alt="">releases</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/navigator.png" alt="">navigator</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/observability.png" alt="">observability</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/portraits/toolsmith.png" alt="">toolsmith</span>
+          </div>
+        </div>
+        <div class="piece is-wide">
+          <h3 class="piece-title">One goblin, eight states. A state plays only when the runtime reports it</h3>
+          <div class="states">
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/animations/builder/idle.webp" alt="">idle</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/animations/builder/thinking.webp" alt="">thinking</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/animations/builder/working.webp" alt="">working</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/animations/builder/waiting.webp" alt="">needs you</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/animations/builder/done.webp" alt="">done</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/animations/builder/failed.webp" alt="">failed</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/animations/builder/afk.webp" alt="">away</span>
+            <span class="state"><img class="goblin lg" src="../src/assets/roster/animations/builder/demon.webp" alt="">demon time</span>
+          </div>
+        </div>
+        <div class="piece">
+          <h3 class="piece-title">While a goblin works: the dither goblin and the harness's own word</h3>
+          <div class="working"><span class="sprite" role="img" aria-label="Brewing"><i></i><i></i><i></i><i></i><i class="s" style="--d:0"></i><i class="s" style="--d:8"></i><i class="s" style="--d:2"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:6"></i><i class="s" style="--d:12"></i><i class="s" style="--d:4"></i><i class="s" style="--d:14"></i><i class="s" style="--d:6"></i><i></i><i></i><i></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i></i><i class="s" style="--d:9"></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i class="s" style="--d:9"></i><i></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i></i><i></i><i></i><i class="s" style="--d:2"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:0"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:14"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:12"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:1"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:3"></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i></i><i></i><i></i><i class="eyes"></i></span><span class="working-word">Brewing</span></div>
+          <div class="working is-compacting"><span class="sprite" role="img" aria-label="Compacting"><i></i><i></i><i></i><i></i><i class="s" style="--d:0"></i><i class="s" style="--d:8"></i><i class="s" style="--d:2"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:6"></i><i class="s" style="--d:12"></i><i class="s" style="--d:4"></i><i class="s" style="--d:14"></i><i class="s" style="--d:6"></i><i></i><i></i><i></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i></i><i class="s" style="--d:9"></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i class="s" style="--d:9"></i><i></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i></i><i></i><i></i><i class="s" style="--d:2"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:0"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:14"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:12"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:1"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:3"></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i></i><i></i><i></i><i class="eyes"></i></span><span class="working-word">Compacting</span></div>
+          <div class="working is-retrying"><span class="sprite" role="img" aria-label="Retrying"><i></i><i></i><i></i><i></i><i class="s" style="--d:0"></i><i class="s" style="--d:8"></i><i class="s" style="--d:2"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:6"></i><i class="s" style="--d:12"></i><i class="s" style="--d:4"></i><i class="s" style="--d:14"></i><i class="s" style="--d:6"></i><i></i><i></i><i></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i></i><i class="s" style="--d:9"></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i class="s" style="--d:9"></i><i></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i></i><i></i><i></i><i class="s" style="--d:2"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:0"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:14"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:12"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:1"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:3"></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i></i><i></i><i></i><i class="eyes"></i></span><span class="working-word">Retrying</span><span class="working-note">attempt 2 of 5, rate limited</span></div>
+          <div class="working is-stopping"><span class="sprite" role="img" aria-label="Stopping"><i></i><i></i><i></i><i></i><i class="s" style="--d:0"></i><i class="s" style="--d:8"></i><i class="s" style="--d:2"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:6"></i><i class="s" style="--d:12"></i><i class="s" style="--d:4"></i><i class="s" style="--d:14"></i><i class="s" style="--d:6"></i><i></i><i></i><i></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i></i><i class="s" style="--d:9"></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i class="s" style="--d:9"></i><i></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i></i><i></i><i></i><i class="s" style="--d:2"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:0"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:14"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:12"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:1"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:3"></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i></i><i></i><i></i><i class="eyes"></i></span><span class="working-word">Stopping</span></div>
+          <div class="piece-row"><span class="sprite is-large" role="img" aria-label="Working"><i></i><i></i><i></i><i></i><i class="s" style="--d:0"></i><i class="s" style="--d:8"></i><i class="s" style="--d:2"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:6"></i><i class="s" style="--d:12"></i><i class="s" style="--d:4"></i><i class="s" style="--d:14"></i><i class="s" style="--d:6"></i><i></i><i></i><i></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i></i><i class="s" style="--d:9"></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i class="s" style="--d:9"></i><i></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i></i><i></i><i></i><i class="s" style="--d:2"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:0"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:14"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:12"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:1"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:3"></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i></i><i></i><i></i><i class="eyes"></i></span><span class="sprite is-large is-still" role="img" aria-label="Still"><i></i><i></i><i></i><i></i><i class="s" style="--d:0"></i><i class="s" style="--d:8"></i><i class="s" style="--d:2"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:6"></i><i class="s" style="--d:12"></i><i class="s" style="--d:4"></i><i class="s" style="--d:14"></i><i class="s" style="--d:6"></i><i></i><i></i><i></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i></i><i class="s" style="--d:9"></i><i class="s" style="--d:3"></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i class="s" style="--d:9"></i><i></i><i class="s" style="--d:11"></i><i class="s" style="--d:1"></i><i></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i></i><i></i><i></i><i class="s" style="--d:2"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:0"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:14"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:12"></i><i></i><i></i><i></i><i></i><i class="s" style="--d:1"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="s" style="--d:3"></i><i></i><i></i><i></i><i></i><i></i><i class="s" style="--d:5"></i><i class="s" style="--d:15"></i><i class="s" style="--d:7"></i><i class="s" style="--d:13"></i><i class="s" style="--d:5"></i><i></i><i></i><i></i><i class="eyes"></i></span></div>
+        </div>
+        <div class="piece">
+          <h3 class="piece-title">More that streams: connectors, helpers, a plan</h3>
+          <div class="acts">
+            <button type="button" class="act"><svg class="logo" aria-hidden="true"><use href="#l-supabase"/></svg><span class="act-verb">Supabase</span><span class="act-tool">List projects</span><span class="act-note">0.4s</span></button>
+            <button type="button" class="act"><svg class="logo" aria-hidden="true"><use href="#l-vercel"/></svg><span class="act-verb">Vercel</span><span class="act-tool">Get deployment</span><span class="act-note">1.2s</span></button>
+            <button type="button" class="act"><svg class="logo" aria-hidden="true"><use href="#l-context7"/></svg><span class="act-verb">Context7</span><span class="act-tool">Query docs</span><span class="act-note">2.0s</span></button>
+            <button type="button" class="act"><svg aria-hidden="true"><use href="#i-plug"/></svg><span class="act-verb">Loaded</span><span class="act-target">4 tools</span></button>
+            <button type="button" class="act"><svg aria-hidden="true"><use href="#i-quests"/></svg><span class="act-verb">Ran 5 commands</span><span class="act-target"></span><span class="act-note"><svg aria-hidden="true"><use href="#i-image"/></svg>2</span></button>
+            <button type="button" class="act"><img class="goblin sm" src="../src/assets/roster/animations/general/working.webp" alt=""><span class="act-verb">Scout</span><span class="act-tool">Find tests that assume the old order</span><span class="act-note"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span></span></button>
+          </div>
+          <div class="plan">
+            <div class="plan-head"><span class="crew-name">Plan</span><span class="meter" role="img" aria-label="3 of 5 done"><i class="is-on"></i><i class="is-on"></i><i class="is-on"></i><i></i><i></i></span><span class="tile-meta">3 of 5</span></div>
+            <span class="plan-step is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Reproduce the failure</span>
+            <span class="plan-step is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Move the refresh ahead of expiry</span>
+            <span class="plan-step is-done"><svg aria-hidden="true"><use href="#i-check"/></svg>Fix the stale test</span>
+            <span class="plan-step is-now"><span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span>Run the full suite</span>
+            <span class="plan-step">Hand the patch to Moss</span>
+          </div>
+        </div>
+        <div class="piece is-wide">
+          <h3 class="piece-title">How much checking a change gets. The tier is set when the quest is created and can only go up</h3>
+          <div class="matrix" role="img" aria-label="Checks that run at each of the four tiers"><span></span><span class="matrix-head">Mechanical</span><span class="matrix-head">Standard</span><span class="matrix-head">Deep</span><span class="matrix-head">Critical</span><span class="matrix-label">Project checks</span><i class="cell is-on"></i><i class="cell is-on"></i><i class="cell is-on"></i><i class="cell is-on"></i><span class="matrix-label">Acceptance written first</span><i class="cell"></i><i class="cell is-on"></i><i class="cell is-on"></i><i class="cell is-on"></i><span class="matrix-label">Review on a different model</span><i class="cell"></i><i class="cell is-on"></i><i class="cell is-on"></i><i class="cell is-on"></i><span class="matrix-label">Tested in the running product</span><i class="cell"></i><i class="cell"></i><i class="cell is-on"></i><i class="cell is-on"></i><span class="matrix-label">Security review</span><i class="cell"></i><i class="cell"></i><i class="cell"></i><i class="cell is-on"></i><span class="matrix-label">Merge train</span><i class="cell"></i><i class="cell"></i><i class="cell is-on"></i><i class="cell is-on"></i><span class="matrix-label">You approve</span><i class="cell"></i><i class="cell"></i><i class="cell"></i><i class="cell is-on"></i><span class="matrix-label">Repairs before it stops</span><span class="matrix-count">1</span><span class="matrix-count">2</span><span class="matrix-count">3</span><span class="matrix-count">3</span></div>
+        </div>
+        <div class="piece">
+          <h3 class="piece-title">Playbooks: saved graphs the CEO picks from</h3>
+          <div class="menu">
+            <button type="button" class="row is-open"><svg aria-hidden="true"><use href="#i-quests"/></svg><span class="crew-text"><span class="crew-name">Design work</span><span class="crew-meta">Mobbin, shadcn, frontend-design</span></span><span class="chain"><img class="goblin sm" src="../src/assets/roster/portraits/researcher.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/designer.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/builder.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/reviewer.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/tester.png" alt=""></span></button>
+            <button type="button" class="row"><svg aria-hidden="true"><use href="#i-quests"/></svg><span class="crew-text"><span class="crew-name">Bug fix</span><span class="crew-meta">failing test first</span></span><span class="chain"><img class="goblin sm" src="../src/assets/roster/portraits/debugger.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/builder.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/reviewer.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/tester.png" alt=""></span></button>
+            <button type="button" class="row"><svg aria-hidden="true"><use href="#i-quests"/></svg><span class="crew-text"><span class="crew-name">New feature</span><span class="crew-meta">plan, then build</span></span><span class="chain"><img class="goblin sm" src="../src/assets/roster/portraits/planner.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/builder.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/reviewer.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/tester.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/finisher.png" alt=""></span></button>
+            <button type="button" class="row"><svg aria-hidden="true"><use href="#i-quests"/></svg><span class="crew-text"><span class="crew-name">Security review</span><span class="crew-meta">read only</span></span><span class="chain"><img class="goblin sm" src="../src/assets/roster/portraits/security.png" alt=""><img class="goblin sm" src="../src/assets/roster/portraits/reviewer.png" alt=""></span></button>
+          </div>
+        </div>
+        <div class="piece is-wide">
+          <h3 class="piece-title">Two modes. Shift Tab switches, and the outline of the box shows which one is on</h3>
+          <div class="modes">
+          <div class="composer is-hero" data-mode="ask">
+            <div class="composer-input">Tell the CEO what to build</div>
+            <div class="composer-foot">
+              <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+              <button type="button" class="mode" aria-label="Mode: Ask first. Shift Tab switches" title="Shift Tab"><svg aria-hidden="true"><use href="#i-shield"/></svg>Ask first</button>
+              <span class="spacer"></span>
+              <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+            </div>
+          </div>
+          <div class="composer is-hero" data-mode="away">
+            <div class="composer-input">Tell the CEO what to build</div>
+            <div class="composer-foot">
+              <button type="button" class="icon-btn" aria-label="Attach" title="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+              <button type="button" class="mode" aria-label="Mode: Away. Shift Tab switches" title="Shift Tab"><svg aria-hidden="true"><use href="#i-moon"/></svg>Away</button>
+              <span class="spacer"></span>
+              <button type="button" class="icon-btn" aria-label="Dictate" title="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+              <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+            </div>
+          </div>
+          </div>
+        </div>
+        <div class="piece">
+          <h3 class="piece-title">Buttons and marks</h3>
+          <p class="pixel-heading">Quest complete</p>
+          <div class="piece-row">
+            <button type="button" class="keycap"><svg aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+            <button type="button" class="icon-btn" aria-label="Attach"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="Dictate"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="Pause"><svg aria-hidden="true"><use href="#i-pause"/></svg></button>
+            <button type="button" class="pick"><svg class="logo" aria-hidden="true"><use href="#l-anthropic"/></svg>Opus 5.5<span class="pick-note">high</span></button>
+            <button type="button" class="pick"><svg class="logo" aria-hidden="true"><use href="#l-openai"/></svg>Codex</button>
+            <button type="button" class="pick"><svg aria-hidden="true"><use href="#i-pi"/></svg>Pi</button>
+            <button type="button" class="pick"><svg class="logo" aria-hidden="true"><use href="#l-gemini"/></svg>Gemini</button>
+          </div>
+          <div class="piece-row">
+            <span class="pips" role="img" aria-label="working"><i></i><i></i><i></i></span>
+            <span class="is-waiting" role="img" aria-label="needs you"><svg aria-hidden="true"><use href="#i-alert"/></svg></span>
+            <span class="dim" role="img" aria-label="done"><svg aria-hidden="true"><use href="#i-check"/></svg></span>
+          </div>
+        </div>
+        <div class="piece">
+          <h3 class="piece-title">Typing / in the composer lists skills and commands</h3>
+          <div class="menu">
+            <button type="button" class="row is-open"><svg aria-hidden="true"><use href="#i-spark"/></svg><span class="crew-text"><span class="crew-name">/review</span><span class="crew-meta">Check the current changes</span></span></button>
+            <button type="button" class="row"><svg aria-hidden="true"><use href="#i-spark"/></svg><span class="crew-text"><span class="crew-name">/tdd</span><span class="crew-meta">Write the failing test first</span></span></button>
+            <button type="button" class="row"><svg aria-hidden="true"><use href="#i-terminal"/></svg><span class="crew-text"><span class="crew-name">/compact</span><span class="crew-meta">Free up context</span></span></button>
+          </div>
+          <div class="composer"><div class="composer-input is-typed">/</div></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    const root = document.documentElement;
+    function apply(key, value) {
+      root.dataset[key] = value;
+      for (const button of document.querySelectorAll(`[data-set^="${key}:"]`)) {
+        button.setAttribute("aria-pressed", String(button.dataset.set === `${key}:${value}`));
+      }
+    }
+    for (const button of document.querySelectorAll("[data-set]")) {
+      button.addEventListener("click", () => apply(...button.dataset.set.split(":")));
+    }
+    const params = new URLSearchParams(location.search);
+    if (params.has("theme")) apply("theme", params.get("theme"));
+  </script>
+</body>
+</html>

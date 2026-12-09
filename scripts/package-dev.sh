@@ -44,6 +44,12 @@ cp -R apps/web/dist/. "$TEMP/$NAME/web/"
 cp docs/*.md "$TEMP/$NAME/docs/"
 cp deploy/systemd/goblinsd.service "$TEMP/$NAME/deploy/"
 cp README.md LICENSE "$TEMP/$NAME/"
+cp DESIGN.md "$TEMP/$NAME/docs/DESIGN.md"
+cp apps/web/NOTICE.md "$TEMP/$NAME/docs/web-NOTICE.md"
+cp apps/web/LICENSE.code-goblins "$TEMP/$NAME/docs/LICENSE.code-goblins"
+cp apps/web/src/assets/pixelify-sans-OFL.txt "$TEMP/$NAME/docs/pixelify-sans-OFL.txt"
+cp apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt "$TEMP/$NAME/docs/"
+
 printf '%s\n' "$COMMIT" > "$TEMP/$NAME/SOURCE_COMMIT"
 printf '%s\n' 'DEVELOPMENT ARTIFACT: locked Rust and web source checks passed; live provider, installed Herdr, native platform, remote worker and mobile pairing qualification not implied.' > "$TEMP/$NAME/QUALIFICATION.txt"
 python3 - "$TEMP/$NAME" "$TEMP/$NAME.tar.gz" <<'PY'

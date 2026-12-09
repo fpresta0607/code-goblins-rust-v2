@@ -1,10 +1,17 @@
-use super::{MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, MAX_PROMPT, types::*};
-use crate::{controller, state::now_ms};
+use super::{
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, MAX_PROMPT, sandbox::SandboxedCommand, types::*,
+};
+use crate::{
+    child_process, controller,
+    environment::ResolvedEnvironment,
+    secrets::{HeldText, Scrubber, SecretValue},
+    state::now_ms,
+};
 use anyhow::Context;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
     io::{IsTerminal, Read, Write},
     path::Path,
@@ -18,7 +25,7 @@ use tokio::{
 };
 
 #[path = "acp.rs"]
-mod acp;
+pub(super) mod acp;
 #[path = "pi_rpc.rs"]
 mod pi_rpc;
 
@@ -117,23 +124,17 @@ async fn execute_interactive(d: &LaunchDescriptor, directory: &Path) -> Result<T
     }
     let mut args = provider_argv(d);
     let generated = super::mcp_config::prepare(d, directory, &mut args)?;
-    let launch = super::sandbox::prepare(d, args, &generated, directory)?;
-    // Herdr owns the foreground process group. In an ordinary inherited PTY,
-    // Ctrl+C reaches both this wrapper and the native application. Observe it
-    // here so an application that handles Ctrl+C can finish its own turn and
-    // we can still persist its exit receipt. Do not create a group or forward
-    // the signal again: the terminal has already delivered it to the child.
-    #[cfg(unix)]
+    let launch = super::sandbox::prepare(d, args, &generated)?;
+    // Herdr's Ctrl+C reaches this wrapper, Bubblewrap and the application in
+    // one foreground group; only the application may act on it.
     let _interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    let mut command = Command::new(&launch.executable);
+    let (mut command, _secrets) = provider_command(&launch, &d.environment)?;
     command
-        .args(launch.args)
         .current_dir(&d.cwd)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
-    let _secrets = environment(&mut command, &d.environment)?;
     let mut child = command.spawn()?;
     let (code, error) = match tokio::time::timeout(
         Duration::from_secs(d.options.timeout_seconds.unwrap_or(3600)),
@@ -217,13 +218,11 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
     }
     if value.kind == HarnessKind::Acp {
         if value.interactive
-            || value.model.is_some()
-            || value.options.effort.is_some()
             || value.options.claude_permission_mode != ClaudePermissionMode::Default
             || value.options.codex_sandbox != CodexSandbox::WorkspaceWrite
         {
             return Err(HarnessError::Invalid(
-                "ACP chat uses the explicit adapter profile and does not support native model, mode, or takeover controls".into(),
+                "ACP chat uses the explicit adapter profile and does not support native permission mode or takeover controls".into(),
             ));
         }
         if value.options.restricted_review
@@ -251,7 +250,7 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
     }
     if value.options.effort.is_some() && (value.kind == HarnessKind::Pi || value.model.is_none()) {
         return Err(HarnessError::Invalid(
-            "explicit effort requires a model and a supported native Codex or Claude driver".into(),
+            "explicit effort requires a model and a supported ACP, Codex, or Claude driver".into(),
         ));
     }
     if value
@@ -320,6 +319,14 @@ pub(super) fn validate_environment(value: &ChildEnvironment) -> Result<()> {
             .secret_environment
             .keys()
             .any(|k| value.set.contains_key(k) || value.secret_files.contains_key(k))
+        || value
+            .inherit
+            .iter()
+            .chain(value.set.keys())
+            .chain(value.secret_files.keys())
+            .chain(value.secret_environment.keys())
+            .any(|k| child_process::steers_the_loader(k))
+        || value.set.contains_key("PATH")
     {
         return Err(HarnessError::Invalid(
             "invalid child environment or conflicting secret references".into(),
@@ -450,32 +457,15 @@ fn provider_argv(d: &LaunchDescriptor) -> Vec<String> {
     args
 }
 
-fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<String>> {
-    if plan.mode == EnvironmentMode::Allowlist {
-        let selected: BTreeMap<_, _> = plan
-            .inherit
-            .iter()
-            .filter_map(|key| std::env::var_os(key).map(|value| (key, value)))
-            .collect();
-        command.env_clear().envs(selected);
-    }
-    for key in &plan.unset {
-        command.env_remove(key);
-    }
-    command.envs(&plan.set);
+fn plan_secrets(plan: &ChildEnvironment) -> Result<Vec<(String, SecretValue)>> {
     let mut secrets = Vec::new();
     for (key, path) in &plan.secret_files {
         let bytes = read_private_bytes(path, 32 * 1024)?;
         let value = String::from_utf8(bytes)
             .map_err(|_| HarnessError::Invalid("secret file must be UTF-8".into()))?;
-        let value = value.trim_end_matches(['\r', '\n']).to_owned();
-        if value.is_empty() || value.contains('\0') {
-            return Err(HarnessError::Invalid(
-                "secret file is empty or contains NUL".into(),
-            ));
-        }
-        command.env(key, &value);
-        secrets.push(value);
+        let value = SecretValue::new(value.trim_end_matches(['\r', '\n']).to_owned())
+            .map_err(|_| HarnessError::Invalid("secret file is empty or contains NUL".into()))?;
+        secrets.push((key.clone(), value));
     }
     for (key, source) in &plan.secret_environment {
         let value = std::env::var(source).map_err(|_| {
@@ -483,13 +473,44 @@ fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<Str
                 "selected secret variable is unavailable in the execution environment".into(),
             )
         })?;
-        if value.is_empty() || value.len() > 32 * 1024 || value.contains('\0') {
-            return Err(HarnessError::Invalid(
-                "selected secret variable is empty or exceeds its bound".into(),
-            ));
-        }
-        command.env(key, &value);
-        secrets.push(value);
+        let value = SecretValue::new(value).map_err(|_| {
+            HarnessError::Invalid("selected secret variable is empty or exceeds its bound".into())
+        })?;
+        secrets.push((key.clone(), value));
+    }
+    Ok(secrets)
+}
+
+pub(super) fn launch_command(
+    launch: &SandboxedCommand,
+    plan: &ChildEnvironment,
+    owner: Option<&ResolvedEnvironment>,
+    uncontained: impl FnOnce() -> Command,
+) -> Result<(Command, Vec<SecretValue>)> {
+    let secrets = plan_secrets(plan)?;
+    let values = secrets.iter().map(|(_, value)| value.clone()).collect();
+    if launch.is_contained {
+        let mut variables: Vec<(&str, &str)> = secrets
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_child_value()))
+            .collect();
+        variables.extend(
+            owner
+                .map(ResolvedEnvironment::variables)
+                .unwrap_or_default(),
+        );
+        return Ok((Command::from(launch.launcher(&variables)?), values));
+    }
+    let mut command = uncontained();
+    for key in &plan.unset {
+        command.env_remove(key);
+    }
+    command.envs(&launch.environment);
+    for (name, value) in &secrets {
+        value.set_in_environment(command.as_std_mut(), name);
+    }
+    if let Some(owner) = owner {
+        owner.apply(command.as_std_mut());
     }
     // The provider is not the Herdr terminal. It must not act on the parent's
     // hc identity via ambient hooks. Its stdout protocol is the status source.
@@ -498,7 +519,22 @@ fn environment(command: &mut Command, plan: &ChildEnvironment) -> Result<Vec<Str
         .env_remove("HC_SOCKET")
         .env_remove("HC_SESSION")
         .env_remove("GOBLINS_TOKEN");
-    Ok(secrets)
+    Ok((command, values))
+}
+
+fn provider_command(
+    launch: &SandboxedCommand,
+    plan: &ChildEnvironment,
+) -> Result<(Command, Vec<SecretValue>)> {
+    launch_command(launch, plan, None, || {
+        let mut command = Command::new(&launch.executable);
+        command.args(&launch.args);
+        if plan.mode == EnvironmentMode::Allowlist {
+            command.env_clear();
+            child_process::inherit(command.as_std_mut(), &plan.inherit);
+        }
+        command
+    })
 }
 
 enum Input {
@@ -548,16 +584,15 @@ async fn execute(
 ) -> Result<TurnReceipt> {
     let mut args = provider_argv(d);
     let generated = super::mcp_config::prepare(d, directory, &mut args)?;
-    let launch = super::sandbox::prepare(d, args, &generated, directory)?;
-    let mut command = Command::new(&launch.executable);
+    let launch = super::sandbox::prepare(d, args, &generated)?;
+    let (mut command, secrets) = provider_command(&launch, &d.environment)?;
     command
-        .args(launch.args)
         .current_dir(&d.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    journal.secrets = environment(&mut command, &d.environment)?;
+    journal.scrubber = Scrubber::new(&secrets);
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().context("provider stdin unavailable")?;
     let prompt = d.text.clone();
@@ -704,7 +739,10 @@ impl Parser {
                 "result" => {
                     self.failed = v.get("is_error").and_then(Value::as_bool).unwrap_or(true) || v.get("subtype").and_then(Value::as_str) != Some("success");
                     self.completed = !self.failed;
-                    j.text(if self.failed {"error"} else {"message"}, v.get("result"))?;
+                    // A successful result repeats the final assistant message already journaled.
+                    if self.failed || v.get("result").and_then(Value::as_str) != j.last_message.as_deref() {
+                        j.text(if self.failed {"error"} else {"message"}, v.get("result"))?;
+                    }
                     j.usage(v.get("usage"))?;
                     if let Some(denials) = v.get("permission_denials").and_then(Value::as_array) && !denials.is_empty() { j.emit("permission_denied", Some("The provider declined one or more tool permissions.".into()), json!({"count":denials.len()}))?; }
                 },
@@ -742,13 +780,94 @@ impl Parser {
     }
 }
 
+const MAX_STREAMS: usize = 256;
+const STREAM_TEXT_FIELDS: &[&str] = &[
+    "name",
+    "text",
+    "old_text",
+    "new_text",
+    "content",
+    "title",
+    "description",
+    "summary",
+    "error",
+];
+
+struct Stream {
+    kind: String,
+    data: Value,
+    held: HeldText,
+}
+
+struct Snapshot {
+    restore: String,
+    data: Map<String, Value>,
+    ends: BTreeMap<String, HeldText>,
+    withheld: BTreeSet<String>,
+}
+
+fn continue_fields(
+    scrubber: &Scrubber,
+    ends: &mut BTreeMap<String, HeldText>,
+    path: &mut String,
+    key: &str,
+    whole: &mut Value,
+    should_withhold: bool,
+) -> (Value, bool) {
+    match whole {
+        Value::String(text) if STREAM_TEXT_FIELDS.contains(&key) => {
+            let (continued, pending) =
+                scrubber.continue_text(ends.entry(path.clone()).or_default(), text);
+            *text = continued;
+            let kept = if should_withhold {
+                text.len() - pending
+            } else {
+                text.len()
+            };
+            (Value::from(&text[..kept]), kept < text.len())
+        }
+        Value::Array(items) => {
+            let mut written = Vec::new();
+            let mut is_withheld = false;
+            for (index, item) in items.iter_mut().enumerate() {
+                let length = path.len();
+                path.push_str(&format!("/{index}"));
+                let (kept, withheld) =
+                    continue_fields(scrubber, ends, path, key, item, should_withhold);
+                path.truncate(length);
+                written.push(kept);
+                is_withheld |= withheld;
+            }
+            (Value::Array(written), is_withheld)
+        }
+        Value::Object(fields) => {
+            let mut written = Map::new();
+            let mut is_withheld = false;
+            for (name, item) in fields.iter_mut() {
+                let length = path.len();
+                path.push_str(&format!("/{name}"));
+                let (kept, withheld) =
+                    continue_fields(scrubber, ends, path, name, item, should_withhold);
+                path.truncate(length);
+                written.insert(name.clone(), kept);
+                is_withheld |= withheld;
+            }
+            (Value::Object(written), is_withheld)
+        }
+        other => (other.clone(), false),
+    }
+}
+
 struct Journal {
     file: File,
     turn_id: String,
     seq: u64,
     bytes: usize,
-    secrets: Vec<String>,
+    scrubber: Scrubber,
+    streams: BTreeMap<String, Stream>,
+    snapshots: BTreeMap<String, Snapshot>,
     session_id: Option<String>,
+    last_message: Option<String>,
 }
 impl Journal {
     fn new(directory: &Path, turn_id: &str) -> Result<Self> {
@@ -757,8 +876,11 @@ impl Journal {
             turn_id: turn_id.into(),
             seq: 0,
             bytes: 0,
-            secrets: Vec::new(),
+            scrubber: Scrubber::default(),
+            streams: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
             session_id: None,
+            last_message: None,
         })
     }
     fn text(&mut self, kind: &str, value: Option<&Value>) -> Result<()> {
@@ -776,6 +898,7 @@ impl Journal {
                 .collect::<Vec<_>>()
                 .join("\n");
             if !text.is_empty() {
+                self.last_message = Some(text.clone());
                 self.emit("message", Some(text), json!({}))?;
             }
             for b in blocks
@@ -819,14 +942,92 @@ impl Journal {
         }
         Ok(())
     }
-    fn emit(&mut self, kind: &str, text: Option<String>, mut data: Value) -> Result<()> {
-        let text = text.map(|mut text| {
-            for secret in &self.secrets {
-                text = text.replace(secret, "[redacted]");
+    fn emit(&mut self, kind: &str, text: Option<String>, data: Value) -> Result<()> {
+        let text = text.map(|text| self.scrubber.scrub(&text));
+        self.record(kind, text, data)
+    }
+    fn emit_stream(
+        &mut self,
+        kind: &str,
+        stream: String,
+        restore: &str,
+        is_final: bool,
+        data: Value,
+    ) -> Result<()> {
+        let Value::Object(fields) = data else {
+            return self.emit(kind, None, data);
+        };
+        if self.snapshots.len() >= MAX_STREAMS && !self.snapshots.contains_key(&stream) {
+            self.flush_streams()?;
+        }
+        let snapshot = self
+            .snapshots
+            .entry(stream.clone())
+            .or_insert_with(|| Snapshot {
+                restore: restore.to_owned(),
+                data: Map::new(),
+                ends: BTreeMap::new(),
+                withheld: BTreeSet::new(),
+            });
+        let mut written = Map::new();
+        for (name, mut whole) in fields {
+            let mut path = format!("/{name}");
+            let (kept, is_withheld) = continue_fields(
+                &self.scrubber,
+                &mut snapshot.ends,
+                &mut path,
+                &name,
+                &mut whole,
+                !is_final,
+            );
+            if is_withheld {
+                snapshot.withheld.insert(name.clone());
+            } else {
+                snapshot.withheld.remove(&name);
             }
-            text
+            written.insert(name.clone(), kept);
+            snapshot.data.insert(name, whole);
+        }
+        if is_final
+            && let Some(snapshot) = self.snapshots.remove(&stream)
+            && !snapshot.withheld.is_empty()
+        {
+            self.record(&snapshot.restore, None, Value::Object(snapshot.data))?;
+        }
+        self.record(kind, None, Value::Object(written))
+    }
+    fn emit_delta(&mut self, kind: &str, data: Value, text: &str) -> Result<()> {
+        let key = format!("{kind}\u{0}{data}");
+        if self.streams.len() >= MAX_STREAMS && !self.streams.contains_key(&key) {
+            self.flush_streams()?;
+        }
+        let stream = self.streams.entry(key).or_insert_with(|| Stream {
+            kind: kind.to_owned(),
+            data: data.clone(),
+            held: HeldText::default(),
         });
-        redact_data(&mut data, &self.secrets);
+        let written = self.scrubber.push(&mut stream.held, text);
+        if written.is_empty() {
+            return Ok(());
+        }
+        self.record(kind, Some(written), data)
+    }
+    fn flush_streams(&mut self) -> Result<()> {
+        for (_, mut stream) in std::mem::take(&mut self.streams) {
+            let written = self.scrubber.flush(&mut stream.held);
+            if !written.is_empty() {
+                self.record(&stream.kind, Some(written), stream.data)?;
+            }
+        }
+        for (_, snapshot) in std::mem::take(&mut self.snapshots) {
+            if !snapshot.withheld.is_empty() {
+                self.record(&snapshot.restore, None, Value::Object(snapshot.data))?;
+            }
+        }
+        Ok(())
+    }
+    fn record(&mut self, kind: &str, text: Option<String>, mut data: Value) -> Result<()> {
+        self.scrubber.scrub_json(&mut data);
         let event = ChatEvent {
             seq: self.seq + 1,
             turn_id: self.turn_id.clone(),
@@ -851,12 +1052,16 @@ impl Journal {
         Ok(())
     }
     fn finish(&mut self, receipt: &TurnReceipt) -> Result<()> {
+        self.flush_streams()?;
+        let mut data =
+            json!({"state":receipt.state,"exit_code":receipt.exit_code,"error":receipt.error});
+        self.scrubber.scrub_json(&mut data);
         let event = ChatEvent {
             seq: self.seq + 1,
             turn_id: self.turn_id.clone(),
             kind: "completed".into(),
             text: None,
-            data: json!({"state":receipt.state,"exit_code":receipt.exit_code,"error":receipt.error}),
+            data,
             created_at_ms: now_ms(),
         };
         serde_json::to_writer(&mut self.file, &event)?;
@@ -866,31 +1071,10 @@ impl Journal {
     }
 }
 
-fn redact_data(value: &mut Value, secrets: &[String]) {
-    match value {
-        Value::String(text) => {
-            for secret in secrets {
-                *text = text.replace(secret, "[redacted]");
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                redact_data(value, secrets);
-            }
-        }
-        Value::Object(values) => {
-            for value in values.values_mut() {
-                redact_data(value, secrets);
-            }
-        }
-        _ => {}
-    }
-}
-
 pub(super) fn read_private<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<T> {
     Ok(serde_json::from_slice(&read_private_bytes(path, limit)?)?)
 }
-pub(super) fn read_private_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_private_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

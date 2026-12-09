@@ -1,53 +1,60 @@
 import { useState } from "react";
 import { GoblinWelcome } from "../GoblinArt";
+import { LauncherChoice, type WorkshopTone } from "../design-system/primitives";
+import { CrewSessionRow } from "../ArcadeUI";
 import { Icon } from "../Icon";
+import { projectForChat, roleForChat } from "../session-identity";
+import { useWorkspace } from "../workspace-state";
 import { PANE_KINDS, PANE_META, type ToolKind } from "../workspace-layout";
 
-const detail: Record<ToolKind, { label: string; description: string }> = {
-  ceo: { label: "CEO", description: "Open your portfolio conversation and project work" },
-  chat: { label: "Goblin chat", description: "Start or reopen a coding conversation" },
-  terminal: { label: "Terminal / shell", description: "Create or attach a persistent terminal" },
-  browser: { label: "Browser", description: "Connected preview and browser tools" },
-  board: { label: "Board", description: "Development graphs and active work" },
-  tasks: { label: "Tasks", description: "Create and inspect development tasks" },
-  "command-center": { label: "Command Center", description: "Attention across registered projects" },
-  resources: { label: "Resource diagnostics", description: "CPU, RAM, disk and queue health" },
-  connections: { label: "MCP & connections", description: "Harnesses, tools, credentials and permissions" },
-  context: { label: "Context", description: "Search shared project knowledge" },
-  files: { label: "Files", description: "Browse and read project files" },
-  review: { label: "Review", description: "Annotate project screenshots and save visual feedback" },
-  changes: { label: "Git / changes", description: "Inspect diffs and delivery operations" },
-  verification: { label: "Verification", description: "Run checks and inspect evidence" },
+const detail: Record<ToolKind, { label: string; keywords: string; tone: WorkshopTone }> = {
+  ceo: { label: "CEO", keywords: "portfolio coordinator", tone: "gold" },
+  chat: { label: "Chat", keywords: "new conversation coding agent", tone: "jade" },
+  crew: { label: "Live crew", keywords: "agent sessions workers monitoring", tone: "lavender" },
+  terminal: { label: "Terminal", keywords: "shell console", tone: "sky" },
+  browser: { label: "Browser", keywords: "preview web", tone: "sky" },
+  board: { label: "Board", keywords: "development graph work", tone: "lavender" },
+  tasks: { label: "Tasks", keywords: "jobs development", tone: "gold" },
+  "command-center": { label: "Decisions", keywords: "command center approval attention", tone: "gold" },
+  resources: { label: "Resources", keywords: "diagnostics cpu ram disk queue", tone: "sky" },
+  connections: { label: "Connections", keywords: "mcp harness credentials tools", tone: "lavender" },
+  "quick-connect": { label: "Quick Connect", keywords: "ssh host worker remote connection", tone: "sky" },
+  context: { label: "Context", keywords: "knowledge search", tone: "jade" },
+  files: { label: "Files", keywords: "repository editor", tone: "jade" },
+  review: { label: "Review", keywords: "screenshots visual feedback", tone: "lavender" },
+  changes: { label: "Changes", keywords: "git diff delivery", tone: "sky" },
+  verification: { label: "Verification", keywords: "tests checks evidence", tone: "gold" },
 };
+const order: ToolKind[] = ["chat","crew","terminal","browser","files","changes","board","tasks","ceo","command-center","connections","quick-connect","context","resources","review","verification"];
 
-export function TilePicker({ select }: { select: (kind: ToolKind) => void }) {
+export function TilePicker({ projectId, select }: { projectId: string; select: (kind: ToolKind, reference?: string, title?: string) => void }) {
   const [query, setQuery] = useState("");
+  const { chats, projects, ceoBinding, taskRecords, crewFresh, connected } = useWorkspace();
   const search = query.trim().toLowerCase();
-  const choices = PANE_KINDS.filter((kind) =>
-    [kind, detail[kind].label, detail[kind].description].some((text) => text.toLowerCase().includes(search)),
-  );
-  return (
-    <section className="pane tile-picker" aria-label="Choose a workspace tile">
-      <div className="tile-picker-content">
-        <header className="tile-picker-heading">
-          <GoblinWelcome />
-          <div><h2>Choose your tool</h2><p>Make this space your own.</p></div>
-        </header>
-        <label className="tile-picker-search">
-          <Icon name="search" />
-          <input aria-label="Search workspace tools" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a tool…" />
-        </label>
-        <div className="tile-picker-grid">
-          {choices.map((kind) => (
-            <button key={kind} type="button" className="tile-choice" aria-label={PANE_META[kind].title} onClick={() => select(kind)}>
-              <Icon name={PANE_META[kind].icon} />
-              <span><strong>{detail[kind].label}</strong><small>{detail[kind].description}</small></span>
-            </button>
-          ))}
-        </div>
-        {!choices.length && <p role="status" className="muted">No matching tools.</p>}
-        <p className="tile-picker-hint">Choose a tool to fill this tile. Closing a tile keeps running work alive.</p>
+  const choices = order.filter(kind => PANE_KINDS.includes(kind) &&
+    [kind, detail[kind].label, detail[kind].keywords].some(text => text.toLowerCase().includes(search)));
+  const suggestions = chats.filter(chat => projectForChat(chat, projects)?.id === projectId &&
+    [chat.title || chat.id, chat.kind, roleForChat(chat.id, ceoBinding, taskRecords)].join(" ").toLowerCase().includes(search))
+    .sort((a,b) => b.updated_at_ms-a.updated_at_ms || a.id.localeCompare(b.id)).slice(0, search ? 8 : 3);
+  return <section className="pane tile-picker arcade-launcher" aria-label="Choose a workspace tile">
+    <div className="tile-picker-content">
+      <header className="tile-picker-heading"><GoblinWelcome/><h2>What are we exploring?</h2></header>
+      <label className="tile-picker-search"><Icon name="search" />
+        <input aria-label="Search workspace tools" value={query} onChange={event => setQuery(event.target.value)} placeholder="Find a tool or conversation…" />
+      </label>
+      <div className="tile-picker-grid">
+        {choices.map(kind => <LauncherChoice key={kind} className="tile-choice" tone={detail[kind].tone} glyph={<Icon name={PANE_META[kind].icon} />}
+          aria-label={PANE_META[kind].title} title={detail[kind].keywords} onClick={() => select(kind)}>
+          {detail[kind].label}
+        </LauncherChoice>)}
       </div>
-    </section>
-  );
+      {!!suggestions.length && <section className="launcher-suggestions" aria-label="Recent conversations">
+        <h3>{search ? "Matching conversations" : "Continue working"}</h3>
+        {suggestions.map(chat => <CrewSessionRow key={chat.id} chat={chat} role={roleForChat(chat.id,ceoBinding,taskRecords)}
+          project={projects.find(project => project.id === projectId)?.name || ""} fresh={connected && crewFresh}
+          disabled={!connected} onOpen={() => select("chat", chat.id, chat.title || "Chat")} />)}
+      </section>}
+      {!choices.length && !suggestions.length && <p role="status" className="muted">No matching tools or conversations.</p>}
+    </div>
+  </section>;
 }

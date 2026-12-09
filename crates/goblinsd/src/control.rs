@@ -16,6 +16,8 @@ use axum::{
 };
 use goblins_core::{
     controller::write_json,
+    environment::EnvironmentError,
+    secrets::{KeyringState, SecretError},
     session::{
         SessionActionRequest, SessionError, SessionSendRequest, SessionService, SessionStartRequest,
     },
@@ -81,6 +83,8 @@ pub fn router(control: Control) -> Router {
         )
         .route("/v2/sessions/{id}/events/stream", get(session_stream))
         .merge(crate::api::routes())
+        .merge(crate::away_api::routes())
+        .merge(crate::environment_api::routes())
         .fallback(static_file)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
         .layer(middleware::from_fn_with_state(control.clone(), guard))
@@ -148,11 +152,20 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
     if terminal_upgrade && origin != Some(expected_origin.as_str()) {
         return Some(refused("terminal attachment requires the local Origin"));
     }
-    // These handlers consume a narrower capability: a scoped bridge token or
-    // a single-use terminal attachment ticket. Neither accepts the UI token.
-    let capability_route = path == "/v2/agent/tools/call" || terminal_upgrade;
+    // These handlers take a scoped bridge token, a single-use terminal ticket or
+    // launch code, or a nonce the engine signs. None accepts the UI token.
+    let capability_route = path == "/v2/agent/tools/call"
+        || path == "/v2/launch"
+        || path == "/v2/engine-proof"
+        || terminal_upgrade;
     let protected = path.starts_with("/v2/") && path != "/v2/health" && !capability_route;
-    if protected && header("x-goblins-token") != Some(control.connection.instance.as_str()) {
+    let presented = header("x-goblins-token").unwrap_or_default();
+    let is_instance = aws_lc_rs::constant_time::verify_slices_are_equal(
+        presented.as_bytes(),
+        control.connection.instance.as_bytes(),
+    )
+    .is_ok();
+    if protected && !is_instance {
         return Some(refused("missing or stale instance token"));
     }
     None
@@ -179,8 +192,14 @@ struct WorkflowSubmit {
     spec: WorkflowSpec,
 }
 
+/// Every workflow reply says that the controller no longer advances stored
+/// graphs, so a recorded state is not mistaken for progress.
+const WORKFLOW_SCHEDULER: &str = "stopped";
+
 async fn workflows(State(control): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"workflows":control.workflows.list().await?})))
+    Ok(Json(
+        json!({"workflows":control.workflows.list().await?,"scheduler":WORKFLOW_SCHEDULER}),
+    ))
 }
 
 async fn workflow(
@@ -188,7 +207,7 @@ async fn workflow(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"workflow":control.workflows.status(&id).await?}),
+        json!({"workflow":control.workflows.status(&id).await?,"scheduler":WORKFLOW_SCHEDULER}),
     ))
 }
 
@@ -198,7 +217,9 @@ async fn submit_workflow(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"workflow":control.workflows.submit(&request.id,request.spec).await?})),
+        Json(
+            json!({"workflow":control.workflows.submit(&request.id,request.spec).await?,"scheduler":WORKFLOW_SCHEDULER}),
+        ),
     ))
 }
 
@@ -207,7 +228,7 @@ async fn cancel_workflow(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"workflow":control.workflows.cancel(&id).await?}),
+        json!({"workflow":control.workflows.cancel(&id).await?,"scheduler":WORKFLOW_SCHEDULER}),
     ))
 }
 
@@ -216,7 +237,7 @@ async fn approve_workflow(
     Path((id, node)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"workflow":control.workflows.approve(&id,&node).await?}),
+        json!({"workflow":control.workflows.approve(&id,&node).await?,"scheduler":WORKFLOW_SCHEDULER}),
     ))
 }
 
@@ -446,18 +467,6 @@ async fn static_file(
         "woff" => "font/woff",
         _ => "application/octet-stream",
     };
-    if relative == "index.html" {
-        let Ok(html) = String::from_utf8(bytes) else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        let bootstrap = format!(
-            "<meta name=\"goblins-instance\" content=\"{}\"><meta name=\"goblins-runtime\" content=\"herdr\">",
-            control.connection.instance
-        );
-        bytes = html
-            .replacen("</head>", &format!("{bootstrap}</head>"), 1)
-            .into_bytes();
-    }
     let mut response = Response::new(if method == Method::HEAD {
         Body::empty()
     } else {
@@ -469,12 +478,37 @@ async fn static_file(
     response
 }
 
+/// One pass of the controller's periodic work. A failing step is reported and
+/// the later steps still run. Workflow graphs are not advanced here: tasks and
+/// portfolio plans are the single orchestration path.
+pub async fn tick(control: &Control) {
+    if let Err(error) = control.sessions.tick().await {
+        eprintln!("admission: {error:#}");
+    }
+    if let Err(error) = control.app.tick().await {
+        eprintln!("application: {error:#}");
+    }
+    if let Err(error) = control.app.agents.tick().await {
+        eprintln!("agents: {error:#}");
+    }
+}
+
 pub async fn serve(
     sessions: Arc<SessionService>,
     address: SocketAddr,
     ui_dist: Option<PathBuf>,
     mobile: Option<(SocketAddr, String)>,
+    worker_address: Option<SocketAddr>,
 ) -> Result<()> {
+    let worker_listener = if let Some(address) = worker_address {
+        ensure!(
+            address.ip().is_loopback() && address.port() != 0,
+            "worker gateway requires a fixed loopback port behind an HTTPS proxy"
+        );
+        Some(tokio::net::TcpListener::bind(address).await?)
+    } else {
+        None
+    };
     ensure!(
         address.ip().is_loopback(),
         "Goblins must bind to a loopback address"
@@ -524,34 +558,34 @@ pub async fn serve(
             }
         })
     });
+    let worker_server = worker_listener.map(|listener| {
+        let router = crate::worker::router(sessions.workers.clone());
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, router).await {
+                eprintln!("worker gateway: {error}");
+            }
+        })
+    });
     println!(
         "{}",
         json!({"address":connection.address,"home":format!("http://{}/",connection.address),"state_dir":sessions.state_dir,"runtime":"herdr"})
     );
     let control = Control {
-        app: app.clone(),
+        app,
         sessions: sessions.clone(),
-        workflows: workflows.clone(),
+        workflows,
         connection,
         stopping: stopping.clone(),
         ui_dist,
     };
     let scheduler = {
-        let sessions = sessions.clone();
+        let control = control.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(1));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                if let Err(error) = workflows.tick().await {
-                    eprintln!("workflow: {error:#}");
-                }
-                if let Err(error) = sessions.tick().await {
-                    eprintln!("admission: {error:#}");
-                }
-                if let Err(error) = app.tick().await {
-                    eprintln!("application: {error:#}");
-                }
+                tick(&control).await;
             }
         })
     };
@@ -574,7 +608,7 @@ pub async fn serve(
         .await;
     scheduler.abort();
     let _ = scheduler.await;
-    if let Some(server) = mobile_server {
+    for server in [mobile_server, worker_server].into_iter().flatten() {
         server.abort();
         let _ = server.await;
     }
@@ -591,10 +625,59 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
     }
 }
 
+fn environment_error(error: &anyhow::Error) -> Option<&EnvironmentError> {
+    use goblins_core::{agents::AgentError, harness::HarnessError};
+    match (
+        error.downcast_ref::<EnvironmentError>(),
+        error.downcast_ref::<AgentError>(),
+        error.downcast_ref::<HarnessError>(),
+    ) {
+        (Some(error), _, _)
+        | (_, Some(AgentError::Environment(error)), _)
+        | (_, _, Some(HarnessError::Environment(error))) => Some(error),
+        _ => None,
+    }
+}
+
+fn environment_status(error: &EnvironmentError) -> StatusCode {
+    match error {
+        EnvironmentError::Invalid(_) | EnvironmentError::Secrets(SecretError::Invalid(_)) => {
+            StatusCode::BAD_REQUEST
+        }
+        EnvironmentError::NotFound(_) => StatusCode::NOT_FOUND,
+        EnvironmentError::Secrets(SecretError::Locked) => StatusCode::LOCKED,
+        EnvironmentError::Secrets(SecretError::Missing(_)) => StatusCode::CONFLICT,
+        EnvironmentError::Secrets(SecretError::Unreachable(_)) => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let Some(error) = environment_error(&self.0) {
+            let mut body = json!({"error": error.to_string()});
+            if matches!(error, EnvironmentError::Secrets(SecretError::Locked)) {
+                body["keyring"] = json!(KeyringState::Locked);
+            }
+            return (environment_status(error), Json(body)).into_response();
+        }
         let status = if self.0.is::<goblins_core::gates::OperationNotFound>() {
             StatusCode::NOT_FOUND
+        } else if self.0.is::<goblins_core::gates::CriticalMergeRefused>()
+            || self.0.is::<goblins_core::tasks::LandingRefused>()
+            || self.0.is::<goblins_core::projects::IgnoredFilesKept>()
+        {
+            StatusCode::CONFLICT
+        } else if let Some(error) = self.0.downcast_ref::<goblins_core::away::AwayError>() {
+            use goblins_core::{away::AwayError, state::StateError};
+            match error {
+                AwayError::Refused(_) => StatusCode::CONFLICT,
+                AwayError::Invalid(_) | AwayError::State(StateError::InvalidInput(_)) => {
+                    StatusCode::BAD_REQUEST
+                }
+                AwayError::NotFound(_) => StatusCode::NOT_FOUND,
+                AwayError::State(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            }
         } else if let Some(error) = self.0.downcast_ref::<WorkflowError>() {
             match error {
                 WorkflowError::Invalid(_) => StatusCode::BAD_REQUEST,
@@ -613,6 +696,17 @@ impl IntoResponse for ApiError {
                 IntegrationError::NotFound(_) => StatusCode::NOT_FOUND,
                 IntegrationError::NoEligibleHarness => StatusCode::UNPROCESSABLE_ENTITY,
                 IntegrationError::Invalid(_) | IntegrationError::Json(_) => StatusCode::BAD_REQUEST,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        } else if let Some(error) = self.0.downcast_ref::<goblins_core::agents::AgentError>() {
+            use goblins_core::agents::AgentError;
+            match error {
+                AgentError::Invalid(_) => StatusCode::BAD_REQUEST,
+                AgentError::NotFound(_) => StatusCode::NOT_FOUND,
+                AgentError::Conflict(_) => StatusCode::CONFLICT,
+                AgentError::Unsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                AgentError::Install(_) => StatusCode::BAD_GATEWAY,
+                AgentError::Session(error) => session_error_status(error),
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             }
         } else if let Some(error) = self.0.downcast_ref::<goblins_core::harness::HarnessError>() {
