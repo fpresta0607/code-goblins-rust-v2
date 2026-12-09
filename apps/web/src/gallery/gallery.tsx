@@ -24,6 +24,7 @@ import { StreamSection } from "./stream-section";
 import { TerminalSection } from "./terminal-section";
 import { TileSection } from "./tile-section";
 import { TokensSection } from "./tokens-section";
+import { TrainSection } from "./train-section";
 import { GallerySection } from "./gallery-section";
 
 const THEMES: readonly { theme: Theme; label: string }[] = [
@@ -71,6 +72,7 @@ export function Gallery() {
       <StreamDetailSection />
       <ComposerSection />
       <CardsSection />
+      <TrainSection />
       <TileSection />
       <PlanSection />
       <QuestsSection />

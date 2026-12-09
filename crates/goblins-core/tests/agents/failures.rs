@@ -7,7 +7,6 @@ use goblins_core::{
     harness::{TurnRecord, TurnState},
     integrations::RouteReasonCode,
 };
-use std::time::Duration;
 
 impl Fixture {
     /// One whole turn of a chat on the installed agent.
@@ -93,6 +92,8 @@ async fn a_turn_failure_is_journaled_once_however_often_the_controller_looks() {
     assert_eq!(failures[0]["retry_at_ms"], Value::Null);
 }
 
+const STATED_WAIT_MS: i64 = 1_000;
+
 #[tokio::test]
 async fn the_agent_is_probed_again_once_the_stated_retry_time_has_passed() {
     let (fixture, _) = Fixture::installed("agent-ready").await;
@@ -102,9 +103,10 @@ async fn the_agent_is_probed_again_once_the_stated_retry_time_has_passed() {
     let limited = fixture.service.status("fixture-agent").await.unwrap();
     let probes = fixture.agent_requests().len();
 
+    fixture.clock.advance(STATED_WAIT_MS - 1);
     fixture.service.tick().await.unwrap();
     let waiting = fixture.agent_requests().len();
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    fixture.clock.advance(1);
     fixture.service.tick().await.unwrap();
     let after = fixture.service.status("fixture-agent").await.unwrap();
 
@@ -112,6 +114,12 @@ async fn the_agent_is_probed_again_once_the_stated_retry_time_has_passed() {
     assert_eq!(waiting, probes, "nothing is probed before the stated time");
     assert_eq!(after.state, AgentState::Ready);
     assert_eq!(after.reason, None);
+    let reason = limited.reason.unwrap();
+    assert_eq!(
+        (reason.at_ms, reason.retry_at_ms),
+        (CLOCK_START_MS, Some(CLOCK_START_MS + STATED_WAIT_MS)),
+        "the stated wait is placed on the engine's clock from when the engine read the failure"
+    );
 }
 
 #[tokio::test]
