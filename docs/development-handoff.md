@@ -64,6 +64,14 @@ Asked "Shall I write both stable-release changes into the contract: Codex, Gemin
 The contract now says so: B02 qualifies Claude Code, OpenCode and Pi live and shows Codex and Gemini CLI as not yet qualified, and the stable release is published for Windows and Linux with the Mac installer following Apple's change.
 What that leaves to build: `release.yml` refuses a stable tag whose Mac identity is not the publisher, so a stable release with no Mac installer and no Mac entry in the update manifest needs a change there and a review; the README and the website must say the Mac version follows; and `catalog/agent-variables.json` has no entry for OpenCode, so a saved provider key signs in Pi only until one is added.
 On macOS no agent starts until the macOS sandbox is built, because the engine refuses an unsandboxed launch there, so a Mac pre-release installs and opens and can do no work yet.
+He then wrote "Use same open router key" and "Can we remove the Linux key ring".
+The first is read as one key saved once for both Pi and OpenCode.
+On the second he was told the trade: the engine's own encrypted file has its key beside it, so anything running as him inside Ubuntu can read it, as it can read an unlocked keyring, while the sandbox keeps agents out of both.
+Asked "Shall I make that the rule: on Windows, Goblins keeps keys in its own encrypted file and stops using the Linux keyring?", he answered "Perfect."
+The contract now says so, and the Windows launcher no longer has a keyring to unlock; holding the file's key under his Windows sign-in is listed for after 2.0.
+To build: on WSL the store is the file without a record having to say so, a way to save a key at a hidden prompt without the web app, since the `secret-tool` command he was given saves into the keyring and is withdrawn, and the OpenCode entry in the agent catalog; then the live runs of Pi and OpenCode on a low-cost open model.
+His Linux keyring stays installed and unused: it holds one item that could not be identified while locked.
+He also wrote "Make sure we have all the other remaining work that needs to be done for the release completed today."
 
 State for whoever resumes, written on December 8 near 23:35 Central; it is newer than everything below it and supersedes it where they differ.
 Read this block, then the owner's notes that follow it, then the design sections named here; a new account cannot message the workers of this session, so each unfinished branch below is picked up by a fresh worker told to start from that branch.

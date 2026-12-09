@@ -276,8 +276,9 @@ Test single-machine operation without Redis.
   The CEO asks for a key with a step card only when a quest needs one, for example image generation on a plan that cannot make images.
   A provider key saved in Settings signs in every agent that reads that provider's standard variable, with no separate login inside that agent: an OpenRouter key alone is enough for Pi.
   The variable name for each provider comes from the public model catalog and never from code that names an agent, the key's row shows which agents it signs in, and each of them is probed with the key before it is shown as ready.
-  A locked or missing system keyring never fails a quest silently: the engine checks before it starts an agent and raises one card to unlock or sign in, and on Windows the launcher unlocks the Linux keyring with the owner's Windows sign-in so nothing is asked at each start.
-  Where no keyring is available, keys are kept in an owner-only encrypted file.
+  A locked or missing system keyring never fails a quest silently: the engine checks before it starts an agent and raises one card to unlock or sign in.
+  On Windows the engine keeps keys in its own owner-only encrypted file inside WSL and never uses the Linux keyring, so nothing is asked at each start; wherever this document says keychain, on Windows it means that file.
+  Where no keyring is available, keys are kept in the same owner-only encrypted file.
   Environment variables are edited in Settings for all projects or for one project, where a project's own value wins; a plain value is shown and editable, and a secret is shown only as a mask with the time it last changed.
   A name that looks sensitive can only be saved as a secret, and no endpoint, log, chat or journal ever returns a secret value.
   A variable reaches an agent only through the environment of its session when the session starts, limited to the agents the owner named for it, and never through a prompt or a file in the repository.
@@ -448,6 +449,7 @@ Delivery:
 Installation:
 - The macOS installer in the stable release, signed under the company's name, with its clean-machine install.
 - Live qualification of Codex and Gemini CLI, each when its account allows a run.
+- On Windows, the key of the encrypted key file held under the owner's Windows sign-in, so the file is protected while the machine is off.
 
 Mobile and updates:
 - H01 Full mobile chat, terminal and browser interaction.
