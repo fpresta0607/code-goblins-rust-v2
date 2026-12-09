@@ -2608,7 +2608,7 @@ async fn a_card_expires_after_a_week_and_lists_clean_names_one_to_a_line() {
         .map(|card| card.id)
         .collect();
 
-    assert_eq!(shown, [card.id.clone()]);
+    assert_eq!(shown, std::slice::from_ref(&card.id));
     assert!(
         card.text.ends_with(
             "make at most 30 calls in any 24 hours, send briefs from these projects:\n- Atlas (/work/atlas)\n- Mirrorgnp.exe Injected (/work/mirror)"
