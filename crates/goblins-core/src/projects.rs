@@ -42,6 +42,63 @@ const MAX_NOTES_AT_HEAD: usize = 500;
 const MAX_NOTE_BYTES: usize = 2048;
 const COMMIT_FORMAT: &str = "--format=%H%x1f%an%x1f%ct%x1f%s%x1e";
 const FILE_CHANGED: &str = "the file changed since it was read; read it again";
+const REPOSITORY_FILES: &str =
+    "the path reaches the repository's .git entry or Git folder, which a save never edits";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    device: u64,
+    inode: u64,
+}
+
+fn identity(metadata: &std::fs::Metadata) -> Identity {
+    use std::os::unix::fs::MetadataExt;
+    Identity {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    }
+}
+
+fn repository_identities(root: &Path, git_folders: Option<&[PathBuf]>) -> Result<Vec<Identity>> {
+    let entry = root.join(".git");
+    let mut identities = Vec::new();
+    for seen in [std::fs::symlink_metadata(&entry), std::fs::metadata(&entry)] {
+        match seen {
+            Ok(metadata) => identities.push(identity(&metadata)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("inspect the project's .git entry"),
+        }
+    }
+    let Some(git_folders) = git_folders else {
+        ensure!(
+            identities.is_empty(),
+            "Git cannot read this project's repository, so a save cannot tell its Git files apart"
+        );
+        return Ok(identities);
+    };
+    for folder in git_folders {
+        identities.push(identity(
+            &std::fs::metadata(folder).with_context(|| format!("inspect {}", folder.display()))?,
+        ));
+    }
+    Ok(identities)
+}
+
+fn refuse_repository(entry: &std::fs::File, protected: &[Identity]) -> Result<()> {
+    ensure!(
+        !protected.contains(&identity(&entry.metadata()?)),
+        REPOSITORY_FILES
+    );
+    Ok(())
+}
+
+fn is_plain_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let is_short_git = lower.strip_prefix("git~").is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    lower != ".git" && !is_short_git && !name.contains(':') && !name.ends_with(['.', ' '])
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error(
@@ -278,6 +335,7 @@ fn open_entry(directory: &cap_std::fs::Dir, name: &Path, is_folder: bool) -> Res
 fn parent_without_links<'a>(
     root: &Path,
     relative: &'a str,
+    protected: &[Identity],
 ) -> Result<(cap_std::fs::Dir, &'a Path)> {
     let mut root_options = std::fs::OpenOptions::new();
     root_options.read(true);
@@ -287,6 +345,7 @@ fn parent_without_links<'a>(
         root_options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     let root = root_options.open(root).context("open the worktree")?;
+    refuse_repository(&root, protected)?;
     let mut directory = cap_std::fs::Dir::from_std_file(root);
     let parts: Vec<&Path> = Path::new(relative)
         .components()
@@ -294,13 +353,15 @@ fn parent_without_links<'a>(
         .collect();
     let (name, folders) = parts.split_last().context("the path names no file")?;
     for folder in folders {
-        directory = cap_std::fs::Dir::from_std_file(open_entry(&directory, folder, true)?);
+        let opened = open_entry(&directory, folder, true)?;
+        refuse_repository(&opened, protected)?;
+        directory = cap_std::fs::Dir::from_std_file(opened);
     }
     Ok((directory, name))
 }
 
 fn read_inside_without_links(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>> {
-    let (directory, name) = parent_without_links(root, relative)?;
+    let (directory, name) = parent_without_links(root, relative, &[])?;
     read_entry(&directory, name, relative, limit)
 }
 
@@ -313,17 +374,18 @@ fn editable_digest(directory: &cap_std::fs::Dir, name: &Path, relative: &str) ->
 fn replace_inside_without_links(
     root: &Path,
     relative: &str,
+    protected: &[Identity],
     expected_sha256: &str,
     content: &[u8],
 ) -> Result<()> {
     use std::io::Write;
-    let (directory, name) = parent_without_links(root, relative)?;
+    let (directory, name) = parent_without_links(root, relative, protected)?;
+    let target = open_entry(&directory, name, false)?;
+    refuse_repository(&target, protected)?;
     if editable_digest(&directory, name, relative)? != expected_sha256 {
         return Err(StateError::Conflict(FILE_CHANGED.into()).into());
     }
-    let permissions = open_entry(&directory, name, false)?
-        .metadata()?
-        .permissions();
+    let permissions = target.metadata()?.permissions();
     let staged = format!(".goblins-save-{}", uuid::Uuid::new_v4().simple());
     let mut options = cap_std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -356,10 +418,10 @@ fn replace_inside_without_links(
 fn validate_editable(relative: &str) -> Result<()> {
     validate_relative(relative, false)?;
     ensure!(
-        !Path::new(relative)
+        Path::new(relative)
             .components()
-            .any(|part| part.as_os_str().eq_ignore_ascii_case(".git")),
-        "files inside .git are never edited"
+            .all(|part| is_plain_name(&part.as_os_str().to_string_lossy())),
+        "files inside .git are never edited, and no part of an edited path holds a colon, ends in a dot or a space, or reads git~ and digits"
     );
     Ok(())
 }
@@ -813,12 +875,41 @@ impl ProjectService {
         })
     }
 
+    async fn git_folders(&self, cwd: &Path) -> Result<Option<Vec<PathBuf>>> {
+        use std::os::unix::ffi::OsStrExt;
+        let output = git_read(
+            &self.repo(cwd).await?,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-dir",
+                "--git-common-dir",
+            ],
+            64 * 1024,
+        )
+        .await?;
+        if output.status != 0 {
+            return Ok(None);
+        }
+        Ok(Some(
+            output
+                .stdout
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+                .collect(),
+        ))
+    }
+
     pub(crate) async fn editable_file_digest(&self, id: &str, relative: &str) -> Result<String> {
         let project = self.get(id).await?;
         validate_editable(relative)?;
+        let git_folders = self.git_folders(&project.cwd).await?;
         let relative = relative.to_owned();
         tokio::task::spawn_blocking(move || {
-            let (directory, name) = parent_without_links(&project.cwd, &relative)?;
+            let protected = repository_identities(&project.cwd, git_folders.as_deref())?;
+            let (directory, name) = parent_without_links(&project.cwd, &relative, &protected)?;
+            refuse_repository(&open_entry(&directory, name, false)?, &protected)?;
             editable_digest(&directory, name, &relative)
         })
         .await?
@@ -833,15 +924,18 @@ impl ProjectService {
     ) -> Result<()> {
         let project = self.get(id).await?;
         validate_editable(relative)?;
+        let git_folders = self.git_folders(&project.cwd).await?;
         let (relative, expected_sha256, content) = (
             relative.to_owned(),
             expected_sha256.to_owned(),
             content.to_owned(),
         );
         tokio::task::spawn_blocking(move || {
+            let protected = repository_identities(&project.cwd, git_folders.as_deref())?;
             replace_inside_without_links(
                 &project.cwd,
                 &relative,
+                &protected,
                 &expected_sha256,
                 content.as_bytes(),
             )

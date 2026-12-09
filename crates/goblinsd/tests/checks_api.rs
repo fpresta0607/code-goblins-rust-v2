@@ -1340,6 +1340,91 @@ async fn test_file_save_refuses_git_directory() {
 }
 
 #[tokio::test]
+async fn test_file_save_refuses_every_other_name_of_the_git_folder() {
+    let f = Fixture::new().await;
+
+    for path in [
+        "GIT~1/config",
+        "git~12/config",
+        "src/Git~3/config",
+        ".git./config",
+        ".git /config",
+        ".git::$INDEX_ALLOCATION/config",
+        "notes.txt::$DATA",
+        "src./notes.txt",
+        "notes.txt ",
+    ] {
+        let file = f.project().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "keep\n").unwrap();
+
+        let (status, refused) = f
+            .save("save-1", path, &sha256_hex(b"keep\n"), "[core]\n")
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {refused}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "keep\n", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn test_file_save_refuses_the_git_folders_of_a_linked_worktree_by_identity() {
+    let f = Fixture::new().await;
+    let linked = f.root.path().join("linked");
+    git(
+        &f.project(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let common = linked.join("meta");
+    fs::rename(f.project().join(".git"), &common).unwrap();
+    fs::write(
+        linked.join(".git"),
+        format!("gitdir: {}\n", common.join("worktrees/linked").display()),
+    )
+    .unwrap();
+    fs::hard_link(linked.join(".git"), linked.join("pointer")).unwrap();
+    fs::write(linked.join("notes.txt"), "TODO first\n").unwrap();
+    f.ok(
+        "POST",
+        "/v2/projects",
+        json!({"id":"linked","name":"Linked","cwd":linked}),
+    )
+    .await;
+
+    for path in ["meta/config", "meta/worktrees/linked/HEAD", "pointer"] {
+        let before = fs::read(linked.join(path)).unwrap();
+        let (status, refused) = f
+            .call(
+                "POST",
+                "/v2/projects/linked/file",
+                Some(json!({"operation_id":"save-1","path":path,"expected_sha256":sha256_hex(&before),"content":"[core]\n"})),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {refused}");
+        assert_eq!(fs::read(linked.join(path)).unwrap(), before, "{path}");
+    }
+    let (status, saved) = f
+        .call(
+            "POST",
+            "/v2/projects/linked/file",
+            Some(json!({"operation_id":"save-2","path":"notes.txt","expected_sha256":sha256_hex(b"TODO first\n"),"content":"TODO second\n"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        fs::read_to_string(linked.join("notes.txt")).unwrap(),
+        "TODO second\n"
+    );
+}
+
+#[tokio::test]
 async fn test_file_save_refuses_file_changed_since_read() {
     let f = Fixture::new().await;
     fs::write(f.project().join("notes.txt"), "TODO first\n").unwrap();
