@@ -104,6 +104,9 @@ export type FeatureId =
   | "quest-overlap-overrule"
   | "quest-overlap-refused"
   | "quest-owner-decision"
+  | "quest-route"
+  | "quest-route-decision"
+  | "quest-route-stage"
   | "terminal-screen"
   | "connection-detail"
   | "file-view"
@@ -350,6 +353,9 @@ export const FEATURES = {
   },
   "quest-overlap-refused": { name: "Refused decision", mark: "quest-overlap-refused", state: "overlaps", reach: decideOverlap("Token cleanup", "src/auth/schema.rs", "Token cleanup continues") },
   "quest-owner-decision": { name: "Owner decided", mark: "quest-owner-decision", state: "overlaps", reach: everywhere(openQuest("Token cleanup")) },
+  "quest-route": { name: "Route", mark: "quest-route", state: "decision-model", reach: everywhere(OPEN_QUEST) },
+  "quest-route-stage": { name: "Stage route", mark: "quest-route-stage", state: "decision-model", reach: everywhere([...OPEN_QUEST, press("Plan", { isNamePrefix: true, within: "quest-route" })]) },
+  "quest-route-decision": { name: "Route not asked", mark: "quest-route-decision", state: "decision-model", reach: everywhere(openQuest("Remember me")) },
   terminal: { name: "Terminal", mark: "terminal", state: "terminals", reach: everywhere(OPEN_TERMINAL) },
   "terminal-screen": { name: "Live terminal", mark: "terminal-screen", state: "terminals", reach: everywhere([...OPEN_TERMINAL, press("Atlas running", { within: "terminal" })]) },
   connections: { name: "Connections", mark: "connections", state: "connectors", reach: everywhere(OPEN_CONNECTIONS) },
