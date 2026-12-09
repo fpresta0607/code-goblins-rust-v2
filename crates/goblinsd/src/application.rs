@@ -260,6 +260,7 @@ impl Application {
         executable: PathBuf,
         origin: String,
     ) -> Result<Arc<Self>> {
+        goblins_core::gates::require_train_git().await?;
         let secrets = StoreChoice::Recorded {
             fallback: sessions.state_dir.join("secrets"),
             record: sessions.state_dir.join("secret-store.json"),

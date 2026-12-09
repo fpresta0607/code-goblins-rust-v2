@@ -801,6 +801,12 @@ async fn run_case(name: &str, root: PathBuf) {
         "test_the_ceo_never_lands_a_task_that_changed_its_own_gate_program" => {
             Box::pin(the_ceo_never_lands_a_task_that_changed_its_own_gate_program(fixture)).await
         }
+        "test_a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing" => {
+            Box::pin(
+                a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing(fixture),
+            )
+            .await
+        }
         "test_an_unreadable_away_switch_lands_nothing" => {
             Box::pin(an_unreadable_away_switch_lands_nothing(fixture)).await
         }
@@ -1972,6 +1978,41 @@ async fn the_ceo_never_lands_a_task_that_changed_its_own_gate_program(mut fixtur
     assert_eq!(owner.state, EntryState::Queued);
 }
 
+async fn a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing(fixture: Fixture) {
+    let task = fixture.ready(PLANNED).await;
+    let source = fixture.source.clone();
+    fs::write(source.join("README.md"), "upstream\n").unwrap();
+    git(&source, &["commit", "--quiet", "-am", "Upstream change"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    let worktree = task.worktree.unwrap().path;
+    fixture.land("task", "land-notes").await;
+    let updating = fixture
+        .ticked_until("land-notes", EntryState::Updating)
+        .await;
+    let git_dir = PathBuf::from(git(&worktree, &["rev-parse", "--absolute-git-dir"]));
+    let base = git(&worktree, &["rev-parse", "HEAD^"]);
+    fs::write(git_dir.join("MERGE_HEAD"), format!("{base}\n")).unwrap();
+
+    let state = fixture.settle("land-notes").await;
+
+    assert_eq!(state, EntryState::Failed);
+    let failed = fixture.tasks.landing("land-notes").await.unwrap();
+    assert!(
+        failed
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("for a reason that is not the task's")),
+        "{failed:?}"
+    );
+    assert!(!failed.returned && failed.repair.is_none(), "{failed:?}");
+    assert_eq!(fixture.task().await.state, TaskState::Ready);
+    assert_eq!(
+        git(&worktree, &["rev-parse", "HEAD"]),
+        updating.head.unwrap()
+    );
+    assert_eq!(fixture.gh_calls("merge"), 0);
+}
+
 async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let land = |id: &str| LandRequest {
@@ -2091,6 +2132,11 @@ fn test_a_critical_head_waits_for_the_owner_and_a_train_update_asks_again() {
 #[test]
 fn test_the_ceo_never_lands_a_task_that_changed_its_own_gate_program() {
     isolated_case("test_the_ceo_never_lands_a_task_that_changed_its_own_gate_program");
+}
+
+#[test]
+fn test_a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing() {
+    isolated_case("test_a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing");
 }
 
 #[test]

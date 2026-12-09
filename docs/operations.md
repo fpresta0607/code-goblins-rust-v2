@@ -259,7 +259,9 @@ Removing a merge-queued or uncertain entry whose push or merge record may have t
 A failed step makes the entry `failed` and frees the train, and the task keeps its work.
 It can be landed again with a new landing id: when the failed or removed landing had committed, the new one resumes from that commit, as long as the worktree still holds exactly that commit and content, and verifies it again before it ships.
 While a merge of the task's pull request may have happened, only the owner lands it again.
-After a task has failed or been removed from the train three times, only the owner lands it again.
+After the train has returned a task to its worker or the owner has removed it three times, only the owner lands it again.
+Only a real conflict, a path the default branch adds over a file the worktree does not track, or Git's own refusal to overwrite untracked files returns a task to its worker; any other Git failure of the update, such as a lock file or an option an old Git does not know, fails the entry for the owner and returns nothing.
+Goblins refuses to start on a Git older than 2.40, which the train needs to read a merge's attributes from the default branch.
 The CEO also never lands a task whose change touches its own gate program, unless a fixed-files rule of the project covers that program.
 The CEO's landing decision carries, after its evidence, the task's checking tier, its verification receipt, head and worktree fingerprint, and it is recorded while Away is turning off too.
 Landing ends are kept until the CEO was woken for them and a thousand newer ones exist; older ones are pruned on the tick.

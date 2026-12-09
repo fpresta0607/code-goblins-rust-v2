@@ -34,6 +34,8 @@ const TRAIN_MERGE_FLAGS: [&str; 9] = [
     "--file",
 ];
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
+const UNTRACKED_REFUSAL: &str = "untracked working tree files would be overwritten by merge";
+const MINIMUM_GIT: (u32, u32) = (2, 40);
 const MAX_PATHS_SHOWN: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,12 +71,44 @@ enum Merged {
         reason: String,
         fingerprint: String,
     },
+    Failed {
+        reason: String,
+    },
+}
+
+pub fn train_git_version(version: &str) -> Result<()> {
+    let found = version.trim();
+    let mut numbers = found
+        .strip_prefix("git version ")
+        .unwrap_or_default()
+        .split(|character: char| !character.is_ascii_digit())
+        .map(str::parse::<u32>);
+    let is_new_enough = match (numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= MINIMUM_GIT,
+        _ => false,
+    };
+    ensure!(
+        is_new_enough,
+        "the merge train needs Git 2.40 or newer to read a merge's attributes from the default branch, and this machine runs {}: install Git 2.40 or newer and start Goblins again",
+        crate::shows::visible(found)
+    );
+    Ok(())
+}
+
+pub async fn require_train_git() -> Result<()> {
+    let mut command = Command::new("git");
+    command.arg("--version").env("LC_ALL", "C");
+    let output = run_read(&mut command, 4096, Duration::from_secs(30))
+        .await?
+        .checked()?;
+    train_git_version(&String::from_utf8_lossy(&output))
 }
 
 fn train_git(repo: &Repo, tip: &str) -> Command {
     let mut command = Command::from(repo.git_command());
     command
         .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("LC_ALL", "C")
         .args(TRAIN_MERGE_SETTINGS)
         .arg(format!("--attr-source={tip}"));
     command
@@ -268,6 +302,10 @@ impl GateService {
                 record.error = Some(reason);
                 record.fingerprint = fingerprint;
             }
+            Ok(Merged::Failed { reason }) => {
+                record.state = "failed".into();
+                record.error = Some(reason);
+            }
             Err(_) => {
                 record.state = "uncertain".into();
                 record.error = Some("the merge of the default branch into the task worktree stopped after durable intent; inspect the worktree before another action".into());
@@ -354,7 +392,14 @@ impl GateService {
             revision(repo, "HEAD").await?.as_deref() == Some(request.expected_head.as_str()),
             "the stopped merge moved HEAD"
         );
-        if revision(repo, "MERGE_HEAD").await?.as_deref() != Some(record.tip.as_str()) {
+        let merge_head = revision(repo, "MERGE_HEAD").await?;
+        let is_conflict = merged.status == 1 && merge_head.as_deref() == Some(record.tip.as_str());
+        if !is_conflict {
+            let is_untracked_refusal = merge_head.is_none()
+                && String::from_utf8_lossy(&merged.stderr).contains(UNTRACKED_REFUSAL);
+            if !is_untracked_refusal {
+                return Ok(Merged::Failed { reason });
+            }
             self.assert_content(repo, &request.expected_fingerprint)
                 .await?;
             return Ok(Merged::Stopped {
@@ -395,5 +440,34 @@ impl GateService {
             reason,
             fingerprint: fingerprint(repo).await?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_train_runs_only_on_git_two_forty_or_newer() {
+        let cases = [
+            ("git version 2.39.5 (Apple Git-154)", false),
+            ("git version 2.40.0", true),
+            ("git version 2.43.0\n", true),
+            ("git version 3.0.1", true),
+            ("git version 1.99.0", false),
+            ("not git at all", false),
+            ("", false),
+        ];
+        for (version, is_accepted) in cases {
+            let checked = train_git_version(version);
+
+            assert_eq!(checked.is_ok(), is_accepted, "{version:?}");
+            if let Err(error) = checked {
+                assert!(
+                    error.to_string().contains("install Git 2.40 or newer"),
+                    "{error:#}"
+                );
+            }
+        }
     }
 }

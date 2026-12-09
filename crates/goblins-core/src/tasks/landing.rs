@@ -184,6 +184,8 @@ pub struct Entry {
     #[serde(default)]
     pub updates: u32,
     #[serde(default)]
+    pub returned: bool,
+    #[serde(default)]
     pub reviewed_fingerprint: Option<String>,
     #[serde(default)]
     pub repair: Option<String>,
@@ -391,6 +393,7 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
         ) => {
             next.reason = Some(reason.clone());
             next.repair = Some(feedback.clone());
+            next.returned = true;
             if let Some(base) = base {
                 next.base = Some(base.clone());
             }
@@ -694,7 +697,8 @@ pub(crate) fn enqueue(db: &Connection, request: Enqueue, now: i64) -> Result<Ent
     }
     let mut entry = request.entry;
     let ended: i64 = db.query_row(
-        "SELECT COUNT(*) FROM merge_train_v1 WHERE task_id=?1 AND state IN ('failed','removed')",
+        "SELECT COUNT(*) FROM merge_train_v1 WHERE task_id=?1
+           AND (state='removed' OR (state='failed' AND json_extract(data,'$.returned')))",
         [&entry.task_id],
         |row| row.get(0),
     )?;
@@ -967,6 +971,7 @@ impl TaskService {
             base: None,
             round: 0,
             updates: 0,
+            returned: false,
             reviewed_fingerprint: record.verified_fingerprint.clone(),
             repair: None,
         };
@@ -1417,6 +1422,13 @@ impl TaskService {
                             update.error.as_deref(),
                         ),
                         base: (!update.conflicts.is_empty()).then(|| update.tip.clone()),
+                    },
+                    "failed" => Event::Failed {
+                        reason: format!(
+                            "Git could not merge the default branch's tip {} into the worktree, for a reason that is not the task's, so the task was not returned to its worker and the owner looks at the cause: {}",
+                            update.tip,
+                            update.error.as_deref().unwrap_or("the merge stopped")
+                        ),
                     },
                     _ => unconfirmed(update.error),
                 }
@@ -1915,6 +1927,7 @@ mod tests {
             base: None,
             round: 0,
             updates: 0,
+            returned: false,
             reviewed_fingerprint: None,
             repair: None,
         }
@@ -2321,13 +2334,14 @@ mod tests {
     #[test]
     fn the_ceo_lands_a_task_again_at_most_three_times_after_it_failed() {
         let db = connection();
-        for attempt in 0..3 {
+        for attempt in 0..4 {
             let mut entry = landing("a", "p", attempt);
             entry.position = attempt as i64 + 1;
             entry.state = EntryState::Failed;
+            entry.returned = attempt != 0;
             write_entry(&db, &entry).unwrap();
         }
-        let mut by_the_ceo = landing("a", "p", 3);
+        let mut by_the_ceo = landing("a", "p", 4);
         by_the_ceo.lander = Lander::Ceo;
 
         let refused = enqueue(
@@ -2342,7 +2356,7 @@ mod tests {
         let by_the_owner = enqueue(
             &db,
             Enqueue {
-                entry: landing("a", "p", 4),
+                entry: landing("a", "p", 5),
                 decision: None,
             },
             0,
