@@ -147,12 +147,12 @@ async function assertSettingsContent(page, label) {
   await assertNamed(help, "textbox", ["Ask the CEO"], label);
   await assertShown(
     help,
-    ["Start tour", "The CEO", "Quests", "Goblins", "Command Center", "Away", "Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Swap tiles", "Ask first or Away", "Send", "Send now", "Stop a goblin", "Earlier messages", "Mention goblins or files"],
+    ["Start tour", "The CEO", "Quests", "Goblins", "Command Center", "Away", "Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Swap tiles", "Ask first or Away", "Send", "Send now", "Stop a goblin", "Earlier messages", "Mention goblins or files", "Hold to dictate"],
     label,
   );
   await assertShown(state("Help: no CEO to ask"), ["The CEO", "Away"], label);
   assert.equal(await state("Help: no CEO to ask").getByText("Start tour", { exact: true }).count(), 0, `${label}: no tour while there is no CEO`);
-  assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Alt", "Shift", "Arrows", "Shift", "Tab", "Enter", "Ctrl", "Enter", "Esc", "Up", "@"], `${label}: the keys worth knowing`);
+  assert.deepEqual(await help.locator("kbd").allTextContents(), ["Ctrl", "K", "Alt", "Shift", "Arrows", "Shift", "Tab", "Enter", "Ctrl", "Enter", "Esc", "Up", "@", "Ctrl", "Shift", "Space"], `${label}: the keys worth knowing`);
 
   const usage = scene("Usage").getByRole("region", { name: "Usage", exact: true });
   await assertShown(usage, ["December", "$24.40", "spent this month", "62% of week", "until Thursday", "until Dec 18", "$18.40 of $50", "412 min, $3.30", "338 min, $2.70", "Pip, 843K of 1M"], label);

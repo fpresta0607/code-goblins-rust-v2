@@ -13,6 +13,7 @@ import { HomeStage } from "./home-stage";
 import { PhoneHome } from "./phone-home";
 import { PhoneTopBar } from "./phone-top-bar";
 import { useShell } from "./shell-context";
+import { useComposerDictation } from "./use-composer-dictation";
 import { Workbench } from "./workbench";
 
 type CeoAreaProps = {
@@ -29,10 +30,12 @@ type CeoAreaProps = {
 
 /** The CEO's one conversation in whichever view shows it: Home, the column beside the tiles, or the phone. */
 export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusRevision, alert, onSent, onOpenConversation }: CeoAreaProps) {
-  const { api, token, projects, crew, drafts, intents, isFresh, refresh, isPhone, showHome } = useShell();
+  const { api, token, projects, crew, drafts, intents, isFresh, refresh, isPhone, showHome, dictation } = useShell();
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
-  const mention = { ...useMentionFiles(token, projectOfChat(chat, projects), session.draft), goblins: mentionGoblins(crew) };
+  const projectId = projectOfChat(chat, projects);
+  const mention = { ...useMentionFiles(token, projectId, session.draft), goblins: mentionGoblins(crew) };
+  const voice = useComposerDictation(dictation, { chatId: chat?.id, tileId: null, projectId, draft: session.draft, setDraft: session.setDraft });
   const homeSession = {
     ...session,
     send: () => {
@@ -41,7 +44,7 @@ export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusR
       onSent();
     },
   };
-  const column = <CeoColumn chat={chat} session={session} slash={slash} mention={mention} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />;
+  const column = <CeoColumn chat={chat} session={session} slash={slash} mention={mention} voice={voice} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />;
 
   if (isPhone && view === "home") {
     return (
@@ -49,6 +52,7 @@ export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusR
         session={homeSession}
         slash={slash}
         mention={mention}
+        voice={voice}
         ceoState={ceoState}
         blocker={blocker}
         connectionError={connectionError}
@@ -66,7 +70,7 @@ export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusR
     );
   }
   if (view === "home") {
-    return <HomeStage session={homeSession} slash={slash} mention={mention} ceoState={ceoState} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} alert={alert} />;
+    return <HomeStage session={homeSession} slash={slash} mention={mention} voice={voice} ceoState={ceoState} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} alert={alert} />;
   }
   return <Workbench ceoColumn={column} />;
 }

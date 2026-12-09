@@ -5,6 +5,7 @@ import { Keycap } from "../ui/keycap";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import type { ChatSession } from "../use-chat-session";
 import type { Chat } from "../workspace-api";
+import { DictationLine } from "./dictation-line";
 import { FirstRun } from "./first-run";
 import type { HomeBlocker } from "./home-composer";
 import { QueuedRow } from "./queued-row";
@@ -13,19 +14,21 @@ import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 import { Tour } from "./tour";
 import { isTourShown } from "./tour-model";
+import type { ComposerVoice } from "./use-composer-dictation";
 
 type CeoColumnProps = {
   chat: Chat | undefined;
   session: ChatSession;
   slash: ComposerSlash & { error: string };
   mention: ComposerMention;
+  voice: ComposerVoice;
   blocker: HomeBlocker | null;
   connectionError: string;
   focusRevision: number;
 };
 
 /** The CEO's one durable conversation beside the tiles. It points to waiting cards and never repeats them. */
-export function CeoColumn({ chat, session, slash, mention, blocker, connectionError, focusRevision }: CeoColumnProps) {
+export function CeoColumn({ chat, session, slash, mention, voice, blocker, connectionError, focusRevision }: CeoColumnProps) {
   const { mode, setMode, decisions, openCommandCenter, isPhone, tiles, tour, moveTour } = useShell();
   const dockRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -77,6 +80,7 @@ export function CeoColumn({ chat, session, slash, mention, blocker, connectionEr
       <div ref={dockRef} className={joinClasses(isPhone ? "dock-safe px-3" : "composer-dock", isCentered && "mx-auto w-composer max-w-full")}>
         {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} className="pb-2" />}
         {failure && <StatusLine tone="danger" text={failure} className="pb-2" />}
+        <DictationLine voice={voice} className="pb-2" />
         <Composer
           variant="dock"
           mode={mode}
@@ -92,6 +96,8 @@ export function CeoColumn({ chat, session, slash, mention, blocker, connectionEr
           onSendNow={session.canSendNow ? session.sendNow : undefined}
           onStop={session.canStop ? session.stop : undefined}
           onDismiss={isTourShown(tour) ? () => moveTour("leave") : undefined}
+          onDictate={voice.onDictate}
+          dictationPhase={voice.phase}
         />
       </div>
     </section>

@@ -8,6 +8,7 @@ import type { Decisions } from "../use-decisions";
 import type { Chat, Project, WorkspaceClient } from "../workspace-api";
 import type { CrewMember, CrewSources } from "./crew-model";
 import type { TourEvent, TourState } from "./tour-model";
+import type { Dictation } from "./use-dictation";
 import type { FirstRun } from "./use-first-run";
 import type { TileArea } from "./use-tile-area";
 
@@ -30,6 +31,7 @@ export type Shell = {
   setTheme: (theme: Theme) => void;
   isPhone: boolean;
   tiles: TileArea;
+  dictation: Dictation;
   firstRun: FirstRun;
   tour: TourState;
   moveTour: (event: TourEvent) => void;

@@ -20,6 +20,7 @@ import { TileView } from "./tile-view";
 import { PREFERENCES } from "./preferences";
 import { IDEA_TARGETS, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
 import { useShellData, type ShellData } from "./use-shell-data";
+import { useDictation } from "./use-dictation";
 import { useFirstRun } from "./use-first-run";
 import { useTileArea } from "./use-tile-area";
 import { useUpdateNotice } from "./use-update-notice";
@@ -48,6 +49,7 @@ export function ShellApp() {
   const decisions = useDecisions(api, intents);
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
+  const dictation = useDictation(api);
   const isPhone = usePhone();
   const [mode, setModeState] = useState<ComposerMode>(() => readMode(localStorage));
   const [tour, setTour] = useState<TourState>(() => readTour(PREFERENCES));
@@ -157,6 +159,7 @@ export function ShellApp() {
     },
     isPhone,
     tiles,
+    dictation,
     firstRun,
     tour,
     moveTour,

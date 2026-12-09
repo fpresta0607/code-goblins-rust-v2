@@ -34,6 +34,7 @@ export type FeatureId =
   | "slash-menu"
   | "mention-menu"
   | "goblin-mentions"
+  | "dictation"
   | "send-now"
   | "command-center-button"
   | "alert"
@@ -124,6 +125,15 @@ export const FEATURES = {
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
+  dictation: {
+    name: "Dictation",
+    mark: "dictation",
+    state: "crew",
+    reach: {
+      desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" }), press("Dictate", { within: "goblin" })],
+      phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" }), press("Dictate")],
+    },
+  },
   "goblin-mentions": { name: "Goblin mentions", mark: "goblin-mentions", state: "crew", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Ask @" }]) },
   "send-now": {
     name: "Send now",
