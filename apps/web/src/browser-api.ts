@@ -10,7 +10,7 @@ export const MAX_ADDRESS_LENGTH = 4096;
 
 const pixels = z.number().int().min(1).max(16384);
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
-const ADDRESS_FORMAT_CHARACTERS = /[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+export const ADDRESS_FORMAT_CHARACTERS = /[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 const tabId = z.string().regex(/^[A-Za-z0-9._~-]{1,64}$/);
 const chatId = z.string().min(1);
 const plainText = (max: number) =>

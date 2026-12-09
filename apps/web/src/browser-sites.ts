@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_ADDRESS_LENGTH, MAX_TITLE_LENGTH } from "./browser-api.ts";
+import { ADDRESS_FORMAT_CHARACTERS, MAX_ADDRESS_LENGTH, MAX_TITLE_LENGTH } from "./browser-api.ts";
 import { createRequester } from "./client.ts";
 import { readPicture, type Picture } from "./project-api.ts";
 
@@ -28,7 +28,7 @@ const siteSchema = z
     id: z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/),
     project_id: z.string().min(1),
     quest_id: absent(z.string().min(1)),
-    address: plainText(1, MAX_ADDRESS_LENGTH),
+    address: plainText(1, MAX_ADDRESS_LENGTH).refine((text) => !ADDRESS_FORMAT_CHARACTERS.test(text)),
     name: absent(plainText(1, MAX_TITLE_LENGTH)),
     name_from: z.enum(["profile", "page"]).nullable(),
     started_by: z.object({ kind: z.enum(["goblin", "terminal"]), id: z.string().min(1) }).strict(),

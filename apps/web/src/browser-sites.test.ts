@@ -55,6 +55,7 @@ const REFUSED: readonly (readonly [string, unknown])[] = [
   ["a name of 257 characters", withSite({ name: "n".repeat(257) })],
   ["a name with a line break", withSite({ name: `Atlas${String.fromCharCode(10)}Sign in` })],
   ["an address of 4097 characters", withSite({ address: `http://localhost/${"a".repeat(4080)}` })],
+  ["an address that reverses its own reading", withSite({ address: "http://localhost:3000/‮gpj.exe" })],
   ["a picture that is not 640 by 400", withSite({ picture: { ...SITE.picture, width: 800, height: 500 } })],
   ["a picture named by something other than its digest", withSite({ picture: { ...SITE.picture, sha256: "../../keys" } })],
   ["a starter that is someone else", withSite({ started_by: { kind: "owner", id: "x" } })],
