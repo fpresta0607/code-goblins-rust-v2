@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { Icon } from "../Icon";
-import type { NoteAnchor, PlanNote } from "../plan-notes";
+import { isAnsweredOnly, withAnswer, type NoteAnchor, type PlanNote } from "../plan-notes";
 import { PlanReview } from "../ui/cards/plan-review";
 import { Tile } from "../ui/tile";
 import { AppWindow } from "./app-window";
-import { PLAN_NOTES } from "./card-fixtures";
+import { PLAN_NOTES, PLAN_QUESTION } from "./card-fixtures";
 import { CommandCenterKeycap } from "./command-center-keycap";
 import { CrewSidebar } from "./crew-sidebar";
 import { noop } from "./fixtures";
@@ -34,12 +34,22 @@ export function PlanReviewScene() {
               persona="ceo"
               asker="The CEO proposes this plan"
               title="Checkout retry"
-              document={<PlanDocumentFixture marked={marked} onPick={(anchor, target) => setPending({ anchor, target })} />}
+              proposer="CEO"
+              document={
+                <PlanDocumentFixture
+                  marked={marked}
+                  answerId={notes.flatMap(({ anchor }) => (anchor.kind === "question" ? [anchor.option_id] : [])).at(0) ?? null}
+                  onPick={(anchor, target) => setPending({ anchor, target })}
+                  onAnswer={(option) => setNotes((current) => withAnswer(current, PLAN_QUESTION, option))}
+                />
+              }
               notes={{
                 isServed: true,
                 items: notes,
                 target: pending?.target ?? null,
                 draft,
+                hasPictures: true,
+                isAnsweredOnly: isAnsweredOnly([PLAN_QUESTION], notes),
                 onDraftChange: setDraft,
                 onAdd: () => {
                   if (!pending) return;

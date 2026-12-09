@@ -18,6 +18,7 @@ export type FixtureState =
   | "waiting-approval"
   | "waiting-plan"
   | "reviewing-plan"
+  | "reviewing-long-plan"
   | "quests"
   | "terminals"
   | "connectors"
@@ -84,6 +85,7 @@ export type FeatureId =
   | `${Decision["kind"]}-card`
   | "plan-notes"
   | "plan-picture"
+  | "plan-questions"
   | "first-run"
   | `first-run-${FirstRunStep}`
   | "tour-offer"
@@ -266,6 +268,12 @@ export const FEATURES = {
   "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },
   "plan-notes": { name: "Note on a stage", mark: "plan-notes", state: "reviewing-plan", reach: inWaitingCard(press("Retry failed charges", { isNamePrefix: true, within: "plan-card" })) },
   "plan-picture": { name: "Point on a picture", mark: "plan-picture", state: "reviewing-plan", reach: inWaitingCard(press("Point on App icon", { within: "plan-card" })) },
+  "plan-questions": {
+    name: "Long plan with questions",
+    mark: "plan-questions",
+    state: "reviewing-long-plan",
+    reach: { desktop: [OPEN_CARD_ON_DESKTOP, press("Maximize", { within: "command-center" })], phone: [OPEN_CARD_ON_PHONE] },
+  },
   "first-run": { name: "First run", mark: "home", state: "first-run", reach: ON_HOME },
   "first-run-agents": { name: "Your agents", mark: "first-run-agents", state: "first-run", reach: ON_HOME },
   "first-run-projects": { name: "Your projects", mark: "first-run-projects", state: "first-run", reach: everywhere([CONTINUE]) },
