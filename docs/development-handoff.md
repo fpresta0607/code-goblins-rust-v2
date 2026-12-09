@@ -52,7 +52,7 @@ A change to an Away decision reaches the CEO as a request it confirms with the o
 Checks and rules (`worktree-agent-a62b65a12082916c1`, steps 1 to 4 of the design below) pass their own checks and merge cleanly, and are in a fix round after a security review and a code review.
 The round's items: an explicit git directory for every engine git call in a worktree, with the worktree's `.git` read-only in the sandbox, because an agent can replace `.git` and have the engine's own git run its command; an owner decision bound to the kind, the path, the blob at base and the content; unreadable base rules fail the gate; a size cap on files read from a worktree; a nested repository is a finding; a folder risk path covers the files under it; no silent fallback for an unknown previous count; only a removed feature path loosens; check rows kept per receipt; and unknown ids and tasks without a tier answered like the neighbouring routes.
 The largest open security item, confirmed again by that review: `crates/goblinsd/src/control.rs` writes the instance token into the page it serves without authentication, and a sandboxed agent shares the network, so an agent can fetch the page and call any owner route.
-A design for an owner session that the page does not carry is being made by a read-only pass, and the sandbox on by default (the first four steps of its design, further down) is being built on `~/goblins-target-b`.
+A design for an owner session that the page does not carry is in the section "Design for the owner session" and is not built, and the sandbox on by default (the first four steps of its design, further down) is being built on `~/goblins-target-b`.
 Until both land, an owner decision, a permission answer and the Away switch are only as strong as that token.
 Read-only design passes are also running for the Browser tile (gate E07) and for the app updater with the one update checker (gate H07); their results belong in this document as design sections.
 Web workers running: the Away row wired to the engine's routes, and tile swap by drag with the recorded contrast check and goblin mentions.
@@ -405,6 +405,41 @@ Each stage's prompt is built once from role, goal, stage data, every frozen skil
 
 Steps: 1 move the tests that use native fixtures onto the stand-in ACP agent; 2 a live qualification of Claude Code and Codex over ACP, which step 3 waits on; 3 delete the drivers; 4 notes and budgets; 5 the shared folder; 6 compaction recovery, provable only live; 7 the upload engine; 8 the composer.
 Not established: each agent's own rule and skill paths, and whether adapters read a file link outside the worktree.
+
+## Design for the owner session
+
+Made from the code at `99d5732` on December 8 by a read-only design pass; none of it is built.
+It closes the finding that the page carries the instance token to anything that can open the loopback port.
+It rests on these facts.
+`crates/goblinsd/src/control.rs` writes the instance token into `index.html` (lines 461 to 472), and `authorize` (132 to 163) serves `/` without a credential and accepts that token on every owner route.
+The same function exempts `/v2/agent/tools/call`, which takes a bearer per chat (`api.rs` 1235 to 1256) read from `bridges/<chat>/bridge.json`, bound read-only with the agent's install folder (`application.rs` 433 to 441).
+`harness/sandbox.rs` gives a private process space and shares the network; it never binds the state root, where `connection.json` is, but does not refuse a caller's mount inside it.
+The web app reads the tag in `apps/web/src/shell/app.tsx` and `workspace-state.tsx` and sends a header on every request (`client.ts` 163 to 171); nothing needs a credential the browser sends by itself.
+On Linux and macOS the shell reads `connection.json` (`record.rs` 78 to 91); on Windows it gets only the address (`wsl-host.sh` 66 to 84).
+The CLI reads `connection.json`, and the phone has its own listener, pairing code and cookie; neither uses the tag.
+`apps/web/src/panes/connections.tsx` frames previews that agents serve on other loopback ports.
+
+The mechanism: the page gets the existing instance token by redeeming a single-use launch code, and keeps it in the tab's `sessionStorage`, which browsers key by origin including the port.
+`POST /v2/launch-code` needs the owner token and returns 64 hex characters.
+The engine keeps only the code's SHA-256 and its expiry, in memory beside the terminal tickets: 60 seconds, eight at most, removed on first use, gone at exit.
+`POST /v2/launch` redeems it under the Host check and the Origin check that every mutation has.
+The CLI and the shell pass the code in the address fragment, which is never sent in a request, so no log holds it, and the page removes it with `history.replaceState` before it renders.
+
+Steps, in this order, because the web step breaks the app without the first two:
+
+1. Launch codes in the engine: `application.rs`, `api.rs`, `control.rs` (exempting `/v2/launch` from the token check only) and `main.rs` for `goblinsd open [--print]`, which runs `xdg-open` or `open` with no new crate.
+   Tests: a code works once then is refused; a code expires; minting needs the owner token; a forged or other-port Origin cannot redeem or mutate; a bridge capability cannot mint.
+2. The desktop shell: `record.rs` mints after its token check; `wsl-host.sh` gains `open`, answering `code=` from `goblinsd open --print`; `wsl.rs` accepts only 64 hex characters; `engine_windows.rs` adds it after `reach`.
+   Tests: the home address carries a well formed code; the host script never prints the token; a live run redeeming once from Windows.
+3. The web app and the removal, in one commit: a new `apps/web/src/owner-session.ts` called in `main.tsx` before the app renders; a 403 clears the stored token and shows "run `goblinsd open`"; the tag is deleted from `control.rs`, and `session_api.rs`, `fixture-controller.mjs` and `live-herdr-smoke.py` stop relying on it.
+   Tests: no unauthenticated response carries a credential (`/`, every asset, `/v2/health`, every `/v2` route), and a browser suite in which the fragment is gone after load, a reload works, and a second browser profile without a code gets 403.
+4. A test that plays the attacker under the real sandbox profile on Linux: it fetches all of the above, replays a used code, forges Origin and reads `connection.json`, and every attempt fails.
+   Correct `docs/architecture.md`, `docs/desktop-lifecycle.md` and `docs/RUN.md` where they describe the tag.
+
+After it a sandboxed agent still reaches the static page, `/v2/health`, `/v2/launch` without a code, its own bridge capability and ports it opens itself; none of these yields the token, because codes travel by pipe, fragment and process arguments outside its process space and its own pages are another origin.
+An agent that is not sandboxed and runs as the same user reads `connection.json` and remains the owner; only the sandbox changes that, which is why both pieces are needed.
+Rejected: a cookie, because cookies ignore the port, so the browser would send it to an agent's preview server on another loopback port; the shell injecting the credential while browsers use a code, because that is two mechanisms and puts the token into the Windows shell; a socket with no TCP listener, because no browser or webview loads a page from one and WSL forwards none to WebView2; and a second secret for owner decisions, because the first token still starts any command.
+Not established: whether a browser's stored history keeps the first address after `replaceState` (its code is spent by then); whether a bridge tool can create a chat with mounts the caller chose; and whether a Windows program can take the forwarded port and receive a code, since the Windows shell checks health only.
 
 ## How to work here without losing time
 
