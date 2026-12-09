@@ -1,0 +1,66 @@
+{
+  "ticket": {
+    "request": { "method": "POST", "path": "/v2/screens/quest-1/ticket" },
+    "answer": {
+      "ticket": "single-use-ticket",
+      "protocol": "goblins-screen",
+      "path": "/v2/screens/quest-1/ws"
+    },
+    "socket_protocols": ["goblins-screen", "ticket.single-use-ticket"]
+  },
+  "frame": { "kind": "binary", "media_type": "image/png" },
+  "outbound": {
+    "ready": { "type": "ready", "width": 1280, "height": 800, "media_type": "image/png" },
+    "driver_goblin": {
+      "type": "driver",
+      "who": "goblin",
+      "chat_id": "chat-1",
+      "tool": "goblins_computer",
+      "refused": 0
+    },
+    "driver_owner": { "type": "driver", "who": "owner", "chat_id": null, "tool": null, "refused": 1 },
+    "closed": { "type": "closed", "reason": "closed_by_viewer" }
+  },
+  "inbound": {
+    "ack": { "type": "ack" },
+    "take": { "type": "take" },
+    "release": { "type": "release" },
+    "pointer": {
+      "type": "pointer",
+      "action": "down",
+      "x": 640,
+      "y": 400,
+      "button": "left",
+      "clicks": 1,
+      "delta_x": 0,
+      "delta_y": 0,
+      "modifiers": 0
+    },
+    "wheel": { "type": "pointer", "action": "wheel", "x": 640, "y": 400, "delta_x": 0, "delta_y": 120 },
+    "key": { "type": "key", "action": "down", "key": "a", "code": "KeyA", "text": "a", "modifiers": 0 }
+  },
+  "actions": {
+    "request": { "method": "GET", "path": "/v2/computer/quest-1/actions" },
+    "answer": {
+      "actions": [
+        {
+          "project_id": "quest-1",
+          "operation_id": "click-1",
+          "chat_id": "chat-1",
+          "action": { "action": "click", "x": 40, "y": 30, "button": "left", "clicks": 1 },
+          "state": "complete",
+          "picture": {
+            "sha256": "5a1b9a6e10c3f8f2bcd0fdf3ac4c2d3b7d1d2b6b6f0d0f8e1d8a0d4d6a6b3c2e",
+            "media_type": "image/png",
+            "width": 1280,
+            "height": 800
+          },
+          "error": null,
+          "created_at_ms": 1800000000000,
+          "updated_at_ms": 1800000000120
+        }
+      ]
+    },
+    "picture_path": "/v2/computer/quest-1/pictures/5a1b9a6e10c3f8f2bcd0fdf3ac4c2d3b7d1d2b6b6f0d0f8e1d8a0d4d6a6b3c2e"
+  }
+}

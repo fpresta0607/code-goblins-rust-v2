@@ -4,6 +4,8 @@ pub mod api;
 pub mod application;
 pub mod away_api;
 pub mod environment_api;
+pub mod frame_socket;
+pub mod screens_api;
 
 pub mod acp_registry;
 pub mod setup;

@@ -85,6 +85,7 @@ pub fn router(control: Control) -> Router {
         .merge(crate::api::routes())
         .merge(crate::away_api::routes())
         .merge(crate::environment_api::routes())
+        .merge(crate::screens_api::routes())
         .fallback(static_file)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
         .layer(middleware::from_fn_with_state(control.clone(), guard))
@@ -152,12 +153,17 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
     if terminal_upgrade && origin != Some(expected_origin.as_str()) {
         return Some(refused("terminal attachment requires the local Origin"));
     }
+    let screen_upgrade = path.starts_with("/v2/screens/") && path.ends_with("/ws");
+    if screen_upgrade && origin != Some(expected_origin.as_str()) {
+        return Some(refused("a screen opens only from the local Origin"));
+    }
     // These handlers take a scoped bridge token, a single-use terminal ticket or
     // launch code, or a nonce the engine signs. None accepts the UI token.
     let capability_route = path == "/v2/agent/tools/call"
         || path == "/v2/launch"
         || path == "/v2/engine-proof"
-        || terminal_upgrade;
+        || terminal_upgrade
+        || screen_upgrade;
     let protected = path.starts_with("/v2/") && path != "/v2/health" && !capability_route;
     let presented = header("x-goblins-token").unwrap_or_default();
     let is_instance = aws_lc_rs::constant_time::verify_slices_are_equal(

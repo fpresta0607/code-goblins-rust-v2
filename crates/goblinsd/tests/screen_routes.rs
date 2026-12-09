@@ -1,0 +1,340 @@
+#![cfg(target_os = "linux")]
+
+use futures_util::{SinkExt, StreamExt};
+use goblins_core::{
+    bridge::BridgeScope, projects::RegisterProject, resources::ResourcePolicy,
+    session::SessionService, workflow::WorkflowService,
+};
+use goblinsd::{
+    application::Application,
+    control::{ConnectionInfo, Control, router},
+};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::BTreeSet,
+    fs,
+    net::SocketAddr,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+use tempfile::TempDir;
+use tokio::net::TcpStream;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, client_async,
+    tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
+};
+
+const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
+const OWNER_TOKEN: &str = "screen-owner-token";
+const WAIT: Duration = Duration::from_secs(30);
+
+type Viewer = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+fn policy() -> ResourcePolicy {
+    ResourcePolicy {
+        host_memory_reserve_bytes: 0,
+        host_memory_reserve_percent: 0,
+        memory_budget_bytes: Some(64 * 1024 * 1024),
+        cpu_slot_budget: Some(1),
+        max_concurrent_jobs: 1,
+        disk_floor_bytes: 0,
+        max_snapshot_age_ms: 60_000,
+    }
+}
+
+struct Fixture {
+    _root: TempDir,
+    address: SocketAddr,
+    application: Arc<Application>,
+    client: reqwest::Client,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let tools = root.path().join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        fs::write(tools.join("hc"), PEER.replace("\r\n", "\n")).unwrap();
+        fs::set_permissions(tools.join("hc"), fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let state = root.path().join("state");
+        let service =
+            SessionService::open(&state, &tools.join("hc"), "goblins-screen-test", policy())
+                .await
+                .unwrap();
+        let application = Application::open(
+            service.clone(),
+            PathBuf::from(env!("CARGO_BIN_EXE_goblinsd")),
+            format!("http://{address}"),
+        )
+        .await
+        .unwrap();
+        let app = router(Control {
+            app: application.clone(),
+            sessions: service.clone(),
+            workflows: WorkflowService::open(service).await.unwrap(),
+            connection: ConnectionInfo {
+                protocol_version: 1,
+                address,
+                instance: OWNER_TOKEN.into(),
+                pid: 1,
+            },
+            stopping: Arc::new(AtomicBool::new(false)),
+            ui_dist: None,
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let quest = state.join("worktrees/main/quest-1");
+        fs::create_dir_all(&quest).unwrap();
+        application
+            .projects
+            .register(RegisterProject {
+                id: "quest-1".into(),
+                name: "Quest".into(),
+                cwd: quest.clone(),
+            })
+            .await
+            .unwrap();
+        application
+            .computer
+            .screens()
+            .open("quest-1", &quest)
+            .await
+            .unwrap();
+        Self {
+            _root: root,
+            address,
+            application,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        }
+    }
+
+    fn origin(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    async fn mint(&self, credential: Option<(&str, String)>) -> (u16, Value) {
+        let mut request = self
+            .client
+            .post(format!("{}/v2/screens/quest-1/ticket", self.origin()))
+            .header("Origin", self.origin());
+        if let Some((name, value)) = credential {
+            request = request.header(name, value);
+        }
+        let reply = request.send().await.unwrap();
+        let status = reply.status().as_u16();
+        (status, reply.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn owner_ticket(&self) -> String {
+        let (status, reply) = self
+            .mint(Some(("X-Goblins-Token", OWNER_TOKEN.into())))
+            .await;
+        assert_eq!(status, 200, "{reply}");
+        reply["ticket"].as_str().unwrap().to_owned()
+    }
+
+    async fn view(&self, ticket: &str, has_origin: bool) -> Result<Viewer, String> {
+        let mut request = format!("ws://{}/v2/screens/quest-1/ws", self.address)
+            .into_client_request()
+            .unwrap();
+        let headers = request.headers_mut();
+        headers.insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_str(&format!("goblins-screen, ticket.{ticket}")).unwrap(),
+        );
+        if has_origin {
+            headers.insert("Origin", HeaderValue::from_str(&self.origin()).unwrap());
+        }
+        let stream = TcpStream::connect(self.address).await.unwrap();
+        client_async(request, MaybeTlsStream::Plain(stream))
+            .await
+            .map(|(viewer, _)| viewer)
+            .map_err(|error| error.to_string())
+    }
+
+    async fn goblin_looks(&self, operation_id: &str) -> Value {
+        let mut arguments = Map::new();
+        arguments.insert("operation_id".into(), operation_id.into());
+        arguments.insert("target".into(), json!({"screen": true}));
+        arguments.insert("action".into(), "screenshot".into());
+        self.application
+            .computer
+            .act("quest-1", "chat-1", arguments)
+            .await
+            .unwrap()
+    }
+}
+
+async fn next_text(viewer: &mut Viewer, kind: &str) -> Value {
+    loop {
+        let message = tokio::time::timeout(WAIT, viewer.next())
+            .await
+            .expect("the screen socket fell silent")
+            .expect("the screen socket closed")
+            .unwrap();
+        match message {
+            Message::Text(text) => {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == kind {
+                    return value;
+                }
+            }
+            Message::Binary(_) => viewer
+                .send(Message::text(r#"{"type":"ack"}"#))
+                .await
+                .unwrap(),
+            _ => {}
+        }
+    }
+}
+
+async fn driver_until(viewer: &mut Viewer, is_wanted: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let driver = next_text(viewer, "driver").await;
+        if is_wanted(&driver) {
+            return driver;
+        }
+    }
+}
+
+async fn next_frame(viewer: &mut Viewer) -> Vec<u8> {
+    loop {
+        let message = tokio::time::timeout(WAIT, viewer.next())
+            .await
+            .expect("the screen socket sent no frame")
+            .expect("the screen socket closed")
+            .unwrap();
+        if let Message::Binary(frame) = message {
+            return frame.to_vec();
+        }
+    }
+}
+
+async fn send(viewer: &mut Viewer, message: Value) {
+    viewer
+        .send(Message::text(message.to_string()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_screen_ticket_works_once_with_owner_token() {
+    let f = Fixture::new().await;
+    let (unsigned, refused) = f.mint(None).await;
+    assert_eq!(unsigned, 403, "{refused}");
+    assert!(refused.get("ticket").is_none());
+    let ticket = f.owner_ticket().await;
+
+    let mut viewer = f.view(&ticket, true).await.unwrap();
+    let ready = next_text(&mut viewer, "ready").await;
+    let frame = next_frame(&mut viewer).await;
+    let again = f.view(&ticket, true).await;
+    let without_origin = f.view(&f.owner_ticket().await, false).await;
+
+    assert_eq!(ready["width"], 1280);
+    assert_eq!(ready["height"], 800);
+    assert_eq!(ready["media_type"], "image/png");
+    assert!(frame.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(again.is_err(), "a used ticket opened the screen again");
+    assert!(
+        without_origin.is_err(),
+        "a ticket worked without the local Origin"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_goblin_refused_while_owner_drives() {
+    let f = Fixture::new().await;
+    let mut viewer = f.view(&f.owner_ticket().await, true).await.unwrap();
+    next_text(&mut viewer, "ready").await;
+    assert_eq!(f.goblin_looks("before").await["state"], "complete");
+
+    send(&mut viewer, json!({"type": "take"})).await;
+    let taken = driver_until(&mut viewer, |driver| driver["who"] == "owner").await;
+    let refused = f.goblin_looks("while-owner").await;
+    send(
+        &mut viewer,
+        json!({"type": "pointer", "action": "move", "x": 20, "y": 20}),
+    )
+    .await;
+    send(
+        &mut viewer,
+        json!({"type": "key", "action": "down", "key": "a", "code": "KeyA"}),
+    )
+    .await;
+    send(
+        &mut viewer,
+        json!({"type": "key", "action": "up", "key": "a", "code": "KeyA"}),
+    )
+    .await;
+    let counted = driver_until(&mut viewer, |driver| driver["refused"] == 1).await;
+    send(&mut viewer, json!({"type": "release"})).await;
+    let released = driver_until(&mut viewer, |driver| driver["who"] == "goblin").await;
+
+    assert_eq!(taken["who"], "owner", "{taken}");
+    assert_eq!(refused["state"], "refused", "{refused}");
+    assert_eq!(refused["refusal"], "owner_input");
+    assert!(
+        f.application
+            .computer
+            .record("quest-1", "while-owner")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(counted["refused"], 1, "{counted}");
+    assert_eq!(released["who"], "goblin", "{released}");
+    assert_eq!(f.goblin_looks("after").await["state"], "complete");
+
+    send(&mut viewer, json!({"type": "take"})).await;
+    driver_until(&mut viewer, |driver| driver["who"] == "owner").await;
+    drop(viewer);
+    let mut driver = f
+        .application
+        .computer
+        .screens()
+        .running("quest-1")
+        .await
+        .unwrap()
+        .driving
+        .watch();
+    tokio::time::timeout(
+        WAIT,
+        driver.wait_for(|state| state.who == goblins_core::driving::Driver::Goblin),
+    )
+    .await
+    .expect("closing the socket did not hand the screen back")
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_bridge_capability_mints_no_screen_ticket() {
+    let f = Fixture::new().await;
+    let descriptor = f
+        .application
+        .bridge
+        .prepare(BridgeScope {
+            chat_id: "chat-1".into(),
+            project_id: "quest-1".into(),
+            server_ids: BTreeSet::new(),
+            browser_ids: BTreeSet::new(),
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    let descriptor: Value = serde_json::from_slice(&fs::read(descriptor).unwrap()).unwrap();
+    let capability = descriptor["capability_token"].as_str().unwrap().to_owned();
+
+    for credential in [
+        ("X-Goblins-Token", capability.clone()),
+        ("Authorization", format!("Bearer {capability}")),
+    ] {
+        let (status, reply) = f.mint(Some(credential)).await;
+
+        assert_eq!(status, 403, "{reply}");
+        assert!(reply.get("ticket").is_none(), "{reply}");
+    }
+}

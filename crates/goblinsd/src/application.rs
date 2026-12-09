@@ -70,6 +70,7 @@ pub struct Application {
     pub speech: goblins_core::speech::SpeechService,
     pub computer: Arc<goblins_core::computer::ComputerService>,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
+    pub(crate) screen_tickets: crate::frame_socket::Tickets<String>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
@@ -453,6 +454,7 @@ impl Application {
             dispatch_policy_path,
             decision_model,
             tickets: Mutex::new(BTreeMap::new()),
+            screen_tickets: crate::frame_socket::Tickets::default(),
             launch_codes: LaunchCodes::new(Arc::new(SystemClock)),
         }))
     }
