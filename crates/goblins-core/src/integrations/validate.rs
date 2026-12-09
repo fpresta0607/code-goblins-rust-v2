@@ -48,6 +48,54 @@ pub fn variable(value: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Alphabet {
+    Alphanumeric,
+    Word,
+    Url,
+    UrlDot,
+    Hex,
+}
+
+impl Alphabet {
+    fn holds(self, character: char) -> bool {
+        match self {
+            Self::Alphanumeric => character.is_ascii_alphanumeric(),
+            Self::Word => character.is_ascii_alphanumeric() || character == '_',
+            Self::Url => character.is_ascii_alphanumeric() || matches!(character, '_' | '-'),
+            Self::UrlDot => {
+                character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+            }
+            Self::Hex => character.is_ascii_hexdigit(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TokenShape {
+    prefix: String,
+    alphabet: Alphabet,
+    min_length: usize,
+}
+
+fn has_token_shape(text: &str) -> bool {
+    rules().token_shapes.iter().any(|shape| {
+        text.match_indices(shape.prefix.as_str()).any(|(index, _)| {
+            text[..index]
+                .chars()
+                .next_back()
+                .is_none_or(|before| !before.is_ascii_alphanumeric())
+                && text[index + shape.prefix.len()..]
+                    .chars()
+                    .take_while(|character| shape.alphabet.holds(*character))
+                    .count()
+                    >= shape.min_length
+        })
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SensitiveRules {
@@ -57,6 +105,7 @@ struct SensitiveRules {
     value_prefixes: Vec<String>,
     forge_token_prefixes: Vec<String>,
     key_markers: Vec<String>,
+    token_shapes: Vec<TokenShape>,
     value_markers: Vec<String>,
     access_key_prefixes: Vec<String>,
     code_loading_names: Vec<String>,
@@ -165,6 +214,7 @@ pub fn holds_credential(text: &str) -> bool {
             .forge_token_prefixes
             .iter()
             .any(|prefix| starts_a_word(&lower, prefix))
+        || has_token_shape(text)
         || has_access_key_id(text)
         || has_signed_token(text)
         || has_address_password(text)
@@ -546,6 +596,26 @@ pub(super) fn runtime(support: &RuntimeSupport) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_provider_key_holds_its_prefix_at_a_word_start_and_its_length_in_its_alphabet() {
+        for shape in &rules().token_shapes {
+            let key = format!("{}{}", shape.prefix, "a".repeat(shape.min_length));
+            let short = format!("{}{}", shape.prefix, "a".repeat(shape.min_length - 1));
+            let outside = format!("{}{}", shape.prefix, "~".repeat(shape.min_length));
+            assert!(holds_credential(&format!("use {key} here")), "{}", shape.prefix);
+            assert!(!holds_credential(&format!("use {short} here")), "{}", shape.prefix);
+            assert!(!holds_credential(&format!("use {outside} here")), "{}", shape.prefix);
+            assert!(!holds_credential(&format!("use x{key} here")), "{}", shape.prefix);
+        }
+        for text in [
+            "Use sk-learn and scikit for the model.",
+            "Install hf_hub and npm_config_prefix, then read sk_buff.",
+            "The AIza field and the ya29 note stay.",
+        ] {
+            assert!(!holds_credential(text), "{text}");
+        }
+    }
 
     #[test]
     fn text_holds_a_credential_only_in_a_high_confidence_shape() {

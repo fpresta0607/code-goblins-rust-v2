@@ -2481,3 +2481,45 @@ async fn score_goes_through_the_gate() {
     let window = fixture.service.view().await.unwrap().window;
     assert_eq!(window.calls, 1);
 }
+
+#[tokio::test]
+async fn a_brief_holding_a_provider_key_shape_is_not_sent() {
+    let server = StandIn::start(vec![chat_answer("build", 0.9)]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(8)).await;
+    fixture.turn_on(None).await;
+    let keys = [
+        format!("{}{}", ["s", "k-"].concat(), "a".repeat(32)),
+        format!("{}{}", ["AI", "za"].concat(), "a".repeat(35)),
+        format!("{}{}", ["xo", "xb-"].concat(), "1".repeat(24)),
+        format!("{}{}", ["np", "m_"].concat(), "a".repeat(36)),
+        format!("{}{}", ["h", "f_"].concat(), "a".repeat(34)),
+    ];
+
+    for (index, key) in keys.iter().enumerate() {
+        let task = format!("key-{index}");
+        let answer = fixture
+            .service
+            .ask_kind(&task, "atlas", &format!("Configure the client with {key} today."))
+            .await
+            .unwrap();
+        assert_eq!(answer.class, None, "{index}");
+        assert_eq!(
+            fixture.reason_of(&fixture.service, &task).await,
+            ReasonCode::AskHeldSecret,
+            "{index}"
+        );
+    }
+    let plain = fixture
+        .service
+        .ask_kind(
+            "plain",
+            "atlas",
+            "Use sk-learn, the hf_hub client and npm_config_prefix in the build step.",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(plain.class, Some(TaskClass::Build));
+    assert_eq!(server.seen().len(), 1);
+}
