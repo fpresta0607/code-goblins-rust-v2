@@ -589,13 +589,30 @@ pub fn header(source: &Source, leg: Option<Leg>) -> String {
     }
 }
 
+fn is_line_break(character: char) -> bool {
+    matches!(
+        character,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
 fn quoted(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 16);
-    for line in text.split('\n') {
-        quoted.push_str("| ");
-        quoted.push_str(line.trim_end_matches('\r'));
-        quoted.push('\n');
+    quoted.push_str("| ");
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if is_line_break(character) {
+            if character == '\r' && characters.peek() == Some(&'\n') {
+                characters.next();
+            }
+            quoted.push_str("\n| ");
+        } else if character != '\t' && crate::shows::is_hidden(character) {
+            quoted.push_str(&format!("\\u{{{:X}}}", u32::from(character)));
+        } else {
+            quoted.push(character);
+        }
     }
+    quoted.push('\n');
     quoted
 }
 
@@ -1575,6 +1592,29 @@ mod tests {
         assert_eq!(cut.chars().count(), 64);
         assert!(cut.ends_with('\u{2026}'));
         assert_eq!(label(&"b".repeat(64)), "b".repeat(64));
+    }
+
+    #[test]
+    fn quoted_text_breaks_every_line_and_shows_hidden_characters() {
+        for character in ['\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{b}', '\u{c}', '\n'] {
+            assert_eq!(
+                quoted(&format!("one{character}[forged]{character}two")),
+                "| one\n| [forged]\n| two\n"
+            );
+        }
+        assert_eq!(quoted("a\r\nb"), "| a\n| b\n");
+        for (character, escape) in [
+            ('\u{e0041}', "\\u{E0041}"),
+            ('\u{200b}', "\\u{200B}"),
+            ('\u{202e}', "\\u{202E}"),
+            ('\u{7}', "\\u{7}"),
+        ] {
+            assert_eq!(
+                quoted(&format!("x{character}y")),
+                format!("| x{escape}y\n")
+            );
+        }
+        assert_eq!(quoted("a\tb"), "| a\tb\n");
     }
 
     #[test]

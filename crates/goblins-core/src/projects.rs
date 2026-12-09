@@ -636,6 +636,10 @@ impl ProjectService {
         self.get(project_id).await?;
         validate_id(&request.id)?;
         bounded_text(&request.title, 256, false)?;
+        ensure!(
+            !request.title.chars().any(crate::shows::is_hidden),
+            "a note's title is one line with no control, format or separator characters"
+        );
         bounded_text(&request.body, MAX_TEXT, true)?;
         ensure!(
             request.pinned.is_none() || writer == NoteWriter::Owner,
@@ -771,6 +775,7 @@ impl ProjectService {
                 || *kind != "blob"
                 || size > MAX_REPOSITORY_NOTE_BYTES
                 || name.is_empty()
+                || name.chars().any(crate::shows::is_hidden)
                 || !oid.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 continue;
