@@ -314,7 +314,7 @@ fn mode(metadata: &Metadata) -> u32 {
     }
 }
 
-fn raw_path(bytes: &[u8]) -> Result<PathBuf> {
+pub(crate) fn raw_path(bytes: &[u8]) -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;

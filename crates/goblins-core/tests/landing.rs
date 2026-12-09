@@ -828,6 +828,18 @@ async fn run_case(name: &str, root: PathBuf) {
         "test_a_merge_onto_a_tip_that_moved_after_verification_is_reported" => {
             Box::pin(a_merge_onto_a_tip_that_moved_after_verification_is_reported(fixture)).await
         }
+        "test_a_tip_adding_thousands_of_files_and_paths_under_a_file_merges_or_stops_cleanly" => {
+            Box::pin(
+                a_tip_adding_thousands_of_files_and_paths_under_a_file_merges_or_stops_cleanly(
+                    fixture,
+                ),
+            )
+            .await
+        }
+        "test_a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update" => {
+            Box::pin(a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update(fixture))
+                .await
+        }
         "test_an_unreadable_away_switch_lands_nothing" => {
             Box::pin(an_unreadable_away_switch_lands_nothing(fixture)).await
         }
@@ -2071,6 +2083,77 @@ async fn a_merge_onto_a_tip_that_moved_after_verification_is_reported(fixture: F
     }
 }
 
+async fn a_tip_adding_thousands_of_files_and_paths_under_a_file_merges_or_stops_cleanly(
+    fixture: Fixture,
+) {
+    let task = fixture
+        .ready_writing(
+            "task",
+            "source",
+            &fixture.source.clone(),
+            PLANNED,
+            &[("notes.txt", "the line\n")],
+        )
+        .await;
+    let source = fixture.source.clone();
+    fs::create_dir_all(source.join("generated")).unwrap();
+    for number in 0..3000 {
+        fs::write(
+            source.join(format!(
+                "generated/a-rather-long-file-name-for-the-listing-{number:05}.txt"
+            )),
+            format!("{number}\n"),
+        )
+        .unwrap();
+    }
+    git(&source, &["add", "generated"]);
+    git(&source, &["commit", "--quiet", "-m", "Generate many files"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    fixture.land("task", "land-many").await;
+
+    let landed = fixture.settle("land-many").await;
+
+    assert_eq!(landed, EntryState::Landed);
+    let worktree = task.worktree.unwrap().path;
+    assert!(
+        worktree
+            .join("generated/a-rather-long-file-name-for-the-listing-02999.txt")
+            .exists()
+    );
+    let entry = fixture.tasks.landing("land-many").await.unwrap();
+    assert_eq!(entry.round, 1);
+}
+
+async fn a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update(fixture: Fixture) {
+    let task = fixture.ready(PLANNED).await;
+    let worktree = task.worktree.unwrap().path;
+    fs::write(worktree.join("cache"), "the goblin's cache file\n").unwrap();
+    let source = fixture.source.clone();
+    fs::write(source.join(".git/info/exclude"), "cache\n").unwrap();
+    fs::create_dir_all(source.join("cache")).unwrap();
+    fs::write(source.join("cache/entry.txt"), "upstream\n").unwrap();
+    git(&source, &["add", "--force", "cache/entry.txt"]);
+    git(&source, &["commit", "--quiet", "-m", "Track a cache entry"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    fixture.land("task", "land-notes").await;
+
+    let state = fixture.settle("land-notes").await;
+
+    assert_eq!(state, EntryState::Failed);
+    let failed = fixture.tasks.landing("land-notes").await.unwrap();
+    assert!(
+        failed
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("cache/entry.txt")),
+        "{failed:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.join("cache")).unwrap(),
+        "the goblin's cache file\n"
+    );
+}
+
 async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let land = |id: &str| LandRequest {
@@ -2205,6 +2288,18 @@ fn test_a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean
 #[test]
 fn test_a_merge_onto_a_tip_that_moved_after_verification_is_reported() {
     isolated_case("test_a_merge_onto_a_tip_that_moved_after_verification_is_reported");
+}
+
+#[test]
+fn test_a_tip_adding_thousands_of_files_and_paths_under_a_file_merges_or_stops_cleanly() {
+    isolated_case(
+        "test_a_tip_adding_thousands_of_files_and_paths_under_a_file_merges_or_stops_cleanly",
+    );
+}
+
+#[test]
+fn test_a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update() {
+    isolated_case("test_a_path_whose_parent_the_worktree_holds_as_a_file_stops_the_update");
 }
 
 #[test]

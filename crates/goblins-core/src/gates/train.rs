@@ -22,8 +22,9 @@ const TRAIN_MERGE_SETTINGS: [&str; 10] = [
     "-c",
     "merge.renormalize=false",
 ];
-const TRAIN_MERGE_FLAGS: [&str; 9] = [
+const TRAIN_MERGE_FLAGS: [&str; 10] = [
     "merge",
+    "--quiet",
     "--no-ff",
     "--no-edit",
     "--no-stat",
@@ -37,6 +38,8 @@ const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
 const UNTRACKED_REFUSAL: &str = "untracked working tree files would be overwritten by merge";
 const MINIMUM_GIT: (u32, u32) = (2, 40);
 const MAX_PATHS_SHOWN: usize = 8;
+const MAX_RECORDED_CONFLICTS: usize = 64;
+const MAX_NAME_LIST_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +59,8 @@ pub struct UpdateRecord {
     pub head: String,
     pub fingerprint: String,
     pub conflicts: Vec<String>,
+    #[serde(default)]
+    pub conflicts_not_listed: usize,
     pub error: Option<String>,
     pub fence: u64,
     pub created_at_ms: i64,
@@ -68,6 +73,7 @@ enum Merged {
     },
     Stopped {
         paths: Vec<String>,
+        not_listed: usize,
         reason: String,
         fingerprint: String,
     },
@@ -184,7 +190,20 @@ async fn default_tip(repo: &Repo) -> Result<String> {
         .context("the fetched default branch has no commit")
 }
 
-async fn paths_in_the_way(repo: &Repo, tip: &str) -> Result<Vec<String>> {
+fn listed_names(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    output
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+}
+
+fn shown_names<'a>(names: impl Iterator<Item = &'a [u8]>, limit: usize) -> Vec<String> {
+    names
+        .take(limit)
+        .map(|name| crate::shows::visible(&String::from_utf8_lossy(name)))
+        .collect()
+}
+
+async fn paths_in_the_way(repo: &Repo, tip: &str) -> Result<Vec<Vec<u8>>> {
     let added = git_read(
         repo,
         &[
@@ -199,16 +218,25 @@ async fn paths_in_the_way(repo: &Repo, tip: &str) -> Result<Vec<String>> {
             tip,
             "--",
         ],
-        1024 * 1024,
+        MAX_NAME_LIST_BYTES,
     )
     .await?
     .checked()?;
-    Ok(added
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .map(|name| String::from_utf8_lossy(name).into_owned())
-        .filter(|path| repo.path().join(path).symlink_metadata().is_ok())
-        .collect())
+    let mut found = Vec::new();
+    for name in listed_names(&added) {
+        let relative = workspace::raw_path(name)?;
+        let is_held = relative
+            .ancestors()
+            .filter(|path| !path.as_os_str().is_empty())
+            .any(|path| match repo.path().join(path).symlink_metadata() {
+                Ok(metadata) => path == relative.as_path() || !metadata.is_dir(),
+                Err(_) => false,
+            });
+        if is_held {
+            found.push(name.to_vec());
+        }
+    }
+    Ok(found)
 }
 
 async fn holds(repo: &Repo, tip: &str, head: &str) -> Result<bool> {
@@ -280,6 +308,7 @@ impl GateService {
             head: request.expected_head.clone(),
             fingerprint: request.expected_fingerprint.clone(),
             conflicts: Vec::new(),
+            conflicts_not_listed: 0,
             error: None,
             fence: 0,
             created_at_ms: now_ms(),
@@ -304,11 +333,13 @@ impl GateService {
             }
             Ok(Merged::Stopped {
                 paths,
+                not_listed,
                 reason,
                 fingerprint,
             }) => {
                 record.state = "conflict".into();
                 record.conflicts = paths;
+                record.conflicts_not_listed = not_listed;
                 record.error = Some(reason);
                 record.fingerprint = fingerprint;
             }
@@ -354,13 +385,10 @@ impl GateService {
             .await?;
         let in_the_way = paths_in_the_way(repo, &record.tip).await?;
         if !in_the_way.is_empty() {
-            let shown: Vec<String> = in_the_way
-                .iter()
-                .take(MAX_PATHS_SHOWN)
-                .map(|path| crate::shows::visible(path))
-                .collect();
+            let shown = shown_names(in_the_way.iter().map(Vec::as_slice), MAX_PATHS_SHOWN);
             return Ok(Merged::Stopped {
                 paths: Vec::new(),
+                not_listed: 0,
                 reason: format!(
                     "files this worktree does not track already hold {} paths the default branch adds, and the merge would overwrite them: {}",
                     in_the_way.len(),
@@ -374,7 +402,7 @@ impl GateService {
         let message = private_text(&directory, &request.message)?;
         let mut merge = train_git(repo, &record.tip);
         merge.args(TRAIN_MERGE_FLAGS).arg(&message).arg(&record.tip);
-        let merged = run_read(&mut merge, 256 * 1024, NETWORK_TIMEOUT).await;
+        let merged = run_read(&mut merge, MAX_NAME_LIST_BYTES, NETWORK_TIMEOUT).await;
         let _ = std::fs::remove_file(message);
         let merged = merged?;
         if merged.status == 0 {
@@ -414,6 +442,7 @@ impl GateService {
                 .await?;
             return Ok(Merged::Stopped {
                 paths: Vec::new(),
+                not_listed: 0,
                 reason,
                 fingerprint: request.expected_fingerprint.clone(),
             });
@@ -428,25 +457,20 @@ impl GateService {
                 "--diff-filter=U",
                 "-z",
             ],
-            256 * 1024,
+            MAX_NAME_LIST_BYTES,
         )
         .await?
         .checked()?;
-        let paths: Vec<String> = conflicted
-            .split(|byte| *byte == 0)
-            .filter(|name| !name.is_empty())
-            .map(|name| String::from_utf8_lossy(name).into_owned())
-            .collect();
-        ensure!(!paths.is_empty(), "the stopped merge names no conflict");
+        let count = listed_names(&conflicted).count();
+        ensure!(count > 0, "the stopped merge names no conflict");
         let mut marked = train_git(repo, &record.tip);
-        marked
-            .args(["--literal-pathspecs", "add", "--"])
-            .args(&paths);
+        marked.args(["add", "--update"]);
         run_read(&mut marked, 64 * 1024, NETWORK_TIMEOUT)
             .await?
             .checked()?;
         Ok(Merged::Stopped {
-            paths,
+            paths: shown_names(listed_names(&conflicted), MAX_RECORDED_CONFLICTS),
+            not_listed: count.saturating_sub(MAX_RECORDED_CONFLICTS),
             reason,
             fingerprint: fingerprint(repo).await?,
         })
