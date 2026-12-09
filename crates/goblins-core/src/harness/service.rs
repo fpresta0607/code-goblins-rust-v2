@@ -1588,7 +1588,7 @@ impl ChatService {
                     "failure report belongs to another turn".into(),
                 ));
             }
-            turn.record.failure = Some(report.into_failure());
+            turn.record.failure = Some(report.into_failure(self.store.now_ms()));
         }
         save_changed(&self.store, chat_id, turn, &saved).await
     }

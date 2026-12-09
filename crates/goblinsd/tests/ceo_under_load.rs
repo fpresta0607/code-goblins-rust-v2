@@ -676,6 +676,45 @@ async fn a_pass_does_the_same_work_behind_a_hundred_or_five_thousand_finished_it
     assert_eq!(short_history.quiet.rows_written, 0);
 }
 
+const HISTORY_FROM_EARLIER_DAYS: &str = "UPDATE harness_chats SET stored=json_set(stored,'$.updated_at_ms',1) WHERE id LIKE '%-h%' OR id LIKE 'ceo-old-%'";
+
+async fn steps_of_creating_a_goblin_chat(history: usize) -> u64 {
+    let f = Fixture::new(4).await;
+    f.approved_plan(
+        "finished",
+        32,
+        json!([{"id":"work","task":task("alpha", "Finished work", "Change the fixture.")}]),
+    )
+    .await;
+    f.settle(|_| true).await;
+    f.seed_history(history);
+    f.sql(HISTORY_FROM_EARLIER_DAYS);
+    let goblin = json!({"id":"next-goblin","project_id":"gamma","selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()});
+
+    let before = f.service.store.steps();
+    let created = f.ok("POST", "/v2/chats", goblin).await;
+    let steps = f.service.store.steps() - before;
+
+    assert!(created["chat"]["name"].is_string(), "{created}");
+    steps
+}
+
+#[tokio::test]
+async fn creating_a_goblin_chat_costs_the_same_behind_a_hundred_or_five_thousand_finished_quests() {
+    let _serial = SERIAL.lock().await;
+
+    let short = steps_of_creating_a_goblin_chat(100).await;
+    let long = steps_of_creating_a_goblin_chat(5_000).await;
+
+    println!(
+        "creating a goblin chat: {short} SQLite steps behind 100 finished quests, {long} behind 5000"
+    );
+    assert!(
+        long.abs_diff(short) <= STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS,
+        "creating a goblin chat: {long} SQLite steps behind 5000 finished quests, {short} behind 100"
+    );
+}
+
 const MACHINE_FULL: &str =
     "waiting for a running task to finish: this machine runs 2 sessions at once";
 

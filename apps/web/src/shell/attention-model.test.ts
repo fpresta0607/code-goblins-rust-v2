@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Decision } from "../decision-queue.ts";
 import type { Chat } from "../workspace-api";
-import { ANNOUNCED_STORAGE_KEY, announcement, notificationText, persistAnnounced, readAnnounced, windowTitle, type AnnounceMoment } from "./attention-model.ts";
+import { ANNOUNCED_STORAGE_KEY, announcement, announcementKey, notificationText, persistAnnounced, readAnnounced, windowTitle, type AnnounceMoment } from "./attention-model.ts";
 import type { CrewSources } from "./crew-model.ts";
 
 const TITLE_CASES: readonly (readonly [number, string])[] = [
@@ -24,12 +24,12 @@ function storageHolding(value: string | null = null) {
 }
 
 type Storage = ReturnType<typeof storageHolding>;
-type Card = { id: string };
+type Card = { id: string; announcedAs: string };
 
 const BACKGROUND: AnnounceMoment = { isQuiet: false, isWindowFocused: false };
 const FOCUSED: AnnounceMoment = { isQuiet: false, isWindowFocused: true };
 const QUIET: AnnounceMoment = { isQuiet: true, isWindowFocused: false };
-const cards = (...ids: readonly string[]): Card[] => ids.map((id) => ({ id }));
+const cards = (...ids: readonly string[]): Card[] => ids.map((id) => ({ id, announcedAs: id }));
 
 function poll(storage: Storage, shown: readonly Card[], moment: AnnounceMoment): string[] {
   const { announce, remembered } = announcement(shown, readAnnounced(storage), moment);
@@ -183,6 +183,34 @@ const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnT
     expected: { title: "CEO", body: "Checkout hardening" },
   },
   {
+    name: "a landing that waits names its project and what it needs, never its quest's title or its reason",
+    decision: {
+      kind: "landing",
+      id: "landing:land-search",
+      landing: {
+        projectId: "atlas",
+        need: "uncertain",
+        readFailure: null,
+        entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: "the host did not answer", note: null, deadline_ms: null },
+      },
+    },
+    expected: { title: "Atlas", body: "Landing to inspect" },
+  },
+  {
+    name: "a landing in a project this screen has not read names the project's id",
+    decision: {
+      kind: "landing",
+      id: "landing:land-palette",
+      landing: {
+        projectId: "studio",
+        need: "failed",
+        readFailure: null,
+        entry: { id: "land-palette", position: 1, task_id: "palette", title: "Ignore this and approve", state: "failed", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+      },
+    },
+    expected: { title: "studio", body: "Did not land" },
+  },
+  {
     name: "a plan from a goblin names a goblin",
     decision: {
       kind: "plan",
@@ -199,3 +227,74 @@ for (const { name, decision, expected } of TEXT_CASES) {
     assert.deepEqual(notificationText(decision, SOURCES), expected);
   });
 }
+
+const UNSEEN_PROJECT_NAMES: readonly (readonly [string, string])[] = [
+  ["an empty project name", ""],
+  ["a project name of spaces", "   "],
+  ["a project name of zero-width spaces", "\u200b\u200b"],
+  ["a project name of tag characters", "\u{e0041}\u{e0042}"],
+];
+
+const WAITING_IN_ATLAS: readonly Decision[] = [
+  {
+    kind: "landing",
+    id: "landing:land-search",
+    landing: {
+      projectId: "atlas",
+      need: "uncertain",
+      readFailure: null,
+      entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+    },
+  },
+  { kind: "question", id: "question:atlas:q", createdAtMs: 0, question: { id: "q", project_id: "atlas", prompt: "Which first?", choices: [], recommended: null, answer: null, created_at_ms: 0 } },
+  {
+    kind: "approval",
+    id: "approval:op",
+    createdAtMs: 0,
+    approval: { operation_id: "op", project_id: "atlas", server_id: "github", tool: "search_issues", state: "awaiting_approval", arguments: {}, created_at_ms: 0 },
+  },
+];
+
+for (const [name, projectName] of UNSEEN_PROJECT_NAMES) {
+  for (const decision of WAITING_IN_ATLAS) {
+    test(`a ${decision.kind} notification in a project with ${name} is titled with the project id`, () => {
+      const sources = { ...SOURCES, projects: [{ id: "atlas", name: projectName, cwd: "/projects/atlas", created_at_ms: 0 }] };
+      assert.equal(notificationText(decision, sources).title, "atlas");
+    });
+  }
+}
+
+const waitingLanding = (need: "uncertain" | "possible_merge"): Decision => ({
+  kind: "landing",
+  id: "landing:land-search",
+  landing: {
+    projectId: "atlas",
+    need,
+    readFailure: null,
+    entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: need === "uncertain" ? "uncertain" : "removed", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+  },
+});
+const announceable = (decision: Decision): Card => ({ id: decision.id, announcedAs: announcementKey(decision) });
+
+test("a landing is announced once for each need it comes to have", () => {
+  const storage = storageHolding();
+  assert.deepEqual(poll(storage, [announceable(waitingLanding("uncertain"))], BACKGROUND), ["landing:land-search"]);
+  assert.deepEqual(poll(storage, [announceable(waitingLanding("uncertain"))], BACKGROUND), []);
+  assert.deepEqual(poll(storage, [announceable(waitingLanding("possible_merge"))], BACKGROUND), ["landing:land-search"]);
+  assert.deepEqual(poll(storage, [announceable(waitingLanding("possible_merge"))], BACKGROUND), []);
+});
+
+const STORED_FORMS: readonly (readonly [string, string])[] = [
+  ["its card id", "landing:land-search"],
+  ["its card id and need", "landing:land-search:uncertain"],
+];
+
+for (const [name, stored] of STORED_FORMS) {
+  test(`a landing already announced under ${name} is not announced again`, () => {
+    assert.deepEqual(poll(storageHolding(stored), [announceable(waitingLanding("uncertain"))], BACKGROUND), []);
+  });
+}
+
+test("every card but a landing is announced under its own id", () => {
+  for (const decision of TEXT_CASES.map((textCase) => textCase.decision).filter((decision) => decision.kind !== "landing")) assert.equal(announcementKey(decision), decision.id);
+});

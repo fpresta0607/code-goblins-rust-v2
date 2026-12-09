@@ -27,6 +27,7 @@ use goblins_core::{
     resources::ResourcePolicy,
     secrets::{Keyring, SecretStore, StoreChoice},
     session::SessionService,
+    state::Clock,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -35,9 +36,28 @@ use std::{
     fs,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
 };
 use tempfile::TempDir;
+
+const CLOCK_START_MS: i64 = 1_000_000;
+
+struct TestClock(AtomicI64);
+
+impl Clock for TestClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl TestClock {
+    fn advance(&self, milliseconds: i64) {
+        self.0.fetch_add(milliseconds, Ordering::SeqCst);
+    }
+}
 
 const FAKE_NPM: &str = include_str!("../fixtures/fake_npm.py");
 const FAKE_AGENT: &str = include_str!("../fixtures/acp_agent.py");
@@ -161,6 +181,7 @@ impl Fetch for LocalFetch {
 
 struct Fixture {
     root: TempDir,
+    clock: Arc<TestClock>,
     fetch: Arc<LocalFetch>,
     npm: Arc<NpmChannel>,
     sessions: Arc<SessionService>,
@@ -224,7 +245,8 @@ impl Fixture {
             fs::write(tools.join(name), source).unwrap();
             fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let sessions = SessionService::open(
+        let clock = Arc::new(TestClock(AtomicI64::new(CLOCK_START_MS)));
+        let sessions = SessionService::open_with_clock(
             &root.path().join("state"),
             &tools.join("hc"),
             "goblins-agents-test",
@@ -237,6 +259,7 @@ impl Fixture {
                 disk_floor_bytes: 0,
                 max_snapshot_age_ms: 5_000,
             },
+            clock.clone(),
         )
         .await
         .unwrap();
@@ -283,6 +306,7 @@ impl Fixture {
         .unwrap();
         Self {
             root,
+            clock,
             fetch,
             npm,
             sessions,

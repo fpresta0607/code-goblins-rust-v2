@@ -548,6 +548,19 @@ impl AgentService {
         candidate_key: Option<&str>,
         account: &str,
     ) -> Result<probe::Negotiation> {
+        let negotiation = self
+            .run_negotiation(record, authenticate, candidate_key, account)
+            .await?;
+        Ok(negotiation.recorded_at(self.store.now_ms()))
+    }
+
+    async fn run_negotiation(
+        &self,
+        record: &InstallRecord,
+        authenticate: Option<(&str, Duration)>,
+        candidate_key: Option<&str>,
+        account: &str,
+    ) -> Result<probe::Negotiation> {
         self.sandboxed()?;
         let Some(program) = record
             .program
@@ -630,7 +643,7 @@ impl AgentService {
         if record.digest.is_none() {
             record.digest = outcome.digest.clone();
         }
-        record.probed_at_ms = Some(now_ms());
+        record.probed_at_ms = Some(self.store.now_ms());
         self.save_install(&record, "probe", json!({"state": outcome.state()}))
             .await?;
         if let Some(failure) = outcome.failure() {

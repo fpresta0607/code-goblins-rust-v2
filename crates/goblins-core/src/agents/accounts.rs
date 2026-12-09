@@ -2,7 +2,7 @@ use super::{
     AgentError, AgentFailure, AgentService, AgentState, AgentStatus, FailureCategory, Result,
     life::{self, Finding},
 };
-use crate::state::{StateError, StateStore, now_ms};
+use crate::state::{StateError, StateStore};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -113,14 +113,14 @@ pub(crate) async fn account_for_new_session(
 }
 
 impl AgentAccount {
-    fn opened(agent_id: &str, id: &str) -> Self {
+    fn opened(agent_id: &str, id: &str, now: i64) -> Self {
         Self {
             agent_id: agent_id.to_owned(),
             id: id.to_owned(),
             state: None,
             limit: None,
             checked_at_ms: None,
-            created_at_ms: now_ms(),
+            created_at_ms: now,
         }
     }
 
@@ -291,7 +291,7 @@ impl AgentService {
     }
 
     pub(super) async fn release_passed_limits(&self) -> Result<()> {
-        let now = now_ms();
+        let now = self.store.now_ms();
         for status in self.statuses().await? {
             for mut account in self.named_accounts(&status.id).await? {
                 if account.limit_has_passed(now) {
@@ -344,8 +344,8 @@ impl AgentService {
 
     pub(super) async fn open_account(&self, agent_id: &str, account_id: &str) -> Result<()> {
         if self.load_account(agent_id, account_id).await?.is_none() {
-            self.save_account(&AgentAccount::opened(agent_id, account_id))
-                .await?;
+            let opened = AgentAccount::opened(agent_id, account_id, self.store.now_ms());
+            self.save_account(&opened).await?;
         }
         Ok(())
     }
@@ -359,8 +359,8 @@ impl AgentService {
         let mut account = self
             .load_account(agent_id, account_id)
             .await?
-            .unwrap_or_else(|| AgentAccount::opened(agent_id, account_id));
-        account.checked(finding, now_ms());
+            .unwrap_or_else(|| AgentAccount::opened(agent_id, account_id, self.store.now_ms()));
+        account.checked(finding, self.store.now_ms());
         self.save_account(&account).await
     }
 }

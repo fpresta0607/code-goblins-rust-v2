@@ -7,7 +7,7 @@ use super::{
     AgentFailure, AgentService, AgentState, AgentStatus, Event, FIRST_ACCOUNT, FailureCategory,
     Result, TurnOutcome, life, safe_id,
 };
-use crate::{harness::FinishedTurn, state::now_ms};
+use crate::harness::FinishedTurn;
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -181,7 +181,9 @@ impl AgentService {
         let limit_passed = status.state == AgentState::Failed
             && status.reason.as_ref().is_some_and(|reason| {
                 reason.category == FailureCategory::UsageLimit
-                    && reason.retry_at_ms.is_some_and(|at| at <= now_ms())
+                    && reason
+                        .retry_at_ms
+                        .is_some_and(|at| at <= self.store.now_ms())
             });
         if limit_passed || life::in_doubt(status) {
             self.probe_locked(&status.id).await?;
