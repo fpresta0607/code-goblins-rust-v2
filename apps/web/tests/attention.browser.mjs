@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
+import packageJson from "../package.json" with { type: "json" };
+import { SEEN_VERSION_KEY } from "../src/shell/whats-new-model.ts";
+import { WHATS_NEW } from "../src/ui/help/help-content.ts";
 import { fixtureFor, VIEWPORTS } from "./feature-driver.mjs";
 import { isUnservedRoute, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
+const RUNNING_NOTE = WHATS_NEW.find((note) => note.version === packageJson.version);
 const searchApproval = (operationId, ageMs) => ({ operation_id: operationId, project_id: "atlas", server_id: "github", tool: "search_issues", state: "awaiting_approval", arguments: { query: "login" }, created_at_ms: Date.now() + ageMs });
 const ceoPermission = () => ({
   id: "33333333-3333-4333-8333-333333333333",
@@ -54,11 +58,14 @@ const { question, approvals } = fixture;
 const errors = [];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
 const page = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
-page.on("pageerror", (error) => errors.push(error.message));
-page.on("console", (message) => {
-  const { url } = message.location();
-  if (message.type() === "error" && !isUnservedRoute(url) && !fixture.failedOnPurpose.has(url)) errors.push(message.text());
-});
+const listen = (on, served) => {
+  on.on("pageerror", (error) => errors.push(error.message));
+  on.on("console", (message) => {
+    const { url } = message.location();
+    if (message.type() === "error" && !isUnservedRoute(url) && !served.failedOnPurpose.has(url)) errors.push(message.text());
+  });
+};
+listen(page, fixture);
 await page.addInitScript(stubPlatform);
 await fixture.install(page);
 
@@ -74,9 +81,9 @@ const setPlatform = (key, value) => page.evaluate(([name, written]) => sessionSt
 const nextPolls = async () => {
   for (let poll = 0; poll < 2; poll += 1) await page.waitForResponse((response) => new URL(response.url()).pathname === "/v2/questions");
 };
-const setTheme = async (theme) => {
-  await page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
-  await page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {}))));
+const setTheme = async (theme, on = page) => {
+  await on.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
+  await on.evaluate(() => Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {}))));
 };
 
 async function pictureRow(name) {
@@ -91,6 +98,49 @@ async function pictureRow(name) {
     }
   }
   await setTheme("night");
+}
+
+async function openAfterUpdate(seenVersion) {
+  const served = fixtureFor("ready");
+  const context = await browser.newContext({
+    viewport: VIEWPORTS.desktop,
+    serviceWorkers: "block",
+    storageState: { cookies: [], origins: seenVersion === null ? [] : [{ origin, localStorage: [{ name: SEEN_VERSION_KEY, value: seenVersion }] }] },
+  });
+  const opened = await context.newPage();
+  listen(opened, served);
+  await served.install(opened);
+  await opened.goto(origin);
+  await opened.getByRole("complementary", { name: "Crew" }).waitFor();
+  return opened;
+}
+
+function smallTargets() {
+  return [...document.querySelectorAll("dialog[open] button")]
+    .map((button) => ({ button, box: button.getBoundingClientRect() }))
+    .filter(({ box }) => box.width > 0 && (box.width < 44 || box.height < 44))
+    .map(({ button, box }) => `${button.getAttribute("aria-label") ?? button.textContent} ${Math.round(box.width)}x${Math.round(box.height)}`);
+}
+
+async function pictureNote(on, note) {
+  await on.mouse.move(0, 0);
+  for (const theme of ["night", "light"]) {
+    for (const width of ["desktop", "phone"]) {
+      const where = `whats-new ${theme} ${width}`;
+      await on.setViewportSize(VIEWPORTS[width]);
+      await setTheme(theme, on);
+      await expect(note, where).toBeVisible();
+      for (const [rule, offenders] of Object.entries(await on.evaluate(inspectUi))) assert.deepEqual(offenders, [], `${where}: ${rule}`);
+      assert.ok(await on.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${where}: no sideways scroll`);
+      if (width === "phone") assert.deepEqual(await on.evaluate(smallTargets), [], `${where}: touch targets are 44px`);
+      if (output) {
+        await mkdir(output, { recursive: true });
+        await on.screenshot({ path: path.join(output, `whats-new-${theme}-${width}.png`) });
+      }
+    }
+  }
+  await on.setViewportSize(VIEWPORTS.desktop);
+  await setTheme("night", on);
 }
 
 async function openSettings() {
@@ -198,9 +248,35 @@ try {
     await pictureRow(name);
   }
 
+  assert.ok(RUNNING_NOTE, `What's New has a note for the running version ${packageJson.version} in src/ui/help/help-content.ts`);
+  const updated = await openAfterUpdate("2.0.0-0");
+  const note = updated.getByRole("dialog", { name: "What's new", exact: true });
+  await expect(note, "after an update the note for the running version opens by itself").toBeVisible();
+  await expect(note.getByText(`Goblins ${RUNNING_NOTE.version}`, { exact: true })).toBeVisible();
+  await expect(note.getByRole("listitem")).toHaveText([...RUNNING_NOTE.lines]);
+  assert.ok(await note.evaluate((panel) => panel.contains(document.activeElement)), "the note takes focus when it opens");
+  await pictureNote(updated, note);
+  await note.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(note).toHaveCount(0);
+  await updated.reload();
+  await updated.getByRole("complementary", { name: "Crew" }).waitFor();
+  await expect(note, "the note is shown once per version").toHaveCount(0);
+  await updated.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Settings", exact: true }).click();
+  const again = updated.getByRole("region", { name: "Settings", exact: true }).getByRole("button", { name: /^What's new/ });
+  await expect(again).toHaveText(`What's newGoblins ${RUNNING_NOTE.version}`);
+  await again.click();
+  await expect(note, "Settings opens the note again").toBeVisible();
+  await updated.keyboard.press("Escape");
+  await expect(note).toHaveCount(0);
+  await expect(again).toBeFocused();
+
+  const installed = await openAfterUpdate(null);
+  await expect(installed.getByRole("dialog"), "a first launch is not an update").toHaveCount(0);
+  assert.equal(await installed.evaluate((key) => localStorage.getItem(key), SEEN_VERSION_KEY), packageJson.version, "the running version is remembered");
+
   assert.deepEqual(errors, []);
   console.log(
-    "Attention browser check passed against the fixture controller: the title carries the waiting count, none while Away is on or unreadable, and is plain at zero; notifications are asked for only from the Settings row, each new card raises one notification naming who asks and the card's title, never again after a reload, never while Away is on or unreadable or while the owner looks at the window, a press focuses the app and opens the Command Center on that card, and a refused or missing platform is said plainly in the row.",
+    "Attention browser check passed against the fixture controller: the title carries the waiting count, none while Away is on or unreadable, and is plain at zero; notifications are asked for only from the Settings row, each new card raises one notification naming who asks and the card's title, never again after a reload, never while Away is on or unreadable or while the owner looks at the window, a press focuses the app and opens the Command Center on that card, and a refused or missing platform is said plainly in the row; What's New opens once after an update with the running version's note, in both themes at desktop and phone width, never on a first launch, and again from Settings.",
   );
 } catch (error) {
   if (output) {

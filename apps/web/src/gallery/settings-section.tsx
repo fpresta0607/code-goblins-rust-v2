@@ -8,6 +8,7 @@ import { SettingsStates } from "./settings-states";
 import { UpdatesStates } from "./updates-states";
 import { UsageScene } from "./usage-scene";
 import { UsageStates } from "./usage-states";
+import { WhatsNewStates } from "./whats-new-states";
 
 export function SettingsSection() {
   return (
@@ -17,6 +18,7 @@ export function SettingsSection() {
       <SettingsStates />
       <UpdatesStates />
       <NotificationsStates />
+      <WhatsNewStates />
       <AccountsStates />
       <EnvironmentStates />
       <UsageStates />

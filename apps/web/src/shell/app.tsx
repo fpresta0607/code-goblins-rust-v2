@@ -29,6 +29,8 @@ import { useAway } from "./use-away";
 import { useCardNotifications } from "./use-card-notifications";
 import { useTileArea } from "./use-tile-area";
 import { useUpdateNotice } from "./use-update-notice";
+import { useWhatsNew } from "./use-whats-new";
+import { WhatsNewPanel } from "./whats-new-panel";
 
 const SIDEBAR_STORAGE_KEY = "goblins-sidebar";
 const ROOT_CLASSES = "ui h-dvh overflow-hidden bg-canvas font-body text-sm text-text";
@@ -58,6 +60,7 @@ export function ShellApp() {
   const copied = useCopyOnSelect();
   const isPhone = usePhone();
   const away = useAway(token);
+  const whatsNew = useWhatsNew();
   const [tour, setTour] = useState<TourState>(() => readTour(PREFERENCES));
   const [theme, setThemeState] = useState<Theme>(() => {
     const stored = readTheme(localStorage);
@@ -175,6 +178,7 @@ export function ShellApp() {
     decisions,
     waitingCount,
     away,
+    whatsNew,
     theme,
     setTheme: (next) => {
       applyTheme(next, document.documentElement);
@@ -228,6 +232,7 @@ export function ShellApp() {
           {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
           {copiedNote}
           <AwayReturn />
+          <WhatsNewPanel />
         </div>
       </ShellContext.Provider>
     );
@@ -249,6 +254,7 @@ export function ShellApp() {
         <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>
         {copiedNote}
         <AwayReturn />
+        <WhatsNewPanel />
       </div>
     </ShellContext.Provider>
   );

@@ -59,6 +59,7 @@ export type FeatureId =
   | "sidebar-away"
   | "sidebar-settings"
   | "settings-notifications"
+  | "whats-new"
   | TileContent["kind"]
   | "tile-swap"
   | "quest-project"
@@ -222,6 +223,7 @@ export const FEATURES = {
   "command-center": { name: "Command Center", mark: "command-center", state: "ready", reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] } },
   settings: { name: "Settings", mark: "settings", state: "ready", reach: inSettings() },
   "settings-notifications": { name: "Notifications row", mark: "settings-notifications", state: "ready", reach: inSettings() },
+  "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSettings(press("What's new", { isNamePrefix: true, within: "settings" })) },
   help: { name: "Help", mark: "help", state: "ready", reach: IN_HELP },
   usage: { name: "Usage", mark: "usage", state: "ready", reach: everywhere(searchFor("context", press("Usage This month, context", { within: "launcher" }))) },
   quests: { name: "Quests", mark: "quests", state: "quests", reach: everywhere(searchFor("quests", press("Quests Stages, checks, rules", { within: "launcher" }))) },
