@@ -120,6 +120,7 @@ const GATE_MANIFESTS: [&str; 18] = [
 ];
 const MAX_REPAIR_BYTES: usize = 16 * 1024;
 const MAX_CEO_LANDINGS_AFTER_FAILURE: i64 = 3;
+const MAX_CEO_LANDINGS_AFTER_FAILURE_WITHOUT_RETURN: i64 = 5;
 const KEPT_ENDS: i64 = 1000;
 const MAX_ENDED_LISTED: i64 = 20;
 const MAX_OPEN_LISTED: i64 = 100;
@@ -747,17 +748,29 @@ pub(crate) fn enqueue(db: &Connection, request: Enqueue, now: i64) -> Result<Ent
         return Ok(existing);
     }
     let mut entry = request.entry;
-    let ended: i64 = db.query_row(
-        "SELECT COUNT(*) FROM merge_train_v1 WHERE task_id=?1
-           AND (state='removed' OR (state='failed' AND json_extract(data,'$.returned')))",
+    let (ended, failed_without_return): (i64, i64) = db.query_row(
+        "SELECT
+           COUNT(*) FILTER (WHERE state='removed' OR (state='failed' AND COALESCE(json_extract(data,'$.returned'),1))),
+           COUNT(*) FILTER (WHERE state='failed' AND NOT COALESCE(json_extract(data,'$.returned'),1))
+         FROM merge_train_v1 WHERE task_id=?1",
         [&entry.task_id],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if entry.lander == Lander::Ceo && ended >= MAX_CEO_LANDINGS_AFTER_FAILURE {
         bail!(refuse(
             &entry.task_id,
             format!(
                 "it has failed to land {ended} times, so only the owner lands it again, once he has dealt with the cause"
+            )
+        ));
+    }
+    if entry.lander == Lander::Ceo
+        && failed_without_return >= MAX_CEO_LANDINGS_AFTER_FAILURE_WITHOUT_RETURN
+    {
+        bail!(refuse(
+            &entry.task_id,
+            format!(
+                "it has failed to land {failed_without_return} times without returning to its worker, so only the owner lands it again, once he has dealt with the cause"
             )
         ));
     }
@@ -2553,6 +2566,75 @@ mod tests {
             "{refused:#}"
         );
         assert_eq!(by_the_owner.state, EntryState::Queued);
+    }
+
+    #[test]
+    fn the_ceo_lands_a_task_again_at_most_five_times_after_failures_that_did_not_return_it() {
+        let cases: [(&[Option<bool>], Option<&str>); 5] = [
+            (&[Some(false); 4], None),
+            (
+                &[Some(false); 5],
+                Some("failed to land 5 times without returning to its worker"),
+            ),
+            (&[None; 3], Some("failed to land 3 times,")),
+            (
+                &[Some(true), Some(true), None],
+                Some("failed to land 3 times,"),
+            ),
+            (&[None, None, Some(false), Some(false)], None),
+        ];
+        for (failures, refusal) in cases {
+            let db = connection();
+            for (attempt, returned) in failures.iter().enumerate() {
+                let mut entry = landing("a", "p", attempt);
+                entry.position = attempt as i64 + 1;
+                entry.state = EntryState::Failed;
+                entry.returned = returned.unwrap_or_default();
+                write_entry(&db, &entry).unwrap();
+                if returned.is_none() {
+                    db.execute(
+                        "UPDATE merge_train_v1 SET data=json_remove(data,'$.returned') WHERE id=?1",
+                        [&entry.id],
+                    )
+                    .unwrap();
+                }
+            }
+            let mut by_the_ceo = landing("a", "p", failures.len());
+            by_the_ceo.lander = Lander::Ceo;
+
+            let landed = enqueue(
+                &db,
+                Enqueue {
+                    entry: by_the_ceo,
+                    decision: None,
+                },
+                0,
+            );
+
+            match refusal {
+                None => assert_eq!(
+                    landed
+                        .map(|entry| entry.state)
+                        .map_err(|error| error.to_string()),
+                    Ok(EntryState::Queued),
+                    "{failures:?}"
+                ),
+                Some(text) => {
+                    let refused = landed.unwrap_err().to_string();
+                    assert!(refused.contains(text), "{failures:?}: {refused}");
+                    let by_the_owner = enqueue(
+                        &db,
+                        Enqueue {
+                            entry: landing("a", "p", failures.len() + 1),
+                            decision: None,
+                        },
+                        0,
+                    )
+                    .unwrap();
+                    assert_eq!(by_the_owner.state, EntryState::Queued);
+                }
+            }
+        }
     }
 
     #[test]
