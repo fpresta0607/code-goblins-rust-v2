@@ -21,14 +21,10 @@ const CREW = ["Login tests", "Checkout review", "Export speed", "Deploy script"]
 const EVERYONE = [...CREW, member("Old cleanup", { goblinName: "Rollo", roleName: "Builder", repository: "Atlas", harness: "codex" })];
 const TOOL_TITLES = { settings: "Settings", usage: "Usage", help: "Help", quests: "Quests", files: "Files", git: "Git" } as const;
 const titleOf = (result: LauncherResult) => (result.kind === "goblin" ? result.member.title : result.kind === "file" ? result.file.path : TOOL_TITLES[result.kind]);
-const titles = (query: string, isListingAll = false) => launcherResults(query, CREW, EVERYONE, isListingAll).map(titleOf);
+const titles = (query: string) => launcherResults(query, CREW, EVERYONE).map(titleOf);
 
 test("with no search the launcher suggests a few goblins from active work", () => {
   assert.deepEqual(titles(""), CREW.slice(0, SUGGESTION_COUNT).map((item) => item.title));
-});
-
-test("the Goblin tool lists every goblin", () => {
-  assert.deepEqual(titles("", true), EVERYONE.map((item) => item.title));
 });
 
 const SEARCH_CASES: readonly (readonly [string, readonly string[]])[] = [
@@ -79,7 +75,7 @@ test("a search lists goblins, then files, then quests and settings", () => {
   const crew = [member("Notes cleanup", { goblinName: "Rollo" })];
   const files = fileResults("rules", [{ projectId: "atlas", projectName: "Atlas", paths: ["docs/rules.md"] }]);
   const everyone = [...crew, member("House rules", { goblinName: "Wren" })];
-  assert.deepEqual(launcherResults("rules", crew, everyone, false, files).map(titleOf), ["House rules", "docs/rules.md", "Quests"]);
+  assert.deepEqual(launcherResults("rules", crew, everyone, files).map(titleOf), ["House rules", "docs/rules.md", "Quests"]);
 });
 
 test("a file search shows a few files at most", () => {
@@ -103,6 +99,6 @@ for (const [query, expected] of FILE_SEARCH_CASES) {
 
 test("a quest with no goblin yet has no session to open, so it is never listed", () => {
   const waiting = member("Queued quest", { chatId: null });
-  assert.deepEqual(launcherResults("", [waiting], [waiting], true), []);
-  assert.deepEqual(launcherResults("queued", [waiting], [waiting], false), []);
+  assert.deepEqual(launcherResults("", [waiting], [waiting]), []);
+  assert.deepEqual(launcherResults("queued", [waiting], [waiting]), []);
 });

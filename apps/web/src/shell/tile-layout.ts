@@ -3,6 +3,7 @@ export type GitSelection = { kind: "change"; path: string } | { kind: "commit"; 
 
 export type TileContent =
   | { kind: "goblin"; chatId: string }
+  | { kind: "crew" }
   | { kind: "command-center" }
   | { kind: "settings" }
   | { kind: "help" }
@@ -143,7 +144,7 @@ export function isSameSelection(a: GitSelection | null, b: GitSelection | null):
 function readContent(value: unknown): TileContent | null {
   if (!isRecord(value)) return null;
   if (value.kind === "goblin" && typeof value.chatId === "string") return { kind: "goblin", chatId: value.chatId };
-  if (value.kind === "command-center" || value.kind === "settings" || value.kind === "help") return { kind: value.kind };
+  if (value.kind === "command-center" || value.kind === "settings" || value.kind === "help" || value.kind === "crew") return { kind: value.kind };
   if (value.kind === "usage" && (value.chatId === null || typeof value.chatId === "string")) return { kind: "usage", chatId: value.chatId };
   if (value.kind === "quests" && (value.questId === null || typeof value.questId === "string")) return { kind: "quests", questId: value.questId };
   if (value.kind === "terminal" && (value.sessionId === null || typeof value.sessionId === "string")) return { kind: "terminal", sessionId: value.sessionId };

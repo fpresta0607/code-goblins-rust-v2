@@ -6,6 +6,7 @@ import { Launcher } from "../ui/launcher";
 import { Tile } from "../ui/tile";
 import { Composer } from "../ui/composer";
 import { ComposerFixture } from "./composer-fixture";
+import { CrewTileFixture } from "./crew-tile-fixture";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
@@ -47,6 +48,30 @@ export function TileSection() {
               </CommandCenterPanel>
             </Tile>
           </div>
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Crew tile: four goblins, running and waiting">
+        <div className="w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+          <CrewTileFixture count={4} />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Crew tile: twenty goblins, running and waiting, in a tile that scrolls">
+        <div className="h-scene w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+          <CrewTileFixture count={20} />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Crew tile: forty goblins in a wide tile">
+        <div className="h-scene-tall max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+          <CrewTileFixture count={40} />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Crew tile at phone width: two a row">
+        <div className="h-scene w-phone max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+          <CrewTileFixture count={20} isPhone />
         </div>
       </GalleryGroup>
 

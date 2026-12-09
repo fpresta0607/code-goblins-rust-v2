@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCrew, ceoState, chatState, crewLabel, memberForChat, mentionGoblins, nameOrRole, personaForRole, questState, RECENT_WINDOW_MS, type CrewSources } from "./crew-model.ts";
+import { buildCrew, ceoState, chatState, crewLabel, crewSquares, memberForChat, mentionGoblins, nameOrRole, personaForRole, questState, RECENT_WINDOW_MS, type CrewSources } from "./crew-model.ts";
 import type { Chat, ChatTurn, Project, TaskRecord } from "../workspace-api";
 
 const NOW = 10 * RECENT_WINDOW_MS;
@@ -226,6 +226,37 @@ test("the goblins a message can mention are the named goblins in play, each with
     { chatId: "pip", name: "Pip", quest: "Login tests", persona: "builder" },
     { chatId: "fern", name: "Fern", quest: "Tidy the docs", persona: "general" },
   ]);
+});
+
+const PICTURE = { sha256: "a".repeat(64), width: 640, height: 400 };
+const squaresOf = (shown: CrewSources, pictures: ReadonlyMap<string, typeof PICTURE> = new Map()) => crewSquares(buildCrew(shown), shown.chats, pictures);
+const squareChats = (shown: CrewSources) => squaresOf(shown).map((square) => square.member.chatId);
+
+test("the crew's squares run oldest first, so a goblin who joins takes the next square and none move", () => {
+  const before = sources({ chats: [chat("pip", { created_at_ms: 1, turns: [turn("running")] }), chat("moss", { created_at_ms: 2, turns: [turn("running")] })] });
+  const after = sources({ chats: [...before.chats, chat("fern", { created_at_ms: 3, turns: [turn("running")] })] });
+  assert.deepEqual(squareChats(before), ["pip", "moss"]);
+  assert.deepEqual(squareChats(after), ["pip", "moss", "fern"]);
+});
+
+test("a square keeps its place when its goblin's state changes", () => {
+  const working = sources({ chats: [chat("pip", { created_at_ms: 1, turns: [turn("running")] }), chat("moss", { created_at_ms: 2, turns: [turn("running")] })] });
+  assert.deepEqual(squareChats({ ...working, waitingChatIds: ["moss"] }), squareChats(working));
+});
+
+test("a square carries the goblin's latest picture and the step it reports for its running turn", () => {
+  const running: ChatTurn = { ...turn("running"), id: "pip-turn" };
+  const shown = sources({
+    chats: [chat("pip", { created_at_ms: 1, turns: [running], activity: { turn_id: "pip-turn", label: "Running cargo test", reported_at_ms: 1 } }), chat("moss", { created_at_ms: 2, turns: [turn("running")] })],
+  });
+  const [pip, moss] = squaresOf(shown, new Map([["pip", PICTURE]]));
+  assert.deepEqual({ picture: pip.picture, step: pip.step }, { picture: PICTURE, step: "Running cargo test" });
+  assert.deepEqual({ picture: moss.picture, step: moss.step }, { picture: null, step: null });
+});
+
+test("a quest whose stage has no goblin yet still has a square, with no picture or step", () => {
+  const [square] = squaresOf(sources({ tasks: [task("login", { steps: [{ id: "plan", kind: "plan", state: "queued" }] })] }));
+  assert.deepEqual({ chatId: square.member.chatId, picture: square.picture, step: square.step }, { chatId: null, picture: null, step: null });
 });
 
 test("the CEO rests on idle after a reply and reports work and waiting", () => {
