@@ -96,6 +96,8 @@ jobs:
             "$provider/bin/ollama" pull "$GOBLINS_EMBED_MODEL"
             GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_EMBEDDING=1 \
               cargo test --locked -p goblins-core --test repository_index live_hybrid_search -- --nocapture
+            GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_EMBEDDING=1 \
+              cargo test --locked -p goblins-core --lib semantic_index::tests::live_ -- --nocapture --test-threads=1
           fi
       - name: Keyring and sandbox test dependencies
         if: env.QUALIFICATION == 'release'

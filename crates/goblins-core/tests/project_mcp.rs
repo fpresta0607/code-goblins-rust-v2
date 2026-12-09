@@ -4,7 +4,7 @@ use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     integrations::IntegrationService,
     mcp::{McpCallRequest, McpService},
-    projects::{ProjectService, RegisterProject, WriteContext},
+    projects::{NoteWriter, ProjectService, RegisterProject, WriteContext},
     state::StateStore,
 };
 use serde_json::{Value, json};
@@ -247,22 +247,26 @@ async fn context_updates_are_compare_and_swap_and_search_stays_in_project() {
         title: "Build rules".into(),
         body: "Use nextest for tests".into(),
         expected_updated_at_ms: None,
+        pinned: None,
     };
     let entry = f
         .projects
-        .put_context("project", request.clone())
+        .put_context("project", request.clone(), NoteWriter::Owner)
         .await
         .unwrap();
     let mut edited = request.clone();
     edited.body = "Use cargo test".into();
     assert!(
         f.projects
-            .put_context("project", edited.clone())
+            .put_context("project", edited.clone(), NoteWriter::Owner)
             .await
             .is_err()
     );
     edited.expected_updated_at_ms = Some(entry.updated_at_ms);
-    f.projects.put_context("project", edited).await.unwrap();
+    f.projects
+        .put_context("project", edited, NoteWriter::Owner)
+        .await
+        .unwrap();
     assert!(
         f.projects
             .search_context(Some("project"), "nextest")
