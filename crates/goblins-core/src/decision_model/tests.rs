@@ -1126,11 +1126,13 @@ async fn with_ceo(fixture: &Fixture, turns: &[(&str, &str)]) {
 #[tokio::test]
 async fn the_ceo_turns_it_on_only_quoting_the_newest_owner_message() {
     let fixture = fixture("https://p.example.test/v1").await;
+    let revision = fixture.service.settings().await.unwrap().revision;
+    fixture.service.confirm_address(revision).await.unwrap();
     with_ceo(
         &fixture,
         &[
             ("owner-1", "Turn the decision model on please."),
-            ("owner-2", "Also keep the cap low."),
+            ("owner-2", "Also keep the decision model's cap low."),
             ("ceo-wake-1", "Turn the decision model on please."),
         ],
     )
@@ -1140,11 +1142,13 @@ async fn the_ceo_turns_it_on_only_quoting_the_newest_owner_message() {
     let older =
         switch(json!({"on": true, "owner_words": "Turn the decision model on please."})).await;
     let unquoted = switch(json!({"on": true})).await;
-    let newest = switch(json!({"on": true, "owner_words": "Also  keep the cap   low."}))
-        .await
-        .unwrap();
+    let newest =
+        switch(json!({"on": true, "owner_words": "Also  keep the decision model's cap   low."}))
+            .await
+            .unwrap();
     switch(json!({"on": false})).await.unwrap();
-    let replayed = switch(json!({"on": true, "owner_words": "Also keep the cap low."})).await;
+    let replayed =
+        switch(json!({"on": true, "owner_words": "Also keep the decision model's cap low."})).await;
     let settings = fixture.service.settings().await.unwrap();
 
     assert!(older.is_err());
@@ -1532,4 +1536,81 @@ async fn score_rejudges_reused_answers_at_this_floor() {
         (0, 1, 1)
     );
     assert_eq!(server.seen().len(), 1);
+}
+
+async fn add_owner_turn(fixture: &Fixture, id: &str, text: &str) {
+    let (id, text) = (id.to_owned(), text.to_owned());
+    fixture
+        .store
+        .call(move |db, _| {
+            let ordinal: i64 = db.query_row(
+                "SELECT COALESCE(MAX(ordinal),-1)+1 FROM harness_turns WHERE chat_id='ceo'",
+                [],
+                |row| row.get(0),
+            )?;
+            db.execute(
+                "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('ceo',?1,?2,?3)",
+                params![id, ordinal, json!({"record": {"text": text, "state": "completed", "updated_at_ms": ordinal}}).to_string()],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_ceo_switch_needs_the_owners_newest_unused_words_about_the_decision_model() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    with_ceo(
+        &fixture,
+        &[("owner-1", "Please turn the decision model on.")],
+    )
+    .await;
+    let revision = fixture.service.settings().await.unwrap().revision;
+    fixture.service.confirm_address(revision).await.unwrap();
+    let switch = |words: &str| {
+        call_tool(
+            &fixture.service,
+            "goblins_decision_model_switch",
+            json!({"on": true, "owner_words": words}),
+        )
+    };
+
+    let before_the_last_change = switch("Please turn the decision model on.").await;
+    add_owner_turn(&fixture, "owner-2", "Keep the cap low and carry on.").await;
+    let unrelated = switch("Keep the cap low and carry on.").await;
+    add_owner_turn(&fixture, "owner-3", "Turn the decision model on.").await;
+    add_owner_turn(&fixture, "owner-4", "Thanks.").await;
+    let not_newest = switch("Turn the decision model on.").await;
+    add_owner_turn(&fixture, "owner-5", "Turn the Decision Model on now.").await;
+    let accepted = switch("Turn the Decision Model on now.").await.unwrap();
+    call_tool(
+        &fixture.service,
+        "goblins_decision_model_switch",
+        json!({"on": false}),
+    )
+    .await
+    .unwrap();
+    let used = switch("Turn the Decision Model on now.").await;
+    add_owner_turn(&fixture, "owner-6", "Switch JEV back on.").await;
+    let by_its_name = switch("Switch JEV back on.").await.unwrap();
+    let switches: i64 = fixture
+        .store
+        .call(|db, _| {
+            Ok(
+                db.query_row("SELECT count(*) FROM decision_switches_v1", [], |row| {
+                    row.get(0)
+                })?,
+            )
+        })
+        .await
+        .unwrap();
+
+    assert!(before_the_last_change.is_err());
+    assert!(unrelated.is_err());
+    assert!(not_newest.is_err());
+    assert_eq!(accepted["enabled"], json!(true));
+    assert!(used.is_err());
+    assert_eq!(by_its_name["enabled"], json!(true));
+    assert_eq!(switches, 2);
 }

@@ -144,6 +144,7 @@ pub(crate) const SCHEMA: Schema = Schema {
             ms INTEGER NOT NULL,
             at_ms INTEGER NOT NULL);
         CREATE INDEX decision_scores_known ON decision_scores_v1(use,model_id,input_sha256);",
+        "ALTER TABLE decision_settings_v1 ADD COLUMN turns_seen INTEGER NOT NULL DEFAULT 0;",
     ],
 };
 
@@ -507,7 +508,8 @@ fn write_settings(db: &Connection, settings: &Settings) -> rusqlite::Result<()> 
     db.execute(
         "UPDATE decision_settings_v1 SET revision=?1,enabled=?2,provider_id=?3,address=?4,model_id=?5,protocol=?6,
             model_is_owner_choice=?7,daily_cap=?8,confidence_floor=?9,use_kind=?10,use_triage=?11,
-            lane_may_go_down=?12,changed_at_ms=?13,changed_by=?14 WHERE id=1",
+            lane_may_go_down=?12,changed_at_ms=?13,changed_by=?14,
+            turns_seen=(SELECT COALESCE(MAX(rowid),0) FROM harness_turns) WHERE id=1",
         params![
             settings.revision,
             settings.enabled,
