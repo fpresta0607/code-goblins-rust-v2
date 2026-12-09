@@ -61,6 +61,20 @@ for (const [state, expected] of QUEST_STATE_CASES) {
   });
 }
 
+const HELD = "held before its next step: its edits in src/auth/session.rs meet those of Login timeout fix";
+
+for (const [state] of QUEST_STATE_CASES) {
+  test(`a ${state} quest the engine holds before its next step shows as waiting`, () => {
+    assert.equal(questState({ state, waiting_reason: HELD }, "done", true), "waiting");
+  });
+}
+
+test("a quest that waits for something other than a hold keeps its state, and a stale hold never looks waiting", () => {
+  assert.equal(questState({ state: "implementing", waiting_reason: "Waiting for 2 GiB of available capacity." }, null, true), "working");
+  assert.equal(questState({ state: "needs_attention", waiting_reason: `not ${HELD}` }, null, true), "failed");
+  assert.equal(questState({ state: "implementing", waiting_reason: HELD }, null, false), "idle");
+});
+
 test("a quest waits when its goblin waits, and stale data never looks busy", () => {
   assert.equal(questState({ state: "implementing" }, "waiting", true), "waiting");
   assert.equal(questState({ state: "implementing" }, "working", false), "idle");
