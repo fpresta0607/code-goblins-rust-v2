@@ -120,6 +120,8 @@ The encryption protects only against a stray copy of the data file on its own, a
 It prints whether the key was saved and which agents it signs in, never the key, its length or any part of it, and with no engine running it says so in one line.
 A key typed at a terminal can be at most 4094 bytes on Linux, because the terminal cuts a longer line short, and a longer one is refused with nothing saved.
 Every command that talks to the running engine, this one included, sends nothing unless `connection.json` is a regular file owned by you with mode 0600, read without following a link, inside a state folder owned by you that nobody else can open.
+It then sends the program at the recorded address only a fresh random nonce, on `POST /v2/engine-challenge`, which needs no token, and sends the instance token, or a key, only after that program answers with the HMAC-SHA256, keyed by the token, of a fixed context, the nonce and the address it listens on.
+A stale record whose port another program has taken, or a listener that answers wrongly, for another address or with an answer to an older nonce, is told nothing.
 
 For example, save the following as `route.json`:
 
