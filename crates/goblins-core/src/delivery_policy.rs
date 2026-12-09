@@ -1,6 +1,7 @@
 //! Owner-managed smart routing and harness-neutral task skills.
 //! The catalog remains the authority for capabilities, project and auth scope.
 //! Policy never probes a provider, grants a tool, or retries an accepted turn.
+pub use crate::classification::{Assessment, TaskClass, assess, classify, task_ask};
 use crate::{
     decision_model::DecisionConfig,
     integrations::{HarnessProtocol, HarnessVendor, RouteCandidate},
@@ -18,120 +19,6 @@ use std::{
 
 const MAX_POLICY: u64 = 512 * 1024;
 const MAX_SKILL_TEXT: usize = 48 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskClass {
-    Mechanical,
-    Build,
-    Debug,
-    Deep,
-}
-
-/// Classification is deliberately conservative and operates on the task ask,
-/// not generated gate/auth/delivery sections. All tasks in this engine ship;
-/// a read-only scout is a separate chat, never a low-power code-writing task.
-pub fn task_ask(brief: &str) -> String {
-    let mut ask = String::new();
-    let mut drop = false;
-    let mut fence: Option<&str> = None;
-    for line in brief.lines() {
-        let trimmed = line.trim_start();
-        if let Some(marker) = fence {
-            if trimmed.starts_with(marker) {
-                fence = None;
-            }
-            continue;
-        }
-        if trimmed.starts_with("```") {
-            fence = Some("```");
-            continue;
-        }
-        if trimmed.starts_with("~~~") {
-            fence = Some("~~~");
-            continue;
-        }
-        if let Some(heading) = line.trim_start().strip_prefix("## ") {
-            let heading = heading.trim().to_ascii_lowercase();
-            drop = [
-                "constraints",
-                "verification",
-                "authentication",
-                "commits",
-                "delivery",
-                "non-goals",
-                "out of scope",
-            ]
-            .iter()
-            .any(|h| heading.starts_with(*h));
-        }
-        if !drop {
-            for (i, part) in line.split('`').enumerate() {
-                if i % 2 == 0 {
-                    ask.push_str(part);
-                    ask.push(' ');
-                }
-            }
-        }
-    }
-    ask.split_whitespace()
-        .filter(|word| !word.contains('/') && !word.contains('\\'))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-pub fn classify(brief: &str) -> TaskClass {
-    let lower = task_ask(brief).to_ascii_lowercase();
-    let words: Vec<&str> = lower
-        .split_whitespace()
-        .filter(|w| !w.contains('/') && !w.contains('\\'))
-        .flat_map(|w| w.split(|c: char| !c.is_ascii_alphanumeric()))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let has = |needles: &[&str]| needles.iter().any(|w| words.contains(w));
-    if has(&[
-        "security",
-        "vulnerability",
-        "vulnerabilities",
-        "authentication",
-        "authorization",
-        "oauth",
-        "architecture",
-        "architectural",
-        "migration",
-        "migrations",
-        "migrate",
-        "billing",
-        "payment",
-        "payments",
-        "stripe",
-        "encryption",
-        "rescue",
-        "complex",
-        "deployment",
-        "deploy",
-    ]) {
-        TaskClass::Deep
-    } else if has(&[
-        "fix",
-        "bug",
-        "bugs",
-        "regression",
-        "crash",
-        "broken",
-        "failing",
-    ]) {
-        TaskClass::Debug
-    } else if words
-        .first()
-        .is_some_and(|w| ["rename", "typo", "correct"].contains(w))
-        || has(&["mechanical", "typos"])
-    {
-        TaskClass::Mechanical
-    } else {
-        TaskClass::Build
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -489,23 +376,27 @@ impl DispatchPolicy {
             .collect()
     }
 
-    pub fn wanted(&self, class: TaskClass) -> &str {
-        match class {
-            TaskClass::Deep => &self.escalation_lane,
-            TaskClass::Mechanical => self
+    pub fn wanted(&self, assessment: Assessment) -> &str {
+        if assessment.escalates() {
+            return &self.escalation_lane;
+        }
+        if let Some((name, _)) = self.lanes.get_key_value(assessment.class.name()) {
+            return name;
+        }
+        if assessment.is_narrow || assessment.class == TaskClass::Mechanical {
+            return self
                 .mechanical_lane
                 .as_deref()
-                .unwrap_or(&self.default_lane),
-            _ => &self.default_lane,
+                .unwrap_or(&self.default_lane);
         }
+        &self.default_lane
     }
 
-    pub fn lead_order(&self, class: TaskClass) -> Vec<String> {
-        let wanted = self.wanted(class);
+    pub fn lead_order(&self, assessment: Assessment) -> Vec<String> {
+        let wanted = self.wanted(assessment);
         let mut order = vec![wanted.to_owned()];
         order.extend(self.fallbacks.get(wanted).into_iter().flatten().cloned());
-        // Deep tasks never fall down to an unrelated lightweight lane.
-        if class != TaskClass::Deep {
+        if !assessment.escalates() {
             order.extend([self.default_lane.clone(), self.escalation_lane.clone()]);
         }
         unique(order)

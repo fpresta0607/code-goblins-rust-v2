@@ -341,6 +341,22 @@ fn module_of(path: &str) -> Option<String> {
 }
 
 pub fn decide(input: &TierInput) -> TierDecision {
+    let decision = decide_by_change(input);
+    let floor = input.class.minimum_tier();
+    if floor > decision.tier {
+        return TierDecision {
+            tier: floor,
+            reasons: vec![format!(
+                "the {} class asks for {} checking at least",
+                input.class.name(),
+                floor.name()
+            )],
+        };
+    }
+    decision
+}
+
+fn decide_by_change(input: &TierInput) -> TierDecision {
     let paths: Vec<String> = input
         .changed_paths
         .iter()
@@ -382,9 +398,6 @@ pub fn decide(input: &TierInput) -> TierDecision {
     }
     if input.is_user_facing {
         reasons.push("user-facing flow".into());
-    }
-    if input.class == TaskClass::Deep {
-        reasons.push("deep task class".into());
     }
     let mut modules: Vec<String> = paths
         .iter()
@@ -695,7 +708,13 @@ mod tests {
             ),
             (10, true, false, TaskClass::Build, "user-facing"),
             (10, false, true, TaskClass::Build, "public interface"),
-            (10, false, false, TaskClass::Deep, "deep task class"),
+            (
+                10,
+                false,
+                false,
+                TaskClass::Architecture,
+                "architecture class",
+            ),
         ];
         for (lines, user_facing, public_interface, class, reason) in cases {
             let decision = decide_for(class, &ordinary, lines, user_facing, public_interface, &[]);
@@ -847,9 +866,23 @@ mod tests {
 
     #[test]
     fn the_deep_class_raises_but_never_lowers() {
-        let docs = decide_for(TaskClass::Deep, &["README.md"], 5, false, false, &[]);
+        let docs = decide_for(
+            TaskClass::Architecture,
+            &["README.md"],
+            5,
+            false,
+            false,
+            &[],
+        );
         assert_eq!(docs.tier, CheckingTier::Deep);
-        let risky = decide_for(TaskClass::Deep, &["src/auth/mod.rs"], 5, false, false, &[]);
+        let risky = decide_for(
+            TaskClass::Architecture,
+            &["src/auth/mod.rs"],
+            5,
+            false,
+            false,
+            &[],
+        );
         assert_eq!(risky.tier, CheckingTier::Critical);
     }
 
@@ -864,7 +897,7 @@ mod tests {
         TaskClass::Mechanical,
         TaskClass::Build,
         TaskClass::Debug,
-        TaskClass::Deep,
+        TaskClass::Architecture,
     ];
 
     fn decided_tier(class: TaskClass, claims: &[String], risk: &[String]) -> CheckingTier {

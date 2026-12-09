@@ -1,0 +1,120 @@
+{
+  "dropped_sections": ["constraints", "verification", "authentication", "commits", "delivery", "non-goals", "out of scope"],
+  "default_class": "build",
+  "narrow": "\\b(narrow|single[- ]file|tightly specified|mechanical)\\b",
+  "deep": "\\b(complex|cross[- ]cutting|multi[- ]stage)\\b",
+  "classes": {
+    "mechanical": {
+      "meaning": "A narrow, exactly specified change: a rename, a typo or a documentation-only edit.",
+      "escalates": false,
+      "minimum_tier": "mechanical"
+    },
+    "build": {
+      "meaning": "An ordinary feature or behaviour change that ships code.",
+      "escalates": false,
+      "minimum_tier": "mechanical"
+    },
+    "debug": {
+      "meaning": "Find and fix a defect: a crash, a regression, a failing check or wrong behaviour.",
+      "escalates": false,
+      "minimum_tier": "mechanical"
+    },
+    "scout": {
+      "meaning": "Investigate, audit or diagnose something and report what was found.",
+      "escalates": false,
+      "minimum_tier": "mechanical"
+    },
+    "review": {
+      "meaning": "Review a pull request, a diff, a branch or code changes for problems.",
+      "escalates": false,
+      "minimum_tier": "mechanical"
+    },
+    "verification": {
+      "meaning": "Independently verify or validate that work already done is right.",
+      "escalates": false,
+      "minimum_tier": "mechanical"
+    },
+    "architecture": {
+      "meaning": "Design or restructure how the parts of a system fit together.",
+      "escalates": true,
+      "minimum_tier": "deep"
+    },
+    "migration": {
+      "meaning": "Write, apply or run a data or schema migration, or move data to another system.",
+      "escalates": true,
+      "minimum_tier": "deep"
+    },
+    "deployment": {
+      "meaning": "Deploy, release or publish to an environment.",
+      "escalates": false,
+      "minimum_tier": "deep"
+    },
+    "security": {
+      "meaning": "Security, access control, sign-in, payments, billing or encryption work.",
+      "escalates": true,
+      "minimum_tier": "deep"
+    },
+    "rescue": {
+      "meaning": "Rescue or salvage abandoned or broken work and land it.",
+      "escalates": true,
+      "minimum_tier": "deep"
+    }
+  },
+  "rules": [
+    {
+      "class": "security",
+      "in": "ask",
+      "pattern": "\\b(security|vulnerabilit(y|ies)|exploit|cve-\\d+|xss|csrf|sql injection|access control|stripe|billing|payment (flow|processing|link)s?|authentication|authorization|oauth|encryption)\\b"
+    },
+    {
+      "class": "migration",
+      "in": "ask",
+      "pattern": "\\b(add|write|create|generate|apply|run|ship|land|author|commit)\\b[^.;\\n]{0,60}\\bmigrations?\\b|\\bmigrate\\b"
+    },
+    {
+      "class": "architecture",
+      "in": "ask",
+      "pattern": "\\b(architecture|architectural|rearchitect)\\b"
+    },
+    {
+      "class": "rescue",
+      "in": "ask",
+      "pattern": "\\b(rescue|salvage)\\b"
+    },
+    {
+      "class": "scout",
+      "in": "ask",
+      "pattern": "(?:^|[\\n.!?:]|[-*]\\s)\\s*(investigate|investigation|audit|diagnose|diagnosis)\\b|\\b(scout|feasibility)\\b"
+    },
+    {
+      "class": "verification",
+      "in": "task",
+      "pattern": "^\\s*(?:[-*]\\s+|\\d+[.)]\\s+)?(?:(?:independently\\s+)?(?:verify|validate)|independent verification)\\b"
+    },
+    {
+      "class": "review",
+      "in": "ask",
+      "pattern": "\\breview\\b[^.;\\n]{0,30}\\b(pr|prs|pull requests?|diff|branch|changes?|code|merges?)\\b"
+    },
+    {
+      "class": "scout",
+      "in": "task",
+      "pattern": "^\\s*(?:[-*]\\s+|\\d+[.)]\\s+)?(search|read|summarize)\\b"
+    },
+    {
+      "class": "debug",
+      "in": "ask",
+      "pattern": "\\b(fix|fixes|bug|bugs|regression|regressions|crash|crashes|broken|failing|root[- ]cause)\\b"
+    },
+    {
+      "class": "deployment",
+      "in": "ask",
+      "pattern": "\\b(deploy|deploys|deployment|redeploy)\\b"
+    },
+    {
+      "class": "mechanical",
+      "in": "ask",
+      "pattern": "(?:^|[\\n.!?:]|[-*]\\s)\\s*rename\\b[^.,;\\n]{0,50}\\b(to|as|into)\\b|\\b(mechanical|typos?)\\b|\\bdocs?[- ]only\\b"
+    }
+  ]
+}

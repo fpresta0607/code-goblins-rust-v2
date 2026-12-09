@@ -13,8 +13,8 @@ use goblins_core::{
     checking::{CheckingTier, TierRequest},
     decision_model::DecisionService,
     delivery_policy::{
-        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, available_skills,
-        classify, freeze_skills,
+        Assessment, DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, assess,
+        available_skills, freeze_skills,
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
@@ -668,6 +668,7 @@ impl Application {
                 && !request.gate.argv.is_empty(),
             "task requires a bounded title, instruction, and verification command"
         );
+        let rules = assess(&request.instruction);
         let (class, decision_note) = if let Some(config) = policy
             .as_ref()
             .filter(|_| auto_worker)
@@ -684,11 +685,11 @@ impl Application {
                 .await?;
             (class, Some(note))
         } else {
-            (classify(&request.instruction), None)
+            (rules.class, None)
         };
         let lead_order = policy
             .as_ref()
-            .map(|p| p.lead_order(class))
+            .map(|p| p.lead_order(Assessment { class, ..rules }))
             .unwrap_or_default();
         let auto_reviewer = request.reviewer.automatic();
         let worker_policy = policy
