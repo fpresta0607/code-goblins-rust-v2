@@ -86,6 +86,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
       <SessionStream
         isDense
         chat={chat}
+        speaker={{ persona: member.persona, name: nameOrRole(member) }}
         emptyText="Nothing yet"
         shows={ownShows}
         onPickChoice={(option) => session.setDraft(session.draft ? `${session.draft}\n${option}` : option)}

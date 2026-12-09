@@ -13,6 +13,7 @@ export type FixtureState =
   | "crew"
   | "steering"
   | "streaming"
+  | "ceo-working"
   | "waiting-question"
   | "waiting-permission"
   | "waiting-approval"
@@ -40,6 +41,8 @@ export type FeatureId =
   | "away-report-again"
   | "away-change"
   | "ceo"
+  | "working-line"
+  | "message-foot"
   | "slash-menu"
   | "mention-menu"
   | "goblin-mentions"
@@ -160,6 +163,8 @@ export const FEATURES = {
     reach: everywhere([press("Close", { within: "away-report" }), ...searchFor("away", press("Away report", { isNamePrefix: true, within: "launcher" }))]),
   },
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
+  "working-line": { name: "CEO at work", mark: "working-line", state: "ceo-working", reach: OPEN_CEO },
+  "message-foot": { name: "Message foot", mark: "message-foot", state: "ready", reach: OPEN_CEO },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
   copied: {

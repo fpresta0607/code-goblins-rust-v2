@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
+import { CEO_STEP, fixtureFor, WORKSHOP_OPENED_AT } from "./feature-driver.mjs";
 import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
@@ -12,6 +13,7 @@ const output = process.env.GOBLINS_SCREENSHOT_DIR;
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const NIGHT_CANVAS = "rgb(16, 11, 54)";
+const FOUND_AT = WORKSHOP_OPENED_AT + 6 * 60_000;
 const LIGHT_CANVAS = "rgb(255, 248, 234)";
 const GOLD = "rgb(255, 194, 51)";
 
@@ -210,7 +212,7 @@ try {
   // The controller reports a CEO: Home offers its one composer.
   const startupTurn = { id: "ceo-startup-v1", session_id: "api-cleanup", state: "completed", text: "Start the workshop.", created_at_ms: 1, updated_at_ms: 1 };
   const ceoChat = { id: "ceo-chat", title: "Goblin CEO", kind: "claude_code", cwd: "/projects/atlas", model: null, created_at_ms: 1, updated_at_ms: 2, turns: [startupTurn], takeovers: [] };
-  fixture.turnEvents.set(startupTurn.id, [{ seq: 1, turn_id: startupTurn.id, kind: "message", text: "The workshop is open.", data: {}, created_at_ms: 1 }]);
+  fixture.turnEvents.set(startupTurn.id, [{ seq: 1, turn_id: startupTurn.id, kind: "message", text: "The workshop is open.", data: {}, created_at_ms: WORKSHOP_OPENED_AT }]);
   chats.push(ceoChat);
   fixture.ceoFixture = { project_id: "atlas", chat_id: ceoChat.id };
   const heroField = page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
@@ -335,17 +337,44 @@ try {
     row(ceoTurn, 8, "tool_start", null, { id: "t3", name: "Bash" }, 2500),
     row(ceoTurn, 9, "tool_end", null, { id: "t3" }, 5900),
     row(ceoTurn, 10, "thought_chunk", "A kind this build does not know."),
-    row(ceoTurn, 11, "message", "Pip found the cause: the session token refreshes after it has already expired."),
+    row(ceoTurn, 11, "message", "Pip found the cause: the session token refreshes after it has already expired.", {}, FOUND_AT),
   );
+  const feet = ceo.locator("[data-feature='message-foot']");
+  await expect(feet, "the turn that runs has no foot; the finished one before it has").toHaveCount(1);
   ceoTurn.state = "completed";
   await ceo.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
   await working.waitFor({ state: "hidden" });
+  await expect(feet, "one foot per finished message, not one per tool row").toHaveCount(2);
+  await expect(feet.last().locator("time")).toHaveAttribute("datetime", new Date(FOUND_AT).toISOString());
+  await expect(feet.last().getByRole("img", { name: "CEO", exact: true })).toBeVisible();
+  await expect(feet.last().getByRole("button", { name: "Copy", exact: true })).toBeVisible();
+  assert.doesNotMatch(await feet.last().innerText(), /[·•]/, "the foot has no dot or bullet separators");
   // A settled turn folds its finished actions to one line with their count, and an unknown event kind stays visible by name.
   await ceo.getByRole("button", { name: "3 actions", exact: true }).click();
   await ceo.getByText("3.4s", { exact: true }).waitFor();
   await ceo.getByText("Thought chunk").waitFor();
   await ceo.getByText("GitHub", { exact: true }).waitFor();
   assert.equal(posts("/queue").length, 1, "a turn is sent once");
+
+  const atWork = fixtureFor("ceo-working");
+  const workPage = await openPage(atWork);
+  await workPage.goto(origin);
+  await workPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^CEO/ }).click();
+  const workingCeo = workPage.getByRole("region", { name: "CEO", exact: true });
+  const reportedStep = workingCeo.getByRole("status").filter({ hasText: CEO_STEP });
+  await reportedStep.waitFor();
+  await expect(reportedStep.locator("[data-activity]"), "the working goblin acts out what the turn last reported").toHaveAttribute("data-activity", "reading");
+  await expect(workingCeo.getByRole("status").filter({ hasText: /^Working$/ }), "the engine's step replaces the plain word").toHaveCount(0);
+  await expect(workingCeo.locator("[data-feature='message-foot']"), "only the finished message has a foot while a turn runs").toHaveCount(1);
+  const workingTurn = atWork.chats.find((chat) => chat.id === "ceo-chat").turns.at(-1);
+  atWork.turnEvents.get(workingTurn.id).push(row(workingTurn, 3, "message", "Pip has the fix.", {}, FOUND_AT));
+  workingTurn.state = "completed";
+  await workingCeo.getByText("Pip has the fix.", { exact: true }).waitFor();
+  await expect(workingCeo.locator("[data-feature='working-line']"), "no working line once the CEO's turn ends").toHaveCount(0);
+  await expect(workingCeo.locator("[data-activity]"), "no working goblin once the CEO's turn ends").toHaveCount(0);
+  assert.equal(await workingCeo.evaluate((node) => node.getAnimations({ subtree: true }).length), 0, "nothing moves in the CEO's chat when no turn runs");
+  await expect(workingCeo.locator("[data-feature='message-foot']")).toHaveCount(2);
+  await workPage.close();
 
   // A goblin at work appears in the crew. Clicking it opens its session as a tile right of the CEO.
   const pipTurn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
@@ -473,8 +502,9 @@ try {
   await greenButton.waitFor();
   await expect(greenButton).toHaveAttribute("data-keycap", "");
   await expect(ceo.getByRole("button", { name: /^Command Center/ })).toHaveCount(0);
-  await expect(ceo.getByText("Waits in the Command Center", { exact: true })).toHaveCount(2);
-  await expect(ceo.getByText(/^Run cargo test login -- --nocapture/)).toHaveCount(1);
+  await expect(ceo.getByText("2 cards wait in the Command Center", { exact: true })).toHaveCount(1);
+  await expect(ceo.getByText("Waits in the Command Center", { exact: true })).toHaveCount(0);
+  await expect(ceo.getByText(/^Run cargo test login -- --nocapture/)).toHaveCount(0);
   await expect(pipRow.getByRole("img", { name: "waiting" })).toBeVisible();
   await greenButton.click();
 
@@ -501,6 +531,10 @@ try {
   await commandCenter.getByRole("button", { name: "Send decision", exact: true }).click();
   await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
   assert.deepEqual(question.answer, { kind: "choice", index: 1 });
+  await expect(ceo.getByText(/^Run cargo test login -- --nocapture/)).toHaveCount(1);
+  await expect(ceo.getByText("Waits in the Command Center", { exact: true })).toHaveCount(1);
+  await expect(ceo.getByText(/cards wait in the Command Center$/)).toHaveCount(0);
+  await expect(ceo.getByRole("button", { name: /^Command Center/ })).toHaveCount(0);
 
   // The last card needs no pager. Run allows the request once, through the permission API.
   await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();

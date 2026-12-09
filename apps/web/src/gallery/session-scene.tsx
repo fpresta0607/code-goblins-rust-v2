@@ -1,24 +1,27 @@
 import { useState } from "react";
 import { Goblin } from "../ui/goblin";
 import { GoblinMeta } from "../ui/goblin-meta";
-import { Keycap } from "../ui/keycap";
 import { Tile } from "../ui/tile";
 import { ActionRow } from "../ui/stream/action-row";
 import { BarList } from "../ui/stream/bar-list";
 import { ConnectorRow } from "../ui/stream/connector-row";
 import { DiffCounts } from "../ui/stream/diff-counts";
 import { FoldLine } from "../ui/stream/fold-line";
+import { MessageFoot } from "../ui/stream/message-foot";
 import { Picture } from "../ui/stream/picture";
 import { ShellBlock } from "../ui/stream/shell-block";
 import { StatGroup } from "../ui/stream/stat-group";
 import { Stream } from "../ui/stream/stream";
 import { UserMessage } from "../ui/stream/user-message";
 import { WorkingLine } from "../ui/stream/working-line";
+import { StreamNote } from "../shell/stream-note";
 import { AppWindow } from "./app-window";
 import { ComposerFixture } from "./composer-fixture";
 import { CrewSidebar } from "./crew-sidebar";
 import { noop } from "./fixtures";
 import { PageSample } from "./page-sample";
+
+const FINISHED_AT = Date.UTC(2026, 11, 8, 21, 40);
 
 const SHELL_LINES = [
   { text: "running 14 tests" },
@@ -48,11 +51,8 @@ export function SessionScene() {
             <p className="max-w-measure">
               Pip found the cause: the session token refreshes after it has already expired. Moss also finished the checkout review, and it needs your call.
             </p>
-            <div>
-              <Keycap icon="inbox" count={1} onClick={noop}>
-                Command Center
-              </Keycap>
-            </div>
+            <MessageFoot persona="ceo" speaker="CEO" finishedAtMs={FINISHED_AT} onCopy={noop} />
+            <StreamNote icon="inbox" text="Plan: Checkout review" note="Waits in the Command Center" />
           </Stream>
           <div className="px-6 pb-6">
             <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" />

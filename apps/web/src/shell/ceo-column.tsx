@@ -4,7 +4,7 @@ import { joinClasses } from "../ui/join-classes";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import type { ChatSession } from "../use-chat-session";
 import type { Chat } from "../workspace-api";
-import { askedLine } from "./decision-copy";
+import { waitingLine } from "./decision-copy";
 import { DictationLine } from "./dictation-line";
 import { FirstRun } from "./first-run";
 import type { HomeBlocker } from "./home-composer";
@@ -16,7 +16,10 @@ import { StatusLine } from "./status-line";
 import { StreamNote } from "./stream-note";
 import { Tour } from "./tour";
 import { isTourShown } from "./tour-model";
+import type { Speaker } from "./turn-stream";
 import type { ComposerVoice } from "./use-composer-dictation";
+
+const CEO_SPEAKER: Speaker = { persona: "ceo", name: "CEO" };
 
 type CeoColumnProps = {
   chat: Chat | undefined;
@@ -49,10 +52,12 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
   const isCentered = !isPhone && tiles.tiles.length === 0;
   const failure = session.error || slash.error || connectionError;
   const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
+  const waiting = waitingLine(decisions.queue);
   return (
     <section aria-label="CEO" data-feature="ceo" className="grid grid-chat h-full min-h-0 min-w-0">
       <SessionStream
         chat={chat}
+        speaker={CEO_SPEAKER}
         emptyText="No messages yet"
         isCentered={isCentered}
         pointsToCards={false}
@@ -73,9 +78,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
                 onCancel={() => session.actOnQueued(message, "cancel")}
               />
             ))}
-            {decisions.queue.map((decision) => (
-              <StreamNote key={decision.id} icon="inbox" text={askedLine(decision)} note="Waits in the Command Center" />
-            ))}
+            {waiting && <StreamNote icon="inbox" text={waiting.text} note={waiting.note} />}
             <Tour onClose={() => dockRef.current?.querySelector("textarea")?.focus()} />
           </>
         }
