@@ -69,6 +69,11 @@ He asked whether the CEO is always running; it is not: the engine watches contin
 A bare "Yes" in the same message answers a question that cannot be identified, so it is treated as no approval of anything: not the D: drive, the Unreal folder, the WSL compaction, the merge to `main` or the tag.
 On the mandate and the website he wrote: "Don't stop until we continue and complete everything that's in the production ready plan for V2, even the changes that are coming after that are documented for production readiness or production plan. And then get the website updated with the right installed, the final install for Mac and Windows and Linux."
 That is his word to update the website with the final installers once they exist; the installers still need the merge to `main`, the tag and the release approvals, which remain his.
+On December 8 near 22:05, on hearing that copy on select failed in CI on Linux only, he wrote: "Make sure function is correct and works on all platforms".
+The working rule from it: a feature is not done when it passes on Windows Chromium alone.
+The page is drawn by WebView2 on Windows, WKWebView on macOS and WebKitGTK on Linux inside the desktop app, and by the owner's own browser after `goblinsd open`.
+Anything that touches the clipboard, the microphone, notifications, drag, a link that leaves the app or a modifier key is checked on Chromium and on WebKit, a worker's report says per platform what was verified and what was not, and the proof goes into CI wherever that engine can run there.
+The macOS app has compiled in CI and never been launched; a launch check on the macOS runner is queued with the desktop round, beside the window title count and native notifications.
 
 Status as of December 8 at 19:50 Central, the newest; read it before the older status below.
 `feat/v2-integration` holds Away mode in the engine with its follow-up round (`8decdac`, `0cfc2fe`), the Files and Git tiles (`4383b29`) and three web contract fixes (`40bbd9b`): a check may come without a commit, a rule may have no previous count, and a pull request link must be an https address.
