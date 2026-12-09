@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { USAGE, USAGE_EMPTY, USAGE_UNSOURCED } from "../gallery/settings-fixtures.ts";
+import { usageReportSchema } from "../settings-api.ts";
 import { actionRows, allowanceText, keyRows, planRows, spendText, totalSpend } from "./usage-figures.ts";
 
 const NOW = Date.UTC(2026, 11, 8, 12);
@@ -32,6 +33,30 @@ test("planRows meters each reported plan and marks a spent one full", () => {
     ],
   );
   assert.deepEqual(unsourced, []);
+});
+
+test("a plan the engine reports at its limit, with no share, reads its reset where the share was", () => {
+  const limit = { message: "Usage limit reached", reached_at_ms: NOW };
+  const reply = usageReportSchema.parse({
+    month: "2026-12",
+    plans: [
+      { account_id: "claude.default", provider: "anthropic", limit, resets_at_ms: THURSDAY },
+      { account_id: "claude.work", provider: "anthropic", limit },
+      { account_id: "codex.default", provider: "openai" },
+    ],
+    keys: [{ provider: "openrouter" }],
+  });
+
+  const { rows, unsourced } = planRows(reply, NOW, "UTC");
+
+  assert.deepEqual(
+    rows.map((row) => [row.id, row.value, row.ratio, row.isFull]),
+    [
+      ["claude.default", "until Thursday", 1, true],
+      ["claude.work", "limit reached", 1, true],
+    ],
+  );
+  assert.deepEqual(unsourced.map((row) => row.id), ["codex.default"]);
 });
 
 test("a plan or key with no reported figure is listed as unsourced and never metered", () => {

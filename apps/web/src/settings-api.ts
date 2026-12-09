@@ -234,6 +234,7 @@ export const usageReportSchema = z.object({
       identity: z.string().min(1).optional(),
       window: z.string().min(1).optional(),
       used_ratio: z.number().min(0).optional(),
+      limit: z.object({ message: z.string().min(1), reached_at_ms: timestamp }).optional(),
       resets_at_ms: timestamp.optional(),
     }),
   ),
