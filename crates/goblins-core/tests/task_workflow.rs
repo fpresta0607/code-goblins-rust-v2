@@ -3630,8 +3630,13 @@ async fn a_stand_in_goblin_shows_its_first_plan_its_step_and_its_picture_in_a_re
             ("progress", "Build", false),
             ("picture", "Build", true),
             ("picture", "Build", false),
+            ("picture", "Build", false),
             ("progress", "Build", false),
         ]
+    );
+    assert_eq!(
+        shows[4]["progress"]["happened"],
+        "the agent sent a picture that is not a PNG or JPEG of a size the screen can show"
     );
     assert_eq!(shows[1]["progress"]["happened"], "Made a plan of 3 steps");
     assert!(
