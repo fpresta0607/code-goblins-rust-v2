@@ -33,6 +33,7 @@ pub mod secrets;
 pub mod semantic_index;
 pub mod session;
 pub mod shows;
+pub mod snapshot;
 pub mod speech;
 pub mod state;
 pub mod storage;

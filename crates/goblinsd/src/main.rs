@@ -121,6 +121,12 @@ enum Command {
     Doctor,
     /// Show which dependencies are found, whether a CEO is assigned and how many projects exist.
     Setup,
+    #[command(
+        about = "Copy the state folder into one snapshot file, leaving out caches and what can be rebuilt"
+    )]
+    Snapshot { output: PathBuf },
+    #[command(about = "Restore a snapshot into an empty or absent state folder")]
+    Restore { input: PathBuf },
     #[command(about = "Open Home in the browser with a single-use launch code")]
     Open {
         #[arg(
@@ -416,6 +422,12 @@ async fn main() -> Result<()> {
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
+        Command::Snapshot { output } => show(serde_json::to_value(
+            goblins_core::snapshot::snapshot(&state_dir, &output)?,
+        )?)?,
+        Command::Restore { input } => show(serde_json::to_value(
+            goblins_core::snapshot::restore(&input, &state_dir)?,
+        )?)?,
         Command::Open { print } => {
             let address = connection(&state_dir).await?.address();
             let minted = call(&state_dir, "POST", "/v2/launch-code", None).await?;
