@@ -37,7 +37,8 @@ pub(crate) const SCHEMA: Schema = Schema {
         CREATE INDEX IF NOT EXISTS housekeeping_log_by_age_v1 ON housekeeping_log_v1(at_ms);
         CREATE TABLE IF NOT EXISTS storage_clears_v1(
             operation_id TEXT PRIMARY KEY,
-            requested_at_ms INTEGER NOT NULL);"],
+            requested_at_ms INTEGER NOT NULL);",
+        "ALTER TABLE housekeeping_v1 ADD COLUMN is_owner_pass INTEGER NOT NULL DEFAULT 0;"],
 };
 
 pub const ENTRIES_PER_ACTION: u64 = 2_000;
@@ -46,23 +47,24 @@ pub const ROWS_PER_ACTION: i64 = 64;
 pub const PASS_EVERY_MS: i64 = storage::WALK_EVERY_MS;
 const LOG_DAYS: i64 = 30;
 const TRASH: &str = ".trash";
-pub const DEPENDENCY_FOLDERS: [&str; 2] = ["node_modules", "target"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Idle,
     Leftovers,
     AgentVersions,
+    Caches,
     Worktrees,
     Archive,
     Redis,
 }
 
 impl Phase {
-    const ALL: [Phase; 6] = [
+    const ALL: [Phase; 7] = [
         Phase::Idle,
         Phase::Leftovers,
         Phase::AgentVersions,
+        Phase::Caches,
         Phase::Worktrees,
         Phase::Archive,
         Phase::Redis,
@@ -73,6 +75,7 @@ impl Phase {
             Phase::Idle => "idle",
             Phase::Leftovers => "leftovers",
             Phase::AgentVersions => "agent_versions",
+            Phase::Caches => "caches",
             Phase::Worktrees => "worktrees",
             Phase::Archive => "archive",
             Phase::Redis => "redis",
@@ -87,7 +90,8 @@ impl Phase {
         match self {
             Phase::Idle => Phase::Leftovers,
             Phase::Leftovers => Phase::AgentVersions,
-            Phase::AgentVersions => Phase::Worktrees,
+            Phase::AgentVersions => Phase::Caches,
+            Phase::Caches => Phase::Worktrees,
             Phase::Worktrees => Phase::Archive,
             Phase::Archive => Phase::Redis,
             Phase::Redis => Phase::Idle,
@@ -98,6 +102,7 @@ impl Phase {
         match self {
             Phase::Leftovers => Some(UnitKind::Leftovers),
             Phase::AgentVersions => Some(UnitKind::AgentVersions),
+            Phase::Caches => Some(UnitKind::Caches),
             Phase::Worktrees => Some(UnitKind::Worktrees),
             Phase::Idle | Phase::Archive | Phase::Redis => None,
         }
@@ -110,6 +115,7 @@ pub struct State {
     pub unit: Option<String>,
     pub cursor: Option<String>,
     pub next_due_ms: i64,
+    pub is_owner_pass: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +137,7 @@ pub struct Observed {
     pub candidate: Option<Candidate>,
     pub progress: Option<Progress>,
     pub is_redis_configured: bool,
+    pub is_over_limit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,6 +201,7 @@ pub fn next(state: &State, observed: &Observed, policy: &Policy, now_ms: i64) ->
             (Some(unit), Some(Progress::Trashed)) => Action::Purge { unit: unit.clone() },
             (Some(unit), Some(Progress::Gone) | None) => Action::Finish { unit: unit.clone() },
             (Some(_), Some(Progress::Live)) => Action::Recheck,
+            (None, _) if kind == UnitKind::Caches && !observed.is_over_limit => Action::NextPhase,
             (None, _) => match &observed.candidate {
                 None => Action::NextPhase,
                 Some(candidate) => match candidate
@@ -228,6 +236,7 @@ pub fn apply(state: &State, action: &Action, outcome: &Outcome, now_ms: i64) -> 
         after.unit = None;
         after.cursor = None;
         after.next_due_ms = now_ms + PASS_EVERY_MS;
+        after.is_owner_pass = false;
     };
     match action {
         Action::Wait => {}
@@ -281,6 +290,7 @@ fn why_removed(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Leftovers => "a stopped write, install or delivery left it behind",
         UnitKind::AgentVersions => "the agent no longer runs, ran or tries this version",
+        UnitKind::Caches => "data that can be rebuilt was over the limit or the disk was filling",
         UnitKind::Worktrees => "its quest's work landed and the worktree was clean",
     }
 }
@@ -539,7 +549,26 @@ pub(crate) fn judge(
         UnitKind::Worktrees => worktree_of(db, &root.join(&unit.path))?
             .filter(|worktree| !worktree.is_removed)
             .map(|worktree| worktree.judgement),
+        UnitKind::Caches => Some(cache_of(db, unit)?),
         _ => known.judge(unit),
+    })
+}
+
+fn cache_of(db: &Connection, unit: &Unit) -> crate::state::Result<Judgement> {
+    let is_building: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM autonomous_tasks_v1 INDEXED BY autonomous_tasks_in_play_v1
+           WHERE json_extract(stored,'$.record.state')<>'cancelled' AND json_extract(stored,'$.record.cleanup')<>'removed'
+             AND json_extract(stored,'$.record.project_id')=?1
+             AND json_extract(stored,'$.record.state') NOT IN ('ready','needs_attention'))",
+        [&unit.project_id],
+        |row| row.get(0),
+    )?;
+    let mut facts = Facts::settled(unit.modified_at_ms);
+    facts.is_referenced = is_building;
+    Ok(Judgement {
+        facts,
+        protected_because: is_building
+            .then_some("a quest of its project is running and may be building with it"),
     })
 }
 
@@ -579,12 +608,20 @@ fn unit_named(db: &Connection, unit: &str) -> crate::state::Result<Option<Unit>>
 }
 
 fn load_state(db: &Connection) -> crate::state::Result<State> {
-    let (phase, unit, cursor, next_due_ms): (String, Option<String>, Option<String>, i64) = db
-        .query_row(
-            "SELECT state,unit,cursor,next_due_ms FROM housekeeping_v1 WHERE singleton=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )?;
+    type Row = (String, Option<String>, Option<String>, i64, bool);
+    let (phase, unit, cursor, next_due_ms, is_owner_pass): Row = db.query_row(
+        "SELECT state,unit,cursor,next_due_ms,is_owner_pass FROM housekeeping_v1 WHERE singleton=1",
+        [],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        },
+    )?;
     Ok(State {
         phase: Phase::from_name(&phase).ok_or_else(|| {
             StateError::InvalidInput(format!("unknown housekeeping state {phase}"))
@@ -592,17 +629,19 @@ fn load_state(db: &Connection) -> crate::state::Result<State> {
         unit,
         cursor,
         next_due_ms,
+        is_owner_pass,
     })
 }
 
 fn save_state(db: &Connection, state: &State) -> crate::state::Result<()> {
     db.execute(
-        "UPDATE housekeeping_v1 SET state=?1,unit=?2,cursor=?3,next_due_ms=?4 WHERE singleton=1",
+        "UPDATE housekeeping_v1 SET state=?1,unit=?2,cursor=?3,next_due_ms=?4,is_owner_pass=?5 WHERE singleton=1",
         params![
             state.phase.name(),
             state.unit,
             state.cursor,
-            state.next_due_ms
+            state.next_due_ms,
+            state.is_owner_pass
         ],
     )?;
     Ok(())
@@ -644,6 +683,7 @@ pub struct Housekeeping {
     tasks: Arc<TaskService>,
     archive: Archive,
     redis: Option<Redis>,
+    floor_bytes: u64,
 }
 
 impl Housekeeping {
@@ -652,8 +692,10 @@ impl Housekeeping {
         root: &Path,
         projects: Arc<ProjectService>,
         tasks: Arc<TaskService>,
+        floor_bytes: u64,
     ) -> Self {
         Self {
+            floor_bytes,
             archive: Archive::new(store.clone(), root),
             store,
             root: root.to_path_buf(),
@@ -679,7 +721,7 @@ impl Housekeeping {
                 )?;
                 if inserted == 1 {
                     tx.execute(
-                        "UPDATE housekeeping_v1 SET next_due_ms=?1 WHERE singleton=1 AND state='idle'",
+                        "UPDATE housekeeping_v1 SET next_due_ms=?1,is_owner_pass=1 WHERE singleton=1 AND state='idle'",
                         [clock.now_ms()],
                     )?;
                 }
@@ -693,6 +735,7 @@ impl Housekeeping {
     pub async fn tick(&self, now_ms: i64) -> Result<(), HousekeepingError> {
         let root = self.root.clone();
         let is_redis_configured = self.redis.is_some();
+        let floor_bytes = self.floor_bytes;
         let (state, policy, observed) = self
             .store
             .call(move |db, _| {
@@ -701,7 +744,8 @@ impl Housekeeping {
                     Ok(policy) => policy,
                     Err(error) => return Ok(Err(error)),
                 };
-                let observed = observe(db, &root, &state, is_redis_configured)?;
+                let observed =
+                    observe(db, &root, &state, &policy, floor_bytes, is_redis_configured)?;
                 Ok(Ok((state, policy, observed)))
             })
             .await??;
@@ -798,7 +842,7 @@ impl Housekeeping {
             .ignored_folders(
                 &worktree.project_id,
                 &worktree.worktree_id,
-                &DEPENDENCY_FOLDERS,
+                &crate::harness::tool_caches::worktree_folders(),
             )
             .await
         {
@@ -831,10 +875,21 @@ fn refused_on_error(result: std::io::Result<Outcome>) -> Outcome {
     })
 }
 
+fn caches_bytes(db: &Connection) -> crate::state::Result<u64> {
+    let bytes: i64 = db.query_row(
+        "SELECT COALESCE(SUM(bytes),0) FROM storage_units_v1 WHERE kind='caches'",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(bytes.max(0) as u64)
+}
+
 fn observe(
     db: &Connection,
     root: &Path,
     state: &State,
+    policy: &Policy,
+    floor_bytes: u64,
     is_redis_configured: bool,
 ) -> crate::state::Result<Observed> {
     let mut observed = Observed {
@@ -844,6 +899,11 @@ fn observe(
     let Some(kind) = state.phase.kind() else {
         return Ok(observed);
     };
+    if kind == UnitKind::Caches {
+        observed.is_over_limit = state.is_owner_pass
+            || caches_bytes(db)? > policy.regenerable_limit_bytes
+            || storage::DiskReport::at(root, floor_bytes).level != crate::resources::DiskLevel::Ok;
+    }
     let known = Known::load(db, root)?;
     if let Some(unit) = &state.unit {
         let progress = if kind != UnitKind::Worktrees
@@ -1017,6 +1077,7 @@ mod tests {
                 unit: None,
                 cursor: None,
                 next_due_ms: 0,
+                is_owner_pass: false,
             },
         }
     }
@@ -1201,6 +1262,7 @@ mod tests {
             unit: Some("agents/a/1.0".into()),
             cursor: None,
             next_due_ms: 0,
+            is_owner_pass: false,
         };
         let live = Observed {
             progress: Some(Progress::Live),
@@ -1361,6 +1423,47 @@ mod tests {
                 ("4", kept),
                 ("5", kept),
             ]
+        );
+    }
+
+    #[test]
+    fn caches_are_cleared_only_over_the_limit_when_the_disk_fills_or_on_the_owners_press() {
+        let policy = retention::seed().unwrap();
+        let state = State {
+            phase: Phase::Caches,
+            unit: None,
+            cursor: None,
+            next_due_ms: 0,
+            is_owner_pass: false,
+        };
+        let candidate = Candidate {
+            unit: "caches/shop/cargo-target".into(),
+            cursor: "caches/shop/cargo-target".into(),
+            judgement: judgement(Wanted::Removed),
+        };
+        let under = Observed {
+            candidate: Some(candidate.clone()),
+            ..Observed::default()
+        };
+        let over = Observed {
+            candidate: Some(candidate),
+            is_over_limit: true,
+            ..Observed::default()
+        };
+
+        let kept = next(&state, &under, &policy, NOW);
+        let cleared = next(&state, &over, &policy, NOW);
+
+        assert_eq!(kept, Action::NextPhase);
+        assert!(
+            matches!(
+                cleared,
+                Action::Remove {
+                    kind: UnitKind::Caches,
+                    ..
+                }
+            ),
+            "{cleared:?}"
         );
     }
 

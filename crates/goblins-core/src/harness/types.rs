@@ -156,6 +156,8 @@ pub struct ToolMounts {
     pub hidden: Vec<PathBuf>,
     pub bins: Vec<PathBuf>,
     pub variables: BTreeMap<String, PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub caches: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

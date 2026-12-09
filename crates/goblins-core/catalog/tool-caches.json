@@ -1,0 +1,13 @@
+{
+  "caches": [
+    {"tool": "cargo", "variable": "CARGO_TARGET_DIR", "folder": "cargo-target", "kind": "build_caches"},
+    {"tool": "go", "variable": "GOCACHE", "folder": "go-build", "kind": "build_caches"},
+    {"tool": "go", "variable": "GOMODCACHE", "folder": "go-modules", "kind": "package_stores"},
+    {"tool": "npm", "variable": "npm_config_cache", "folder": "npm-cache", "kind": "package_stores"},
+    {"tool": "pnpm", "variable": "npm_config_store_dir", "folder": "pnpm-store", "kind": "package_stores"},
+    {"tool": "yarn", "variable": "YARN_CACHE_FOLDER", "folder": "yarn-cache", "kind": "package_stores"},
+    {"tool": "pip", "variable": "PIP_CACHE_DIR", "folder": "pip-cache", "kind": "package_stores"},
+    {"tool": "uv", "variable": "UV_CACHE_DIR", "folder": "uv-cache", "kind": "package_stores"}
+  ],
+  "worktree_folders": ["node_modules", "target"]
+}

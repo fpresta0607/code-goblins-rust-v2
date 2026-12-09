@@ -1,4 +1,5 @@
 use crate::{
+    harness::tool_caches::{self, CacheKind},
     resources::{DiskLevel, disk_level, free_bytes_at},
     retention::{self, DAY_MS, Facts, Policy, may_remove},
     state::{Schema, StateError, StateStore},
@@ -101,13 +102,15 @@ impl StorageKind {
 pub enum UnitKind {
     Leftovers,
     AgentVersions,
+    Caches,
     Worktrees,
 }
 
 impl UnitKind {
-    const ALL: [UnitKind; 3] = [
+    const ALL: [UnitKind; 4] = [
         UnitKind::Leftovers,
         UnitKind::AgentVersions,
+        UnitKind::Caches,
         UnitKind::Worktrees,
     ];
 
@@ -115,6 +118,7 @@ impl UnitKind {
         match self {
             UnitKind::Leftovers => "leftovers",
             UnitKind::AgentVersions => "agent_versions",
+            UnitKind::Caches => "caches",
             UnitKind::Worktrees => "worktrees",
         }
     }
@@ -163,6 +167,10 @@ fn unit_of(relative: &str, installs: &BTreeSet<(String, String)>) -> Option<(Uni
             UnitKind::Worktrees,
             format!("worktrees/{project}/{worktree}"),
         )),
+        [tool_caches::CACHES, project, folder, ..] => Some((
+            UnitKind::Caches,
+            format!("{}/{project}/{folder}", tool_caches::CACHES),
+        )),
         ["agents", agent, version, ..]
             if installs.contains(&((*agent).to_owned(), (*version).to_owned())) =>
         {
@@ -174,7 +182,7 @@ fn unit_of(relative: &str, installs: &BTreeSet<(String, String)>) -> Option<(Uni
 
 fn project_of(unit: &str) -> &str {
     match unit.split('/').collect::<Vec<_>>().as_slice() {
-        ["worktrees", project, ..] => project,
+        ["worktrees" | tool_caches::CACHES, project, ..] => project,
         _ => "",
     }
 }
@@ -194,6 +202,13 @@ fn kind_of(relative: &str, unit: Option<UnitKind>) -> (StorageKind, &str) {
             (kind, project)
         }
         (_, ["worktrees", project, _]) => (StorageKind::Worktrees, project),
+        (_, [tool_caches::CACHES, project, folder, ..]) => (
+            match tool_caches::kind_of(folder) {
+                Some(CacheKind::PackageStores) => StorageKind::PackageStores,
+                Some(CacheKind::BuildCaches) | None => StorageKind::BuildCaches,
+            },
+            project,
+        ),
         (_, ["worktrees", ..]) => (StorageKind::Worktrees, ""),
         (_, ["agents", ..]) => (StorageKind::Agents, ""),
         (_, ["chats" | "archive", ..]) => (StorageKind::History, ""),
@@ -755,15 +770,12 @@ fn report(
     let known = Known::load(db, root)?;
     let units = units(db)?;
     let (mut kinds, other_bytes, projects, trend) = sampled(db)?;
-    let judged: Vec<(&Unit, Verdict)> = units
-        .iter()
-        .filter_map(|unit| {
-            Some((
-                unit,
-                verdict(unit.kind, &known.judge(unit)?, &policy, now_ms),
-            ))
-        })
-        .collect();
+    let mut judged: Vec<(&Unit, Verdict)> = Vec::new();
+    for unit in &units {
+        if let Some(judgement) = crate::housekeeping::judge(db, root, &known, unit)? {
+            judged.push((unit, verdict(unit.kind, &judgement, &policy, now_ms)));
+        }
+    }
     let removable = |kind: UnitKind| -> u64 {
         judged
             .iter()
@@ -771,11 +783,32 @@ fn report(
             .map(|(unit, _)| unit.bytes)
             .sum()
     };
-    if let Some(agents) = kinds
-        .iter_mut()
-        .find(|entry| entry.kind == StorageKind::Agents)
-    {
-        agents.regenerable_bytes = removable(UnitKind::AgentVersions).min(agents.bytes);
+    let cached = |wanted: CacheKind| -> u64 {
+        judged
+            .iter()
+            .filter(|(unit, verdict)| {
+                unit.kind == UnitKind::Caches
+                    && *verdict == Verdict::Remove
+                    && unit
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .and_then(tool_caches::kind_of)
+                        .unwrap_or(CacheKind::BuildCaches)
+                        == wanted
+            })
+            .map(|(unit, _)| unit.bytes)
+            .sum()
+    };
+    for entry in kinds.iter_mut() {
+        entry.regenerable_bytes = match entry.kind {
+            StorageKind::Agents => removable(UnitKind::AgentVersions),
+            StorageKind::Worktrees => removable(UnitKind::Worktrees),
+            StorageKind::BuildCaches => cached(CacheKind::BuildCaches),
+            StorageKind::PackageStores => cached(CacheKind::PackageStores),
+            _ => 0,
+        }
+        .min(entry.bytes);
     }
     let mut held: Vec<Held> = judged
         .iter()
