@@ -2040,3 +2040,52 @@ async fn old_scores_are_pruned_with_the_other_tables() {
 
     assert_eq!(kept, ["new"]);
 }
+
+#[tokio::test]
+async fn a_brief_holding_a_credential_shape_is_not_sent() {
+    let server = StandIn::start(vec![chat_answer("build", 0.9)]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(8)).await;
+    fixture.turn_on(None).await;
+    let access_key_id = format!(
+        "{}{}",
+        ["AK", "IA"].concat(),
+        test_key(1)[..16].to_ascii_uppercase()
+    );
+    let forge_token = format!("{}{}", ["gh", "p_"].concat(), &test_key(2)[..36]);
+    let key_header = ["-----BEGIN RSA ", "PRIVATE", " KEY-----"].concat();
+    let connection = format!("{}://app:{}@db.internal:5432/app", "postgres", test_key(3));
+    let briefs = [
+        format!("Rotate the deploy user {access_key_id} after the release."),
+        format!("Use {forge_token} for the mirror."),
+        format!("Install this key on the runner:\n{key_header}\nMIIEow"),
+        format!("Point the service at {connection} and restart it."),
+    ];
+
+    for (index, brief) in briefs.iter().enumerate() {
+        let task = format!("held-{index}");
+        let answer = fixture
+            .service
+            .ask_kind(&task, "atlas", brief)
+            .await
+            .unwrap();
+        assert_eq!(answer.class, None, "{brief}");
+        assert_eq!(
+            fixture.reason_of(&fixture.service, &task).await,
+            ReasonCode::AskHeldSecret,
+            "{brief}"
+        );
+    }
+    let plain = fixture
+        .service
+        .ask_kind(
+            "plain",
+            "atlas",
+            "Add basic auth and a bearer token check to the admin page.",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(plain.class, Some(TaskClass::Build));
+    assert_eq!(server.seen().len(), 1);
+}

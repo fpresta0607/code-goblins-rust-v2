@@ -55,6 +55,8 @@ struct SensitiveRules {
     name_words: Vec<String>,
     name_suffixes: Vec<String>,
     value_prefixes: Vec<String>,
+    forge_token_prefixes: Vec<String>,
+    key_markers: Vec<String>,
     value_markers: Vec<String>,
     access_key_prefixes: Vec<String>,
     code_loading_names: Vec<String>,
@@ -141,17 +143,31 @@ fn has_address_password(value: &str) -> bool {
 pub fn looks_like_credential(value: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
     let rules = rules();
-    rules
-        .value_markers
-        .iter()
-        .any(|marker| lower.contains(marker.as_str()))
+    holds_credential(value)
+        || rules
+            .value_markers
+            .iter()
+            .any(|marker| lower.contains(marker.as_str()))
         || rules
             .value_prefixes
             .iter()
             .any(|prefix| starts_a_word(&lower, prefix))
-        || has_access_key_id(value)
-        || has_signed_token(value)
-        || has_address_password(value)
+}
+
+pub fn holds_credential(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let rules = rules();
+    rules
+        .key_markers
+        .iter()
+        .any(|marker| lower.contains(marker.as_str()))
+        || rules
+            .forge_token_prefixes
+            .iter()
+            .any(|prefix| starts_a_word(&lower, prefix))
+        || has_access_key_id(text)
+        || has_signed_token(text)
+        || has_address_password(text)
 }
 
 fn public_literal(value: &str) -> Result<()> {
@@ -530,6 +546,30 @@ pub(super) fn runtime(support: &RuntimeSupport) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_holds_a_credential_only_in_a_high_confidence_shape() {
+        let access_key_id = format!("{}{}", ["AK", "IA"].concat(), "Q".repeat(16));
+        let forge_token = format!("{}{}", ["glp", "at-"].concat(), "x".repeat(20));
+        let key_header = ["-----BEGIN OPENSSH ", "PRIVATE", " KEY-----"].concat();
+        let connection = format!("{}://app:{}@db.internal/app", "mysql", "y".repeat(12));
+        for text in [
+            format!("Rotate {access_key_id} after the release."),
+            format!("The mirror uses {forge_token} today."),
+            format!("Install:\n{key_header}\n"),
+            format!("Connect to {connection} first."),
+        ] {
+            assert!(holds_credential(&text), "{text}");
+        }
+        for text in [
+            "Add basic auth and a bearer token check to the admin page.",
+            "Store the password= field encrypted and fix the token= parser.",
+            "Clone ssh://git@github.com/owner/repo and read the AKIA prefix notes.",
+            "Rename npm_config_prefix and pk_users in the schema.",
+        ] {
+            assert!(!holds_credential(text), "{text}");
+        }
+    }
 
     #[test]
     fn names_that_hide_a_sensitive_word_are_still_sensitive() {

@@ -425,6 +425,7 @@ struct Call {
     item: String,
     project_id: String,
     input: String,
+    screened: String,
     question: Question,
     minimum_floor: f64,
 }
@@ -1249,6 +1250,7 @@ impl DecisionService {
                 item: task_id.to_owned(),
                 project_id: project_id.to_owned(),
                 input: task_ask(brief),
+                screened: brief.to_owned(),
                 question: kind_question(),
                 minimum_floor: 0.0,
             })
@@ -1364,10 +1366,10 @@ impl DecisionService {
                 .record_not_asked(call, &input_sha256, not_asked(ReasonCode::NoKey))
                 .await;
         };
-        let is_clean = self
-            .stored_secrets()
-            .await
-            .is_some_and(|secrets| Scrubber::new(&secrets).scrub(&call.input) == call.input);
+        let is_clean = !crate::integrations::holds_credential(&call.screened)
+            && self.stored_secrets().await.is_some_and(|secrets| {
+                Scrubber::new(&secrets).scrub(&call.screened) == call.screened
+            });
         if !is_clean {
             return self
                 .record_not_asked(call, &input_sha256, not_asked(ReasonCode::AskHeldSecret))

@@ -208,7 +208,9 @@ impl DecisionService {
                         report.is_stopped_at_limit = true;
                         break;
                     }
-                    let (scored, counted, outcome) = if scrubber.scrub(state) != *state {
+                    let (scored, counted, outcome) = if scrubber.scrub(&item.input) != item.input
+                        || crate::integrations::holds_credential(&item.input)
+                    {
                         (
                             Scored {
                                 proposed: None,

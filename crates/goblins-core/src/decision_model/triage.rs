@@ -296,12 +296,14 @@ impl DecisionService {
             .context("no such registered project")?;
         let case = read_case(self.gh.as_ref(), &cwd, number).await?;
         let issue = format!("{}#{number}", case.repository);
+        let input = serde_json::to_string(&case)?;
         let recorded = self
             .ask(Call {
                 use_: Use::Triage,
                 item: issue.clone(),
                 project_id: project_id.to_owned(),
-                input: serde_json::to_string(&case)?,
+                screened: input.clone(),
+                input,
                 question: triage_question(),
                 minimum_floor: TRIAGE_FLOOR,
             })
