@@ -58,6 +58,9 @@ const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
 const MAX_NOTE_BYTES: usize = 1024;
 const MAX_ENDED_LISTED: i64 = 20;
+const MAX_OPEN_LISTED: i64 = 100;
+const MAX_LISTED_TITLE_BYTES: usize = 256;
+const MAX_LISTED_TEXT_BYTES: usize = 1024;
 const STEP_DEADLINE_MS: i64 = 60 * 60 * 1000;
 const VERIFY_DEADLINE_MS: i64 = 12 * 60 * 60 * 1000;
 const MERGE_QUEUE_DEADLINE_MS: i64 = 24 * 60 * 60 * 1000;
@@ -159,6 +162,7 @@ pub struct TrainEntry {
 pub struct Train {
     pub project_id: String,
     pub entries: Vec<TrainEntry>,
+    pub open_not_listed: i64,
 }
 
 impl From<Entry> for TrainEntry {
@@ -167,12 +171,16 @@ impl From<Entry> for TrainEntry {
             id: entry.id,
             position: entry.position,
             task_id: entry.task_id,
-            title: entry.title,
+            title: clip(&visible(&entry.title), MAX_LISTED_TITLE_BYTES),
             state: entry.state,
             lander: entry.lander,
             head: entry.head,
-            reason: entry.reason,
-            note: entry.note,
+            reason: entry
+                .reason
+                .map(|reason| clip(&visible(&reason), MAX_LISTED_TEXT_BYTES)),
+            note: entry
+                .note
+                .map(|note| clip(&visible(&note), MAX_LISTED_TEXT_BYTES)),
             deadline_ms: entry.deadline_ms,
         }
     }
@@ -423,8 +431,15 @@ fn entries(db: &Connection, sql: &str, project_id: &str) -> StateResult<Vec<Entr
 fn train(db: &Connection, project_id: &str) -> StateResult<Train> {
     let mut listed = entries(
         db,
-        "SELECT data FROM merge_train_v1 WHERE project_id=?1 AND state NOT IN ('landed','cleaned_up','failed','removed') ORDER BY position",
+        &format!(
+            "SELECT data FROM merge_train_v1 WHERE project_id=?1 AND state NOT IN ('landed','cleaned_up','failed','removed') ORDER BY position LIMIT {MAX_OPEN_LISTED}"
+        ),
         project_id,
+    )?;
+    let open: i64 = db.query_row(
+        "SELECT count(*) FROM merge_train_v1 WHERE project_id=?1 AND state NOT IN ('landed','cleaned_up','failed','removed')",
+        [project_id],
+        |row| row.get(0),
     )?;
     listed.extend(entries(
         db,
@@ -446,6 +461,7 @@ fn train(db: &Connection, project_id: &str) -> StateResult<Train> {
     Ok(Train {
         project_id: project_id.into(),
         entries: listed.into_iter().map(TrainEntry::from).collect(),
+        open_not_listed: (open - MAX_OPEN_LISTED).max(0),
     })
 }
 
@@ -1673,6 +1689,36 @@ mod tests {
         assert_eq!(listed.entries.len(), MAX_ENDED_LISTED as usize + 1);
         assert_eq!(listed.entries.first().unwrap().position, 11);
         assert_eq!(listed.entries.last().unwrap().state, EntryState::Queued);
+        assert_eq!(listed.open_not_listed, 0);
+    }
+
+    #[test]
+    fn a_project_train_lists_at_most_a_hundred_open_entries_with_clipped_visible_text() {
+        let db = connection();
+        for attempt in 0..103 {
+            let mut entry = landing(&format!("task-{attempt}"), "p", 0);
+            entry.position = attempt as i64 + 1;
+            entry.title = format!("{}\u{202e}", "t".repeat(300));
+            entry.reason = Some(format!("\u{1b}[31m{}", "r".repeat(2000)));
+            entry.note = Some(format!("line\nnext{}", "n".repeat(2000)));
+            write_entry(&db, &entry).unwrap();
+        }
+
+        let listed = train(&db, "p").unwrap();
+
+        assert_eq!(listed.entries.len(), 100);
+        assert_eq!(listed.entries.last().unwrap().position, 100);
+        assert_eq!(listed.open_not_listed, 3);
+        let first = &listed.entries[0];
+        assert_eq!(first.title, "t".repeat(256));
+        assert_eq!(
+            first.reason.as_deref(),
+            Some(format!("[31m{}", "r".repeat(1020)).as_str())
+        );
+        assert_eq!(
+            first.note.as_deref(),
+            Some(format!("line next{}", "n".repeat(1015)).as_str())
+        );
     }
 
     #[test]
