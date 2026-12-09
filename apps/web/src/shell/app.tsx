@@ -7,6 +7,7 @@ import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import type { IdeaId } from "../ui/help/help-content";
 import { joinClasses } from "../ui/join-classes";
 import { UpdateNotice } from "../ui/settings/update-notice";
+import { Wall, type Scene } from "../ui/wall";
 import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient, type Chat } from "../workspace-api";
@@ -235,10 +236,14 @@ export function ShellApp() {
     />
   );
 
+  const wallScene = (isHome: boolean): Scene => (away.mode === "away" ? "afk" : isHome ? "regular" : "working");
+
   if (isPhone) {
+    const isPhoneHome = view === "home" || (view === "tile" && !focusedTile);
     return (
       <ShellContext.Provider value={shell}>
-        <div className={joinClasses(ROOT_CLASSES, "touch-targets flex flex-col")}>
+        <div className={joinClasses(ROOT_CLASSES, "touch-targets relative isolate flex flex-col")}>
+          <Wall scene={wallScene(isPhoneHome)} isVeiled />
           {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
           {copiedNote}
           <AwayReturn />
@@ -248,6 +253,7 @@ export function ShellApp() {
     );
   }
 
+  const isDesktopHome = view === "home" && tiles.tiles.length === 0;
   return (
     <ShellContext.Provider value={shell}>
       <div className={joinClasses(ROOT_CLASSES, "grid", isSidebarCollapsed ? "grid-app-collapsed" : "grid-app")}>
@@ -261,7 +267,10 @@ export function ShellApp() {
           onNewQuest={newQuest}
           onOpenCeo={() => showCeoColumn("ceo")}
         />
-        <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>
+        <main className="relative isolate min-h-0 min-w-0">
+          <Wall scene={wallScene(isDesktopHome)} isVeiled={!isDesktopHome} />
+          {ceoArea(isDesktopHome ? "home" : "chat")}
+        </main>
         {copiedNote}
         <AwayReturn />
         <WhatsNewPanel />

@@ -3,6 +3,7 @@ import { Icon } from "../Icon";
 import { isAnsweredOnly, planMarks, withAnswer, type NoteAnchor, type PlanNote } from "../plan-notes";
 import { PlanReview } from "../ui/cards/plan-review";
 import { Tile } from "../ui/tile";
+import { Wall } from "../ui/wall";
 import { AppWindow } from "./app-window";
 import { PLAN_NOTES, PLAN_QUESTION } from "./card-fixtures";
 import { CommandCenterKeycap } from "./command-center-keycap";
@@ -20,14 +21,15 @@ export function PlanReviewScene() {
   return (
     <AppWindow title="Review a plan" isCollapsed>
       <CrewSidebar isCollapsed openIds={["ceo"]} commandCenterCount={1} />
-      <div className="grid grid-work-tiled min-h-0 min-w-0">
+      <div className="relative isolate grid grid-work-tiled min-h-0 min-w-0">
+        <Wall scene="working" isVeiled />
         <WorkChat
           prompt="Plan the checkout retry before anyone builds it."
           reply="I wrote the plan. It changes how failed charges are handled, so I want your eyes on it first."
         >
           <CommandCenterKeycap />
         </WorkChat>
-        <div className="grid min-h-0 min-w-0 border-l border-divider bg-divider">
+        <div className="grid min-h-0 min-w-0 border-l border-divider">
           <Tile lead={<Icon name="inbox" />} name="Command Center" detail="plan review" onNewTile={noop} onClose={noop}>
             <PlanReview
               persona="ceo"
