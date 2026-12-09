@@ -593,6 +593,15 @@ for (const [name, broken] of [
   });
 }
 
+test("a landing the CEO decided while Away is read as a decision for the owner", () => {
+  const landing = { ...ENGINE_DECISION(8, { kind: "landing", task_id: "login-fix" }, "login-fix"), record: { ...ENGINE_DECISION(8, null, null).record, options: ["land", "leave it for the owner"], decided: "land", subject: { kind: "landing", task_id: "login-fix" }, task_id: "login-fix" } };
+  const report = awayReportSchema.parse({ ...ENGINE_REPORT, decided_for_owner: [landing] });
+  assert.deepEqual(
+    report.decided_for_owner.map((decision) => [decision.record.subject.kind, decision.record.decided, decision.record.task_id]),
+    [["landing", "land", "login-fix"]],
+  );
+});
+
 test("a decision the engine reports as already changed keeps what it was changed to, and one without the field reads as unchanged", () => {
   const changed = { ...ENGINE_DECISION(4, { kind: "choice" }, null), changed_to: "Use v1 instead" };
   const unchanged = { ...ENGINE_DECISION(5, { kind: "choice" }, null), changed_to: null };

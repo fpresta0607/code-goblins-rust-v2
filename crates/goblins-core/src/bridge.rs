@@ -522,6 +522,32 @@ impl BridgeService {
                 };
                 self.propose_plan(scope, &a.id, plan).await
             }
+            "goblins_land" => {
+                ensure!(
+                    !scope.read_only && self.is_assigned_ceo(scope).await?,
+                    "only the assigned CEO lands finished work"
+                );
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                    task_id: String,
+                    evidence: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let entry = self
+                    .tasks()?
+                    .land(
+                        &a.task_id,
+                        crate::tasks::LandRequest {
+                            id: a.id,
+                            evidence: Some(a.evidence),
+                        },
+                        crate::tasks::Lander::Ceo,
+                    )
+                    .await?;
+                Ok(json!({ "entry": entry }))
+            }
             "goblins_ask_owner" => {
                 ensure!(!scope.read_only, "read-only bridge cannot create questions");
                 #[derive(Deserialize)]
@@ -954,6 +980,12 @@ fn tools() -> Vec<Tool> {
             "Assigned CEO only: propose more work for a goblin whose task is ready and has not landed. The follow-up continues that goblin's own conversation and worktree, then verification and independent review run again. It is stored for owner review exactly like goblins_propose_graph, so no job is launched. project_id is the project the request is about. The reply is not_routed with a reason when the task belongs to another project, is still running, is not ready, has landed, or its session's context is nearly full; then propose a new task, which starts a new session. Keep id stable and repeat the identical call to read the recorded decision.",
             json!({"id":string(),"task_id":string(),"project_id":string(),"instruction":string()}),
             vec!["id", "task_id", "project_id", "instruction"],
+        ),
+        (
+            "goblins_land",
+            "Assigned CEO only: land a task that is ready, so its verified work is committed, verified again, shipped and merged on its project's default branch through the merge train, one task at a time per project. Goblins refuses a task that is not ready, has a required check that has not passed, has a stale verification receipt or has already landed, and refuses the deep and critical tiers, which wait for the owner. Give the evidence you land it on: which checks passed and what the change does. While Away is on, the same call records your decision with that evidence. Keep id stable; repeating the identical call returns the same entry. A wake tells you when it landed, failed or waits.",
+            json!({"id":string(),"task_id":string(),"evidence":string()}),
+            vec!["id", "task_id", "evidence"],
         ),
         (
             "goblins_ask_owner",

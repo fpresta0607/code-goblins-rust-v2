@@ -646,6 +646,29 @@ async fn only_the_owners_newest_message_naming_the_mode_turns_away_on_and_any_ne
 }
 
 #[tokio::test]
+async fn test_no_away_decision_lands_a_task_except_goblins_land() {
+    let f = Fixture::new().await;
+    f.away.turn_on(OWNER).await.unwrap();
+
+    let refused = f
+        .tool(
+            &f.ceo_scope(),
+            "goblins_away_decide",
+            json!({"id":"land-it","question":"Land task-1?","options":["land","leave it for the owner"],"decided":"land",
+                "evidence":"Its checks passed.","deletes_data":false,"subject":{"kind":"landing","task_id":"task-1"}}),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(refused.to_string().contains("goblins_land"), "{refused:#}");
+    let records: i64 = f
+        .sql()
+        .query_row("SELECT count(*) FROM away_records_v1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(records, 0);
+}
+
+#[tokio::test]
 async fn a_goblins_question_while_away_is_the_ceos_to_decide_once_and_reaches_the_goblin() {
     let f = Fixture::new().await;
     f.away.turn_on(OWNER).await.unwrap();

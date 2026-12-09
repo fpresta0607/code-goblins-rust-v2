@@ -470,7 +470,7 @@ const awayDecisionSchema = z.object({
     options: z.array(z.string()),
     decided: z.string().min(1),
     evidence: z.string(),
-    subject: z.object({ kind: z.enum(["choice", "goblin_question", "proposal"]) }),
+    subject: z.object({ kind: z.enum(["choice", "goblin_question", "proposal", "landing"]) }),
     task_id: id.nullable(),
   }),
 });

@@ -719,6 +719,131 @@ async fn a_deep_quests_product_test_parses_against_the_web_contract() {
         report["stages"][4]["checks"][0]["evidence"]["attachments"][0]["name"],
         "notes"
     );
+    let (land_status, refused) = f
+        .call(
+            "POST",
+            "/v2/tasks/deep/land",
+            Some(json!({"id":"land-deep"})),
+        )
+        .await;
+    assert_eq!(land_status, StatusCode::CONFLICT, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("deep tier"),
+        "{refused}"
+    );
+}
+
+impl Fixture {
+    async fn reviewed(&self, id: &str, plan: &str) {
+        self.create_task(id, "Check the notes and change nothing.")
+            .await;
+        self.settle_stage(id, TaskStepKind::Plan, plan).await;
+        self.settle_stage(id, TaskStepKind::Implement, "Nothing to change.")
+            .await;
+        self.pass_gate(id).await;
+        self.settle_stage(id, TaskStepKind::Review, APPROVED_REVIEW)
+            .await;
+        self.tick().await;
+        assert_eq!(
+            self.application.tasks.get(id).await.unwrap().state,
+            TaskState::Ready
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_owner_lands_a_ready_task_through_the_route_and_a_refusal_names_its_reason() {
+    let f = Fixture::new().await;
+    f.reviewed(
+        "planned",
+        "Read the notes.\nAcceptance checks:\n- the notes are read\n- nothing changes\n- the checks pass",
+    )
+    .await;
+    f.reviewed("prose", "Read the notes.").await;
+
+    let (status, queued) = f
+        .call(
+            "POST",
+            "/v2/tasks/planned/land",
+            Some(json!({"id":"land-planned"})),
+        )
+        .await;
+    let (_, repeated) = f
+        .call(
+            "POST",
+            "/v2/tasks/planned/land",
+            Some(json!({"id":"land-planned"})),
+        )
+        .await;
+    let (read_status, read) = f.call("GET", "/v2/merge-train/land-planned", None).await;
+    let (refused_status, refused) = f
+        .call(
+            "POST",
+            "/v2/tasks/prose/land",
+            Some(json!({"id":"land-prose"})),
+        )
+        .await;
+    let (other_status, _) = f
+        .call(
+            "POST",
+            "/v2/tasks/prose/land",
+            Some(json!({"id":"land-planned"})),
+        )
+        .await;
+    let (removed_status, removed) = f
+        .call(
+            "POST",
+            "/v2/merge-train/land-planned/remove",
+            Some(json!({})),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    assert_eq!(queued["entry"]["state"], "queued");
+    assert_eq!(queued["entry"]["lander"], "owner");
+    assert_eq!(queued["entry"]["position"], 1);
+    assert_eq!(repeated, queued);
+    assert_eq!(read_status, StatusCode::OK);
+    assert_eq!(read["entry"], queued["entry"]);
+    assert_eq!(refused_status, StatusCode::CONFLICT, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("tier:acceptance-first"),
+        "{refused}"
+    );
+    assert_eq!(other_status, StatusCode::BAD_REQUEST);
+    assert_eq!(removed_status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["entry"]["state"], "removed");
+}
+
+#[tokio::test]
+async fn test_land_refuses_a_task_that_is_not_ready() {
+    let f = Fixture::new().await;
+    f.create_task("early", "Check the notes and change nothing.")
+        .await;
+
+    let (status, refused) = f
+        .call(
+            "POST",
+            "/v2/tasks/early/land",
+            Some(json!({"id":"land-early"})),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("only a ready task lands"),
+        "{refused}"
+    );
+    assert_eq!(
+        f.call("GET", "/v2/merge-train/land-early", None).await.0,
+        StatusCode::BAD_REQUEST
+    );
 }
 
 #[tokio::test]

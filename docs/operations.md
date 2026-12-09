@@ -219,6 +219,22 @@ That route takes the owner's instance token like every other owner route, and no
 Until the owner session lands, an owner decision is only as strong as the instance token.
 `POST /v2/projects/{id}/merge` refuses the checkout of a Critical task, or of a task with no recorded tier, with 409 until the owner records on that route the digest the refusal names, which covers the source project, the task, the gate and the exact head, so a new commit needs a new decision.
 The task is found by its worktree project id or by its worktree path, so a worktree registered under another id is still stopped, and Away changes nothing about it.
+
+### Land a ready task
+
+`POST /v2/tasks/{id}/land` with `{"id": "<landing id>"}` puts a ready task on its project's merge train, and the assigned CEO does the same with the bridge tool `goblins_land`, giving the evidence it lands on.
+Goblins refuses, with 409 and the reason, a task that is not `ready`, whose worktree is gone, that has already landed, whose verification receipt is stale, or that has a required check that has not passed: on the plan stage and on every stage from the last verification on, each check must be `passed`, so a plan that wrote no acceptance checks keeps a Standard task from landing.
+The Deep and Critical tiers, and a task with no recorded tier, are refused until the merge train and the owner's approval land them.
+While Away is on, the CEO's landing records its decision, with the subject `{kind: "landing", task_id}` and its evidence, in the same transaction as the entry; `goblins_away_decide` refuses that subject, so no other path decides a landing.
+An unreadable Away switch refuses every landing.
+The landing id is the entry's id: repeating the same call returns the same entry, and an id that already lands another task is refused.
+Each controller tick starts the first queued entry of a project when the project has no active entry, and drives it one step: commit the verified fingerprint on the branch `goblins/<task id>`, run the task's gate again on the new head, ship a pull request that is not a draft, merge it with the exact head, and read the merge status while a merge queue holds it.
+Every step uses an operation id made from the entry id (`<id>-commit`, `<id>-verify`, `<id>-ship`, `<id>-merge`), so a restart repeats a lookup and never a push or a merge.
+A step that reports an unconfirmed outcome makes the entry `uncertain`; it keeps its project's train stopped and is never retried until the owner inspects it and removes it with `POST /v2/merge-train/{id}/remove`.
+A failed step makes the entry `failed` and frees the train; the task keeps its work and can be landed again with a new landing id.
+A head the owner has not approved parks the entry as `awaiting_owner` and frees the train.
+A landed task's worktree is cleaned up on a later tick while Away is off, once, and the entry ends as `cleaned_up` with any cleanup note.
+`GET /v2/merge-train/{id}` returns the entry, and every entry that lands, fails, parks, becomes uncertain or is removed wakes the CEO once.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
 The stage kinds are `plan`, `implement`, `verify`, `repair`, `review`, `product_test`, `security_review` and `adversarial_test`.
 A task created before checking tiers answers with a `null` tier and a `tier_note` saying that no tier was recorded.
