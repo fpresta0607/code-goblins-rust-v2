@@ -1,0 +1,259 @@
+#![cfg(unix)]
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use goblins_core::{
+    controller::write_json, resources::ResourcePolicy, session::SessionService, state::now_ms,
+    workflow::WorkflowService,
+};
+use goblinsd::{
+    application::Application,
+    control::{ConnectionInfo, Control, router},
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    net::SocketAddr,
+    os::unix::fs::PermissionsExt,
+    sync::{Arc, atomic::AtomicBool},
+};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
+const OWNER_TOKEN: &str = "storage-owner-token";
+const CONTRACT_KINDS: [&str; 6] = [
+    "worktrees",
+    "build_caches",
+    "package_stores",
+    "agents",
+    "logs",
+    "history",
+];
+
+struct Fixture {
+    _root: TempDir,
+    application: Arc<Application>,
+    app: Router,
+    address: SocketAddr,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let tools = root.path().join("tools");
+        fs::create_dir(&tools).unwrap();
+        fs::write(tools.join("hc"), PEER.replace("\r\n", "\n")).unwrap();
+        fs::set_permissions(tools.join("hc"), fs::Permissions::from_mode(0o700)).unwrap();
+        let service = SessionService::open(
+            &root.path().join("state"),
+            &tools.join("hc"),
+            "goblins-storage-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(64 * 1024 * 1024),
+                cpu_slot_budget: Some(1),
+                max_concurrent_jobs: 1,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 60_000,
+            },
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let application = Application::open(
+            service.clone(),
+            std::env::current_exe().unwrap(),
+            format!("http://{address}"),
+        )
+        .await
+        .unwrap();
+        let connection = ConnectionInfo {
+            protocol_version: 1,
+            address,
+            instance: OWNER_TOKEN.into(),
+            pid: std::process::id(),
+        };
+        write_json(&root.path().join("state/connection.json"), &connection).unwrap();
+        let app = router(Control {
+            app: application.clone(),
+            sessions: service.clone(),
+            workflows: WorkflowService::open(service.clone()).await.unwrap(),
+            connection,
+            stopping: Arc::new(AtomicBool::new(false)),
+            ui_dist: None,
+        });
+        Self {
+            _root: root,
+            application,
+            app,
+            address,
+        }
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        token: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Host", self.address.to_string())
+            .header("Origin", format!("http://{}", self.address))
+            .header("Content-Type", "application/json");
+        if let Some(token) = token {
+            request = request.header("X-Goblins-Token", token);
+        }
+        let request = request
+            .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})),
+        )
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.send(method, path, body, Some(OWNER_TOKEN)).await
+    }
+
+    async fn measured(&self) {
+        self.application.storage.tick(now_ms()).await.unwrap();
+    }
+}
+
+fn assert_web_contract(report: &Value) {
+    let kinds = report["kinds"].as_array().unwrap();
+    let names: Vec<&str> = kinds
+        .iter()
+        .map(|entry| entry["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, CONTRACT_KINDS, "{report}");
+    for entry in kinds {
+        assert!(entry["bytes"].is_u64(), "{entry}");
+        assert!(entry["is_regenerable"].is_boolean(), "{entry}");
+    }
+    assert!(report["regenerable_limit_bytes"].as_u64().unwrap() > 0);
+    assert!(report["measured_at_ms"].is_u64(), "{report}");
+    assert!(report["reclaimable_bytes"].is_u64(), "{report}");
+}
+
+#[tokio::test]
+async fn the_storage_report_waits_for_the_first_walk_and_then_keeps_the_web_contract() {
+    let fixture = Fixture::new().await;
+
+    let (before, refused) = fixture.call("GET", "/v2/storage", None).await;
+    fixture.measured().await;
+    let (after, report) = fixture.call("GET", "/v2/storage", None).await;
+
+    assert_eq!(before, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("not been measured")
+    );
+    assert_eq!(after, StatusCode::OK, "{report}");
+    assert_web_contract(&report);
+    let history = &report["kinds"][5];
+    assert!(history["bytes"].as_u64().unwrap() > 0, "{report}");
+    assert_eq!(history["is_regenerable"], false);
+}
+
+#[tokio::test]
+async fn the_owner_sets_the_limit_and_a_limit_below_one_gigabyte_is_refused() {
+    let fixture = Fixture::new().await;
+    fixture.measured().await;
+
+    let (raised, report) = fixture
+        .call(
+            "POST",
+            "/v2/storage/limit",
+            Some(json!({"regenerable_limit_bytes": 50_000_000_000u64})),
+        )
+        .await;
+    let (tiny, refused) = fixture
+        .call(
+            "POST",
+            "/v2/storage/limit",
+            Some(json!({"regenerable_limit_bytes": 1})),
+        )
+        .await;
+    let (_, kept) = fixture.call("GET", "/v2/storage", None).await;
+
+    assert_eq!(raised, StatusCode::OK, "{report}");
+    assert_web_contract(&report);
+    assert_eq!(report["regenerable_limit_bytes"], 50_000_000_000u64);
+    assert_eq!(tiny, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(kept["regenerable_limit_bytes"], 50_000_000_000u64);
+}
+
+#[tokio::test]
+async fn retention_shows_the_policy_and_refuses_to_make_protected_work_removable() {
+    let fixture = Fixture::new().await;
+
+    let (read, policy) = fixture.call("GET", "/v2/storage/retention", None).await;
+    let (changed, longer) = fixture
+        .call(
+            "POST",
+            "/v2/storage/retention",
+            Some(json!({"operation_id": "keep-worktrees-longer", "kinds": [
+                {"kind": "worktrees", "keep_days": 10, "keep_count": 0, "action": "delete"}
+            ]})),
+        )
+        .await;
+    let (protected, refused) = fixture
+        .call(
+            "POST",
+            "/v2/storage/retention",
+            Some(json!({"operation_id": "clear-unlanded", "kinds": [
+                {"kind": "unlanded_work", "keep_days": 1, "keep_count": 0, "action": "delete"}
+            ]})),
+        )
+        .await;
+
+    assert_eq!(read, StatusCode::OK, "{policy}");
+    assert_eq!(policy["tables"].as_array().unwrap().len(), 12);
+    assert_eq!(changed, StatusCode::OK, "{longer}");
+    let worktrees = longer["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == "worktrees")
+        .unwrap();
+    assert_eq!(worktrees["keep_days"], 10);
+    assert_eq!(worktrees["seed"]["keep_days"], 3);
+    assert_eq!(protected, StatusCode::BAD_REQUEST, "{refused}");
+}
+
+#[tokio::test]
+async fn storage_routes_refuse_a_caller_without_the_owner_token() {
+    let fixture = Fixture::new().await;
+    fixture.measured().await;
+
+    for (method, path, body) in [
+        ("GET", "/v2/storage", None),
+        (
+            "POST",
+            "/v2/storage/limit",
+            Some(json!({"regenerable_limit_bytes": 50_000_000_000u64})),
+        ),
+        ("GET", "/v2/storage/retention", None),
+    ] {
+        let (status, _) = fixture.send(method, path, body, None).await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+}

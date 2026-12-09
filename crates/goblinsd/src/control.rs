@@ -85,6 +85,7 @@ pub fn router(control: Control) -> Router {
         .merge(crate::api::routes())
         .merge(crate::away_api::routes())
         .merge(crate::environment_api::routes())
+        .merge(crate::usage_api::routes())
         .fallback(static_file)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
         .layer(middleware::from_fn_with_state(control.clone(), guard))
