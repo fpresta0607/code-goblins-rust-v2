@@ -510,6 +510,46 @@ async fn a_quiet_pass_does_the_same_work_behind_ten_or_a_thousand_reported_items
     assert_eq!(long, short, "SQLite steps of one pass");
 }
 
+async fn steps_of_a_pass_behind_ceo_turns(turns: usize, is_wake_running: bool) -> u64 {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.sql()
+        .execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{turns})
+             INSERT INTO harness_turns(chat_id,id,ordinal,stored)
+             SELECT chat_id,'history-'||i,ordinal+i,json_set(stored,'$.record.id','history-'||i)
+             FROM harness_turns,n WHERE chat_id='{CEO}' AND id='start'"
+        ))
+        .unwrap();
+    f.tick().await;
+    if is_wake_running {
+        f.task("finished", "ready");
+        f.tick().await;
+        f.dispatch_wake().await;
+    }
+    assert_eq!(
+        f.wake.status().await.unwrap().pending_id.is_some(),
+        is_wake_running
+    );
+
+    let before = f.sessions.store.steps();
+    f.tick().await;
+    f.sessions.store.steps() - before
+}
+
+#[tokio::test]
+async fn a_pass_reads_the_open_ceo_turns_and_not_the_finished_ones() {
+    for is_wake_running in [false, true] {
+        let short = steps_of_a_pass_behind_ceo_turns(10, is_wake_running).await;
+        let long = steps_of_a_pass_behind_ceo_turns(900, is_wake_running).await;
+
+        assert_eq!(
+            long, short,
+            "SQLite steps of one pass behind 10 and 900 finished CEO turns, a wake running: {is_wake_running}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_wake_reports_state_names_its_tools_and_claims_no_authority() {
     let f = Fixture::started().await;

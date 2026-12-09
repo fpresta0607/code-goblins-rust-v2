@@ -52,7 +52,11 @@ fn unsupported_future_schema_is_not_migrated_backwards() {
     connection.pragma_update(None, "user_version", 999).unwrap();
     assert!(matches!(
         StateStore::open(&path),
-        Err(StateError::UnsupportedSchema(999))
+        Err(StateError::NewerSchema {
+            module: "sessions",
+            recorded: 999,
+            ..
+        })
     ));
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))

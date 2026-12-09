@@ -1,6 +1,21 @@
-use crate::state::{Result, StateError, StateStore};
+use crate::state::{Result, Schema, StateError, StateStore};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "portfolio",
+    migrations: &["CREATE TABLE IF NOT EXISTS portfolio_ceo_v1 (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                project_id TEXT NOT NULL REFERENCES projects_v1(id),
+                chat_id TEXT NOT NULL REFERENCES harness_chats(id)
+            );
+            CREATE TABLE IF NOT EXISTS portfolio_ceo_history_v1 (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                replaced_at_ms INTEGER NOT NULL
+            );"],
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -21,24 +36,6 @@ fn forget_goblin_name(db: &rusqlite::Connection, chat_id: &str) -> rusqlite::Res
 
 impl Portfolio {
     pub async fn open(store: StateStore) -> Result<Self> {
-        store
-            .call(|db, _| {
-                db.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS portfolio_ceo_v1 (
-                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                project_id TEXT NOT NULL REFERENCES projects_v1(id),
-                chat_id TEXT NOT NULL REFERENCES harness_chats(id)
-            );
-            CREATE TABLE IF NOT EXISTS portfolio_ceo_history_v1 (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                project_id TEXT NOT NULL,
-                chat_id TEXT NOT NULL,
-                replaced_at_ms INTEGER NOT NULL
-            );",
-                )?;
-                Ok(())
-            })
-            .await?;
         Ok(Self(store))
     }
 

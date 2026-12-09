@@ -9,13 +9,40 @@ use crate::{
     away::{Record, Stretch, Switch, SwitchLogEntry, Switcher},
     harness::{ChatService, TurnRequest},
     portfolio::CeoBinding,
-    state::{Result as StateResult, StateError, StateStore},
+    state::{Result as StateResult, Schema, StateError, StateStore},
 };
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "ceo_wake",
+    migrations: &["CREATE TABLE IF NOT EXISTS ceo_wake_v1(
+                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                        observation_seq INTEGER NOT NULL, message_seq INTEGER NOT NULL,
+                        resolution_seq INTEGER NOT NULL,
+                        pending TEXT CHECK(pending IS NULL OR json_valid(pending)),
+                        last_error TEXT);
+                    CREATE TABLE IF NOT EXISTS ceo_wake_questions_v1(
+                        project_id TEXT NOT NULL, question_id TEXT NOT NULL,
+                        request_id TEXT NOT NULL,
+                        is_settled INTEGER NOT NULL DEFAULT 0 CHECK(is_settled IN (0,1)),
+                        PRIMARY KEY(project_id,question_id));
+                    CREATE TABLE IF NOT EXISTS ceo_wake_cursors_v1(
+                        source TEXT PRIMARY KEY CHECK(source IN ('stall','worker_question')),
+                        seq INTEGER NOT NULL);
+                    CREATE TABLE IF NOT EXISTS ceo_wake_worker_questions_v1(
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+                        project_id TEXT NOT NULL, question_id TEXT NOT NULL,
+                        UNIQUE(project_id,question_id));
+                    CREATE INDEX IF NOT EXISTS ceo_wake_open_questions_v1
+                        ON ceo_wake_questions_v1(project_id,question_id) WHERE is_settled=0;
+                    CREATE TABLE IF NOT EXISTS ceo_wake_away_v1(
+                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                        switch_seq INTEGER NOT NULL, change_seq INTEGER NOT NULL);"],
+};
 
 pub const WAKE_ID_PREFIX: &str = "ceo-wake-";
 pub const CEO_STARTUP_TURN_ID: &str = "ceo-startup-v1";
@@ -60,6 +87,7 @@ pub struct WakeStatus {
     pub last_error: Option<String>,
 }
 
+#[derive(PartialEq)]
 struct Cursor {
     observation_seq: i64,
     message_seq: i64,
@@ -131,36 +159,6 @@ pub struct CeoWake(StateStore);
 
 impl CeoWake {
     pub async fn open(store: StateStore) -> StateResult<Self> {
-        store
-            .call(|db, _| {
-                db.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS ceo_wake_v1(
-                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                        observation_seq INTEGER NOT NULL, message_seq INTEGER NOT NULL,
-                        resolution_seq INTEGER NOT NULL,
-                        pending TEXT CHECK(pending IS NULL OR json_valid(pending)),
-                        last_error TEXT);
-                    CREATE TABLE IF NOT EXISTS ceo_wake_questions_v1(
-                        project_id TEXT NOT NULL, question_id TEXT NOT NULL,
-                        request_id TEXT NOT NULL,
-                        is_settled INTEGER NOT NULL DEFAULT 0 CHECK(is_settled IN (0,1)),
-                        PRIMARY KEY(project_id,question_id));
-                    CREATE TABLE IF NOT EXISTS ceo_wake_cursors_v1(
-                        source TEXT PRIMARY KEY CHECK(source IN ('stall','worker_question')),
-                        seq INTEGER NOT NULL);
-                    CREATE TABLE IF NOT EXISTS ceo_wake_worker_questions_v1(
-                        seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
-                        project_id TEXT NOT NULL, question_id TEXT NOT NULL,
-                        UNIQUE(project_id,question_id));
-                    CREATE INDEX IF NOT EXISTS ceo_wake_open_questions_v1
-                        ON ceo_wake_questions_v1(project_id,question_id) WHERE is_settled=0;
-                    CREATE TABLE IF NOT EXISTS ceo_wake_away_v1(
-                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                        switch_seq INTEGER NOT NULL, change_seq INTEGER NOT NULL);",
-                )?;
-                crate::away::create_schema(db)
-            })
-            .await?;
         Ok(Self(store))
     }
 
@@ -236,7 +234,7 @@ impl CeoWake {
         if let Some(mut wake) = pending {
             if !wake.is_enqueued {
                 if let Some(ceo) = ceo.filter(|ceo| ceo.chat_id != wake.chat_id) {
-                    if chats.status(&ceo.chat_id).await?.turns.is_empty() {
+                    if !chats.has_turns(&ceo.chat_id).await? {
                         return Ok(());
                     }
                     wake.chat_id = ceo.chat_id.clone();
@@ -253,13 +251,7 @@ impl CeoWake {
                 }
                 return self.deliver(chats, wake).await;
             }
-            let chat = chats.status(&wake.chat_id).await?;
-            let is_outstanding = chat.message_queue.iter().any(|m| m.id == wake.id)
-                || chat
-                    .turns
-                    .iter()
-                    .any(|turn| turn.id == wake.id && !turn.state.is_terminal());
-            if is_outstanding {
+            if chats.is_open(&wake.chat_id, &wake.id).await? {
                 return Ok(());
             }
             self.0
@@ -272,7 +264,7 @@ impl CeoWake {
         let Some(ceo) = ceo else {
             return Ok(());
         };
-        if chats.status(&ceo.chat_id).await?.turns.is_empty() {
+        if !chats.has_turns(&ceo.chat_id).await? {
             return Ok(());
         }
         let started_chat = ceo.chat_id.clone();
@@ -455,6 +447,9 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             is_enqueued: false,
         })
     };
+    if from == to && wake.is_none() {
+        return Ok(None);
+    }
     tx.execute(
         "UPDATE ceo_wake_v1 SET observation_seq=?1,message_seq=?2,resolution_seq=?3,pending=?4 WHERE singleton=1",
         params![

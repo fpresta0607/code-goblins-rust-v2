@@ -4,6 +4,7 @@ use crate::{
     projects::{ProjectService, bounded_text},
     redis_cache::Redis,
     repository_index::{MAX_HITS, RepositoryHit, RepositorySearch, head},
+    state::Schema,
 };
 use anyhow::{Context, Result, ensure};
 use redis::Value as RedisValue;
@@ -22,7 +23,9 @@ const SEMANTIC_RESERVE: usize = 5;
 static REBUILDS: Semaphore = Semaphore::const_new(1);
 static SEARCHES: Semaphore = Semaphore::const_new(4);
 
-pub(crate) const SCHEMA: &str = "
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "semantic_index",
+    migrations: &["
 CREATE TABLE IF NOT EXISTS semantic_namespace_v1(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), namespace TEXT NOT NULL
 );
@@ -37,7 +40,8 @@ CREATE TABLE IF NOT EXISTS semantic_chunks_v1(
     chunk_id TEXT NOT NULL, path TEXT NOT NULL, excerpt TEXT NOT NULL,
     PRIMARY KEY(project_id,chunk_id)
 );
-";
+"],
+};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SemanticIndex {
