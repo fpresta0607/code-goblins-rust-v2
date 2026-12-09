@@ -1,4 +1,5 @@
 mod catalog;
+mod control;
 mod outcome;
 mod reason;
 mod route;
@@ -8,6 +9,7 @@ mod wire;
 pub use catalog::{
     CatalogModel, CatalogProvider, Ceiling, ModelCatalog, Protocol, is_allowed_address,
 };
+pub use control::{Card, CardChanges, Switching, call_tool, is_tool, tool_definitions};
 pub use outcome::Outcome;
 pub use reason::ReasonCode;
 pub use route::{Need, QuestRoute, RaisedBy, RouteFacts, StageRoute, TierRaiseView, quest_route};
@@ -108,6 +110,21 @@ pub(crate) const SCHEMA: Schema = Schema {
                 ELSE 'invalid_reply' END
         FROM routing_decisions_v1;
         DROP TABLE routing_decisions_v1;",
+        "CREATE TABLE decision_cards_v1(
+            id TEXT PRIMARY KEY,
+            created_at_ms INTEGER NOT NULL,
+            settings_revision INTEGER NOT NULL,
+            digest TEXT NOT NULL,
+            text TEXT NOT NULL,
+            changes TEXT NOT NULL CHECK(json_valid(changes)),
+            state TEXT NOT NULL CHECK(state IN ('pending','applied','declined','stale')),
+            settled_at_ms INTEGER);
+        CREATE INDEX decision_cards_pending ON decision_cards_v1(state,created_at_ms);
+        CREATE TABLE decision_switches_v1(
+            chat_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            at_ms INTEGER NOT NULL,
+            PRIMARY KEY(chat_id,turn_id));",
     ],
 };
 
@@ -481,6 +498,43 @@ fn write_settings(db: &Connection, settings: &Settings) -> rusqlite::Result<()> 
     Ok(())
 }
 
+fn replace_grants(
+    db: &Connection,
+    wanted: &BTreeSet<String>,
+    now: i64,
+    granted_by: &str,
+) -> crate::state::Result<()> {
+    for id in wanted {
+        let is_registered: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects_v1 WHERE id=?1 AND id NOT IN (SELECT project_id FROM project_archives_v1))",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !is_registered {
+            return Err(StateError::InvalidInput(format!(
+                "{id} is not a registered project"
+            )));
+        }
+    }
+    let held: Vec<String> = db
+        .prepare("SELECT project_id FROM decision_disclosure_v1")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in held.iter().filter(|id| !wanted.contains(*id)) {
+        db.execute(
+            "DELETE FROM decision_disclosure_v1 WHERE project_id=?1",
+            [id],
+        )?;
+    }
+    for id in wanted.iter().filter(|id| !held.contains(*id)) {
+        db.execute(
+            "INSERT INTO decision_disclosure_v1(project_id,granted_at_ms,granted_by) VALUES(?1,?2,?3)",
+            params![id, now, granted_by],
+        )?;
+    }
+    Ok(())
+}
+
 fn read_ceiling(db: &Connection) -> rusqlite::Result<Option<Ceiling>> {
     db.query_row(
         "SELECT per_million,currency FROM price_ceiling_v1 WHERE id=1",
@@ -817,35 +871,8 @@ impl DecisionService {
                 if current.revision != revision {
                     return Err(stale(revision));
                 }
-                for id in &wanted {
-                    let is_registered: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM projects_v1 WHERE id=?1 AND id NOT IN (SELECT project_id FROM project_archives_v1))",
-                        [id],
-                        |row| row.get(0),
-                    )?;
-                    if !is_registered {
-                        return Err(StateError::InvalidInput(format!(
-                            "{id} is not a registered project"
-                        )));
-                    }
-                }
                 let now = clock.now_ms();
-                let held: Vec<String> = tx
-                    .prepare("SELECT project_id FROM decision_disclosure_v1")?
-                    .query_map([], |row| row.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-                for id in held.iter().filter(|id| !wanted.contains(*id)) {
-                    tx.execute(
-                        "DELETE FROM decision_disclosure_v1 WHERE project_id=?1",
-                        [id],
-                    )?;
-                }
-                for id in wanted.iter().filter(|id| !held.contains(*id)) {
-                    tx.execute(
-                        "INSERT INTO decision_disclosure_v1(project_id,granted_at_ms,granted_by) VALUES(?1,?2,?3)",
-                        params![id, now, granted_by],
-                    )?;
-                }
+                replace_grants(&tx, &wanted, now, granted_by)?;
                 current.revision += 1;
                 current.changed_at_ms = now;
                 current.changed_by = by;

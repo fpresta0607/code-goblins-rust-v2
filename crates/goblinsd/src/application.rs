@@ -72,7 +72,7 @@ pub struct Application {
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
-    pub decision_model: DecisionService,
+    pub decision_model: Arc<DecisionService>,
 }
 
 pub(crate) struct TerminalTicket {
@@ -392,7 +392,9 @@ impl Application {
         let portfolio_queue =
             goblins_core::portfolio_queue::PortfolioQueue::open(sessions.store.clone()).await?;
         let dispatch_policy_path = sessions.state_dir.join("dispatch-policy.json");
-        let decision_model = DecisionService::open(sessions.store.clone(), secret_store).await?;
+        let decision_model =
+            Arc::new(DecisionService::open(sessions.store.clone(), secret_store).await?);
+        bridge.attach_decision_model(decision_model.clone())?;
         let tasks = TaskService::open(
             sessions.clone(),
             chats.clone(),
@@ -636,6 +638,10 @@ impl Application {
                 None,
             ))
         }
+    }
+
+    pub fn dispatch_policy(&self) -> Result<Option<DispatchPolicy>> {
+        DispatchPolicy::load(&self.dispatch_policy_path)
     }
 
     pub fn account_quota_status(

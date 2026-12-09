@@ -335,10 +335,15 @@ async fn old_decisions_migrate() {
     let store = StateStore::open(&path).unwrap();
     store
         .call(|db, _| {
-            db.execute_batch(
-                "DROP TABLE decision_settings_v1; DROP TABLE decision_disclosure_v1; DROP TABLE price_ceiling_v1;
-                 DROP TABLE decision_calls_v1; DROP TABLE decision_notices_v1;",
-            )?;
+            let later: Vec<String> = db
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'decision%' OR name='price_ceiling_v1')",
+                )?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for table in later {
+                db.execute_batch(&format!("DROP TABLE {table}"))?;
+            }
             db.execute_batch(SCHEMA.migrations[0])?;
             db.execute_batch(
                 "INSERT INTO routing_decisions_v1 VALUES
@@ -1085,4 +1090,248 @@ async fn a_task_is_routed_by_its_rules_class_with_the_model_off() {
     assert_eq!(decision.reason, ReasonCode::Off);
     assert_eq!(decision.class, Some(TaskClass::Debug));
     assert_eq!(decision.rules_class, Some(TaskClass::Debug));
+}
+
+async fn with_ceo(fixture: &Fixture, turns: &[(&str, &str)]) {
+    let turns: Vec<(String, String)> = turns
+        .iter()
+        .map(|(id, text)| ((*id).to_owned(), (*text).to_owned()))
+        .collect();
+    fixture
+        .store
+        .call(move |db, _| {
+            db.execute("INSERT INTO harness_chats(id,stored) VALUES('ceo','{}')", [])?;
+            db.execute(
+                "INSERT INTO portfolio_ceo_v1(singleton,project_id,chat_id) VALUES(1,'atlas','ceo')",
+                [],
+            )?;
+            for (ordinal, (id, text)) in turns.iter().enumerate() {
+                db.execute(
+                    "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('ceo',?1,?2,?3)",
+                    params![id, ordinal as i64, json!({"record": {"text": text, "state": "completed", "updated_at_ms": ordinal}}).to_string()],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_ceo_turns_it_on_only_quoting_the_newest_owner_message() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    with_ceo(
+        &fixture,
+        &[
+            ("owner-1", "Turn the decision model on please."),
+            ("owner-2", "Also keep the cap low."),
+            ("ceo-wake-1", "Turn the decision model on please."),
+        ],
+    )
+    .await;
+    let switch = |args: Value| call_tool(&fixture.service, "goblins_decision_model_switch", args);
+
+    let older =
+        switch(json!({"on": true, "owner_words": "Turn the decision model on please."})).await;
+    let unquoted = switch(json!({"on": true})).await;
+    let newest = switch(json!({"on": true, "owner_words": "Also  keep the cap   low."}))
+        .await
+        .unwrap();
+    switch(json!({"on": false})).await.unwrap();
+    let replayed = switch(json!({"on": true, "owner_words": "Also keep the cap low."})).await;
+    let settings = fixture.service.settings().await.unwrap();
+
+    assert!(older.is_err());
+    assert!(unquoted.is_err());
+    assert_eq!(newest["enabled"], json!(true));
+    assert!(replayed.is_err());
+    assert!(!settings.enabled);
+    assert_eq!(settings.changed_by, ChangedBy::CeoAtOwnersMessage);
+    assert_eq!(
+        settings.address.as_deref(),
+        Some("https://p.example.test/v1")
+    );
+}
+
+#[tokio::test]
+async fn the_ceo_may_always_turn_it_off() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    fixture.turn_on(None).await;
+    with_ceo(&fixture, &[]).await;
+    crate::away::Away::open(fixture.store.clone())
+        .await
+        .unwrap()
+        .turn_on(crate::away::Requester::OwnerApi)
+        .await
+        .unwrap();
+
+    let off = call_tool(
+        &fixture.service,
+        "goblins_decision_model_switch",
+        json!({"on": false}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(off["enabled"], json!(false));
+    assert!(!fixture.service.settings().await.unwrap().enabled);
+}
+
+#[tokio::test]
+async fn only_the_owner_changes_cap_model_or_projects() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    let before = fixture.turn_on(None).await;
+    with_ceo(&fixture, &[("owner-1", "Turn it on.")]).await;
+
+    let widened = [
+        (
+            "goblins_decision_model_switch",
+            json!({"on": true, "owner_words": "Turn it on.", "daily_cap": 1000}),
+        ),
+        (
+            "goblins_decision_model_switch",
+            json!({"on": false, "model_id": "dear"}),
+        ),
+        (
+            "goblins_decision_model_switch",
+            json!({"on": false, "project_ids": ["vault"]}),
+        ),
+        ("goblins_decision_model", json!({"daily_cap": 1000})),
+        ("goblins_decision_model_set", json!({"daily_cap": 1000})),
+        (
+            "goblins_decision_model_propose",
+            json!({"project_ids": ["vault"], "ceiling": 9}),
+        ),
+    ];
+    let mut refused = Vec::new();
+    for (tool, args) in widened {
+        refused.push(call_tool(&fixture.service, tool, args).await.is_err());
+    }
+    let proposed = call_tool(
+        &fixture.service,
+        "goblins_decision_model_propose",
+        json!({"model_id": "dear", "daily_cap": 999, "project_ids": ["vault"]}),
+    )
+    .await
+    .unwrap();
+    let after = fixture.service.settings().await.unwrap();
+    let granted: Vec<String> = fixture
+        .service
+        .view()
+        .await
+        .unwrap()
+        .projects
+        .into_iter()
+        .filter(|project| project.may_send)
+        .map(|project| project.id)
+        .collect();
+
+    assert_eq!(refused, [true; 6]);
+    assert_eq!(proposed["status"], json!("owner_review_required"));
+    assert_eq!(
+        (after.revision, after.daily_cap, after.model_id),
+        (before.revision, before.daily_cap, None)
+    );
+    assert_eq!(granted, ["atlas"]);
+    let names: Vec<&str> = tool_definitions()
+        .iter()
+        .map(|(name, _, _, _)| *name)
+        .collect();
+    assert!(
+        names
+            .iter()
+            .all(|name| name.starts_with("goblins_decision_model") || *name == "goblins_triage")
+    );
+}
+
+#[tokio::test]
+async fn a_card_applies_exactly_what_it_showed() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    fixture.turn_on(None).await;
+    let card = fixture
+        .service
+        .propose_card(CardChanges {
+            model_id: Some("dear".into()),
+            daily_cap: Some(50),
+            project_ids: vec!["vault".into()],
+        })
+        .await
+        .unwrap();
+
+    let wrong = fixture
+        .service
+        .settle_card(&card.id, "not the digest", true)
+        .await;
+    let untouched = fixture.service.settings().await.unwrap();
+    let applied = fixture
+        .service
+        .settle_card(&card.id, &card.digest, true)
+        .await
+        .unwrap();
+    let again = fixture
+        .service
+        .settle_card(&card.id, &card.digest, true)
+        .await;
+    let granted: Vec<String> = fixture
+        .service
+        .view()
+        .await
+        .unwrap()
+        .projects
+        .into_iter()
+        .filter(|project| project.may_send)
+        .map(|project| project.id)
+        .collect();
+    let second = fixture
+        .service
+        .propose_card(CardChanges {
+            model_id: None,
+            daily_cap: Some(70),
+            project_ids: vec!["atlas".into()],
+        })
+        .await
+        .unwrap();
+    fixture.service.set_ceiling(None).await.unwrap();
+    let stale = fixture
+        .service
+        .settle_card(&second.id, &second.digest, true)
+        .await;
+    let last = fixture.service.settings().await.unwrap();
+
+    assert!(card.text.contains("Dear") && card.text.contains("50") && card.text.contains("Vault"));
+    assert!(wrong.is_err());
+    assert_eq!((untouched.model_id, untouched.daily_cap), (None, 10));
+    assert_eq!(applied.model_id.as_deref(), Some("dear"));
+    assert!(applied.model_is_owner_choice);
+    assert_eq!(applied.daily_cap, 50);
+    assert_eq!(applied.changed_by, ChangedBy::OwnerCard);
+    assert!(again.is_err());
+    assert_eq!(granted, ["vault"]);
+    assert!(stale.is_err());
+    assert_eq!(last.daily_cap, 50);
+    assert!(fixture.service.cards().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn no_card_while_away() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    fixture.turn_on(None).await;
+    crate::away::Away::open(fixture.store.clone())
+        .await
+        .unwrap()
+        .turn_on(crate::away::Requester::OwnerApi)
+        .await
+        .unwrap();
+
+    let refused = fixture
+        .service
+        .propose_card(CardChanges {
+            model_id: None,
+            daily_cap: Some(20),
+            project_ids: vec![],
+        })
+        .await;
+
+    assert!(refused.is_err());
+    assert!(fixture.service.cards().await.unwrap().is_empty());
 }

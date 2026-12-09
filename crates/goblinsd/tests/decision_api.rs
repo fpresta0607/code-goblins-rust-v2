@@ -1,0 +1,225 @@
+#![cfg(unix)]
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use goblins_core::{
+    agents::AgentConfig, controller::write_json, resources::ResourcePolicy, secrets::StoreChoice,
+    session::SessionService, workflow::WorkflowService,
+};
+use goblinsd::{
+    application::Application,
+    control::{ConnectionInfo, Control, router},
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    net::SocketAddr,
+    os::unix::fs::PermissionsExt,
+    sync::{Arc, atomic::AtomicBool},
+};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
+const OWNER_TOKEN: &str = "decision-owner-token";
+
+struct Fixture {
+    _root: TempDir,
+    app: Router,
+    address: SocketAddr,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let tools = root.path().join("tools");
+        fs::create_dir(&tools).unwrap();
+        fs::write(tools.join("hc"), PEER.replace("\r\n", "\n")).unwrap();
+        fs::set_permissions(tools.join("hc"), fs::Permissions::from_mode(0o700)).unwrap();
+        let service = SessionService::open(
+            &root.path().join("state"),
+            &tools.join("hc"),
+            "goblins-decision-test",
+            ResourcePolicy {
+                host_memory_reserve_bytes: 0,
+                host_memory_reserve_percent: 0,
+                memory_budget_bytes: Some(64 * 1024 * 1024),
+                cpu_slot_budget: Some(1),
+                max_concurrent_jobs: 1,
+                disk_floor_bytes: 0,
+                max_snapshot_age_ms: 60_000,
+            },
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let application = Application::open_with_agents(
+            service.clone(),
+            std::env::current_exe().unwrap(),
+            format!("http://{address}"),
+            AgentConfig::default(),
+            StoreChoice::File {
+                directory: root.path().join("secrets"),
+            },
+        )
+        .await
+        .unwrap();
+        let connection = ConnectionInfo {
+            protocol_version: 1,
+            address,
+            instance: OWNER_TOKEN.into(),
+            pid: std::process::id(),
+        };
+        write_json(&root.path().join("state/connection.json"), &connection).unwrap();
+        let app = router(Control {
+            app: application,
+            sessions: service.clone(),
+            workflows: WorkflowService::open(service).await.unwrap(),
+            connection,
+            stopping: Arc::new(AtomicBool::new(false)),
+            ui_dist: None,
+        });
+        Self {
+            _root: root,
+            app,
+            address,
+        }
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        token: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Host", self.address.to_string())
+            .header("Origin", format!("http://{}", self.address))
+            .header("Content-Type", "application/json");
+        if let Some(token) = token {
+            request = request.header("X-Goblins-Token", token);
+        }
+        let request = request
+            .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})),
+        )
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.send(method, path, body, Some(OWNER_TOKEN)).await
+    }
+}
+
+#[tokio::test]
+async fn the_owner_reads_and_changes_the_decision_model_and_a_stale_change_is_refused() {
+    let fixture = Fixture::new().await;
+
+    let (read, view) = fixture.call("GET", "/v2/decision-model", None).await;
+    let revision = view["decision_model"]["revision"].as_i64().unwrap();
+    let change = |revision: i64| {
+        json!({
+            "revision": revision, "enabled": false, "provider_id": null, "model_id": null,
+            "daily_cap": 50, "confidence_floor": 0.9, "uses": {"kind": true, "triage": false},
+            "lane_may_go_down": false
+        })
+    };
+    let (changed, after) = fixture
+        .call("POST", "/v2/decision-model", Some(change(revision)))
+        .await;
+    let (stale, _) = fixture
+        .call("POST", "/v2/decision-model", Some(change(revision)))
+        .await;
+    let (widened, _) = fixture
+        .call(
+            "POST",
+            "/v2/decision-model",
+            Some(json!({"revision": revision + 1, "daily_cap": 5000})),
+        )
+        .await;
+    let (anonymous, _) = fixture
+        .send(
+            "POST",
+            "/v2/decision-model",
+            Some(change(revision + 1)),
+            None,
+        )
+        .await;
+    let (decisions, listed) = fixture
+        .call("GET", "/v2/decision-model/decisions?limit=5", None)
+        .await;
+
+    assert_eq!(read, StatusCode::OK);
+    assert_eq!(view["decision_model"]["state"], json!("off"));
+    assert_eq!(changed, StatusCode::OK);
+    assert_eq!(after["decision_model"]["daily_cap"], json!(50));
+    assert_eq!(after["decision_model"]["lane_may_go_down"], json!(false));
+    assert_eq!(stale, StatusCode::BAD_REQUEST);
+    assert_eq!(widened.as_u16() / 100, 4);
+    assert_eq!(anonymous.as_u16() / 100, 4);
+    assert_eq!(decisions, StatusCode::OK);
+    assert_eq!(listed["decisions"], json!([]));
+}
+
+#[tokio::test]
+async fn the_ceiling_cards_and_routes_answer_and_refuse_what_is_not_there() {
+    let fixture = Fixture::new().await;
+
+    let (set, view) = fixture
+        .call(
+            "POST",
+            "/v2/decision-model/ceiling",
+            Some(json!({"ceiling": {"per_million": 1.5, "currency": "USD"}})),
+        )
+        .await;
+    let (negative, _) = fixture
+        .call(
+            "POST",
+            "/v2/decision-model/ceiling",
+            Some(json!({"ceiling": {"per_million": -1, "currency": "USD"}})),
+        )
+        .await;
+    let (cards, listed) = fixture.call("GET", "/v2/decision-model/cards", None).await;
+    let (missing_card, _) = fixture
+        .call(
+            "POST",
+            "/v2/decision-model/cards/none/apply",
+            Some(json!({"digest": "none"})),
+        )
+        .await;
+    let (unknown_project, _) = fixture
+        .call(
+            "POST",
+            "/v2/decision-model/projects",
+            Some(
+                json!({"revision": view["decision_model"]["revision"], "project_ids": ["nowhere"]}),
+            ),
+        )
+        .await;
+    let (missing_route, _) = fixture.call("GET", "/v2/tasks/none/route", None).await;
+
+    assert_eq!(set, StatusCode::OK);
+    assert_eq!(
+        view["decision_model"]["ceiling"],
+        json!({"per_million": 1.5, "currency": "USD"})
+    );
+    assert_eq!(negative, StatusCode::BAD_REQUEST);
+    assert_eq!(cards, StatusCode::OK);
+    assert_eq!(listed["cards"], json!([]));
+    assert_eq!(missing_card, StatusCode::BAD_REQUEST);
+    assert_eq!(unknown_project, StatusCode::BAD_REQUEST);
+    assert_eq!(missing_route.as_u16() / 100, 4);
+}
