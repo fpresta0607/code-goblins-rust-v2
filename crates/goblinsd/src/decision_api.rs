@@ -1,15 +1,42 @@
-use crate::control::{ApiResult, Control};
+use crate::control::{ApiError, Control};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
-use goblins_core::decision_model::{
-    Ceiling, ChangedBy, RouteFacts, ScoreItem, ScoreLimits, SettingsChange, Use, quest_route,
+use goblins_core::{
+    decision_model::{
+        Ceiling, ChangedBy, RouteFacts, ScoreItem, ScoreLimits, SettingsChange, Use, quest_route,
+    },
+    state::StateError,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+struct DecisionError(anyhow::Error);
+
+type DecisionResult<T> = Result<T, DecisionError>;
+
+impl<E: Into<anyhow::Error>> From<E> for DecisionError {
+    fn from(error: E) -> Self {
+        Self(error.into())
+    }
+}
+
+impl IntoResponse for DecisionError {
+    fn into_response(self) -> Response {
+        match self.0.downcast_ref::<StateError>() {
+            Some(StateError::InvalidInput(_)) | None => ApiError(self.0).into_response(),
+            Some(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": self.0.to_string() })),
+            )
+                .into_response(),
+        }
+    }
+}
 
 pub fn routes() -> Router<Control> {
     Router::new()
@@ -82,20 +109,20 @@ struct Pressing {
     digest: String,
 }
 
-async fn reply(c: &Control) -> ApiResult<Json<Value>> {
+async fn reply(c: &Control) -> DecisionResult<Json<Value>> {
     Ok(Json(
         json!({ "decision_model": c.app.decision_model.view().await? }),
     ))
 }
 
-async fn view(State(c): State<Control>) -> ApiResult<Json<Value>> {
+async fn view(State(c): State<Control>) -> DecisionResult<Json<Value>> {
     reply(&c).await
 }
 
 async fn change(
     State(c): State<Control>,
     Json(request): Json<SettingsChange>,
-) -> ApiResult<Json<Value>> {
+) -> DecisionResult<Json<Value>> {
     c.app
         .decision_model
         .change(request, ChangedBy::Owner)
@@ -106,7 +133,7 @@ async fn change(
 async fn projects(
     State(c): State<Control>,
     Json(request): Json<Granting>,
-) -> ApiResult<Json<Value>> {
+) -> DecisionResult<Json<Value>> {
     c.app
         .decision_model
         .grant(request.revision, request.project_ids, ChangedBy::Owner)
@@ -117,7 +144,7 @@ async fn projects(
 async fn confirm_address(
     State(c): State<Control>,
     Json(request): Json<Confirming>,
-) -> ApiResult<Json<Value>> {
+) -> DecisionResult<Json<Value>> {
     c.app
         .decision_model
         .confirm_address(request.revision)
@@ -128,7 +155,7 @@ async fn confirm_address(
 async fn ceiling(
     State(c): State<Control>,
     Json(request): Json<CeilingSetting>,
-) -> ApiResult<Json<Value>> {
+) -> DecisionResult<Json<Value>> {
     c.app
         .decision_model
         .set_ceiling(request.ceiling, request.revision)
@@ -139,13 +166,16 @@ async fn ceiling(
 async fn decisions(
     State(c): State<Control>,
     Query(query): Query<Listing>,
-) -> ApiResult<Json<Value>> {
+) -> DecisionResult<Json<Value>> {
     Ok(Json(
         json!({ "decisions": c.app.decision_model.decisions(query.limit).await? }),
     ))
 }
 
-async fn score(State(c): State<Control>, Json(request): Json<Scoring>) -> ApiResult<Json<Value>> {
+async fn score(
+    State(c): State<Control>,
+    Json(request): Json<Scoring>,
+) -> DecisionResult<Json<Value>> {
     let limits = ScoreLimits {
         budget_micros: request.budget_micros,
         worst_micros: request.worst_micros,
@@ -159,13 +189,13 @@ async fn score(State(c): State<Control>, Json(request): Json<Scoring>) -> ApiRes
 async fn v1_import(
     State(c): State<Control>,
     Json(request): Json<Importing>,
-) -> ApiResult<Json<Value>> {
+) -> DecisionResult<Json<Value>> {
     Ok(Json(json!({
         "import": c.app.import_v1_routing(&request.routing, !request.apply).await?
     })))
 }
 
-async fn cards(State(c): State<Control>) -> ApiResult<Json<Value>> {
+async fn cards(State(c): State<Control>) -> DecisionResult<Json<Value>> {
     Ok(Json(
         json!({ "cards": c.app.decision_model.cards().await? }),
     ))
@@ -175,7 +205,7 @@ async fn apply_card(
     State(c): State<Control>,
     Path(id): Path<String>,
     Json(request): Json<Pressing>,
-) -> ApiResult<Json<Value>> {
+) -> DecisionResult<Json<Value>> {
     c.app
         .decision_model
         .settle_card(&id, &request.digest, true)
@@ -187,7 +217,7 @@ async fn decline_card(
     State(c): State<Control>,
     Path(id): Path<String>,
     Json(request): Json<Pressing>,
-) -> ApiResult<Json<Value>> {
+) -> DecisionResult<Json<Value>> {
     c.app
         .decision_model
         .settle_card(&id, &request.digest, false)
@@ -198,7 +228,7 @@ async fn decline_card(
 async fn route(
     State(c): State<Control>,
     Path(id): Path<String>,
-) -> ApiResult<(StatusCode, Json<Value>)> {
+) -> DecisionResult<(StatusCode, Json<Value>)> {
     let task = c.app.tasks.get(&id).await?;
     let policy = c.app.dispatch_policy()?;
     let decision = c.app.decision_model.decision(Use::Kind, &id).await?;
@@ -219,4 +249,34 @@ async fn route(
             Json(json!({"error": "this task has no recorded route"})),
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_failure_is_a_server_error_and_a_refusal_a_bad_request() {
+        let broken_json = serde_json::from_str::<Value>("{").unwrap_err();
+        for (error, status) in [
+            (
+                anyhow::Error::from(StateError::Closed),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                anyhow::Error::from(StateError::Json(broken_json)),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                anyhow::Error::from(StateError::InvalidInput("stale".into())),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                anyhow::anyhow!("autonomous task does not exist"),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(DecisionError(error).into_response().status(), status);
+        }
+    }
 }

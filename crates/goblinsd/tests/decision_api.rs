@@ -287,3 +287,135 @@ async fn a_v1_routing_table_is_a_dry_run_until_applied_and_imports_once() {
     assert_eq!(again, StatusCode::OK);
     assert_eq!(repeated["import"]["routing_written"], json!(false));
 }
+
+#[tokio::test]
+async fn only_a_quest_without_a_recorded_route_answers_not_found() {
+    let fixture = Fixture::new().await;
+    let (_, read) = fixture.call("GET", "/v2/decision-model", None).await;
+    let revision = read["decision_model"]["revision"].as_i64().unwrap();
+    let settings = |revision: i64, daily_cap: u32| {
+        json!({
+            "revision": revision, "enabled": false, "provider_id": null, "model_id": null,
+            "daily_cap": daily_cap, "confidence_floor": 0.8, "uses": {"kind": true, "triage": false},
+            "lane_may_go_down": true
+        })
+    };
+    let item = |index: usize| json!({"id": format!("item-{index}"), "input": "Fix the crash.", "label": "debug"});
+    let scoring = |items: Vec<Value>| json!({"use": "kind", "items": items, "budget_micros": 10, "worst_micros": 1, "floor": 0.8});
+    let failures = [
+        (
+            "POST",
+            "/v2/decision-model".to_owned(),
+            Some(settings(revision - 1, 10)),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v2/decision-model".to_owned(),
+            Some(settings(revision, 5000)),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v2/decision-model".to_owned(),
+            Some(json!({"revision": revision})),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "POST",
+            "/v2/decision-model/projects".to_owned(),
+            Some(json!({"revision": revision, "project_ids": ["../elsewhere"]})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v2/decision-model/projects".to_owned(),
+            Some(json!({"revision": revision, "project_ids": ["unregistered"]})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v2/decision-model/address/confirm".to_owned(),
+            Some(json!({"revision": revision - 1})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v2/decision-model/ceiling".to_owned(),
+            Some(json!({"ceiling": null, "revision": revision - 1})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v2/decision-model/decisions?limit=0".to_owned(),
+            None,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v2/decision-model/decisions?limit=many".to_owned(),
+            None,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v2/decision-model/score".to_owned(),
+            Some(scoring(vec![item(0)])),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v2/decision-model/score".to_owned(),
+            Some(scoring((0..301).map(item).collect())),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v2/decision-model/v1-import".to_owned(),
+            Some(json!({"routing": []})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v2/decision-model/cards/unknown/apply".to_owned(),
+            Some(json!({"digest": "unknown"})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            "/v2/decision-model/cards/unknown/apply".to_owned(),
+            Some(json!({})),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "POST",
+            "/v2/decision-model/cards/unknown/decline".to_owned(),
+            Some(json!({"digest": "unknown"})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v2/tasks/unknown/route".to_owned(),
+            None,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v2/tasks/..%2Felsewhere/route".to_owned(),
+            None,
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+
+    for (method, path, body, expected) in failures {
+        let (status, reply) = fixture.call(method, &path, body).await;
+        assert_eq!(status, expected, "{method} {path}: {reply}");
+    }
+    let (listed, cards) = fixture.call("GET", "/v2/decision-model/cards", None).await;
+    let (anonymous, _) = fixture
+        .send("GET", "/v2/decision-model/cards", None, None)
+        .await;
+    assert_eq!(listed, StatusCode::OK, "{cards}");
+    assert_ne!(anonymous, StatusCode::NOT_FOUND);
+    assert_eq!(anonymous.as_u16() / 100, 4);
+}
