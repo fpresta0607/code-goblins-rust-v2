@@ -8,6 +8,7 @@ use axum::{
 use goblins_core::{
     controller::write_json,
     resources::ResourcePolicy,
+    rules::critical_merge_digest,
     session::SessionService,
     tasks::{TaskState, TaskStepKind, TaskStepRecord},
     workflow::WorkflowService,
@@ -520,6 +521,39 @@ impl Fixture {
             .path
     }
 
+    async fn verified_critical_head(&self) -> (String, Value, String) {
+        self.ok(
+            "POST",
+            "/v2/tasks",
+            json!({"id":"sign-in","project_id":"project","title":"Fix the sign-in","instruction":"Fix the sign-in check.",
+                "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},
+                "touches":["src/auth/login.rs"]}),
+        )
+        .await;
+        self.settle_stage("sign-in", TaskStepKind::Plan, "Change the sign-in check.")
+            .await;
+        self.settle_stage("sign-in", TaskStepKind::Implement, "Changed it.")
+            .await;
+        self.pass_gate("sign-in").await;
+        self.stage("sign-in", TaskStepKind::Review).await;
+        let task = self.application.tasks.get("sign-in").await.unwrap();
+        let gate_id = task.gate_id.unwrap();
+        let head = self
+            .application
+            .gates
+            .get(&task.worktree_project_id, &gate_id)
+            .await
+            .unwrap()
+            .head
+            .unwrap();
+        let sha256 = critical_merge_digest("project", "sign-in", &gate_id, &head);
+        (
+            format!("/v2/projects/{}/merge", task.worktree_project_id),
+            json!({"operation_id":"merge","ship_operation_id":"ship","gate_id":gate_id,"expected_head":head,"ready":true}),
+            sha256,
+        )
+    }
+
     fn capability(&self, chat_id: &str) -> String {
         let descriptor: Value = serde_json::from_slice(
             &fs::read(
@@ -772,6 +806,85 @@ async fn the_owner_records_a_rule_decision_once_however_often_it_is_sent() {
     assert_eq!(recorded["sha256"], digest.as_str());
     assert!(recorded["recorded_at_ms"].is_i64());
     assert_eq!(recorded, again);
+}
+
+#[tokio::test]
+async fn the_owners_decision_through_the_rules_route_lets_the_critical_head_past_the_stop() {
+    let f = Fixture::new().await;
+    let (merge, request, sha256) = f.verified_critical_head().await;
+    let (status, refused) = f.call("POST", &merge, Some(request.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+
+    let recorded = f
+        .ok(
+            "POST",
+            "/v2/projects/project/rules/decisions",
+            json!({ "sha256": sha256 }),
+        )
+        .await;
+    let (status, answer) = f.call("POST", &merge, Some(request)).await;
+
+    assert_eq!(recorded["decision"]["project_id"], "project");
+    assert_eq!(recorded["decision"]["sha256"], sha256.as_str());
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    assert_eq!(answer["error"], "delivery operation not found");
+}
+
+#[tokio::test]
+async fn a_critical_merge_decision_is_refused_to_anyone_but_the_owner() {
+    let f = Fixture::new().await;
+    let (merge, request, sha256) = f.verified_critical_head().await;
+    f.ok(
+        "POST",
+        "/v2/chats",
+        json!({"id":"goblin","project_id":"project","selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()}),
+    )
+    .await;
+    let bridge = Some((
+        "Authorization",
+        format!("Bearer {}", f.capability("goblin")),
+    ));
+    let decisions = "/v2/projects/project/rules/decisions";
+    let cases = [
+        (
+            decisions,
+            json!({ "sha256": sha256 }),
+            bridge.clone(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            decisions,
+            json!({ "sha256": sha256 }),
+            None,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "/v2/agent/tools/call",
+            json!({"name":"goblins_rules_decision","arguments":{"sha256":sha256}}),
+            bridge,
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+
+    for (path, body, credential, expected) in cases {
+        let (status, answer) = f.send("POST", path, Some(body), credential).await;
+        assert_eq!(status, expected, "{path}: {answer}");
+    }
+    let (status, refused) = f.call("POST", &merge, Some(request)).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("task sign-in is Critical"), "{error}");
+    assert!(error.contains(&sha256), "{error}");
+    assert!(
+        f.application
+            .tasks
+            .rule_decisions()
+            .approved("project")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

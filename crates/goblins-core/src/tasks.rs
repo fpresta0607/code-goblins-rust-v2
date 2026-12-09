@@ -209,6 +209,43 @@ pub(crate) struct WorktreeOwner {
     pub project_id: String,
 }
 
+pub(crate) struct CheckoutOwner {
+    pub task_id: String,
+    pub project_id: String,
+    pub checking: Option<TaskTier>,
+}
+
+pub(crate) fn checkout_owner(
+    db: &Connection,
+    project_id: &str,
+) -> crate::state::Result<Vec<CheckoutOwner>> {
+    let mut query = db.prepare(
+        "SELECT id,json_extract(stored,'$.record.project_id'),json_extract(stored,'$.record.checking') FROM autonomous_tasks_v1
+         WHERE json_extract(stored,'$.record.worktree_project_id')=?1
+            OR json_extract(stored,'$.record.worktree.path')=(SELECT cwd FROM projects_v1 WHERE id=?1)",
+    )?;
+    let rows = query
+        .query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(task_id, project_id, checking)| {
+            Ok(CheckoutOwner {
+                task_id,
+                project_id,
+                checking: checking
+                    .map(|text| serde_json::from_str(&text))
+                    .transpose()?,
+            })
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct HeldWork {
     pub task_id: String,
