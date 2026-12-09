@@ -151,7 +151,8 @@ impl Fixture {
             )
             .await;
         let catalog = fixture.call("GET", "/v2/catalog", None).await.1;
-        let profile = json!({"id":"fixture","label":"Fixture","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","review","mcp_tools"]});
+        let profile = json!({"id":"fixture","label":"Fixture","enabled":true,"vendor":"custom","protocol":"acp","executable":"/bin/echo",
+            "arguments":[{"kind":"literal","value":"--acp"}],"capabilities":["structured_chat","streaming","resume","coding","review","mcp_tools"]});
         fixture
             .ok(
                 "POST",
@@ -1477,4 +1478,77 @@ async fn a_quest_back_from_needing_attention_is_paired_again_and_wakes_the_ceo_o
         1,
         "{wakes:#?}"
     );
+}
+
+#[tokio::test]
+async fn edits_are_read_against_the_base_commit_resolved_at_creation() {
+    let f = Fixture::new().await;
+    let project = f.root.path().join("project");
+    f.create_task("quest-a", &["src"]).await;
+    fs::write(project.join("src/landed.rs"), "landed by another quest\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "another quest lands"]);
+
+    f.implement(
+        "quest-a",
+        |worktree| {
+            change_lines(&worktree.join("src/form.rs"), 2, 2, "committed");
+            git(worktree, &["commit", "-q", "-am", "the goblin commits"]);
+            change_lines(&worktree.join("src/form.rs"), 30, 30, "uncommitted");
+        },
+        &[],
+    )
+    .await;
+    let (_, edits) = f.call("GET", "/v2/tasks/quest-a/edits", None).await;
+
+    assert_eq!(
+        edits["files"],
+        json!([{"path":"src/form.rs","whole_file":false,"lines":[
+            {"first_line":2,"line_count":1},{"first_line":30,"line_count":1}
+        ]}])
+    );
+    assert_eq!(edits["is_incomplete"], false);
+}
+
+#[tokio::test]
+async fn a_follow_up_waiting_on_a_quest_that_is_cancelled_stops_and_says_why() {
+    let f = Fixture::new().await;
+    f.create_task("quest-a", &[]).await;
+    let plan = f.stage("quest-a", TaskStepKind::Plan).await;
+    f.launched_turn(
+        plan.chat_id.as_deref().unwrap(),
+        plan.turn_id.as_deref().unwrap(),
+    )
+    .await;
+    f.ok(
+        "POST",
+        "/v2/portfolio/plans",
+        json!({"id":"more","title":"More work","max_active":1,"nodes":[{"id":"follow-up","follows":"quest-a",
+            "task":{"project_id":"project","title":"More form work","instruction":"Also cover the empty form."}}]}),
+    )
+    .await;
+    for _ in 0..2 {
+        f.tick().await;
+    }
+    let waiting = by_id(&f.plan_nodes("more").await, "follow-up").clone();
+
+    f.ok("POST", "/v2/tasks/quest-a/cancel", json!({})).await;
+    f.tick_until("quest-a", TaskState::Cancelled).await;
+    for _ in 0..2 {
+        f.tick().await;
+    }
+    let stopped = by_id(&f.plan_nodes("more").await, "follow-up").clone();
+
+    assert_eq!(waiting["phase"], "pending", "{waiting}");
+    assert_eq!(waiting["waits_for"], "quest-a");
+    assert_eq!(
+        waiting["reason"],
+        "waiting for the held task to be ready for a follow-up"
+    );
+    assert_eq!(stopped["phase"], "stopped", "{stopped}");
+    assert_eq!(
+        stopped["reason"],
+        "the task it follows up was cancelled; propose new work instead"
+    );
+    assert_eq!(stopped["waits_for"], Value::Null);
 }
