@@ -3235,22 +3235,47 @@ async fn test_plan_records_acceptance_checks_before_implementation() {
     fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
 
     let implementing = fixture.wait_running(TaskStepKind::Implement).await;
-    let acceptance = named_check(
+    let written = named_check(
         &stage_checks(&fixture.checks().await, "plan", 0),
         "tier:acceptance-first",
     );
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    fixture.finish_gate(0).await;
+    fixture.wait_running(TaskStepKind::Review).await;
+    let review_prompt = fixture.last_action()["turn"]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(ANSWERED))
+        .await;
+    let answered = named_check(
+        &stage_checks(&fixture.checks().await, "plan", 0),
+        "tier:acceptance-first",
+    );
+
     assert!(
         prompt.contains("Acceptance checks:") && prompt.contains("write 3 to 5"),
         "{prompt}"
     );
-    assert_eq!(acceptance["result"], "passed", "{acceptance}");
-    assert_eq!(
-        acceptance["evidence"]["output"],
-        "the fixture answers ok\nan empty input is refused\nthe log names the input"
-    );
-    assert_eq!(acceptance["ran_by"]["step_id"], json!(planning.steps[0].id));
+    assert_eq!(written["result"], "not_run", "{written}");
+    assert_eq!(written["ran_by"]["step_id"], json!(planning.steps[0].id));
     assert_eq!(implementing.state, TaskState::Implementing);
+    assert!(
+        review_prompt.contains("\"acceptance\"")
+            && review_prompt.contains("- an empty input is refused"),
+        "{review_prompt}"
+    );
+    assert_eq!(answered["result"], "passed", "{answered}");
+    assert_eq!(
+        answered["evidence"]["output"],
+        "the fixture answers ok: the test calls it\nan empty input is refused: the guard returns 400\nthe log names the input: the log line names it"
+    );
 }
+
+const ANSWERED: &str = r#"{"verdict":"approved","summary":"The change satisfies the requested scope.","findings":[],"acceptance":[{"check":"the fixture answers ok","met":true,"evidence":"the test calls it"},{"check":"an empty input is refused","met":true,"evidence":"the guard returns 400"},{"check":"the log names the input","met":true,"evidence":"the log line names it"}]}"#;
 
 #[tokio::test]
 async fn test_plan_without_acceptance_checks_is_reported_and_implementation_still_runs() {

@@ -224,6 +224,7 @@ The task is found by its worktree project id or by its worktree path, so a workt
 
 `POST /v2/tasks/{id}/land` with `{"id": "<landing id>"}` puts a ready task on its project's merge train, and the assigned CEO does the same with the bridge tool `goblins_land`, giving the evidence it lands on.
 Goblins refuses, with 409 and the reason, a task that is not `ready`, whose worktree is gone, that has already landed, whose verification receipt is stale, or that has a required check that has not passed: on the plan stage and on every stage from the last verification on, each check must be `passed`, so a plan that wrote no acceptance checks keeps a Standard task from landing.
+The acceptance check `tier:acceptance-first` passes only once the latest independent review after the last verification answered every acceptance check the plan wrote as met, each with what its answer rests on; an unanswered check leaves it `not_run` and an unmet one makes it `failed`.
 The Deep and Critical tiers, and a task with no recorded tier, are refused until the merge train and the owner's approval land them.
 While Away is on, the CEO's landing records its decision, with the subject `{kind: "landing", task_id}` and its evidence, in the same transaction as the entry; `goblins_away_decide` refuses that subject, so no other path decides a landing.
 An unreadable Away switch refuses every landing.

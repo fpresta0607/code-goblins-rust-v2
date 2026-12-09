@@ -31,8 +31,7 @@ use tower::ServiceExt;
 
 const HOST: &str = "127.0.0.1:32125";
 const OWNER_TOKEN: &str = "checks-instance-token";
-const APPROVED_REVIEW: &str =
-    r#"{"verdict":"approved","summary":"The change does what was asked.","findings":[]}"#;
+const APPROVED_REVIEW: &str = r#"{"verdict":"approved","summary":"The change does what was asked.","findings":[],"acceptance":[{"check":"the notes are read","met":true,"evidence":"the plan reads them"},{"check":"nothing changes","met":true,"evidence":"the diff is empty"},{"check":"the checks pass","met":true,"evidence":"the gate receipt passed"}]}"#;
 const PEER: &str = r#"#!/usr/bin/python3
 import json, os, sys
 from pathlib import Path

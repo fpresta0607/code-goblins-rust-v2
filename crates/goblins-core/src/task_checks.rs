@@ -8,7 +8,7 @@ use crate::{
         MAX_CHECKED_TOTAL_BYTES, MAX_RULE_MATCH_WORK, RULES_EDIT_CHECK, RULES_PATH, RuleVerdict,
     },
     state::{Schema, StateError, StateStore},
-    tasks::{ReviewVerdict, TaskStepKind, TaskStepRecord, TaskStepState, parse_review},
+    tasks::{ReviewVerdict, TaskReview, TaskStepKind, TaskStepRecord, TaskStepState, parse_review},
     workspace::Repo,
 };
 use anyhow::Result;
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const GATE_CHECK_NAME: &str = "Project checks";
 const MAX_STATUS_BYTES: usize = 8 * 1024 * 1024;
 const ACCEPTANCE_CHECK_ID: &str = "acceptance-first";
-const ACCEPTANCE_CHECK_NAME: &str = "Acceptance checks written first";
+const ACCEPTANCE_CHECK_NAME: &str = "Acceptance checks written first and answered";
 const ACCEPTANCE_HEADING: &str = "acceptance checks";
 const TIER_CHECKS: [(CheckStage, &str, &str); 2] = [
     (CheckStage::MergeTrain, "merge-train", "Merge train"),
@@ -474,7 +474,11 @@ pub(crate) fn acceptance_checks(plan: &str) -> Option<Vec<String>> {
     .filter(|checks: &Vec<String>| !checks.is_empty())
 }
 
-fn acceptance_check(tier: CheckingTier, step: &TaskStepRecord) -> Option<QuestCheck> {
+fn acceptance_check(
+    tier: CheckingTier,
+    step: &TaskStepRecord,
+    review: Option<(&TaskStepRecord, &TaskReview)>,
+) -> Option<QuestCheck> {
     let wanted = checking::acceptance_checks_wanted(tier)?;
     let check = |summary: String, outcome: CheckOutcome| QuestCheck {
         id: CheckSource::Tier(ACCEPTANCE_CHECK_ID).id(),
@@ -502,35 +506,93 @@ fn acceptance_check(tier: CheckingTier, step: &TaskStepRecord) -> Option<QuestCh
         ));
     };
     let count = written.len();
-    let is_passed = wanted.contains(&count);
-    let ran = Ran {
+    let ran = |receipt_id: &str, output: String, findings: Vec<String>| Ran {
         commit: None,
         evidence: Evidence {
-            receipt_id: step.id.clone(),
+            receipt_id: receipt_id.into(),
             command: None,
-            output: Some(written.join("\n")),
-            findings: if is_passed {
-                Vec::new()
-            } else {
+            output: Some(output),
+            findings,
+            decisions_needed: Vec::new(),
+            attachments: Vec::new(),
+        },
+    };
+    if !wanted.contains(&count) {
+        return Some(check(
+            format!("The plan wrote {count} acceptance checks before implementation"),
+            CheckOutcome::Failed(ran(
+                &step.id,
+                written.join("\n"),
                 vec![format!(
                     "The plan wrote {count} acceptance checks where the {} tier asks for {} to {}",
                     tier.name(),
                     wanted.start(),
                     wanted.end()
-                )]
-            },
-            decisions_needed: Vec::new(),
-            attachments: Vec::new(),
-        },
+                )],
+            )),
+        ));
+    }
+    let Some((review_step, review)) = review else {
+        return Some(check(
+            format!(
+                "The plan wrote {count} acceptance checks, and no independent review has answered them yet"
+            ),
+            CheckOutcome::NotRun,
+        ));
     };
+    let answer = |written: &str| {
+        review
+            .acceptance
+            .iter()
+            .find(|answer| answer.check.trim() == written)
+    };
+    let unanswered: Vec<&String> = written
+        .iter()
+        .filter(|written| {
+            answer(written).is_none_or(|answer| answer.met && answer.evidence.trim().is_empty())
+        })
+        .collect();
+    if !unanswered.is_empty() {
+        return Some(check(
+            format!(
+                "The review left {} of the {count} acceptance checks without an answer and what it rests on",
+                unanswered.len()
+            ),
+            CheckOutcome::NotRun,
+        ));
+    }
+    let unmet: Vec<String> = written
+        .iter()
+        .filter(|written| answer(written).is_some_and(|answer| !answer.met))
+        .map(|written| format!("Not met: {written}"))
+        .collect();
+    let output = written
+        .iter()
+        .filter_map(|written| answer(written))
+        .map(|answer| format!("{}: {}", answer.check.trim(), answer.evidence.trim()))
+        .collect::<Vec<_>>()
+        .join("\n");
     Some(check(
-        format!("The plan wrote {count} acceptance checks before implementation"),
-        if is_passed {
-            CheckOutcome::Passed(ran)
+        format!(
+            "The plan wrote {count} acceptance checks before implementation, and the independent review answered each"
+        ),
+        if unmet.is_empty() {
+            CheckOutcome::Passed(ran(&review_step.id, output, Vec::new()))
         } else {
-            CheckOutcome::Failed(ran)
+            CheckOutcome::Failed(ran(&review_step.id, output, unmet))
         },
     ))
+}
+
+fn latest_review(steps: &[TaskStepRecord]) -> Option<(&TaskStepRecord, TaskReview)> {
+    let last_verify = steps
+        .iter()
+        .rposition(|step| step.kind == TaskStepKind::Verify)?;
+    steps[last_verify..]
+        .iter()
+        .filter(|step| step.kind == TaskStepKind::Review && step.state == TaskStepState::Completed)
+        .next_back()
+        .and_then(|step| Some((step, parse_review(step.summary.as_deref()?).ok()?)))
 }
 
 fn derived_gate_check(step: &TaskStepRecord, gates: &BTreeMap<String, GateRecord>) -> QuestCheck {
@@ -656,6 +718,7 @@ pub(crate) fn report(
     written: &BTreeMap<String, Vec<QuestCheck>>,
     gates: &BTreeMap<String, GateRecord>,
 ) -> QuestChecks {
+    let review = latest_review(steps);
     let stages = steps
         .iter()
         .enumerate()
@@ -674,7 +737,13 @@ pub(crate) fn report(
                     .unwrap_or_else(|| vec![derived_gate_check(step, gates)]),
                 kind if kind.is_review() => vec![review_check(&steps[..index], step, written)],
                 TaskStepKind::Plan => tier
-                    .and_then(|tier| acceptance_check(tier, step))
+                    .and_then(|tier| {
+                        acceptance_check(
+                            tier,
+                            step,
+                            review.as_ref().map(|(step, review)| (*step, review)),
+                        )
+                    })
                     .into_iter()
                     .collect(),
                 _ => Vec::new(),
@@ -819,15 +888,23 @@ mod tests {
             ),
         ];
         for (tier, count, result) in cases {
-            let check = acceptance_check(tier, &completed_plan(&listed(count))).unwrap();
+            let answers: Vec<String> = (0..count).map(|n| format!("check {n}")).collect();
+            let review = answered(&answers, &[]);
+            let check = acceptance_check(
+                tier,
+                &completed_plan(&listed(count)),
+                Some((&review_step(), &review)),
+            )
+            .unwrap();
 
             let value = serde_json::to_value(&check).unwrap();
             assert_eq!(value["result"], result, "{tier:?} {count}: {value}");
             assert_eq!(value["id"], "tier:acceptance-first");
             assert_eq!(value["ran_by"]["step_id"], "plan");
-            assert_eq!(value["evidence"]["receipt_id"], "plan");
         }
-        assert!(acceptance_check(CheckingTier::Mechanical, &completed_plan(&listed(4))).is_none());
+        assert!(
+            acceptance_check(CheckingTier::Mechanical, &completed_plan(&listed(4)), None).is_none()
+        );
         for (plan, summary) in [
             (
                 step("plan", TaskStepKind::Plan, TaskStepState::Running),
@@ -838,9 +915,77 @@ mod tests {
                 "The plan wrote no acceptance checks",
             ),
         ] {
-            let check = acceptance_check(CheckingTier::Standard, &plan).unwrap();
+            let check = acceptance_check(CheckingTier::Standard, &plan, None).unwrap();
             assert_eq!(check.outcome, CheckOutcome::NotRun);
             assert_eq!(check.summary.as_deref(), Some(summary));
+        }
+    }
+
+    fn review_step() -> TaskStepRecord {
+        step("review", TaskStepKind::Review, TaskStepState::Completed)
+    }
+
+    fn answered(met: &[String], unmet: &[String]) -> TaskReview {
+        let answer = |check: &String, is_met: bool| crate::tasks::AcceptanceAnswer {
+            check: check.clone(),
+            met: is_met,
+            evidence: format!("read for {check}"),
+        };
+        TaskReview {
+            verdict: if unmet.is_empty() {
+                ReviewVerdict::Approved
+            } else {
+                ReviewVerdict::ChangesRequested
+            },
+            summary: "Reviewed.".into(),
+            findings: unmet.iter().map(|check| format!("{check} fails")).collect(),
+            attachments: Vec::new(),
+            acceptance: met
+                .iter()
+                .map(|check| answer(check, true))
+                .chain(unmet.iter().map(|check| answer(check, false)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_acceptance_check_passes_only_when_the_review_answers_each_with_evidence() {
+        let plan = completed_plan("Plan.\nAcceptance checks:\n- one\n- two\n- three");
+        let checks = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let cases = [
+            (None, "not_run"),
+            (Some(answered(&checks(&["one", "two"]), &[])), "not_run"),
+            (
+                Some(answered(&checks(&["one", "two"]), &checks(&["three"]))),
+                "failed",
+            ),
+            (
+                Some(answered(&checks(&["three", "two", "one", "four"]), &[])),
+                "passed",
+            ),
+        ];
+        for (review, result) in cases {
+            let check = acceptance_check(
+                CheckingTier::Standard,
+                &plan,
+                review.as_ref().map(|review| (&review_step(), review)),
+            )
+            .unwrap();
+
+            let value = serde_json::to_value(&check).unwrap();
+            assert_eq!(value["result"], result, "{value}");
+            if result == "passed" {
+                assert_eq!(value["evidence"]["receipt_id"], "review");
+                assert_eq!(
+                    value["evidence"]["output"],
+                    "one: read for one\ntwo: read for two\nthree: read for three"
+                );
+            }
         }
     }
 

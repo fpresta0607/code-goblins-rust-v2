@@ -32,8 +32,7 @@ use tempfile::TempDir;
 
 const URL: &str = "https://example.invalid/acme/project/pull/1";
 const PLANNED: &str = "Write the notes.\n\nAcceptance checks:\n- notes.txt holds the line\n- nothing else changes\n- the checks pass\n";
-const APPROVED: &str =
-    r#"{"verdict":"approved","summary":"The notes say what was asked.","findings":[]}"#;
+const APPROVED: &str = r#"{"verdict":"approved","summary":"The notes say what was asked.","findings":[],"acceptance":[{"check":"notes.txt holds the line","met":true,"evidence":"notes.txt reads the line"},{"check":"nothing else changes","met":true,"evidence":"the diff holds only notes.txt"},{"check":"the checks pass","met":true,"evidence":"the gate receipt passed"}]}"#;
 const EVIDENCE: &str = "Acceptance checks, project checks and the independent review passed.";
 
 const HERDR: &str = r#"#!/usr/bin/python3
