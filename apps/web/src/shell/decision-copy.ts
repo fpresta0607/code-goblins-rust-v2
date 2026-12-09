@@ -81,7 +81,7 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
       return { persona: member?.persona ?? "general", title: member?.title ?? projectTitle(card.project_id, sources), detail };
     }
     case "sign-in":
-      return { persona: "general", title: decision.card.agent_name, detail: "Needs a sign-in" };
+      return { persona: "general", title: decision.card.agent_name, detail: decision.card.cause === "expired" ? "Sign-in expired" : "Needs a sign-in" };
     case "key": {
       const { card } = decision;
       if (card.asked_by.role === "ceo") return { persona: "ceo", title: "CEO", detail: "Needs a key" };

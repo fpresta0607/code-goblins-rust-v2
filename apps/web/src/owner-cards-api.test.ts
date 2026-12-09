@@ -92,6 +92,7 @@ const SIGN_IN: SignInCard = {
   agent_id: "codex",
   agent_name: "Codex",
   account: "default",
+  cause: "expired",
   version: "0.147.0",
   reason: "The agent is not signed in: Run the login first",
   created_at_ms: 5,
@@ -108,6 +109,7 @@ const SIGN_IN_REFUSED: readonly (readonly [string, unknown])[] = [
   ["a line break in the reason", { ...SIGN_IN, reason: `expired${character(10)}again` }],
   ["a version with a space", { ...SIGN_IN, version: "1.0 beta" }],
   ["no account", { ...SIGN_IN, account: undefined }],
+  ["an unknown cause", { ...SIGN_IN, cause: "revoked" }],
 ];
 
 for (const [name, card] of SIGN_IN_REFUSED) {

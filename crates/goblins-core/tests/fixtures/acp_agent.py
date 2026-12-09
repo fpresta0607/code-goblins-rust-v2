@@ -156,7 +156,8 @@ if mode.startswith('agent-'):
                 reply(request)
         elif method == 'session/new':
             if mode.startswith('agent-auth') and not (state / 'signed-in').exists():
-                fail(request, -32000, 'Authentication required', 'Run the fixture login first')
+                words = state / 'refusal-words'
+                fail(request, -32000, 'Authentication required', words.read_text() if words.exists() else 'Run the fixture login first')
             elif mode == 'agent-key' and not key.startswith('or-good'):
                 fail(request, -32000, 'Authentication required', 'the key ' + (key or 'none') + ' was refused')
             elif (state / ('refuse-session-' + sys.argv[0].split('/')[-4])).exists():

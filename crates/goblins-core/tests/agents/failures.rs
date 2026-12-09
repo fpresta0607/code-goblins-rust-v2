@@ -253,3 +253,54 @@ async fn a_probe_that_fails_journals_one_typed_failure() {
             .contains("its runtime is missing")
     );
 }
+
+#[tokio::test]
+async fn a_sign_in_that_stops_being_accepted_raises_the_same_card_with_the_agents_words_cleaned() {
+    let (fixture, _) = Fixture::installed("agent-auth").await;
+    fs::write(fixture.agent_state("signed-in"), "for a while").unwrap();
+    fixture.service.probe("fixture-agent").await.unwrap();
+    let before = fixture.service.sign_in_cards().await.unwrap();
+    let override_mark = char::from_u32(0x202e).unwrap();
+    fs::write(
+        fixture.agent_state("refusal-words"),
+        format!(
+            "Your session expired{override_mark} at noon
+sign in again {}",
+            "x".repeat(600)
+        ),
+    )
+    .unwrap();
+    fs::remove_file(fixture.agent_state("signed-in")).unwrap();
+
+    fixture.turn("chat-1").await;
+    fixture.service.tick().await.unwrap();
+    let cards = fixture.service.sign_in_cards().await.unwrap();
+
+    assert!(before.is_empty());
+    assert_eq!(cards.len(), 1);
+    let card = &cards[0];
+    assert_eq!(card.id, "sign-in-fixture-agent-default");
+    assert_eq!(card.cause, goblins_core::agents::SignInCause::Expired);
+    let reason = card.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("Your session expired at noon sign in again"),
+        "{reason}"
+    );
+    assert!(!reason.contains(override_mark));
+    assert!(!reason.chars().any(char::is_control));
+    assert!(reason.ends_with("..."), "{reason}");
+    assert!(reason.chars().count() <= 483, "{reason}");
+}
+
+#[tokio::test]
+async fn an_agent_that_was_never_signed_in_has_a_card_that_is_not_called_expired() {
+    let (fixture, _) = Fixture::installed("agent-auth").await;
+
+    let cards = fixture.service.sign_in_cards().await.unwrap();
+
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        cards[0].cause,
+        goblins_core::agents::SignInCause::NotSignedIn
+    );
+}

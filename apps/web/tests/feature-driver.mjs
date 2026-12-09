@@ -1216,7 +1216,7 @@ const FIXTURE_STATES = {
   "waiting-sign-in": (fixture) => {
     addCeo(fixture);
     addSigningInAgents(fixture);
-    serveOwnerCards(fixture, [signInCard("codex", "Codex", { reason: "Run the login first" })]);
+    serveOwnerCards(fixture, [signInCard("codex", "Codex", { cause: "expired", reason: "Your session expired, run the login first" })]);
   },
 };
 

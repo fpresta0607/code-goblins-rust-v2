@@ -52,6 +52,7 @@ export function SignInDecisionCard({ decision, pager }: SignInDecisionCardProps)
   return (
     <DialogueFrame data-feature="sign-in-card">
       <CardHeader persona="general" state="waiting" title={card.agent_name} meta={formatAge(decision.createdAtMs, Date.now())} />
+      {card.cause === "expired" && <StatusLine tone="danger" text="Sign-in expired" />}
       {reason && (
         <p className="text-muted wrap-anywhere">
           <bdi>{reason}</bdi>

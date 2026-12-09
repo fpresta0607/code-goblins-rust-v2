@@ -24,7 +24,7 @@ mod probe;
 mod programs;
 mod sign_in;
 mod update;
-pub use cards::{ACCOUNT, SignInCard};
+pub use cards::{ACCOUNT, SignInCard, SignInCause};
 pub use failure::{AgentFailure, FailureCategory};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain as plain_words};
 pub use install::{Fetch, FetchFuture, HttpsFetch};

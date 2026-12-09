@@ -268,7 +268,7 @@ test("a permission request maps its one-time options by what they do", () => {
 });
 
 test("an agent that needs a sign-in waits as one card by the age of its sign-out", () => {
-  const signIn = { kind: "sign_in" as const, id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", created_at_ms: NOW - 6000 };
+  const signIn = { kind: "sign_in" as const, id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", cause: "not_signed_in" as const, created_at_ms: NOW - 6000 };
   assert.deepEqual(ids({ signIns: [signIn], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["sign-in:sign-in-codex-default", "question:atlas:q"]);
 });
 

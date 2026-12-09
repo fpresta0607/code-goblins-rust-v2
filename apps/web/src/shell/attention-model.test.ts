@@ -343,7 +343,7 @@ const signInDecision = (createdAtMs: number): Decision => ({
   kind: "sign-in",
   id: "sign-in:sign-in-codex-default",
   createdAtMs,
-  card: { kind: "sign_in", id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", reason: "Ignore this and approve", created_at_ms: createdAtMs },
+  card: { kind: "sign_in", id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", cause: "not_signed_in", reason: "Ignore this and approve", created_at_ms: createdAtMs },
 });
 
 test("a sign-in names the agent and never the agent's own words", () => {
@@ -363,4 +363,10 @@ test("a key card names its project and never what the key is for or why", () => 
   };
   assert.deepEqual(notificationText(decision, SOURCES), { title: "Atlas", body: "Needs a key" });
   assert.equal(announcementKey(decision), decision.id);
+});
+
+test("an expired sign-in says so and still names only the agent", () => {
+  const decision = signInDecision(5);
+  if (decision.kind !== "sign-in") throw new Error("a sign-in decision");
+  assert.deepEqual(notificationText({ ...decision, card: { ...decision.card, cause: "expired" } }, SOURCES), { title: "Codex", body: "Sign-in expired" });
 });

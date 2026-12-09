@@ -247,11 +247,12 @@ try {
   await expect(signPage).toHaveTitle("(4) Goblins");
   await expect
     .poll(() => signPage.evaluate(() => window.testNotifications), { message: "each sign-in raises one notification titled by the agent" })
-    .toEqual(["Codex", "Gemini CLI", "Lantern", "Pi"].map((title) => ({ title, body: "Needs a sign-in" })));
+    .toEqual([{ title: "Codex", body: "Sign-in expired" }, ...["Gemini CLI", "Lantern", "Pi"].map((title) => ({ title, body: "Needs a sign-in" }))]);
   await signCrew.getByRole("button", { name: /^Command Center/ }).click();
   await signCard.waitFor();
   await expect(signCard).toContainText("Codex");
-  await expect(signCard).toContainText("Run the login first");
+  await expect(signCard).toContainText("Sign-in expired");
+  await expect(signCard).toContainText("Your session expired, run the login first");
   await signCard.getByRole("button", { name: "Sign in", exact: true }).click();
   await signPage.locator('[data-feature="terminal"]').first().waitFor();
   assert.deepEqual(Object.keys(signInPosts().at(-1).body), ["operation_id"]);
@@ -274,6 +275,7 @@ try {
   signedIn("codex");
   await expect(signPage).toHaveTitle("(3) Goblins");
   await expect(signCard).toContainText("Gemini CLI");
+  await expect(signCard).not.toContainText("Sign-in expired");
   await signCard.getByRole("button", { name: "Sign in", exact: true }).click();
   await signCard.getByRole("button", { name: "Sign in Gemini CLI with Device code", exact: true }).click();
   await expect.poll(() => signInPosts().at(-1)?.body.method_id).toBe("device-login");
@@ -376,7 +378,7 @@ try {
   await before.close();
 
   assert.deepEqual(errors, []);
-  console.log("Owner cards browser check passed: a command waits, runs once on the owner's press, streams its lines, closes its terminal on a clean end, keeps it on a failure, and is declined with a note; an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in; a key the work needs goes from a masked field straight to the key routes and nowhere else.");
+  console.log("Owner cards browser check passed: a command waits, runs once on the owner's press, streams its lines, closes its terminal on a clean end, keeps it on a failure, and is declined with a note; an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in, and one whose sign-in expired says so with the agent's words; a key the work needs goes from a masked field straight to the key routes and nowhere else.");
 } catch (error) {
   if (output) await shownPage.screenshot({ path: path.join(output, "owner-cards-failure.png"), fullPage: true }).catch(() => {});
   console.error(await shownPage.locator("body").innerText().catch(() => ""));

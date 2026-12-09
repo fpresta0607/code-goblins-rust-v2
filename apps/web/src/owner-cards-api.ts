@@ -87,6 +87,7 @@ const signInCardSchema = z
     agent_id: id,
     agent_name: shown(MAX_AGENT_NAME_BYTES),
     account: id,
+    cause: z.enum(["not_signed_in", "expired"]),
     version: z.string().regex(/^[A-Za-z0-9._+-]{1,64}$/).optional(),
     reason: line.optional(),
     session_id: id.optional(),
