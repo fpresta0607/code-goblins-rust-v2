@@ -100,6 +100,7 @@ pub(crate) const SCHEMA: Schema = Schema {
         DROP TABLE edit_overlap_decisions_v1;
         CREATE TRIGGER edit_overlap_decisions_v2_no_update BEFORE UPDATE ON edit_overlap_decisions_v2
             BEGIN SELECT RAISE(ABORT,'a decision is recorded once'); END;",
+        "CREATE TABLE edit_overlap_running_v1(task_id TEXT PRIMARY KEY) WITHOUT ROWID;",
     ],
 };
 

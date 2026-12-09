@@ -251,6 +251,30 @@ impl Fixture {
         panic!("the turn never reached a fixture terminal");
     }
 
+    async fn fail_turn(&self, chat_id: &str, turn_id: &str) {
+        let (directory, address) = self.launched_turn(chat_id, turn_id).await;
+        write_json(
+            &directory.join("result.json"),
+            &json!({"version":1,"turn_id":turn_id,"state":"failed","provider_session_id":format!("provider-{chat_id}"),"exit_code":1,"error":"the fixture failed this turn"}),
+        )
+        .unwrap();
+        self.exit_terminal(&address);
+    }
+
+    async fn task_state(&self, task_id: &str) -> TaskState {
+        self.application.tasks.get(task_id).await.unwrap().state
+    }
+
+    async fn tick_until(&self, task_id: &str, state: TaskState) {
+        for _ in 0..20 {
+            self.tick().await;
+            if self.task_state(task_id).await == state {
+                return;
+            }
+        }
+        panic!("{task_id} never reached {state:?}");
+    }
+
     async fn settle_turn(&self, chat_id: &str, turn_id: &str, message: &str, reported: &[&str]) {
         let (directory, address) = self.launched_turn(chat_id, turn_id).await;
         if !reported.is_empty() {
@@ -389,6 +413,17 @@ impl Fixture {
             .filter(|(id, _)| id.starts_with(WAKE_ID_PREFIX))
             .map(|(_, text)| text)
             .collect()
+    }
+
+    async fn settle_wakes_in_progress(&self) {
+        self.tick().await;
+        let chat = self.application.chats.status("ceo").await.unwrap();
+        for turn in chat.turns {
+            if turn.id.starts_with(WAKE_ID_PREFIX) && !turn.state.is_terminal() {
+                self.settle_turn("ceo", &turn.id, "Noted.", &[]).await;
+            }
+        }
+        self.tick().await;
     }
 
     async fn tool(&self, chat_id: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
@@ -1370,4 +1405,76 @@ async fn a_change_to_a_file_over_a_mebibyte_counts_as_the_whole_file() {
         ])
     );
     assert_eq!(edits["is_incomplete"], false);
+}
+
+#[tokio::test]
+async fn a_quest_back_from_needing_attention_is_paired_again_and_wakes_the_ceo_once() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    f.create_task("quest-a", &[]).await;
+    f.create_task("quest-b", &[]).await;
+    f.implement(
+        "quest-b",
+        |worktree| change_lines(&worktree.join("src/form.rs"), 15, 16, "b"),
+        &[],
+    )
+    .await;
+    f.pass_gate("quest-b").await;
+    let review = f.stage("quest-b", TaskStepKind::Review).await;
+    f.fail_turn(
+        review.chat_id.as_deref().unwrap(),
+        review.turn_id.as_deref().unwrap(),
+    )
+    .await;
+    f.tick_until("quest-b", TaskState::NeedsAttention).await;
+    f.implement(
+        "quest-a",
+        |worktree| change_lines(&worktree.join("src/form.rs"), 10, 12, "a"),
+        &[],
+    )
+    .await;
+    f.settle_wakes_in_progress().await;
+    let (_, while_paused) = f.call("GET", "/v2/tasks/quest-a/edits", None).await;
+    let held_while_paused = held(&f, "quest-a").await;
+    let wakes_while_paused = f.wakes().await;
+
+    f.ok("POST", "/v2/tasks/quest-b/resume", json!({})).await;
+    for _ in 0..4 {
+        f.tick().await;
+    }
+    let (_, resumed) = f.call("GET", "/v2/tasks/quest-b/edits", None).await;
+    for _ in 0..3 {
+        f.settle_wakes_in_progress().await;
+    }
+
+    assert_eq!(while_paused["overlaps"], json!([]), "{while_paused}");
+    assert_eq!(held_while_paused, None);
+    assert!(
+        wakes_while_paused
+            .iter()
+            .all(|wake| !wake.contains(OVERLAP_WAKE))
+    );
+    assert_ne!(f.task_state("quest-b").await, TaskState::NeedsAttention);
+    assert_eq!(
+        resumed["files"],
+        json!([{"path":"src/form.rs","whole_file":false,"lines":[{"first_line":15,"line_count":2}]}])
+    );
+    let overlaps = resumed["overlaps"].as_array().unwrap();
+    assert_eq!(overlaps.len(), 1, "{resumed}");
+    assert_eq!(
+        overlaps[0]["quests"],
+        json!([
+            {"task_id":"quest-a","whole_file":false,"lines":[{"first_line":10,"line_count":3}]},
+            {"task_id":"quest-b","whole_file":false,"lines":[{"first_line":15,"line_count":2}]}
+        ])
+    );
+    let wakes = f.wakes().await;
+    assert_eq!(
+        wakes
+            .iter()
+            .filter(|wake| wake.contains(OVERLAP_WAKE))
+            .count(),
+        1,
+        "{wakes:#?}"
+    );
 }

@@ -10,7 +10,7 @@ use super::{
 use crate::state::{Result as StateResult, StateError, StateStore};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PASS_BATCH: i64 = 64;
 const WAKE_BATCH: i64 = 64;
@@ -89,17 +89,48 @@ pub(crate) struct WakeNews {
     pub lines: Vec<String>,
 }
 
-fn running_in_project(db: &Connection, project_id: &str) -> StateResult<Vec<String>> {
-    let mut running: Vec<String> = db
-        .prepare(&format!(
-            "SELECT id FROM autonomous_tasks_v1 WHERE json_extract(stored,'$.record.state') IN ({})
-               AND json_extract(stored,'$.record.project_id')=?1",
-            state_list(&RUNNING)?
-        ))?
-        .query_map([project_id], |row| row.get(0))?
+fn requeue_edits_of_quests_back_in_running_stages(
+    db: &Connection,
+    running: &BTreeMap<String, String>,
+) -> StateResult<()> {
+    let seen_running: BTreeSet<String> = db
+        .prepare("SELECT task_id FROM edit_overlap_running_v1")?
+        .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    running.sort();
-    Ok(running)
+    for left in seen_running
+        .iter()
+        .filter(|task_id| !running.contains_key(*task_id))
+    {
+        db.execute(
+            "DELETE FROM edit_overlap_running_v1 WHERE task_id=?1",
+            [left],
+        )?;
+    }
+    for task_id in running
+        .keys()
+        .filter(|task_id| !seen_running.contains(*task_id))
+    {
+        db.execute(
+            "INSERT INTO edit_overlap_running_v1(task_id) VALUES(?1)",
+            [&task_id],
+        )?;
+        let edits: Vec<(String, String, Option<String>)> = db
+            .prepare(
+                "SELECT project_id,path,regions FROM task_edits_v1 WHERE task_id=?1 ORDER BY seq",
+            )?
+            .query_map([&task_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        db.execute("DELETE FROM task_edits_v1 WHERE task_id=?1", [&task_id])?;
+        for (project_id, path, regions) in edits {
+            db.execute(
+                "INSERT INTO task_edits_v1(task_id,project_id,path,regions) VALUES(?1,?2,?3,?4)",
+                params![task_id, project_id, path, regions],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn is_running(db: &Connection, task_id: &str) -> StateResult<bool> {
@@ -167,6 +198,8 @@ pub(crate) async fn pass(store: &StateStore) -> StateResult<()> {
     store
         .call(|db, clock| {
             let tx = db.transaction()?;
+            let running = running_quests(&tx)?;
+            requeue_edits_of_quests_back_in_running_stages(&tx, &running)?;
             let cursor: i64 = tx.query_row(
                 "SELECT seq FROM edit_overlap_cursors_v1 WHERE name='pass'",
                 [],
@@ -181,20 +214,21 @@ pub(crate) async fn pass(store: &StateStore) -> StateResult<()> {
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             let Some(last) = rows.last().map(|row| row.0) else {
+                tx.commit()?;
                 return Ok(());
             };
-            let mut running: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (_, task_id, project_id, path, regions) in rows {
-                if !running.contains_key(&project_id) {
-                    let found = running_in_project(&tx, &project_id)?;
-                    running.insert(project_id.clone(), found);
-                }
-                let partners = &running[&project_id];
-                if !partners.contains(&task_id) {
+                if running.get(&task_id) != Some(&project_id) {
                     continue;
                 }
                 let touched = Touched::from_stored(regions.as_deref())?;
-                for partner in partners.iter().filter(|partner| **partner != task_id) {
+                let partners = running
+                    .iter()
+                    .filter(|(partner, partner_project)| {
+                        **partner_project == project_id && **partner != task_id
+                    })
+                    .map(|(partner, _)| partner);
+                for partner in partners {
                     let Some(partner_regions) = tx
                         .query_row(
                             "SELECT regions FROM task_edits_v1 WHERE task_id=?1 AND path=?2",
