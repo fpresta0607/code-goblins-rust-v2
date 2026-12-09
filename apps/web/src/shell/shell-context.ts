@@ -39,7 +39,7 @@ export type Shell = {
   isPhone: boolean;
   tiles: TileArea;
   dictation: Dictation;
-  copyText: (text: string, at: CopiedPoint) => Promise<void>;
+  copyText: (text: string, at: CopiedPoint) => void;
   firstRun: FirstRun;
   tour: TourState;
   moveTour: (event: TourEvent) => void;
