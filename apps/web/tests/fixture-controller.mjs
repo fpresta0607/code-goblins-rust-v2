@@ -1366,7 +1366,10 @@ export function createFixtureController() {
         return;
       }
       const relative = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-      const content = await readFile(path.join(root, relative));
+      const content = await readFile(path.join(root, relative)).catch(() => {
+        const request = route.request();
+        throw new Error(`The page asked for ${url.pathname}, which the build does not hold: a ${request.resourceType()} request from ${request.frame().url()}`);
+      });
       await route.fulfill({
         body: content,
         contentType: relative.endsWith(".html")
