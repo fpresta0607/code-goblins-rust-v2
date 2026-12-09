@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { addShowPicture, awayStretch, createFixtureController, fixtureTab, isUnservedRoute, origin, sampleAwayReport, serveShows } from "./fixture-controller.mjs";
+import { addShowPicture, addSitePicture, awayStretch, createFixtureController, fixtureTab, isUnservedRoute, origin, SAMPLE_SITE_PICTURE, sampleAwayReport, serveShows, serveSites } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -372,6 +372,7 @@ export function addPictureToStream(fixture, turnId) {
 }
 
 const PIP_CLICKING = { who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 };
+export const SITES_SCANNED_AT = Date.UTC(2026, 11, 9, 10, 45);
 
 export function atlasBrowser() {
   return {
@@ -384,6 +385,41 @@ export function atlasBrowser() {
     shown: "pip-1",
     grantsControl: true,
     closeReason: null,
+  };
+}
+
+export function addSites(fixture) {
+  serveSites(fixture);
+  const picture = addSitePicture(fixture, SAMPLE_SITE_PICTURE);
+  fixture.sites.list = {
+    scanned_at_ms: SITES_SCANNED_AT,
+    truncated: false,
+    sites: [
+      {
+        id: "maple",
+        project_id: "atlas",
+        quest_id: "login-quest",
+        address: "http://localhost:3000/",
+        name: "Maple Lane Bakery",
+        name_from: "profile",
+        started_by: { kind: "goblin", id: "pip-chat" },
+        goblins: ["pip-chat"],
+        answers: true,
+        checked_at_ms: SITES_SCANNED_AT,
+        picture: { ...picture, taken_at_ms: SITES_SCANNED_AT - 300_000 },
+      },
+      {
+        id: "studio-4100",
+        project_id: "studio",
+        address: "http://localhost:4100/",
+        name_from: null,
+        started_by: { kind: "terminal", id: "studio-terminal" },
+        goblins: [],
+        answers: false,
+        checked_at_ms: SITES_SCANNED_AT - 120_000,
+        picture: { ...picture, taken_at_ms: SITES_SCANNED_AT - 900_000 },
+      },
+    ],
   };
 }
 
@@ -403,6 +439,7 @@ export function addBrowsers(fixture) {
       },
     ],
   ]);
+  addSites(fixture);
 }
 
 export function addQuestWork(fixture) {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MAX_FRAME_BYTES, MAX_SENT_BYTES, type BrowserMessage, type BrowserNotice, type BrowserTab, type Driver, type PageState } from "../browser-api.ts";
+import type { Site, SiteList } from "../browser-sites.ts";
 import { ApiError } from "../client.ts";
 import type { Control } from "../ui/browser/browser-types.ts";
 import {
@@ -14,6 +15,7 @@ import {
   pagePoint,
   pointerMessage,
   shownAddress,
+  siteCards,
   statusLine,
   tabOwner,
   tabRows,
@@ -475,6 +477,78 @@ for (const [address, max, expected] of ADDRESS_CUTS) {
     assert.equal(shownAddress(address, max), expected);
   });
 }
+
+const SITE: Site = {
+  id: "site-atlas",
+  project_id: "atlas",
+  quest_id: null,
+  address: "http://localhost:3000/",
+  name: "Atlas",
+  name_from: "profile",
+  started_by: { kind: "goblin", id: "pip-chat" },
+  goblins: ["pip-chat", "moss-chat", "gone-chat"],
+  answers: true,
+  checked_at_ms: Date.UTC(2026, 11, 9, 10, 44),
+  picture: { sha256: "a".repeat(64), width: 640, height: 400, taken_at_ms: Date.UTC(2026, 11, 9, 10, 40) },
+};
+const listOf = (...sites: Site[]): SiteList => ({ scannedAtMs: Date.UTC(2026, 11, 9, 10, 45), isTruncated: false, sites });
+const projectName = (id: string) => (id === "atlas" ? "Atlas" : id);
+const cardsOf = (...sites: Site[]) => siteCards(listOf(...sites), projectName, goblinFor, "UTC");
+
+test("a site's card names the site, its project, its goblins and when it was pictured", () => {
+  assert.deepEqual(cardsOf(SITE), [
+    {
+      id: "site-atlas",
+      name: "Atlas",
+      project: "Atlas",
+      goblins: [PIP, MOSS],
+      isAnswering: true,
+      when: "Captured 10:40 AM",
+      label: "Atlas, Atlas, Pip and Moss, Captured 10:40 AM",
+      pictureDigest: "a".repeat(64),
+    },
+  ]);
+});
+
+test("a site that does not answer keeps its dimmed picture", () => {
+  const [card] = cardsOf({ ...SITE, answers: false });
+  assert.equal(card.isAnswering, false);
+  assert.equal(card.pictureDigest, SITE.picture?.sha256);
+  assert.equal(card.when, "Not answering since 10:44 AM");
+});
+
+test("a site not checked yet is shown as answering", () => {
+  assert.equal(cardsOf({ ...SITE, answers: null })[0].isAnswering, true);
+});
+
+test("a long name is cut and kept as text", () => {
+  const name = `<img src=x onerror=alert(1)>${"Billing ".repeat(30)}`;
+  const [card] = cardsOf({ ...SITE, name, name_from: "page" });
+  assert.equal(card.name, cutText(name, 64));
+  assert.equal(Array.from(card.name).length, 64);
+  assert.ok(card.name.startsWith("<img src=x"));
+});
+
+test("a site with no name shows its address", () => {
+  const [card] = cardsOf({ ...SITE, name: null, name_from: null, address: "http://localhost:4100/", picture: null, goblins: [] });
+  assert.equal(card.name, "http://localhost:4100/");
+  assert.equal(card.when, null);
+  assert.equal(card.label, "http://localhost:4100/, Atlas");
+});
+
+test("another project's site names that project", () => {
+  assert.equal(cardsOf({ ...SITE, project_id: "studio" })[0].project, "studio");
+});
+
+test("at most 24 cards are shown, in the engine's order", () => {
+  const sites = Array.from({ length: 30 }, (_, index) => ({ ...SITE, id: `site-${index}` }));
+  const cards = cardsOf(...sites);
+  assert.equal(cards.length, 24);
+  assert.deepEqual(
+    cards.slice(0, 2).map((card) => card.id),
+    ["site-0", "site-1"],
+  );
+});
 
 const LINES: readonly (readonly [BrowserStatus, ReturnType<typeof statusLine>])[] = [
   [{ kind: "opening" }, { kind: "loading" }],

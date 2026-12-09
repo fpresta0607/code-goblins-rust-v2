@@ -98,6 +98,8 @@ export type FeatureId =
   | "browser-tabs"
   | "browser-own-tab"
   | "browser-menu"
+  | "browser-sites"
+  | "browser-site-open"
   | `launcher-${LauncherToolId}`
   | `${Decision["kind"]}-card`
   | "plan-notes"
@@ -318,6 +320,8 @@ export const FEATURES = {
   "browser-tabs": { name: "Tab list", mark: "browser-tabs", state: "browsers", reach: everywhere(OPEN_TABS) },
   "browser-own-tab": { name: "Your tab", mark: "browser-address", state: "browsers", reach: everywhere(IN_MY_TAB) },
   "browser-menu": { name: "Back and forward", mark: "browser-address", state: "browsers", reach: { phone: [...IN_MY_TAB, press("Back and forward", { within: "browser-address" })] } },
+  "browser-sites": { name: "Site cards", mark: "browser-sites", state: "browsers", reach: everywhere(OPEN_BROWSER) },
+  "browser-site-open": { name: "Opened site", mark: "browser-address", state: "browsers", reach: everywhere([...OPEN_BROWSER, press("Maple Lane Bakery", { isNamePrefix: true, within: "browser-sites" })]) },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
   "launcher-goblin": { name: "Goblin tool", mark: "crew", state: "shows", reach: everywhere(OPEN_CREW) },
   crew: { name: "Crew tile", mark: "crew", state: "shows", reach: everywhere(OPEN_CREW) },

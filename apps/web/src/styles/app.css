@@ -589,6 +589,10 @@
   grid-template-rows: minmax(0, 1fr) auto;
 }
 
+@utility grid-site-cards {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--site-card-width)), 1fr));
+}
+
 @layer components {
   .ui {
     line-height: 1.5;

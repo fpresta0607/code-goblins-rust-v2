@@ -1,5 +1,6 @@
 import type { BrowserTab, Driver } from "../browser-api";
-import { actingView, addressMark, statusLine, tabOwner, tabRows, type BrowserStatus } from "../shell/browser-model";
+import type { Site } from "../browser-sites";
+import { actingView, addressMark, siteCards, statusLine, tabOwner, tabRows, type BrowserStatus } from "../shell/browser-model";
 import type { ActingView, BrowserLineView, GoblinIdentity } from "../ui/browser/browser-types";
 
 const PIP: GoblinIdentity = { name: "Pip", persona: "builder", state: "working" };
@@ -43,3 +44,33 @@ export const LINES = {
   refused: lineOf({ kind: "refused", message: "Unexpected browser message" }),
 };
 
+const TAKEN_AT = Date.UTC(2026, 11, 9, 10, 40);
+const SITE: Site = {
+  id: "maple",
+  project_id: "atlas",
+  quest_id: null,
+  address: "http://localhost:3000/",
+  name: "Maple Lane Bakery",
+  name_from: "profile",
+  started_by: { kind: "goblin", id: "pip-chat" },
+  goblins: ["pip-chat", "moss-chat"],
+  answers: true,
+  checked_at_ms: TAKEN_AT,
+  picture: { sha256: "a".repeat(64), width: 640, height: 400, taken_at_ms: TAKEN_AT },
+};
+
+export const SITE_CARDS = siteCards(
+  {
+    scannedAtMs: TAKEN_AT,
+    isTruncated: false,
+    sites: [
+      SITE,
+      { ...SITE, id: "quiet", project_id: "studio", name: null, name_from: null, address: "http://localhost:4100/", goblins: [], answers: false, checked_at_ms: TAKEN_AT + 240_000 },
+      { ...SITE, id: "long", name: `<b>Order history</b> ${"for every branch and every season ".repeat(4)}`, name_from: "page", goblins: ["pip-chat"] },
+      { ...SITE, id: "new", project_id: "studio", name: "Studio docs", picture: null, answers: null, goblins: [] },
+    ],
+  },
+  (projectId) => (projectId === "atlas" ? "Atlas" : "Studio"),
+  goblinFor,
+  "UTC",
+);

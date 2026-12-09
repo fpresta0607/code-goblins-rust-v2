@@ -26,18 +26,22 @@ import { useShell } from "./shell-context";
 type BrowserScreenProps = {
   client: BrowserClient;
   projectId: string;
+  openAddress: string | null;
+  onOpened: () => void;
   onStatus: (status: BrowserStatus) => void;
 };
 
 const NO_TABS: LinkView = { control: "watching", tabs: [], shown: null, page: null, driver: null, canNavigate: false, ownTabCount: 0 };
 
-export function BrowserScreen({ client, projectId, onStatus }: BrowserScreenProps) {
+export function BrowserScreen({ client, projectId, openAddress, onOpened, onStatus }: BrowserScreenProps) {
   const { isPhone, crewSources } = useShell();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const controlRef = useRef<HTMLButtonElement>(null);
   const fieldRef = useRef<HTMLInputElement>(null);
   const tabButtonRef = useRef<HTMLButtonElement>(null);
   const linkRef = useRef<BrowserLink | null>(null);
+  const openRef = useRef(openAddress);
+  const onOpenedRef = useRef(onOpened);
   const [view, setView] = useState<LinkView | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -46,6 +50,10 @@ export function BrowserScreen({ client, projectId, onStatus }: BrowserScreenProp
   const canControl = !isPhone;
   const shownView = view ?? NO_TABS;
   const isInteractive = canControl && shownView.canNavigate;
+
+  useEffect(() => {
+    onOpenedRef.current = onOpened;
+  });
 
   useEffect(() => {
     let isDisposed = false;
@@ -112,6 +120,12 @@ export function BrowserScreen({ client, projectId, onStatus }: BrowserScreenProp
           if (notice.type === "tabs" && !hasTabs) {
             hasTabs = true;
             onStatus({ kind: "live" });
+            const address = openRef.current;
+            openRef.current = null;
+            if (address !== null) {
+              setRefusal(link.newTab(address));
+              onOpenedRef.current();
+            }
           }
           if (notice.type === "refused") {
             setRefusal(notice.reason);

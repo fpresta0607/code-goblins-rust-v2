@@ -366,6 +366,11 @@ async function assertToolsContent(page, label) {
   const browserStates = page.locator(BROWSER_SECTION);
   const browserState = (name) => browserStates.getByRole("group", { name: `Browser: ${name}`, exact: true });
   await assertShown(browserState("choose a project"), ["Projects", "Atlas"], label);
+  await assertShown(browserState("running sites"), ["Sites", "Maple Lane Bakery", "Captured 10:40 AM", "Not answering since 10:44 AM", "Studio docs", "Projects"], label);
+  assert.equal(await browserState("running sites").locator("[data-picture] img").count(), 3, `${label}: a site's picture stays inside its card, and a site with none shows none`);
+  assert.equal(await browserState("running sites").locator("b").count(), 0, `${label}: a name's markup is drawn as text`);
+  const siteFrames = await browserState("running sites").locator("[data-picture]").evaluateAll((frames) => frames.map((frame) => Math.round(frame.getBoundingClientRect().width)));
+  assert.equal(new Set(siteFrames).size, 1, `${label}: every site's frame has one size, with a picture or without`);
   await assertShown(browserState("watching a goblin"), ["Pip is driving", "Click", "Pip"], label);
   await assertNamed(browserState("watching a goblin"), "button", ["2 tabs", "Back", "Forward", "Reload", "Open in my tab", "Take control"], label);
   await assertNamed(browserState("watching a goblin"), "textbox", ["Address"], label);

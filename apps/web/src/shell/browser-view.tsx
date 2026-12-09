@@ -11,9 +11,11 @@ import { TileFrame } from "./tile-frame";
 type BrowserViewProps = {
   tileId: string;
   project: Project;
+  openAddress: string | null;
+  onOpened: () => void;
 };
 
-export function BrowserView({ tileId, project }: BrowserViewProps) {
+export function BrowserView({ tileId, project, openAddress, onOpened }: BrowserViewProps) {
   const { token } = useShell();
   const client = useMemo(() => createBrowserClient(token), [token]);
   const [status, setStatus] = useState<BrowserStatus>({ kind: "opening" });
@@ -24,7 +26,7 @@ export function BrowserView({ tileId, project }: BrowserViewProps) {
     <TileFrame tileId={tileId} data-feature="browser" lead={<Icon name="globe" />} name="Browser" detail={<span className="wrap-anywhere">{project.name}</span>}>
       <div className="flex h-full min-h-0 flex-col">
         {line && <BrowserLine line={line} onReconnect={() => setStatus({ kind: "opening" })} />}
-        {isAttached && <BrowserScreen client={client} projectId={project.id} onStatus={setStatus} />}
+        {isAttached && <BrowserScreen client={client} projectId={project.id} openAddress={openAddress} onOpened={onOpened} onStatus={setStatus} />}
       </div>
     </TileFrame>
   );

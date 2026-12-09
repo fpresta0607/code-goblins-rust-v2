@@ -58,6 +58,7 @@ export function addShowPicture(fixture, bytes) {
   return { sha256, width, height };
 }
 
+export const SAMPLE_SITE_PICTURE = readFileSync(new URL("../src/gallery/sample-site.jpg", import.meta.url));
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const WEB_PROTOCOLS = new Set(["http:", "https:"]);
 const NOBODY_DRIVES = { who: "nobody", chat_id: null, tool: null, refused: 0 };
@@ -68,6 +69,18 @@ const PAGE_TITLES = new Map([
   ["http://localhost:3000/dashboard", "Dashboard"],
   ["http://127.0.0.1:5173/", "Vite app"],
 ]);
+
+export function serveSites(fixture) {
+  fixture.sites = { list: { scanned_at_ms: 0, truncated: false, sites: [] }, pictures: new Map() };
+  return fixture.sites;
+}
+
+export function addSitePicture(fixture, bytes) {
+  const sha256 = digestOf(bytes);
+  fixture.sites.pictures.set(sha256, bytes);
+  const { width, height } = pictureOf(bytes);
+  return { sha256, width, height };
+}
 
 export function fixtureTab({ id, owner, chat_id = null, title, addresses, at = addresses.length - 1, driver = NOBODY_DRIVES }) {
   return { id, owner, chat_id, title, history: [...addresses], at, driver };
@@ -519,6 +532,7 @@ export function createFixtureController() {
     speech: { isReady: false, heard: "Check the test suite" },
     speechUploads: [],
     browsers: null,
+    sites: null,
     tabsOpened: 0,
     browserSockets: [],
     browserMessages: [],
@@ -1083,6 +1097,13 @@ export function createFixtureController() {
             path: `/v2/sessions/${parts[3]}/terminal/ws`,
             observe: body.observe,
           };
+        } else if (url.pathname === "/v2/browsers/sites" && method === "GET" && fixture.sites) {
+          value = fixture.sites.list;
+        } else if (parts[2] === "browsers" && parts[3] === "sites" && parts[4] === "pictures" && parts.length === 6 && method === "GET" && fixture.sites?.pictures.has(parts[5])) {
+          const bytes = fixture.sites.pictures.get(parts[5]);
+          const picture = pictureOf(bytes);
+          await route.fulfill({ status: 200, body: bytes, headers: { "content-type": picture.type, "x-goblins-sha256": parts[5], "x-goblins-image-width": String(picture.width), "x-goblins-image-height": String(picture.height) } });
+          return;
         } else if (parts[2] === "browsers" && parts[4] === "ticket" && method === "POST" && fixture.browsers) {
           if (!fixture.browsers.has(decodeURIComponent(parts[3]))) {
             fixture.failedOnPurpose.add(url.href);

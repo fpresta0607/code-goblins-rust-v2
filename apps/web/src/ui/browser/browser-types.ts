@@ -17,3 +17,13 @@ export type TabOwnerView = { kind: "you" } | ({ kind: "goblin" } & GoblinIdentit
 
 export type TabRowView = { id: string; title: string; address: string; owner: TabOwnerView; isShown: boolean };
 
+export type SiteCardView = {
+  id: string;
+  name: string;
+  project: string;
+  goblins: readonly GoblinIdentity[];
+  isAnswering: boolean;
+  when: string | null;
+  label: string;
+  pictureDigest: string | null;
+};

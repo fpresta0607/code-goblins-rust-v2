@@ -14,9 +14,11 @@ import {
   type PointerButton,
   type PointerMessage,
 } from "../browser-api.ts";
+import type { SiteList } from "../browser-sites.ts";
 import { ApiError } from "../client.ts";
 import { toWords } from "../stream-items.ts";
-import type { ActingView, BrowserLineView, Control, GoblinIdentity, TabOwnerView, TabRowView } from "../ui/browser/browser-types.ts";
+import type { ActingView, BrowserLineView, Control, GoblinIdentity, SiteCardView, TabOwnerView, TabRowView } from "../ui/browser/browser-types.ts";
+import { joinWords } from "../ui/figure-format.ts";
 import { loadableFromError } from "../ui/loadable.ts";
 import { memberForChat, nameOrRole, type CrewSources } from "./crew-model.ts";
 
@@ -45,6 +47,7 @@ type HeldKeys = { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey:
 type PointerInput = HeldKeys & { clientX: number; clientY: number; button: number; buttons: number; detail: number };
 type KeyInput = HeldKeys & { key: string; code: string };
 
+export const MAX_SITE_CARDS = 24;
 const SHOWN_TITLE_LENGTH = 64;
 const SHOWN_ADDRESS_LENGTH = 96;
 const NO_BROWSER_RUNNING = 409;
@@ -276,6 +279,24 @@ function ownerWords(owner: TabOwnerView): string {
 export function pageLabel(address: string, owner: TabOwnerView, acting: ActingView | null): string {
   const page = [address ? `Page ${address}` : "Page", `in ${ownerWords(owner)}`].join(" ");
   return [page, acting?.text, acting?.detail].filter((part) => typeof part === "string").join(", ");
+}
+
+export function siteCards(
+  list: SiteList,
+  projectName: (projectId: string) => string,
+  goblinFor: (chatId: string) => GoblinIdentity | null,
+  timeZone?: string,
+): SiteCardView[] {
+  const clock = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone });
+  return list.sites.slice(0, MAX_SITE_CARDS).map((site) => {
+    const name = site.name === null ? shownAddress(site.address, SHOWN_ADDRESS_LENGTH) : cutText(site.name, SHOWN_TITLE_LENGTH);
+    const project = projectName(site.project_id);
+    const goblins = site.goblins.flatMap((chatId) => goblinFor(chatId) ?? []);
+    const isAnswering = site.answers !== false;
+    const when = !isAnswering ? `Not answering since ${clock.format(site.checked_at_ms)}` : site.picture ? `Captured ${clock.format(site.picture.taken_at_ms)}` : null;
+    const label = [name, project, goblins.length > 0 ? joinWords(goblins.map((goblin) => goblin.name)) : null, when].filter((part) => part !== null).join(", ");
+    return { id: site.id, name, project, goblins, isAnswering, when, label, pictureDigest: site.picture?.sha256 ?? null };
+  });
 }
 
 export function statusLine(status: BrowserStatus): BrowserLineView | null {

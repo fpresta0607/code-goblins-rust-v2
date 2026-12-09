@@ -15,6 +15,7 @@ import {
   YOU,
   YOU_REFUSING,
 } from "./browser-fixtures";
+import { BrowserSitesState } from "./browser-sites-state";
 import { BrowserState } from "./browser-state";
 import { PROJECT_ROWS, QUEST_ROWS } from "./files-fixtures";
 import { noop } from "./fixtures";
@@ -33,6 +34,7 @@ export function BrowserSection() {
         <StateTile isBare icon="globe" name="Browser" detail="choose a project">
           <ProjectPicker projects={PROJECT_ROWS} quests={QUEST_ROWS} onChoose={noop} />
         </StateTile>
+        <BrowserSitesState />
         <BrowserState detail="watching a goblin" tab={PIP_WATCHED} />
         <BrowserState detail="goblin idle" tab={{ ...PIP_WATCHED, owner: IDLE_PIP_OWNER, acting: NOBODY }} />
         <BrowserState detail="taking control" tab={{ ...PIP_WATCHED, control: "asking" }} />
