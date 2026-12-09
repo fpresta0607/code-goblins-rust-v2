@@ -2,7 +2,7 @@
 
 use super::*;
 use goblins_core::{
-    agents::{AccountState, AgentState},
+    agents::{AccountState, AgentState, FailureCategory},
     integrations::{RouteDecision, RouteReasonCode},
 };
 
@@ -356,6 +356,51 @@ async fn a_session_stays_with_its_account_after_that_account_reaches_its_limit()
     );
 }
 
+impl Fixture {
+    fn owner_state(&self, name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let state = self.path(name);
+        fs::create_dir_all(&state).unwrap();
+        for (file, text) in files {
+            fs::write(state.join(file), text).unwrap();
+        }
+        state
+    }
+
+    async fn owner_turn(&self, chat: &str, owner_state: &Path) -> TurnRecord {
+        let record = self
+            .service
+            .install_record("fixture-agent", "1.0.0")
+            .await
+            .unwrap()
+            .unwrap();
+        let project = self.project();
+        let request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": chat, "kind": "acp", "executable": record.program, "cwd": project,
+            "environment": {"set": {"FAKE_AGENT_STATE": owner_state}},
+            "options": {"acp_arguments": record.arguments, "timeout_seconds": 10,
+                        "sandbox": {"mode": "full_access"}}
+        }))
+        .unwrap();
+        self.chats.grant_full_access(chat, &project).await.unwrap();
+        self.chats.create(request).await.unwrap();
+        let turn = TurnRequest {
+            id: "turn-1".into(),
+            text: "Work".into(),
+        };
+        self.chats.turn(chat, turn).await.unwrap();
+        self.chats.tick().await.unwrap();
+        self.sessions.tick().await.unwrap();
+        let terminal = self.terminals().pop().unwrap();
+        let launch = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+        self.finish_turn(chat, &launch).await
+    }
+}
+
+const OWNER_AT_LIMIT: [(&str, &str); 2] = [
+    ("signed-in", "the owner"),
+    ("usage-limit", "Usage limit reached. Try again in 2 hours."),
+];
+
 #[tokio::test]
 async fn a_turn_run_with_full_access_charges_no_account_of_its_agent() {
     let fixture = Fixture::signed_in_twice().await;
@@ -363,45 +408,9 @@ async fn a_turn_run_with_full_access_charges_no_account_of_its_agent() {
     let limited = fixture.start_turn("chat-1").await;
     fixture.finish_turn("chat-1", &limited).await;
     fixture.service.tick().await.unwrap();
-    let owner_state = fixture.path("owner-agent-state");
-    fs::create_dir_all(&owner_state).unwrap();
-    fs::write(owner_state.join("signed-in"), "the owner").unwrap();
-    fs::write(
-        owner_state.join("usage-limit"),
-        "Usage limit reached. Try again in 2 hours.",
-    )
-    .unwrap();
-    let record = fixture
-        .service
-        .install_record("fixture-agent", "1.0.0")
-        .await
-        .unwrap()
-        .unwrap();
-    let project = fixture.project();
-    let chat: ChatCreateRequest = serde_json::from_value(json!({
-        "id": "chat-owner", "kind": "acp", "executable": record.program, "cwd": project,
-        "environment": {"set": {"FAKE_AGENT_STATE": owner_state}},
-        "options": {"acp_arguments": record.arguments, "timeout_seconds": 10,
-                    "sandbox": {"mode": "full_access"}}
-    }))
-    .unwrap();
-    fixture
-        .chats
-        .grant_full_access("chat-owner", &project)
-        .await
-        .unwrap();
-    fixture.chats.create(chat).await.unwrap();
-    let turn = TurnRequest {
-        id: "turn-1".into(),
-        text: "Work".into(),
-    };
-    fixture.chats.turn("chat-owner", turn).await.unwrap();
-    fixture.chats.tick().await.unwrap();
-    fixture.sessions.tick().await.unwrap();
-    let terminal = fixture.terminals().pop().unwrap();
-    let launch = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+    let owner_state = fixture.owner_state("owner-agent-state", &OWNER_AT_LIMIT);
 
-    let finished = fixture.finish_turn("chat-owner", &launch).await;
+    let finished = fixture.owner_turn("chat-owner", &owner_state).await;
     fixture.service.tick().await.unwrap();
 
     let work = fixture
@@ -412,4 +421,57 @@ async fn a_turn_run_with_full_access_charges_no_account_of_its_agent() {
     assert_eq!(finished.state, goblins_core::harness::TurnState::Failed);
     assert_eq!(work.limit, None);
     assert!(work.is_available());
+}
+
+#[tokio::test]
+async fn a_full_access_turn_at_a_limit_or_signed_out_leaves_the_first_account_as_it_was() {
+    let fixture = Fixture::signed_in_twice().await;
+    let at_limit = fixture.owner_state("owner-at-limit", &OWNER_AT_LIMIT);
+    let signed_out = fixture.owner_state("owner-signed-out", &[]);
+
+    let limited = fixture.owner_turn("chat-limited", &at_limit).await;
+    fixture.service.tick().await.unwrap();
+    let refused = fixture.owner_turn("chat-signed-out", &signed_out).await;
+    fixture.service.tick().await.unwrap();
+
+    let category = |turn: &TurnRecord| turn.failure.as_ref().map(|failure| failure.category);
+    assert_eq!(category(&limited), Some(FailureCategory::UsageLimit));
+    assert_eq!(category(&refused), Some(FailureCategory::NotSignedIn));
+    let status = fixture.service.status("fixture-agent").await.unwrap();
+    assert_eq!((status.state, status.reason), (AgentState::Ready, None));
+    let first = fixture
+        .service
+        .account("fixture-agent", "default")
+        .await
+        .unwrap();
+    assert_eq!(first.state, Some(AccountState::SignedIn));
+    assert_eq!(first.limit, None);
+    assert_eq!(
+        fixture.automatic().await.selected_profile_id.as_deref(),
+        Some("fixture-agent")
+    );
+}
+
+#[tokio::test]
+async fn a_turn_stored_before_accounts_existed_still_ends_on_the_first_account() {
+    let fixture = Fixture::signed_in_twice().await;
+    fixture.at_limit("default");
+    let launch = fixture.start_turn("chat-1").await;
+    fixture.finish_turn("chat-1", &launch).await;
+    rusqlite::Connection::open(fixture.path("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE harness_turns SET stored=json_remove(stored,'$.account')",
+            [],
+        )
+        .unwrap();
+
+    fixture.service.tick().await.unwrap();
+
+    let status = fixture.service.status("fixture-agent").await.unwrap();
+    assert_eq!(status.state, AgentState::Failed);
+    assert_eq!(
+        status.reason.map(|reason| reason.category),
+        Some(FailureCategory::UsageLimit)
+    );
 }

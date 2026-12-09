@@ -37,6 +37,7 @@ A provider login remains in the provider's own storage unless a configured secre
 An agent can be signed in as several accounts, each in its own home, and new work goes to the first account that is signed in and not at its usage limit.
 A saved provider key signs in only an agent's first account, `default`.
 Another account is signed in only by its own sign-in, and its sign-in check and its sessions run without any provider key.
+A turn run with full access uses the owner's own home and sign-in and takes no account, so a limit or a sign-out it meets changes no account's state.
 
 The managed MCP broker enforces its own exact allowlists, project scopes, and approvals. Native harness tools or separately configured plugins are governed by the harness. Restricted reviewers constrain known provider configuration/tool surfaces, and Linux filesystem isolation adds a separate boundary; shared networking is not an outbound-service firewall.
 

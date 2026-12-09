@@ -92,8 +92,8 @@ struct StoredTurn {
     pictures_shown: usize,
     #[serde(default)]
     program: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    account: Option<String>,
+    #[serde(default)]
+    account: TurnAccount,
     #[serde(default)]
     edits_recorded: usize,
 }
@@ -636,7 +636,7 @@ impl ChatService {
                 .await?;
         }
         let account = match options.sandbox.mode {
-            SandboxMode::FullAccess => None,
+            SandboxMode::FullAccess => TurnAccount::NoAccount,
             _ => {
                 self.account_for(&executable, turns.last(), resume_id.is_some())
                     .await?
@@ -649,7 +649,7 @@ impl ChatService {
             &chat.spec.cwd,
             super::sandbox::LaunchedProgram {
                 executable: &executable,
-                account: account.as_deref().unwrap_or(crate::agents::FIRST_ACCOUNT),
+                account: account.home(),
             },
             &options,
             self.tool_mounts().await?,
@@ -657,11 +657,8 @@ impl ChatService {
         .await?;
         let delivered = match (chat.spec.kind, self.environment.get()) {
             (HarnessKind::Acp, Some(delivery)) => {
-                let should_deliver_keys = account
-                    .as_deref()
-                    .is_none_or(|account| account == crate::agents::FIRST_ACCOUNT);
                 delivery
-                    .session_delivery(&executable, &chat.spec.cwd, should_deliver_keys)
+                    .session_delivery(&executable, &chat.spec.cwd, !account.is_named())
                     .await?
             }
             _ => Delivery::default(),
@@ -814,6 +811,10 @@ impl ChatService {
         self.ensure_quiescent(turns.iter().chain(&takeovers))
             .await?;
         let provider_session_id=turns.last().and_then(|v|v.record.provider_session_id.clone()).ok_or_else(||HarnessError::Conflict("interactive takeover requires a confirmed provider session ID from a completed structured invocation".into()))?;
+        let account = turns
+            .last()
+            .map(|turn| turn.account.clone())
+            .unwrap_or_default();
         if chat.spec.options.sandbox.mode == SandboxMode::FullAccess {
             self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
                 .await?;
@@ -825,10 +826,7 @@ impl ChatService {
             &chat.spec.cwd,
             super::sandbox::LaunchedProgram {
                 executable: &chat.spec.executable,
-                account: turns
-                    .last()
-                    .and_then(|turn| turn.account.as_deref())
-                    .unwrap_or(crate::agents::FIRST_ACCOUNT),
+                account: account.home(),
             },
             &chat.spec.options,
             self.tool_mounts().await?,
@@ -897,7 +895,7 @@ impl ChatService {
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
-            account: None,
+            account,
             edits_recorded: 0,
         };
         chat.updated_at_ms = now;
@@ -1249,9 +1247,9 @@ impl ChatService {
         executable: &Path,
         last: Option<&StoredTurn>,
         resuming: bool,
-    ) -> Result<Option<String>> {
+    ) -> Result<TurnAccount> {
         let Ok(agents) = self.sessions.state_dir.join("agents").canonicalize() else {
-            return Ok(None);
+            return Ok(TurnAccount::NoAccount);
         };
         let Some(agent) = executable
             .strip_prefix(&agents)
@@ -1259,15 +1257,15 @@ impl ChatService {
             .and_then(|inside| inside.components().next())
             .and_then(|part| part.as_os_str().to_str())
         else {
-            return Ok(None);
+            return Ok(TurnAccount::NoAccount);
         };
         if resuming {
-            return Ok(Some(
-                last.and_then(|turn| turn.account.clone())
-                    .unwrap_or_else(|| crate::agents::FIRST_ACCOUNT.to_owned()),
+            return Ok(TurnAccount::Account(
+                last.map_or(crate::agents::FIRST_ACCOUNT, |turn| turn.account.home())
+                    .to_owned(),
             ));
         }
-        Ok(Some(
+        Ok(TurnAccount::Account(
             crate::agents::account_for_new_session(&self.store, agent.to_owned()).await?,
         ))
     }

@@ -7,7 +7,7 @@ use super::{
     AgentFailure, AgentService, AgentState, AgentStatus, Event, FIRST_ACCOUNT, FailureCategory,
     Result, TurnOutcome, life, safe_id,
 };
-use crate::harness::FinishedTurn;
+use crate::harness::{FinishedTurn, TurnAccount};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -84,7 +84,7 @@ impl AgentService {
             data["chat_id"] = turn.position.chat_id.clone().into();
             data["turn_id"] = turn.turn_id.clone().into();
             data["finished_at_ms"] = turn.position.updated_at_ms.into();
-            if let Some(account) = &turn.account {
+            if let TurnAccount::Account(account) = &turn.account {
                 data["account"] = account.clone().into();
             }
         }
@@ -154,13 +154,17 @@ impl AgentService {
                 }
                 None => (TurnOutcome::Completed, false),
             };
-            let account = turn.account.as_deref().unwrap_or(FIRST_ACCOUNT);
-            if account != FIRST_ACCOUNT {
-                let failure = turn.failure.as_ref();
-                self.account_turn_ended(&agent_id, account, failure).await?;
-                if failure.is_some_and(life::names_the_account) {
-                    continue;
+            let names_the_account = turn.failure.as_ref().is_some_and(life::names_the_account);
+            match &turn.account {
+                TurnAccount::NoAccount if names_the_account => continue,
+                TurnAccount::Account(account) if account != FIRST_ACCOUNT => {
+                    self.account_turn_ended(&agent_id, account, turn.failure.as_ref())
+                        .await?;
+                    if names_the_account {
+                        continue;
+                    }
                 }
+                _ => {}
             }
             if probed_since {
                 continue;
