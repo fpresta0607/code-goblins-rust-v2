@@ -1210,6 +1210,7 @@ async fn an_unreadable_switch_decides_and_lands_nothing_until_the_owner_resets_i
                 title: "Land the change".into(),
                 body: String::new(),
                 draft: true,
+                branch: None,
             },
         )
         .await;

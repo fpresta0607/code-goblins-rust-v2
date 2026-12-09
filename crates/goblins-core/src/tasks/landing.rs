@@ -174,14 +174,26 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Start,
-    Committed { head: String },
-    Verified { gate_id: String, head: String },
+    Committed {
+        head: String,
+    },
+    Verified {
+        gate_id: String,
+        head: String,
+        fingerprint: String,
+    },
     Shipped,
     Merged,
     MergeRequested,
-    Failed { reason: String },
-    NeedsOwner { reason: String },
-    Unconfirmed { reason: String },
+    Failed {
+        reason: String,
+    },
+    NeedsOwner {
+        reason: String,
+    },
+    Unconfirmed {
+        reason: String,
+    },
     Removed,
 }
 
@@ -219,7 +231,14 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
             next.head = Some(head.clone());
             Verifying
         }
-        (Verifying, Event::Verified { gate_id, head }) if entry.head.as_ref() == Some(head) => {
+        (
+            Verifying,
+            Event::Verified {
+                gate_id,
+                head,
+                fingerprint,
+            },
+        ) if entry.head.as_ref() == Some(head) && &entry.fingerprint == fingerprint => {
             next.gate_id = Some(gate_id.clone());
             Shipping
         }
@@ -659,14 +678,19 @@ impl TaskService {
                     Err(error) => failed(error),
                     Ok(gate) => match gate.status.as_str() {
                         "dispatching" | "queued" | "running" | "cancelling" => return Ok(None),
-                        "passed" => match gate.head {
-                            Some(head) if Some(&head) == entry.head.as_ref() => Event::Verified {
-                                gate_id: gate.id,
-                                head,
-                            },
+                        "passed" => match (gate.head, gate.verified_fingerprint) {
+                            (Some(head), Some(fingerprint))
+                                if Some(&head) == entry.head.as_ref()
+                                    && fingerprint == entry.fingerprint =>
+                            {
+                                Event::Verified {
+                                    gate_id: gate.id,
+                                    head,
+                                    fingerprint,
+                                }
+                            }
                             _ => Event::Failed {
-                                reason: "the verification after the commit ran on another head"
-                                    .into(),
+                                reason: "the verification after the commit ran on another head or on other content".into(),
                             },
                         },
                         "uncertain" => unconfirmed(gate.error),
@@ -689,6 +713,7 @@ impl TaskService {
                     title: entry.title.clone(),
                     body: entry.body.clone(),
                     draft: false,
+                    branch: Some(entry.branch.clone()),
                 };
                 match self.gates.ship(project, request).await {
                     Ok(ship) => match ship.state.as_str() {
@@ -766,6 +791,7 @@ mod tests {
         Done,
         Running,
         OtherHead,
+        OtherContent,
         Requested,
         Critical,
         HeadChanged,
@@ -871,7 +897,7 @@ mod tests {
         use Answer::*;
         match due {
             Due::Commit | Due::Ship => &[Done, Refused, Unconfirmed],
-            Due::Verify => &[Done, Running, OtherHead, Refused, Unconfirmed],
+            Due::Verify => &[Done, Running, OtherHead, OtherContent, Refused, Unconfirmed],
             Due::Merge => &[Done, Requested, Critical, Refused, Unconfirmed],
             Due::MergeStatus => &[Done, Requested, HeadChanged, Unconfirmed],
         }
@@ -887,10 +913,17 @@ mod tests {
             (Due::Verify, Answer::OtherHead) => Event::Verified {
                 gate_id: entry.operation("verify"),
                 head: OTHER_HEAD.into(),
+                fingerprint: entry.fingerprint.clone(),
+            },
+            (Due::Verify, Answer::OtherContent) => Event::Verified {
+                gate_id: entry.operation("verify"),
+                head: HEAD.into(),
+                fingerprint: "other content".into(),
             },
             (Due::Verify, _) => Event::Verified {
                 gate_id: entry.operation("verify"),
                 head: HEAD.into(),
+                fingerprint: entry.fingerprint.clone(),
             },
             (Due::Ship, _) => Event::Shipped,
             (Due::Merge, Answer::Requested) => Event::MergeRequested,
@@ -1213,10 +1246,7 @@ mod tests {
             ("Write\rSigned-off-by: Someone", "Write"),
             ("Write\u{2028}Signed-off-by: Someone", "Write"),
             ("Tab\tand bell\u{7} gone", "Taband bell gone"),
-            (
-                "Fixes #4 for @owner",
-                "F\u{200B}ixes #4 for @\u{200B}owner",
-            ),
+            ("Fixes #4 for @owner", "F\u{200B}ixes #4 for @\u{200B}owner"),
             ("\nSigned-off-by: Someone", "Goblins task task"),
             ("  \u{7}  ", "Goblins task task"),
         ];
@@ -1253,19 +1283,30 @@ mod tests {
     }
 
     #[test]
-    fn a_verification_on_another_head_never_lets_the_entry_ship() {
+    fn a_verification_on_another_head_or_of_other_content_never_lets_the_entry_ship() {
         let mut entry = landing("a", "p", 0);
         entry.state = EntryState::Verifying;
         entry.head = Some(HEAD.into());
+        let cases = [
+            (OTHER_HEAD, "fingerprint", false),
+            (HEAD, "other content", false),
+            (HEAD, "fingerprint", true),
+        ];
+        for (head, fingerprint, is_shipping) in cases {
+            let shipped = next(
+                &entry,
+                &Event::Verified {
+                    gate_id: "gate".into(),
+                    head: head.into(),
+                    fingerprint: fingerprint.into(),
+                },
+            );
 
-        let shipped = next(
-            &entry,
-            &Event::Verified {
-                gate_id: "gate".into(),
-                head: OTHER_HEAD.into(),
-            },
-        );
-
-        assert_eq!(shipped, None);
+            assert_eq!(
+                shipped.map(|shipped| shipped.state),
+                is_shipping.then_some(EntryState::Shipping),
+                "{head} {fingerprint}"
+            );
+        }
     }
 }
