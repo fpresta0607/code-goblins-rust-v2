@@ -1232,6 +1232,48 @@ mod tests {
         found
     }
 
+    #[test]
+    fn a_step_has_an_hour_a_verification_twelve_hours_and_a_merge_queue_a_day() {
+        let hour = 60 * 60 * 1000;
+        let cases = [
+            (EntryState::Committing, Some(hour)),
+            (EntryState::Verifying, Some(12 * hour)),
+            (EntryState::Shipping, Some(hour)),
+            (EntryState::Merging, Some(hour)),
+            (EntryState::Requested, Some(24 * hour)),
+            (EntryState::Queued, None),
+            (EntryState::Uncertain, None),
+            (EntryState::AwaitingOwner, None),
+            (EntryState::Landed, None),
+            (EntryState::Failed, None),
+            (EntryState::Removed, None),
+        ];
+        for (state, after_ms) in cases {
+            assert_eq!(
+                due(state).map(Due::deadline_after_ms),
+                after_ms,
+                "{state:?}"
+            );
+        }
+        let db = connection();
+        let entry = landing("a", "p", 0);
+        enqueue(
+            &db,
+            Enqueue {
+                entry: entry.clone(),
+                decision: None,
+            },
+            0,
+        )
+        .unwrap();
+
+        start_next(&db, "p", 5_000).unwrap();
+        let started = read_entry(&db, &entry.id).unwrap().unwrap();
+
+        assert_eq!(started.state, EntryState::Committing);
+        assert_eq!(started.deadline_ms, Some(5_000 + hour));
+    }
+
     fn landing(task: &str, project: &str, attempt: usize) -> Entry {
         Entry {
             id: format!("{task}-{attempt}"),

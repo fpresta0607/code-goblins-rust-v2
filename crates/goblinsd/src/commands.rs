@@ -1177,7 +1177,11 @@ mod tests {
                             method,
                             uri,
                             headers,
-                            serde_json::from_slice::<Value>(&body).unwrap(),
+                            if body.is_empty() {
+                                Value::Null
+                            } else {
+                                serde_json::from_slice::<Value>(&body).unwrap()
+                            },
                         ))
                         .unwrap();
                     Json(json!({"accepted":true}))
@@ -1258,6 +1262,36 @@ mod tests {
         let (_, uri, _, body) = received.recv().await.unwrap();
         assert_eq!(uri.path(), "/v2/chats/chat-1/takeover");
         assert_eq!(body, json!({"operation_id":"manual-1"}));
+        for (discard_ignored, query) in [
+            (Some("worktree-1"), Some("discard_ignored=worktree-1")),
+            (None, None),
+        ] {
+            task(
+                root.path(),
+                TaskCommand::Cleanup {
+                    id: "task-1".into(),
+                    discard_ignored: discard_ignored.map(Into::into),
+                },
+            )
+            .await
+            .unwrap();
+            let (method, uri, _, body) = received.recv().await.unwrap();
+            assert_eq!(method, Method::POST);
+            assert_eq!(uri.path(), "/v2/tasks/task-1/cleanup");
+            assert_eq!(uri.query(), query);
+            assert_eq!(body, Value::Null);
+        }
+        assert!(
+            task(
+                root.path(),
+                TaskCommand::Cleanup {
+                    id: "task-1".into(),
+                    discard_ignored: Some("../elsewhere".into()),
+                },
+            )
+            .await
+            .is_err()
+        );
         chat(
             root.path(),
             ChatCommand::CancelTakeover {
