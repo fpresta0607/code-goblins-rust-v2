@@ -1,5 +1,7 @@
 use crate::shows::is_hidden;
 
+pub(super) const MAX_TITLE_BYTES: usize = 256;
+pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
 const REFERENCE_BREAK: char = '\u{200B}';
 const CLOSING_KEYWORDS: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
@@ -20,6 +22,14 @@ pub(super) fn visible(value: &str) -> String {
             _ => None,
         })
         .collect()
+}
+
+pub(super) fn clipped(value: &str, limit: usize) -> String {
+    let mut end = value.len().min(limit);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_owned()
 }
 
 fn push_word(text: &mut String, word: &mut String) {
@@ -68,7 +78,7 @@ pub(super) fn title(raw: &str, task_id: &str) -> String {
     let line = visible(raw.split(LINE_BREAKS).next().unwrap_or_default());
     match line.trim() {
         "" => format!("Goblins task {task_id}"),
-        line => without_references(line),
+        line => clipped(&without_references(line), MAX_TITLE_BYTES),
     }
 }
 
@@ -77,7 +87,7 @@ pub(super) fn body(raw: &str) -> String {
         .split('\n')
         .map(|line| without_references(&visible(line)))
         .collect();
-    lines.join("\n")
+    clipped(&lines.join("\n"), MAX_BODY_BYTES)
 }
 
 #[cfg(test)]
@@ -151,6 +161,24 @@ mod tests {
             let shown = body(raw);
 
             assert_eq!(shown, expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn the_worst_title_and_body_fit_what_shipping_accepts() {
+        let cases = [
+            (title(&"@".repeat(128), "task"), MAX_TITLE_BYTES),
+            (title(&"#1".repeat(64), "task"), MAX_TITLE_BYTES),
+            (body(&"@".repeat(MAX_BODY_BYTES)), MAX_BODY_BYTES),
+            (body(&"fix #1 ".repeat(MAX_BODY_BYTES / 7)), MAX_BODY_BYTES),
+        ];
+        for (shown, limit) in cases {
+            assert!(shown.len() <= limit, "{} > {limit}", shown.len());
+            assert!(
+                shown.len() > limit - 4,
+                "{} is clipped too far",
+                shown.len()
+            );
         }
     }
 }
