@@ -110,6 +110,32 @@ In the same message he wrote "Goblin should be able to have full computer use wi
 Shown the computer use design and asked "Do you want only the goblin's own screen in 2.0, or also control of your own Windows apps with approval per app?", with the recommendation of the screen in 2.0 and his own applications first in 2.1, he answered "Go with your recommendation, keep working".
 The contract says so: gates E12 and E13 are in 2.0, which makes 67, and control of his own applications is named first for 2.1.
 A probe on his machine with the sandbox's base mounts showed that a program inside cannot start a Windows program: WSL's interop interpreter `/init` is not mounted there and the registration carries no fixed-binary flag, so the exec fails; `wsl_interop_probe.sh` beside the other scripts repeats it, and step 2 of the design makes it a test.
+At 22:49 UTC on December 9 (after the block dated 17:10 below, whose hour was written an hour ahead), written near the end of the weekly allowance; it is newer than everything below.
+What is running: one worker on `wip/train-1` (pull request 63), building in the Ubuntu build folder `goblins-target-a`, and one local session preparing the website pull request; both report to the orchestrator session when they end.
+Five cloud sessions the owner started (pull requests 51, 54, 55, 56 and the branch `wip/playbook-editing`) send no note when they end, so they are checked only by reading their pull requests, and none is reviewed yet.
+The security review of pull request 64 (`wip/owner-cards` at `63b3732`) came back as a fail with one high, three medium and six low findings, from reading the code only; the press gate, the exec path, the authority checks and the web readers were found sound.
+High: when the folder of a run request is a worktree the asking agent can write, the command the owner reads does not decide what runs, because the files it runs (a test script, a planted module, a build wrapper) are the agent's and can change after the card is shown.
+The fix for it: refuse a folder the asker can write, show the absolute path of the program and refuse one inside an agent-writable folder, and drop relative entries from the search path.
+Medium: a run's output goes back to the asker with only cosmetic redaction, so it can carry a credential split into short words.
+The fix for it: the lines stay on the card for the owner and reach the asker only when the owner chooses that on the card, and a terminal screen never goes back.
+Medium: a key asked for by variable name is delivered to every agent of the project, and the asker names the slot.
+The fix for it: an engine-written line saying who receives the value, delivery scoped to the asker, a refusal of well-known credential names, and a correction of the claim in `docs/capabilities.md` that the value never reaches a goblin.
+Medium: look-alike letters pass the text check, so two different commands can draw the same; the fix is to refuse characters outside ASCII in the command and the folder.
+Low: the folder is not checked again at the press.
+Low: a clean exit does not kill the process group, and a dropped connection leaves a card running.
+Low: the typing path inherits a different environment, and an uncertain typed run can still launch later.
+Low: the caps are per conversation only, and the client refuses a list over 64 cards.
+Low: the agent's own words are drawn without saying whose they are.
+Low: the CEO wake migration takes an index that the integration branch and `wip/web-routes` also take, so the last to merge re-appends its migration.
+Two more changes are owed on the same pull request.
+The claim that the protocol has no message asking for a code was wrong: the pinned schema crate defines elicitation, a request from an agent for input by form or by web address, and the engine does not handle it yet, so an agent's request for a sign-in code should arrive as a card with a field.
+A run's result should resume the asking goblin's own session at its next safe point, with the CEO only told that it happened, instead of the CEO relaying it.
+No fix round has started, because a build needs disk space that is not there.
+The owner's system drive had under 2 GB free on this evening's check.
+The Ubuntu disk file is 348 GB and holds 309 GB: about 135 GB of it is this work's build folders (`goblins-target-*` and `goblins-verify` in the Ubuntu home), of which only `goblins-target-a` was in use, and 127 GB is an unrelated folder of the owner's.
+The second drive letter is a virtual disk whose file sits on the system drive, so moving anything to it frees nothing.
+Deleting inside Ubuntu gives no space back to Windows until Ubuntu is shut down and its disk file is compacted from an administrator window, which stops every running worker.
+The owner was shown the numbers and asked whether to delete the finished build folders and the Windows caches; nothing is deleted until he says so, and no worker that builds starts before there is room.
 Near 17:10 Central on December 9 the pre-release `v2.0.0-1` was published on GitHub as a pre-release, on the owner's word.
 Told that the draft had to stay a draft because its Mac app is signed under a person's name, and that nothing was on the website, he wrote: "I don't care if it's under a different name. Or if it's signed under a person's name, that's fine for now. fix any remaining owkr".
 So a pre-release whose Mac app is signed by a person may be published until he says otherwise; its notes now say who signed the Mac app instead of "Do not publish", and the release workflow still writes the old sentence, which is edited at publishing or changed in the workflow.
