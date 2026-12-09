@@ -1135,6 +1135,10 @@ const FIXTURE_STATES = {
     addCeo(fixture);
     addPhones(fixture).listener.running = false;
   },
+  "new-version": (fixture) => {
+    addCeo(fixture);
+    fixture.whatsNewSeen = null;
+  },
 };
 
 export function fixtureFor(state) {

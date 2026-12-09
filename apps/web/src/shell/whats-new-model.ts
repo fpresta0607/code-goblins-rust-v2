@@ -7,8 +7,8 @@ export function releaseNote(version: string, notes: readonly ReleaseNote[]): Rel
   return notes.find((note) => note.version === version) ?? null;
 }
 
-export function isUpdate(seenVersion: string | null, runningVersion: string): boolean {
-  return seenVersion !== null && seenVersion !== runningVersion;
+export function isUnseen(seenVersion: string | null, runningVersion: string): boolean {
+  return seenVersion !== runningVersion;
 }
 
 export function readSeenVersion(storage: Pick<PreferenceStorage, "getItem">): string | null {
