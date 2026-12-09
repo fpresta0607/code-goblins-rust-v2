@@ -25,7 +25,7 @@ mod programs;
 mod sign_in;
 mod update;
 pub(crate) use accounts::account_for_new_session;
-pub use accounts::{AccountState, AgentAccount, FIRST_ACCOUNT};
+pub use accounts::{AccountState, AccountView, AgentAccount, Billing, FIRST_ACCOUNT};
 pub use failure::{AgentFailure, FailureCategory};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};

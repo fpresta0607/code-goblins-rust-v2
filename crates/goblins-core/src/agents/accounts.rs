@@ -15,6 +15,25 @@ pub enum AccountState {
     SignedOut,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Billing {
+    Plan,
+    PerUse,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountView {
+    pub id: String,
+    pub agent_id: String,
+    pub provider: String,
+    pub provider_name: String,
+    pub billing: Billing,
+    pub state: AccountState,
+    #[serde(skip)]
+    pub limit: Option<AgentFailure>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentAccount {
     pub agent_id: String,
@@ -172,6 +191,64 @@ impl AgentAccount {
 }
 
 impl AgentService {
+    fn plan_provider(&self, status: &AgentStatus) -> (String, String) {
+        let read = self.variables_read.get(&status.id);
+        let mut owners = self.environment.providers().iter().filter(|provider| {
+            read.is_some_and(|names| provider.variables.iter().any(|name| names.contains(name)))
+        });
+        match (owners.next(), owners.next()) {
+            (Some(only), None) => (only.id.clone(), only.name.clone()),
+            _ => (status.id.clone(), status.name.clone()),
+        }
+    }
+
+    pub async fn accounts(&self) -> Result<Vec<AccountView>> {
+        let mut keyed = Vec::new();
+        for provider in self.environment.providers() {
+            keyed.push((provider, self.environment.signed_in_by(&provider.id).await?));
+        }
+        let mut views = Vec::new();
+        for status in self.statuses().await? {
+            if status.version.is_none() {
+                continue;
+            }
+            let (provider, provider_name) = self.plan_provider(&status);
+            let plan = |id: &str, state, limit| AccountView {
+                id: format!("{}.{id}", status.id),
+                agent_id: status.id.clone(),
+                provider: provider.clone(),
+                provider_name: provider_name.clone(),
+                billing: Billing::Plan,
+                state,
+                limit,
+            };
+            let first = AgentAccount::first(&status);
+            let keys: Vec<_> = keyed
+                .iter()
+                .filter(|(_, agents)| agents.contains(&status.id))
+                .map(|(key, _)| *key)
+                .collect();
+            if let Some(state) = first.state {
+                if keys.is_empty() {
+                    views.push(plan(FIRST_ACCOUNT, state, first.limit.clone()));
+                }
+                views.extend(keys.into_iter().map(|key| AccountView {
+                    id: format!("{}.key.{}", status.id, key.id),
+                    provider: key.id.clone(),
+                    provider_name: key.name.clone(),
+                    billing: Billing::PerUse,
+                    ..plan(FIRST_ACCOUNT, state, first.limit.clone())
+                }));
+            }
+            for account in self.named_accounts(&status.id).await? {
+                if let Some(state) = account.state {
+                    views.push(plan(&account.id, state, account.limit));
+                }
+            }
+        }
+        Ok(views)
+    }
+
     pub async fn account(&self, agent_id: &str, account_id: &str) -> Result<AgentAccount> {
         account_name(account_id)?;
         let status = self.status(agent_id).await?;
