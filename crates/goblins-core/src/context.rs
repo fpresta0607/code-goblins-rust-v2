@@ -974,7 +974,7 @@ impl ContextService {
                 .into_iter()
                 .all(|text| {
                     let squeezed: String = text.chars().filter(|c| !is_spacing(*c)).collect();
-                    held.squeezed.scrub(&squeezed) == squeezed
+                    held.scrubber.scrub(text) == *text && held.squeezed.scrub(&squeezed) == squeezed
                 }),
             "the note holds a secret the engine keeps for this project or a provider key; take it out and write the note again"
         );

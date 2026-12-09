@@ -3,6 +3,7 @@
 mod authorship;
 mod cost;
 mod fixture;
+mod held_set;
 mod keyrings;
 mod notes;
 mod pack;
