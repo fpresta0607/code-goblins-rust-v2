@@ -489,6 +489,8 @@ try {
   await expect(commandCenter).toHaveCount(0);
   await reopenSettings();
   await expect(section.getByRole("alert"), "a section opened again in the same session says the route went away").toContainText("404");
+  await expect(sectionButton("Turn off decision model"), "and still offers Turn off with the last settings read").toBeVisible();
+  await expect(section.getByText("2 of 200 calls", { exact: true })).toBeVisible();
   await review("decision-model-gone", '[data-feature="settings"]', section.getByRole("alert"), openSettings);
   const retried = page.waitForRequest((request) => request.method() === "GET" && new URL(request.url()).pathname === "/v2/decision-model");
   await section.getByRole("alert").getByRole("button", { name: "Retry", exact: true }).click();
@@ -527,12 +529,11 @@ try {
   settingsOf().projects[1] = { ...settingsOf().projects[1], name: `Led${String.fromCharCode(0x00ad)}ger` };
   await reopenSettings();
   await expect(section.getByRole("alert"), "a project name with a soft hyphen refuses the whole reply").toContainText(SETTINGS_NOT_UNDERSTOOD);
-  await expect(section.getByRole("checkbox")).toHaveCount(0);
+  await expect(section.getByText(/^Led.ger$/), "nothing of it is drawn, only the last settings read").toHaveCount(0);
 
   settingsOf().projects[1] = { ...settingsOf().projects[1], name: `${LEDGER.name}${LINE_BREAK}Forged` };
   await reopenSettings();
   await expect(section.getByRole("alert"), "a project name with a control character refuses the whole reply").toContainText(SETTINGS_NOT_UNDERSTOOD);
-  await expect(section.getByRole("checkbox")).toHaveCount(0);
   await expect(section.getByText("Forged")).toHaveCount(0);
 
   fixture.decisionModel = null;
@@ -549,6 +550,18 @@ try {
   await expect(commandCenter.getByText("Nothing needs you", { exact: true })).toBeVisible();
   await expect(commandCenter.getByRole("alert"), "and the Command Center as it is today").toHaveCount(0);
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
+
+  const settingsAddress = `${origin}/v2/decision-model`;
+  const refuseReads = async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    fixture.failedOnPurpose.add(settingsAddress);
+    await route.fulfill({ status: 500, json: { error: "engine busy" } });
+  };
+  await page.route("**/v2/decision-model", refuseReads);
+  serveDecisionModel(fixture);
+  await expect(section.getByRole("alert"), "once the decision model has answered in this session, a failing read is never silent").toContainText("engine busy (500)");
+  await page.unroute("**/v2/decision-model", refuseReads);
+  await expect(sectionButton("Turn off decision model"), "and the section comes back when it reads").toBeVisible();
 
   assert.ok(writes().every((request) => request.path.startsWith("/v2/decision-model")), "only the owner's presses write");
   assert.deepEqual(errors, []);

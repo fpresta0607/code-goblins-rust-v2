@@ -13,11 +13,12 @@ import { useReloadWhenChanged } from "./use-reload-when-changed";
 const LAST_DECISIONS = 5;
 
 export function useDecisionModelSettings(): DecisionModelSectionProps {
-  const { client, version, invalidate, wasServed } = useShell().decisionModel;
+  const { client, version, invalidate, wasServed, lastSettings } = useShell().decisionModel;
   const polled = usePolled(async (signal): Promise<Loadable<DecisionModel>> => {
     try {
       const settings = await client.settings(signal);
       wasServed.current = true;
+      lastSettings.current = settings;
       return ready(settings);
     } catch (error) {
       const unserved = loadableFromError(error);
@@ -28,7 +29,13 @@ export function useDecisionModelSettings(): DecisionModelSectionProps {
   const { refresh } = polled;
   useReloadWhenChanged(String(version), refresh);
   const [written, setWritten] = useState<DecisionModel | null>(null);
-  const read: Loadable<DecisionModel> = polled.value ?? (polled.error ? { status: "error", message: polled.error } : { status: "loading" });
+  const last = polled.value?.status === "ready" ? polled.value.data : lastSettings.current;
+  const read: Loadable<DecisionModel> =
+    polled.error && last
+      ? ready(last)
+      : polled.error && (wasServed.current || polled.value === null)
+        ? { status: "error", message: polled.error }
+        : (polled.value ?? { status: "loading" });
   const model = written && read.status === "ready" && written.revision > read.data.revision ? ready(written) : read;
   const shown = model.status === "ready" ? model.data : null;
   const decisions = useLoadable(shown ? (signal) => client.decisions(LAST_DECISIONS, signal) : null, "decision-model-decisions");
