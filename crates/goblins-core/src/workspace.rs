@@ -424,10 +424,7 @@ impl Repo {
                 .arg("--git-dir")
                 .arg(&managed.git_dir)
                 .arg("--work-tree")
-                .arg(&self.work_tree)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1");
+                .arg(&self.work_tree);
         }
         command
     }

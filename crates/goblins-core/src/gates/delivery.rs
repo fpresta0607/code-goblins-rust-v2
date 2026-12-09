@@ -157,16 +157,16 @@ impl GateService {
             let directory = self.sessions.state_dir.join("shipping");
             crate::controller::private_dir(&directory)?;
             let file = private_text(&directory, &request.message)?;
-            let mut arguments = committer(repo.source_checkout()).await?;
-            arguments.extend([
-                "commit".to_owned(),
-                "--file".to_owned(),
-                file.to_str()
-                    .context("non-UTF-8 commit message path")?
-                    .to_owned(),
-            ]);
-            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-            let result = git_read(&repo, &arguments, 128 * 1024).await;
+            let result = git_read(
+                &repo,
+                &[
+                    "commit",
+                    "--file",
+                    file.to_str().context("non-UTF-8 commit message path")?,
+                ],
+                128 * 1024,
+            )
+            .await;
             let _ = std::fs::remove_file(file);
             result?.checked()?;
             self.assert_content(&repo, &request.expected_fingerprint)
@@ -485,19 +485,6 @@ impl GateService {
         self.store.call(move|db,_| {db.execute("UPDATE delivery_operations_v1 SET data=?4 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",params![kind,project,id,data.to_string()])?;Ok(())}).await?;
         Ok(())
     }
-}
-
-async fn committer(source: &Path) -> Result<Vec<String>> {
-    let mut arguments = Vec::new();
-    for key in ["user.name", "user.email"] {
-        let value = git_read(&Repo::checkout(source), &["config", "--get", key], 4096).await?;
-        if value.status == 1 {
-            continue;
-        }
-        let value = String::from_utf8(value.checked()?)?;
-        arguments.extend(["-c".to_owned(), format!("{key}={}", value.trim())]);
-    }
-    Ok(arguments)
 }
 
 async fn pr_snapshot(cwd: &Path, url: &str) -> Result<Value> {

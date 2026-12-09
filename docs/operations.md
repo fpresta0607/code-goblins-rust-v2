@@ -209,7 +209,7 @@ A task created before checking tiers answers with a `null` tier and a `tier_note
 Check ids carry their source as a prefix (`gate:`, `rule:`, `engine:`, `tier:` or `review:`), so a rule can never take a gate's id, and the rows of every receipt are kept, so a repaired step shows each attempt.
 A check names a `commit` only when the checked worktree was clean at that commit.
 Task stages are not asked to commit, and sandboxed stages cannot write the shared Git directory or the worktree's `.git` file, so a check of uncommitted work carries no commit.
-The engine runs Git for a managed worktree with the Git directory it recorded when it created the worktree and with no global or system configuration, so a `.git` an agent puts in the worktree is never used.
+The engine reads a worktree's repository configuration only from the Git directory it recorded when it created the worktree, so a `.git` an agent puts in the worktree is never used, and the owner's own global configuration still applies.
 `GET /v2/projects/{id}/rules` lists each rule of the project's checkout with the count its record allows now and in the previous version of the file, and `previous_count` is `null` when the rule did not exist before or the previous version cannot be read.
 
 Save `task.json`, replacing the instruction and repository command:
