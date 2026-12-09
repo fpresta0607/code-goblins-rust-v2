@@ -14,6 +14,7 @@ import { StatGroup } from "../ui/stream/stat-group";
 import { Stream } from "../ui/stream/stream";
 import { UserMessage } from "../ui/stream/user-message";
 import { WorkingLine } from "../ui/stream/working-line";
+import { Wall } from "../ui/wall";
 import { StreamNote } from "../shell/stream-note";
 import { AppWindow } from "./app-window";
 import { ComposerFixture } from "./composer-fixture";
@@ -42,7 +43,8 @@ export function SessionScene() {
   return (
     <AppWindow title="Dig in" isTall>
       <CrewSidebar openIds={["ceo", "login"]} commandCenterCount={1} ceo={{ id: "ceo", persona: "ceo", state: "waiting", title: "CEO", detail: "all projects" }} />
-      <div className="grid grid-work min-h-0 min-w-0">
+      <div className="relative isolate grid grid-work min-h-0 min-w-0">
+        <Wall scene="working" isVeiled />
         <div className="grid grid-chat min-h-0 min-w-0">
           <Stream>
             <UserMessage>Fix the failing login tests on atlas, then open a pull request.</UserMessage>
@@ -58,7 +60,7 @@ export function SessionScene() {
             <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" />
           </div>
         </div>
-        <div className="grid min-h-0 min-w-0 border-l border-divider bg-divider">
+        <div className="grid min-h-0 min-w-0 border-l border-divider">
           <Tile
             lead={<Goblin persona="builder" state="working" size="sm" />}
             name="Login tests"

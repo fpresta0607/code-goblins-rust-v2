@@ -8,6 +8,7 @@ import { chromium, expect } from "@playwright/test";
 import { CEO_STEP, fixtureFor, WORKSHOP_OPENED_AT } from "./feature-driver.mjs";
 import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
+import { contrastOverWall, failing } from "./wall-contrast.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
 const DESKTOP = { width: 1440, height: 900 };
@@ -92,6 +93,47 @@ const review = async (name, on = page) => {
 };
 
 const row = (turn, seq, kind, text = null, data = {}, at = 0) => ({ seq, turn_id: turn.id, kind, text, data, created_at_ms: at });
+
+const SCENE_SIZE = "1672x941";
+const CHECKOUT_LINE = "The retry banner reads well. I am checking the charge path next.";
+const LONG_CONVERSATION = [
+  ["How are the login tests going?", "Pip found the cause: the session token refreshes after it has already expired, so the first request of a new session fails. The fix moves the refresh ahead of the expiry and keeps the old order for long sessions."],
+  ["And the checkout work?", "Moss is reviewing the checkout retry. The banner reads well and the totals stay in place. Moss is checking the charge path next, and I will bring you the review when it is ready."],
+  ["What should I look at first?", "Nothing needs you yet. When Moss finishes, the review will wait in the Command Center with its checks, the size of the change and its evidence. Until then the crew keeps working on its own."],
+  ["Summarise the day so far.", "Two quests are under way on atlas. Login tests is fixing the refresh order and has one step left. Checkout review is reading the retry path. No check has failed and nothing has been merged."],
+];
+const LONG_CONVERSATION_END = LONG_CONVERSATION.at(-1)[1];
+
+function addLongCeoConversation(target) {
+  const chat = target.chats.find((candidate) => candidate.id === "ceo-chat");
+  LONG_CONVERSATION.forEach(([asked, answer], index) => {
+    const turn = { id: `ceo-long-${index}`, session_id: "api-cleanup", state: "completed", text: asked, created_at_ms: 10 + index, updated_at_ms: 10 + index };
+    chat.turns.push(turn);
+    target.turnEvents.set(turn.id, [row(turn, 1, "message", answer, {}, WORKSHOP_OPENED_AT + (index + 1) * 60_000)]);
+  });
+}
+
+function addCheckoutReview(target) {
+  const turn = { id: "moss-turn", session_id: "moss-session", state: "running", text: "Review the login fix.", created_at_ms: 5, updated_at_ms: 5 };
+  const chat = { id: "moss-chat", name: "Moss", title: "Checkout review", kind: "claude_code", cwd: "/projects/atlas", model: null, created_at_ms: 5, updated_at_ms: 6, turns: [turn], takeovers: [] };
+  target.chats.push(chat);
+  target.tasks.push({
+    id: "checkout-quest",
+    project_id: "atlas",
+    title: "Checkout review",
+    state: "reviewing",
+    worktree: null,
+    worktree_project_id: "atlas-worktree",
+    steps: [{ id: "review", kind: "review", state: "running", chat_id: chat.id }],
+    repairs_used: 0,
+    repairs_by_signature: {},
+    freshness_restarts: 0,
+    cleanup: "retained",
+    created_at_ms: 5,
+    updated_at_ms: 6,
+  });
+  target.turnEvents.set(turn.id, [row(turn, 1, "message", CHECKOUT_LINE), row(turn, 2, "tool_start", null, { id: "m", name: "Read src/checkout/retry.rs" }, 1000)]);
+}
 
 // Where one region sits against another: to its right on the same row, below it in the same column, or neither.
 const placement = async (subject, anchor) => {
@@ -755,6 +797,56 @@ try {
   await page.getByRole("button", { name: "CEO, conversation", exact: true }).click();
   await page.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+  const wallFixture = fixtureFor("crew");
+  addCheckoutReview(wallFixture);
+  addLongCeoConversation(wallFixture);
+  const wallPage = await openPage(wallFixture);
+  const fetchedArt = [];
+  wallPage.on("response", (response) => {
+    const name = /\/assets\/(workshop-[a-z]+)-[\w-]+\.webp$/.exec(response.url())?.[1];
+    if (name) fetchedArt.push(`${name} ${response.status()}`);
+  });
+  const wall = wallPage.locator('[data-feature="wall"]');
+  const wallScene = () =>
+    wall.evaluate(async (node) => {
+      const address = /url\("([^"]+)"\)/.exec(getComputedStyle(node).backgroundImage)?.[1];
+      const picture = new Image();
+      picture.src = address;
+      await picture.decode();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { scene: node.dataset.scene, size: `${picture.naturalWidth}x${picture.naturalHeight}` };
+    });
+  const expectReadable = async (label, scope) => {
+    await wallPage.mouse.move(0, 0);
+    await settle(wallPage);
+    assert.deepEqual(failing(await contrastOverWall(wallPage, scope)), [], `${label}: every line of text keeps 4.5 to 1, and every mark 3 to 1, against what is behind it`);
+  };
+  await wallPage.goto(origin);
+  await wallPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+  assert.deepEqual(await wallScene(), { scene: "regular", size: SCENE_SIZE }, "Home draws the regular scene, and it decodes whole");
+  await expectReadable("Home", "main");
+  await wallPage.setViewportSize(PHONE);
+  assert.deepEqual(await wallScene(), { scene: "regular", size: SCENE_SIZE }, "Home on a phone draws the same scene");
+  await expectReadable("Home on a phone", ".ui");
+  assert.deepEqual(fetchedArt, ["workshop-regular 200"], "Home fetches its own scene once, and neither the working nor the Away scene");
+
+  await wallPage.setViewportSize(DESKTOP);
+  const wallCrew = wallPage.getByRole("complementary", { name: "Crew" });
+  await wallCrew.getByRole("button", { name: /^CEO/ }).click();
+  await wallPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
+  assert.deepEqual(await wallScene(), { scene: "working", size: SCENE_SIZE }, "an open conversation draws the working scene");
+  await expectReadable("the CEO's conversation down to the composer", "main");
+  await wallCrew.getByRole("button", { name: /^Login tests/ }).click();
+  await wallCrew.getByRole("button", { name: /^Checkout review/ }).click();
+  await wallPage.getByRole("region", { name: "Checkout review", exact: true }).getByText(CHECKOUT_LINE, { exact: true }).waitFor();
+  await wallPage.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
+  assert.equal(await wall.count(), 1, "the CEO's column and every tile share one wall");
+  await expectReadable("the CEO's column and two goblin tiles", "main");
+  await wallPage.setViewportSize(PHONE);
+  await expectReadable("a goblin's stream and plan on a phone", ".ui");
+  assert.deepEqual(fetchedArt, ["workshop-regular 200", "workshop-working 200"], "open work fetches the working scene once, and never the Away scene");
+  await wallPage.close();
 
   assert.deepEqual(errors, []);
   console.log(

@@ -33,6 +33,8 @@ export type FixtureState =
 
 export type FeatureId =
   | "home"
+  | "wall"
+  | "wall-veiled"
   | "composer"
   | "away"
   | "away-saving"
@@ -163,6 +165,8 @@ const tourCard = (...shown: readonly FeatureId[]): Reach =>
 
 export const FEATURES = {
   home: { name: "Home", mark: "home", state: "ready", reach: ON_HOME },
+  wall: { name: "Wall", mark: "wall", state: "ready", reach: ON_HOME },
+  "wall-veiled": { name: "Wall behind the work", mark: "wall", state: "ready", reach: OPEN_CEO },
   composer: { name: "Composer", mark: "composer", state: "ready", reach: ON_HOME },
   away: { name: "Away", mark: "home", state: "ready", reach: everywhere([press("Mode: Ask first. Shift Tab switches")]) },
   "away-saving": { name: "Away saving its report", mark: "home", state: "away-saving", reach: ON_HOME },

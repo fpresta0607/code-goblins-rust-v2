@@ -88,14 +88,21 @@ const tokenColor = (token) =>
 const wallOf = (pane) =>
   pane.evaluate((node) => {
     const isPainted = (style) => style.backgroundImage !== "none" || style.backgroundColor !== "rgba(0, 0, 0, 0)";
-    let fill = null;
-    for (let element = node; element && fill === null; element = element.parentElement) {
-      const style = getComputedStyle(element);
-      if (isPainted(style)) fill = style.backgroundImage === "none" ? style.backgroundColor : style.backgroundImage;
-    }
+    const fills = [];
+    for (let element = node; element.tagName !== "MAIN"; element = element.parentElement) if (isPainted(getComputedStyle(element))) fills.push(element.tagName.toLowerCase());
     const bands = [...node.children].filter((child) => isPainted(getComputedStyle(child))).map((child) => child.tagName.toLowerCase());
     const pictures = [node, ...node.querySelectorAll("*")].filter((element) => getComputedStyle(element).backgroundImage.includes("url(")).length;
-    return { fill, bands, pictures };
+    const walls = [...document.querySelectorAll('[data-feature="wall"]')];
+    const [own, behind] = [node.getBoundingClientRect(), walls[0].getBoundingClientRect()];
+    const isBehind = behind.left <= own.left && behind.right >= own.right && behind.top <= own.top && behind.bottom >= own.bottom;
+    return { fills, bands, pictures, walls: walls.length, isBehind };
+  });
+const wallFacts = () =>
+  page.locator('[data-feature="wall"]').evaluate((wall) => {
+    const style = getComputedStyle(wall);
+    const box = wall.getBoundingClientRect();
+    const blurred = [...document.querySelectorAll(".ui *")].filter((element) => getComputedStyle(element).backdropFilter !== "none").length;
+    return { box: [box.x, box.y, box.width, box.height], layer: style.willChange, contain: style.contain, attachment: style.backgroundAttachment, size: style.backgroundSize, animations: wall.getAnimations({ subtree: true }).length, blurred };
   });
 const focusAndReadLights = (control) =>
   control.evaluate((target) => {
@@ -138,9 +145,8 @@ try {
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
     await expectInLine(ceo, pip, `the CEO and Pip side by side in ${theme}`);
-    const canvas = await tokenColor("--color-canvas");
     for (const [label, pane] of [["the CEO", ceo], ["Pip", pip], ["the Command Center", center]]) {
-      assert.deepEqual(await wallOf(pane), { fill: canvas, bands: [], pictures: 0 }, `${theme}: ${label} sits on the canvas with no gradient, picture or band`);
+      assert.deepEqual(await wallOf(pane), { fills: [], bands: [], pictures: 0, walls: 1, isBehind: true }, `${theme}: ${label} has no fill, band or picture of its own and shows the one wall behind it`);
     }
     const lights = await focusAndReadLights(pipField);
     assert.deepEqual(lightOn(lights, "Login tests"), { name: "Login tests", transform: LINE_AT_REST, color: await tokenColor("--color-focus"), height: "2px", passes: [] }, `${theme}: the tile with focus keeps a thin line in the focus color`);
@@ -155,6 +161,20 @@ try {
     }
   }
   await setTheme("night");
+  const restingWall = await wallFacts();
+  assert.deepEqual(
+    { ...restingWall, box: null },
+    { box: null, layer: "transform", contain: "strict", attachment: "scroll", size: "cover", animations: 0, blurred: 0 },
+    "the wall is its own still layer: no motion, no blur, no fixed attachment",
+  );
+  const divider = await middle(page.locator("[data-separator]").last());
+  const pipWidth = Math.round((await pip.boundingBox()).width);
+  await page.mouse.move(divider.x, divider.y);
+  await page.mouse.down();
+  await page.mouse.move(divider.x + 60, divider.y, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => Math.round((await pip.boundingBox()).width), { message: "dragging the divider resizes Pip" }).toBeGreaterThan(pipWidth);
+  assert.deepEqual(await wallFacts(), restingWall, "resizing a tile leaves the wall as it was");
   await pipField.fill("First line\nSecond line\nThird line");
   const [ceoFooting, grownFooting] = [await footing(ceo), await footing(pip)];
   assert.ok(grownFooting.height > ceoFooting.height + 20, "a draft of three lines grows its composer");
@@ -294,7 +314,7 @@ try {
   await expect(dropMarks).toHaveCount(0);
 
   assert.deepEqual(errors, []);
-  console.log("Tile browser check passed against the fixture controller: the CEO and every tile sit on the canvas, a tile's name has room above it, the focus light runs once and rests, dragging a title swaps two tiles side by side and across a column, each keeps its content and focus, a drop on itself or outside and Escape move nothing, Alt Shift arrows swap from the keyboard, nothing swaps while maximized or at phone width, and the feedback holds in both themes and with reduced motion.");
+  console.log("Tile browser check passed against the fixture controller: the CEO and every tile show one still wall with no fill of their own, a tile's name has room above it, the focus light runs once and rests, dragging a title swaps two tiles side by side and across a column, each keeps its content and focus, a drop on itself or outside and Escape move nothing, Alt Shift arrows swap from the keyboard, nothing swaps while maximized or at phone width, and the feedback holds in both themes and with reduced motion.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });
