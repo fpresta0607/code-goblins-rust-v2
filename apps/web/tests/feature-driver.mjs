@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { addShowPicture, awayStretch, createFixtureController, isUnservedRoute, origin, sampleAwayReport, serveShows } from "./fixture-controller.mjs";
+import { addShowPicture, awayStretch, createFixtureController, fixtureTab, isUnservedRoute, origin, sampleAwayReport, serveShows } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -371,11 +371,37 @@ export function addPictureToStream(fixture, turnId) {
   fixture.turnEvents.get(turnId).push(row({ id: turnId }, 2, "message", `The login flow is drawn here.\n\n\`\`\`goblin-ui\n${JSON.stringify(widget)}\n\`\`\``));
 }
 
+const PIP_CLICKING = { who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 };
+
+export function atlasBrowser() {
+  return {
+    siteOrigins: ["http://localhost:3000"],
+    startedBy: "pip-chat",
+    tabs: [
+      fixtureTab({ id: "pip-1", owner: "goblin", chat_id: "pip-chat", title: "Sign in", addresses: ["http://localhost:3000/login"], driver: PIP_CLICKING }),
+      fixtureTab({ id: "you-1", owner: "you", title: "Vite app", addresses: ["http://localhost:3000/", "http://127.0.0.1:5173/"] }),
+    ],
+    shown: "pip-1",
+    grantsControl: true,
+    closeReason: null,
+  };
+}
+
 export function addBrowsers(fixture) {
   fixture.projects.push({ id: "shop", name: "Shop", cwd: "/projects/shop", created_at_ms: 0 });
   fixture.browsers = new Map([
-    ["atlas", { address: "http://localhost:3000/login", driver: { who: "goblin", chat_id: "pip-chat", tool: "browser_click", refused: 0 }, grantsControl: true, closeReason: null }],
-    ["shop", { address: "http://localhost:4000/", driver: { who: "nobody", chat_id: null, tool: null, refused: 0 }, grantsControl: true, closeReason: "the goblin's session ended" }],
+    ["atlas", atlasBrowser()],
+    [
+      "shop",
+      {
+        siteOrigins: [],
+        startedBy: null,
+        tabs: [fixtureTab({ id: "you-1", owner: "you", title: "Shop", addresses: ["http://localhost:4000/"] })],
+        shown: "you-1",
+        grantsControl: true,
+        closeReason: "the goblin's session ended",
+      },
+    ],
   ]);
 }
 
@@ -800,7 +826,9 @@ async function perform(page, step) {
     return;
   }
   if (step.kind === "type") {
-    await page.getByRole("textbox", { name: step.field, exact: true }).fill(step.text);
+    const field = page.getByRole("textbox", { name: step.field, exact: true });
+    await field.fill(step.text);
+    if (step.isSent) await field.press("Enter");
     return;
   }
   if (step.kind === "select") {
@@ -826,7 +854,7 @@ async function perform(page, step) {
 
 function describe(step) {
   if (step.kind === "open") return `opening ${step.address}`;
-  if (step.kind === "type") return `typing ${step.text} into ${step.field}`;
+  if (step.kind === "type") return `typing ${step.text} into ${step.field}${step.isSent ? " and sending it" : ""}`;
   if (step.kind === "drag") return `dragging ${step.tile} over ${step.over}`;
   if (step.kind === "select") return `selecting ${step.text}`;
   return `pressing the ${step.role} ${step.name}${step.within ? ` in ${step.within}` : ""}`;

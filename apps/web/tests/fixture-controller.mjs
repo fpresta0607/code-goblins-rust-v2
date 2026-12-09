@@ -58,6 +58,33 @@ export function addShowPicture(fixture, bytes) {
   return { sha256, width, height };
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const WEB_PROTOCOLS = new Set(["http:", "https:"]);
+const NOBODY_DRIVES = { who: "nobody", chat_id: null, tool: null, refused: 0 };
+const PAGE_TITLES = new Map([
+  ["http://localhost:3000/", "Maple Lane Bakery"],
+  ["http://localhost:3000/login", "Sign in"],
+  ["http://localhost:3000/signup", "Sign up"],
+  ["http://localhost:3000/dashboard", "Dashboard"],
+  ["http://127.0.0.1:5173/", "Vite app"],
+]);
+
+export function fixtureTab({ id, owner, chat_id = null, title, addresses, at = addresses.length - 1, driver = NOBODY_DRIVES }) {
+  return { id, owner, chat_id, title, history: [...addresses], at, driver };
+}
+
+function titleOf(address) {
+  return PAGE_TITLES.get(address) ?? (URL.canParse(address) ? new URL(address).host : "");
+}
+
+function addressRefusal(address) {
+  if (!URL.canParse(address)) return "Only http and https addresses open";
+  const url = new URL(address);
+  if (url.protocol === "file:") return "Files do not open here";
+  if (!WEB_PROTOCOLS.has(url.protocol)) return "Only http and https addresses open";
+  return url.origin === origin ? "The engine's own address does not open here" : null;
+}
+
 const AWAY_SPENT = "Goblins has no figure for what this stretch spent. Goblins never estimates one.";
 const AWAY_REFUSED_WHILE_SAVING = "Away is turning off and its return report is being saved; try again once it reads off";
 const awayUnreadable = (reason) => `Away's switch cannot be read (${reason}); nothing is decided or landed until the owner resets it by turning Away off through his own app or terminal`;
@@ -492,6 +519,7 @@ export function createFixtureController() {
     speech: { isReady: false, heard: "Check the test suite" },
     speechUploads: [],
     browsers: null,
+    tabsOpened: 0,
     browserSockets: [],
     browserMessages: [],
     launchCodes: new Set(),
@@ -514,9 +542,92 @@ export function createFixtureController() {
     socket.ws.send(frame);
     return true;
   }
+  function shownTabOf(socket) {
+    return socket.browser.tabs.find((tab) => tab.id === socket.shown) ?? null;
+  }
+  function sendBrowser(socket, message) {
+    socket.ws.send(JSON.stringify(message));
+  }
+  function sendTabs(socket) {
+    const tabs = socket.browser.tabs.map((tab) => ({ id: tab.id, owner: tab.owner, chat_id: tab.chat_id, title: tab.title, address: tab.history[tab.at] }));
+    sendBrowser(socket, { type: "tabs", tabs, shown: socket.shown });
+  }
+  function sendPage(socket) {
+    const tab = shownTabOf(socket);
+    if (!tab) return;
+    const address = tab.history[tab.at];
+    const url = URL.canParse(address) ? new URL(address) : null;
+    const isLoopback = url !== null && WEB_PROTOCOLS.has(url.protocol) && LOOPBACK_HOSTS.has(url.hostname);
+    const isSite = isLoopback && socket.browser.siteOrigins.includes(url.origin);
+    const page = { type: "page", tab: tab.id, address, can_back: tab.at > 0, can_forward: tab.at < tab.history.length - 1, local: isLoopback ? isSite : null, started_by_chat_id: isSite ? socket.browser.startedBy : null };
+    sendBrowser(socket, page);
+    sendBrowserFrame(socket);
+  }
+  function sendDriver(socket, tab, driver = tab.driver) {
+    sendBrowser(socket, { type: "driver", tab: tab.id, ...driver });
+  }
   function grantBrowser(socket, change = {}) {
-    socket.isOwner = true;
-    socket.ws.send(JSON.stringify({ type: "driver", ...socket.browser.driver, who: "owner", tool: null, ...change }));
+    const tab = shownTabOf(socket);
+    socket.ownerTab = tab.id;
+    sendDriver(socket, tab, { who: "owner", chat_id: tab.chat_id, tool: null, refused: 0, ...change });
+  }
+  function showBrowserTab(socket, tabId) {
+    socket.shown = tabId;
+    sendTabs(socket);
+    const tab = shownTabOf(socket);
+    if (!tab) return;
+    sendDriver(socket, tab);
+    sendPage(socket);
+  }
+  function navigateBrowser(socket, address) {
+    const refusal = addressRefusal(address);
+    if (refusal) {
+      sendBrowser(socket, { type: "refused", address, reason: refusal });
+      return;
+    }
+    const tab = shownTabOf(socket);
+    tab.history = [...tab.history.slice(0, tab.at + 1), address];
+    tab.at = tab.history.length - 1;
+    tab.title = titleOf(address);
+    sendTabs(socket);
+    sendPage(socket);
+  }
+  function openBrowserTab(socket, address) {
+    const refusal = address === undefined ? null : addressRefusal(address);
+    if (refusal) {
+      sendBrowser(socket, { type: "refused", address, reason: refusal });
+      return;
+    }
+    fixture.tabsOpened += 1;
+    const opened = fixtureTab({ id: `opened-${fixture.tabsOpened}`, owner: "you", title: titleOf(address ?? ""), addresses: [address ?? "about:blank"] });
+    socket.browser.tabs.push(opened);
+    showBrowserTab(socket, opened.id);
+  }
+  function closeBrowserTab(socket, tabId) {
+    socket.browser.tabs = socket.browser.tabs.filter((tab) => tab.id !== tabId);
+    if (socket.shown === tabId) showBrowserTab(socket, socket.browser.tabs.at(-1)?.id ?? null);
+    else sendTabs(socket);
+  }
+  function goBrowser(socket, to) {
+    const tab = shownTabOf(socket);
+    if (to === "back") tab.at = Math.max(0, tab.at - 1);
+    if (to === "forward") tab.at = Math.min(tab.history.length - 1, tab.at + 1);
+    sendTabs(socket);
+    sendPage(socket);
+  }
+  function receiveBrowserMessage(socket, message) {
+    if (message.type === "ack") socket.isAwaitingAck = false;
+    if (message.type === "take" && socket.browser.grantsControl) grantBrowser(socket);
+    if (message.type === "release") {
+      socket.ownerTab = null;
+      const tab = shownTabOf(socket);
+      if (tab) sendDriver(socket, tab, NOBODY_DRIVES);
+    }
+    if (message.type === "open") navigateBrowser(socket, message.address);
+    if (message.type === "go") goBrowser(socket, message.to);
+    if (message.type === "tab" && message.action === "show") showBrowserTab(socket, message.tab);
+    if (message.type === "tab" && message.action === "new") openBrowserTab(socket, message.address);
+    if (message.type === "tab" && message.action === "close") closeBrowserTab(socket, message.tab);
   }
   async function install(page) {
     const goto = page.goto.bind(page);
@@ -546,32 +657,22 @@ export function createFixtureController() {
     await page.routeWebSocket(/ws:\/\/127\.0\.0\.1:49000\/v2\/browsers\/[^/]+\/ws/, (ws) => {
       const id = decodeURIComponent(new URL(ws.url()).pathname.split("/")[3]);
       const browser = fixture.browsers.get(id);
-      const socket = { id, ws, browser, url: ws.url(), isAwaitingAck: false, isOwner: false, isClosed: false, framesSent: 0 };
+      const socket = { id, ws, browser, url: ws.url(), shown: browser.shown, ownerTab: null, isAwaitingAck: false, isClosed: false, framesSent: 0 };
       fixture.browserSockets.push(socket);
       ws.onMessage((data) => {
         const message = JSON.parse(String(data));
-        fixture.browserMessages.push({ id, isOwner: socket.isOwner, isAwaitingAck: socket.isAwaitingAck, ...message });
-        if (message.type === "ack") socket.isAwaitingAck = false;
-        if (message.type === "take" && browser.grantsControl) grantBrowser(socket);
-        if (message.type === "release") {
-          socket.isOwner = false;
-          ws.send(JSON.stringify({ type: "driver", who: "nobody", chat_id: null, tool: null, refused: 0 }));
-        }
-        if (message.type === "open" && new URL(message.address).origin === origin) {
-          ws.send(JSON.stringify({ type: "refused", address: message.address, reason: "The engine's own address does not open here" }));
-        } else if (message.type === "open") {
-          ws.send(JSON.stringify({ type: "page", address: message.address }));
-          sendBrowserFrame(socket);
-        }
+        const isOwner = socket.ownerTab !== null && socket.ownerTab === socket.shown;
+        fixture.browserMessages.push({ id, isOwner, isOwnTab: shownTabOf(socket)?.owner === "you", shownTab: socket.shown, isAwaitingAck: socket.isAwaitingAck, ...message });
+        receiveBrowserMessage(socket, message);
       });
       ws.onClose(() => {
         socket.isClosed = true;
       });
-      ws.send(JSON.stringify({ type: "ready", ...PAGE_SIZE }));
-      ws.send(JSON.stringify({ type: "page", address: browser.address }));
-      ws.send(JSON.stringify({ type: "driver", ...browser.driver }));
-      sendBrowserFrame(socket);
-      if (browser.closeReason) ws.send(JSON.stringify({ type: "closed", reason: browser.closeReason }));
+      sendBrowser(socket, { type: "ready", ...PAGE_SIZE });
+      sendTabs(socket);
+      for (const tab of browser.tabs) sendDriver(socket, tab);
+      sendPage(socket);
+      if (browser.closeReason) sendBrowser(socket, { type: "closed", reason: browser.closeReason });
     });
     await page.route("http://localhost:3000/**", (route) =>
       route.fulfill({

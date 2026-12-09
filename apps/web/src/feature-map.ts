@@ -94,6 +94,10 @@ export type FeatureId =
   | "browser-closed"
   | "browser-stopped"
   | "browser-unserved"
+  | "browser-address"
+  | "browser-tabs"
+  | "browser-own-tab"
+  | "browser-menu"
   | `launcher-${LauncherToolId}`
   | `${Decision["kind"]}-card`
   | "plan-notes"
@@ -115,7 +119,7 @@ export type FeatureId =
 
 type Press = { kind: "press"; role: "button" | "radio"; name: string; isNamePrefix?: boolean; within?: FeatureId };
 
-export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string } | { kind: "drag"; tile: string; over: string } | { kind: "select"; text: string };
+export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string; isSent?: boolean } | { kind: "drag"; tile: string; over: string } | { kind: "select"; text: string };
 
 export type Reach = { desktop: readonly Step[]; phone?: readonly Step[] } | { desktop?: readonly Step[]; phone: readonly Step[] };
 
@@ -166,6 +170,8 @@ const IN_QUEST_GIT: readonly Step[] = [...OPEN_GIT, press("Login timeout fix", {
 const OPEN_BROWSER: readonly Step[] = [NEW_TILE, press("Browser", { within: "launcher" })];
 const browserOf = (project: string): readonly Step[] => [...OPEN_BROWSER, press(project, { isNamePrefix: true, within: "browser" })];
 const IN_CONTROL: readonly Step[] = [...browserOf("Atlas"), press("Take control", { within: "browser" })];
+const OPEN_TABS: readonly Step[] = [...browserOf("Atlas"), press("2 tabs", { within: "browser-address" })];
+const IN_MY_TAB: readonly Step[] = [...OPEN_TABS, press("Vite app", { isNamePrefix: true, within: "browser-tabs" })];
 const OPEN_CEO: Reach = { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] };
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
@@ -303,11 +309,15 @@ export const FEATURES = {
     name: "Refused address",
     mark: "browser-control",
     state: "browsers",
-    reach: { desktop: [...IN_CONTROL, { kind: "type", field: "Address", text: "file:///etc/hosts" }, press("Open", { within: "browser" })] },
+    reach: { desktop: [...IN_CONTROL, { kind: "type", field: "Address", text: "file:///etc/hosts", isSent: true }] },
   },
   "browser-closed": { name: "Closed browser", mark: "browser", state: "browsers", reach: everywhere(browserOf("Shop")) },
   "browser-stopped": { name: "No browser running", mark: "browser", state: "browsers", reach: everywhere(browserOf("Studio")) },
   "browser-unserved": { name: "Browser not served", mark: "browser", state: "ready", reach: everywhere(browserOf("Atlas")) },
+  "browser-address": { name: "Address line", mark: "browser-address", state: "browsers", reach: everywhere(browserOf("Atlas")) },
+  "browser-tabs": { name: "Tab list", mark: "browser-tabs", state: "browsers", reach: everywhere(OPEN_TABS) },
+  "browser-own-tab": { name: "Your tab", mark: "browser-address", state: "browsers", reach: everywhere(IN_MY_TAB) },
+  "browser-menu": { name: "Back and forward", mark: "browser-address", state: "browsers", reach: { phone: [...IN_MY_TAB, press("Back and forward", { within: "browser-address" })] } },
   launcher: { name: "Launcher", mark: "launcher", state: "ready", reach: everywhere([NEW_TILE]) },
   "launcher-goblin": { name: "Goblin tool", mark: "crew", state: "shows", reach: everywhere(OPEN_CREW) },
   crew: { name: "Crew tile", mark: "crew", state: "shows", reach: everywhere(OPEN_CREW) },

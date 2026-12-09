@@ -1,9 +1,24 @@
-import { MAX_FRAME_BYTES, MAX_SENT_BYTES, type BrowserMessage, type BrowserNotice, type Driver, type KeyMessage, type PageSize, type PointerAction, type PointerButton, type PointerMessage } from "../browser-api.ts";
+import {
+  MAX_FRAME_BYTES,
+  MAX_SENT_BYTES,
+  MAX_TABS_EACH,
+  type BrowserMessage,
+  type BrowserNotice,
+  type BrowserTab,
+  type Driver,
+  type GoTarget,
+  type KeyMessage,
+  type PageSize,
+  type PageState,
+  type PointerAction,
+  type PointerButton,
+  type PointerMessage,
+} from "../browser-api.ts";
 import { ApiError } from "../client.ts";
 import { toWords } from "../stream-items.ts";
-import type { ActingView, BrowserLineView, Control } from "../ui/browser/browser-types.ts";
-import type { GoblinState } from "../ui/goblin-art.ts";
+import type { ActingView, BrowserLineView, Control, GoblinIdentity, TabOwnerView, TabRowView } from "../ui/browser/browser-types.ts";
 import { loadableFromError } from "../ui/loadable.ts";
+import { memberForChat, nameOrRole, type CrewSources } from "./crew-model.ts";
 
 export type BrowserStatus =
   | { kind: "opening" }
@@ -15,16 +30,31 @@ export type BrowserStatus =
   | { kind: "refused"; message: string };
 
 export type Box = { left: number; top: number; width: number; height: number };
-export type GoblinIdentity = { name: string; persona: string; state: GoblinState };
+
+export type LinkView = {
+  control: Control;
+  tabs: readonly BrowserTab[];
+  shown: BrowserTab | null;
+  page: PageState | null;
+  driver: Driver | null;
+  canNavigate: boolean;
+  ownTabCount: number;
+};
 
 type HeldKeys = { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean };
 type PointerInput = HeldKeys & { clientX: number; clientY: number; button: number; buttons: number; detail: number };
 type KeyInput = HeldKeys & { key: string; code: string };
 
+const SHOWN_TITLE_LENGTH = 64;
+const SHOWN_ADDRESS_LENGTH = 96;
 const NO_BROWSER_RUNNING = 409;
-const WEB_PROTOCOLS: readonly string[] = ["http:", "https:"];
 const PRESSED_BUTTONS: readonly PointerButton[] = ["left", "middle", "right"];
 const NO_DELTA = { x: 0, y: 0 };
+const ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i;
+const CUT_MARK = "…";
+const UNKNOWN_GOBLIN: GoblinIdentity = { name: "A goblin", persona: "general", state: "idle" };
+const TABS_FULL = "Four of your tabs are open";
+const ADDRESS_TOO_LONG = "Address too long";
 
 export function controlAfter(control: Control, who: Driver["who"]): Control {
   if (control === "watching") return "watching";
@@ -32,34 +62,74 @@ export function controlAfter(control: Control, who: Driver["who"]): Control {
   return control === "driving" ? "watching" : "asking";
 }
 
-export function openTarget(text: string): { kind: "open"; address: string } | { kind: "refused"; reason: string } {
-  const address = text.trim();
-  const url = URL.canParse(address) ? new URL(address) : null;
-  if (url?.protocol === "file:") return { kind: "refused", reason: "Files do not open here" };
-  if (!url || !WEB_PROTOCOLS.includes(url.protocol)) return { kind: "refused", reason: "Only http and https addresses open" };
-  return { kind: "open", address: url.href };
-}
-
 export function createBrowserLink(send: (text: string) => void) {
   let control: Control = "watching";
   let size: PageSize | null = null;
   let isPainting = false;
+  let tabs: readonly BrowserTab[] = [];
+  let shownId: string | null = null;
+  const pages = new Map<string, PageState>();
+  const drivers = new Map<string, Driver>();
   const post = (message: BrowserMessage): boolean => {
     const text = JSON.stringify(message);
     if (new TextEncoder().encode(text).byteLength > MAX_SENT_BYTES) return false;
     send(text);
     return true;
   };
+  const shownTab = () => tabs.find((tab) => tab.id === shownId) ?? null;
+  const ownTabCount = () => tabs.filter((tab) => tab.owner === "you").length;
+  const canNavigate = () => {
+    const tab = shownTab();
+    return tab !== null && (tab.owner === "you" || control === "driving");
+  };
+  const handBack = () => {
+    if (control === "watching") return;
+    control = "watching";
+    post({ type: "release" });
+  };
+  const openTab = (address: string): string | null => {
+    if (ownTabCount() >= MAX_TABS_EACH) return TABS_FULL;
+    return post(address === "" ? { type: "tab", action: "new" } : { type: "tab", action: "new", address }) ? null : ADDRESS_TOO_LONG;
+  };
+  const forget = (known: Map<string, unknown>) => {
+    for (const id of known.keys()) if (!tabs.some((tab) => tab.id === id)) known.delete(id);
+  };
   return {
-    get control() {
-      return control;
-    },
     get size() {
       return size;
     },
+    view(): LinkView {
+      const shown = shownTab();
+      return {
+        control,
+        tabs,
+        shown,
+        page: shown ? (pages.get(shown.id) ?? null) : null,
+        driver: shown ? (drivers.get(shown.id) ?? null) : null,
+        canNavigate: canNavigate(),
+        ownTabCount: ownTabCount(),
+      };
+    },
     receive(notice: BrowserNotice) {
-      if (notice.type === "ready") size = { width: notice.width, height: notice.height };
-      if (notice.type === "driver") control = controlAfter(control, notice.who);
+      switch (notice.type) {
+        case "ready":
+          size = { width: notice.width, height: notice.height };
+          return;
+        case "tabs":
+          if (notice.shown !== shownId) handBack();
+          tabs = notice.tabs;
+          shownId = notice.shown;
+          forget(pages);
+          forget(drivers);
+          return;
+        case "page":
+          pages.set(notice.tab, notice);
+          return;
+        case "driver":
+          drivers.set(notice.tab, notice);
+          if (notice.tab === shownId && shownTab()?.owner === "goblin") control = controlAfter(control, notice.who);
+          return;
+      }
     },
     frame(byteLength: number): string | null {
       if (byteLength > MAX_FRAME_BYTES) return "Frame too large";
@@ -72,23 +142,37 @@ export function createBrowserLink(send: (text: string) => void) {
       post({ type: "ack" });
     },
     take() {
-      if (control !== "watching") return;
+      if (control !== "watching" || shownTab()?.owner !== "goblin") return;
       control = "asking";
       post({ type: "take" });
     },
-    release() {
-      if (control === "watching") return;
-      control = "watching";
-      post({ type: "release" });
+    release: handBack,
+    go(to: GoTarget) {
+      if (canNavigate()) post({ type: "go", to });
     },
     open(text: string): string | null {
-      const target = openTarget(text);
-      if (target.kind === "refused") return target.reason;
-      if (control === "driving" && !post({ type: "open", address: target.address })) return "Address too long";
-      return null;
+      const address = text.trim();
+      if (address === "") return null;
+      if (shownId === null) return openTab(address);
+      if (!canNavigate()) return null;
+      return post({ type: "open", address }) ? null : ADDRESS_TOO_LONG;
+    },
+    newTab(address = ""): string | null {
+      return openTab(address);
+    },
+    openInMyTab(): string | null {
+      const tab = shownTab();
+      if (tab?.owner !== "goblin") return null;
+      return openTab(pages.get(tab.id)?.address ?? tab.address);
+    },
+    showTab(id: string) {
+      if (id !== shownId && tabs.some((tab) => tab.id === id)) post({ type: "tab", action: "show", tab: id });
+    },
+    closeTab(id: string) {
+      if (tabs.some((tab) => tab.id === id && tab.owner === "you")) post({ type: "tab", action: "close", tab: id });
     },
     input(message: PointerMessage | KeyMessage) {
-      if (control === "driving") post(message);
+      if (canNavigate()) post(message);
     },
   };
 }
@@ -150,8 +234,48 @@ export function actingView(driver: Driver, goblinFor: (chatId: string) => Goblin
   };
 }
 
-export function pageLabel(address: string, acting: ActingView | null): string {
-  return [address ? `Page ${address}` : "Page", acting?.text, acting?.detail].filter((part) => typeof part === "string").join(", ");
+export function goblinLookup(sources: CrewSources): (chatId: string) => GoblinIdentity | null {
+  return (chatId) => {
+    const member = memberForChat(chatId, sources);
+    return member && { name: nameOrRole(member), persona: member.persona, state: member.state };
+  };
+}
+
+export function tabOwner(tab: BrowserTab, goblinFor: (chatId: string) => GoblinIdentity | null): TabOwnerView {
+  if (tab.owner === "you" || tab.chat_id === null) return { kind: "you" };
+  return { kind: "goblin", ...(goblinFor(tab.chat_id) ?? UNKNOWN_GOBLIN) };
+}
+
+export function cutText(text: string, max: number): string {
+  const characters = Array.from(text);
+  return characters.length <= max ? text : `${characters.slice(0, max - 1).join("")}${CUT_MARK}`;
+}
+
+export function shownAddress(address: string, max: number): string {
+  const characters = Array.from(address);
+  if (characters.length <= max) return address;
+  const kept = Math.max(Array.from(ORIGIN.exec(address)?.[0] ?? "").length, max - 1);
+  return `${characters.slice(0, kept).join("")}${CUT_MARK}`;
+}
+
+export function tabRows(tabs: readonly BrowserTab[], shownId: string | null, goblinFor: (chatId: string) => GoblinIdentity | null): TabRowView[] {
+  return tabs.map((tab) => {
+    const address = shownAddress(tab.address, SHOWN_ADDRESS_LENGTH);
+    return { id: tab.id, title: tab.title ? cutText(tab.title, SHOWN_TITLE_LENGTH) : address, address, owner: tabOwner(tab, goblinFor), isShown: tab.id === shownId };
+  });
+}
+
+export function addressMark(page: PageState | null): string | null {
+  return page?.local === false ? "Not a site of this project" : null;
+}
+
+function ownerWords(owner: TabOwnerView): string {
+  return owner.kind === "you" ? "your tab" : `${owner.name}'s tab`;
+}
+
+export function pageLabel(address: string, owner: TabOwnerView, acting: ActingView | null): string {
+  const page = [address ? `Page ${address}` : "Page", `in ${ownerWords(owner)}`].join(" ");
+  return [page, acting?.text, acting?.detail].filter((part) => typeof part === "string").join(", ");
 }
 
 export function statusLine(status: BrowserStatus): BrowserLineView | null {

@@ -8,23 +8,23 @@ import { BrowserScreen } from "./browser-screen";
 import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 
-export function BrowserView({ tileId, project }: { tileId: string; project: Project }) {
+type BrowserViewProps = {
+  tileId: string;
+  project: Project;
+};
+
+export function BrowserView({ tileId, project }: BrowserViewProps) {
   const { token } = useShell();
   const client = useMemo(() => createBrowserClient(token), [token]);
   const [status, setStatus] = useState<BrowserStatus>({ kind: "opening" });
-  const [address, setAddress] = useState("");
   const line = statusLine(status);
   const isAttached = status.kind === "opening" || status.kind === "live";
-  const reconnect = () => {
-    setAddress("");
-    setStatus({ kind: "opening" });
-  };
 
   return (
-    <TileFrame tileId={tileId} data-feature="browser" lead={<Icon name="globe" />} name="Browser" detail={<span className="wrap-anywhere">{isAttached && address ? address : project.name}</span>}>
+    <TileFrame tileId={tileId} data-feature="browser" lead={<Icon name="globe" />} name="Browser" detail={<span className="wrap-anywhere">{project.name}</span>}>
       <div className="flex h-full min-h-0 flex-col">
-        {line && <BrowserLine line={line} onReconnect={reconnect} />}
-        {isAttached && <BrowserScreen client={client} projectId={project.id} address={address} onStatus={setStatus} onAddress={setAddress} />}
+        {line && <BrowserLine line={line} onReconnect={() => setStatus({ kind: "opening" })} />}
+        {isAttached && <BrowserScreen client={client} projectId={project.id} onStatus={setStatus} />}
       </div>
     </TileFrame>
   );

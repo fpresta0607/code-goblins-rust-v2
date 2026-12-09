@@ -114,6 +114,7 @@
   --spacing-diagram-min: var(--diagram-min-width);
   --spacing-crew-step: var(--crew-step-height);
   --spacing-browser-page: var(--browser-page-min-height);
+  --spacing-address: var(--address-min-width);
   --spacing-bars: var(--bars-width);
   --spacing-scene: var(--scene-height);
   --spacing-scene-tall: var(--scene-height-tall);

@@ -1,25 +1,58 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MAX_FRAME_BYTES, MAX_SENT_BYTES, type BrowserMessage, type Driver } from "../browser-api.ts";
+import { MAX_FRAME_BYTES, MAX_SENT_BYTES, type BrowserMessage, type BrowserNotice, type BrowserTab, type Driver, type PageState } from "../browser-api.ts";
 import { ApiError } from "../client.ts";
 import type { Control } from "../ui/browser/browser-types.ts";
-import { actingView, controlAfter, createBrowserLink, keyMessage, openTarget, pageLabel, pagePoint, pointerMessage, statusLine, ticketFailure, type BrowserStatus } from "./browser-model.ts";
+import {
+  actingView,
+  addressMark,
+  controlAfter,
+  createBrowserLink,
+  cutText,
+  keyMessage,
+  pageLabel,
+  pagePoint,
+  pointerMessage,
+  shownAddress,
+  statusLine,
+  tabOwner,
+  tabRows,
+  ticketFailure,
+  type BrowserStatus,
+} from "./browser-model.ts";
 
 const READY = { type: "ready", width: 800, height: 500 } as const;
-const driver = (who: Driver["who"], change: Partial<Driver> = {}): Driver => ({ type: "driver", who, chat_id: "pip-chat", tool: null, refused: 0, ...change });
-const CLICK = pointerMessage("down", { clientX: 10, clientY: 10, button: 0, buttons: 1, detail: 1, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }, { left: 0, top: 0, width: 800, height: 500 }, READY);
-const KEY = keyMessage("down", { key: "a", code: "KeyA", altKey: false, ctrlKey: false, metaKey: false, shiftKey: false });
+const PIP_TAB: BrowserTab = { id: "pip-1", owner: "goblin", chat_id: "pip-chat", title: "Sign in", address: "http://localhost:3000/login" };
+const MY_TAB: BrowserTab = { id: "you-1", owner: "you", chat_id: null, title: "Atlas", address: "http://localhost:3000/" };
+const tabsShowing = (shown: string, tabs: readonly BrowserTab[] = [PIP_TAB, MY_TAB]): BrowserNotice => ({ type: "tabs", tabs: [...tabs], shown });
+const pageOf = (tab: BrowserTab, change: Partial<PageState> = {}): PageState => ({
+  type: "page",
+  tab: tab.id,
+  address: tab.address,
+  can_back: true,
+  can_forward: true,
+  local: true,
+  started_by_chat_id: null,
+  ...change,
+});
+const driver = (who: Driver["who"], change: Partial<Driver> = {}): Driver => ({ type: "driver", tab: PIP_TAB.id, who, chat_id: "pip-chat", tool: null, refused: 0, ...change });
+const NO_KEYS = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+const CLICK = pointerMessage("down", { clientX: 10, clientY: 10, button: 0, buttons: 1, detail: 1, ...NO_KEYS }, { left: 0, top: 0, width: 800, height: 500 }, READY);
+const KEY = keyMessage("down", { key: "a", code: "KeyA", ...NO_KEYS });
 
-function linkWithLog() {
+function linkShowing(shown: string, tabs: readonly BrowserTab[] = [PIP_TAB, MY_TAB]) {
   const sent: BrowserMessage[] = [];
   const link = createBrowserLink((text) => sent.push(JSON.parse(text)));
+  link.receive(READY);
+  link.receive(tabsShowing(shown, tabs));
+  for (const tab of tabs) link.receive(pageOf(tab));
+  link.receive(driver("goblin", { tool: "browser_click" }));
   const types = () => sent.map((message) => message.type);
   return { link, sent, types };
 }
 
 function drivingLink() {
-  const log = linkWithLog();
-  log.link.receive(READY);
+  const log = linkShowing(PIP_TAB.id);
   log.link.take();
   log.link.receive(driver("owner"));
   log.sent.length = 0;
@@ -44,42 +77,161 @@ for (const [control, who, expected] of CONTROL_CASES) {
   });
 }
 
-test("no input leaves the tile while it watches or while it waits for the grant", () => {
-  const { link, sent } = linkWithLog();
-  link.receive(READY);
-  link.receive(driver("goblin", { tool: "browser_click" }));
+test("the owner's tab navigates without control", () => {
+  const { link, sent } = linkShowing(MY_TAB.id);
+  link.go("back");
+  link.go("forward");
+  link.go("reload");
+  assert.equal(link.open("  http://localhost:3000/settings  "), null);
   link.input(CLICK);
   link.input(KEY);
-  link.take();
-  link.receive(driver("goblin", { tool: "browser_click" }));
-  link.input(CLICK);
-  link.input(KEY);
-  assert.deepEqual(
-    sent.map((message) => message.type),
-    ["take"],
-  );
-  assert.equal(link.control, "asking");
+  assert.deepEqual(sent, [{ type: "go", to: "back" }, { type: "go", to: "forward" }, { type: "go", to: "reload" }, { type: "open", address: "http://localhost:3000/settings" }, CLICK, KEY]);
+  assert.equal(link.view().control, "watching");
+  assert.equal(link.view().canNavigate, true);
 });
 
-test("input flows once the engine names the owner as the driver, and stops when it names someone else", () => {
-  const { link, sent, types } = linkWithLog();
-  link.receive(READY);
+test("the owner's tab is never taken, it is already his", () => {
+  const { link, types } = linkShowing(MY_TAB.id);
   link.take();
-  link.receive(driver("owner"));
+  assert.deepEqual(types(), []);
+});
+
+test("a goblin's tab navigates only while driving", () => {
+  const { link, sent, types } = linkShowing(PIP_TAB.id);
+  link.go("back");
+  link.go("reload");
+  assert.equal(link.open("http://localhost:3000/admin"), null);
   link.input(CLICK);
   link.input(KEY);
-  link.receive(driver("goblin"));
-  link.input(CLICK);
-  assert.deepEqual(types(), ["take", "pointer", "key"]);
-  assert.deepEqual(sent[1], CLICK);
+  assert.deepEqual(types(), [], "nothing leaves while the owner watches");
+  assert.equal(link.view().canNavigate, false);
+  link.take();
+  link.go("back");
+  link.input(KEY);
+  assert.deepEqual(types(), ["take"], "nothing leaves while the grant is awaited");
+  link.receive(driver("owner"));
+  assert.equal(link.view().canNavigate, true);
+  link.go("back");
+  link.open("http://localhost:3000/admin");
+  link.input(KEY);
+  assert.deepEqual(sent.slice(1), [{ type: "go", to: "back" }, { type: "open", address: "http://localhost:3000/admin" }, KEY]);
+  link.receive(driver("goblin", { tool: "browser_type" }));
+  link.go("forward");
+  assert.equal(sent.length, 4, "a goblin that takes the tab back stops the owner's navigation");
+});
+
+test("Open in my tab copies the address", () => {
+  const { link, sent } = linkShowing(PIP_TAB.id);
+  link.receive(pageOf(PIP_TAB, { address: "http://localhost:3000/login?next=%2Fbilling" }));
+  assert.equal(link.openInMyTab(), null);
+  assert.deepEqual(sent, [{ type: "tab", action: "new", address: "http://localhost:3000/login?next=%2Fbilling" }]);
+  assert.equal(link.view().control, "watching", "copying the address takes no control");
+});
+
+test("Open in my tab copies the tab's address before its page reports one", () => {
+  const sent: BrowserMessage[] = [];
+  const link = createBrowserLink((text) => sent.push(JSON.parse(text)));
+  link.receive(tabsShowing(PIP_TAB.id));
+  link.openInMyTab();
+  assert.deepEqual(sent, [{ type: "tab", action: "new", address: PIP_TAB.address }]);
+});
+
+test("Open in my tab does nothing in the owner's own tab", () => {
+  const { link, types } = linkShowing(MY_TAB.id);
+  assert.equal(link.openInMyTab(), null);
+  assert.deepEqual(types(), []);
+});
+
+test("a fifth tab of the owner's is not asked for", () => {
+  const mine = Array.from({ length: 4 }, (_, index) => ({ ...MY_TAB, id: `you-${index}` }));
+  const { link, types } = linkShowing(PIP_TAB.id, [PIP_TAB, ...mine]);
+  assert.equal(link.openInMyTab(), "Four of your tabs are open");
+  assert.equal(link.newTab(), "Four of your tabs are open");
+  assert.deepEqual(types(), []);
+});
+
+test("a new tab is asked for with or without an address", () => {
+  const { link, sent } = linkShowing(MY_TAB.id);
+  assert.equal(link.newTab(), null);
+  assert.equal(link.newTab("http://localhost:4100/"), null);
+  assert.deepEqual(sent, [
+    { type: "tab", action: "new" },
+    { type: "tab", action: "new", address: "http://localhost:4100/" },
+  ]);
+});
+
+test("an address typed with no tab open opens a tab of the owner's", () => {
+  const sent: BrowserMessage[] = [];
+  const link = createBrowserLink((text) => sent.push(JSON.parse(text)));
+  link.receive({ type: "tabs", tabs: [], shown: null });
+  assert.equal(link.open("http://localhost:3000/"), null);
+  assert.deepEqual(sent, [{ type: "tab", action: "new", address: "http://localhost:3000/" }]);
+});
+
+test("switching tabs asks for the tab, and a listed one only", () => {
+  const { link, sent } = linkShowing(PIP_TAB.id);
+  link.showTab(MY_TAB.id);
+  link.showTab(PIP_TAB.id);
+  link.showTab("gone");
+  assert.deepEqual(sent, [{ type: "tab", action: "show", tab: MY_TAB.id }]);
+});
+
+test("only the owner's own tab is closed from the tile", () => {
+  const { link, sent } = linkShowing(PIP_TAB.id);
+  link.closeTab(PIP_TAB.id);
+  link.closeTab(MY_TAB.id);
+  assert.deepEqual(sent, [{ type: "tab", action: "close", tab: MY_TAB.id }]);
+});
+
+test("control ends when another tab is shown", () => {
+  const { link, types } = drivingLink();
+  link.receive(tabsShowing(MY_TAB.id));
+  assert.deepEqual(types(), ["release"]);
+  assert.equal(link.view().control, "watching");
+  link.receive(tabsShowing(PIP_TAB.id));
+  assert.equal(link.view().canNavigate, false, "coming back to the goblin's tab starts by watching");
+});
+
+test("a goblin acting in another tab does not change control of the shown one", () => {
+  const { link } = drivingLink();
+  const second = { ...PIP_TAB, id: "pip-2" };
+  link.receive(tabsShowing(PIP_TAB.id, [PIP_TAB, second, MY_TAB]));
+  link.receive(driver("goblin", { tab: second.id, tool: "browser_click" }));
+  assert.equal(link.view().control, "driving");
+  assert.equal(link.view().driver?.who, "owner");
+});
+
+test("the view follows the shown tab's page and driver", () => {
+  const { link } = linkShowing(PIP_TAB.id);
+  link.receive(pageOf(MY_TAB, { address: "http://localhost:3000/settings", can_back: false }));
+  assert.equal(link.view().page?.address, PIP_TAB.address);
+  assert.equal(link.view().driver?.tool, "browser_click");
+  link.receive(tabsShowing(MY_TAB.id));
+  assert.equal(link.view().page?.address, "http://localhost:3000/settings");
+  assert.equal(link.view().page?.can_back, false);
+  assert.equal(link.view().driver, null);
+  assert.equal(link.view().ownTabCount, 1);
+});
+
+test("a closed tab's page is forgotten", () => {
+  const { link } = linkShowing(PIP_TAB.id);
+  link.receive(tabsShowing(PIP_TAB.id, [PIP_TAB]));
+  link.receive(tabsShowing(MY_TAB.id, [PIP_TAB, MY_TAB]));
+  assert.equal(link.view().page, null);
+});
+
+test("taking control is asked for once while a request waits", () => {
+  const { link, types } = linkShowing(PIP_TAB.id);
+  link.take();
+  link.take();
+  assert.deepEqual(types(), ["take"]);
 });
 
 test("a viewer that never asked does not drive when another names the owner", () => {
-  const { link, types } = linkWithLog();
-  link.receive(READY);
+  const { link, types } = linkShowing(PIP_TAB.id);
   link.receive(driver("owner"));
   link.input(CLICK);
-  assert.equal(link.control, "watching");
+  assert.equal(link.view().control, "watching");
   assert.deepEqual(types(), []);
 });
 
@@ -89,32 +241,18 @@ test("release hands back once and stops input at once", () => {
   link.release();
   link.input(KEY);
   assert.deepEqual(types(), ["release"]);
-  assert.equal(link.control, "watching");
-});
-
-test("taking control is asked for once while a request waits", () => {
-  const { link, types } = linkWithLog();
-  link.take();
-  link.take();
-  assert.deepEqual(types(), ["take"]);
-});
-
-test("a watching tile has nothing to release", () => {
-  const { link, types } = linkWithLog();
-  link.release();
-  assert.deepEqual(types(), []);
+  assert.equal(link.view().control, "watching");
 });
 
 test("a waiting request is withdrawn by release", () => {
-  const { link, types } = linkWithLog();
+  const { link, types } = linkShowing(PIP_TAB.id);
   link.take();
   link.release();
   assert.deepEqual(types(), ["take", "release"]);
 });
 
 test("each painted frame is acknowledged once, and only after it is painted", () => {
-  const { link, types } = linkWithLog();
-  link.receive(READY);
+  const { link, types } = linkShowing(PIP_TAB.id);
   assert.equal(link.frame(1000), null);
   assert.deepEqual(types(), []);
   link.painted();
@@ -125,15 +263,13 @@ test("each painted frame is acknowledged once, and only after it is painted", ()
 });
 
 test("a frame sent before the last one was acknowledged closes the page", () => {
-  const { link, types } = linkWithLog();
-  link.receive(READY);
+  const { link } = linkShowing(PIP_TAB.id);
   assert.equal(link.frame(1000), null);
   assert.equal(link.frame(1000), "Unexpected browser frame");
-  assert.deepEqual(types(), []);
 });
 
 test("a frame before the page reports its size closes the page", () => {
-  const { link } = linkWithLog();
+  const link = createBrowserLink(() => undefined);
   assert.equal(link.frame(1000), "Unexpected browser frame");
 });
 
@@ -145,56 +281,36 @@ const FRAME_SIZES: readonly (readonly [number, string | null])[] = [
 
 for (const [bytes, expected] of FRAME_SIZES) {
   test(`a frame of ${bytes} bytes is ${expected ?? "painted"}`, () => {
-    const { link, types } = linkWithLog();
-    link.receive(READY);
+    const { link, types } = linkShowing(PIP_TAB.id);
     assert.equal(link.frame(bytes), expected);
     assert.deepEqual(types(), []);
   });
 }
 
-const ADDRESSES: readonly (readonly [string, ReturnType<typeof openTarget>])[] = [
-  ["http://localhost:3000", { kind: "open", address: "http://localhost:3000/" }],
-  ["  https://example.org/docs?q=1  ", { kind: "open", address: "https://example.org/docs?q=1" }],
-  ["HTTP://LOCALHOST:5173/app", { kind: "open", address: "http://localhost:5173/app" }],
-  ["file:///etc/hosts", { kind: "refused", reason: "Files do not open here" }],
-  ["FILE:///C:/Users/notes.txt", { kind: "refused", reason: "Files do not open here" }],
-  ["javascript:alert(1)", { kind: "refused", reason: "Only http and https addresses open" }],
-  ["data:text/html,<b>x</b>", { kind: "refused", reason: "Only http and https addresses open" }],
-  ["chrome://settings", { kind: "refused", reason: "Only http and https addresses open" }],
-  ["about:blank", { kind: "refused", reason: "Only http and https addresses open" }],
-  ["ftp://example.org", { kind: "refused", reason: "Only http and https addresses open" }],
-  ["localhost:3000", { kind: "refused", reason: "Only http and https addresses open" }],
-  ["not an address", { kind: "refused", reason: "Only http and https addresses open" }],
-  ["", { kind: "refused", reason: "Only http and https addresses open" }],
+const TYPED: readonly (readonly [string, string])[] = [
+  ["http://localhost:3000", "http://localhost:3000"],
+  ["  https://example.org/docs?q=1  ", "https://example.org/docs?q=1"],
+  ["file:///etc/hosts", "file:///etc/hosts"],
+  ["localhost:3000", "localhost:3000"],
+  ["javascript:alert(1)", "javascript:alert(1)"],
 ];
 
-for (const [text, expected] of ADDRESSES) {
-  test(`the address ${JSON.stringify(text)} is ${expected.kind}`, () => {
-    assert.deepEqual(openTarget(text), expected);
+for (const [typed, address] of TYPED) {
+  test(`${JSON.stringify(typed)} typed in the owner's tab is sent for the engine to decide`, () => {
+    const { link, sent } = linkShowing(MY_TAB.id);
+    assert.equal(link.open(typed), null);
+    assert.deepEqual(sent, [{ type: "open", address }]);
   });
 }
 
-test("a refused address sends nothing and says why", () => {
-  const { link, types } = drivingLink();
-  assert.equal(link.open("file:///etc/hosts"), "Files do not open here");
+test("an empty address sends nothing", () => {
+  const { link, types } = linkShowing(MY_TAB.id);
+  assert.equal(link.open("   "), null);
   assert.deepEqual(types(), []);
 });
 
-test("an allowed address is opened while driving", () => {
-  const { link, sent } = drivingLink();
-  assert.equal(link.open("http://localhost:3000/dashboard"), null);
-  assert.deepEqual(sent, [{ type: "open", address: "http://localhost:3000/dashboard" }]);
-});
-
-test("no address is opened before the grant", () => {
-  const { link, types } = linkWithLog();
-  link.take();
-  assert.equal(link.open("http://localhost:3000"), null);
-  assert.deepEqual(types(), ["take"]);
-});
-
 test("a message is sent only while it fits in 4 KiB", () => {
-  const { link, sent } = drivingLink();
+  const { link, sent } = linkShowing(MY_TAB.id);
   const fits = (length: number) => `http://localhost/${"a".repeat(length)}`;
   const overhead = JSON.stringify({ type: "open", address: fits(0) }).length;
   assert.equal(link.open(fits(MAX_SENT_BYTES - overhead)), null);
@@ -224,8 +340,6 @@ for (const [clientX, clientY, expected] of POINTS) {
     assert.deepEqual(pagePoint(clientX, clientY, BOX, READY), expected);
   });
 }
-
-const NO_KEYS = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
 
 test("a press carries the page point, the button, the click count and the held keys", () => {
   const message = pointerMessage("down", { clientX: 300, clientY: 175, button: 2, buttons: 2, detail: 1, ...NO_KEYS, ctrlKey: true, shiftKey: true }, BOX, READY);
@@ -270,7 +384,8 @@ test("a key let go types nothing", () => {
 });
 
 const PIP = { name: "Pip", persona: "builder", state: "working" } as const;
-const goblinFor = (chatId: string) => (chatId === "pip-chat" ? PIP : null);
+const MOSS = { name: "Moss", persona: "reviewer", state: "idle" } as const;
+const goblinFor = (chatId: string) => (chatId === "pip-chat" ? PIP : chatId === "moss-chat" ? MOSS : null);
 
 test("a goblin at work is named with what it is doing", () => {
   assert.deepEqual(actingView(driver("goblin", { tool: "browser_click" }), goblinFor), {
@@ -278,10 +393,6 @@ test("a goblin at work is named with what it is doing", () => {
     text: "Pip is driving",
     detail: "Click",
   });
-});
-
-test("a goblin between calls is named without a call", () => {
-  assert.deepEqual(actingView(driver("goblin"), goblinFor), { lead: { kind: "goblin", persona: "builder", state: "working" }, text: "Pip is driving", detail: null });
 });
 
 test("a goblin the crew does not know shows as the neutral goblin", () => {
@@ -309,12 +420,61 @@ test("nobody driving says so", () => {
   assert.deepEqual(actingView(driver("nobody", { chat_id: null }), goblinFor), { lead: { kind: "icon", icon: "globe" }, text: "Nobody is acting", detail: null });
 });
 
-test("the page's text alternative names the address and who is acting", () => {
-  const acting = actingView(driver("goblin", { tool: "browser_type" }), goblinFor);
-  assert.equal(pageLabel("http://localhost:3000/login", acting), "Page http://localhost:3000/login, Pip is driving, Type");
-  assert.equal(pageLabel("", actingView(driver("nobody"), goblinFor)), "Page, Nobody is acting");
-  assert.equal(pageLabel("http://localhost:3000/", null), "Page http://localhost:3000/");
+test("a goblin's tab names its goblin when idle", () => {
+  const idle = { ...PIP, state: "idle" } as const;
+  assert.deepEqual(tabOwner(PIP_TAB, () => idle), { kind: "goblin", name: "Pip", persona: "builder", state: "idle" });
+  assert.deepEqual(tabOwner({ ...PIP_TAB, chat_id: "gone" }, goblinFor), { kind: "goblin", name: "A goblin", persona: "general", state: "idle" });
+  assert.deepEqual(tabOwner(MY_TAB, goblinFor), { kind: "you" });
 });
+
+test("the tab list names each tab's owner, cuts long titles and falls back to the address", () => {
+  const long = { ...PIP_TAB, id: "pip-2", chat_id: "moss-chat", title: `<b>${"Reset ".repeat(20)}</b>` };
+  const blank = { ...MY_TAB, title: "" };
+  assert.deepEqual(tabRows([PIP_TAB, long, blank], blank.id, goblinFor), [
+    { id: "pip-1", title: "Sign in", address: "http://localhost:3000/login", owner: { kind: "goblin", ...PIP }, isShown: false },
+    { id: "pip-2", title: cutText(long.title, 64), address: long.address, owner: { kind: "goblin", ...MOSS }, isShown: false },
+    { id: "you-1", title: "http://localhost:3000/", address: "http://localhost:3000/", owner: { kind: "you" }, isShown: true },
+  ]);
+});
+
+test("an unlisted loopback address is marked", () => {
+  assert.equal(addressMark(pageOf(MY_TAB, { address: "http://127.0.0.1:5173/", local: false })), "Not a site of this project");
+  assert.equal(addressMark(pageOf(MY_TAB, { local: true })), null);
+  assert.equal(addressMark(pageOf(MY_TAB, { address: "https://example.org/", local: null })), null);
+  assert.equal(addressMark(null), null);
+});
+
+test("the page's text alternative names the address, the tab's owner and who is acting", () => {
+  const acting = actingView(driver("goblin", { tool: "browser_type" }), goblinFor);
+  assert.equal(pageLabel("http://localhost:3000/login", tabOwner(PIP_TAB, goblinFor), acting), "Page http://localhost:3000/login in Pip's tab, Pip is driving, Type");
+  assert.equal(pageLabel("http://localhost:3000/", { kind: "you" }, null), "Page http://localhost:3000/ in your tab");
+  assert.equal(pageLabel("", { kind: "you" }, null), "Page in your tab");
+});
+
+const CUTS: readonly (readonly [string, number, string])[] = [
+  ["Atlas", 8, "Atlas"],
+  ["12345678", 8, "12345678"],
+  ["123456789", 8, "1234567…"],
+  ["🦊🦊🦊🦊🦊", 3, "🦊🦊…"],
+];
+
+for (const [text, max, expected] of CUTS) {
+  test(`${JSON.stringify(text)} cut to ${max} reads ${JSON.stringify(expected)}`, () => {
+    assert.equal(cutText(text, max), expected);
+  });
+}
+
+const ADDRESS_CUTS: readonly (readonly [string, number, string])[] = [
+  ["http://localhost:3000/", 40, "http://localhost:3000/"],
+  ["http://localhost:3000/a/very/long/path", 30, "http://localhost:3000/a/very/…"],
+  ["http://a-very-long-host-name.localhost:3000/path", 20, "http://a-very-long-host-name.localhost:3000…"],
+];
+
+for (const [address, max, expected] of ADDRESS_CUTS) {
+  test(`${address} shown in ${max} keeps its scheme, host and port`, () => {
+    assert.equal(shownAddress(address, max), expected);
+  });
+}
 
 const LINES: readonly (readonly [BrowserStatus, ReturnType<typeof statusLine>])[] = [
   [{ kind: "opening" }, { kind: "loading" }],
