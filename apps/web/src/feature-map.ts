@@ -32,7 +32,10 @@ export type FixtureState =
   | "browsers"
   | "shows"
   | "artifacts"
-  | "waiting-evidence";
+  | "waiting-evidence"
+  | "phone-not-set-up"
+  | "phone-running"
+  | "phone-not-running";
 
 export type FeatureId =
   | "home"
@@ -68,6 +71,11 @@ export type FeatureId =
   | "sidebar-away"
   | "sidebar-settings"
   | "settings-notifications"
+  | "phone-pairing"
+  | "phone-not-set-up"
+  | "phone-setup"
+  | "phone-not-running"
+  | "phone-unserved"
   | "whats-new"
   | "whats-new-change"
   | TileContent["kind"]
@@ -156,6 +164,7 @@ const inSettings = (...steps: readonly Step[]): Reach => ({
   phone: [...searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })), ...steps],
 });
 const IN_HELP = everywhere(OPEN_HELP);
+const OPEN_PHONE = press("Phone", { isNamePrefix: true, within: "settings" });
 const signInPress = (agent: string): Press => press(`Sign in ${agent}`, { within: "first-run-agents" });
 const SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE: Reach = { desktop: [signInPress("Codex")], phone: [signInPress("Codex"), press("Back")] };
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
@@ -255,6 +264,12 @@ export const FEATURES = {
   "command-center": { name: "Command Center", mark: "command-center", state: "ready", reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] } },
   settings: { name: "Settings", mark: "settings", state: "ready", reach: inSettings() },
   "settings-notifications": { name: "Notifications row", mark: "settings-notifications", state: "ready", reach: inSettings() },
+  phone: { name: "Phone", mark: "phone", state: "phone-running", reach: inSettings(OPEN_PHONE) },
+  "phone-pairing": { name: "Pairing code", mark: "phone-pairing", state: "phone-running", reach: inSettings(OPEN_PHONE, press("Pair phone", { within: "phone" })) },
+  "phone-not-set-up": { name: "Phone not set up", mark: "phone", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE) },
+  "phone-setup": { name: "Phone address", mark: "phone-setup", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE, press("Set address", { within: "phone" })) },
+  "phone-not-running": { name: "Phone not running", mark: "phone", state: "phone-not-running", reach: inSettings(OPEN_PHONE) },
+  "phone-unserved": { name: "Phone not served", mark: "phone", state: "ready", reach: inSettings(OPEN_PHONE) },
   "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSettings(press("What's new", { isNamePrefix: true, within: "settings" })) },
   "whats-new-change": {
     name: "What's New next change",

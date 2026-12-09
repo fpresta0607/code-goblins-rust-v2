@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { addShowPicture, awayStretch, createFixtureController, isUnservedRoute, origin, plainPng, sampleAwayReport, serveShows } from "./fixture-controller.mjs";
+import { addShowPicture, awayStretch, createFixtureController, isUnservedRoute, origin, phoneDevice, plainPng, sampleAwayReport, servePhone, serveShows } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -477,6 +477,19 @@ export function addBrowsers(fixture) {
   ]);
 }
 
+export function addPhones(fixture) {
+  const day = 24 * 60 * 60_000;
+  const at = Date.now();
+  return servePhone(fixture, {
+    devices: [
+      phoneDevice("phone-1", "Pocket phone"),
+      phoneDevice("phone-2", "Work phone", { push: false, last_seen_at_ms: null, created_at_ms: at - 3 * day }),
+      phoneDevice("phone-3", "Old phone", { status: "revoked", push: false, last_seen_at_ms: at - 2 * day, created_at_ms: at - 20 * day }),
+      phoneDevice("phone-4", "Travel phone", { status: "expired", push: false, last_seen_at_ms: at - 31 * day, created_at_ms: at - 60 * day }),
+    ],
+  });
+}
+
 export function addQuestWork(fixture) {
   fixture.projects.push({ id: QUEST_PROJECT, name: "Login timeout fix", cwd: "/worktrees/task-login-fix", created_at_ms: 0 });
   const turn = { id: "fix-turn", session_id: "fix-session", state: "completed", text: "Fix the login timeout.", created_at_ms: 5, updated_at_ms: 6 };
@@ -885,6 +898,18 @@ const FIXTURE_STATES = {
   },
   shows: (fixture) => {
     addShowsWork(fixture);
+  },
+  "phone-not-set-up": (fixture) => {
+    addCeo(fixture);
+    servePhone(fixture, { origin: null });
+  },
+  "phone-running": (fixture) => {
+    addCeo(fixture);
+    addPhones(fixture);
+  },
+  "phone-not-running": (fixture) => {
+    addCeo(fixture);
+    addPhones(fixture).listener.running = false;
   },
 };
 
