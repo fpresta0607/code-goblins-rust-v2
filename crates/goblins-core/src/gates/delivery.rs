@@ -285,6 +285,7 @@ impl GateService {
             }
             return Ok(current);
         }
+        let _saving = self.sessions.mark_saving(&project.cwd).await;
         if self.has_active_writer(&project.cwd, None).await? {
             return Err(StateError::Conflict(
                 "a session is working in this folder; wait for it to finish or edit in an isolated worktree".into(),

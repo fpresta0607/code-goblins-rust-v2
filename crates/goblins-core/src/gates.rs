@@ -773,7 +773,7 @@ impl GateService {
     }
     async fn has_active_writer(&self, cwd: &PathBuf, except: Option<&str>) -> Result<bool> {
         Ok(self.sessions.list().await?.iter().any(|session| {
-            session.cwd == *cwd
+            session.cwd.starts_with(cwd)
                 && Some(session.id.as_str()) != except
                 && (session.reservation_held
                     || ["queued", "running", "uncertain"].contains(&session.launch_state.as_str()))

@@ -1,7 +1,10 @@
 use crate::{herdr, resources::*, state::StateError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, SessionError>;
@@ -102,6 +105,22 @@ pub struct ResourceOverview {
     pub active_jobs: usize,
     pub queued_jobs: usize,
     pub enforcement: EnforcementCapabilities,
+}
+
+pub(super) type SavingFolders = Arc<Mutex<Vec<PathBuf>>>;
+
+pub struct SavingMark {
+    pub(super) folders: SavingFolders,
+    pub(super) folder: PathBuf,
+}
+
+impl Drop for SavingMark {
+    fn drop(&mut self) {
+        let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = folders.iter().position(|folder| *folder == self.folder) {
+            folders.swap_remove(index);
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

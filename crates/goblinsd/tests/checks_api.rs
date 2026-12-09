@@ -1559,6 +1559,62 @@ async fn test_permissions_false_while_session_runs() {
     );
 }
 
+fn session_in(id: &str, folder: &Path) -> Value {
+    json!({"id":id,"cwd":folder,"argv":["/bin/echo","busy"],"resources":small_resources(),"priority":0})
+}
+
+#[tokio::test]
+async fn test_file_save_refuses_while_a_session_works_in_a_subfolder() {
+    let f = Fixture::new().await;
+    let folder = f.project().join("src");
+    fs::create_dir(&folder).unwrap();
+    fs::write(f.project().join("notes.txt"), "TODO first\n").unwrap();
+    f.ok("POST", "/v2/sessions", session_in("busy", &folder))
+        .await;
+
+    let permissions = f
+        .call("GET", "/v2/projects/project/permissions", None)
+        .await
+        .1;
+    let (status, refused) = f
+        .save(
+            "save-1",
+            "notes.txt",
+            &sha256_hex(b"TODO first\n"),
+            "TODO second\n",
+        )
+        .await;
+
+    assert_eq!(permissions, json!({"can_edit_files":false}));
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(
+        fs::read_to_string(f.project().join("notes.txt")).unwrap(),
+        "TODO first\n"
+    );
+}
+
+#[tokio::test]
+async fn test_session_start_is_refused_while_a_save_holds_its_folder() {
+    let f = Fixture::new().await;
+    let folder = f.project().join("src");
+    fs::create_dir(&folder).unwrap();
+
+    let saving = f
+        .service
+        .mark_saving(&f.project().canonicalize().unwrap())
+        .await;
+    let (during, refused) = f
+        .call("POST", "/v2/sessions", Some(session_in("busy", &folder)))
+        .await;
+    drop(saving);
+    let (after, started) = f
+        .call("POST", "/v2/sessions", Some(session_in("busy", &folder)))
+        .await;
+
+    assert_eq!(during, StatusCode::CONFLICT, "{refused}");
+    assert!(after.is_success(), "{started}");
+}
+
 #[tokio::test]
 async fn test_history_lists_commits() {
     let f = Fixture::new().await;
