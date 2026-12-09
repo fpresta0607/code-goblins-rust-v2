@@ -726,8 +726,9 @@ async fn a_deep_quests_product_test_parses_against_the_web_contract() {
         )
         .await;
     assert_eq!(land_status, StatusCode::CONFLICT, "{refused}");
+    let reason = refused["error"].as_str().unwrap();
     assert!(
-        refused["error"].as_str().unwrap().contains("deep tier"),
+        reason.contains("tier:acceptance-first") && !reason.contains("deep tier"),
         "{refused}"
     );
 }
