@@ -6,7 +6,7 @@ use axum::{
     routing::{get, post},
 };
 use goblins_core::decision_model::{
-    Ceiling, ChangedBy, RouteFacts, SettingsChange, Use, quest_route,
+    Ceiling, ChangedBy, RouteFacts, ScoreItem, ScoreLimits, SettingsChange, Use, quest_route,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/decision-model/address/confirm", post(confirm_address))
         .route("/v2/decision-model/ceiling", post(ceiling))
         .route("/v2/decision-model/decisions", get(decisions))
+        .route("/v2/decision-model/score", post(score))
         .route("/v2/decision-model/cards", get(cards))
         .route("/v2/decision-model/cards/{id}/apply", post(apply_card))
         .route("/v2/decision-model/cards/{id}/decline", post(decline_card))
@@ -52,6 +53,17 @@ struct Listing {
 
 fn twenty() -> u32 {
     20
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scoring {
+    #[serde(rename = "use")]
+    use_: Use,
+    items: Vec<ScoreItem>,
+    budget_micros: u64,
+    worst_micros: u64,
+    floor: f64,
 }
 
 #[derive(Deserialize)]
@@ -118,6 +130,17 @@ async fn decisions(
     Ok(Json(
         json!({ "decisions": c.app.decision_model.decisions(query.limit).await? }),
     ))
+}
+
+async fn score(State(c): State<Control>, Json(request): Json<Scoring>) -> ApiResult<Json<Value>> {
+    let limits = ScoreLimits {
+        budget_micros: request.budget_micros,
+        worst_micros: request.worst_micros,
+        floor: request.floor,
+    };
+    Ok(Json(json!({
+        "score": c.app.decision_model.score(request.use_, &request.items, limits).await?
+    })))
 }
 
 async fn cards(State(c): State<Control>) -> ApiResult<Json<Value>> {

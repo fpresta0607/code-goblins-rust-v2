@@ -1335,3 +1335,195 @@ async fn no_card_while_away() {
     assert!(refused.is_err());
     assert!(fixture.service.cards().await.unwrap().is_empty());
 }
+
+struct RecordingGh {
+    calls: std::sync::Mutex<Vec<Vec<String>>>,
+}
+
+impl GhReader for RecordingGh {
+    fn read<'a>(&'a self, _cwd: &'a std::path::Path, args: Vec<String>) -> GhFuture<'a> {
+        self.calls.lock().unwrap().push(args.clone());
+        Box::pin(async move {
+            let reply = match (args[0].as_str(), args[1].as_str()) {
+                ("repo", "view") => json!({"nameWithOwner": "acme/atlas"}),
+                ("issue", "view") => {
+                    json!({"number": 12, "title": "Export stalls", "body": "The export stalls on large files.", "state": "OPEN"})
+                }
+                ("pr", "list") => {
+                    json!([{"number": 30, "title": "Stream the export", "mergedAt": "2026-12-01T00:00:00Z", "body": "Fixes #12 by streaming.", "files": [{"path": "src/export.rs"}]}])
+                }
+                ("issue", "list") => {
+                    json!([{"number": 12, "title": "Export stalls", "state": "OPEN"}, {"number": 14, "title": "Export hangs", "state": "OPEN"}])
+                }
+                _ => Value::Null,
+            };
+            Ok(reply.to_string().into_bytes())
+        })
+    }
+}
+
+#[tokio::test]
+async fn triage_never_closes_labels_or_comments() {
+    let server = StandIn::start(vec![chat_answer("already_fixed", 0.95)]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(1)).await;
+    fixture.turn_on(None).await;
+    let gh = Arc::new(RecordingGh {
+        calls: std::sync::Mutex::new(Vec::new()),
+    });
+    let service = fixture.reopen(&server.address).await.with_gh(gh.clone());
+
+    let report = service.triage("atlas", 12).await.unwrap();
+
+    assert_eq!(report.issue, "acme/atlas#12");
+    assert_eq!(report.proposal, Some(TriageAnswer::AlreadyFixed));
+    assert_eq!(report.read_before_closing, ["acme/atlas#30 (pull request)"]);
+    let calls = gh.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 4);
+    for call in &calls {
+        assert!(
+            GH_READS
+                .iter()
+                .any(|read| read[0] == call[0] && read[1] == call[1]),
+            "{call:?}"
+        );
+        assert!(
+            call.iter().all(
+                |arg| !["close", "edit", "comment", "--add-label", "delete", "merge"]
+                    .contains(&arg.as_str())
+            ),
+            "{call:?}"
+        );
+    }
+    let sent = server.seen()[0].body.to_string();
+    assert!(sent.contains("mentions #12") && !sent.contains("Fixes #12"));
+}
+
+#[test]
+fn triage_removes_closing_keywords() {
+    let cases = [
+        ("Fixes #12 by streaming.", "mentions #12 by streaming."),
+        (
+            "This closes acme/atlas#3 and resolves #4.",
+            "This mentions acme/atlas#3 and mentions #4.",
+        ),
+        ("Resolved: #9", "mentions: #9"),
+        (
+            "A fix for the prefix, see #5.",
+            "A fix for the prefix, see #5.",
+        ),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(without_closing_keywords(text), expected, "{text}");
+    }
+}
+
+fn kind_items(labels: &[&str]) -> Vec<ScoreItem> {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| ScoreItem {
+            id: format!("item-{index}"),
+            input: format!("Fix the crash number {index} in the export job."),
+            label: (*label).to_owned(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn score_refuses_unknown_labels_first() {
+    let server = StandIn::start(vec![chat_answer("debug", 0.9)]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(1)).await;
+    fixture.turn_on(None).await;
+    let limits = ScoreLimits {
+        budget_micros: 10_000,
+        worst_micros: 1_000,
+        floor: 0.6,
+    };
+
+    let refused = fixture
+        .service
+        .score(Use::Kind, &kind_items(&["debug", "feature"]), limits)
+        .await;
+    let malformed = fixture
+        .service
+        .score(
+            Use::Triage,
+            &[ScoreItem {
+                id: "a".into(),
+                input: "{\"repository\":\"acme/atlas\"}".into(),
+                label: "open".into(),
+            }],
+            limits,
+        )
+        .await;
+
+    assert!(refused.is_err());
+    assert!(malformed.is_err());
+    assert!(server.seen().is_empty());
+}
+
+#[tokio::test]
+async fn score_stops_before_the_budget() {
+    let unreported = || {
+        Answer::json(json!({
+            "choices": [{"message": {"content": json!({"value": "debug", "certainty": 0.9}).to_string()}}]
+        }))
+    };
+    let server = StandIn::start(vec![unreported(), unreported(), unreported(), unreported()]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(1)).await;
+    fixture.turn_on(None).await;
+    let limits = ScoreLimits {
+        budget_micros: 1_500,
+        worst_micros: 1_000,
+        floor: 0.6,
+    };
+
+    let report = fixture
+        .service
+        .score(Use::Kind, &kind_items(&["debug"; 4]), limits)
+        .await
+        .unwrap();
+
+    let asked = server.seen().len();
+    assert!(report.is_stopped_at_limit);
+    assert!(asked >= 1 && report.unasked >= 1);
+    assert_eq!(asked + report.unasked, 4);
+    assert!(report.spent * 1_000_000.0 <= 1_500.0);
+    assert!(report.spent * 1_000_000.0 + 1_000.0 > 1_500.0);
+    assert_eq!(report.right_answered as usize, asked);
+}
+
+#[tokio::test]
+async fn score_rejudges_reused_answers_at_this_floor() {
+    let server = StandIn::start(vec![chat_answer("debug", 0.7)]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(1)).await;
+    fixture.turn_on(None).await;
+    let items = kind_items(&["debug"]);
+    let at = |floor| ScoreLimits {
+        budget_micros: 100_000,
+        worst_micros: 1_000,
+        floor,
+    };
+
+    let low = fixture
+        .service
+        .score(Use::Kind, &items, at(0.6))
+        .await
+        .unwrap();
+    let high = fixture
+        .service
+        .score(Use::Kind, &items, at(0.9))
+        .await
+        .unwrap();
+
+    assert_eq!((low.answered, low.abstained, low.right_answered), (1, 0, 1));
+    assert_eq!(
+        (high.answered, high.abstained, high.right_proposed),
+        (0, 1, 1)
+    );
+    assert_eq!(server.seen().len(), 1);
+}

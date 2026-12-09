@@ -3,7 +3,9 @@ mod control;
 mod outcome;
 mod reason;
 mod route;
+mod score;
 mod settle;
+mod triage;
 mod wire;
 
 pub use catalog::{
@@ -13,7 +15,12 @@ pub use control::{Card, CardChanges, Switching, call_tool, is_tool, tool_definit
 pub use outcome::Outcome;
 pub use reason::ReasonCode;
 pub use route::{Need, QuestRoute, RaisedBy, RouteFacts, StageRoute, TierRaiseView, quest_route};
+pub use score::{ScoreItem, ScoreLimits, ScoreReport};
 pub use settle::{ClassBy, LaneRank, Settled, Settling, lane_rank, settle, tier_classes};
+pub use triage::{
+    GH_READS, Gh, GhFuture, GhReader, PullRequest, SimilarIssue, TRIAGE_FLOOR, TriageAnswer,
+    TriageCase, TriageReport, read_case, without_closing_keywords,
+};
 
 use crate::{
     classification::{TaskClass, task_ask},
@@ -125,6 +132,19 @@ pub(crate) const SCHEMA: Schema = Schema {
             turn_id TEXT NOT NULL,
             at_ms INTEGER NOT NULL,
             PRIMARY KEY(chat_id,turn_id));",
+        "CREATE TABLE decision_scores_v1(
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            use TEXT NOT NULL CHECK(use IN ('kind','triage')),
+            model_id TEXT NOT NULL,
+            input_sha256 TEXT NOT NULL,
+            item TEXT NOT NULL,
+            outcome TEXT NOT NULL CHECK(outcome IN ('proposed','failed')),
+            proposed TEXT,
+            confidence REAL CHECK(confidence IS NULL OR confidence BETWEEN 0 AND 1),
+            counted_micros INTEGER NOT NULL CHECK(counted_micros>=0),
+            ms INTEGER NOT NULL,
+            at_ms INTEGER NOT NULL);
+        CREATE INDEX decision_scores_known ON decision_scores_v1(use,model_id,input_sha256);",
     ],
 };
 
@@ -382,6 +402,7 @@ struct Call {
     project_id: String,
     input: String,
     question: Question,
+    minimum_floor: f64,
 }
 
 struct Prepared {
@@ -640,6 +661,7 @@ pub struct DecisionService {
     secrets: Arc<SecretStore>,
     catalog: ModelCatalog,
     client: reqwest_mcp::Client,
+    gh: Arc<dyn GhReader>,
     serial: Mutex<()>,
 }
 
@@ -667,8 +689,14 @@ impl DecisionService {
             secrets,
             catalog,
             client: wire::client()?,
+            gh: Arc::new(Gh),
             serial: Mutex::new(()),
         })
+    }
+
+    #[cfg(test)]
+    fn with_gh(self, gh: Arc<dyn GhReader>) -> Self {
+        Self { gh, ..self }
     }
 
     pub fn catalog(&self) -> &ModelCatalog {
@@ -1084,6 +1112,7 @@ impl DecisionService {
                 project_id: project_id.to_owned(),
                 input: task_ask(brief),
                 question: kind_question(),
+                minimum_floor: 0.0,
             })
             .await?;
         let class = match (recorded.outcome, recorded.proposed) {
@@ -1248,7 +1277,7 @@ impl DecisionService {
             call_id,
             url,
             model: model.model.clone(),
-            floor: settings.confidence_floor,
+            floor: settings.confidence_floor.max(call.minimum_floor),
             key,
         })))
     }

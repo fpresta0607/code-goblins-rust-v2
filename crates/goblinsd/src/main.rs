@@ -16,6 +16,7 @@ use std::{
 use uuid::Uuid;
 
 mod commands;
+mod decide_command;
 mod worker_client;
 
 #[derive(Parser)]
@@ -136,6 +137,11 @@ enum Command {
     Away {
         #[command(subcommand)]
         command: commands::AwayCommand,
+    },
+    #[command(about = "Measure the decision model against a labelled set within a money budget")]
+    Decide {
+        #[command(subcommand)]
+        command: decide_command::DecideCommand,
     },
     /// Export, import, and explain the integration catalog.
     Catalog {
@@ -419,6 +425,7 @@ async fn main() -> Result<()> {
         Command::Agent { command } => commands::agent(&state_dir, command).await?,
         Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Away { command } => commands::away(&state_dir, command).await?,
+        Command::Decide { command } => decide_command::decide(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
         Command::Chat { command } => commands::chat(&state_dir, command).await?,

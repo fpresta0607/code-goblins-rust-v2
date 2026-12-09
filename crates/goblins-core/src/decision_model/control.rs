@@ -59,6 +59,12 @@ pub fn tool_definitions() -> Vec<(&'static str, &'static str, Value, Vec<&'stati
             json!({"model_id": string(), "daily_cap": {"type": "integer", "minimum": 0, "maximum": 1000}, "project_ids": {"type": "array", "items": string()}}),
             vec!["project_ids"],
         ),
+        (
+            "goblins_triage",
+            "Assigned CEO only: ask the decision model whether one open issue of a project's GitHub repository is already fixed by a merged pull request, a duplicate of another open issue, or still open. Goblins reads the issue, its merged pull requests and similar open issues through gh, sends them only when the decision model is on, its triage use is on and the project is granted, and answers with a proposal and what to read before closing. Nothing is closed, labelled or commented on.",
+            json!({"project_id": string(), "issue": {"type": "integer", "minimum": 1}}),
+            vec!["project_id", "issue"],
+        ),
     ]
 }
 
@@ -405,6 +411,13 @@ pub fn is_tool(name: &str) -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TriageArgs {
+    project_id: String,
+    issue: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SwitchArgs {
     on: bool,
     #[serde(default)]
@@ -439,6 +452,12 @@ pub async fn call_tool(service: &DecisionService, name: &str, args: Value) -> Re
             let changes: CardChanges = serde_json::from_value(args)?;
             let card = service.propose_card(changes).await?;
             Ok(json!({"card_id": card.id, "text": card.text, "status": "owner_review_required"}))
+        }
+        "goblins_triage" => {
+            let args: TriageArgs = serde_json::from_value(args)?;
+            Ok(serde_json::to_value(
+                service.triage(&args.project_id, args.issue).await?,
+            )?)
         }
         _ => anyhow::bail!("unknown decision model tool"),
     }
