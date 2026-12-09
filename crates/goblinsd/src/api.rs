@@ -1365,11 +1365,12 @@ async fn show_picture(State(c): State<Control>, Path(sha256): Path<String>) -> A
         .into());
     }
     let Some(picture) = c.app.shows.picture(&sha256).await? else {
-        return Ok((
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"no show picture has that digest"})),
-        )
-            .into_response());
+        let (status, error) = if c.app.shows.made_room(&sha256).await? {
+            (StatusCode::GONE, goblins_core::shows::MADE_ROOM)
+        } else {
+            (StatusCode::NOT_FOUND, "no show picture has that digest")
+        };
+        return Ok((status, Json(json!({ "error": error }))).into_response());
     };
     Ok((
         [

@@ -76,8 +76,9 @@ A picture, a pair, a diagram, an explanation and a route are placed, at most one
 Nothing is placed while Away is on or its switch cannot be read, and each show held back that way is counted in that stretch's return report as `shows_withheld`; with the quiet switch on, nothing is placed and nothing is counted.
 Indexes on the shows placed in the chat keep both limits to two bounded counts, and no tick reads the shows table.
 A show never starts a CEO turn and never causes a wake.
-Each project keeps at most 64 MiB of show pictures; when a new picture does not fit, the oldest pictures that no show in the owner's chat uses are removed, and when nothing can be removed the show is refused with that reason.
-A show whose picture was removed stays, and the screen says the picture is no longer served.
+Each project keeps at most 64 MiB of show pictures, and each chat a quarter of that, 16 MiB, which holds two pairs at the 4 MiB maximum so a goblin's newest before and after always fit, and which takes four goblins at their share to fill the project's pool.
+A new picture that does not fit first makes room among its own chat's pictures and then among the project's, never taking a picture of the show being kept: pictures no show in the owner's chat uses go first, then the ones in the chat, and last the ones held back while Away that the owner has not seen, oldest first in each, so one goblin never pushes out another's and the pool can never fill for good.
+A show whose picture was removed stays, and the picture route answers 410 with the reason that it made room for newer ones; a picture an agent sent that cannot be kept, or that is not a PNG or JPEG, becomes a progress note on the goblin's square that says why, so it never vanishes.
 In the retention design a chat's shows and their picture uses are history that goes with the chat's unit when it is archived, the pictures are bounded per project as above, and the quiet switch and the wake's shows cursor are single rows; until the archive is built, shows are kept.
 The owner reads shows in order with `GET /v2/shows?after_seq=`, at most 200 a page, a picture with `GET /v2/shows/pictures/{sha256}`, and sets the quiet switch with `PUT /v2/shows/quiet`.
 

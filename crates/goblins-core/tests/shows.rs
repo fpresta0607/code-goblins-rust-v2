@@ -1563,41 +1563,60 @@ async fn a_goblin_cannot_take_the_id_a_presented_show_is_kept_under() {
     assert_eq!(shows[1]["progress"]["happened"], "Took the presenter's id");
 }
 
+fn full_picture(number: u8) -> Vec<u8> {
+    let mut picture = png(20, 20);
+    picture.resize(4 * 1024 * 1024, number);
+    picture
+}
+
+impl Fixture {
+    async fn show_full_picture(&self, chat: &str, number: u8, at_ms: i64) -> String {
+        let picture = full_picture(number);
+        self.write(&format!("shot-{number}.png"), &picture);
+        self.at(at_ms);
+        self.show(
+            chat,
+            picture_show(&format!("shot-{number}"), &format!("shot-{number}.png")),
+        )
+        .await
+        .unwrap();
+        digest(&picture)
+    }
+
+    async fn kept(&self, digests: &[String]) -> Vec<bool> {
+        let mut kept = Vec::new();
+        for sha256 in digests {
+            kept.push(self.shows.picture(sha256).await.unwrap().is_some());
+        }
+        kept
+    }
+}
+
 #[tokio::test]
-async fn pictures_make_room_oldest_first_keep_what_is_in_the_chat_and_a_lost_one_cannot_be_presented()
- {
+async fn a_goblins_pictures_make_room_within_its_share_oldest_unplaced_first() {
     let fixture = Fixture::new().await;
     fixture.bind_ceo().await;
     let mut digests = Vec::new();
     for number in 0..17u8 {
-        let mut picture = png(20, 20);
-        picture.resize(4 * 1024 * 1024, number);
-        digests.push(digest(&picture));
-        fixture.write(&format!("shot-{number}.png"), &picture);
-        fixture.at(1_000_000 + i64::from(number) * 1000);
-        fixture
-            .show(
-                PIP,
-                picture_show(&format!("shot-{number}"), &format!("shot-{number}.png")),
-            )
-            .await
-            .unwrap();
+        digests.push(
+            fixture
+                .show_full_picture(PIP, number, 1_000_000 + i64::from(number) * 1000)
+                .await,
+        );
     }
 
     let lost = fixture
         .present(2, "The second screenshot.")
         .await
         .unwrap_err();
-    fixture.at(1_000_000 + 4 * 60 * 1000);
+    fixture.at(1_000_000 + 11 * 60 * 1000);
     let presented = fixture.present(17, "The newest screenshot.").await.unwrap();
 
-    let mut kept = Vec::new();
-    for sha256 in &digests {
-        kept.push(fixture.shows.picture(sha256).await.unwrap().is_some());
+    let mut expected = vec![false; 17];
+    for kept in [0, 14, 15, 16] {
+        expected[kept] = true;
     }
-    let mut expected = vec![true; 17];
-    expected[1] = false;
-    assert_eq!(kept, expected);
+    assert_eq!(fixture.kept(&digests).await, expected);
     assert!(
         lost.to_string()
             .contains("a picture of show 2 made room for newer ones and is no longer kept"),
@@ -1605,6 +1624,7 @@ async fn pictures_make_room_oldest_first_keep_what_is_in_the_chat_and_a_lost_one
     );
     assert_eq!(presented, json!({"show_id": 18, "placed": true}));
     let shows = fixture.shows().await;
+    assert_eq!(shows.len(), 18);
     assert_eq!(
         (
             &shows[0]["in_chat"],
@@ -1612,5 +1632,96 @@ async fn pictures_make_room_oldest_first_keep_what_is_in_the_chat_and_a_lost_one
             &shows[17]["pictures"]
         ),
         (&json!(true), &json!(false), &shows[16]["pictures"])
+    );
+}
+
+#[tokio::test]
+async fn one_goblins_pictures_never_push_out_a_picture_another_goblin_made_while_away() {
+    let fixture = Fixture::new().await;
+    let away = Away::open(fixture.store.clone()).await.unwrap();
+    away.turn_on(Requester::OwnerApi).await.unwrap();
+    let withheld = fixture.show_full_picture(MOSS, 100, 1_000_000).await;
+    away.turn_off(Requester::OwnerApi).await.unwrap();
+    let report = away.report(None).await.unwrap();
+
+    let mut digests = Vec::new();
+    for number in 0..16u8 {
+        digests.push(
+            fixture
+                .show_full_picture(PIP, number, 1_001_000 + i64::from(number) * 1000)
+                .await,
+        );
+    }
+
+    assert_eq!(fixture.kept(&[withheld]).await, [true]);
+    let kept = fixture.kept(&digests).await;
+    assert_eq!(
+        kept.iter().filter(|is_kept| **is_kept).count(),
+        4,
+        "{kept:?}"
+    );
+    assert_eq!(report.shows_withheld, Some(1));
+    assert_eq!(fixture.shows().await.len(), 17);
+}
+
+#[tokio::test]
+async fn the_oldest_placed_pictures_make_room_so_the_pool_never_fills_and_a_withheld_one_goes_last()
+{
+    let fixture = Fixture::new().await;
+    let crew = fixture.crew(6);
+    let away = Away::open(fixture.store.clone()).await.unwrap();
+    away.turn_on(Requester::OwnerApi).await.unwrap();
+    let withheld = fixture.show_full_picture(&crew[5], 200, 1_000_000).await;
+    away.turn_off(Requester::OwnerApi).await.unwrap();
+
+    let mut digests = Vec::new();
+    let mut placed = Vec::new();
+    for number in 0..20u8 {
+        let chat = &crew[usize::from(number) % 5];
+        let sha256 = fixture
+            .show_full_picture(chat, number, 1_001_000 + i64::from(number) * 4 * 60 * 1000)
+            .await;
+        digests.push(sha256);
+        placed.push(fixture.shows().await.last().unwrap()["in_chat"] == true);
+    }
+
+    assert!(placed.iter().all(|is_placed| *is_placed), "{placed:?}");
+    assert_eq!(fixture.kept(&[withheld]).await, [true]);
+    let mut expected = vec![true; 20];
+    for evicted in 0..5 {
+        expected[evicted] = false;
+    }
+    assert_eq!(fixture.kept(&digests).await, expected);
+    assert_eq!(fixture.shows().await.len(), 21);
+}
+
+#[tokio::test]
+async fn keeping_an_after_never_removes_the_before_of_the_same_show() {
+    let fixture = Fixture::new().await;
+    let mut digests = Vec::new();
+    for number in 0..4u8 {
+        digests.push(
+            fixture
+                .show_full_picture(PIP, number, 1_000_000 + i64::from(number) * 1000)
+                .await,
+        );
+    }
+    let after = full_picture(50);
+    fixture.write("after.png", &after);
+    fixture.at(1_010_000);
+
+    fixture
+        .show(
+            PIP,
+            json!({"id": "pair", "kind": "pair", "caption": "Before and after",
+                "pictures": ["shot-1.png", "after.png"]}),
+        )
+        .await
+        .unwrap();
+
+    digests.push(digest(&after));
+    assert_eq!(
+        fixture.kept(&digests).await,
+        [true, true, false, true, true]
     );
 }

@@ -53,6 +53,12 @@ pub(crate) const SCHEMA: Schema = Schema {
         "ALTER TABLE shows_v1 ADD COLUMN body_bytes INTEGER NOT NULL DEFAULT 0;
         UPDATE shows_v1 SET body_bytes=length(CAST(body AS BLOB));
         CREATE INDEX IF NOT EXISTS shows_bytes_by_chat_v1 ON shows_v1(chat_id,body_bytes);",
+        "ALTER TABLE show_pictures_v1 ADD COLUMN chat_id TEXT NOT NULL DEFAULT '';
+        UPDATE show_pictures_v1 SET chat_id=COALESCE((SELECT s.chat_id FROM show_picture_uses_v1 u
+            JOIN shows_v1 s ON s.seq=u.show_seq
+            WHERE u.sha256=show_pictures_v1.sha256 AND u.project_id=show_pictures_v1.project_id
+            ORDER BY s.seq LIMIT 1),'');
+        CREATE INDEX IF NOT EXISTS show_pictures_by_chat_v1 ON show_pictures_v1(project_id,chat_id,created_at_ms);",
     ],
 };
 
@@ -72,6 +78,7 @@ pub struct ShowPolicy {
     pub picture_bytes: usize,
     pub turn_pictures: usize,
     pub project_picture_bytes: i64,
+    pub chat_picture_bytes: i64,
     pub widget_bytes: usize,
     pub page: usize,
     pub listed_for_ceo: usize,
@@ -110,6 +117,7 @@ pub const POLICY: ShowPolicy = ShowPolicy {
     picture_bytes: 4 * 1024 * 1024,
     turn_pictures: 8,
     project_picture_bytes: 64 * 1024 * 1024,
+    chat_picture_bytes: 16 * 1024 * 1024,
     widget_bytes: 24 * 1024,
     page: 200,
     listed_for_ceo: 24,
@@ -119,6 +127,21 @@ pub const POLICY: ShowPolicy = ShowPolicy {
 pub(crate) const MAX_CAPTION: usize = 180;
 const MAX_LINE: usize = 240;
 const ENGINE_PICTURE_CAPTION: &str = "A picture this goblin's agent made while it worked";
+const PICTURE_NOT_KEPT: &str = "A picture this goblin's agent made could not be kept";
+const NOT_A_PICTURE: &str =
+    "the agent sent a picture that is not a PNG or JPEG of a size the screen can show";
+pub const MADE_ROOM: &str = "this picture made room for newer ones and is no longer kept";
+const ROOM_ORDER: &str = "SELECT p.sha256,p.size FROM show_pictures_v1 p
+    WHERE p.project_id=?1 AND (?2 IS NULL OR p.chat_id=?2)
+      AND p.sha256 NOT IN (SELECT value FROM json_each(?3))
+    ORDER BY CASE
+        WHEN EXISTS(SELECT 1 FROM show_picture_uses_v1 u JOIN shows_v1 s ON s.seq=u.show_seq
+            WHERE u.sha256=p.sha256 AND u.project_id=p.project_id
+              AND s.withheld_in IS NOT NULL AND s.presented_as IS NULL) THEN 2
+        WHEN EXISTS(SELECT 1 FROM show_picture_uses_v1 u JOIN shows_v1 s ON s.seq=u.show_seq
+            WHERE u.sha256=p.sha256 AND u.project_id=p.project_id AND s.in_chat=1) THEN 1
+        ELSE 0 END,
+      p.created_at_ms,p.rowid";
 const MAX_EXPLAIN_TITLE: usize = 80;
 const MAX_EXPLAIN_BODY: usize = 600;
 const MAX_STEPS: u32 = 24;
@@ -674,6 +697,21 @@ impl ShowsService {
             .await?)
     }
 
+    pub async fn made_room(&self, sha256: &str) -> Result<bool> {
+        let sha256 = sha256.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM show_picture_uses_v1 WHERE sha256=?1)
+                        AND NOT EXISTS(SELECT 1 FROM show_pictures_v1 WHERE sha256=?1)",
+                    [sha256],
+                    |row| row.get(0),
+                )?)
+            })
+            .await?)
+    }
+
     pub async fn set_quiet(&self, quiet: bool) -> Result<bool> {
         Ok(self
             .store
@@ -832,34 +870,80 @@ pub(crate) async fn show_picture(
     number: usize,
     bytes: Vec<u8>,
 ) -> Result<bool> {
-    let Ok((media_type, width, height)) = raster(&bytes) else {
-        return Ok(false);
-    };
     let sha256 = hex::encode(Sha256::digest(&bytes));
-    let new = NewShow {
+    let request_id = format!("picture-{turn_id}-{number}");
+    let kept = match raster(&bytes) {
+        Ok((media_type, width, height)) => {
+            let new = NewShow {
+                chat_id: chat_id.to_owned(),
+                request_id: request_id.clone(),
+                request_digest: sha256.clone(),
+                quest: None,
+                origin: Origin::Picture,
+                kind: ShowKind::Picture,
+                caption: Some(ENGINE_PICTURE_CAPTION.into()),
+                pictures: vec![Raster {
+                    sha256: sha256.clone(),
+                    media_type,
+                    width,
+                    height,
+                    bytes,
+                }],
+                widget: None,
+                change: None,
+                explain: None,
+                progress: None,
+            };
+            store
+                .call(move |db, clock| store_show(db, clock.now_ms(), new))
+                .await?
+        }
+        Err(_) => Err(NOT_A_PICTURE.to_owned()),
+    };
+    let Err(reason) = kept else {
+        return Ok(true);
+    };
+    let note = not_shown(chat_id, request_id, &sha256, PICTURE_NOT_KEPT, &reason);
+    Ok(store
+        .call(move |db, clock| store_show(db, clock.now_ms(), note))
+        .await?
+        .is_ok())
+}
+
+fn not_shown(
+    chat_id: &str,
+    request_id: String,
+    digest: &str,
+    caption: &str,
+    reason: &str,
+) -> NewShow {
+    let mut used = 0;
+    let happened = reason
+        .chars()
+        .take_while(|character| {
+            used += character.len_utf16();
+            used <= MAX_CAPTION
+        })
+        .collect();
+    NewShow {
         chat_id: chat_id.to_owned(),
-        request_id: format!("picture-{turn_id}-{number}"),
-        request_digest: sha256.clone(),
+        request_id,
+        request_digest: format!("not-shown-{digest}"),
         quest: None,
         origin: Origin::Picture,
-        kind: ShowKind::Picture,
-        caption: Some(ENGINE_PICTURE_CAPTION.into()),
-        pictures: vec![Raster {
-            sha256,
-            media_type,
-            width,
-            height,
-            bytes,
-        }],
+        kind: ShowKind::Progress,
+        caption: Some(caption.into()),
+        pictures: Vec::new(),
         widget: None,
         change: None,
         explain: None,
-        progress: None,
-    };
-    Ok(store
-        .call(move |db, clock| store_show(db, clock.now_ms(), new))
-        .await?
-        .is_ok())
+        progress: Some(Progress {
+            steps_done: None,
+            steps_total: None,
+            happened,
+            next: None,
+        }),
+    }
 }
 
 pub(crate) async fn show_plan(store: &StateStore, chat_id: &str, plan: PlanReport) -> Result<bool> {
@@ -1345,7 +1429,10 @@ fn goblin_of(db: &Connection, chat_id: &str) -> StateResult<Option<Goblin>> {
 fn keep_picture(
     db: &Connection,
     project_id: &str,
+    chat_id: &str,
+    goblin: &str,
     picture: &Raster,
+    together: &str,
     now: i64,
 ) -> StateResult<std::result::Result<(), String>> {
     let is_kept: bool = db.query_row(
@@ -1357,46 +1444,41 @@ fn keep_picture(
         return Ok(Ok(()));
     }
     let size = picture.bytes.len() as i64;
-    let mut used: i64 = db.query_row(
+    let held_by_chat: i64 = db.query_row(
+        "SELECT COALESCE(SUM(size),0) FROM show_pictures_v1 WHERE project_id=?1 AND chat_id=?2",
+        params![project_id, chat_id],
+        |row| row.get(0),
+    )?;
+    let share = held_by_chat + size - POLICY.chat_picture_bytes;
+    if !make_room(db, project_id, Some(chat_id), together, share)? {
+        return Ok(Err(format!(
+            "{goblin}'s pictures fill its share of {} bytes of this project's show pictures, and none can make room for this one",
+            POLICY.chat_picture_bytes
+        )));
+    }
+    let held: i64 = db.query_row(
         "SELECT COALESCE(SUM(size),0) FROM show_pictures_v1 WHERE project_id=?1",
         [project_id],
         |row| row.get(0),
     )?;
-    if used + size > POLICY.project_picture_bytes {
-        let mut statement = db.prepare(
-            "SELECT p.sha256,p.size FROM show_pictures_v1 p
-             WHERE p.project_id=?1 AND p.created_at_ms<?2 AND NOT EXISTS(
-                SELECT 1 FROM show_picture_uses_v1 u JOIN shows_v1 s ON s.seq=u.show_seq
-                WHERE u.sha256=p.sha256 AND u.project_id=p.project_id AND s.in_chat=1)
-             ORDER BY p.created_at_ms,p.sha256",
-        )?;
-        let unplaced = statement
-            .query_map(params![project_id, now], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (sha256, freed) in unplaced {
-            if used + size <= POLICY.project_picture_bytes {
-                break;
-            }
-            db.execute(
-                "DELETE FROM show_pictures_v1 WHERE sha256=?1 AND project_id=?2",
-                params![sha256, project_id],
-            )?;
-            used -= freed;
-        }
-    }
-    if used + size > POLICY.project_picture_bytes {
+    if !make_room(
+        db,
+        project_id,
+        None,
+        together,
+        held + size - POLICY.project_picture_bytes,
+    )? {
         return Ok(Err(format!(
-            "this project's show pictures fill their {} bytes and every one is in the owner's chat, so none can make room",
+            "this project's show pictures fill their {} bytes, and none can make room for this one",
             POLICY.project_picture_bytes
         )));
     }
     db.execute(
-        "INSERT INTO show_pictures_v1(sha256,project_id,media_type,width,height,size,bytes,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        "INSERT INTO show_pictures_v1(sha256,project_id,chat_id,media_type,width,height,size,bytes,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
             picture.sha256,
             project_id,
+            chat_id,
             picture.media_type,
             picture.width,
             picture.height,
@@ -1406,6 +1488,35 @@ fn keep_picture(
         ],
     )?;
     Ok(Ok(()))
+}
+
+fn make_room(
+    db: &Connection,
+    project_id: &str,
+    chat_id: Option<&str>,
+    together: &str,
+    mut excess: i64,
+) -> StateResult<bool> {
+    if excess <= 0 {
+        return Ok(true);
+    }
+    let candidates = db
+        .prepare(ROOM_ORDER)?
+        .query_map(params![project_id, chat_id, together], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (sha256, size) in candidates {
+        if excess <= 0 {
+            break;
+        }
+        db.execute(
+            "DELETE FROM show_pictures_v1 WHERE sha256=?1 AND project_id=?2",
+            params![sha256, project_id],
+        )?;
+        excess -= size;
+    }
+    Ok(excess <= 0)
 }
 
 fn store_show(
@@ -1499,8 +1610,22 @@ fn record(
             )));
         }
     }
+    let together = serde_json::to_string(
+        &new.pictures
+            .iter()
+            .map(|picture| picture.sha256.as_str())
+            .collect::<Vec<_>>(),
+    )?;
     for picture in &new.pictures {
-        if let Err(reason) = keep_picture(tx, &project_id, picture, now)? {
+        if let Err(reason) = keep_picture(
+            tx,
+            &project_id,
+            &new.chat_id,
+            &goblin.name,
+            picture,
+            &together,
+            now,
+        )? {
             return Ok(Err(reason));
         }
     }
@@ -1759,6 +1884,41 @@ mod tests {
             .query_row("SELECT body_bytes FROM shows_v1", [], |row| row.get(0))
             .unwrap();
         assert_eq!(counted, body.len() as i64);
+    }
+
+    #[test]
+    fn a_picture_kept_before_shares_existed_belongs_to_the_chat_that_first_showed_it() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA.migrations[0]).unwrap();
+        db.execute_batch(SCHEMA.migrations[1]).unwrap();
+        db.execute_batch(
+            "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,in_chat,created_at_ms)
+                VALUES('pip','goblin','one','one','{}',0,1),('moss','goblin','two','two','{}',0,2);
+             INSERT INTO show_pictures_v1(sha256,project_id,media_type,width,height,size,bytes,created_at_ms)
+                VALUES('aa','p','image/png',1,1,1,x'00',1),('bb','p','image/png',1,1,1,x'00',2);
+             INSERT INTO show_picture_uses_v1(sha256,project_id,show_seq)
+                VALUES('aa','p',2),('aa','p',1),('bb','p',2);",
+        )
+        .unwrap();
+
+        db.execute_batch(SCHEMA.migrations[2]).unwrap();
+
+        let owners = db
+            .prepare("SELECT sha256,chat_id FROM show_pictures_v1 ORDER BY sha256")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            owners,
+            [
+                ("aa".to_owned(), "pip".to_owned()),
+                ("bb".to_owned(), "moss".to_owned())
+            ]
+        );
     }
 
     #[test]

@@ -489,6 +489,63 @@ async fn the_owner_routes_need_the_owner_token_and_name_pictures_by_digest() {
 }
 
 #[tokio::test]
+async fn a_picture_that_made_room_for_newer_ones_is_answered_as_no_longer_kept() {
+    let fixture = Fixture::new().await;
+    let token = fixture.goblin_token("goblin-chat").await;
+    for number in 0..5u8 {
+        let mut picture = png(20, 20);
+        picture.resize(4 * 1024 * 1024, number);
+        fs::write(
+            fixture
+                .root
+                .path()
+                .join(format!("project/shot-{number}.png")),
+            &picture,
+        )
+        .unwrap();
+        let (status, receipt) = fixture
+            .show(
+                &token,
+                json!({"id":format!("shot-{number}"),"kind":"picture","caption":"A screenshot",
+                    "pictures":[format!("shot-{number}.png")]}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{receipt}");
+    }
+    let (_, page) = fixture.owner("GET", "/v2/shows?after_seq=0", None).await;
+    let digest_of = |index: usize| {
+        page["shows"][index]["pictures"][0]["sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    let mut answers = Vec::new();
+    for index in [0, 1, 4] {
+        let (status, value, _, _) = fixture
+            .send(
+                "GET",
+                &format!("/v2/shows/pictures/{}", digest_of(index)),
+                None,
+                Some(("X-Goblins-Token", OWNER.into())),
+            )
+            .await;
+        answers.push((status, value));
+    }
+
+    assert_eq!(page["shows"].as_array().unwrap().len(), 5);
+    assert_eq!(answers[0].0, StatusCode::OK);
+    assert_eq!(
+        answers[1],
+        (
+            StatusCode::GONE,
+            json!({"error":"this picture made room for newer ones and is no longer kept"})
+        )
+    );
+    assert_eq!(answers[2].0, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn the_quiet_switch_is_put_and_read_back() {
     let fixture = Fixture::new().await;
 
