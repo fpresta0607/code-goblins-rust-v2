@@ -323,6 +323,11 @@ test("a project's train becomes a group of rows with marks, reasons and removal 
   assert.deepEqual(group.content.open[0].quest, { taskId: "sign-in", title: "Sign-in session expiry" });
 });
 
+test("a train that lists no entry but counts more open ones still says how many", () => {
+  const groups = trainGroups([{ projectId: "atlas", state: { status: "ready", data: train("atlas", [], 101) } }], [], () => "Atlas", NOW);
+  assert.deepEqual(groups, [{ projectId: "atlas", name: "Atlas", content: { kind: "rows", open: [], moreOpen: 101, ended: [] } }]);
+});
+
 test("a train with entries the engine did not list says how many more are open", () => {
   const [group] = trainGroups([{ projectId: "atlas", state: { status: "ready", data: train("atlas", [entry("a", 1, "queued")], 3) } }], [], (id) => id, NOW);
   assert.deepEqual(group.content.kind === "rows" && group.content.moreOpen, 3);

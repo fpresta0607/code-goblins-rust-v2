@@ -169,8 +169,9 @@ export function trainGroups(trains: readonly ProjectTrain[], quests: QuestStates
   return trains.flatMap((train): TrainGroupView[] => {
     const name = projectName(train.projectId);
     if (train.state.status === "error") return [{ projectId: train.projectId, name, content: { kind: "error", message: train.state.message } }];
-    if (train.state.status !== "ready" || train.state.data.entries.length === 0) return [];
+    if (train.state.status !== "ready") return [];
     const { entries, open_not_listed: moreOpen } = train.state.data;
+    if (entries.length === 0 && moreOpen === 0) return [];
     const { open, ended } = trainOrder(entries);
     const rows = (listed: readonly TrainEntry[]) => listed.map((entry) => rowView(entry, entries, quests, nowMs, timeZone));
     return [{ projectId: train.projectId, name, content: { kind: "rows", open: rows(open), moreOpen, ended: rows(ended) } }];

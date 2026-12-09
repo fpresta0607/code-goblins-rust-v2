@@ -247,6 +247,9 @@ try {
   await expect(row("Search ranking").locator('[data-feature="merge-train-possible-merge"]')).toHaveText(POSSIBLE_MERGE_REMOVAL);
   assert.deepEqual(removals().at(-1), { path: "/v2/merge-train/land-search/remove", body: {} });
   await expect(crew.getByRole("button", { name: "Command Center, 4 waiting", exact: true }), "a possible merge stays in front of the owner").toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => window.testNotifications.slice(4)), { message: "a landing whose need changed is announced again" })
+    .toEqual([{ title: "Atlas", body: "May have merged" }]);
   await review("removed", () => row("Search ranking"));
 
   fixture.away.turnOn();

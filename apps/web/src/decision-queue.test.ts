@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildDecisionQueue, cardPosition, commandCenterCards, formatAge, permissionChoices, questionCopy, questionDecision, questionOptionId, type DecisionSources } from "./decision-queue.ts";
+import { announcement } from "./shell/attention-model.ts";
 import type { LandingNeed } from "./shell/merge-train-model.ts";
 import type { AcpPermission, Approval, OwnerQuestion, PortfolioProposalSummary } from "./workspace-api";
 
@@ -83,8 +84,15 @@ test("landings that need the owner wait after every timed card, in the order the
       permissions: [permission("soon")],
       questions: [question("oldest")],
     }),
-    ["permission:chat:turn:soon", "question:atlas:oldest", "landing:land-parked", "landing:land-failed"],
+    ["permission:chat:turn:soon", "question:atlas:oldest", "landing:land-parked:awaiting_owner", "landing:land-failed:failed"],
   );
+});
+
+test("a landing whose need changes on the same entry is a new card, so it is announced again", () => {
+  const uncertain = ids({ landings: [landing("land-search", "uncertain")] });
+  const removed = ids({ landings: [{ ...landing("land-search", "possible_merge"), entry: { ...landing("land-search", "uncertain").entry, state: "removed" } }] });
+  assert.notDeepEqual(uncertain, removed);
+  assert.deepEqual(announcement(buildDecisionQueue(sources({ landings: [landing("land-search", "possible_merge")] }), NOW), uncertain, { isQuiet: false, isWindowFocused: false }).announce.map((decision) => decision.id), removed);
 });
 
 test("cards of the same age keep a stable order", () => {
