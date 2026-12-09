@@ -1,5 +1,6 @@
 import functools
 import json
+import math
 import re
 import subprocess
 import tomllib
@@ -38,6 +39,9 @@ CREDENTIAL_SHAPE = re.compile("|".join([
     r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
 ]))
+SECRET_NAMED_LITERAL = re.compile(
+    r"(?i)\b(?:token|secret|password|passwd|credential|api[_-]?key|private[_-]?key)s?\b"
+    r"[^\n\"'`]{0,40}[\"'`]([A-Za-z0-9+/=_\-]{16,})[\"'`]")
 
 RUST_TOKEN = re.compile("|".join([r"//", r"/\*", r'\b[bc]?r(#*)"', r'"', r"'"]))
 RUST_STRING = re.compile(r'"(?:\\.|[^"\\])*"?', re.S)
@@ -244,6 +248,21 @@ def credential_shapes(texts: dict[str, str]) -> dict[str, int]:
     return {path: count for path, count in counts.items() if count}
 
 
+def looks_random(literal: str) -> bool:
+    shares = [literal.count(character) / len(literal) for character in set(literal)]
+    entropy = -sum(share * math.log2(share) for share in shares)
+    return (any(character.islower() for character in literal)
+            and any(character.isupper() for character in literal)
+            and any(character.isdigit() for character in literal)
+            and entropy >= 3.5)
+
+
+def secret_named_literals(texts: dict[str, str]) -> dict[str, int]:
+    counts = {path: sum(looks_random(literal) for literal in SECRET_NAMED_LITERAL.findall(text))
+              for path, text in texts.items() if Path(path).name not in LOCK_FILES}
+    return {path: count for path, count in counts.items() if count}
+
+
 def markdown_files(paths):
     return {path for path in paths if path.lower().endswith(".md")}
 
@@ -333,6 +352,24 @@ class RepositoryRuleTests(unittest.TestCase):
             f"{path}: holds text shaped like a credential, {count} times. Build a made-up test value at run time from pieces, "
             "so that no secret scanner reports it and a real one cannot hide among made-up ones."
             for path, count in sorted(credential_shapes(tracked_text()).items())])
+
+    def test_secret_named_literal_matching(self):
+        mixed = "".join(chr(ord("a") + index % 26) if index % 3 == 0 else chr(ord("A") + index % 26) if index % 3 == 1 else str(index % 10)
+                        for index in range(16))
+        texts = {
+            "named.rs": f'let token = ["{mixed}", "{mixed}"].concat();',
+            "plain.rs": f'let printed = "{mixed}";',
+            "words.rs": 'const TOKEN: &str = "token-recognisable-3303";',
+            "short.py": 'password = "Ab1"',
+            "x/Cargo.lock": f'token = "{mixed}"',
+        }
+        self.assertEqual(secret_named_literals(texts), {"named.rs": 1})
+
+    def test_no_secret_named_variable_holds_a_random_looking_literal(self):
+        self.assert_no_problems([
+            f"{path}: a name such as token, secret, password or key sits beside a random-looking literal, {count} times. "
+            "The secret scanner reports that as a leaked secret. Build the value at run time and name the variable for its role in the test."
+            for path, count in sorted(secret_named_literals(tracked_text()).items())])
 
     def test_markdown_matching_takes_only_markdown_paths(self):
         paths = ["docs/a.md", "NOTES.MD", "docs/a.mdx", "a.md.txt", "md/readme.txt"]
