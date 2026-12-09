@@ -1614,3 +1614,89 @@ async fn the_ceo_switch_needs_the_owners_newest_unused_words_about_the_decision_
     assert_eq!(by_its_name["enabled"], json!(true));
     assert_eq!(switches, 2);
 }
+
+struct HostileGh {
+    calls: std::sync::Mutex<Vec<Vec<String>>>,
+    title: String,
+}
+
+impl GhReader for HostileGh {
+    fn read<'a>(&'a self, _cwd: &'a std::path::Path, args: Vec<String>) -> GhFuture<'a> {
+        self.calls.lock().unwrap().push(args.clone());
+        Box::pin(async move {
+            let reply = match (args[0].as_str(), args[1].as_str()) {
+                ("repo", "view") => json!({"nameWithOwner": "acme/atlas"}),
+                ("issue", "view") => {
+                    json!({"number": 12, "title": self.title, "body": "The export stalls on large files.", "state": "OPEN"})
+                }
+                ("pr", "list") => json!([]),
+                ("issue", "list") => json!([
+                    {"number": 14, "title": "Export hangs", "state": "OPEN", "url": "https://github.com/acme/atlas/issues/14"},
+                    {"number": 99, "title": "Payroll export for the other team", "state": "OPEN", "url": "https://github.com/other/private/issues/99"},
+                    {"number": 15, "title": "Export is slow", "state": "OPEN"}
+                ]),
+                _ => Value::Null,
+            };
+            Ok(reply.to_string().into_bytes())
+        })
+    }
+}
+
+#[tokio::test]
+async fn triage_searches_only_the_projects_own_repository() {
+    let server = StandIn::start(vec![chat_answer("duplicate", 0.95)]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(1)).await;
+    fixture.turn_on(None).await;
+    let qualifiers = [
+        "repo:other/private",
+        "org:other",
+        "user:other",
+        "owner:other",
+        "is:closed",
+        "is:private",
+        "in:body",
+        "label:\"security\"",
+        "author:someone",
+        "assignee:someone",
+        "mentions:someone",
+        "involves:someone",
+        "state:closed",
+        "sort:created-desc",
+        "-label:wontfix",
+        "OR",
+        "NOT",
+    ];
+    let gh = Arc::new(HostileGh {
+        calls: std::sync::Mutex::new(Vec::new()),
+        title: format!("Export stalls {}", qualifiers.join(" ")),
+    });
+    let service = fixture.reopen(&server.address).await.with_gh(gh.clone());
+
+    let report = service.triage("atlas", 12).await.unwrap();
+
+    let calls = gh.calls.lock().unwrap().clone();
+    let search = calls
+        .iter()
+        .find(|call| call[0] == "issue" && call[1] == "list")
+        .and_then(|call| {
+            call.iter()
+                .position(|arg| arg == "--search")
+                .map(|at| call[at + 1].clone())
+        })
+        .unwrap();
+    assert!(
+        search.chars().all(|character| character.is_lowercase()
+            || character.is_ascii_digit()
+            || character == ' '),
+        "{search}"
+    );
+    assert!(
+        search.starts_with("export stalls repo other private org other"),
+        "{search}"
+    );
+    let sent = server.seen()[0].body.to_string();
+    assert!(sent.contains("Export hangs") && !sent.contains("Payroll export"));
+    assert_eq!(report.proposal, Some(TriageAnswer::Duplicate));
+    assert_eq!(report.read_before_closing, ["acme/atlas#14 (issue)"]);
+}

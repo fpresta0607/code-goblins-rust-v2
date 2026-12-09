@@ -115,6 +115,27 @@ fn bounded(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
 
+fn search_words(title: &str) -> String {
+    let plain: String = title
+        .to_lowercase()
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() {
+                character
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn repository_of(address: &str) -> Option<String> {
+    let address = url::Url::parse(address).ok()?;
+    let mut segments = address.path_segments()?;
+    Some(format!("{}/{}", segments.next()?, segments.next()?))
+}
+
 pub(super) fn triage_question() -> Question {
     Question {
         use_name: Use::Triage.name(),
@@ -166,6 +187,7 @@ pub async fn read_case(gh: &dyn GhReader, cwd: &Path, number: u64) -> Result<Tri
         "triage reads only an open issue"
     );
     let title = issue["title"].as_str().context("the issue has no title")?;
+    let search = search_words(title);
     let merged = read_json(
         gh,
         cwd,
@@ -192,17 +214,17 @@ pub async fn read_case(gh: &dyn GhReader, cwd: &Path, number: u64) -> Result<Tri
             "--state",
             "open",
             "--search",
-            title,
+            search.as_str(),
             "--limit",
             "10",
             "--json",
-            "number,title,state",
+            "number,title,state,url",
         ],
     )
     .await?;
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let repository = text(&repository["nameWithOwner"]);
     Ok(TriageCase {
-        repository: text(&repository["nameWithOwner"]),
         number,
         title: bounded(title, 300),
         body: bounded(&text(&issue["body"]), MAX_BODY_CHARS),
@@ -234,7 +256,13 @@ pub async fn read_case(gh: &dyn GhReader, cwd: &Path, number: u64) -> Result<Tri
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|found| found["number"].as_u64() != Some(number))
+            .filter(|found| {
+                found["number"].as_u64() != Some(number)
+                    && found["url"]
+                        .as_str()
+                        .and_then(repository_of)
+                        .is_some_and(|owner| owner.eq_ignore_ascii_case(&repository))
+            })
             .take(MAX_LISTED)
             .filter_map(|found| {
                 Some(SimilarIssue {
@@ -244,6 +272,7 @@ pub async fn read_case(gh: &dyn GhReader, cwd: &Path, number: u64) -> Result<Tri
                 })
             })
             .collect(),
+        repository,
     })
 }
 
