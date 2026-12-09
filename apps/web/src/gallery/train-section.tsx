@@ -2,7 +2,7 @@ import { LandingCard } from "../ui/cards/landing-card";
 import { noop } from "./fixtures";
 import { GallerySection } from "./gallery-section";
 import { StateGrid } from "./state-grid";
-import { EVERY_STATE_GROUPS, IDLE_REMOVAL, LANDING_CARDS, OUT_OF_DATE_CARD, OUT_OF_DATE_GROUPS, PINNED_GROUPS, REFUSED, REMOVABLE_CARD, REMOVING, UNREADABLE_GROUPS } from "./train-fixtures";
+import { EVERY_STATE_GROUPS, HELD_GROUPS, IDLE_REMOVAL, LANDING_CARDS, OUT_OF_DATE_CARD, OUT_OF_DATE_GROUPS, PINNED_GROUPS, REFUSED, REMOVABLE_CARD, REMOVING, UNREADABLE_GROUPS } from "./train-fixtures";
 import { TrainState } from "./train-state";
 
 export function TrainSection() {
@@ -11,6 +11,7 @@ export function TrainSection() {
       <StateGrid title="Merge train states">
         <TrainState detail="engine reply" groups={PINNED_GROUPS} removal={IDLE_REMOVAL} />
         <TrainState detail="every state" groups={EVERY_STATE_GROUPS} removal={IDLE_REMOVAL} />
+        <TrainState detail="held, no entries" groups={HELD_GROUPS} removal={IDLE_REMOVAL} />
         <TrainState detail="removing" groups={PINNED_GROUPS} removal={REMOVING} />
         <TrainState detail="removal refused" groups={PINNED_GROUPS} removal={REFUSED} />
         <TrainState detail="unreadable" groups={UNREADABLE_GROUPS} removal={IDLE_REMOVAL} />

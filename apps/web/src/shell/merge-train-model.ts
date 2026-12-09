@@ -1,5 +1,5 @@
 import type { EntryState, Removal, Train, TrainEntry } from "../merge-train-api.ts";
-import { formatReset } from "../ui/figure-format.ts";
+import { formatFinished, formatReset } from "../ui/figure-format.ts";
 import type { GoblinState } from "../ui/goblin-art.ts";
 import type { LandingCardView, TrainGroupView, TrainReasonView, TrainRowView } from "../ui/train/train-types.ts";
 import type { TaskRecord } from "../workspace-api";
@@ -187,10 +187,11 @@ export function trainGroups(trains: readonly ProjectTrain[], quests: QuestStates
   return trains.flatMap(({ projectId, train, readFailure }): TrainGroupView[] => {
     const name = projectName(projectId);
     if (train === null) return readFailure === null ? [] : [{ projectId, name, content: { kind: "error", message: readFailure } }];
-    const { entries, open_not_listed: moreOpen } = train;
-    if (entries.length === 0 && moreOpen === 0 && readFailure === null) return [];
+    const { hold, entries, open_not_listed: moreOpen } = train;
+    if (hold === null && entries.length === 0 && moreOpen === 0 && readFailure === null) return [];
     const { open, ended } = trainOrder(entries);
     const rows = (listed: readonly TrainEntry[]) => listed.map((entry) => rowView(entry, entries, quests, readFailure === null, nowMs, timeZone));
-    return [{ projectId, name, content: { kind: "rows", open: rows(open), moreOpen, ended: rows(ended), outOfDate: outOfDate(readFailure) } }];
+    const held = hold === null ? null : { since: formatFinished(hold.held_at_ms, "en-US", timeZone), reason: shownText(hold.reason) };
+    return [{ projectId, name, content: { kind: "rows", hold: held, open: rows(open), moreOpen, ended: rows(ended), outOfDate: outOfDate(readFailure) } }];
   });
 }

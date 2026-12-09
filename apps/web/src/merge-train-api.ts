@@ -23,7 +23,7 @@ const id = z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,128}$/);
 const landingId = z.string().regex(new RegExp(`^(?!\\.{1,2}$)[A-Za-z0-9_.-]{1,${MAX_LANDING_ID_BYTES}}$`));
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const position = count.min(1);
-const deadline = z.number().int().nonnegative().max(MAX_DATE_MS);
+const time = z.number().int().nonnegative().max(MAX_DATE_MS);
 const head = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/);
 const title = z.string().refine((text) => isPlainLine(text, MAX_TITLE_BYTES));
 const text = z.string().refine((value) => isBlankOrPlain(value, MAX_TEXT_BYTES));
@@ -42,16 +42,25 @@ const trainEntrySchema = z
     head: head.nullable(),
     reason: text.nullable(),
     note: text.nullable(),
-    deadline_ms: deadline.nullable(),
+    deadline_ms: time.nullable(),
   })
   .strict();
 export type TrainEntry = z.infer<typeof trainEntrySchema> & { has_possible_merge?: boolean };
+
+const holdSchema = z
+  .object({
+    reason: z.string().refine((value) => isPlainLine(value, MAX_TEXT_BYTES)),
+    held_at_ms: time,
+  })
+  .strict();
+export type Hold = z.infer<typeof holdSchema>;
 
 const isAscending = (positions: readonly number[]) => positions.every((value, index) => index === 0 || positions[index - 1] < value);
 
 const trainSchema = z
   .object({
     project_id: id,
+    hold: holdSchema.nullable().default(null),
     entries: z.array(trainEntrySchema).max(MAX_ENTRIES),
     open_not_listed: count,
   })
@@ -93,7 +102,7 @@ const storedEntrySchema = z
     reason: text.nullable(),
     away_decision: z.number().int().nullable(),
     note: text.nullable(),
-    deadline_ms: deadline.nullable(),
+    deadline_ms: time.nullable(),
     has_possible_merge: z.boolean(),
   })
   .strict();

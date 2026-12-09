@@ -1,4 +1,4 @@
-import { readTrain, type Train, type TrainEntry } from "../merge-train-api";
+import { readTrain, type Hold, type Train, type TrainEntry } from "../merge-train-api";
 import { landingCardView, landingNeeds, PLAIN_REMOVAL, trainGroups, type ProjectTrain } from "../shell/merge-train-model";
 import type { LandingCardView, RemovalState, TrainGroupView } from "../ui/train/train-types";
 import PINNED from "./merge-train.json";
@@ -25,7 +25,7 @@ const landing = (id: string, position: number, title: string, state: TrainEntry[
 
 export const PINNED_TRAIN = readTrain(PINNED, "atlas");
 
-const train = (projectId: string, entries: readonly TrainEntry[], openNotListed = 0): Train => ({ project_id: projectId, entries: [...entries], open_not_listed: openNotListed });
+const train = (projectId: string, entries: readonly TrainEntry[], openNotListed = 0, hold: Hold | null = null): Train => ({ project_id: projectId, hold, entries: [...entries], open_not_listed: openNotListed });
 
 const EVERY_STATE: readonly Train[] = [
   train(
@@ -50,6 +50,7 @@ const groups = (trains: readonly ProjectTrain[]): TrainGroupView[] => trainGroup
 
 export const PINNED_GROUPS = groups([ready(PINNED_TRAIN)]);
 export const EVERY_STATE_GROUPS = groups(EVERY_STATE.map(ready));
+export const HELD_GROUPS = groups([ready(train("studio", [], 0, { reason: "the release is frozen until the demo ends", held_at_ms: SHOWN_AT - 3 * 60 * 60_000 }))]);
 export const UNREADABLE_GROUPS = groups([{ projectId: "atlas", train: null, readFailure: "The controller returned a merge train this screen does not understand." }]);
 export const OUT_OF_DATE_GROUPS = groups([OUT_OF_DATE]);
 export const IDLE_REMOVAL: RemovalState = { busyEntryId: null, failure: null };

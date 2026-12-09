@@ -1571,7 +1571,7 @@ export function createFixtureController() {
           assert.deepEqual([...url.searchParams.keys()], ["project"], "a train is asked for by its project alone");
           const projectId = url.searchParams.get("project");
           assert.ok(projects.some((project) => project.id === projectId), "only a registered project's train is read");
-          value = fixture.trains.get(projectId) ?? { project_id: projectId, entries: [], open_not_listed: 0 };
+          value = fixture.trains.get(projectId) ?? { project_id: projectId, hold: null, entries: [], open_not_listed: 0 };
         } else if (parts[2] === "merge-train" && parts[4] === "remove" && parts.length === 5 && method === "POST" && fixture.trains) {
           assert.deepEqual(body, {}, "a removal carries nothing but the entry its address names");
           const id = decodeURIComponent(parts[3]);

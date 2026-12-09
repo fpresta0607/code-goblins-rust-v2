@@ -25,6 +25,7 @@ export type FixtureState =
   | "overlaps"
   | "merge-train"
   | "merge-train-away"
+  | "merge-train-held"
   | "terminals"
   | "connectors"
   | "files"
@@ -111,6 +112,7 @@ export type FeatureId =
   | "quest-route-stage"
   | "merge-train"
   | "merge-train-possible-merge"
+  | "merge-train-held"
   | "merge-train-remove"
   | "merge-train-removed"
   | "merge-train-refused"
@@ -372,6 +374,7 @@ export const FEATURES = {
   "quest-route-decision": { name: "Route not asked", mark: "quest-route-decision", state: "decision-model", reach: everywhere(openQuest("Remember me")) },
   "merge-train": { name: "Merge train", mark: "merge-train", state: "merge-train", reach: inTrain() },
   "merge-train-possible-merge": { name: "Possibly merged removal", mark: "merge-train-possible-merge", state: "merge-train", reach: inTrain() },
+  "merge-train-held": { name: "Held train", mark: "merge-train-held", state: "merge-train-held", reach: inTrain() },
   "merge-train-remove": { name: "Removing from the train", mark: "merge-train", state: "merge-train", reach: inTrain(press("Remove Docs update", { within: "merge-train" })) },
   "merge-train-removed": {
     name: "Removal that may have merged",

@@ -468,6 +468,13 @@ async function assertTrainContent(page, label) {
   await assertShown(state("engine reply"), ["Merge train", "Atlas", "Waiting for you, position 5", "Uncertain, position 6", "Queued, position 7", "Failed, position 4", "Landed, position 3"], label);
   await assertNamed(state("engine reply"), "button", ["Sign-in session expiry", "Search ranking", "Docs update", "Export speed", "Login timeout fix", "Remove Sign-in session expiry", "Remove Search ranking", "Remove Docs update"], label);
   assert.equal(await state("engine reply").getByRole("button", { name: /^Remove (?:Export speed|Login timeout fix)$/ }).count(), 0, `${label}: a failed or landed entry offers no removal`);
+  const held = (name) => state(name).locator('[data-feature="merge-train-held"]');
+  assert.equal(await held("engine reply").textContent(), "Train held since Dec 9, 2025, 11:33 AM: the default branch is broken until the release fix lands", `${label}: a held train says since when and the engine's reason`);
+  assert.equal(await held("engine reply").locator("bdi").textContent(), "the default branch is broken until the release fix lands", `${label}: the engine's reason sits in its own bdi`);
+  assert.ok(await held("engine reply").evaluate((line) => line.previousElementSibling?.tagName === "H3"), `${label}: the hold heads its project's group`);
+  assert.equal(await held("held, no entries").textContent(), "Train held since Dec 9, 2026, 9:00 AM: the release is frozen until the demo ends", `${label}: a held train with no entries still shows its group`);
+  await assertShown(state("held, no entries"), ["Studio"], label);
+  assert.equal(await held("every state").count(), 0, `${label}: a train that is not held says nothing of a hold`);
   await assertShown(
     state("every state"),
     [
