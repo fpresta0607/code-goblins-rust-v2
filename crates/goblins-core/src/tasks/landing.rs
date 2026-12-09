@@ -679,6 +679,19 @@ impl TaskService {
                 "a merge of its pull request may already have happened, so only the owner lands it again, after he inspects the pull request"
             ));
         }
+        let ended = task_id.to_owned();
+        if lander == Lander::Ceo
+            && let Some(prior) = self.store.call(move |db, _| last_ended(db, &ended)).await?
+            && self
+                .gates
+                .may_have_shipped(&prior.worktree_project_id, &prior.operation("ship"))
+                .await?
+        {
+            bail!(refuse(
+                task_id,
+                "a push of its last landing may already have happened, so only the owner lands it again, after he inspects its branch and pull request"
+            ));
+        }
         let decision = match (lander, &request.evidence) {
             (Lander::Ceo, Some(evidence)) => Some(DecisionRequest {
                 id: request.id.clone(),
