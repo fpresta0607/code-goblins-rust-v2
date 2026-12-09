@@ -383,7 +383,7 @@ async fn shows_are_served_in_the_shape_the_screen_reads_with_their_pictures() {
         .await;
 
     assert_eq!(status, StatusCode::OK, "{receipt}");
-    assert_eq!(receipt, json!({"show_id":1,"placed":false}));
+    assert_eq!(receipt, json!({"show_id":1,"placed":true}));
     assert_eq!(page_problems(&page), Vec::<String>::new());
     assert_eq!(page["shows"].as_array().unwrap().len(), 3);
     assert_eq!(

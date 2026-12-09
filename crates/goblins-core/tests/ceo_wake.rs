@@ -1302,3 +1302,31 @@ async fn a_question_is_stored_and_tracked_together_so_a_stop_between_them_loses_
         assert_eq!(tracked_rows, 1);
     }
 }
+
+#[tokio::test]
+async fn a_show_alone_wakes_nobody_and_starts_no_ceo_turn() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.create_chat("goblin").await;
+    let goblin = BridgeScope {
+        chat_id: "goblin".into(),
+        ..f.ceo_scope()
+    };
+
+    let receipt = f
+        .tool(
+            &goblin,
+            "goblins_show",
+            json!({"id":"route","kind":"route","caption":"Kept one table instead of two"}),
+        )
+        .await;
+    f.tick().await;
+
+    let ceo = f.chats.status(CEO).await.unwrap();
+    assert_eq!(receipt["placed"], true);
+    assert!(f.wakes().await.is_empty());
+    assert_eq!(f.wake.status().await.unwrap().pending_id, None);
+    assert_eq!(ceo.turns.len(), 1);
+    assert!(ceo.message_queue.is_empty());
+    assert!(f.questions.cards().await.unwrap().is_empty());
+}

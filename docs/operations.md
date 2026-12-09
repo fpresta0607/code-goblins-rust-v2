@@ -396,6 +396,8 @@ These are installation instructions and a template; the build does not install s
 Goblins show the owner their work with the bridge tool `goblins_show`, and Home reads the shows from `GET /v2/shows?after_seq=`, which takes the owner's instance token like every other owner route.
 Each reply holds at most 200 shows after the given sequence and the quiet switch; ask again from the last sequence until a reply is empty.
 A picture is fetched by its digest from `/v2/shows/pictures/{sha256}` with its type, digest, width and height in `x-goblins-*` headers, and `PUT /v2/shows/quiet` with `{"quiet":true}` quiets the shows.
+Each show's `in_chat` says whether the engine placed it in the CEO's chat; the limits of one show per goblin in three minutes and eight in ten minutes are in `crates/goblins-core/src/shows.rs` as `POLICY`.
+While Away is on nothing is placed, and the return report's `shows_withheld` says how many shows were held back.
 Show pictures live in the state database, at most 64 MiB a project, and a show whose picture made room for a newer one says the picture is no longer served.
 
 ## What Away mode cannot check

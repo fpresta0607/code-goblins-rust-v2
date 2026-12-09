@@ -48,7 +48,15 @@ pub(crate) const SCHEMA: Schema = Schema {
         INSERT OR IGNORE INTO shows_quiet_v1(singleton,quiet) VALUES(1,0);"],
 };
 
+pub struct Window {
+    pub shows: i64,
+    pub within_ms: i64,
+}
+
 pub struct ShowPolicy {
+    pub placed_kinds: [ShowKind; 5],
+    pub per_goblin: Window,
+    pub in_chat: Window,
     pub picture_bytes: usize,
     pub project_picture_bytes: i64,
     pub widget_bytes: usize,
@@ -56,6 +64,21 @@ pub struct ShowPolicy {
 }
 
 pub const POLICY: ShowPolicy = ShowPolicy {
+    placed_kinds: [
+        ShowKind::Picture,
+        ShowKind::Pair,
+        ShowKind::Diagram,
+        ShowKind::Explain,
+        ShowKind::Route,
+    ],
+    per_goblin: Window {
+        shows: 1,
+        within_ms: 3 * 60 * 1000,
+    },
+    in_chat: Window {
+        shows: 8,
+        within_ms: 10 * 60 * 1000,
+    },
     picture_bytes: 4 * 1024 * 1024,
     project_picture_bytes: 64 * 1024 * 1024,
     widget_bytes: 24 * 1024,
@@ -275,6 +298,53 @@ struct Goblin {
     quest_id: Option<String>,
     stage: Option<String>,
     project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    Placed,
+    Withheld,
+    Unplaced,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Recent {
+    by_goblin: i64,
+    in_chat: i64,
+}
+
+fn placement(
+    kind: ShowKind,
+    is_quiet: bool,
+    is_away: bool,
+    recent: Recent,
+    policy: &ShowPolicy,
+) -> Placement {
+    if !policy.placed_kinds.contains(&kind) || is_quiet {
+        Placement::Unplaced
+    } else if is_away {
+        Placement::Withheld
+    } else if recent.by_goblin >= policy.per_goblin.shows || recent.in_chat >= policy.in_chat.shows
+    {
+        Placement::Unplaced
+    } else {
+        Placement::Placed
+    }
+}
+
+fn recent(db: &Connection, chat_id: &str, now: i64) -> StateResult<Recent> {
+    Ok(Recent {
+        by_goblin: db.query_row(
+            "SELECT COUNT(*) FROM shows_v1 WHERE in_chat=1 AND chat_id=?1 AND created_at_ms>?2",
+            params![chat_id, now - POLICY.per_goblin.within_ms],
+            |row| row.get(0),
+        )?,
+        in_chat: db.query_row(
+            "SELECT COUNT(*) FROM shows_v1 WHERE in_chat=1 AND created_at_ms>?1",
+            [now - POLICY.in_chat.within_ms],
+            |row| row.get(0),
+        )?,
+    })
 }
 
 pub struct ShowsService {
@@ -853,7 +923,16 @@ fn store_show(
             return Ok(Err(reason));
         }
     }
-    let in_chat = false;
+    let silence = crate::away::silence_id(&tx)?;
+    let placed = placement(
+        new.kind,
+        is_quiet(&tx)?,
+        silence.is_some(),
+        recent(&tx, &new.chat_id, now)?,
+        &POLICY,
+    );
+    let in_chat = placed == Placement::Placed;
+    let withheld_in = silence.filter(|_| placed == Placement::Withheld);
     let body = ShowBody {
         quest_id: goblin.quest_id,
         stage: goblin.stage,
@@ -877,13 +956,14 @@ fn store_show(
         progress: new.progress,
     };
     tx.execute(
-        "INSERT INTO shows_v1(chat_id,request_id,request_digest,body,in_chat,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",
+        "INSERT INTO shows_v1(chat_id,request_id,request_digest,body,in_chat,withheld_in,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![
             new.chat_id,
             new.request_id,
             new.request_digest,
             serde_json::to_string(&body)?,
             in_chat,
+            withheld_in,
             now
         ],
     )?;
@@ -926,4 +1006,56 @@ fn is_quiet(db: &Connection) -> StateResult<bool> {
         [],
         |row| row.get(0),
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KINDS: [(ShowKind, bool); 8] = [
+        (ShowKind::Picture, true),
+        (ShowKind::Pair, true),
+        (ShowKind::Diagram, true),
+        (ShowKind::Chart, false),
+        (ShowKind::Change, false),
+        (ShowKind::Route, true),
+        (ShowKind::Explain, true),
+        (ShowKind::Progress, false),
+    ];
+
+    #[test]
+    fn placement_follows_kind_quiet_away_and_both_limits_in_every_combination() {
+        let mut placed = 0;
+        for (kind, is_important) in KINDS {
+            for is_quiet in [false, true] {
+                for is_away in [false, true] {
+                    for by_goblin in [0, 1, 2] {
+                        for in_chat in [0, 7, 8, 9] {
+                            let expected = match () {
+                                _ if !is_important || is_quiet => Placement::Unplaced,
+                                _ if is_away => Placement::Withheld,
+                                _ if by_goblin >= 1 || in_chat >= 8 => Placement::Unplaced,
+                                _ => Placement::Placed,
+                            };
+
+                            let found = placement(
+                                kind,
+                                is_quiet,
+                                is_away,
+                                Recent { by_goblin, in_chat },
+                                &POLICY,
+                            );
+
+                            assert_eq!(
+                                found, expected,
+                                "{kind:?} quiet={is_quiet} away={is_away} goblin={by_goblin} chat={in_chat}"
+                            );
+                            placed += usize::from(found == Placement::Placed);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(placed, 5 * 2);
+    }
 }

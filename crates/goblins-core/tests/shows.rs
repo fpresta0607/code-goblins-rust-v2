@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use goblins_core::{
+    away::{Away, Requester},
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     integrations::IntegrationService,
     mcp::McpService,
@@ -223,7 +224,7 @@ async fn a_goblin_picture_is_kept_by_digest_with_its_size_and_a_later_edit_chang
         .unwrap();
     fixture.write("shots/login.png", &png(10, 10));
 
-    assert_eq!(receipt, json!({"show_id": 1, "placed": false}));
+    assert_eq!(receipt, json!({"show_id": 1, "placed": true}));
     let shows = fixture.shows().await;
     assert_eq!(shows.len(), 1);
     assert_eq!(
@@ -234,7 +235,7 @@ async fn a_goblin_picture_is_kept_by_digest_with_its_size_and_a_later_edit_chang
             "caption": "The sign-in page after the fix",
             "pictures": [{"sha256": digest(&shot), "width": 640, "height": 400}],
             "widget": null, "change": null, "explain": null, "progress": null,
-            "in_chat": false, "created_at_ms": 1_000_000
+            "in_chat": true, "created_at_ms": 1_000_000
         })
     );
     let kept = fixture
@@ -752,4 +753,194 @@ async fn the_quiet_switch_is_kept_and_read_with_every_page() {
     let after = fixture.page(0).await["quiet"].clone();
 
     assert_eq!((before, switched, after), (json!(false), true, json!(true)));
+}
+
+impl Fixture {
+    fn crew(&self, count: usize) -> Vec<String> {
+        (0..count)
+            .map(|number| {
+                let chat = format!("crew-{number}");
+                self.add_chat(&chat, Some(&format!("Crewmate{number}")));
+                chat
+            })
+            .collect()
+    }
+
+    fn at(&self, at_ms: i64) {
+        self.clock.0.store(at_ms, Ordering::SeqCst);
+    }
+
+    async fn placed(&self, chat: &str, arguments: Value) -> bool {
+        self.show(chat, arguments).await.unwrap()["placed"]
+            .as_bool()
+            .unwrap()
+    }
+}
+
+fn route(id: &str) -> Value {
+    json!({"id": id, "kind": "route", "caption": "Kept the sessions table and added one column"})
+}
+
+#[tokio::test]
+async fn visuals_decisions_and_explanations_reach_the_chat_and_routine_work_stays_on_the_squares() {
+    let fixture = Fixture::new().await;
+    fixture.write("one.png", &png(20, 20));
+    fixture.write("two.png", &png(30, 30));
+    fs::write(fixture.worktree.join("notes.txt"), "first line\nchanged\n").unwrap();
+    let crew = fixture.crew(8);
+    let kinds = [
+        ("picture", json!({"pictures": ["one.png"]})),
+        ("pair", json!({"pictures": ["one.png", "two.png"]})),
+        ("diagram", json!({"widget": diagram()})),
+        ("chart", json!({"widget": chart()})),
+        ("change", json!({"path": "notes.txt"})),
+        ("route", json!({})),
+        ("explain", json!({"explain": explain()})),
+        (
+            "progress",
+            json!({"progress": {"happened": "Unit tests passed"}}),
+        ),
+    ];
+
+    let mut placed = Vec::new();
+    for ((kind, mut arguments), chat) in kinds.into_iter().zip(&crew) {
+        arguments["id"] = json!(kind);
+        arguments["kind"] = json!(kind);
+        arguments["caption"] = json!("A piece of work");
+        placed.push((kind, fixture.placed(chat, arguments).await));
+    }
+
+    assert_eq!(
+        placed,
+        [
+            ("picture", true),
+            ("pair", true),
+            ("diagram", true),
+            ("chart", false),
+            ("change", false),
+            ("route", true),
+            ("explain", true),
+            ("progress", false)
+        ]
+    );
+    let in_chat: Vec<bool> = fixture
+        .shows()
+        .await
+        .iter()
+        .map(|show| show["in_chat"].as_bool().unwrap())
+        .collect();
+    assert_eq!(
+        in_chat,
+        placed.iter().map(|(_, placed)| *placed).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn a_goblin_places_one_show_in_three_minutes() {
+    let fixture = Fixture::new().await;
+
+    let mut placed = Vec::new();
+    for (number, at_ms) in [0, 60_000, 179_999, 180_000, 200_000]
+        .into_iter()
+        .enumerate()
+    {
+        fixture.at(1_000_000 + at_ms);
+        placed.push(fixture.placed(PIP, route(&format!("route-{number}"))).await);
+    }
+
+    assert_eq!(placed, [true, false, false, true, false]);
+}
+
+#[tokio::test]
+async fn twenty_goblins_place_at_most_eight_shows_in_any_ten_minutes() {
+    let fixture = Fixture::new().await;
+    fixture.write("one.png", &png(20, 20));
+    let crew = fixture.crew(20);
+
+    for round in 0..6 {
+        for (number, chat) in crew.iter().enumerate() {
+            fixture.at(1_000_000 + round * 240_000 + number as i64 * 5_000);
+            fixture
+                .show(chat, picture_show(&format!("round-{round}"), "one.png"))
+                .await
+                .unwrap();
+        }
+    }
+
+    let shows = fixture.shows().await;
+    let placed: Vec<i64> = shows
+        .iter()
+        .filter(|show| show["in_chat"] == true)
+        .map(|show| show["created_at_ms"].as_i64().unwrap())
+        .collect();
+    assert_eq!(shows.len(), 120);
+    assert_eq!(placed.len(), 16);
+    for at in &placed {
+        let window = placed
+            .iter()
+            .filter(|other| (at - 600_000 + 1..=*at).contains(*other))
+            .count();
+        assert!(window <= 8, "{window} shows in the ten minutes up to {at}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_placed_while_away_and_the_report_counts_what_was_withheld() {
+    let fixture = Fixture::new().await;
+    let away = Away::open(fixture.store.clone()).await.unwrap();
+    away.turn_on(Requester::OwnerApi).await.unwrap();
+    let crew = fixture.crew(3);
+
+    let mut placed = Vec::new();
+    for (number, chat) in crew.iter().enumerate() {
+        fixture.at(1_000_000 + number as i64 * 1000);
+        placed.push(fixture.placed(chat, route("while-away")).await);
+    }
+    placed.push(
+        fixture
+            .placed(
+                PIP,
+                json!({"id": "progress", "kind": "progress", "caption": "Steady", "progress": {"happened": "Unit tests passed"}}),
+            )
+            .await,
+    );
+    away.turn_off(Requester::OwnerApi).await.unwrap();
+    let report = away.report(None).await.unwrap();
+    fixture.at(1_100_000);
+    let after = fixture.placed(MOSS, route("after-away")).await;
+
+    assert_eq!(placed, [false, false, false, false]);
+    assert_eq!(report.shows_withheld, Some(3));
+    assert!(after);
+}
+
+#[tokio::test]
+async fn nothing_is_placed_while_the_away_switch_cannot_be_read() {
+    let fixture = Fixture::new().await;
+    fixture
+        .sql()
+        .execute(
+            "UPDATE away_switch_v1 SET stored='{\"state\":\"sideways\"}'",
+            [],
+        )
+        .unwrap();
+
+    let placed = fixture.placed(PIP, route("unreadable")).await;
+
+    assert!(!placed);
+    assert_eq!(fixture.shows().await[0]["in_chat"], false);
+}
+
+#[tokio::test]
+async fn a_quiet_chat_places_nothing_and_counts_nothing_as_withheld() {
+    let fixture = Fixture::new().await;
+    fixture.shows.set_quiet(true).await.unwrap();
+    let away = Away::open(fixture.store.clone()).await.unwrap();
+    away.turn_on(Requester::OwnerApi).await.unwrap();
+
+    let placed = fixture.placed(PIP, route("quiet")).await;
+    away.turn_off(Requester::OwnerApi).await.unwrap();
+
+    assert!(!placed);
+    assert_eq!(away.report(None).await.unwrap().shows_withheld, Some(0));
 }

@@ -67,6 +67,11 @@ The tool refuses unknown fields and checks every field against the bounds of the
 A picture is PNG or JPEG by its content, at most 4 MiB, read from the caller's own worktree one path component at a time without following a symbolic link, and kept in `show_pictures_v1` by SHA-256 with its width and height, so a later edit to the file changes nothing.
 A widget is at most 24 KiB and is a diagram, bar, line or metrics widget of the goblin-ui schema, and a change is the engine's own diff of the named file against the last commit.
 Everything in a show is stored and served as plain text, and the same request ID from the same chat is the same show.
+The engine alone decides whether a show is placed in the CEO's chat, through `in_chat`, with one pure function over the show's kind, the quiet switch, Away and two limits kept as policy data in `shows::POLICY`.
+A picture, a pair, a diagram, an explanation and a route are placed, at most one per goblin in three minutes and eight in the chat in ten minutes; a chart, a change and a progress update stay on the goblin's square in the Crew tile and in its own tile.
+Nothing is placed while Away is on or its switch cannot be read, and each show held back that way is counted in that stretch's return report as `shows_withheld`; with the quiet switch on, nothing is placed and nothing is counted.
+Indexes on the shows placed in the chat keep both limits to two bounded counts, and no tick reads the shows table.
+A show never starts a CEO turn and never causes a wake.
 Each project keeps at most 64 MiB of show pictures; when a new picture does not fit, the oldest pictures that no show in the owner's chat uses are removed, and when nothing can be removed the show is refused with that reason.
 A show whose picture was removed stays, and the screen says the picture is no longer served; a full retention policy for shows is separate work.
 The owner reads shows in order with `GET /v2/shows?after_seq=`, at most 200 a page, a picture with `GET /v2/shows/pictures/{sha256}`, and sets the quiet switch with `PUT /v2/shows/quiet`.
