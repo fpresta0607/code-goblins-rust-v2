@@ -5,6 +5,7 @@ pub mod away;
 mod ceo_playbook;
 pub mod ceo_wake;
 pub mod child_process;
+pub mod classification;
 pub mod controller;
 pub mod decision_model;
 pub mod delivery_policy;
@@ -37,6 +38,7 @@ pub mod task_checks;
 mod task_messages;
 pub mod tasks;
 pub mod terminal;
+pub mod v1_import;
 pub mod workflow;
 pub mod workspace;
 

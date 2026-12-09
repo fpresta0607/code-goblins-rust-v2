@@ -84,6 +84,7 @@ pub fn router(control: Control) -> Router {
         .route("/v2/sessions/{id}/events/stream", get(session_stream))
         .merge(crate::api::routes())
         .merge(crate::away_api::routes())
+        .merge(crate::decision_api::routes())
         .merge(crate::environment_api::routes())
         .merge(crate::schedules_api::routes())
         .fallback(static_file)

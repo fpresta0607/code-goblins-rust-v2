@@ -48,6 +48,54 @@ pub fn variable(value: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Alphabet {
+    Alphanumeric,
+    Word,
+    Url,
+    UrlDot,
+    Hex,
+}
+
+impl Alphabet {
+    fn holds(self, character: char) -> bool {
+        match self {
+            Self::Alphanumeric => character.is_ascii_alphanumeric(),
+            Self::Word => character.is_ascii_alphanumeric() || character == '_',
+            Self::Url => character.is_ascii_alphanumeric() || matches!(character, '_' | '-'),
+            Self::UrlDot => {
+                character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+            }
+            Self::Hex => character.is_ascii_hexdigit(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TokenShape {
+    prefix: String,
+    alphabet: Alphabet,
+    min_length: usize,
+}
+
+fn has_token_shape(text: &str) -> bool {
+    rules().token_shapes.iter().any(|shape| {
+        text.match_indices(shape.prefix.as_str()).any(|(index, _)| {
+            text[..index]
+                .chars()
+                .next_back()
+                .is_none_or(|before| !before.is_ascii_alphanumeric())
+                && text[index + shape.prefix.len()..]
+                    .chars()
+                    .take_while(|character| shape.alphabet.holds(*character))
+                    .count()
+                    >= shape.min_length
+        })
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SensitiveRules {
@@ -55,6 +103,9 @@ struct SensitiveRules {
     name_words: Vec<String>,
     name_suffixes: Vec<String>,
     value_prefixes: Vec<String>,
+    forge_token_prefixes: Vec<String>,
+    key_markers: Vec<String>,
+    token_shapes: Vec<TokenShape>,
     value_markers: Vec<String>,
     access_key_prefixes: Vec<String>,
     code_loading_names: Vec<String>,
@@ -141,17 +192,32 @@ fn has_address_password(value: &str) -> bool {
 pub fn looks_like_credential(value: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
     let rules = rules();
-    rules
-        .value_markers
-        .iter()
-        .any(|marker| lower.contains(marker.as_str()))
+    holds_credential(value)
+        || rules
+            .value_markers
+            .iter()
+            .any(|marker| lower.contains(marker.as_str()))
         || rules
             .value_prefixes
             .iter()
             .any(|prefix| starts_a_word(&lower, prefix))
-        || has_access_key_id(value)
-        || has_signed_token(value)
-        || has_address_password(value)
+}
+
+pub fn holds_credential(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let rules = rules();
+    rules
+        .key_markers
+        .iter()
+        .any(|marker| lower.contains(marker.as_str()))
+        || rules
+            .forge_token_prefixes
+            .iter()
+            .any(|prefix| starts_a_word(&lower, prefix))
+        || has_token_shape(text)
+        || has_access_key_id(text)
+        || has_signed_token(text)
+        || has_address_password(text)
 }
 
 fn public_literal(value: &str) -> Result<()> {
@@ -530,6 +596,66 @@ pub(super) fn runtime(support: &RuntimeSupport) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_provider_key_holds_its_prefix_at_a_word_start_and_its_length_in_its_alphabet() {
+        for shape in &rules().token_shapes {
+            let key = format!("{}{}", shape.prefix, "a".repeat(shape.min_length));
+            let short = format!("{}{}", shape.prefix, "a".repeat(shape.min_length - 1));
+            let outside = format!("{}{}", shape.prefix, "~".repeat(shape.min_length));
+            assert!(
+                holds_credential(&format!("use {key} here")),
+                "{}",
+                shape.prefix
+            );
+            assert!(
+                !holds_credential(&format!("use {short} here")),
+                "{}",
+                shape.prefix
+            );
+            assert!(
+                !holds_credential(&format!("use {outside} here")),
+                "{}",
+                shape.prefix
+            );
+            assert!(
+                !holds_credential(&format!("use x{key} here")),
+                "{}",
+                shape.prefix
+            );
+        }
+        for text in [
+            "Use sk-learn and scikit for the model.",
+            "Install hf_hub and npm_config_prefix, then read sk_buff.",
+            "The AIza field and the ya29 note stay.",
+        ] {
+            assert!(!holds_credential(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn text_holds_a_credential_only_in_a_high_confidence_shape() {
+        let access_key_id = format!("{}{}", ["AK", "IA"].concat(), "Q".repeat(16));
+        let forge_token = format!("{}{}", ["glp", "at-"].concat(), "x".repeat(20));
+        let key_header = ["-----BEGIN OPENSSH ", "PRIVATE", " KEY-----"].concat();
+        let connection = format!("{}://app:{}@db.internal/app", "mysql", "y".repeat(12));
+        for text in [
+            format!("Rotate {access_key_id} after the release."),
+            format!("The mirror uses {forge_token} today."),
+            format!("Install:\n{key_header}\n"),
+            format!("Connect to {connection} first."),
+        ] {
+            assert!(holds_credential(&text), "{text}");
+        }
+        for text in [
+            "Add basic auth and a bearer token check to the admin page.",
+            "Store the password= field encrypted and fix the token= parser.",
+            "Clone ssh://git@github.com/owner/repo and read the AKIA prefix notes.",
+            "Rename npm_config_prefix and pk_users in the schema.",
+        ] {
+            assert!(!holds_credential(text), "{text}");
+        }
+    }
 
     #[test]
     fn names_that_hide_a_sensitive_word_are_still_sensitive() {
