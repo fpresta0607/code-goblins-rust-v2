@@ -14,6 +14,8 @@ pub enum HarnessError {
     Conflict(String),
     #[error("chat or turn does not exist: {0}")]
     NotFound(String),
+    #[error("{0}")]
+    AccountsHeld(String),
     #[error(transparent)]
     Session(#[from] SessionError),
     #[error(transparent)]
@@ -343,12 +345,35 @@ pub struct TurnPosition {
     pub ordinal: i64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnAccount {
+    #[default]
+    StoredBeforeAccounts,
+    Account(String),
+    NoAccount,
+}
+
+impl TurnAccount {
+    pub(crate) fn home(&self) -> &str {
+        match self {
+            Self::Account(account) => account,
+            Self::StoredBeforeAccounts | Self::NoAccount => crate::agents::FIRST_ACCOUNT,
+        }
+    }
+
+    pub(crate) fn is_named(&self) -> bool {
+        matches!(self, Self::Account(account) if account != crate::agents::FIRST_ACCOUNT)
+    }
+}
+
 /// A finished turn that failed for a stated reason, with the program it ran.
 #[derive(Debug, Clone)]
 pub struct FinishedTurn {
     pub position: TurnPosition,
     pub turn_id: String,
     pub executable: PathBuf,
+    pub account: TurnAccount,
     pub failure: Option<crate::agents::AgentFailure>,
 }
 
@@ -357,6 +382,7 @@ pub(crate) struct TurnRow {
     pub position: TurnPosition,
     pub record: TurnRecord,
     pub program: PathBuf,
+    pub account: TurnAccount,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -378,6 +404,13 @@ pub struct ChatUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<UsageCost>,
     pub reported_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatCompaction {
+    pub turn_id: String,
+    pub compacted_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -408,6 +441,8 @@ pub struct ChatRecord {
     pub usage: Option<ChatUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ChatActivity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<ChatCompaction>,
     pub turns: Vec<TurnRecord>,
     #[serde(default)]
     pub takeovers: Vec<TakeoverRecord>,

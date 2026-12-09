@@ -99,6 +99,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::environment_api::routes())
         .merge(crate::phone_api::routes())
         .merge(crate::screens_api::routes())
+        .merge(crate::usage_api::routes())
 }
 
 async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {
@@ -737,7 +738,7 @@ impl IntoResponse for ApiError {
             use goblins_core::harness::HarnessError;
             match error {
                 HarnessError::Invalid(_) => StatusCode::BAD_REQUEST,
-                HarnessError::Conflict(_) => StatusCode::CONFLICT,
+                HarnessError::Conflict(_) | HarnessError::AccountsHeld(_) => StatusCode::CONFLICT,
                 HarnessError::NotFound(_) => StatusCode::NOT_FOUND,
                 HarnessError::Session(error) => session_error_status(error),
                 _ => StatusCode::INTERNAL_SERVER_ERROR,

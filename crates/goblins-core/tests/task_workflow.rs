@@ -4152,3 +4152,53 @@ async fn tool(
         )
         .await
 }
+
+#[tokio::test]
+async fn a_task_whose_agent_has_every_account_held_waits_and_names_each_until_when() {
+    let fixture = Fixture::new().await;
+    let folder = fixture
+        .root
+        .path()
+        .join("state")
+        .canonicalize()
+        .unwrap()
+        .join("agents/stand-in/1.0.0");
+    fs::create_dir_all(&folder).unwrap();
+    let agent = folder.join("acp_agent.py");
+    fs::write(&agent, format!("#!/usr/bin/python3\n{STAND_IN_AGENT}")).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+    let held = json!({
+        "id": "stand-in", "name": "Stand-in", "state": "failed", "version": "1.0.0",
+        "reason": {"category": "usage_limit", "message": "Usage limit reached",
+                   "retry_at_ms": 7_200_000, "at_ms": 0},
+        "updated_at_ms": 0
+    });
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO agent_status(agent_id,record) VALUES('stand-in',?1)",
+            [held.to_string()],
+        )
+        .unwrap();
+    let mut request = fixture.stand_in_request("Plan the change.");
+    for profile in [&mut request.worker, &mut request.reviewer] {
+        profile.executable = agent.clone();
+    }
+
+    fixture.tasks.create(request).await.unwrap();
+    for _ in 0..3 {
+        fixture.tick().await;
+    }
+
+    let task = fixture.active().await;
+    assert_eq!(task.last_error, None);
+    assert_eq!(task.state, TaskState::Planning);
+    assert_eq!(
+        task.waiting_reason.as_deref(),
+        Some(
+            "every account of Stand-in is held: default is at its usage limit until 1970-01-01T02:00:00Z"
+        )
+    );
+    let chat = task.steps.last().unwrap().chat_id.as_deref().unwrap();
+    assert!(fixture.chats.status(chat).await.unwrap().turns.is_empty());
+}

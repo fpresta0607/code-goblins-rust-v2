@@ -470,21 +470,22 @@ async fn sign_in_agent(
     Json(request): Json<SignInAgent>,
 ) -> ApiResult<Json<Value>> {
     c.app.away.owners_step("Signing an agent in").await?;
-    if request.account_id.is_some() {
-        return Err(goblins_core::agents::AgentError::Unsupported(
-            "an agent is signed in as one account in this build, so account_id is not accepted"
-                .into(),
-        )
-        .into());
-    }
     let agents = c.app.agents.clone();
+    let account = request
+        .account_id
+        .unwrap_or_else(|| goblins_core::agents::FIRST_ACCOUNT.to_owned());
     let signed = tokio::spawn(async move {
         agents
-            .sign_in(&id, &request.operation_id, request.method_id.as_deref())
+            .sign_in_account(
+                &id,
+                &account,
+                &request.operation_id,
+                request.method_id.as_deref(),
+            )
             .await
     })
     .await??;
-    Ok(Json(json!({
+    let mut reply = json!({
         "agent": signed.agent,
         "sign_in": {
             "outcome": signed.outcome,
@@ -492,7 +493,11 @@ async fn sign_in_agent(
             "session_id": signed.session_id
         },
         "methods": signed.methods
-    })))
+    });
+    if let Some(account) = signed.account {
+        reply["account"] = json!({"id": account.id, "state": account.state});
+    }
+    Ok(Json(reply))
 }
 
 async fn sign_in_link(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {

@@ -19,7 +19,6 @@ const INSTALL_STEP: &str =
 const NAMESPACES_STEP: &str =
     "Allow unprivileged user namespaces, which Bubblewrap needs, then restart Goblins";
 const ENGINE_FOLDERS: [&str; 4] = ["agents", "bridges", "gates", "worktrees"];
-const ACCOUNT: &str = "default";
 const SHIMS: &str = "/run/goblins";
 const OPENER: &str = "/run/goblins/xdg-open";
 const INSTALL_HOME: &str = "/tmp/home";
@@ -410,6 +409,7 @@ fn inner_environment<'a>(
 pub(crate) struct AgentRun<'a> {
     pub is_terminal: bool,
     pub agent: &'a str,
+    pub account: &'a str,
     pub version: &'a Path,
     pub program: &'a Path,
     pub arguments: &'a [String],
@@ -546,13 +546,14 @@ impl Sandbox {
         let AgentRun {
             is_terminal,
             agent,
+            account,
             version,
             program,
             arguments,
             environment,
         } = run;
-        let home = agent_home(agents, agent);
-        let links = agents.join(agent).join("links");
+        let home = agent_home(agents, agent, account);
+        let links = agent_links(agents, agent, account);
         for folder in [&home, &links] {
             crate::controller::private_dir(folder)?;
         }
@@ -719,15 +720,26 @@ fn admit_mount(state: &Path, path: &Path, agent: Option<&std::ffi::OsStr>) -> Re
     validate_path(path)
 }
 
+pub(super) struct LaunchedProgram<'a> {
+    pub executable: &'a Path,
+    pub account: &'a str,
+    pub installed_folder: Option<&'a Path>,
+}
+
 pub(super) async fn contain(
     sandbox: &Sandbox,
     projects: &crate::projects::ProjectService,
     state: &Path,
     cwd: &Path,
-    executable: &Path,
+    launched: LaunchedProgram<'_>,
     options: &HarnessOptions,
     tools: ToolMounts,
 ) -> Result<Containment> {
+    let LaunchedProgram {
+        executable,
+        account,
+        installed_folder,
+    } = launched;
     if options.sandbox.mode == SandboxMode::FullAccess {
         return Ok(Containment::Uncontained);
     }
@@ -738,14 +750,17 @@ pub(super) async fn contain(
     let mut launching = None;
     let agents = state.join("agents");
     if let Ok(inside) = executable.strip_prefix(&agents) {
-        let mut parts = inside.components();
-        if let (Some(agent), Some(version), Some(_)) = (parts.next(), parts.next(), parts.next()) {
-            readable.push(agents.join(agent).join(version));
-            let agent_home = agent_home(&agents, agent);
-            crate::controller::private_dir(&agent_home)?;
-            home = Some(agent_home);
-            launching = Some(agent.as_os_str());
-        }
+        let (Some(agent), Some(folder)) = (inside.components().next(), installed_folder) else {
+            return Err(HarnessError::Invalid(
+                "a program in the agents folder runs only from an installed version of its agent"
+                    .into(),
+            ));
+        };
+        readable.push(folder.to_owned());
+        let agent_home = agent_home(&agents, agent, account);
+        crate::controller::private_dir(&agent_home)?;
+        home = Some(agent_home);
+        launching = Some(agent.as_os_str());
     }
     let descriptor = options.mcp_bridge.as_ref().and_then(|bridge| {
         bridge
@@ -787,8 +802,12 @@ pub(super) async fn contain(
     })
 }
 
-pub(crate) fn agent_home(agents: &Path, agent: impl AsRef<Path>) -> PathBuf {
-    agents.join(agent).join("home").join(ACCOUNT)
+pub(crate) fn agent_home(agents: &Path, agent: impl AsRef<Path>, account: &str) -> PathBuf {
+    agents.join(agent).join("home").join(account)
+}
+
+pub(crate) fn agent_links(agents: &Path, agent: &str, account: &str) -> PathBuf {
+    agents.join(agent).join("links").join(account)
 }
 
 pub(super) fn prepare(

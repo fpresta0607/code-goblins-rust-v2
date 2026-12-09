@@ -1640,7 +1640,13 @@ impl TaskService {
                     owns_every_turn(task, &chat),
                     "another turn was added to a task-owned stage; inspect it before continuing"
                 );
-                let result = self.chats.turn(&chat.id, turn).await?;
+                let result = match self.chats.turn(&chat.id, turn).await {
+                    Err(HarnessError::AccountsHeld(reason)) => {
+                        task.record.waiting_reason = Some(reason);
+                        return Ok(());
+                    }
+                    started => started?,
+                };
                 task.record.steps[index].state = turn_state(result.state);
                 match result.state {
                     TurnState::Queued => {

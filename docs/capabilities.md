@@ -43,6 +43,18 @@ Resource reservations describe admission estimates. They do not become hard limi
 
 A provider login remains in the provider's own storage unless a configured secret reference supplies an environment value. `declared_ready` is an operator declaration. No account authentication or subscription entitlement is inferred from an executable existing.
 
+An agent can be signed in as several accounts, each in its own home, and new work goes to the first account that is signed in and not at its usage limit.
+A saved provider key signs in only an agent's first account, `default`.
+Another account is signed in only by its own sign-in, and its sign-in check and its sessions run without any provider key.
+A turn run with full access uses the owner's own home and sign-in and takes no account, so a limit or a sign-out it meets changes no account's state.
+An account name is 1-64 lowercase letters, digits, `_` or `-`; `default` always names the first account, and the Windows device names `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9` are refused, so no two accounts share a home on a disk that ignores case.
+`/v2/usage` shows a plan at its limit with the provider's words and the reset time it stated, and never a used share that no provider reported.
+Whenever an agent is probed, each of its other accounts held by a limit or a sign-out is checked again, so one whose limit stated no reset time comes back once the agent answers.
+When every account of an agent is held, a new chat on it is refused, and routing and a task waiting for it give one reason that names each held account and until when.
+Each account keeps its own sign-in link, which only that account's sign-in can write, and `GET /v2/agents/{id}/sign-in-link` names the account the link belongs to.
+A second sign-in for an account whose login terminal is still open is refused.
+A contained turn runs a program from the agents folder only when it lies in an installed version of its agent, so a program in a home or a link folder is refused and no account's home is mounted for another.
+
 The managed MCP broker enforces its own exact allowlists, project scopes, and approvals. Native harness tools or separately configured plugins are governed by the harness. Restricted reviewers constrain known provider configuration/tool surfaces, and Linux filesystem isolation adds a separate boundary; shared networking is not an outbound-service firewall.
 
 A reviewer sandbox has a private HOME.

@@ -78,6 +78,37 @@ async fn versions(
         .await
 }
 
+pub(crate) async fn installed_folder(
+    store: &StateStore,
+    agents: &Path,
+    program: &Path,
+) -> Result<Option<PathBuf>, StateError> {
+    let Some((agent_id, version)) = agent_and_version(agents, program) else {
+        return Ok(None);
+    };
+    let program = program.to_owned();
+    store
+        .call(move |connection, _| {
+            let stored: Option<String> = connection
+                .query_row(
+                    "SELECT record FROM agent_installs WHERE agent_id=?1 AND version=?2",
+                    params![agent_id, version],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let record: Option<InstallRecord> = stored
+                .map(|stored| serde_json::from_str(&stored))
+                .transpose()?;
+            Ok(record
+                .filter(|record| {
+                    record.state == InstallState::Installed
+                        && program.starts_with(&record.directory)
+                })
+                .map(|record| record.directory))
+        })
+        .await
+}
+
 pub(crate) async fn current_program(
     store: &StateStore,
     agents: &Path,
