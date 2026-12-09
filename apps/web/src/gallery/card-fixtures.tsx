@@ -1,6 +1,6 @@
 import type { Stat } from "../ui/stream/stat-group";
 import type { CardFact } from "../ui/cards/fact-list";
-import type { FlowNode } from "../ui/cards/flow-diagram";
+import type { FlowNode } from "../ui/cards/flow-node";
 import type { PlanNote } from "../ui/cards/plan-review";
 import type { ProposalStage } from "../ui/cards/plan-proposal";
 import type { QuestionNote, QuestionOption } from "../ui/cards/question-card";

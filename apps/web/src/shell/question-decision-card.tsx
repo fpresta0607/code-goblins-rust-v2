@@ -31,7 +31,7 @@ export function QuestionDecisionCard({ decision, pager }: QuestionDecisionCardPr
         copy.evidence.length > 0 && (
           <div className="grid grid-cols-1 gap-3">
             {copy.evidence.map((widget, index) => (
-              <Artifact key={index} widget={widget} />
+              <Artifact key={index} widget={widget} projectId={null} />
             ))}
           </div>
         )

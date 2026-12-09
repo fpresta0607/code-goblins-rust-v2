@@ -100,7 +100,7 @@ try {
   await expect(root.getByRole("button")).toHaveText(["docs2 files", "logs1 file", "src3 files", "Cargo.toml", "README.md"]);
   await expect(tile.getByText("Atlas", { exact: true }).first()).toBeVisible();
   await opened.getByText("No file open", { exact: true }).waitFor();
-  assert.deepEqual(reads, [], "listing files reads none of them");
+  assert.deepEqual(reads.filter((path) => path !== "docs/diagram.png"), [], "listing files reads none of them, only the picture the CEO's stream draws");
 
   await row("README.md").click();
   await opened.getByRole("heading", { name: "README.md", exact: true }).waitFor();
@@ -128,11 +128,10 @@ try {
   await expect(opened.getByText("192 by 192", { exact: true })).toBeVisible();
   await review("files-picture", () => picture);
 
-  const readsBeforePdf = reads.length;
   await row("manual.pdf").click();
   await expect(opened.getByText("PDF document", { exact: true })).toBeVisible();
   await expect(opened.getByText("Not shown here", { exact: true })).toBeVisible();
-  assert.equal(reads.length, readsBeforePdf, "a file that cannot be shown is named, never fetched");
+  assert.ok(!reads.includes("docs/manual.pdf"), "a file that cannot be shown is named, never fetched");
 
   await row("All files Up").click();
   await row("logs 1 file").click();
@@ -186,6 +185,7 @@ try {
   await expect(page.locator('[data-feature="file-view"]').getByRole("heading", { name: "session.rs", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "New tile", exact: true })).toHaveCount(0);
 
+  await expect(page.locator('[data-feature="stream-picture"]').getByRole("img", { name: "Login flow", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Open Login flow", exact: true }).click();
   await expect(page.locator('[data-feature="file-view"]').getByRole("img", { name: "diagram.png", exact: true })).toBeVisible();
 

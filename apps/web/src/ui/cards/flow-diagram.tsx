@@ -1,4 +1,4 @@
-export type FlowNode = { label: string; x: number; y: number; width: number; isMarked?: boolean; pin?: number };
+import { FLOW_NODE_HEIGHT, FLOW_WIDTH, type FlowNode } from "./flow-node";
 
 type FlowDiagramProps = {
   label: string;
@@ -6,22 +6,23 @@ type FlowDiagramProps = {
   links: readonly string[];
 };
 
-const NODE_HEIGHT = 44;
 const PIN_SIZE = 16;
+const BOTTOM_MARGIN = 6;
 
 export function FlowDiagram({ label, nodes, links }: FlowDiagramProps) {
+  const height = Math.max(...nodes.map((node) => node.y)) + FLOW_NODE_HEIGHT + BOTTOM_MARGIN;
   return (
-    <svg viewBox="0 0 520 150" role="img" aria-label={label} className="h-auto w-diagram max-w-full stroke-muted">
-      {links.map((path) => (
-        <path key={path} d={path} className="fill-none" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
+    <svg viewBox={`0 0 ${FLOW_WIDTH} ${height}`} role="img" aria-label={label} className="h-auto w-diagram max-w-full stroke-muted">
+      {links.map((path, index) => (
+        <path key={index} d={path} className="fill-none" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
       ))}
-      {nodes.map((node) => (
-        <g key={node.label}>
+      {nodes.map((node, index) => (
+        <g key={index}>
           <rect
             x={node.x}
             y={node.y}
             width={node.width}
-            height={NODE_HEIGHT}
+            height={FLOW_NODE_HEIGHT}
             rx={8}
             className={node.isMarked ? "fill-tint stroke-waiting" : "fill-tint stroke-none"}
             strokeWidth={2}

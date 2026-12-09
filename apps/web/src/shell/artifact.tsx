@@ -1,22 +1,23 @@
-import { Icon } from "../Icon";
 import { toWords } from "../stream-items";
-import { actionRowClasses } from "../ui/stream/action-row";
+import { FlowDiagram } from "../ui/cards/flow-diagram";
 import { BarList } from "../ui/stream/bar-list";
 import { DiffBlock } from "../ui/stream/diff-block";
 import { PlanCard } from "../ui/stream/plan-card";
 import { StatGroup } from "../ui/stream/stat-group";
 import { TextButton } from "../ui/text-button";
 import type { Widget } from "../visual-schema";
+import { diagramFlow } from "./diagram-flow";
 import { StreamNote } from "./stream-note";
+import { StreamPicture } from "./stream-picture";
 
 type ArtifactProps = {
   widget: Widget;
+  projectId: string | null;
   onPickChoice?: (option: string) => void;
-  onOpenFile?: (path: string) => void;
 };
 
 /** Numbers, charts, tables and edits a goblin produced, drawn from the theme's tokens. */
-export function Artifact({ widget, onPickChoice, onOpenFile }: ArtifactProps) {
+export function Artifact({ widget, projectId, onPickChoice }: ArtifactProps) {
   switch (widget.kind) {
     case "metrics":
       return (
@@ -78,15 +79,13 @@ export function Artifact({ widget, onPickChoice, onOpenFile }: ArtifactProps) {
         </div>
       );
     case "image":
-      if (!onOpenFile) return <StreamNote icon="image" text={`${toWords(widget.kind)}: ${widget.title}`} />;
-      return (
-        <button type="button" data-feature="stream-picture" aria-label={`Open ${widget.title}`} onClick={() => onOpenFile(widget.path)} className={actionRowClasses(false)}>
-          <Icon name="image" className="text-muted" />
-          <span className="font-semibold">{widget.title}</span>
-          <span className="min-w-0 font-mono text-xs leading-relaxed wrap-anywhere text-muted">{widget.path}</span>
-        </button>
-      );
-    case "diagram":
+      if (projectId === null) return <StreamNote icon="image" text={`${toWords(widget.kind)}: ${widget.title}`} />;
+      return <StreamPicture widget={widget} projectId={projectId} />;
+    case "diagram": {
+      const flow = diagramFlow(widget);
+      const links = widget.edges.map((edge) => `${widget.nodes.find((node) => node.id === edge.from)?.label} to ${widget.nodes.find((node) => node.id === edge.to)?.label}`);
+      return <FlowDiagram label={[widget.title, ...links].join(", ")} nodes={flow.nodes} links={flow.links} />;
+    }
     case "drawing":
       return <StreamNote icon="image" text={`${toWords(widget.kind)}: ${widget.title}`} />;
   }
