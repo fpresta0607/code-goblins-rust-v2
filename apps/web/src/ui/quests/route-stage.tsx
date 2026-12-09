@@ -20,7 +20,7 @@ export function RouteStage({ stage, isOpen, onToggle }: RouteStageProps) {
       {isOpen && (
         <div data-feature="quest-route-stage" className="grid gap-3 px-2 pb-2">
           {stage.radar ? (
-            <div className="grid w-route max-w-full gap-2">
+            <div className="grid w-full max-w-route gap-2">
               <RadarChart {...stage.radar} />
               <RadarLegend modelName={stage.model} />
             </div>
