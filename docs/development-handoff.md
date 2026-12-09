@@ -68,7 +68,7 @@ On the Away report: "that could be a full modal pop-up that goes over the center
 V1's report is in WSL at `~/code/code-goblins/internal/supervisor/afk_report_http.go` and `internal/afk/report.go`.
 On the workshop: "It bothers me that the chat input boxes are not in line between CEO and a goblin when it's tiled in", a nicer tile surface with "some of that artistic background, or maybe a gradient", speech to text that is "global across the entire app, depending on where your cursor was or whatever focused chat pane you were in", and copy "based on select and drag and release".
 On the CEO chat as the live window, for about twenty goblins at once: "there should be a way to kind of make grids or squares with more tiles", and "bring that back to the CEO chat and just kind of show me and just give me a cool, hey, look at this, Overlord, almost showing off some of the goblin work as it's happening, especially with images", "a live chat window that keeps getting updated as these goblins work for you", "universal in our AGUI, essentially harness connection via ACP".
-A read-only design pass for that last one is running; its result belongs here as a design section, in `DESIGN.md` and as acceptance text.
+Its design is in the section "Design for shows and the Crew tile", with rules in `DESIGN.md` and acceptance text under C03 and E02; its web half is being built against the fixture controller and its engine half waits for a build slot.
 Also running: the Away screens with those notes (`worktree-agent-ae99bf03fef23b0d1`), the workshop notes (`worktree-agent-acb782ae17c9541a3`), notes on a plan review card for gate E08, the web half of the Browser tile against the fixture controller, and the app update's transition function in the desktop crate.
 
 Status as of December 8 at 15:40 Central, written by the session that resumed this work on another account.
@@ -531,6 +531,49 @@ Rejected: `createUpdaterArtifacts`, because it signs inside a job that runs npm 
 A limit the owner has not decided on: no platform returns the shell package itself, so a new shell that cannot start at all waits for him to install the previous one, while the engine and its state do roll back.
 The contract says the app "rolls back if the new one does not start", so either that sentence is narrowed to the engine and state or a way to return the shell is designed.
 Not established: whether release files download without a sign-in; whether a new engine can adopt terminals when the Herdr pin moves; and, provable only on a real machine, the consent prompt, an upgrade between real MSI versions, the engine copy under the macOS hardened runtime, `pkexec`, and a return with a terminal open.
+
+## Design for shows and the Crew tile
+
+Made from the code at `75d808f` on December 8 by a read-only design pass, after the owner asked for the CEO's chat to be the live window on about twenty goblins; none of it is built.
+His words are quoted in the status under work in flight, and the rules are in `DESIGN.md` (Shows, Crew tile) and in the acceptance document under C03 and E02.
+It rests on these facts.
+Every turn opens with an owner line (`apps/web/src/stream-items.ts` 650), so a wake (`crates/goblins-core/src/ceo_wake.rs` 288 to 296) reads on screen as the owner's words, which the contract forbids.
+A journal belongs to one running turn and drops picture bytes (`harness/acp.rs` 1154 to 1168).
+The shell draws an `image` widget as a file row and a diagram or an A2UI body as a note (`apps/web/src/shell/artifact.tsx` 80 to 91).
+No Home showcase exists in the code or its history; the legacy page drew pictures only in decision cards.
+A goblin's bridge scope is its worktree project (`bridge.rs` 38 to 48), whose PNG and JPEG files the picture route serves with a digest (`projects.rs` 505 to 528).
+The largest tile count is six (`apps/web/src/shell/tile-layout.ts` 26), and each goblin tile reads its own turn.
+One 2.5 second poll carries every chat and quest (`apps/web/src/shell/use-shell-data.ts`).
+Four sessions run at once by default (`resources.rs` 216), so twenty goblins running together needs the admission policy raised on a machine that can carry them; the screens must show twenty either way, running or waiting.
+
+Shows: a show is a row in one engine table, never a turn or a prompt.
+A goblin makes one with the bridge tool `goblins_show`; the engine makes one, without a model, from a PNG or JPEG block in ACP updates and from a stage's first plan.
+The engine stores pictures by digest, names the goblin, quest and stage from its own records, computes a change from the worktree, and adds the CEO's line from a fixed list, so the line costs no tokens.
+The existing poll reads shows, and each sits after the turn that was newest when it arrived.
+The CEO's next wake lists at most twelve, and no show causes a wake.
+Each goblin gets one show in three minutes and the chat eight in ten; the rest stay on their squares.
+The Away return report counts the shows it withheld.
+
+The grid: a tile kind, `crew`, draws the crew as squares from the same poll, with the current step from a new `activity` field on the chat record.
+Squares cannot be dragged, so there is still no free canvas; the limit of six tiles stays and the sidebar stays the list.
+
+Steps; 1 to 3 are web only on the fixture controller:
+
+1. Draw `image` and diagram widgets in the stream, and a `ceo-wake-` turn as a note and not as the owner's line.
+2. `apps/web/src/ui/stream/show.tsx`, a shows model and fixture routes, with tests for order, folding, refused fields and a browser suite.
+3. `apps/web/src/shell/crew-tile.tsx` and its tile kind, with layout units, arrow keys, phone width and reduced motion.
+4. Engine: `shows.rs`, the tool in `bridge.rs` and the routes; tests for traversal, SVG, oversize, repeats, limits, Away and a restart.
+5. Engine: `activity.json`, copied into the chat record like usage; bounded, with a redacted label.
+6. Engine: automatic shows, tested with a stand-in agent.
+7. Engine: the wake lines and the report count; a show alone wakes nobody.
+8. Web: the poll and the Settings switch, then a read-only A2UI body.
+
+Shapes: `goblins_show {id, kind, caption, pictures?, widget?, path?}` answers `{show_id, placed}` and refuses unknown fields.
+`kind` is `picture`, `pair`, `diagram`, `chart`, `change` or `route`; `caption` is one line of 180 characters; `pictures` is one or two `{path, label?}` from the caller's worktree, 4 MiB each; `widget` is 24 KiB of the existing schema; `path` names a changed file.
+The record in `shows_v1` is `{seq, chat_id, quest_id, stage, goblin, origin, kind, line, caption, pictures[{sha256, width, height}], widget, change, in_chat, created_at_ms}`.
+Routes: `GET /v2/shows?after_seq=`, `GET /v2/shows/pictures/{sha256}` and `PUT /v2/shows/quiet`.
+Rejected: a CEO turn per show, which costs tokens and waits on the single wake; a show as a turn, which would read as the owner's; twenty tiles, which would hold twenty streams; pictures read from the worktree at display time, which would change or vanish; and server thumbnails, which need an image decoder.
+Not established: whether real agents send picture blocks; the size of the chats reply at twenty goblins; whether the name the CEO calls the owner is a setting; and the AG-UI event for outside clients.
 
 ## How to work here without losing time
 
