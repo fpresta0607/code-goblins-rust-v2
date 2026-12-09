@@ -10,6 +10,10 @@ pub const MIN_OPTIONS: usize = 2;
 pub const MAX_OPTIONS: usize = 8;
 pub const MAX_REQUEST_ID_BYTES: usize = 96;
 pub const PROPOSAL_OPTIONS: [&str; 2] = ["approve", "decline"];
+pub const MAX_RECORDS_PER_STRETCH: usize = 500;
+const MAX_GOBLIN_CHOICES: usize = 12;
+const MAX_GOBLIN_CHOICE_BYTES: usize = 1024;
+const MAX_FREE_ANSWER_BYTES: usize = 8192;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -160,13 +164,36 @@ impl DecisionRequest {
         request_id(&self.id)?;
         bounded(&self.question, MAX_QUESTION_BYTES, "the question")?;
         bounded(&self.evidence, MAX_EVIDENCE_BYTES, "the evidence")?;
-        choices(&self.options, &self.decided, "a decision")?;
+        match self.subject {
+            Subject::GoblinQuestion { .. } => self.validate_goblin_answer()?,
+            Subject::Choice | Subject::Proposal { .. } => {
+                choices(&self.options, &self.decided, "a decision")?
+            }
+        }
         if matches!(self.subject, Subject::Proposal { .. })
             && self.options.iter().map(String::as_str).ne(PROPOSAL_OPTIONS)
         {
             return Err(invalid(
                 "a decision on a proposal weighs exactly the options approve and decline",
             ));
+        }
+        Ok(())
+    }
+
+    fn validate_goblin_answer(&self) -> Result<(), AwayError> {
+        if self.options.len() > MAX_GOBLIN_CHOICES {
+            return Err(invalid(
+                "a goblin's question has at most 12 choices, and a decision on it weighs exactly those",
+            ));
+        }
+        for option in &self.options {
+            bounded(option, MAX_GOBLIN_CHOICE_BYTES, "each choice")?;
+        }
+        if self.options.is_empty() {
+            return bounded(&self.decided, MAX_FREE_ANSWER_BYTES, "a free answer");
+        }
+        if !self.options.contains(&self.decided) {
+            return Err(invalid("a decision names one of its options exactly"));
         }
         Ok(())
     }

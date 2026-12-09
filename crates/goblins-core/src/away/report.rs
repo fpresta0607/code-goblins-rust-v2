@@ -1,5 +1,6 @@
 use super::{
-    AwayError, Ending, HeldPermission, OwnerCard, OwnersReason, Record, StoredRecord, Stretch,
+    AwayError, Ending, HeldPermission, MAX_RECORDS_PER_STRETCH, OwnerCard, OwnersReason, Record,
+    StoredRecord, Stretch,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,10 @@ pub struct TaskLine {
     pub title: String,
     pub project_id: String,
     pub state: String,
+    #[serde(default)]
+    pub merge: Option<String>,
+    #[serde(default)]
+    pub goblin: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,7 +24,11 @@ pub struct DecisionLine {
     #[serde(flatten)]
     pub decision: StoredRecord,
     pub change: String,
+    #[serde(default)]
+    pub changed_to: Option<String>,
 }
+
+const MAX_LISTED_ACTS: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -150,13 +159,25 @@ pub(super) fn records(db: &Connection, stretch_id: &str) -> Result<Vec<StoredRec
 }
 
 const NOT_ARCHIVED: &str = "NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=json_extract(t.stored,'$.record.project_id'))";
+const TASK_COLUMNS: &str =
+    "t.id,json_extract(t.stored,'$.record.title'),json_extract(t.stored,'$.record.project_id'),
+    json_extract(t.stored,'$.record.state'),
+    (SELECT json_extract(c.stored,'$.name') FROM json_each(t.stored,'$.record.steps') s
+     JOIN harness_chats c ON c.id=json_extract(s.value,'$.chat_id') ORDER BY s.key DESC LIMIT 1)";
+const MERGE_STATE: &str = "COALESCE(
+    (SELECT 'merged' WHERE EXISTS(SELECT 1 FROM delivery_operations_v1 d WHERE d.kind='merge'
+        AND d.project_id=json_extract(t.stored,'$.record.worktree_project_id') AND json_extract(d.data,'$.state')='merged')),
+    (SELECT json_extract(d.data,'$.state') FROM delivery_operations_v1 d WHERE d.kind='merge'
+        AND d.project_id=json_extract(t.stored,'$.record.worktree_project_id') ORDER BY d.rowid DESC LIMIT 1))";
 
-fn task_line(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskLine> {
+fn task_line(row: &rusqlite::Row<'_>, merge: Option<String>) -> rusqlite::Result<TaskLine> {
     Ok(TaskLine {
         task_id: row.get(0)?,
         title: row.get(1)?,
         project_id: row.get(2)?,
         state: row.get(3)?,
+        goblin: row.get(4)?,
+        merge,
     })
 }
 
@@ -174,13 +195,9 @@ fn finished(
     db: &Connection,
     stretch: &Stretch,
     ending: &Ending,
-) -> Result<Vec<(TaskLine, bool)>, AwayError> {
+) -> Result<Vec<TaskLine>, AwayError> {
     let mut statement = db.prepare(&format!(
-        "SELECT t.id,json_extract(t.stored,'$.record.title'),json_extract(t.stored,'$.record.project_id'),
-            json_extract(t.stored,'$.record.state'),
-            EXISTS(SELECT 1 FROM delivery_operations_v1 d WHERE d.kind='merge'
-                AND d.project_id=json_extract(t.stored,'$.record.worktree_project_id')
-                AND json_extract(d.data,'$.state')='merged')
+        "SELECT {TASK_COLUMNS},{MERGE_STATE}
          FROM (SELECT DISTINCT task_id FROM autonomous_task_events_v1
                WHERE created_at_ms BETWEEN ?1 AND ?2 AND state IN ('\"ready\"','\"cancelled\"')) e
          JOIN autonomous_tasks_v1 t ON t.id=e.task_id
@@ -189,7 +206,7 @@ fn finished(
     ))?;
     Ok(statement
         .query_map(params![stretch.since_ms, ending.ended_at_ms], |row| {
-            Ok((task_line(row)?, row.get::<_, bool>(4)?))
+            task_line(row, row.get(5)?)
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
@@ -197,20 +214,27 @@ fn finished(
 fn under_way(db: &Connection) -> Result<Vec<TaskLine>, AwayError> {
     Ok(db
         .prepare(&format!(
-            "SELECT t.id,json_extract(t.stored,'$.record.title'),json_extract(t.stored,'$.record.project_id'),
-                json_extract(t.stored,'$.record.state')
-             FROM autonomous_tasks_v1 t
+            "SELECT {TASK_COLUMNS} FROM autonomous_tasks_v1 t
              WHERE json_extract(t.stored,'$.record.state') NOT IN ('ready','cancelled') AND {NOT_ARCHIVED}
              ORDER BY t.id"
         ))?
-        .query_map([], task_line)?
+        .query_map([], |row| task_line(row, None))?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+fn hidden_acts(db: &Connection, stretch: &Stretch) -> Result<i64, AwayError> {
+    let count: i64 = db.query_row(
+        "SELECT count(*) FROM away_acts_v1 WHERE silence_id=?1",
+        [&stretch.id],
+        |row| row.get(0),
+    )?;
+    Ok((count - MAX_LISTED_ACTS as i64).max(0))
 }
 
 fn acts(db: &Connection, stretch: &Stretch) -> Result<Vec<ActLine>, AwayError> {
     let mut statement =
-        db.prepare("SELECT act,at_ms FROM away_acts_v1 WHERE silence_id=?1 ORDER BY seq")?;
-    let rows = statement.query_map([&stretch.id], |row| {
+        db.prepare("SELECT act,at_ms FROM away_acts_v1 WHERE silence_id=?1 ORDER BY seq LIMIT ?2")?;
+    let rows = statement.query_map(params![&stretch.id, MAX_LISTED_ACTS as i64], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
     })?;
     let mut acts = Vec::new();
@@ -315,12 +339,12 @@ pub(super) fn build(
     let mut finished_lines = Vec::new();
     let mut needs_owner = Vec::new();
     let mut landings = Vec::new();
-    for (line, is_landed) in section(&mut notes, "finished work", || {
+    for line in section(&mut notes, "finished work", || {
         finished(db, stretch, ending)
     })
     .unwrap_or_default()
     {
-        if line.state == "ready" && !is_landed {
+        if line.state == "ready" && line.merge.as_deref() != Some("merged") {
             landings.push(NeedsOwner::Landing {
                 task_id: line.task_id.clone(),
                 title: line.title.clone(),
@@ -331,14 +355,20 @@ pub(super) fn build(
     }
     let mut decided_for_owner = Vec::new();
     let mut decided_for_goblins = Vec::new();
-    for stored in
-        section(&mut notes, "the CEO's records", || records(db, &stretch.id)).unwrap_or_default()
-    {
+    let records =
+        section(&mut notes, "the CEO's records", || records(db, &stretch.id)).unwrap_or_default();
+    if records.len() >= MAX_RECORDS_PER_STRETCH {
+        notes.push(format!(
+            "this stretch reached the {MAX_RECORDS_PER_STRETCH} decisions and steps one stretch keeps, so the CEO's later ones were refused and are not here"
+        ));
+    }
+    for stored in records {
         match &stored.record {
             Record::Decided { .. } => {
                 let line = DecisionLine {
                     change: change_path(stored.seq),
                     decision: stored.clone(),
+                    changed_to: None,
                 };
                 if stored.record.is_for_goblins() {
                     decided_for_goblins.push(line);
@@ -381,6 +411,15 @@ pub(super) fn build(
         .unwrap_or_default(),
     );
     needs_owner.extend(landings);
+    let hidden = section(&mut notes, "what was done through the owner's API", || {
+        hidden_acts(db, stretch)
+    })
+    .unwrap_or_default();
+    if hidden > 0 {
+        notes.push(format!(
+            "{hidden} more of what was done through the owner's API in this stretch is not listed, past the first {MAX_LISTED_ACTS}"
+        ));
+    }
     ReturnReport {
         stretch: stretch.clone(),
         ending: ending.clone(),
