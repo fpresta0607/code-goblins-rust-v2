@@ -41,5 +41,9 @@ pub mod workspace;
 
 pub mod bridge;
 pub mod checking;
+pub mod computer;
+pub mod driving;
+pub mod qualification_picture;
+pub mod screens;
 
 pub mod worker_ledger;

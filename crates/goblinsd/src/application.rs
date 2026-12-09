@@ -68,6 +68,7 @@ pub struct Application {
     pub tasks: Arc<TaskService>,
     pub shows: goblins_core::shows::ShowsService,
     pub speech: goblins_core::speech::SpeechService,
+    pub computer: Arc<goblins_core::computer::ComputerService>,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
@@ -356,7 +357,8 @@ impl Application {
         let owner_home = std::env::var_os("HOME")
             .context("HOME is not set, so the engine cannot find your tool stores")?;
         let sandbox = Sandbox::start(std::path::Path::new("bwrap"), owner_home.into()).await;
-        let chats = ChatService::open(sessions.clone(), executable.clone(), sandbox).await?;
+        let chats =
+            ChatService::open(sessions.clone(), executable.clone(), sandbox.clone()).await?;
         let environment = EnvironmentService::open(
             sessions.store.clone(),
             Arc::new(SecretStore::new(secrets)),
@@ -384,6 +386,19 @@ impl Application {
             origin,
         )
         .await?;
+        let screens = goblins_core::screens::ScreenService::new(
+            sessions.store.clone(),
+            &sessions.state_dir,
+            sandbox,
+            vec![executable.to_string_lossy().into_owned(), "screen".into()],
+        )?;
+        let computer = goblins_core::computer::ComputerService::open(
+            sessions.store.clone(),
+            projects.clone(),
+            screens,
+        )
+        .await?;
+        bridge.attach_computer(computer.clone())?;
         let portfolio = goblins_core::portfolio::Portfolio::open(sessions.store.clone()).await?;
         let questions =
             goblins_core::questions::QuestionInbox::open(sessions.store.clone()).await?;
@@ -433,6 +448,7 @@ impl Application {
             tasks,
             shows,
             speech,
+            computer,
             executable,
             dispatch_policy_path,
             decision_model,
@@ -541,6 +557,7 @@ impl Application {
             ("landing", self.tasks.tick_landing().await),
             ("portfolio", self.dispatch_portfolio().await),
             ("away", self.away.tick().await.map_err(anyhow::Error::from)),
+            ("computer", self.computer.tick().await),
             (
                 "ceo wake",
                 match self.portfolio.ceo().await {

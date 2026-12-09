@@ -7,13 +7,15 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
-            RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+            ContentBlock, InitializeRequest, McpServer, McpServerStdio, NewSessionRequest,
+            PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+            RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
             SessionNotification, TextContent,
         },
     },
 };
 use anyhow::{Context, Result, ensure};
+use goblins_core::qualification_picture::{PICTURE_DIGITS, PICTURE_SERVER, PICTURE_TOOL};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -26,6 +28,7 @@ use std::{
 const MAX_PROMPT: u64 = 256 * 1024;
 const MAX_TEXT: usize = 256 * 1024;
 const MAX_EVENTS: usize = 4096;
+const PICTURE_PROMPT: &str = "Call the show_picture tool of the goblins-qualification server once. It returns a picture of four digits. Reply with only those four digits, or with the word unseen if you cannot see the picture.";
 
 #[derive(Default, Serialize)]
 struct Projection {
@@ -78,12 +81,7 @@ impl Projection {
     }
 }
 
-pub async fn qualify(
-    argv: &[String],
-    cwd: &Path,
-    prompt_file: &Path,
-    timeout_seconds: u64,
-) -> Result<Value> {
+fn checked_directory(cwd: &Path, timeout_seconds: u64) -> Result<PathBuf> {
     ensure!(cwd.is_absolute(), "qualification cwd must be absolute");
     let cwd: PathBuf = cwd
         .canonicalize()
@@ -93,6 +91,16 @@ pub async fn qualify(
         (1..=600).contains(&timeout_seconds),
         "timeout must be 1-600 seconds"
     );
+    Ok(cwd)
+}
+
+pub async fn qualify(
+    argv: &[String],
+    cwd: &Path,
+    prompt_file: &Path,
+    timeout_seconds: u64,
+) -> Result<Value> {
+    let cwd = checked_directory(cwd, timeout_seconds)?;
     let metadata = std::fs::symlink_metadata(prompt_file).context("read prompt metadata")?;
     ensure!(
         metadata.is_file() && !metadata.file_type().is_symlink(),
@@ -106,6 +114,58 @@ pub async fn qualify(
         !prompt.trim().is_empty() && prompt.len() as u64 <= MAX_PROMPT && !prompt.contains('\0'),
         "invalid or oversized prompt"
     );
+    let (stop_reason, events, _) = exchange(argv, cwd, prompt, Vec::new(), timeout_seconds).await?;
+    Ok(serde_json::json!({
+        "protocol": "acp-v1",
+        "stop_reason": stop_reason,
+        "events": events,
+        "permission_policy": "cancel_all",
+        "scope": "explicit single-session qualification; not a durable task, sandbox or provider certification"
+    }))
+}
+
+pub async fn qualify_tool_pictures(
+    argv: &[String],
+    cwd: &Path,
+    timeout_seconds: u64,
+) -> Result<Value> {
+    let cwd = checked_directory(cwd, timeout_seconds)?;
+    let digits = uuid::Uuid::new_v4()
+        .as_bytes()
+        .iter()
+        .take(PICTURE_DIGITS)
+        .map(|byte| char::from(b'0' + byte % 10))
+        .collect::<String>();
+    let server = McpServer::Stdio(
+        McpServerStdio::new(PICTURE_SERVER, std::env::current_exe()?)
+            .args(vec!["internal-picture-tool".into(), digits.clone()]),
+    );
+    let (stop_reason, events, assistant_text) = exchange(
+        argv,
+        cwd,
+        PICTURE_PROMPT.into(),
+        vec![server],
+        timeout_seconds,
+    )
+    .await?;
+    Ok(serde_json::json!({
+        "protocol": "acp-v1",
+        "stop_reason": stop_reason,
+        "events": events,
+        "tool_pictures": {"passes": assistant_text.contains(&digits)},
+        "permission_policy": "allow_only_the_picture_tool",
+        "scope": "whether this agent passes a picture a tool returned to its model; not a sandbox or provider certification"
+    }))
+}
+
+async fn exchange(
+    argv: &[String],
+    cwd: PathBuf,
+    prompt: String,
+    servers: Vec<McpServer>,
+    timeout_seconds: u64,
+) -> Result<(Value, Value, String)> {
+    let is_picture_check = !servers.is_empty();
     let agent = AcpAgent::from_args(argv)?;
     let projection = Arc::new(Mutex::new(Projection::default()));
     let messages = projection.clone();
@@ -127,7 +187,22 @@ pub async fn qualify(
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            async move |_request: RequestPermissionRequest, responder, _cx| {
+            async move |request: RequestPermissionRequest, responder, _cx| {
+                let asks_for_the_picture = is_picture_check
+                    && serde_json::to_string(&request.tool_call)
+                        .is_ok_and(|call| call.contains(PICTURE_TOOL));
+                let allowed = request
+                    .options
+                    .iter()
+                    .find(|option| option.kind == PermissionOptionKind::AllowOnce)
+                    .filter(|_| asks_for_the_picture);
+                if let Some(option) = allowed {
+                    return responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                            option.option_id.clone(),
+                        )),
+                    ));
+                }
                 {
                     let mut state = permissions.lock().map_err(|_| Error::invalid_params())?;
                     state.denied_permissions = state.denied_permissions.saturating_add(1);
@@ -147,7 +222,7 @@ pub async fn qualify(
                 return Err(Error::invalid_params());
             }
             let session = connection
-                .send_request(NewSessionRequest::new(cwd))
+                .send_request(NewSessionRequest::new(cwd).mcp_servers(servers))
                 .block_task()
                 .await?;
             let id = session.session_id;
@@ -172,13 +247,11 @@ pub async fn qualify(
     let result = projection
         .lock()
         .map_err(|_| anyhow::anyhow!("ACP projection unavailable"))?;
-    Ok(serde_json::json!({
-        "protocol": "acp-v1",
-        "stop_reason": stop_reason,
-        "events": &*result,
-        "permission_policy": "cancel_all",
-        "scope": "explicit single-session qualification; not a durable task, sandbox or provider certification"
-    }))
+    Ok((
+        stop_reason,
+        serde_json::to_value(&*result)?,
+        result.assistant_text.clone(),
+    ))
 }
 
 #[cfg(test)]

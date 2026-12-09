@@ -10,7 +10,10 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "pictures",
@@ -145,8 +148,17 @@ impl PictureStore {
         }
     }
 
-    pub async fn reply(&self, project_id: &str, mut value: Value) -> Result<Value> {
+    pub async fn reply(&self, project_id: &str, value: Value) -> Result<Value> {
         let named = kept_pictures(&value["result"]);
+        self.attach(project_id, value, &named).await
+    }
+
+    pub async fn attach(
+        &self,
+        project_id: &str,
+        mut value: Value,
+        named: &[PictureRef],
+    ) -> Result<Value> {
         let mut returned = Vec::new();
         let mut used = 0;
         for picture in named {
@@ -228,6 +240,41 @@ pub fn kept_pictures(result: &Value) -> Vec<PictureRef> {
             })
         })
         .collect()
+}
+
+pub fn png(width: u32, height: u32, colors: &[u8]) -> Result<Vec<u8>> {
+    let row = usize::try_from(width)? * 3;
+    ensure!(
+        width > 0 && height > 0 && colors.len() == row * usize::try_from(height)?,
+        "a picture needs three colour bytes for each of its pixels"
+    );
+    let mut rows = Vec::with_capacity(colors.len() + usize::try_from(height)?);
+    for line in colors.chunks_exact(row) {
+        rows.push(0);
+        rows.extend_from_slice(line);
+    }
+    let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    packed.write_all(&rows)?;
+    let packed = packed.finish()?;
+    let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::with_capacity(13);
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    for (kind, data) in [
+        (b"IHDR", header.as_slice()),
+        (b"IDAT", &packed),
+        (b"IEND", &[]),
+    ] {
+        picture.extend_from_slice(&u32::try_from(data.len())?.to_be_bytes());
+        picture.extend_from_slice(kind);
+        picture.extend_from_slice(data);
+        let mut check = flate2::Crc::new();
+        check.update(kind);
+        check.update(data);
+        picture.extend_from_slice(&check.sum().to_be_bytes());
+    }
+    Ok(picture)
 }
 
 fn read_kept(path: &Path) -> Result<Option<Vec<u8>>> {

@@ -1,0 +1,277 @@
+#![cfg(target_os = "linux")]
+
+use goblins_core::{
+    computer::{ComputerService, MouseButton, ScreenAction},
+    harness::{Sandbox, SandboxStatus},
+    projects::{ProjectService, RegisterProject},
+    screens::ScreenService,
+    state::{Clock, StateStore},
+};
+use serde_json::{Map, Value, json};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+};
+use tempfile::TempDir;
+
+const STAND_IN_SCREEN: &str = r#"#!/usr/bin/python3
+import base64,json,struct,sys,zlib
+from pathlib import Path
+folder=Path('/tmp/.X11-unix')
+def chunk(kind,data): return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+def picture(seen):
+    rows=b''.join(b'\x00'+bytes([seen%256,40,40])*8 for _ in range(5))
+    return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',8,5,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(rows))+chunk(b'IEND',b'')
+seen=0
+for line in sys.stdin:
+    request=json.loads(line)
+    if 'id' not in request: continue
+    method=request['method']; p=request.get('params',{})
+    if method=='initialize': result={'protocolVersion':p['protocolVersion'],'capabilities':{'tools':{}},'serverInfo':{'name':'stand-in screen','version':'1'}}
+    elif method=='tools/call':
+        arguments=p.get('arguments',{})
+        with (folder/'acts.jsonl').open('a') as log: log.write(json.dumps(arguments)+'\n')
+        if arguments.get('text')=='lose the answer': sys.exit(3)
+        seen+=1
+        result={'content':[{'type':'image','data':base64.b64encode(picture(seen)).decode(),'mimeType':'image/png'}],'isError':False}
+    else: result={}
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
+"#;
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+struct SetClock(AtomicI64);
+
+impl Clock for SetClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+struct Fixture {
+    root: TempDir,
+    clock: Arc<SetClock>,
+    store: StateStore,
+    projects: Arc<ProjectService>,
+    screens: Arc<ScreenService>,
+    computer: Arc<ComputerService>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let clock = Arc::new(SetClock(AtomicI64::new(1_800_000_000_000)));
+        let store =
+            StateStore::open_with_clock(root.path().join("state.sqlite3"), clock.clone()).unwrap();
+        let projects = ProjectService::open(store.clone(), state.clone())
+            .await
+            .unwrap();
+        let quest = state.join("worktrees/main/quest-1");
+        fs::create_dir_all(&quest).unwrap();
+        projects
+            .register(RegisterProject {
+                id: "quest-1".into(),
+                name: "Quest".into(),
+                cwd: quest,
+            })
+            .await
+            .unwrap();
+        let script = root.path().join("stand-in-screen");
+        fs::write(&script, STAND_IN_SCREEN).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let sandbox = Sandbox::start(Path::new("bwrap"), root.path().join("home")).await;
+        assert_eq!(sandbox.status(), &SandboxStatus::Ready);
+        let screens = ScreenService::new(
+            store.clone(),
+            &state,
+            sandbox,
+            vec![script.to_string_lossy().into()],
+        )
+        .unwrap();
+        let computer = ComputerService::open(store.clone(), projects.clone(), screens.clone())
+            .await
+            .unwrap();
+        Self {
+            root,
+            clock,
+            store,
+            projects,
+            screens,
+            computer,
+        }
+    }
+
+    fn pass(&self, milliseconds: i64) {
+        self.clock.0.fetch_add(milliseconds, Ordering::SeqCst);
+    }
+
+    async fn act(&self, operation_id: &str, action: Value) -> Value {
+        let mut arguments = action.as_object().unwrap().clone();
+        arguments.insert("operation_id".into(), operation_id.into());
+        arguments.insert("target".into(), json!({"screen": true}));
+        self.computer
+            .act("quest-1", "chat-1", arguments)
+            .await
+            .unwrap()
+    }
+
+    fn acts_seen(&self) -> usize {
+        fs::read_to_string(self.state().join("screens/main/quest-1/x11/acts.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    fn state(&self) -> PathBuf {
+        self.root.path().join("state").canonicalize().unwrap()
+    }
+
+    fn leave_pending(&self, operation_id: &str, action: ScreenAction) {
+        use sha2::Digest;
+        let encoded = serde_json::to_vec(&action).unwrap();
+        let digest = hex::encode(sha2::Sha256::digest(&encoded));
+        let database = rusqlite::Connection::open(self.root.path().join("state.sqlite3")).unwrap();
+        database
+            .execute(
+                "INSERT INTO computer_actions_v1(project_id,operation_id,chat_id,digest,action,state,created_at_ms,updated_at_ms) VALUES('quest-1',?1,'chat-1',?2,?3,'pending',1,1)",
+                rusqlite::params![operation_id, digest, String::from_utf8(encoded).unwrap()],
+            )
+            .unwrap();
+    }
+
+    fn picture_file(&self, reply: &Value) -> PathBuf {
+        self.state()
+            .join("computer/quest-1")
+            .join(reply["picture"]["sha256"].as_str().unwrap())
+    }
+}
+
+#[tokio::test]
+async fn test_every_action_has_a_record_and_picture() {
+    let f = Fixture::new().await;
+    let actions = [
+        json!({"action": "screenshot"}),
+        json!({"action": "click", "x": 40, "y": 30}),
+        json!({"action": "type", "text": "hello"}),
+        json!({"action": "key", "keys": "ctrl+a"}),
+        json!({"action": "scroll", "x": 10, "y": 10, "delta_y": 3}),
+        json!({"action": "zoom", "x": 0, "y": 0, "width": 200, "height": 100}),
+    ];
+    let mut replies = Vec::new();
+
+    for (index, action) in actions.iter().enumerate() {
+        replies.push(f.act(&format!("act-{index}"), action.clone()).await);
+        f.pass(1000);
+    }
+
+    let records = f.computer.actions("quest-1", 100).await.unwrap();
+    assert_eq!(records.len(), actions.len());
+    assert_eq!(f.acts_seen(), actions.len());
+    for reply in &replies {
+        assert_eq!(reply["state"], "complete", "{reply}");
+        assert_eq!(reply["goblins_pictures"][0]["media_type"], "image/png");
+        let kept = f.picture_file(reply);
+        assert!(kept.is_file(), "{kept:?}");
+        assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o077, 0);
+    }
+    for record in &records {
+        assert!(record.picture.is_some(), "{record:?}");
+        assert_eq!(record.chat_id, "chat-1");
+    }
+
+    f.pass(13 * DAY_MS);
+    f.computer.sweep().await.unwrap();
+    assert_eq!(
+        f.computer.actions("quest-1", 100).await.unwrap().len(),
+        actions.len()
+    );
+    f.pass(2 * DAY_MS);
+    f.computer.sweep().await.unwrap();
+
+    assert!(f.computer.actions("quest-1", 100).await.unwrap().is_empty());
+    for reply in &replies {
+        assert!(!f.picture_file(reply).exists(), "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn test_sixth_action_in_a_second_is_refused() {
+    let f = Fixture::new().await;
+    for index in 0..5 {
+        let reply = f
+            .act(&format!("look-{index}"), json!({"action": "screenshot"}))
+            .await;
+        assert_eq!(reply["state"], "complete", "{reply}");
+    }
+
+    let sixth = f.act("look-5", json!({"action": "screenshot"})).await;
+
+    assert_eq!(sixth["state"], "refused", "{sixth}");
+    assert_eq!(sixth["refusal"], "rate");
+    assert_eq!(f.acts_seen(), 5);
+    assert!(
+        f.computer
+            .record("quest-1", "look-5")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    f.pass(1001);
+    let later = f.act("look-5", json!({"action": "screenshot"})).await;
+    assert_eq!(later["state"], "complete", "{later}");
+    assert_eq!(f.acts_seen(), 6);
+}
+
+#[tokio::test]
+async fn test_uncertain_action_is_never_resent() {
+    let f = Fixture::new().await;
+    let lost = json!({"action": "type", "text": "lose the answer"});
+
+    let first = f.act("type-1", lost.clone()).await;
+    f.pass(2000);
+    let again = f.act("type-1", lost.clone()).await;
+
+    assert_eq!(first["state"], "uncertain", "{first}");
+    assert_eq!(again["state"], "uncertain", "{again}");
+    assert_eq!(f.acts_seen(), 1);
+    let mut other = Map::new();
+    other.insert("operation_id".into(), "type-1".into());
+    other.insert("target".into(), json!({"screen": true}));
+    other.insert("action".into(), "screenshot".into());
+    let rebound = f.computer.act("quest-1", "chat-1", other).await;
+    assert!(rebound.is_err(), "{rebound:?}");
+
+    f.leave_pending(
+        "click-pending",
+        ScreenAction::Click {
+            x: 5,
+            y: 5,
+            button: MouseButton::Left,
+            clicks: 1,
+        },
+    );
+    let reopened = ComputerService::open(f.store.clone(), f.projects.clone(), f.screens.clone())
+        .await
+        .unwrap();
+    let pending = reopened
+        .record("quest-1", "click-pending")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(serde_json::to_value(pending.state).unwrap(), "uncertain");
+    let mut replayed = Map::new();
+    replayed.insert("operation_id".into(), "click-pending".into());
+    replayed.insert("target".into(), json!({"screen": true}));
+    replayed.insert("action".into(), "click".into());
+    replayed.insert("x".into(), 5.into());
+    replayed.insert("y".into(), 5.into());
+    let reply = reopened.act("quest-1", "chat-1", replayed).await.unwrap();
+    assert_eq!(reply["state"], "uncertain", "{reply}");
+    assert_eq!(f.acts_seen(), 1);
+}

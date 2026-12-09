@@ -108,6 +108,25 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         argv: Vec<String>,
     },
+    #[command(
+        about = "Ask an installed agent to read a picture a tool returns, and record whether it can"
+    )]
+    AcpQualifyPictures {
+        #[arg(long)]
+        cwd: PathBuf,
+        #[arg(long, default_value_t = 120)]
+        timeout_seconds: u64,
+        #[arg(long)]
+        allow_provider_call: bool,
+        #[arg(long, requires = "agent_version")]
+        agent: Option<String>,
+        #[arg(long, requires = "agent")]
+        agent_version: Option<String>,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        argv: Vec<String>,
+    },
+    #[command(hide = true)]
+    InternalPictureTool { digits: String },
     /// Inspect actual runtime capabilities and routing without calling a model.
     Doctor,
     /// Show which dependencies are found, whether a CEO is assigned and how many projects exist.
@@ -326,6 +345,42 @@ async fn main() -> Result<()> {
                     .await?,
             );
         }
+        Command::AcpQualifyPictures {
+            cwd,
+            timeout_seconds,
+            allow_provider_call,
+            agent,
+            agent_version,
+            argv,
+        } => {
+            ensure!(
+                *allow_provider_call,
+                "qualification requires --allow-provider-call; the adapter may use a provider allowance"
+            );
+            let report =
+                goblinsd::acp_qualification::qualify_tool_pictures(argv, cwd, *timeout_seconds)
+                    .await?;
+            if let (Some(agent), Some(version)) = (agent, agent_version) {
+                let state_dir = args
+                    .state_dir
+                    .as_deref()
+                    .context("recording a qualification needs --state-dir")?;
+                call(
+                    state_dir,
+                    "POST",
+                    &format!("/v2/agents/{}/tool-pictures", safe_id(agent)?),
+                    Some(json!({
+                        "version": version,
+                        "passes": report["tool_pictures"]["passes"] == true,
+                    })),
+                )
+                .await?;
+            }
+            return show(report);
+        }
+        Command::InternalPictureTool { digits } => {
+            return goblins_core::qualification_picture::serve(digits).await;
+        }
         Command::InternalHarnessRun { descriptor } => {
             let code = goblins_core::harness::run_wrapper(descriptor).await?;
             std::process::exit(code);
@@ -370,6 +425,8 @@ async fn main() -> Result<()> {
         | Command::AcpRegistry
         | Command::AcpProbe { .. }
         | Command::AcpQualify { .. }
+        | Command::AcpQualifyPictures { .. }
+        | Command::InternalPictureTool { .. }
         | Command::Mcp { .. } => unreachable!(),
         Command::Serve {
             listen,

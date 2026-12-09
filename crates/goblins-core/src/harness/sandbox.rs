@@ -497,6 +497,45 @@ impl Sandbox {
         ))
     }
 
+    pub(crate) fn screen_launch(
+        &self,
+        sockets: &Path,
+        connector: &[String],
+        width: u16,
+        height: u16,
+    ) -> Result<Vec<String>> {
+        let program = self.program()?;
+        let (first, rest) = connector
+            .split_first()
+            .ok_or_else(|| HarnessError::Invalid("a screen needs its connector".into()))?;
+        let mut args = vec![program.to_string_lossy().into_owned()];
+        args.extend(base_arguments(SandboxNetwork::Disabled, true));
+        args.push("--clearenv".into());
+        for (name, value) in [
+            ("PATH", "/usr/bin:/bin"),
+            ("HOME", "/tmp"),
+            ("TMPDIR", "/tmp"),
+        ] {
+            args.extend(["--setenv".into(), name.into(), value.into()]);
+        }
+        bind(
+            &mut args,
+            sockets,
+            Path::new(crate::screens::SCREEN_SOCKETS),
+            true,
+        );
+        bind_file(&mut args, Path::new(first), &ToolMounts::default());
+        args.extend(["--chdir".into(), "/tmp".into(), "--".into(), first.clone()]);
+        args.extend(rest.iter().cloned());
+        args.extend([
+            "--width".into(),
+            width.to_string(),
+            "--height".into(),
+            height.to_string(),
+        ]);
+        Ok(args)
+    }
+
     pub(crate) fn install_launch(
         &self,
         staging: &Path,

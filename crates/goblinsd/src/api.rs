@@ -67,6 +67,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agents/{id}/update", post(update_agent))
         .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
         .route("/v2/agents/{id}/sign-in-link", get(sign_in_link))
+        .route("/v2/agents/{id}/tool-pictures", post(record_tool_pictures))
         .route("/v2/tool-stores", get(tool_stores).post(add_tool_store))
         .route("/v2/tool-stores/remove", post(remove_tool_store))
         .route("/v2/acp/permissions", get(acp_permissions))
@@ -1319,6 +1320,27 @@ async fn browser(
             .await?,
     )?))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolPictures {
+    version: String,
+    passes: bool,
+}
+
+async fn record_tool_pictures(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<ToolPictures>,
+) -> ApiResult<Json<Value>> {
+    c.app
+        .computer
+        .record_tool_pictures(&id, &r.version, r.passes)
+        .await?;
+    Ok(Json(
+        json!({"agent_id": id, "version": r.version, "passes": r.passes}),
+    ))
+}
+
 async fn agent_tool(
     State(c): State<Control>,
     headers: HeaderMap,
