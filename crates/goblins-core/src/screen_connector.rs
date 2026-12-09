@@ -185,22 +185,40 @@ impl Display {
         )
     }
 
+    fn holding_keys(
+        &mut self,
+        codes: &[u8],
+        body: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let mut pressed = Ok(());
+        let mut held = 0;
+        for code in codes {
+            held += 1;
+            pressed = self.key(*code, true);
+            if pressed.is_err() {
+                break;
+            }
+        }
+        let done = pressed.and_then(|()| body(self));
+        let lifted = codes[..held]
+            .iter()
+            .rev()
+            .map(|code| self.key(*code, false))
+            .fold(Ok(()), Result::and);
+        done.and(lifted)
+    }
+
     fn press_symbol(&mut self, symbol: u32) -> Result<()> {
         let (code, needs_shift) = self.keyboard.code(&self.connection, symbol)?;
         let shift = if needs_shift {
-            Some(self.keyboard.code(&self.connection, SHIFT)?.0)
+            vec![self.keyboard.code(&self.connection, SHIFT)?.0]
         } else {
-            None
+            Vec::new()
         };
-        if let Some(shift) = shift {
-            self.key(shift, true)?;
-        }
-        self.key(code, true)?;
-        self.key(code, false)?;
-        if let Some(shift) = shift {
-            self.key(shift, false)?;
-        }
-        Ok(())
+        self.holding_keys(&shift, |display| {
+            display.key(code, true)?;
+            display.key(code, false)
+        })
     }
 
     fn act(&mut self, action: &ScreenAction) -> Result<Vec<u8>> {
@@ -226,9 +244,11 @@ impl Display {
                 to_y,
             } => {
                 self.point(*from_x, *from_y)?;
-                self.input(BUTTON_PRESS_EVENT, 1, 0, 0)?;
-                self.point(*to_x, *to_y)?;
-                self.input(BUTTON_RELEASE_EVENT, 1, 0, 0)?;
+                let moved = self
+                    .input(BUTTON_PRESS_EVENT, 1, 0, 0)
+                    .and_then(|()| self.point(*to_x, *to_y));
+                let released = self.input(BUTTON_RELEASE_EVENT, 1, 0, 0);
+                moved.and(released)?;
             }
             ScreenAction::Scroll {
                 x,
@@ -249,19 +269,15 @@ impl Display {
                 }
             }
             ScreenAction::Key { keys } => {
-                let mut held = Vec::new();
                 let names = keys.split('+').collect::<Vec<_>>();
                 let (last, modifiers) = names.split_last().context("keys names a key")?;
+                let mut codes = Vec::new();
                 for name in modifiers {
                     let symbol = key_symbol(name).context("an unknown key")?;
-                    let (code, _) = self.keyboard.code(&self.connection, symbol)?;
-                    self.key(code, true)?;
-                    held.push(code);
+                    codes.push(self.keyboard.code(&self.connection, symbol)?.0);
                 }
-                self.press_symbol(key_symbol(last).context("an unknown key")?)?;
-                for code in held.into_iter().rev() {
-                    self.key(code, false)?;
-                }
+                let last = key_symbol(last).context("an unknown key")?;
+                self.holding_keys(&codes, |display| display.press_symbol(last))?;
             }
         }
         self.connection.sync()?;
@@ -532,4 +548,87 @@ pub async fn serve(number: u16, width: u16, height: u16) -> Result<()> {
     };
     std::fs::write(Path::new(SCREEN_SOCKETS).join(ENDED_FILE), &reason)?;
     Err(anyhow!(reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_DISPLAY: u16 = 4406;
+
+    async fn display(folder: &Path) -> (tokio::process::Child, Display) {
+        let bubblewrap =
+            crate::controller::executable_path(Path::new("bwrap"), Path::new("/")).unwrap();
+        let mut server = crate::agents::async_agent_process(&bubblewrap)
+            .args([
+                "--dev-bind",
+                "/",
+                "/",
+                "--tmpfs",
+                "/tmp",
+                "--unshare-net",
+                "--bind",
+            ])
+            .arg(folder)
+            .args([
+                SCREEN_SOCKETS,
+                "--die-with-parent",
+                "--",
+                "Xvfb",
+                &crate::screens::display_variable(TEST_DISPLAY),
+                "-nolisten",
+                "tcp",
+                "-noreset",
+                "-screen",
+                "0",
+                "64x64x24",
+                "-displayfd",
+                "1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        tokio::io::BufReader::new(server.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .await
+            .unwrap();
+        assert_eq!(ready.trim(), TEST_DISPLAY.to_string());
+        let socket = folder.join(format!("X{TEST_DISPLAY}"));
+        let display = tokio::task::spawn_blocking(move || Display::connect(&socket, 64, 64))
+            .await
+            .unwrap()
+            .unwrap();
+        (server, display)
+    }
+
+    #[tokio::test]
+    async fn a_key_sequence_that_fails_part_way_lifts_what_it_held() {
+        let folder = tempfile::tempdir().unwrap();
+        let (_server, mut display) = display(folder.path()).await;
+        display.keyboard.spare.clear();
+        display.keyboard.placed.clear();
+        let control = display
+            .keyboard
+            .code(&display.connection, 0xffe3)
+            .unwrap()
+            .0;
+
+        let pressed = display.holding_keys(&[control], |display| {
+            display.press_symbol(character_symbol('\u{2603}'))
+        });
+
+        let keys = display
+            .connection
+            .query_keymap()
+            .unwrap()
+            .reply()
+            .unwrap()
+            .keys;
+        assert!(pressed.is_err());
+        assert!(keys.iter().all(|byte| *byte == 0), "{keys:?}");
+    }
 }

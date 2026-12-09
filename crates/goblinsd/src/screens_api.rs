@@ -30,6 +30,8 @@ pub const SCREEN_LIMITS: FrameLimits = FrameLimits {
     ping_every: Duration::from_secs(15),
 };
 const LISTED_ACTIONS: usize = 100;
+const NOT_LIFTED: &str =
+    "a key or button the owner held could not be lifted, so Goblins ended this screen";
 const WHEEL_STEP: i16 = 100;
 const MAX_WHEEL_STEPS: i16 = 10;
 
@@ -161,47 +163,66 @@ struct Held {
 impl ScreenFrames {
     async fn pass(&self, input: OwnerInput) -> anyhow::Result<()> {
         let mut held = self.held.lock().await;
+        match input {
+            OwnerInput::Button {
+                button,
+                is_pressed: true,
+            } => {
+                held.buttons.insert(button);
+            }
+            OwnerInput::Key {
+                symbol,
+                is_pressed: true,
+            } => {
+                held.keys.insert(symbol);
+            }
+            _ => {}
+        }
         self.screen.input(input).await?;
         match input {
-            OwnerInput::Pointer { .. } => {}
-            OwnerInput::Button { button, is_pressed } => {
-                if is_pressed {
-                    held.buttons.insert(button);
-                } else {
-                    held.buttons.remove(&button);
-                }
+            OwnerInput::Button {
+                button,
+                is_pressed: false,
+            } => {
+                held.buttons.remove(&button);
             }
-            OwnerInput::Key { symbol, is_pressed } => {
-                if is_pressed {
-                    held.keys.insert(symbol);
-                } else {
-                    held.keys.remove(&symbol);
-                }
+            OwnerInput::Key {
+                symbol,
+                is_pressed: false,
+            } => {
+                held.keys.remove(&symbol);
             }
+            _ => {}
         }
         Ok(())
     }
 
     async fn let_go(&self) -> anyhow::Result<()> {
-        let held = std::mem::take(&mut *self.held.lock().await);
-        let mut lifted = Ok(());
-        for input in held
+        let mut held = self.held.lock().await;
+        let lifts = held
             .buttons
-            .into_iter()
+            .iter()
             .map(|button| OwnerInput::Button {
-                button,
+                button: *button,
                 is_pressed: false,
             })
-            .chain(held.keys.into_iter().map(|symbol| OwnerInput::Key {
-                symbol,
+            .chain(held.keys.iter().map(|symbol| OwnerInput::Key {
+                symbol: *symbol,
                 is_pressed: false,
             }))
-        {
-            if let Err(error) = self.screen.input(input).await {
-                lifted = Err(error);
+            .collect::<Vec<_>>();
+        for lift in lifts {
+            if let Err(error) = self.screen.input(lift).await {
+                self.screen.fail(NOT_LIFTED).await;
+                return Err(error.context(NOT_LIFTED));
             }
+            match lift {
+                OwnerInput::Button { button, .. } => held.buttons.remove(&button),
+                OwnerInput::Key { symbol, .. } => held.keys.remove(&symbol),
+                OwnerInput::Pointer { .. } => false,
+            };
         }
-        lifted
+        Ok(())
     }
 }
 
@@ -262,9 +283,9 @@ impl FrameSource for ScreenFrames {
 
     fn release(&self) -> Pending<'_, ()> {
         Box::pin(async move {
-            let lifted = self.let_go().await;
+            self.let_go().await?;
             self.screen.driving.release().await;
-            lifted
+            Ok(())
         })
     }
 

@@ -620,6 +620,43 @@ async fn test_a_noisy_screen_frame_arrives_at_half_size() {
     assert_eq!(frame[20..24], 400_u32.to_be_bytes());
 }
 
+fn grab_until_the_display_ends(socket: PathBuf) -> std::sync::mpsc::Receiver<()> {
+    let (grabbed, held) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let connection = display(&socket);
+        connection.grab_server().unwrap();
+        connection.get_input_focus().unwrap().reply().unwrap();
+        grabbed.send(()).unwrap();
+        while connection.wait_for_event().is_ok() {}
+    });
+    held
+}
+
+async fn grab(f: &Fixture) {
+    let grabbed = grab_until_the_display_ends(f.display_socket());
+    tokio::task::spawn_blocking(move || grabbed.recv_timeout(WAIT))
+        .await
+        .unwrap()
+        .expect("the display was never grabbed");
+}
+
+async fn closed_within(viewer: &mut Viewer, limit: Duration) -> Option<Value> {
+    tokio::time::timeout(limit, async {
+        while let Some(Ok(message)) = viewer.next().await {
+            if let Message::Text(text) = message {
+                let said: Value = serde_json::from_str(&text).unwrap();
+                if said["type"] == "closed" {
+                    return Some(said);
+                }
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 impl Fixture {
     async fn owner(&self, method: reqwest::Method, path: &str, has_token: bool) -> (u16, Value) {
         let mut request = self
@@ -740,4 +777,40 @@ async fn test_a_pointer_at_the_edge_is_clamped_to_the_screen() {
     .await
     .unwrap();
     assert_eq!(pointer, (1279, 799));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_failed_lift_ends_the_screen_instead_of_handing_back_held_keys() {
+    let f = Fixture::new().await;
+    let screen = f
+        .application
+        .computer
+        .screens()
+        .running("quest-1")
+        .await
+        .unwrap();
+    let (reporter, mut presses) = tokio::sync::mpsc::unbounded_channel();
+    let watched = f.display_socket();
+    std::thread::spawn(move || report_presses(&watched, reporter));
+    assert_eq!(next_press(&mut presses).await, "watching");
+    let mut viewer = f.view(&f.owner_ticket().await, true).await.unwrap();
+    send(&mut viewer, json!({"type": "take"})).await;
+    driver_until(&mut viewer, |driver| driver["who"] == "owner").await;
+    send(
+        &mut viewer,
+        json!({"type": "key", "action": "down", "key": "a"}),
+    )
+    .await;
+    assert_eq!(next_press(&mut presses).await, "key");
+    grab(&f).await;
+
+    send(&mut viewer, json!({"type": "release"})).await;
+    let closed = closed_within(&mut viewer, WAIT + Duration::from_secs(15)).await;
+
+    assert!(closed.is_some(), "the viewer was not closed");
+    assert!(
+        screen.driving.is_owner(),
+        "control went back to the goblin with a key still held"
+    );
+    assert!(screen.ended().borrow().is_some());
 }
