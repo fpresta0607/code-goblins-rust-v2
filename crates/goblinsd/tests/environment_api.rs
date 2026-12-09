@@ -7,10 +7,11 @@ use axum::{
 };
 use goblins_core::{
     agents::{AgentConfig, Fetch, FetchFuture},
+    controller::write_json,
     resources::ResourcePolicy,
     secrets::{
-        Keyring, KeyringFuture, KeyringState, SecretAddress, SecretError, SecretValue, StoreChoice,
-        StoredSecret,
+        Host, Keyring, KeyringFuture, KeyringState, SecretAddress, SecretError, SecretValue,
+        StoreChoice, StoredSecret,
     },
     session::SessionService,
     workflow::WorkflowService,
@@ -21,8 +22,11 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
+    io::{Read, Write},
+    net::SocketAddr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -136,6 +140,7 @@ impl Keyring for MemoryKeyring {
 struct Fixture {
     root: TempDir,
     app: Router,
+    address: SocketAddr,
     answers: Mutex<Vec<String>>,
 }
 
@@ -156,6 +161,16 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new(keyring: Option<Arc<dyn Keyring>>) -> Self {
+        Self::with_store(|root| match keyring {
+            Some(keyring) => StoreChoice::Supplied(keyring),
+            None => StoreChoice::File {
+                directory: root.join("secrets"),
+            },
+        })
+        .await
+    }
+
+    async fn with_store(store: impl FnOnce(&Path) -> StoreChoice) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| root.path().join(name);
         fs::create_dir(path("tools")).unwrap();
@@ -209,16 +224,13 @@ impl Fixture {
         .await
         .unwrap();
         let workflows = WorkflowService::open(service.clone()).await.unwrap();
-        let store = match keyring {
-            Some(keyring) => StoreChoice::Supplied(keyring),
-            None => StoreChoice::File {
-                directory: path("secrets"),
-            },
-        };
+        let store = store(root.path());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
         let application = goblinsd::application::Application::open_with_agents(
             service.clone(),
             std::env::current_exe().unwrap(),
-            "http://127.0.0.1:32123".into(),
+            format!("http://{address}"),
             AgentConfig {
                 npm: path("tools/npm"),
                 registry_url: REGISTRY_URL.into(),
@@ -230,22 +242,27 @@ impl Fixture {
         )
         .await
         .unwrap();
+        let connection = ConnectionInfo {
+            protocol_version: 1,
+            address,
+            instance: "test-instance-token".into(),
+            pid: 1,
+        };
+        write_json(&path("state").join("connection.json"), &connection).unwrap();
         let app = router(Control {
             app: application,
             sessions: service,
             workflows,
-            connection: ConnectionInfo {
-                protocol_version: 1,
-                address: "127.0.0.1:32123".parse().unwrap(),
-                instance: "test-instance-token".into(),
-                pid: 1,
-            },
+            connection,
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
         });
+        let served = app.clone();
+        tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
         Self {
             root,
             app,
+            address,
             answers: Mutex::new(Vec::new()),
         }
     }
@@ -254,8 +271,8 @@ impl Fixture {
         let request = Request::builder()
             .method(method)
             .uri(path)
-            .header("Host", "127.0.0.1:32123")
-            .header("Origin", "http://127.0.0.1:32123")
+            .header("Host", self.address.to_string())
+            .header("Origin", format!("http://{}", self.address))
             .header("X-Goblins-Token", "test-instance-token")
             .header("Content-Type", "application/json")
             .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
@@ -640,4 +657,285 @@ async fn a_locked_keyring_is_reported_and_refuses_secrets_without_repeating_them
     assert_eq!(environment["keyring"], "locked");
     f.assert_never_shown(ACCEPTED_VALUE);
     f.assert_never_shown(REGISTRY_VALUE);
+}
+
+fn under_wsl_after_an_earlier_keyring(root: &Path) -> StoreChoice {
+    let record = root.join("secret-store.json");
+    fs::write(&record, json!({"kind": "system"}).to_string()).unwrap();
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    StoreChoice::Recorded {
+        fallback: root.join("secrets"),
+        record,
+        host: Host::Wsl,
+    }
+}
+
+#[tokio::test]
+async fn under_wsl_keys_stay_in_the_engines_file_and_the_switch_route_refuses_the_keyring() {
+    let f = Fixture::with_store(under_wsl_after_an_earlier_keyring).await;
+
+    let (_, before) = f.call("GET", "/v2/keys", None).await;
+    let (switch_status, switched) = f
+        .call("POST", "/v2/secret-store", Some(json!({"store": "system"})))
+        .await;
+    let (saved_status, saved) = f
+        .call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": ACCEPTED_VALUE})),
+        )
+        .await;
+    let (_, after) = f.call("GET", "/v2/keys", None).await;
+
+    assert_eq!(before["store"], "file");
+    assert_eq!(before["keyring"], "missing");
+    assert_eq!(
+        before["notice"],
+        "Keys saved in the Linux keyring by an earlier version of Goblins are not used on Windows; enter each one again."
+    );
+    assert_eq!(switch_status, StatusCode::CONFLICT, "{switched}");
+    assert_eq!(
+        switched["error"],
+        "on Windows, Goblins keeps keys in its own encrypted file and never uses the Linux keyring"
+    );
+    assert_eq!(saved_status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["key"]["is_set"], true);
+    assert_eq!(after["store"], "file");
+    assert!(after.get("notice").is_none(), "{after}");
+    assert!(f.root.path().join("secrets/secrets.json").exists());
+    f.assert_never_shown(ACCEPTED_VALUE);
+}
+
+const TYPED_VALUE: &str = "or-good-typed-recognisable-route-7310";
+const ENVIRONMENT_VALUE: &str = "or-good-environment-recognisable-route-7311";
+const PROMPT_END: &str = "(typing is hidden): ";
+
+struct Typed {
+    status: ExitStatus,
+    shown: String,
+}
+
+fn key_save(state: &Path, provider: &str) -> Vec<String> {
+    [
+        env!("CARGO_BIN_EXE_goblinsd"),
+        "--state-dir",
+        state.to_str().unwrap(),
+        "key",
+        "save",
+        provider,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+fn at_a_terminal(state: PathBuf, provider: &str, typing: Option<&str>) -> Typed {
+    let command = key_save(&state, provider);
+    assert!(
+        command
+            .iter()
+            .all(|part| !part.contains(|c: char| c.is_whitespace() || "'\"\\$`;&|".contains(c))),
+        "{command:?}"
+    );
+    let mut script = Command::new("script")
+        .args([
+            "--quiet",
+            "--return",
+            "--command",
+            &command.join(" "),
+            "/dev/null",
+        ])
+        .env("SHELL", "/bin/sh")
+        .env("OPENROUTER_API_KEY", ENVIRONMENT_VALUE)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("the key command needs a terminal, which script from util-linux provides");
+    let mut output = script.stdout.take().unwrap();
+    let mut shown = Vec::new();
+    if let Some(typing) = typing {
+        while !String::from_utf8_lossy(&shown).contains(PROMPT_END) {
+            let mut chunk = [0_u8; 256];
+            let read = output.read(&mut chunk).unwrap();
+            assert!(read > 0, "no prompt in {}", String::from_utf8_lossy(&shown));
+            shown.extend_from_slice(&chunk[..read]);
+        }
+        script
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(format!("{typing}\n").as_bytes())
+            .unwrap();
+    }
+    output.read_to_end(&mut shown).unwrap();
+    drop(script.stdin.take());
+    Typed {
+        status: script.wait().unwrap(),
+        shown: String::from_utf8(shown).unwrap().replace("\r\n", "\n"),
+    }
+}
+
+#[tokio::test]
+async fn a_key_typed_at_the_hidden_prompt_signs_in_its_agents_through_the_engine_and_is_never_shown()
+ {
+    let f = Fixture::with_store(under_wsl_after_an_earlier_keyring).await;
+    let (status, installed) = f
+        .call(
+            "POST",
+            "/v2/agents/fixture-agent/install",
+            Some(json!({"operation_id": "press-1"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{installed}");
+    let state = f.root.path().join("state");
+
+    let typed =
+        tokio::task::spawn_blocking(move || at_a_terminal(state, "openrouter", Some(TYPED_VALUE)))
+            .await
+            .unwrap();
+    let (_, listed) = f.call("GET", "/v2/keys", None).await;
+    let received = f.last_launch();
+
+    assert!(typed.status.success(), "{}", typed.shown);
+    assert_eq!(
+        typed.shown,
+        "Keys saved in the Linux keyring by an earlier version of Goblins are not used on Windows; enter each one again.\n\
+         OpenRouter key (typing is hidden): \n\
+         Saved the OpenRouter key; it signs in Fixture Agent.\n"
+    );
+    assert_eq!(key_row(&listed, "openrouter")["is_set"], true);
+    assert!(listed.get("notice").is_none(), "{listed}");
+    assert_eq!(received["key"], TYPED_VALUE);
+    assert!(!received["argv"].to_string().contains(TYPED_VALUE));
+    f.assert_never_shown(TYPED_VALUE);
+}
+
+#[tokio::test]
+async fn an_unknown_provider_gets_the_routes_own_refusal_in_plain_words() {
+    let f = Fixture::new(None).await;
+    let state = f.root.path().join("state");
+
+    let typed =
+        tokio::task::spawn_blocking(move || at_a_terminal(state, "nobody", Some(TYPED_VALUE)))
+            .await
+            .unwrap();
+
+    assert!(!typed.status.success());
+    assert_eq!(
+        typed.shown,
+        "nobody key (typing is hidden): \nError: The key was not saved: not found: provider nobody\n"
+    );
+    f.assert_never_shown(TYPED_VALUE);
+}
+
+#[tokio::test]
+async fn with_no_engine_running_the_key_command_says_so_in_one_line() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().to_owned();
+
+    let typed = tokio::task::spawn_blocking(move || at_a_terminal(state, "openrouter", None))
+        .await
+        .unwrap();
+
+    assert!(!typed.status.success());
+    assert_eq!(
+        typed.shown,
+        "Error: Goblins is not running; start it, then run this again\n"
+    );
+}
+
+fn readable_by_its_group(state: &Path) {
+    fs::set_permissions(
+        state.join("connection.json"),
+        fs::Permissions::from_mode(0o640),
+    )
+    .unwrap();
+}
+
+fn linked_from_elsewhere(state: &Path) {
+    fs::rename(state.join("connection.json"), state.join("elsewhere.json")).unwrap();
+    std::os::unix::fs::symlink(state.join("elsewhere.json"), state.join("connection.json"))
+        .unwrap();
+}
+
+fn in_a_folder_others_can_write(state: &Path) {
+    fs::set_permissions(state, fs::Permissions::from_mode(0o777)).unwrap();
+}
+
+#[tokio::test]
+async fn a_connection_record_that_is_not_private_gets_no_request_and_no_prompt() {
+    for (case, unsafe_record) in [
+        ("readable by its group", readable_by_its_group as fn(&Path)),
+        ("a link to a record elsewhere", linked_from_elsewhere),
+        ("in a folder others can write", in_a_folder_others_can_write),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        write_json(
+            &state.join("connection.json"),
+            &ConnectionInfo {
+                protocol_version: 1,
+                address: listener.local_addr().unwrap(),
+                instance: "listener-instance".into(),
+                pid: 1,
+            },
+        )
+        .unwrap();
+        unsafe_record(&state);
+
+        let typed = tokio::task::spawn_blocking(move || at_a_terminal(state, "openrouter", None))
+            .await
+            .unwrap();
+        let reached = listener.accept();
+
+        assert!(!typed.status.success(), "{case}");
+        assert!(
+            typed.shown.starts_with(
+                "Error: Goblins's connection record was refused, so nothing was sent: "
+            ),
+            "{case}: {}",
+            typed.shown
+        );
+        assert_eq!(typed.shown.lines().count(), 1, "{case}: {}", typed.shown);
+        assert!(!typed.shown.contains(PROMPT_END), "{case}");
+        assert_eq!(
+            reached.map(|_| ()).map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::WouldBlock),
+            "{case}"
+        );
+        fs::set_permissions(root.path().join("state"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_key_command_refuses_input_that_is_not_a_terminal_and_reads_no_environment() {
+    let f = Fixture::new(None).await;
+    let command = key_save(&f.root.path().join("state"), "openrouter");
+    let piped_in = f.root.path().join("typed.txt");
+    fs::write(&piped_in, format!("{TYPED_VALUE}\n")).unwrap();
+
+    let refused = tokio::task::spawn_blocking(move || {
+        Command::new(&command[0])
+            .args(&command[1..])
+            .env("OPENROUTER_API_KEY", TYPED_VALUE)
+            .stdin(fs::File::open(piped_in).unwrap())
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let (_, listed) = f.call("GET", "/v2/keys", None).await;
+
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(refused.stderr).unwrap(),
+        "Error: goblinsd key save reads a key only as you type it at a terminal; run it in a terminal, not from a pipe or a file\n"
+    );
+    assert_eq!(key_row(&listed, "openrouter")["is_set"], false);
+    f.assert_never_shown(TYPED_VALUE);
 }

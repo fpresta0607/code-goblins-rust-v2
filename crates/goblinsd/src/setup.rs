@@ -3,12 +3,13 @@
 //! Each is looked for on PATH and asked for its version; nothing is installed
 //! or changed, and no keyring or credential is opened.
 
-use goblins_core::controller::executable_path;
+use goblins_core::{controller::executable_path, secrets::Host};
 use serde::Serialize;
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::process::Command;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+const KEYS_IN_THE_ENGINES_FILE: &str = "keys are kept in Goblins's own owner-only encrypted file inside WSL; the Linux keyring is not used, so no keyring program is looked for";
 
 #[derive(Debug, Serialize)]
 pub struct Dependency {
@@ -74,7 +75,16 @@ pub async fn program(id: &'static str, name: &'static str, program: &Path) -> De
 /// A system keyring is looked for by its client program only: the macOS
 /// `security` tool, or the Secret Service client `secret-tool` elsewhere.
 /// Finding the program does not show that a keyring is unlocked.
-pub async fn keyring() -> Dependency {
+pub async fn keyring(host: Host) -> Dependency {
+    if host == Host::Wsl {
+        return Dependency {
+            id: "keyring",
+            name: "Key store",
+            found: true,
+            version: None,
+            detail: Some(KEYS_IN_THE_ENGINES_FILE.to_owned()),
+        };
+    }
     let client = if cfg!(target_os = "macos") {
         "/usr/bin/security"
     } else {
@@ -140,6 +150,17 @@ mod tests {
         assert!(!missing.found);
         assert_eq!(missing.version, None);
         assert!(missing.detail.unwrap().contains("was not found"));
+    }
+
+    #[tokio::test]
+    async fn under_wsl_the_key_store_is_the_engines_own_file_and_no_keyring_is_reported() {
+        let store = keyring(Host::Wsl).await;
+
+        assert_eq!(store.id, "keyring");
+        assert_eq!(store.name, "Key store");
+        assert!(store.found);
+        assert_eq!(store.version, None);
+        assert_eq!(store.detail.as_deref(), Some(KEYS_IN_THE_ENGINES_FILE));
     }
 
     #[tokio::test]

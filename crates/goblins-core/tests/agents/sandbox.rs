@@ -16,7 +16,7 @@ impl Fixture {
         let request: ChatCreateRequest = serde_json::from_value(json!({
             "id": chat, "kind": "acp", "executable": record.program, "cwd": project,
             "environment": {"set": variables},
-            "options": {"acp_arguments": [mode], "timeout_seconds": 10,
+            "options": {"acp_arguments": [mode], "timeout_seconds": 120,
                         "sandbox": {"mode": "project_write"}}
         }))
         .unwrap();

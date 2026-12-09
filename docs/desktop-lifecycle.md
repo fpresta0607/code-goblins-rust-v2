@@ -61,7 +61,8 @@ Closing the window or quitting leaves the engine running while it has a running 
 With no job, the shell stops an engine that was started from its own install folder, so that WSL can release its memory.
 It stops that engine with SIGTERM, never signals a Herdr-owned terminal, and never stops an engine started any other way.
 The preparation is exercised only through its ports with recorded and published `wsl.exe` output; no machine without WSL or without Ubuntu has run it.
-Not yet built or tested: the signed Windows installer package (MSI) with the engine archive inside it, code signing, a run on a machine without WSL or without Ubuntu, the consent prompt and restart on a real machine, a stopped distribution, unlocking the Linux keyring, and update checks.
+The shell never unlocks the Linux keyring: on Windows the engine keeps keys in its own owner-only encrypted file inside WSL, so nothing is asked when WSL starts.
+Not yet built or tested: the signed Windows installer package (MSI) with the engine archive inside it, code signing, a run on a machine without WSL or without Ubuntu, the consent prompt and restart on a real machine, a stopped distribution, and update checks.
 The hand-run live checks are the ignored `live_` tests in `apps/desktop/src-tauri/src/engine_windows.rs`.
 
 ## First run and ongoing onboarding

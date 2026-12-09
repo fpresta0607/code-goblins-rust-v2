@@ -29,7 +29,7 @@ use goblins_core::{
     mcp::McpService,
     projects::ProjectService,
     resources::ResourceRequest,
-    secrets::{SecretStore, StoreChoice},
+    secrets::{Host, SecretStore, StoreChoice},
     session::SessionService,
     state::{Clock, SystemClock},
     tasks::{CreateTask, FollowUp, RepairBudget, TaskService, TaskStepKind},
@@ -265,6 +265,7 @@ impl Application {
         let secrets = StoreChoice::Recorded {
             fallback: sessions.state_dir.join("secrets"),
             record: sessions.state_dir.join("secret-store.json"),
+            host: Host::running().context("read which kernel the engine runs on")?,
         };
         Self::open_with_agents(
             sessions,

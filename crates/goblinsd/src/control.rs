@@ -652,6 +652,7 @@ fn environment_status(error: &EnvironmentError) -> StatusCode {
         }
         EnvironmentError::NotFound(_) => StatusCode::NOT_FOUND,
         EnvironmentError::Secrets(SecretError::Locked) => StatusCode::LOCKED,
+        EnvironmentError::Secrets(SecretError::KeyringNotUsedOnWindows) => StatusCode::CONFLICT,
         EnvironmentError::Secrets(SecretError::Missing(_)) => StatusCode::CONFLICT,
         EnvironmentError::Secrets(SecretError::Unreachable(_)) => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
