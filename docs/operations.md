@@ -186,7 +186,20 @@ Closing the terminal tile only detaches; it does not end the provider. A missing
 
 ## Run an autonomous development task
 
-A task creates an isolated managed worktree and runs Plan, Implement, deterministic Verify, bounded Repair when needed, and an independent Review. The reviewer gets a separate conversation. Reaching `ready` requires fresh deterministic evidence and an approved structured review; it does not commit, push, merge, or deploy.
+A task creates an isolated managed worktree and runs Plan, Implement, deterministic Verify, bounded Repair when needed, and an independent Review. The reviewer gets a separate conversation.
+Reaching `ready` requires fresh deterministic evidence, the project's rules passing on the verified content and an approved structured review; it does not commit, push, merge, or deploy.
+
+A project keeps its rules in `.goblins/rules.json` in its repository, as `{"rules": [...], "risk_paths": [...], "features": {...}}`.
+Each rule has an `id`, a `name` and a `kind`: `forbidden_text` with `text`, `paths` and `except`; `count_down` with `text`, `paths`, `except` and `counts` per file; or `fixed_files` with `files`.
+A rule's `paths`, `except` and `files` may name `feature:<name>` from `features`, and an empty `paths` covers the whole repository.
+The rules are read at the task's base commit and checked only over the files changed since it.
+A task may lower a count or add a rule in its own edit of the file; raising a count, removing a rule, adding an exception, releasing a fixed file or changing a risk path or feature fails until the owner records a decision for that exact content with `POST /v2/projects/{id}/rules/decisions` and `{"sha256": "<digest named by the failed check>"}`.
+A fixed file changes only under the same kind of decision for its new content.
+That route takes the owner's instance token like every other owner route, and no agent bridge tool reaches it.
+`GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
+A check names a `commit` only when the checked worktree was clean at that commit.
+Task stages are not asked to commit, and sandboxed stages cannot write the shared Git directory, so a check of uncommitted work carries no commit.
+`GET /v2/projects/{id}/rules` lists each rule of the project's checkout with the count its record allows now and in the previous version of the file.
 
 Save `task.json`, replacing the instruction and repository command:
 
@@ -219,7 +232,8 @@ goblins task status fix-parser
 
 Using the same provider for worker and reviewer still uses separate conversations. Choose another eligible profile for cross-provider review. The coordinator enables restricted review switches: Codex uses native read-only execution; Claude and Pi require the Linux read-only filesystem profile. They need provider versions that implement the configured switches. A Mac-only installation can use native Codex review or a Linux environment for the required Bubblewrap profiles; Goblins does not pretend that macOS provides Bubblewrap.
 
-The task status identifies its managed worktree, its separately registered worktree project ID, each stage, repair counts, the final gate, and any uncertainty. While the current stage waits for capacity, `waiting_reason` repeats what admission recorded for its queued session. Use that worktree project ID for inspection, commit, gates, and publication. Your source project remains the source of the task's integration authorization.
+The task status identifies its managed worktree, its separately registered worktree project ID, each stage, repair counts, the final gate, and any uncertainty.
+It also carries `checking`, the tier with its reasons and every later raise, and, before the first stage starts, `next_stage`. While the current stage waits for capacity, `waiting_reason` repeats what admission recorded for its queued session. Use that worktree project ID for inspection, commit, gates, and publication. Your source project remains the source of the task's integration authorization.
 
 ```sh
 goblins task cancel fix-parser

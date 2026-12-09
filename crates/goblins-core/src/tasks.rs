@@ -43,6 +43,8 @@ const FOLLOW_UP_STAGES: usize = 3;
 const MAX_LIVE_LISTED: usize = 128;
 const MAX_READY_LISTED: usize = 128;
 const MAX_CANCELLED_LISTED: usize = 16;
+pub const FIRST_STAGE: TaskStepKind = TaskStepKind::Plan;
+pub const FOLLOW_UP_STAGE: TaskStepKind = TaskStepKind::Implement;
 const MAX_TOUCHES: usize = 32;
 const MAX_RISK_PATHS: usize = 64;
 const NOTES_HINT: &str = "\n\nRead the project's notes with goblins_context_list before you start. Before you finish, save what the next session on this project must know, such as decisions, commands that work and pitfalls, with goblins_context_write under an ID that begins with agent-. Keep each note short and free of secrets.";
@@ -331,6 +333,8 @@ pub struct TaskRecord {
     pub worktree: Option<ManagedWorktree>,
     pub worktree_project_id: String,
     pub steps: Vec<TaskStepRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_stage: Option<TaskStepKind>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub routing: BTreeMap<String, DispatchChoice>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -566,6 +570,7 @@ impl TaskService {
             worktree: None,
             worktree_project_id,
             steps: Vec::new(),
+            next_stage: Some(FIRST_STAGE),
             routing: request.routing.clone(),
             skill_digests: request
                 .skills
@@ -970,10 +975,10 @@ impl TaskService {
             bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
         }
         let turn_id = format!("follow-up-{:03}", task.record.steps.len());
-        let step_id = stage_id(&task, TaskStepKind::Implement);
+        let step_id = stage_id(&task, FOLLOW_UP_STAGE);
         task.record.steps.push(TaskStepRecord {
             id: step_id,
-            kind: TaskStepKind::Implement,
+            kind: FOLLOW_UP_STAGE,
             state: TaskStepState::Pending,
             chat_id: Some(chat_id),
             turn_id: Some(turn_id.clone()),
@@ -1236,7 +1241,7 @@ impl TaskService {
                 })
                 .await?;
             task.record.worktree = Some(worktree);
-            return self.add_chat(task, TaskStepKind::Plan, String::new()).await;
+            return self.add_chat(task, FIRST_STAGE, String::new()).await;
         }
         let index = task
             .actions
@@ -1604,6 +1609,7 @@ impl TaskService {
             gate_id: None,
             summary: None,
         });
+        task.record.next_stage = None;
         task.record.state = kind.state();
         task.record.last_error = None;
         Ok(())
@@ -1627,6 +1633,7 @@ impl TaskService {
             gate_id: Some(id),
             summary: None,
         });
+        task.record.next_stage = None;
         task.record.state = TaskState::Verifying;
         task.record.verified_fingerprint = None;
         task.record.review = None;

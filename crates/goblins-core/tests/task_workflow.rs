@@ -2581,6 +2581,27 @@ async fn a_claim_on_a_risk_path_gives_the_critical_tier_with_its_reasons() {
 }
 
 #[tokio::test]
+async fn a_nested_repository_left_in_the_worktree_does_not_stop_the_checks() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    let implementing = fixture.wait_running(TaskStepKind::Implement).await;
+    let nested = implementing.worktree.unwrap().path.join("vendor/tool");
+    fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "--quiet"]);
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+
+    fixture.finish_gate(0).await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Reviewing, "{:?}", task.last_error);
+}
+
+#[tokio::test]
 async fn an_unreadable_rules_file_at_the_base_makes_a_task_critical() {
     let fixture = Fixture::new().await;
     commit_files(&fixture.source, &[(".goblins/rules.json", "{not json")]);

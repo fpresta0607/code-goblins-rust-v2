@@ -4,7 +4,7 @@
 use crate::{
     projects::validate_id,
     state::{Result, StateError, StateStore},
-    tasks::TaskState,
+    tasks::{FIRST_STAGE, FOLLOW_UP_STAGE, TaskState, TaskStepKind},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,8 @@ pub struct NodeRecord {
     pub phase: Phase,
     pub task_state: Option<TaskState>,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_stage: Option<TaskStepKind>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -329,6 +331,11 @@ fn new_run(spec: &PlanSpec, number: u32, due_at_ms: i64) -> RunRecord {
                 phase: Phase::Pending,
                 task_state: None,
                 reason: None,
+                first_stage: Some(if node.follows.is_some() {
+                    FOLLOW_UP_STAGE
+                } else {
+                    FIRST_STAGE
+                }),
             })
             .collect(),
     }

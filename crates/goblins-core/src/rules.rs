@@ -714,6 +714,69 @@ pub(crate) async fn read_at(cwd: &Path, commit: &str) -> Result<Option<Vec<u8>>>
     ))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RuleCount {
+    pub id: String,
+    pub name: String,
+    pub count: u64,
+    pub previous_count: u64,
+}
+
+impl Rule {
+    pub fn allowed_count(&self) -> u64 {
+        match self {
+            Self::CountDown { counts, .. } => counts.values().sum(),
+            Self::ForbiddenText { .. } | Self::FixedFiles { .. } => 0,
+        }
+    }
+}
+
+pub async fn rule_counts(cwd: &Path) -> Result<Vec<RuleCount>> {
+    let head = git_read(
+        cwd,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        4096,
+    )
+    .await?;
+    if head.status != 0 {
+        return Ok(Vec::new());
+    }
+    let Some(current) = read_at(cwd, "HEAD").await? else {
+        return Ok(Vec::new());
+    };
+    let current = parse(&current)?;
+    let history = git_read(
+        cwd,
+        &["log", "-n", "2", "--format=%H", "HEAD", "--", RULES_PATH],
+        4096,
+    )
+    .await?
+    .checked()?;
+    let previous = match String::from_utf8(history)?.lines().nth(1) {
+        Some(commit) => match read_at(cwd, commit).await?.map(|bytes| parse(&bytes)) {
+            Some(Ok(previous)) => Some(previous),
+            Some(Err(_)) | None => None,
+        },
+        None => None,
+    };
+    Ok(current
+        .rules
+        .iter()
+        .map(|rule| {
+            let count = rule.allowed_count();
+            RuleCount {
+                id: rule.id().into(),
+                name: rule.name().into(),
+                count,
+                previous_count: previous
+                    .as_ref()
+                    .and_then(|previous| previous.rules.iter().find(|old| old.id() == rule.id()))
+                    .map_or(count, Rule::allowed_count),
+            }
+        })
+        .collect())
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Changes {
     pub paths: Vec<String>,
@@ -775,7 +838,7 @@ pub(crate) async fn changed_since(cwd: &Path, base: &str) -> Result<Changes> {
     .checked()?;
     for path in split_names(&untracked)? {
         let full = cwd.join(&path);
-        if !tokio::fs::symlink_metadata(&full).await?.is_symlink() {
+        if tokio::fs::symlink_metadata(&full).await?.is_file() {
             lines += count_lines(&tokio::fs::read(&full).await?);
         }
         paths.insert(path);
