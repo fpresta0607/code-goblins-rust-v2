@@ -212,7 +212,7 @@ fn fixture_agent(mode: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_sign_in_link_leaves_the_sandbox_only_as_an_https_address_for_the_owner() {
+async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_https() {
     let offered = "https://login.example.com/device?code=AVERY";
     let refused = [
         "file:///etc/passwd",
@@ -222,27 +222,12 @@ async fn a_sign_in_link_leaves_the_sandbox_only_as_an_https_address_for_the_owne
     ];
     let mut agent = fixture_agent("agent-auth");
     let links: Vec<&str> = refused.iter().copied().chain([offered]).collect();
-    agent["distribution"]["npx"]["env"] = json!({"FAKE_OPEN_LINKS": json!(links).to_string()});
+    agent["distribution"]["npx"]["env"] = json!({
+        "FAKE_OPEN_LINKS": json!(links).to_string(),
+        "FAKE_SIGN_IN_HOLD": "until-the-test-releases-it"
+    });
     let f = Fixture::new(json!([agent])).await;
     f.install("fixture-agent", "press-1").await;
-    let (_, before) = f
-        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
-        .await;
-
-    let (status, signed) = f
-        .call(
-            "POST",
-            "/v2/agents/fixture-agent/sign-in",
-            Some(json!({"operation_id": "press-2", "method_id": "login"})),
-        )
-        .await;
-    let (_, after) = f
-        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
-        .await;
-
-    assert_eq!(status, StatusCode::OK, "{signed}");
-    assert_eq!(before["link"], Value::Null);
-    assert_eq!(after["link"]["url"], offered);
     let home = f
         .root
         .path()
@@ -250,6 +235,52 @@ async fn a_sign_in_link_leaves_the_sandbox_only_as_an_https_address_for_the_owne
         .canonicalize()
         .unwrap()
         .join("agents/fixture-agent/home/default");
+    let made = std::process::Command::new("mkfifo")
+        .arg(home.join("auth-opened"))
+        .arg(home.join("auth-release"))
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let (_, before) = f
+        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
+        .await;
+
+    let post = f.call(
+        "POST",
+        "/v2/agents/fixture-agent/sign-in",
+        Some(json!({"operation_id": "press-2", "method_id": "login"})),
+    );
+    tokio::pin!(post);
+    let opened = home.join("auth-opened");
+    let mut holding = tokio::task::spawn_blocking(move || fs::read_to_string(opened));
+    tokio::select! {
+        ended = &mut post => {
+            fs::write(home.join("auth-opened"), "").unwrap();
+            panic!("the sign-in ended before the agent held it open: {ended:?}");
+        }
+        held = &mut holding => assert_eq!(held.unwrap().unwrap(), "opened\n"),
+    }
+    let (_, during) = f
+        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
+        .await;
+    let release = home.join("auth-release");
+    tokio::task::spawn_blocking(move || fs::write(release, "released"))
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, signed) = post.await;
+    let (_, after) = f
+        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{signed}");
+    assert_eq!(before["link"], Value::Null);
+    assert_eq!(during["link"]["url"], offered);
+    assert_eq!(after["link"], Value::Null);
     let opened: Vec<(String, i32)> =
         serde_json::from_slice(&fs::read(home.join("opened.json")).unwrap()).unwrap();
     for (link, code) in &opened {

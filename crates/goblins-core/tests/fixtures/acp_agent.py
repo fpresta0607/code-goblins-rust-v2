@@ -123,6 +123,9 @@ if mode.startswith('agent-'):
                 opened = [[link, subprocess.run(['xdg-open', link]).returncode]
                           for link in json.loads(os.environ.get('FAKE_OPEN_LINKS', '[]'))]
                 (state / 'opened.json').write_text(json.dumps(opened))
+                if 'FAKE_SIGN_IN_HOLD' in os.environ:
+                    Path('auth-opened').write_text('opened\n')
+                    Path('auth-release').read_text()
                 (state / 'signed-in').write_text('agent')
                 reply(request)
         elif method == 'session/new':

@@ -159,7 +159,11 @@ fn advertised<'a>(
 
 impl AgentService {
     pub async fn sign_in_link(&self, agent_id: &str) -> Result<Option<SignInLink>> {
-        safe_id(agent_id)?;
+        let is_signing_in = self.status(agent_id).await?.sign_in.is_some()
+            || self.agents_signing_in.lock().await.contains(agent_id);
+        if !is_signing_in {
+            return Ok(None);
+        }
         let file = self.directory.join(agent_id).join("links").join(LINK_FILE);
         let bytes = match crate::harness::read_private_bytes(&file, MAX_LINK + 128) {
             Ok(bytes) => bytes,
@@ -260,7 +264,13 @@ impl AgentService {
         match method.kind {
             SignInKind::Agent => {
                 let limit = self.config.sign_in_timeout;
-                let found = self.negotiate(&record, Some((&method.id, limit))).await?;
+                self.agents_signing_in
+                    .lock()
+                    .await
+                    .insert(agent_id.to_owned());
+                let found = self.negotiate(&record, Some((&method.id, limit))).await;
+                self.agents_signing_in.lock().await.remove(agent_id);
+                let found = found?;
                 let outcome = if found.state() == AgentState::Ready {
                     SignInOutcome::SignedIn
                 } else {
