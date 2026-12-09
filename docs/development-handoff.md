@@ -89,6 +89,12 @@ Neither fix round is merged, so nothing goes to `main` before they are.
 The release workflow change is merged as `31b4eeb`: `macos-sign` now decides `included` or `absent` before any signing and every later job checks that one output, a stable tag whose Mac certificate is not the company's publishes Windows and Linux alone, and the Mac entitlement is written in the workflow and read back exactly.
 Older lines of this document that say such a stable release is refused describe the workflow before that merge.
 It has never run and is under a security review, which starts from the worker's own list: where the fact that a stable release already carried the Mac comes from, the draft job running a repository script while it holds the release permission, and the four allowed combinations of pre-release, signer and Mac.
+Asked "When CI is green and the open security fix rounds are merged, may I merge pull request 43 into `main` with a merge commit without asking you again?", he answered "Yes, merge then".
+That is his word for that one merge under those two conditions; it names no tag and no release approval, which stay his by hand, and no later merge to `main`.
+The merge is a merge commit and never a squash, because a gate's evidence must sit on a commit reachable from `main` and the results recorded so far are on this branch's own commits.
+He also wrote "Make sure you're closing gates and contracts as they come, and that they're useful contracts, and that you're not wasting your time. I want everything completed as soon as everything is verified."
+A read-only audit of all 64 gates was started for that: it drafts the evidence line of every gate that can close once the branch is on `main` and names the acceptance sentences too vague to verify, with a rewording for him to accept or not.
+On the decision model he wrote "make sure that is released in V2 and it's easy control. Whether that's through settings or through the CEO or connected to OpenRouter, enabled through OpenRouter essentially, or Pi or whatever"; a design pass for it, one for the Redis context layer and one for mobile were started, none of which builds anything.
 Heavy builds in WSL now go through `wsl_build_slot.sh` in `C:\dev\.goblins-orchestrator`, a lock with two places that every worker and every merge check takes, so more than two engine workers can be active while no more than two builds run.
 
 State for whoever resumes, written on December 8 near 23:35 Central; it is newer than everything below it and supersedes it where they differ.
