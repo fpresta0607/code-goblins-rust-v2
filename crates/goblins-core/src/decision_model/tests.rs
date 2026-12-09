@@ -2201,8 +2201,9 @@ async fn a_card_names_each_projects_path() {
         .unwrap();
 
     assert!(
-        card.text
-            .contains("send briefs from Atlas (/work/atlas), Vault (/work/vault)"),
+        card.text.contains(
+            "send briefs from these projects:\n- Atlas (/work/atlas)\n- Vault (/work/vault)"
+        ),
         "{}",
         card.text
     );
@@ -2561,4 +2562,58 @@ async fn an_owner_message_older_than_the_upgrade_does_not_switch_it_on() {
 
     assert!(switched.is_err());
     assert!(!upgraded.settings().await.unwrap().enabled);
+}
+
+#[tokio::test]
+async fn a_card_expires_after_a_week_and_lists_clean_names_one_to_a_line() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    let on = fixture.turn_on(None).await;
+    let revision = on.revision;
+    let hidden_name = format!("Mirror{}gnp.exe\nInjected", '\u{202E}');
+    fixture
+        .store
+        .call(move |db, clock| {
+            let week_ago = clock.now_ms() - 8 * 86_400_000;
+            for index in 0..8 {
+                db.execute(
+                    "INSERT INTO decision_cards_v1(id,created_at_ms,settings_revision,digest,text,changes,state)
+                     VALUES(?1,?2,?3,'d','t','{\"project_ids\":[]}','pending')",
+                    params![format!("old-{index}"), week_ago, revision],
+                )?;
+            }
+            db.execute(
+                "INSERT INTO projects_v1(id,name,cwd,created_at_ms) VALUES('mirror',?1,'/work/mirror',0)",
+                [hidden_name],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let card = fixture
+        .service
+        .propose_card(CardChanges {
+            model_id: None,
+            daily_cap: Some(30),
+            project_ids: vec!["atlas".into(), "mirror".into()],
+        })
+        .await
+        .unwrap();
+    let shown: Vec<String> = fixture
+        .service
+        .cards()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|card| card.id)
+        .collect();
+
+    assert_eq!(shown, [card.id.clone()]);
+    assert!(
+        card.text.ends_with(
+            "make at most 30 calls in any 24 hours, send briefs from these projects:\n- Atlas (/work/atlas)\n- Mirrorgnp.exe Injected (/work/mirror)"
+        ),
+        "{}",
+        card.text
+    );
 }

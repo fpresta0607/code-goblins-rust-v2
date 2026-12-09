@@ -1,9 +1,11 @@
 use super::{
-    ChangedBy, DecisionService, EXPIRE_STALE_CARDS, Settings, read_ceiling, read_settings, stale,
+    CARD_LIFETIME_MS, ChangedBy, DecisionService, EXPIRE_STALE_CARDS, Settings, read_ceiling,
+    read_settings, stale,
 };
 use crate::{
     away::{AwayError, MAX_OWNER_WORDS_CHARS, Refusal, Switch, owners_newest_message, read_switch},
     projects::validate_id,
+    shows::visible,
     state::StateError,
 };
 use anyhow::{Context, Result, ensure};
@@ -239,7 +241,7 @@ impl DecisionService {
                         .ok_or_else(|| {
                             StateError::InvalidInput(format!("{id} is not a registered project"))
                         })?;
-                    projects.push(format!("{name} ({path})"));
+                    projects.push(format!("- {} ({})", visible(&name), visible(&path)));
                 }
                 Ok((projects, read_ceiling(db)?))
             })
@@ -254,14 +256,20 @@ impl DecisionService {
         if let Some(cap) = changes.daily_cap {
             parts.push(format!("make at most {cap} calls in any 24 hours"));
         }
-        parts.push(match projects.as_slice() {
-            [] => "send no project's briefs".to_owned(),
-            projects => format!("send briefs from {}", projects.join(", ")),
-        });
-        let text = format!(
-            "The CEO proposes that the decision model {}.",
-            parts.join(", ")
-        );
+        let text = if projects.is_empty() {
+            parts.push("send no project's briefs".to_owned());
+            format!(
+                "The CEO proposes that the decision model {}.",
+                parts.join(", ")
+            )
+        } else {
+            parts.push("send briefs from these projects:".to_owned());
+            format!(
+                "The CEO proposes that the decision model {}\n{}",
+                parts.join(", "),
+                projects.join("\n")
+            )
+        };
         let revision = settings.revision;
         let digest = digest_of(revision, &changes, &text)?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -280,7 +288,10 @@ impl DecisionService {
                     return Err(stale(revision));
                 }
                 let now = clock.now_ms();
-                tx.execute(EXPIRE_STALE_CARDS, [now])?;
+                tx.execute(
+                    EXPIRE_STALE_CARDS,
+                    params![now, now.saturating_sub(CARD_LIFETIME_MS)],
+                )?;
                 let pending: i64 = tx.query_row(
                     "SELECT count(*) FROM decision_cards_v1 WHERE state='pending'",
                     [],
@@ -312,14 +323,15 @@ impl DecisionService {
     pub async fn cards(&self) -> Result<Vec<Card>> {
         Ok(self
             .store
-            .call(|db, _| {
+            .call(|db, clock| {
                 let mut statement = db.prepare(
                     "SELECT id,created_at_ms,digest,text,changes FROM decision_cards_v1
-                     WHERE state='pending' AND settings_revision=(SELECT revision FROM decision_settings_v1 WHERE id=1)
+                     WHERE state='pending' AND created_at_ms>=?1
+                       AND settings_revision=(SELECT revision FROM decision_settings_v1 WHERE id=1)
                      ORDER BY created_at_ms,id",
                 )?;
                 let rows = statement
-                    .query_map([], |row| {
+                    .query_map([clock.now_ms().saturating_sub(CARD_LIFETIME_MS)], |row| {
                         Ok((
                             row.get::<_, String>(0)?,
                             row.get::<_, i64>(1)?,
