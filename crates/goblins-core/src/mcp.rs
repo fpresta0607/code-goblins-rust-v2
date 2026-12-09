@@ -209,6 +209,9 @@ impl McpService {
             Ok(Ok(result)) => {
                 let mut value = serde_json::to_value(result)?;
                 redact_value(&mut value, &connection.secrets);
+                crate::pictures::PictureStore::new(self.store.clone(), self.projects.state_dir())
+                    .lift(&stored.record.project_id, &mut value)
+                    .await;
                 if serde_json::to_vec(&value)?.len() > MAX_RESULT {
                     stored.record.state = "uncertain".into();
                     stored.record.error=Some("tool responded, but its result exceeded the configured limit; do not replay automatically".into());

@@ -87,6 +87,7 @@ pub struct BridgeService {
     ceo_wake: crate::ceo_wake::CeoWake,
     away: Away,
     shows: crate::shows::ShowsService,
+    pictures: crate::pictures::PictureStore,
     orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
     tasks: std::sync::Mutex<std::sync::Weak<TaskService>>,
     root: PathBuf,
@@ -119,12 +120,14 @@ impl BridgeService {
         let ceo_wake = crate::ceo_wake::CeoWake::open(store.clone()).await?;
         let away = Away::open(store.clone()).await?;
         let shows = crate::shows::ShowsService::new(store.clone(), projects.clone());
+        let pictures = crate::pictures::PictureStore::new(store.clone(), state_dir);
         let service = Arc::new(Self {
             questions,
             task_messages,
             ceo_wake,
             away,
             shows,
+            pictures,
             orchestration: std::sync::OnceLock::new(),
             tasks: std::sync::Mutex::new(std::sync::Weak::new()),
             store,
@@ -917,20 +920,22 @@ impl BridgeService {
                     !scope.read_only && scope.server_ids.contains(&a.server_id),
                     "server is outside this chat's tool scope"
                 );
-                Ok(serde_json::to_value(
-                    self.mcp
-                        .call(
-                            &a.server_id,
-                            &a.tool,
-                            McpCallRequest {
-                                project_id: scope.project_id.clone(),
-                                operation_id: a.operation_id,
-                                arguments: a.arguments,
-                                approved: false,
-                            },
-                        )
-                        .await?,
-                )?)
+                let record = self
+                    .mcp
+                    .call(
+                        &a.server_id,
+                        &a.tool,
+                        McpCallRequest {
+                            project_id: scope.project_id.clone(),
+                            operation_id: a.operation_id,
+                            arguments: a.arguments,
+                            approved: false,
+                        },
+                    )
+                    .await?;
+                self.pictures
+                    .reply(&scope.project_id, serde_json::to_value(record)?)
+                    .await
             }
             "goblins_operation_status" => {
                 #[derive(Deserialize)]
@@ -963,18 +968,20 @@ impl BridgeService {
                     !scope.read_only && scope.browser_ids.contains(&a.profile_id),
                     "browser is outside this chat's tool scope"
                 );
-                Ok(serde_json::to_value(
-                    self.mcp
-                        .browser_action(
-                            &a.profile_id,
-                            &scope.project_id,
-                            &a.operation_id,
-                            &a.action,
-                            a.url.as_deref(),
-                            false,
-                        )
-                        .await?,
-                )?)
+                let record = self
+                    .mcp
+                    .browser_action(
+                        &a.profile_id,
+                        &scope.project_id,
+                        &a.operation_id,
+                        &a.action,
+                        a.url.as_deref(),
+                        false,
+                    )
+                    .await?;
+                self.pictures
+                    .reply(&scope.project_id, serde_json::to_value(record)?)
+                    .await
             }
             _ => anyhow::bail!("unknown Goblins tool"),
         }
@@ -1323,7 +1330,7 @@ impl ServerHandler for LocalBridge {
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, McpError> {
         let result = match self.request(request).await {
-            Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
+            Ok(value) => crate::pictures::tool_result(value),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
         };
         Ok(result.into())

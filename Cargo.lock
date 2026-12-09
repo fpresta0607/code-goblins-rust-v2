@@ -1136,6 +1136,7 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "axum",
+ "base64 0.22.1",
  "clap",
  "futures-util",
  "goblins-core",
