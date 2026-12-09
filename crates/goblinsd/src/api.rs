@@ -1348,25 +1348,43 @@ async fn launch_code(State(c): State<Control>) -> ApiResult<Json<Value>> {
 #[serde(deny_unknown_fields)]
 struct ProofRequest {
     nonce: String,
+    code_sha256: String,
 }
 async fn engine_proof(
     State(c): State<Control>,
     Json(r): Json<ProofRequest>,
-) -> ApiResult<Json<Value>> {
-    if r.nonce.len() != 64
-        || !r
-            .nonce
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+) -> ApiResult<Response> {
+    let is_hex = |value: &str| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if !is_hex(&r.nonce) || !is_hex(&r.code_sha256) {
         return Err(anyhow::anyhow!(
-            "an engine proof needs a nonce of 64 lowercase hex characters"
+            "an engine proof needs a nonce and a code digest of 64 lowercase hex characters each"
         )
         .into());
     }
+    let held = hex::decode(&r.code_sha256).context("the code digest is not hex")?;
+    if !c.app.launch_codes.holds(&held).await {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"engine proof refused"})),
+        )
+            .into_response());
+    }
+    let address = format!("http://{}", c.connection.address);
     let key = hmac::Key::new(hmac::HMAC_SHA256, c.connection.instance.as_bytes());
-    let proof = hmac::sign(&key, &[ENGINE_PROOF_CONTEXT, r.nonce.as_bytes()].concat());
-    Ok(Json(json!({"proof":hex::encode(proof.as_ref())})))
+    let signed = [
+        ENGINE_PROOF_CONTEXT,
+        r.nonce.as_bytes(),
+        r.code_sha256.as_bytes(),
+        address.as_bytes(),
+    ]
+    .concat();
+    let proof = hmac::sign(&key, &signed);
+    Ok(Json(json!({"proof":hex::encode(proof.as_ref())})).into_response())
 }
 
 #[derive(Deserialize)]

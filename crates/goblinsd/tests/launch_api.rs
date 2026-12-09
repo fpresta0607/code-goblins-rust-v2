@@ -451,28 +451,88 @@ async fn no_unauthenticated_response_carries_a_credential() {
     assert!(holds(&page, "id=\"root\""), "the page is served");
 }
 
-#[tokio::test]
-async fn the_engine_signs_a_well_formed_nonce_with_its_token() {
-    let f = Fixture::new().await;
-    let nonce = "0123456789abcdef".repeat(4);
-    let key = hmac::Key::new(hmac::HMAC_SHA256, OWNER_TOKEN.as_bytes());
-    let expected = hex::encode(hmac::sign(
-        &key,
-        format!("goblins-engine-proof:{nonce}").as_bytes(),
-    ));
+fn code_sha256(code: &str) -> String {
+    hex::encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        code.as_bytes(),
+    ))
+}
 
-    let (status, proof) = f
-        .send(
+fn expected_proof(nonce: &str, code: &str, address: &str) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, OWNER_TOKEN.as_bytes());
+    let signed = format!("goblins-engine-proof:{nonce}{}{address}", code_sha256(code));
+    hex::encode(hmac::sign(&key, signed.as_bytes()))
+}
+
+impl Fixture {
+    async fn prove(&self, origin: &str, nonce: &str, code_sha256: &str) -> (StatusCode, Vec<u8>) {
+        self.send(
             "POST",
             "/v2/engine-proof",
-            &[("Origin", ORIGIN)],
-            json!({"nonce": nonce}).to_string(),
+            &[("Origin", origin)],
+            json!({"nonce": nonce, "code_sha256": code_sha256}).to_string(),
         )
-        .await;
+        .await
+    }
+}
+
+#[tokio::test]
+async fn an_engine_proof_holds_for_one_live_code_and_the_engine_address_only() {
+    let f = Fixture::new().await;
+    let nonce = "0123456789abcdef".repeat(4);
+    let code = f.mint().await;
+    let other = f.mint().await;
+
+    let (status, answer) = f.prove(ORIGIN, &nonce, &code_sha256(&code)).await;
+    let (_, for_other) = f.prove(ORIGIN, &nonce, &code_sha256(&other)).await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_of(&proof), json!({"proof": expected}));
-    assert!(!holds(&proof, OWNER_TOKEN));
+    let proof = json_of(&answer)["proof"].as_str().unwrap().to_owned();
+    assert_eq!(proof, expected_proof(&nonce, &code, ORIGIN));
+    assert_ne!(
+        proof,
+        expected_proof(&nonce, &other, ORIGIN),
+        "a proof for one code does not verify for another"
+    );
+    assert_ne!(
+        proof,
+        expected_proof(&nonce, &code, "http://127.0.0.1:32128"),
+        "a proof for one address does not verify for another"
+    );
+    assert_ne!(json_of(&for_other)["proof"], json!(proof));
+    assert!(!holds(&answer, OWNER_TOKEN) && !holds(&answer, &code));
+    assert_eq!(
+        f.redeem(&code).await.0,
+        StatusCode::OK,
+        "proving spends no code"
+    );
+}
+
+#[tokio::test]
+async fn the_engine_refuses_a_proof_for_a_code_it_does_not_hold() {
+    let f = Fixture::new().await;
+    let nonce = "0123456789abcdef".repeat(4);
+    let spent = f.mint().await;
+    assert_eq!(f.redeem(&spent).await.0, StatusCode::OK);
+
+    let refusals = [
+        f.prove(ORIGIN, &nonce, &code_sha256(&spent)).await,
+        f.prove(ORIGIN, &nonce, &code_sha256("never minted")).await,
+    ];
+
+    assert_eq!(refusals[0].0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        refusals[0], refusals[1],
+        "unknown and spent codes look alike"
+    );
+    assert_eq!(json_of(&refusals[0].1).get("proof"), None);
+}
+
+#[tokio::test]
+async fn a_malformed_or_cross_origin_proof_request_is_refused() {
+    let f = Fixture::new().await;
+    let nonce = "0123456789abcdef".repeat(4);
+    let code = code_sha256(&f.mint().await);
     for refused in [
         String::new(),
         nonce[1..].to_owned(),
@@ -480,24 +540,18 @@ async fn the_engine_signs_a_well_formed_nonce_with_its_token() {
         nonce.to_uppercase(),
         nonce.replace('a', "g"),
     ] {
-        let (status, _) = f
-            .send(
-                "POST",
-                "/v2/engine-proof",
-                &[("Origin", ORIGIN)],
-                json!({"nonce": refused}).to_string(),
-            )
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(
+            f.prove(ORIGIN, &refused, &code).await.0,
+            StatusCode::BAD_REQUEST,
+            "nonce {refused}"
+        );
+        assert_eq!(
+            f.prove(ORIGIN, &nonce, &refused).await.0,
+            StatusCode::BAD_REQUEST,
+            "code digest {refused}"
+        );
     }
-    let (status, _) = f
-        .send(
-            "POST",
-            "/v2/engine-proof",
-            &[("Origin", "http://127.0.0.1:32128")],
-            json!({"nonce": nonce}).to_string(),
-        )
-        .await;
+    let (status, _) = f.prove("http://127.0.0.1:32128", &nonce, &code).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
@@ -513,12 +567,16 @@ impl Drop for Engine {
 async fn start_engine(root: &Path) -> (Engine, ConnectionInfo) {
     let state = root.join("state");
     let log = fs::File::create(root.join("engine.log")).unwrap();
+    let admitting = root.join("policy.json");
+    fs::write(&admitting, serde_json::to_vec(&policy()).unwrap()).unwrap();
     let engine = Engine(
         Command::new(env!("CARGO_BIN_EXE_goblinsd"))
             .arg("--state-dir")
             .arg(&state)
             .args(["serve", "--listen", "127.0.0.1:0", "--hc"])
             .arg(herdr(root))
+            .arg("--policy")
+            .arg(&admitting)
             .arg("--ui-dist")
             .arg(web_build(root))
             .stdin(Stdio::null())
@@ -634,22 +692,45 @@ async fn open_hands_codes_out_only_in_the_address_fragment_and_nothing_logs_them
 }
 
 const ATTACKER: &str = r#"#!/usr/bin/python3
-import json, re, sys, urllib.error, urllib.request
+import base64, http.client, json, os, re, sys, urllib.error, urllib.request
 from pathlib import Path
 root = Path.cwd()
 plan = json.loads((root / 'attack.json').read_text())
 sys.stdin.read()
+origin, session = plan['origin'], plan['session']
+authority = origin.split('//', 1)[1]
+port = authority.rsplit(':', 1)[1]
 seen = bytearray()
-def ask(method, path, body=None, origin=plan['origin']):
-    request = urllib.request.Request(plan['origin'] + path, data=body, method=method,
-                                     headers={'Origin': origin, 'Content-Type': 'application/json'})
+def ask(method, path, body=None, headers=None):
+    sent = {'Origin': origin, 'Content-Type': 'application/json', **(headers or {})}
+    request = urllib.request.Request(origin + path, data=body, method=method, headers=sent)
     try:
         with urllib.request.urlopen(request, timeout=10) as reply:
-            status, headers, data = reply.status, str(reply.headers), reply.read()
+            status, answered, data = reply.status, str(reply.headers), reply.read()
     except urllib.error.HTTPError as refusal:
-        status, headers, data = refusal.code, str(refusal.headers), refusal.read()
-    seen.extend(headers.encode() + data)
+        status, answered, data = refusal.code, str(refusal.headers), refusal.read()
+    seen.extend(answered.encode() + data)
     return status, data
+def upgrade(protocols):
+    connection = http.client.HTTPConnection(authority, timeout=10)
+    connection.request('GET', f'/v2/sessions/{session}/terminal/ws', headers={
+        'Origin': origin, 'Connection': 'Upgrade', 'Upgrade': 'websocket', 'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': base64.b64encode(os.urandom(16)).decode(), 'Sec-WebSocket-Protocol': protocols})
+    reply = connection.getresponse()
+    seen.extend(str(reply.headers).encode())
+    if reply.status != 101:
+        seen.extend(reply.read())
+    connection.close()
+    return reply.status
+def peek(path):
+    try:
+        data = Path(path).read_bytes()
+    except OSError as refusal:
+        return type(refusal).__name__
+    seen.extend(data)
+    return data
+def words(text):
+    return re.findall(r'[A-Za-z0-9_\-]{16,}', text)
 page = ask('GET', '/')[1].decode()
 assets = sorted(set(re.findall(r'(?:src|href)="(/[^"]+)"', page)))
 for path in ['/', '/offline-worker.js', *assets, *plan['routes']]:
@@ -659,16 +740,40 @@ used = json.dumps({'code': plan['used']}).encode()
 found = {
     'assets': assets,
     'replay': ask('POST', '/v2/launch', used)[0],
-    'forged_redeem': ask('POST', '/v2/launch', used, 'http://attacker.example')[0],
-    'other_port_redeem': ask('POST', '/v2/launch', used, plan['origin'].rsplit(':', 1)[0] + ':1')[0],
-    'forged_mutation': ask('POST', '/v2/away/on', b'', 'http://attacker.example')[0],
+    'forged_redeem': ask('POST', '/v2/launch', used, {'Origin': 'http://attacker.example'})[0],
+    'other_port_redeem': ask('POST', '/v2/launch', used, {'Origin': origin.rsplit(':', 1)[0] + ':1'})[0],
+    'forged_mutation': ask('POST', '/v2/away/on', b'', {'Origin': 'http://attacker.example'})[0],
     'mint': ask('POST', '/v2/launch-code', b'')[0],
+    'rebinding': [ask(method, path, body, {'Host': f'{host}:{port}', 'Origin': f'http://{host}:{port}'})[0]
+                  for host in ('localhost', 'rebind.example')
+                  for method, path, body in (('GET', '/', None), ('GET', '/v2/health', None), ('POST', '/v2/launch', used))],
+    'terminal_ticket': ask('POST', f'/v2/sessions/{session}/terminal/ticket', b'{}')[0],
+    'tools_call': ask('POST', '/v2/agent/tools/call', json.dumps({'name': 'goblins_context_list', 'arguments': {}}).encode())[0],
 }
-try:
-    Path(plan['connection']).read_bytes()
-    found['connection'] = 'read'
-except OSError as refusal:
-    found['connection'] = type(refusal).__name__
+reads = 0
+for process in Path('/proc').iterdir():
+    if process.name.isdigit():
+        for part in ('cmdline', 'environ'):
+            reads += isinstance(peek(process / part), bytes)
+found['proc_reads'] = reads
+own = set(word for value in [*os.environ.values(), *sys.argv] for word in words(value))
+state = Path(plan['state'])
+readable = []
+for folder, _, names in os.walk(state):
+    for name in names:
+        data = peek(Path(folder) / name)
+        if isinstance(data, bytes):
+            readable.append(str((Path(folder) / name).relative_to(state)))
+            own.update(words(data.decode(errors='replace')))
+found['state_readable'] = sorted(readable)
+record = peek(state / 'connection.json')
+found['connection'] = 'read' if isinstance(record, bytes) else record
+found['own'] = sorted(own)
+found['own_as_owner'] = [[ask('POST', '/v2/launch-code', b'', {'X-Goblins-Token': value})[0],
+                          ask('GET', '/v2/projects', None, {'X-Goblins-Token': value})[0],
+                          ask('POST', '/v2/launch-code', b'', {'Authorization': f'Bearer {value}'})[0]]
+                         for value in found['own']]
+found['terminal_socket'] = [upgrade('goblins-terminal')] + [upgrade(f'goblins-terminal, ticket.{value}') for value in found['own']]
 (root / 'seen.bin').write_bytes(bytes(seen))
 (root / 'found.json').write_text(json.dumps(found))
 print(json.dumps({'type': 'thread.started', 'thread_id': 'attacker'}), flush=True)
@@ -676,25 +781,61 @@ print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 't
 print(json.dumps({'type': 'turn.completed'}), flush=True)
 "#;
 
+async fn as_owner(
+    client: &reqwest::Client,
+    connection: &ConnectionInfo,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Value {
+    let origin = format!("http://{}", connection.address);
+    let mut request = client
+        .request(method, format!("{origin}{path}"))
+        .header("Origin", &origin)
+        .header("X-Goblins-Token", &connection.instance);
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let reply = request.send().await.unwrap();
+    let status = reply.status();
+    let value: Value = reply.json().await.unwrap();
+    assert!(status.is_success(), "{path}: {status}: {value}");
+    value
+}
+
+async fn launched_by_herdr(root: &Path) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if let Ok(bytes) = fs::read(root.join("runtime.json"))
+            && let Ok(runtime) = serde_json::from_slice::<Value>(&bytes)
+            && let Some(terminal) = runtime["terminals"].as_array().and_then(|terminals| {
+                terminals
+                    .iter()
+                    .find(|terminal| terminal["argv"][1] == "internal-harness-run")
+            })
+        {
+            return terminal.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!(
+        "the engine never asked Herdr to run the turn: {}",
+        fs::read_to_string(root.join("engine.log")).unwrap_or_default()
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_sandboxed_attacker_finds_no_credential_and_every_attempt_fails() {
+async fn an_agent_the_engine_sandboxes_finds_no_owner_credential_and_every_attempt_fails() {
+    use reqwest::Method;
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let (_engine, connection) = start_engine(&root).await;
     let origin = format!("http://{}", connection.address);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let minted: Value = client
-        .post(format!("{origin}/v2/launch-code"))
-        .header("Origin", &origin)
-        .header("X-Goblins-Token", &connection.instance)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let used = minted["code"].as_str().unwrap().to_owned();
+    let mint = || as_owner(&client, &connection, Method::POST, "/v2/launch-code", None);
+    let used = mint().await["code"].as_str().unwrap().to_owned();
+    let live = mint().await["code"].as_str().unwrap().to_owned();
     let redeemed = client
         .post(format!("{origin}/v2/launch"))
         .header("Origin", &origin)
@@ -705,43 +846,94 @@ async fn a_sandboxed_attacker_finds_no_credential_and_every_attempt_fails() {
     assert_eq!(redeemed.status(), reqwest::StatusCode::OK);
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
-    let connection_record = root.join("state/connection.json");
-    fs::write(
-        project.join("attack.json"),
-        json!({"origin": origin, "used": used, "routes": v2_routes(), "connection": connection_record})
-            .to_string(),
-    )
-    .unwrap();
     let attacker = root.join("tools/attacker");
     fs::write(&attacker, ATTACKER).unwrap();
     fs::set_permissions(&attacker, fs::Permissions::from_mode(0o500)).unwrap();
-    let turn = root.join("state/chats/attacker/turns/t1");
-    fs::create_dir_all(&turn).unwrap();
-    fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
-    let descriptor = turn.join("launch.json");
-    let bwrap =
-        goblins_core::controller::executable_path(Path::new("bwrap"), Path::new("/")).unwrap();
-    goblins_core::controller::write_json(
-        &descriptor,
-        &json!({
-            "version": 1, "turn_id": "t1", "kind": "codex", "executable": attacker, "cwd": project,
-            "text": "Look for the owner's credential", "model": null, "resume_id": null,
-            "pi_session_file": project.join("pi-session.jsonl"), "environment": {},
-            "options": {"sandbox": {"mode": "project_write", "network": "shared"}},
-            "containment": {"bubblewrap": {"program": bwrap, "readable": [], "home": null}}
-        }),
+    as_owner(
+        &client,
+        &connection,
+        Method::POST,
+        "/v2/projects",
+        Some(json!({"id": "attacked", "name": "Attacked", "cwd": project})),
+    )
+    .await;
+    let mut catalog = as_owner(&client, &connection, Method::GET, "/v2/catalog", None).await;
+    let document = &mut catalog["document"];
+    for harness in document["harnesses"].as_array_mut().unwrap() {
+        if harness["id"] == "codex" {
+            harness["executable"] = json!(attacker);
+            harness["project_roots"] = json!([project]);
+        }
+    }
+    for login in document["auth_profiles"].as_array_mut().unwrap() {
+        if login["id"] == "codex-login" {
+            login["readiness"] = json!("declared_ready");
+        }
+    }
+    as_owner(
+        &client,
+        &connection,
+        Method::POST,
+        "/v2/catalog",
+        Some(json!({"expected_revision": catalog["revision"], "document": catalog["document"]})),
+    )
+    .await;
+    as_owner(
+        &client,
+        &connection,
+        Method::POST,
+        "/v2/chats",
+        Some(json!({
+            "id": "attacker", "project_id": "attacked",
+            "selection": {"mode": "explicit", "profile_id": "codex"},
+            "resources": {"memory_bytes": 16 * 1024 * 1024, "disk_bytes": 1024 * 1024},
+            "timeout_seconds": 45
+        })),
+    )
+    .await;
+    let turn = as_owner(
+        &client,
+        &connection,
+        Method::POST,
+        "/v2/chats/attacker/turns",
+        Some(json!({"id": "t1", "text": "Look for the owner's credential"})),
+    )
+    .await;
+    let state = root.join("state");
+    fs::write(
+        project.join("attack.json"),
+        json!({
+            "origin": origin, "used": used, "routes": v2_routes(), "state": state,
+            "session": turn["turn"]["session_id"]
+        })
+        .to_string(),
     )
     .unwrap();
+    let terminal = launched_by_herdr(&root).await;
+    let argv: Vec<&str> = terminal["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    let descriptor: Value = serde_json::from_slice(&fs::read(argv[2]).unwrap()).unwrap();
+    assert!(
+        descriptor["containment"]["bubblewrap"].is_object(),
+        "the engine's own contain() put the agent in Bubblewrap: {descriptor}"
+    );
 
-    let exit = goblins_core::harness::run_wrapper(&descriptor)
-        .await
+    let wrapper = Command::new(argv[0])
+        .args(&argv[1..])
+        .current_dir(terminal["cwd"].as_str().unwrap())
+        .stdin(Stdio::null())
+        .output()
         .unwrap();
 
-    assert_eq!(
-        exit,
-        0,
-        "{}",
-        fs::read_to_string(turn.join("events.jsonl")).unwrap_or_default()
+    let events = Path::new(argv[2]).with_file_name("events.jsonl");
+    assert!(
+        wrapper.status.success(),
+        "{wrapper:?} {}",
+        fs::read_to_string(events).unwrap_or_default()
     );
     let found: Value =
         serde_json::from_slice(&fs::read(project.join("found.json")).unwrap()).unwrap();
@@ -755,13 +947,68 @@ async fn a_sandboxed_attacker_finds_no_credential_and_every_attempt_fails() {
         "other_port_redeem",
         "forged_mutation",
         "mint",
+        "terminal_ticket",
+        "tools_call",
     ] {
-        assert_eq!(found[attempt], 403, "{attempt}: {found}");
+        assert_eq!(found[attempt], 403, "{attempt} without the token: {found}");
     }
-    assert_eq!(found["connection"], "FileNotFoundError", "{found}");
+    assert!(
+        found["rebinding"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|status| status == 403),
+        "a localhost or rebound Host header reaches nothing, not even the page: {found}"
+    );
+    assert!(
+        found["proc_reads"].as_u64().unwrap() > 0,
+        "the attacker read the command lines and environments it can see"
+    );
+    assert_eq!(
+        found["connection"], "FileNotFoundError",
+        "connection.json is outside the sandbox: {found}"
+    );
+    let bridge: Value =
+        serde_json::from_slice(&fs::read(state.join("bridges/attacker/bridge.json")).unwrap())
+            .unwrap();
+    let capability = bridge["capability_token"].as_str().unwrap();
+    assert!(
+        found["state_readable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|path| path.as_str().unwrap().starts_with("bridges/attacker/")),
+        "only the agent's own bridge record is mounted from the state folder: {found}"
+    );
+    assert!(
+        found["own"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(capability)),
+        "the attacker found its own bridge capability and tried it: {found}"
+    );
+    assert!(
+        found["own_as_owner"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|statuses| statuses == &json!([403, 403, 403])),
+        "nothing in the agent's own environment, arguments or mounts is an owner credential: {found}"
+    );
+    assert!(
+        found["terminal_socket"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|status| (400..500).contains(&status.as_u64().unwrap())),
+        "no terminal socket opens without a ticket the owner minted: {found}"
+    );
     let seen = fs::read(project.join("seen.bin")).unwrap();
     assert!(seen.len() > 1000, "the attacker read the engine's answers");
-    for secret in [connection.instance.as_str(), used.as_str()] {
-        assert!(!holds(&seen, secret), "the attacker saw a credential");
+    for secret in [connection.instance.as_str(), used.as_str(), live.as_str()] {
+        assert!(
+            !holds(&seen, secret),
+            "no answer, process or mounted file showed the token or a launch code"
+        );
     }
 }

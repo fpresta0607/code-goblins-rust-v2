@@ -52,7 +52,8 @@ Its state is in `~/.local/state/goblins-v2` and its output goes to the private `
 The shell opens Home only after the controller answers on the Windows side of the forwarded loopback address, and says so when WSL does not forward it.
 The controller's instance token stays inside Ubuntu.
 The engine's own client authenticates there with the private connection record, and only the address, the counts of running and queued jobs, a single-use launch code and a signature reach Windows.
-Before it opens Home the shell sends a random nonce to the host script, which signs it inside Ubuntu with the token, and asks the program on the forwarded port to sign the same nonce; Home opens only when the two signatures match, so a program that took the port first is shown as a problem and never handed the code.
+Before it opens Home the shell sends a random nonce and the address it will open to the host script, which mints the launch code and signs the nonce, the code's SHA-256 and that address inside Ubuntu with the token.
+The shell then asks the program on the forwarded port to sign the same nonce and code digest, which the engine does only for a code it currently holds and only for its own address, and asks once more as the last step before opening; Home opens only when every signature matches, so a program that took the port is shown as a problem and never handed the code.
 Home opens with the launch code in the address fragment, and the page redeems it for the token, which stays in that page's session storage.
 On Linux and macOS the shell reads the record itself, checks the token against the engine and mints the code the same way.
 When the page has no session, Try again asks the shell for a new code.
