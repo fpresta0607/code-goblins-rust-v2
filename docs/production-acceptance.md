@@ -121,7 +121,7 @@ No independent cloud spend, credentials or subscription entitlements are inferre
   Paid reference connectors such as Mobbin and 21st are optional: when one is missing the stage uses the free sources and tells the owner in one line what the connector would add.
 - [ ] A05 AFK toggle, authority boundaries and return reports.
 - [ ] A06 Scheduled asks, missed-run recovery and recurring work.
-- [ ] A07 Pause, resume, switch, steer and recover agents without losing work.
+- [ ] A07 Pause, resume and recover a task without losing work, and move a stalled task to another agent in the same worktree.
 - [ ] A08 Root-issue detection, escalation and progress monitoring.
 
 Acceptance: three registered projects, one builder slot, a blocked owner question and another eligible task.
@@ -154,7 +154,7 @@ Turning Away off saves the return report before the switch flips: what finished,
 A change arrives at the CEO as a request through the owner's API, which it confirms with the owner in their conversation before acting, and the report also lists everything done through the owner's API while Away was on.
 A switch state that cannot be read is an error, never off: nothing is decided or landed until the owner resets it.
 Preserve V1 directives, delivery posture and nondestructive cleanup.
-A root issue is filed as an issue on the project's host under a stable fingerprint, so a second machine finds the existing issue and does not file another.
+A root issue is a failure that recurs in two quests of one project: it is filed once as an issue on the project's host under a stable fingerprint, so a second machine finds the existing issue and adds to it instead of filing another.
 Each goblin gets a stable generated name, shown with its quest, its repository and its harness.
 A stage marked to loop repeats in a fresh session until the engine's own run of the checks passes, and stops at its pass, token or time limit, after three failed passes in a row, or on a pass that changed nothing; its card says "checks passed", never "verified".
 The CEO and the Usage tile read stalls, slow turns, tool error rates and cost from the turn record, never from the screen.
@@ -166,7 +166,7 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 - [ ] B03 Existing provider sessions continue over ACP, with no second driver.
 - [ ] B04 Isolated subscription accounts and guided login.
 - [ ] B05 Real quota monitoring and account allowance floors.
-- [ ] B06 Complete V1 smart-routing classifications.
+- [ ] B06 V1's eleven task classes in routing: scout, mechanical, implementation, architecture, review, verification, debug, migration, deployment, security and rescue.
 - [ ] B07 JEV classification, triage, evaluation and bounded spending.
 - [ ] B08 Model and reasoning-effort selection.
 - [ ] B09 Persistent permission requests, approval and cancellation.
@@ -230,6 +230,7 @@ A stage's card shows what the stage needs against the model it was routed to.
   An uncertain invocation blocks dispatch.
   A failed or cancelled invocation requires a fresh owner resume decision.
   Never simulate live steer by injecting arbitrary text into a terminal.
+  Send now is offered only for an agent that advertises input during a turn over ACP; for any other agent the message queues and the composer says so.
 - [ ] C08 Bash, shell and PowerShell execution with explicit authorization.
 - [ ] C09 Persistent drafts and conversation search.
 
@@ -251,7 +252,7 @@ V1 chat parity: tool calls as rows with the tool's logo and edit diffs, thinking
 ### D. Memory and shared context
 
 - [ ] D01 Import V1 rulings, memory files and startup catalog.
-- [ ] D02 Warm/cold retrieval with exact source provenance.
+- [ ] D02 Retrieval with exact source provenance: every hit carries its project, path, commit and line range, and a query returns the same hits from Redis and from SQLite.
 - [ ] D03 Redis 8 HNSW vector index and shared cache.
 - [ ] D04 Local embedding provider with configurable model.
 - [ ] D05 Project, revision and embedding-model isolation.
@@ -265,7 +266,7 @@ Preserve original ruling bytes, project boundaries, retention and expiry, and pi
 Return only current authorized durable records.
 Project notes can be kept in an opt-in folder of the repository, so they travel between machines with Git.
 A note an agent wrote is marked as such, the number of notes per project is capped, and the owner is told when the prompt budget dropped any.
-Verify semantic recall and latency against a labeled corpus, with no external calls by default.
+Verify semantic recall and latency against a labeled corpus committed with the tests, with no external calls by default: the recall at ten and the slowest tenth of response times are recorded with the corpus at its first measured run, and a later run fails when recall falls below that record or latency rises above it.
 Test cache miss, stale revision, changed embedding dimension, eviction, Redis down, poisoning and cross-project isolation.
 Test temporal state rollback, baseline and replay, same-project and portfolio observation boundaries, archive invalidation, and source-revision validation.
 Require live Redis 8 and multi-client latency and throughput qualification separately from inert cache fixtures.
@@ -280,13 +281,13 @@ Test single-machine operation without Redis.
 - [ ] E01 Tauri native shell and system tray.
 - [ ] E02 Tiles that split, resize, maximize and swap by dragging.
   One Crew tile shows every goblin as a square, so twenty at once can be watched together, and a square opens that goblin's tile.
-- [ ] E03 Mobbin-informed component and layout review.
+- [ ] E03 A recorded review of every tile and card kind against the reference screens `DESIGN.md` names, each finding fixed or waived by the owner.
 - [ ] E05 Editable Git diffs and inline review.
 - [ ] E07 Browser tile: a live preview of a local site and the goblin's live browser with take control.
 - [ ] E08 Native Command Center component annotations and agent feedback.
   A plan review card takes notes on a phrase, a part of a diagram and a point on a picture, typed or dictated, and returns them to the goblin that asked.
 - [ ] E09 Image display and generated artifacts.
-  Pictures, charts, tables and files a goblin produces render in the stream and open in a tile, in both themes.
+  Pictures, charts, tables and files a goblin produces open in their own tile, in both themes; drawing them in the stream is C03.
   Image editing stays after 2.0.
 - [ ] E10 Original Goblin art, light and dark themes, and reduced-motion support.
 - [ ] E11 Onboarding, alerts, settings and What's New.
@@ -346,7 +347,7 @@ Regenerable data is kept under a limit the owner can change and is cleared oldes
 - [ ] G04 Independent review and bounded repair.
 - [x] G05 Evidence-based test and gate receipts.
 - [ ] G06 Merge trains and explicit delivery authority.
-- [ ] G09 Safe cleanup, disk management and retained unlanded work.
+- [ ] G09 Safe cleanup and disk limits: the limit on regenerable data and the storage view described under F, with unlanded work left to F05.
 
 Acceptance: exercise V1 delivery modes with sensitive changes forcing stronger review, gate queues across projects, blocked verification, repairs, merge hold, merge train and exact-head merge authorization.
 Prove a queued gate is progress, not a stalled task.
