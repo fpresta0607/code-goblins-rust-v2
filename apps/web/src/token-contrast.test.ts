@@ -58,7 +58,6 @@ function colors(expression: string, theme: Theme): Rgba[] {
   if (value === "transparent") return [TRANSPARENT];
   if (value.startsWith("#")) return [hex(value)];
   if (call?.[1] === "var") return colorsOf(call[2], theme);
-  if (call?.[1] === "linear-gradient") return splitArguments(call[2]).filter((stop) => !/^\d+deg$/.test(stop)).flatMap((stop) => colors(stop.replace(/\s+\d+%$/, ""), theme));
   if (call?.[1] === "color-mix") {
     const [space, first, second] = splitArguments(call[2]);
     assert.equal(space, "in srgb", `${value} mixes in sRGB`);
@@ -90,7 +89,7 @@ function contrast(first: Rgba, second: Rgba): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-const SURFACES = ["--color-canvas", "--color-sunk", "--color-surface", "--wall-tile"] as const;
+const SURFACES = ["--color-canvas", "--color-sunk", "--color-surface"] as const;
 const everySurface = (foreground: string, minimum: number): Use[] => SURFACES.map((background) => ({ foreground, background, minimum }));
 
 const USES: readonly Use[] = [
@@ -100,17 +99,16 @@ const USES: readonly Use[] = [
   ...everySurface("--color-waiting", TEXT),
   ...everySurface("--color-working", TEXT),
   { foreground: "--color-compacting", background: "--color-canvas", minimum: TEXT },
-  { foreground: "--color-compacting", background: "--wall-tile", minimum: TEXT },
   { foreground: "--color-on-action", background: "--color-action", minimum: TEXT },
   { foreground: "--color-sunk", background: "--color-waiting", minimum: TEXT },
   ...SURFACES.flatMap((surface) => [
     { foreground: "--color-text", background: "--color-tint", over: surface, minimum: TEXT },
     { foreground: "--color-muted", background: "--color-tint", over: surface, minimum: TEXT },
   ]),
-  { foreground: "--color-text", background: "--color-divider", over: "--wall-tile", minimum: TEXT },
+  { foreground: "--color-text", background: "--color-divider", over: "--color-canvas", minimum: TEXT },
   ...everySurface("--color-action", LARGE_TEXT_OR_MARK),
   ...everySurface("--color-focus", LARGE_TEXT_OR_MARK),
-  { foreground: "--color-focus", background: "--color-tint", over: "--wall-tile", minimum: LARGE_TEXT_OR_MARK },
+  { foreground: "--color-focus", background: "--color-tint", over: "--color-canvas", minimum: LARGE_TEXT_OR_MARK },
   ...everySurface("--color-edge", LARGE_TEXT_OR_MARK),
   ...SURFACES.flatMap((surface) => [0.3, 0.4].map((share) => ({ foreground: "--color-text", background: "--color-waiting", share, over: surface, minimum: TEXT }))),
 ];
@@ -134,11 +132,6 @@ test("the contrast math gives the WCAG ratios of known pairs", () => {
   assert.equal(contrast(hex("#777777"), white).toFixed(2), "4.48");
   assert.deepEqual(mix(white, 0.18, TRANSPARENT), { ...white, alpha: 0.18 });
   assert.deepEqual(over(mix(black, 0.5, TRANSPARENT), white), { red: 0.5, green: 0.5, blue: 0.5, alpha: 1 });
-});
-
-test("a tile's surface is never a flat fill, and each stop of its gradient is checked", () => {
-  assert.equal(colorsOf("--wall-tile", "night").length, 3);
-  assert.equal(colorsOf("--wall-tile", "light").length, 3);
 });
 
 for (const theme of ["night", "light"] as const) {

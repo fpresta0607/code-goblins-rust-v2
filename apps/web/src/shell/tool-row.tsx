@@ -22,7 +22,7 @@ export function ToolRow({ tool }: { tool: ToolItem }) {
     );
   }
   const diffs = detail?.content.flatMap((item) => (item.kind === "diff" ? [item] : [])) ?? [];
-  const hasNote = tool.status !== "done" || duration !== undefined || diffs.length > 0;
+  const hasNote = tool.status === "running" || tool.status === "failed" || duration !== undefined || diffs.length > 0;
   return (
     <ActionRow
       icon={tool.icon}
