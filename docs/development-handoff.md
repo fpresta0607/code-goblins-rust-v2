@@ -74,6 +74,12 @@ The working rule from it: a feature is not done when it passes on Windows Chromi
 The page is drawn by WebView2 on Windows, WKWebView on macOS and WebKitGTK on Linux inside the desktop app, and by the owner's own browser after `goblinsd open`.
 Anything that touches the clipboard, the microphone, notifications, drag, a link that leaves the app or a modifier key is checked on Chromium and on WebKit, a worker's report says per platform what was verified and what was not, and the proof goes into CI wherever that engine can run there.
 The macOS app has compiled in CI and never been launched; a launch check on the macOS runner is queued with the desktop round, beside the window title count and native notifications.
+On December 8 near 22:05 he wrote: "Yes to your recommendation keep working and complete all", "Why sandbox not universal" and "Complete all v2 production remaining work".
+The yes follows the question put to him just before, whether his earlier bare yes was about removing Home's Command Center button too, where removing it was the recommended answer; it is read as that, and as agreement with the two readings he was shown (Home keeps its scene, and the focus light rests as a thin line), and as nothing else.
+It names no deletion, no merge to `main` and no tag, so the D: drive, the Unreal folder, the WSL compaction, the merge and the tag still wait for his word.
+Home's button under the composer is removed in `DESIGN.md` and in the round on `worktree-agent-a70d6f8d53cd84d9f`.
+On the sandbox: it is Bubblewrap, a Linux mechanism, which also covers Windows because the engine runs inside WSL2 there; macOS has no Bubblewrap and runs agents unsandboxed, which the second review recorded as failing open.
+His question is read as an instruction to close that: the macOS sandbox, which the contract already lists, moves up, with a design pass first and the engine's sandbox tests running on the macOS runner in CI, since there is no Mac to develop on.
 
 Status as of December 8 at 19:50 Central, the newest; read it before the older status below.
 `feat/v2-integration` holds Away mode in the engine with its follow-up round (`8decdac`, `0cfc2fe`), the Files and Git tiles (`4383b29`) and three web contract fixes (`40bbd9b`): a check may come without a commit, a rule may have no previous count, and a pull request link must be an https address.
