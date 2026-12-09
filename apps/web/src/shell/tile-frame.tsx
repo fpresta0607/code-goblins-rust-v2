@@ -34,24 +34,27 @@ export function TileFrame({ tileId, "data-feature": feature, lead, name, detail,
     );
   }
   const isMaximized = tiles.layout.maximizedId === tileId;
-  const maximize = tiles.tiles.length > 1 && (
-    <IconButton icon={isMaximized ? "restore" : "maximize"} label={isMaximized ? "Restore" : "Maximize"} onClick={() => tiles.toggleMaximized(tileId)} />
-  );
   return (
     <Tile
       tileId={tileId}
       data-feature={feature}
-      aria-keyshortcuts={tiles.canSwap ? SWAP_KEYSHORTCUTS : undefined}
+      aria-keyshortcuts={tiles.canSwap ? SWAP_KEYSHORTCUTS : isMaximized ? "Escape" : undefined}
       titleDrag={swap.titleDrag}
       isDropTarget={swap.isDropTarget}
-      onKeyDown={swap.onKeyDown}
+      onKeyDown={(event) => {
+        swap.onKeyDown?.(event);
+        if (event.key !== "Escape" || event.defaultPrevented || !isMaximized) return;
+        event.preventDefault();
+        tiles.toggleMaximized(tileId);
+      }}
       lead={lead}
       name={name}
       detail={detail}
       action={
         <>
           {meter}
-          {action ?? maximize}
+          {action}
+          <IconButton icon={isMaximized ? "restore" : "maximize"} label={isMaximized ? "Restore" : "Maximize"} onClick={() => tiles.toggleMaximized(tileId)} />
         </>
       }
       onNewTile={hasNewTile ? () => tiles.openLauncher(tileId) : undefined}

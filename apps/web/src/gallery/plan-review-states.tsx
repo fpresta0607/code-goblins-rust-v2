@@ -3,7 +3,7 @@ import { PLAN_NOTES } from "./card-fixtures";
 import { PlanReviewState } from "./plan-review-state";
 import { StateGrid } from "./state-grid";
 
-const [PHRASE_NOTE, STAGE_NOTE, POINT_NOTE] = PLAN_NOTES;
+const [PHRASE_NOTE, STAGE_NOTE, POINT_NOTE, ANSWER] = PLAN_NOTES;
 
 export function PlanReviewStates() {
   return (
@@ -11,6 +11,7 @@ export function PlanReviewStates() {
       <PlanReviewState detail="a phrase noted" notes={PLAN_NOTES} marked={PHRASE_NOTE.anchor} />
       <PlanReviewState detail="a stage noted" notes={PLAN_NOTES} marked={STAGE_NOTE.anchor} />
       <PlanReviewState detail="a point noted" notes={PLAN_NOTES} marked={POINT_NOTE.anchor} />
+      <PlanReviewState detail="question answered" notes={[ANSWER]} marked={ANSWER.anchor} />
       <PlanReviewState detail="marking a stage" marked={{ kind: "part", component_id: "stages", part_id: "charge" }} target="Retry failed charges" />
       <PlanReviewState detail="plan changed" notes={PLAN_NOTES} boundary={NOTES_BOUNDARY_LINES.changed} />
       <PlanReviewState detail="notes not served" isServed={false} boundary={NOTES_BOUNDARY_LINES.unserved} />

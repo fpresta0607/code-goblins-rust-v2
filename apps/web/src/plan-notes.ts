@@ -4,6 +4,7 @@ import { loadableFromError } from "./ui/loadable.ts";
 import { visualParts, type Widget } from "./visual-schema.ts";
 
 export const MAX_PLAN_NOTES = 16;
+export const MAX_PLAN_QUESTIONS = 8;
 export const NOTE_MAX_BYTES = 2048;
 export const QUOTE_MAX_BYTES = 512;
 export const STAGES_COMPONENT = "stages";
@@ -23,6 +24,7 @@ const anchorSchema = z
     phraseSchema,
     z.object({ kind: z.literal("part"), component_id: componentId, part_id: partId }).strict(),
     z.object({ kind: z.literal("point"), component_id: componentId, x: fraction, y: fraction }).strict(),
+    z.object({ kind: z.literal("question"), question_id: partId, option_id: partId }).strict(),
   ])
   .refine(
     (anchor) =>
@@ -48,7 +50,10 @@ export const reviseInputSchema = z
           .strict(),
       )
       .min(1)
-      .max(MAX_PLAN_NOTES),
+      .refine((notes) => {
+        const answered = notes.flatMap(({ anchor }) => (anchor.kind === "question" ? [anchor.question_id] : []));
+        return notes.length - answered.length <= MAX_PLAN_NOTES && answered.length <= MAX_PLAN_QUESTIONS && new Set(answered).size === answered.length;
+      }),
   })
   .strict();
 export type ReviseInput = z.infer<typeof reviseInputSchema>;
@@ -56,6 +61,59 @@ export type ReviseInput = z.infer<typeof reviseInputSchema>;
 export const reviseReplySchema = z.object({ proposal: z.object({ id: z.string(), state: z.literal("revising"), revision: z.number().int().positive() }) });
 
 export type PlanNote = { id: number; anchor: NoteAnchor; target: string; text: string };
+
+const questionSchema = z
+  .object({
+    id: partId,
+    question: z.string().trim().min(1).max(300),
+    options: z
+      .array(z.object({ id: partId, label: z.string().trim().min(1).max(120) }).strict())
+      .min(2)
+      .max(8)
+      .refine((options) => new Set(options.map((option) => option.id)).size === options.length),
+    recommended: partId.optional(),
+    node_id: partId,
+  })
+  .strict()
+  .refine((question) => question.recommended === undefined || question.options.some((option) => option.id === question.recommended));
+const questionsSchema = z
+  .array(questionSchema)
+  .max(MAX_PLAN_QUESTIONS)
+  .refine((questions) => new Set(questions.map((question) => question.id)).size === questions.length);
+
+export type PlanQuestion = z.infer<typeof questionSchema>;
+
+export function planQuestions(questions: unknown, nodeIds: readonly string[]): PlanQuestion[] {
+  if (questions === undefined) return [];
+  const parsed = questionsSchema.safeParse(questions);
+  if (!parsed.success || parsed.data.some((question) => !nodeIds.includes(question.node_id))) {
+    throw new Error("The controller returned plan questions this build does not understand");
+  }
+  return parsed.data;
+}
+
+export type QuestionOption = PlanQuestion["options"][number];
+
+export function withAnswer(notes: readonly PlanNote[], question: PlanQuestion, option: QuestionOption): PlanNote[] {
+  const answer = { anchor: { kind: "question", question_id: question.id, option_id: option.id }, target: question.question, text: option.label } as const;
+  const previous = notes.find((note) => note.anchor.kind === "question" && note.anchor.question_id === question.id);
+  if (previous) return notes.map((note) => (note === previous ? { ...note, ...answer } : note));
+  return [...notes, { id: (notes.at(-1)?.id ?? 0) + 1, ...answer }];
+}
+
+const counted = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+export function sendLabel(notes: readonly PlanNote[], proposer: string): string {
+  const answers = notes.filter((note) => note.anchor.kind === "question").length;
+  const remarks = notes.length - answers;
+  const parts = [remarks > 0 ? counted(remarks, "note") : "", answers > 0 ? counted(answers, "answer") : ""].filter(Boolean);
+  return `Send ${parts.join(" and ")} to the ${proposer}`;
+}
+
+export function isAnsweredOnly(questions: readonly PlanQuestion[], notes: readonly PlanNote[]): boolean {
+  const answered = new Set(notes.flatMap(({ anchor }) => (anchor.kind === "question" ? [anchor.question_id] : [])));
+  return questions.length > 0 && answered.size === notes.length && questions.every((question) => answered.has(question.id));
+}
 
 export type PlanReviewDraft = {
   revision: number | undefined;

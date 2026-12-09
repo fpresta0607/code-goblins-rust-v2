@@ -11,13 +11,18 @@ import {
   phraseAnchor,
   planComponents,
   pointAt,
+  isAnsweredOnly,
+  planQuestions,
   pointWords,
   primaryAction,
+  sendLabel,
+  withAnswer,
   reviseInput,
   reviseInputSchema,
   reviseReplySchema,
   type NoteAnchor,
   type PlanNote,
+  type PlanQuestion,
 } from "./plan-notes.ts";
 
 const TEXT = "Retry a failed charge twice, then hand the order to support.";
@@ -206,5 +211,112 @@ const PRIMARY: readonly (readonly [string, boolean, number, "send" | "approve"])
 for (const [name, isServed, count, expected] of PRIMARY) {
   test(`the one keycap for ${name} is ${expected}`, () => {
     assert.equal(primaryAction(isServed, count), expected);
+  });
+}
+
+const SCHEMA_QUESTION: PlanQuestion = {
+  id: "schema",
+  question: "Which schema?",
+  options: [
+    { id: "v1", label: "v1" },
+    { id: "v2", label: "v2" },
+  ],
+  recommended: "v2",
+  node_id: "charge",
+};
+const ANSWER: NoteAnchor = { kind: "question", question_id: "schema", option_id: "v2" };
+
+test("a plan's questions are read with their options and the stage they belong to", () => {
+  assert.deepEqual(planQuestions([SCHEMA_QUESTION], ["charge", "banner"]), [SCHEMA_QUESTION]);
+  assert.deepEqual(planQuestions(undefined, ["charge"]), []);
+});
+
+const BAD_QUESTIONS: readonly (readonly [string, unknown])[] = [
+  ["one option", [{ ...SCHEMA_QUESTION, options: [{ id: "v1", label: "v1" }], recommended: undefined }]],
+  ["nine options", [{ ...SCHEMA_QUESTION, options: Array.from({ length: 9 }, (_, index) => ({ id: `o${index}`, label: `Option ${index}` })), recommended: undefined }]],
+  ["two options with one ID", [{ ...SCHEMA_QUESTION, options: [{ id: "v1", label: "v1" }, { id: "v1", label: "again" }], recommended: undefined }]],
+  ["a recommendation that is not an option", [{ ...SCHEMA_QUESTION, recommended: "v3" }]],
+  ["a stage the plan does not have", [{ ...SCHEMA_QUESTION, node_id: "deploy" }]],
+  ["two questions with one ID", [SCHEMA_QUESTION, SCHEMA_QUESTION]],
+  ["a blank question", [{ ...SCHEMA_QUESTION, question: "  " }]],
+  ["a field the contract does not name", [{ ...SCHEMA_QUESTION, approved: true }]],
+  ["something that is not a list", { schema: SCHEMA_QUESTION }],
+];
+
+for (const [name, questions] of BAD_QUESTIONS) {
+  test(`questions with ${name} are refused`, () => {
+    assert.throws(() => planQuestions(questions, ["charge"]), /does not understand/);
+  });
+}
+
+test("one press answers a question as a row of its own, and a second press changes it in place", () => {
+  const notes = [note(1, PART, "Run this first.")];
+  const answered = withAnswer(notes, SCHEMA_QUESTION, SCHEMA_QUESTION.options[0]);
+  assert.deepEqual(answered, [...notes, { id: 2, anchor: { ...ANSWER, option_id: "v1" }, target: "Which schema?", text: "v1" }]);
+  const changed = withAnswer([...answered, note(3, PHRASE, "Two is enough.")], SCHEMA_QUESTION, SCHEMA_QUESTION.options[1]);
+  assert.deepEqual(
+    changed.map((row) => [row.id, row.text]),
+    [
+      [1, "Run this first."],
+      [2, "v2"],
+      [3, "Two is enough."],
+    ],
+  );
+});
+
+test("answers travel in the same submission as the notes", () => {
+  const input = reviseInput("op", 1, [note(1, PART, "Run this first."), { id: 2, anchor: ANSWER, target: "Which schema?", text: "v2" }]);
+  assert.deepEqual(input.notes[1], { anchor: ANSWER, text: "v2" });
+  assert.ok(reviseInputSchema.safeParse(input).success);
+});
+
+test("a question takes one answer in a submission", () => {
+  assert.equal(reviseInputSchema.safeParse({ operation_id: "op", revision: 1, notes: [{ anchor: ANSWER, text: "v2" }, { anchor: { ...ANSWER, option_id: "v1" }, text: "v1" }] }).success, false);
+});
+
+test("an answer without an option is refused", () => {
+  assert.equal(reviseInputSchema.safeParse(at({ kind: "question", question_id: "schema" })).success, false);
+});
+
+const SEND_LABELS: readonly (readonly [string, readonly NoteAnchor[], string])[] = [
+  ["one note", [PART], "Send 1 note to the CEO"],
+  ["five notes", [PART, PHRASE, POINT, PART, PHRASE], "Send 5 notes to the CEO"],
+  ["answers only", [ANSWER, { ...ANSWER, question_id: "region" }], "Send 2 answers to the CEO"],
+  ["notes and an answer", [PART, PHRASE, ANSWER], "Send 2 notes and 1 answer to the CEO"],
+];
+
+for (const [name, anchors, expected] of SEND_LABELS) {
+  test(`the send action for ${name} reads ${JSON.stringify(expected)}`, () => {
+    assert.equal(
+      sendLabel(
+        anchors.map((anchor, index) => note(index + 1, anchor, "words")),
+        "CEO",
+      ),
+      expected,
+    );
+  });
+}
+
+test("the send action names the goblin when a goblin proposed the plan", () => {
+  assert.equal(sendLabel([note(1, PART, "words")], "goblin"), "Send 1 note to the goblin");
+});
+
+const REGION_QUESTION: PlanQuestion = { ...SCHEMA_QUESTION, id: "region", question: "Which region?", recommended: undefined };
+const ANSWERED_ONLY: readonly (readonly [string, readonly PlanQuestion[], readonly NoteAnchor[], boolean])[] = [
+  ["every question answered and nothing else noted", [SCHEMA_QUESTION, REGION_QUESTION], [ANSWER, { ...ANSWER, question_id: "region" }], true],
+  ["a question still open", [SCHEMA_QUESTION, REGION_QUESTION], [ANSWER], false],
+  ["answers beside a note", [SCHEMA_QUESTION], [ANSWER, PART], false],
+  ["a plan with no questions", [], [], false],
+];
+
+for (const [name, questions, anchors, expected] of ANSWERED_ONLY) {
+  test(`a plan with ${name} is answered only: ${expected}`, () => {
+    assert.equal(
+      isAnsweredOnly(
+        questions,
+        anchors.map((anchor, index) => note(index + 1, anchor, "words")),
+      ),
+      expected,
+    );
   });
 }

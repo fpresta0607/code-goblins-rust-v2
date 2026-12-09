@@ -35,7 +35,7 @@ const noteBody = (index) => notes.nth(index).getByRole("button").first();
 const stage = (title) => card.getByRole("button", { name: new RegExp(`^${title}`) });
 const picture = card.getByRole("button", { name: "Point on App icon", exact: true });
 const marker = picture.locator("span[aria-hidden='true']");
-const send = notesPanel.getByRole("button", { name: "Send notes", exact: true });
+const send = notesPanel.getByRole("button", { name: /^Send \d/ });
 const keycap = notesPanel.locator("[data-keycap]");
 const revisions = () => requests.filter((request) => request.path.endsWith("/revise"));
 const setTheme = (theme) => page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
@@ -100,12 +100,13 @@ const expectMarkerAt = async (x, y) => {
   assert.ok(Math.abs(at.x - x) < 0.02 && Math.abs(at.y - y) < 0.02, `the marker sits at ${x}, ${y}, not ${at.x}, ${at.y}`);
 };
 
-const addNote = async (words, text) => {
+const addNote = async (words, text, how = "Enter") => {
   await expect(field).toBeFocused();
-  await expect(target).toHaveText(words);
+  await expect(target).toHaveText(`On ${words}`);
   const before = await notes.count();
   await field.fill(text);
-  await field.press("Enter");
+  if (how === "arrow") await notesPanel.getByRole("button", { name: "Add note", exact: true }).click();
+  else await field.press("Enter");
   await expect(notes).toHaveCount(before + 1);
   await expect(notes.last()).toContainText(words);
   await expect(notes.last()).toContainText(text);
@@ -134,12 +135,20 @@ try {
   await openCard("Checkout retry");
   await card.getByText("The CEO proposes this plan", { exact: true }).waitFor();
   await picture.waitFor();
-  await expect(target).toHaveText("Nothing marked");
+  await expect(notesPanel.getByText("Select words, a stage or a spot on a picture", { exact: true }), "with nothing selected the card says what to do first").toBeVisible();
+  await expect(notesPanel.getByText("The CEO gets them all at once when you send", { exact: true })).toBeVisible();
   await expect(field, "no note field until something is marked").toHaveCount(0);
-  await expect(send, "nothing to send, so no Send notes").toHaveCount(0);
-  await expect(keycap, "with no notes, Approve is the one keycap").toHaveText("Approve");
+  await expect(notesPanel.getByRole("button", { name: "Add note", exact: true }), "no arrow until something is marked").toHaveCount(0);
+  await expect(send, "nothing to send, so no send action").toHaveCount(0);
+  await expect(keycap, "with no notes, Approve plan is the one keycap").toHaveText("Approve plan");
   await expect(keycap).toBeEnabled();
-  await expect(notesPanel.getByRole("button", { name: "Decline", exact: true })).toBeEnabled();
+  await expect(keycap).toHaveAttribute("aria-description", "The CEO starts the plan as written");
+  await expect(notesPanel.getByText("The CEO starts the plan as written", { exact: true })).toBeVisible();
+  const declinePlan = notesPanel.getByRole("button", { name: "Decline plan", exact: true });
+  await expect(declinePlan).toBeEnabled();
+  await declinePlan.hover();
+  await expect(notesPanel.getByText("The CEO drops the plan", { exact: true }), "each action says what it does to the plan").toBeVisible();
+  await page.mouse.move(0, 0);
   for (const name of ["Retry failed charges instruction", "Show the retry banner instruction"]) await expect(card.getByRole("textbox", { name, exact: true })).toHaveAttribute("aria-readonly", "true");
   const chargeText = card.getByRole("textbox", { name: "Retry failed charges instruction", exact: true });
   const sent = await chargeText.inputValue();
@@ -152,10 +161,11 @@ try {
   await stage("Retry failed charges").click();
   await expect(stage("Retry failed charges").locator(".bg-waiting\\/30"), "the stage being noted is marked").toHaveCount(1);
   await expect(notesPanel.getByRole("button", { name: "Dictate", exact: true })).toBeVisible();
-  await addNote("Retry failed charges", "Run this stage first.");
-  await expect(keycap, "once a note exists, Send notes is the one keycap").toHaveText("Send notes");
+  await addNote("Retry failed charges", "Run this stage first.", "arrow");
+  await expect(keycap, "once a note exists, sending it is the one keycap").toHaveText("Send 1 note to the CEO");
   await expect(send).toBeEnabled();
-  await expect(notesPanel.getByRole("button", { name: "Approve", exact: true }), "Approve steps back to a quiet button").not.toHaveAttribute("data-keycap");
+  await expect(notesPanel.getByText("The CEO revises the plan and proposes it again", { exact: true })).toBeVisible();
+  await expect(notesPanel.getByRole("button", { name: "Approve plan", exact: true }), "Approve steps back to a quiet button").not.toHaveAttribute("data-keycap");
 
   await stage("Show the retry banner").focus();
   await page.keyboard.press("Enter");
@@ -170,16 +180,16 @@ try {
   await bannerText.focus();
   await page.keyboard.press("Control+Home");
   for (let step = 0; step < 4; step += 1) await page.keyboard.press("Shift+ArrowRight");
-  await expect(target).toHaveText("“Show”");
+  await expect(target).toHaveText("On “Show”");
   await page.keyboard.press("Enter");
   await addNote("“Show”", "Name the banner.");
 
   await picture.focus();
   await page.keyboard.press("ArrowRight");
-  await expect(target).toHaveText("App icon, middle");
+  await expect(target).toHaveText("On App icon, middle");
   for (let step = 0; step < 6; step += 1) await page.keyboard.press("ArrowRight");
   for (let step = 0; step < 7; step += 1) await page.keyboard.press("ArrowUp");
-  await expect(target).toHaveText("App icon, top right");
+  await expect(target).toHaveText("On App icon, top right");
   await expectMarkerAt(0.8, 0.15);
   await page.keyboard.press("Enter");
   await addNote("App icon, top right", "Put the badge here.");
@@ -188,6 +198,7 @@ try {
   await picture.click({ position: { x: pictureBox.width * 0.25, y: pictureBox.height * 0.75 } });
   await addNote("App icon, bottom left", "Not over the face.");
   await expect(notes).toHaveCount(6);
+  await expect(keycap).toHaveText("Send 6 notes to the CEO");
 
   await noteBody(2).focus();
   await expect(card.locator("mark")).toHaveText("twice");
@@ -237,7 +248,7 @@ try {
   await expect(notesPanel.getByText("The CEO will propose again", { exact: true })).toBeVisible();
   await crew.getByRole("button", { name: "Command Center", exact: true }).waitFor(POLLED);
   await expect(notesPanel.getByRole("button", { name: /^Edit note/ }), "sent notes are a record").toHaveCount(0);
-  await expect(notesPanel.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await expect(notesPanel.getByRole("button", { name: "Approve plan", exact: true })).toHaveCount(0);
   const [revised] = revisions();
   assert.equal(revised.path, "/v2/portfolio/proposals/retry/revise");
   assert.match(revised.body.operation_id, OPERATION_ID);
@@ -292,7 +303,7 @@ try {
   await expect(send).toHaveCount(0);
   await expect(notesPanel.getByText("Log each attempt.", { exact: true }), "the owner's words stay on the card").toBeVisible();
   await expect(notesPanel.getByRole("button", { name: /^Edit note/ })).toHaveCount(0);
-  await expect(notesPanel.locator("[data-keycap]")).toHaveText("Approve");
+  await expect(notesPanel.locator("[data-keycap]")).toHaveText("Approve plan");
   await expect(card.getByRole("alert")).toHaveCount(0);
   await review("plan-notes-refused");
   await settleProposal("audit");
@@ -306,7 +317,7 @@ try {
   await expect(send).toHaveCount(0);
   await expect(notesPanel.getByText("Your notes")).toHaveCount(0);
   await review("plan-notes-unserved");
-  await notesPanel.getByRole("button", { name: "Approve", exact: true }).click();
+  await notesPanel.getByRole("button", { name: "Approve plan", exact: true }).click();
   await notesPanel.getByRole("status").filter({ hasText: "Approved" }).waitFor();
   assert.deepEqual(
     requests.filter((request) => request.path === "/v2/portfolio/proposals/footer/approve").map((request) => request.body),
@@ -320,7 +331,7 @@ try {
 
   assert.deepEqual(errors, []);
   console.log(
-    "Plan notes browser check passed against the fixture controller: a stage, a phrase and a point on a picture noted by pointer and by keyboard, each marked while its note is focused, a note edited and one removed, a note over its limit refused, the notes sent once with the revision shown, a changed plan and a refused revision sending nothing, a route the engine does not serve leaving approve and decline, reduced motion, both themes at desktop and phone width.",
+    "Plan notes browser check passed against the fixture controller: a stage, a phrase and a point on a picture noted by pointer and by keyboard and added with the arrow or Enter, actions that name what they do, each marked while its note is focused, a note edited and one removed, a note over its limit refused, the notes sent once with the revision shown, a changed plan and a refused revision sending nothing, a route the engine does not serve leaving approve and decline, reduced motion, both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {
