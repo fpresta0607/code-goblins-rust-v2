@@ -58,6 +58,12 @@ RELEASE_WORKFLOW = ".github/workflows/release.yml"
 MICROPHONE_ENTITLEMENT = "com.apple.security.device.audio-input"
 MICROPHONE_USAGE = "NSMicrophoneUsageDescription"
 HARDENED_APP_SIGNING = re.compile(r'^[ \t]*codesign\b[^\n]*--options runtime[^\n]*"\$app"[ \t]*$', re.M)
+PINNED_MAC_ENTITLEMENTS = {MICROPHONE_ENTITLEMENT: True}
+PINNED_ENTITLEMENTS_WRITE = re.compile(r"""^( *)cat > "\$entitlements" <<'EOF'\n(.*?)^\1EOF$""", re.M | re.S)
+ENTITLEMENTS_READ_BACK = (
+    "codesign --display --entitlements - --xml \"$1\" 2>/dev/null | python3 -I -c 'import json, plistlib, sys; "
+    "data = sys.stdin.buffer.read(); signed = plistlib.loads(data) if data.strip() else {}; "
+    "sys.exit(plistlib.dumps(signed) != plistlib.dumps(json.loads(sys.argv[1])))' \"$2\"")
 CREDENTIAL_SHAPE = re.compile("|".join([
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
@@ -428,23 +434,35 @@ def plist_in(texts: dict[str, str], path: str) -> dict:
 
 def mac_microphone_problems(texts: dict[str, str]) -> list[str]:
     problems = []
-    if plist_in(texts, MAC_ENTITLEMENTS).get(MICROPHONE_ENTITLEMENT) is not True:
-        problems.append(f"{MAC_ENTITLEMENTS}: does not set {MICROPHONE_ENTITLEMENT} to true, so the hardened runtime "
-                        "refuses the signed Mac app the microphone and dictation fails without a prompt.")
+    if plistlib.dumps(plist_in(texts, MAC_ENTITLEMENTS)) != plistlib.dumps(PINNED_MAC_ENTITLEMENTS):
+        problems.append(f"{MAC_ENTITLEMENTS}: is not exactly {MICROPHONE_ENTITLEMENT} set to true, the pinned entitlements "
+                        "of the Mac app. Change the pinned set only on purpose, in PINNED_MAC_ENTITLEMENTS, this file and "
+                        f"the signing step of {RELEASE_WORKFLOW} together.")
     usage = plist_in(texts, MAC_INFO).get(MICROPHONE_USAGE)
     if not isinstance(usage, str) or not usage.strip():
         problems.append(f"{MAC_INFO}: carries no {MICROPHONE_USAGE}, so macOS refuses the app the microphone without asking.")
     release = texts.get(RELEASE_WORKFLOW, "")
-    signings = HARDENED_APP_SIGNING.findall(release)
-    if not signings:
-        problems.append(f'{RELEASE_WORKFLOW}: signs no "$app" with the hardened runtime, so nothing shows the entitlements '
-                        "reach the Mac app's signature.")
-    problems += [f"{RELEASE_WORKFLOW}: signs the Mac app without --entitlements naming Entitlements.plist, "
-                 f"which drops the microphone from its signature: {line.strip()}"
-                 for line in signings if not re.search(r"--entitlements \S*Entitlements\.plist", line)]
-    if MICROPHONE_ENTITLEMENT not in release:
-        problems.append(f"{RELEASE_WORKFLOW}: never reads {MICROPHONE_ENTITLEMENT} back from the signed app, "
-                        "so a signature without it would be published.")
+    if "Entitlements.plist" in release:
+        problems.append(f"{RELEASE_WORKFLOW}: names Entitlements.plist, so a job could take the entitlements from the "
+                        "unprivileged build; the signing step writes its own pinned copy.")
+    problems += [f'{RELEASE_WORKFLOW}: signs the Mac app without --entitlements "$entitlements", the pinned copy the '
+                 f"signing step writes: {line.strip()}"
+                 for line in HARDENED_APP_SIGNING.findall(release) if '--entitlements "$entitlements"' not in line]
+    jobs = dict(WORKFLOW_JOB.findall(release.partition("\njobs:\n")[2] + "\n"))
+    signing = [step for step in WORKFLOW_STEP.split(jobs.get(MAC_SIGNING_JOB, ""))[1:] if HARDENED_APP_SIGNING.search(step)]
+    if len(signing) != 1:
+        problems.append(f'{RELEASE_WORKFLOW}: {MAC_SIGNING_JOB} signs "$app" with the hardened runtime in {len(signing)} '
+                        "steps, not one, so nothing ties the pinned entitlements to the app's signature.")
+        return problems
+    written = ["".join(line[len(indent):] for line in content.splitlines(keepends=True))
+               for indent, content in PINNED_ENTITLEMENTS_WRITE.findall(signing[0])]
+    if written != [texts.get(MAC_ENTITLEMENTS)]:
+        problems.append(f"{RELEASE_WORKFLOW}: the signing step does not write its entitlements once, from text equal to "
+                        f"{MAC_ENTITLEMENTS}, so the signed set and the tracked one can drift.")
+    read_backs = (ENTITLEMENTS_READ_BACK, f"entitled \"$app\" '{json.dumps(PINNED_MAC_ENTITLEMENTS)}'", "entitled \"$engine\" '{}'")
+    problems += [f"{RELEASE_WORKFLOW}: the signing step does not read back exactly the pinned entitlements from the app "
+                 f"and none from the engine; it lacks: {text}"
+                 for text in read_backs if text not in signing[0]]
     return problems
 
 
@@ -767,32 +785,53 @@ class RepositoryRuleTests(unittest.TestCase):
         self.assert_no_problems(desktop_smoke_title_problems(tracked_text()))
 
     def test_mac_microphone_matching(self):
-        signing = ('          codesign --force --options runtime --entitlements "$RUNNER_TEMP/macos/Entitlements.plist" '
-                   '--sign "$SIGNING_HASH" "$app"\n')
-        unentitled = signing.replace(' --entitlements "$RUNNER_TEMP/macos/Entitlements.plist"', "")
-        engine = '          codesign --force --options runtime --sign "$SIGNING_HASH" "$engine"\n'
-        read_back = f"          python3 -c 'import plistlib' {MICROPHONE_ENTITLEMENT}\n"
+        pinned = plistlib.dumps(PINNED_MAC_ENTITLEMENTS).decode()
+        loose = plistlib.dumps({**PINNED_MAC_ENTITLEMENTS, "com.apple.security.cs.disable-library-validation": True}).decode()
+
+        def workflow(entitlements=pinned, function=ENTITLEMENTS_READ_BACK, app_entitlements='--entitlements "$entitlements" ',
+                     app_check=f"entitled \"$app\" '{json.dumps(PINNED_MAC_ENTITLEMENTS)}'",
+                     engine_check="entitled \"$engine\" '{}'", packed=""):
+            lines = ['entitlements="$(mktemp -d)/pinned-entitlements.plist"', "cat > \"$entitlements\" <<'EOF'",
+                     *entitlements.splitlines(), "EOF", "entitled() {", f"  {function}", "}",
+                     'codesign --force --options runtime --sign "$SIGNING_HASH" "$engine"',
+                     f'codesign --force --options runtime {app_entitlements}--sign "$SIGNING_HASH" "$app"',
+                     f"if ! {app_check}; then exit 1; fi", f"if ! {engine_check}; then exit 1; fi"]
+            return ("on: push\njobs:\n  macos-build:\n    steps:\n      - run: tar -cf app.tar app" + packed + "\n"
+                    "  macos-sign:\n    steps:\n      - name: Sign\n        run: |\n"
+                    + "".join(f"          {line}\n" for line in lines))
+
         good = {
-            MAC_ENTITLEMENTS: plistlib.dumps({MICROPHONE_ENTITLEMENT: True}).decode(),
+            MAC_ENTITLEMENTS: pinned,
             MAC_INFO: plistlib.dumps({MICROPHONE_USAGE: "Code Goblins uses the microphone when you dictate."}).decode(),
-            RELEASE_WORKFLOW: engine + signing + read_back,
+            RELEASE_WORKFLOW: workflow(),
         }
         self.assertEqual(mac_microphone_problems(good), [])
-        for broken in [
-            {MAC_ENTITLEMENTS: plistlib.dumps({MICROPHONE_ENTITLEMENT: False}).decode()},
-            {MAC_ENTITLEMENTS: plistlib.dumps({"com.apple.security.device.camera": True}).decode()},
-            {MAC_INFO: plistlib.dumps({MICROPHONE_USAGE: " "}).decode()},
-            {MAC_INFO: plistlib.dumps({}).decode()},
-            {RELEASE_WORKFLOW: engine + unentitled + read_back},
-            {RELEASE_WORKFLOW: engine + signing + unentitled + read_back},
-            {RELEASE_WORKFLOW: engine + read_back},
-            {RELEASE_WORKFLOW: engine + signing},
-        ]:
-            with self.subTest(broken=broken):
+        cases = {
+            "an extra entitlement in the tracked file": ({MAC_ENTITLEMENTS: loose}, [MAC_ENTITLEMENTS, RELEASE_WORKFLOW]),
+            "an extra entitlement in both copies": (
+                {MAC_ENTITLEMENTS: loose, RELEASE_WORKFLOW: workflow(entitlements=loose)}, [MAC_ENTITLEMENTS]),
+            "an extra entitlement in the signing step": ({RELEASE_WORKFLOW: workflow(entitlements=loose)}, [RELEASE_WORKFLOW]),
+            "the microphone as a number": (
+                {MAC_ENTITLEMENTS: plistlib.dumps({MICROPHONE_ENTITLEMENT: 1}).decode()}, [MAC_ENTITLEMENTS, RELEASE_WORKFLOW]),
+            "the microphone set to false": (
+                {MAC_ENTITLEMENTS: plistlib.dumps({MICROPHONE_ENTITLEMENT: False}).decode()}, [MAC_ENTITLEMENTS, RELEASE_WORKFLOW]),
+            "a blank usage string": ({MAC_INFO: plistlib.dumps({MICROPHONE_USAGE: " "}).decode()}, [MAC_INFO]),
+            "no usage string": ({MAC_INFO: plistlib.dumps({}).decode()}, [MAC_INFO]),
+            "the build packing the tracked file": ({RELEASE_WORKFLOW: workflow(packed=" Entitlements.plist")}, [RELEASE_WORKFLOW]),
+            "the app signed without the pinned copy": ({RELEASE_WORKFLOW: workflow(app_entitlements="")}, [RELEASE_WORKFLOW]),
+            "a read-back that only looks for the key": (
+                {RELEASE_WORKFLOW: workflow(function=f"codesign --display --entitlements - --xml \"$1\" | grep -q {MICROPHONE_ENTITLEMENT}")},
+                [RELEASE_WORKFLOW]),
+            "no read-back of the app": ({RELEASE_WORKFLOW: workflow(app_check=f"true {MICROPHONE_ENTITLEMENT}")}, [RELEASE_WORKFLOW]),
+            "no read-back of the engine": ({RELEASE_WORKFLOW: workflow(engine_check="true")}, [RELEASE_WORKFLOW]),
+            "no hardened signing of the app": ({RELEASE_WORKFLOW: "on: push\njobs:\n"}, [RELEASE_WORKFLOW]),
+        }
+        for label, (broken, paths) in cases.items():
+            with self.subTest(label):
                 problems = mac_microphone_problems({**good, **broken})
-                self.assertEqual([problem.partition(":")[0] for problem in problems], list(broken), problems)
-        self.assertEqual([problem.partition(":")[0] for problem in mac_microphone_problems({RELEASE_WORKFLOW: good[RELEASE_WORKFLOW]})],
-                         [MAC_ENTITLEMENTS, MAC_INFO])
+                self.assertEqual([problem.partition(":")[0] for problem in problems], paths, problems)
+        self.assertEqual([problem.partition(":")[0] for problem in mac_microphone_problems({RELEASE_WORKFLOW: workflow()})],
+                         [MAC_ENTITLEMENTS, MAC_INFO, RELEASE_WORKFLOW])
 
     def test_the_mac_app_is_signed_to_ask_for_the_microphone(self):
         self.assert_no_problems(mac_microphone_problems(tracked_text()))
