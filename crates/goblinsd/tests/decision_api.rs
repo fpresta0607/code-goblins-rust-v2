@@ -419,3 +419,65 @@ async fn only_a_quest_without_a_recorded_route_answers_not_found() {
     assert_ne!(anonymous, StatusCode::NOT_FOUND);
     assert_eq!(anonymous.as_u16() / 100, 4);
 }
+
+#[tokio::test]
+async fn an_applied_import_of_an_unpriced_model_needs_its_own_flag() {
+    let fixture = Fixture::new().await;
+    let table = json!({
+        "default_lane": "build", "escalate_to": "deep", "review_lane": "check",
+        "lanes": {
+            "build": {"harness": "claude", "model": "m-build"},
+            "deep": {"harness": "codex", "model": "m-deep", "effort": "high"},
+            "check": {"harness": "codex", "model": "m-check"}
+        },
+        "decide": {"model": "typesafe/jev-1.14", "api": "system-one", "uses": {"kind": true}, "projects": []}
+    });
+
+    let (planned, plan) = fixture
+        .call(
+            "POST",
+            "/v2/decision-model/v1-import",
+            Some(json!({"routing": table})),
+        )
+        .await;
+    let (refused, refusal) = fixture
+        .call(
+            "POST",
+            "/v2/decision-model/v1-import",
+            Some(json!({"routing": table, "apply": true})),
+        )
+        .await;
+    let (_, untouched) = fixture.call("GET", "/v2/decision-model", None).await;
+    let (allowed, _) = fixture
+        .call(
+            "POST",
+            "/v2/decision-model/v1-import",
+            Some(json!({"routing": table, "apply": true, "allow_unbounded_model": true})),
+        )
+        .await;
+    let (_, imported) = fixture.call("GET", "/v2/decision-model", None).await;
+
+    assert_eq!(planned, StatusCode::OK, "{plan}");
+    assert_eq!(plan["import"]["is_model_bounded"], json!(false));
+    assert_eq!(refused, StatusCode::BAD_REQUEST, "{refusal}");
+    assert!(
+        refusal["error"]
+            .as_str()
+            .unwrap()
+            .contains("--allow-unbounded-model"),
+        "{refusal}"
+    );
+    assert_ne!(
+        untouched["decision_model"]["model"]["id"],
+        json!("typesafe/jev-1.14")
+    );
+    assert_eq!(allowed, StatusCode::OK);
+    assert_eq!(
+        imported["decision_model"]["model"]["id"],
+        json!("typesafe/jev-1.14")
+    );
+    assert_eq!(
+        imported["decision_model"]["model"]["is_owner_choice"],
+        json!(false)
+    );
+}

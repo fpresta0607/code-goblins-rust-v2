@@ -160,6 +160,11 @@ enum Command {
         from: PathBuf,
         #[arg(long, help = "Write the routing table and the decision model settings")]
         apply: bool,
+        #[arg(
+            long,
+            help = "Apply even a V1 model over the price ceiling or with no listed price; it still runs above a ceiling only once the owner chooses it in Settings"
+        )]
+        allow_unbounded_model: bool,
     },
     #[command(about = "Save a provider key from a terminal, without opening Home")]
     Key {
@@ -449,9 +454,11 @@ async fn main() -> Result<()> {
         Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Away { command } => commands::away(&state_dir, command).await?,
         Command::Decide { command } => decide_command::decide(&state_dir, command).await?,
-        Command::V1Import { from, apply } => {
-            decide_command::v1_import(&state_dir, &from, apply).await?
-        }
+        Command::V1Import {
+            from,
+            apply,
+            allow_unbounded_model,
+        } => decide_command::v1_import(&state_dir, &from, apply, allow_unbounded_model).await?,
         Command::Key { command } => key_client::key(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,

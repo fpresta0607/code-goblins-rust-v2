@@ -21,6 +21,7 @@ goblinsd --state-dir "$STATE" v1-import --from /absolute/path/to/routing.json --
 V1 harness names map to registry agents through `crates/goblins-core/catalog/v1-harnesses.json`.
 The routing table is written as the private `dispatch-policy.json` with mode 0600, and an existing different table is refused rather than replaced.
 A decide block becomes the decision model's settings with its projects recorded as granted by the import; it then needs only the provider's key.
+Its model is never marked as the owner's choice, and a model over the price ceiling or with no listed price is applied only with `--allow-unbounded-model`.
 It turns the model on only when its V2 settings are untouched; once they were changed in V2 and it is off, it stays off and the report says so.
 Without `--apply` the import is a dry run: it writes nothing and names every V1 key it does not carry, such as fault switch rules, tiers, notes, a paid last resort and the key variable, the model's price against the owner's price ceiling, and the projects it would grant.
 A second import of the same table writes nothing.

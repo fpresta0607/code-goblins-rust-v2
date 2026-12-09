@@ -100,6 +100,8 @@ struct Importing {
     routing: Value,
     #[serde(default)]
     apply: bool,
+    #[serde(default)]
+    allow_unbounded_model: bool,
 }
 
 #[derive(Deserialize)]
@@ -189,7 +191,7 @@ async fn v1_import(
     Json(request): Json<Importing>,
 ) -> DecisionResult<Json<Value>> {
     Ok(Json(json!({
-        "import": c.app.import_v1_routing(&request.routing, !request.apply).await?
+        "import": c.app.import_v1_routing(&request.routing, !request.apply, request.allow_unbounded_model).await?
     })))
 }
 

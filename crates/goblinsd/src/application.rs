@@ -647,6 +647,7 @@ impl Application {
         &self,
         routing: &serde_json::Value,
         is_dry_run: bool,
+        is_unbounded_model_allowed: bool,
     ) -> Result<goblins_core::v1_import::ImportReport> {
         let registered: BTreeSet<String> = self
             .projects
@@ -666,6 +667,7 @@ impl Application {
             &self.decision_model,
             &converted,
             is_dry_run,
+            is_unbounded_model_allowed,
         )
         .await
     }

@@ -97,7 +97,12 @@ pub async fn decide(state: &Path, command: DecideCommand) -> Result<()> {
     }
 }
 
-pub async fn v1_import(state: &Path, from: &Path, should_apply: bool) -> Result<()> {
+pub async fn v1_import(
+    state: &Path,
+    from: &Path,
+    should_apply: bool,
+    is_unbounded_model_allowed: bool,
+) -> Result<()> {
     let routing: Value =
         serde_json::from_str(&read_bounded(from)?).context("the V1 routing table is JSON")?;
     show(
@@ -105,7 +110,11 @@ pub async fn v1_import(state: &Path, from: &Path, should_apply: bool) -> Result<
             state,
             "POST",
             "/v2/decision-model/v1-import",
-            Some(json!({"routing": routing, "apply": should_apply})),
+            Some(json!({
+                "routing": routing,
+                "apply": should_apply,
+                "allow_unbounded_model": is_unbounded_model_allowed,
+            })),
             IMPORT_WAIT,
         )
         .await?,

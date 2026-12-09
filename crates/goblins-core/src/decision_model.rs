@@ -411,6 +411,7 @@ pub struct ImportChange {
     pub grants: Vec<String>,
     pub price: Option<String>,
     pub is_over_ceiling: bool,
+    pub is_bounded: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1029,7 +1030,8 @@ impl DecisionService {
                     provider_id,
                     model_id: Some(decide.model_id.clone()),
                     protocol: Some(decide.protocol),
-                    model_is_owner_choice: true,
+                    model_is_owner_choice: current.model_is_owner_choice
+                        && current.model_id.as_deref() == Some(decide.model_id.as_str()),
                     confidence_floor: decide.confidence_floor,
                     uses: Uses {
                         kind: decide.use_kind,
@@ -1069,6 +1071,7 @@ impl DecisionService {
             grants,
             price: Some(model.price_words(currency, ceiling.as_ref())),
             is_over_ceiling: model.is_over(ceiling.as_ref(), currency),
+            is_bounded: model.prices().is_some() && !model.is_over(ceiling.as_ref(), currency),
         })
     }
 

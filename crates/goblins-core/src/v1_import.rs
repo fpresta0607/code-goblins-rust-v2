@@ -51,6 +51,7 @@ pub struct ImportReport {
     pub decision_model_model: Option<String>,
     pub decision_model_price: Option<String>,
     pub is_over_ceiling: bool,
+    pub is_model_bounded: bool,
     pub grants: Vec<String>,
     pub not_carried: Vec<String>,
 }
@@ -305,7 +306,19 @@ pub async fn apply(
     service: &DecisionService,
     routing: &V1Routing,
     is_dry_run: bool,
+    is_unbounded_model_allowed: bool,
 ) -> Result<ImportReport> {
+    if let Some(decide) = &routing.decide
+        && !is_dry_run
+        && !is_unbounded_model_allowed
+    {
+        let planned = service.import(decide, true).await?;
+        ensure!(
+            planned.is_bounded,
+            "the V1 model {}; it is imported only with --allow-unbounded-model, and even then it runs above a price ceiling only once the owner chooses it in Settings",
+            planned.price.unwrap_or_else(|| decide.model_id.clone())
+        );
+    }
     let existing = match std::fs::read(policy_path) {
         Ok(bytes) => Some(serde_json::from_slice::<Value>(&bytes)?),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -348,6 +361,7 @@ pub async fn apply(
         is_over_ceiling: imported
             .as_ref()
             .is_some_and(|change| change.is_over_ceiling),
+        is_model_bounded: imported.as_ref().is_none_or(|change| change.is_bounded),
         grants: imported.map(|change| change.grants).unwrap_or_default(),
         not_carried,
     })
@@ -456,9 +470,15 @@ mod tests {
         )
         .unwrap();
 
-        let report = apply(&fixture.policy_path, &fixture.service, &converted, false)
-            .await
-            .unwrap();
+        let report = apply(
+            &fixture.policy_path,
+            &fixture.service,
+            &converted,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
         let policy = DispatchPolicy::load(&fixture.policy_path).unwrap().unwrap();
         let settings = fixture.service.settings().await.unwrap();
 
@@ -491,9 +511,15 @@ mod tests {
         )
         .unwrap();
 
-        apply(&fixture.policy_path, &fixture.service, &converted, false)
-            .await
-            .unwrap();
+        apply(
+            &fixture.policy_path,
+            &fixture.service,
+            &converted,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
         let before_key = fixture.service.view().await.unwrap();
         fixture
             .secrets
@@ -510,7 +536,7 @@ mod tests {
         assert_eq!(with_key.state, ModelState::On);
         assert_eq!(settings.model_id.as_deref(), Some("one"));
         assert_eq!(settings.confidence_floor, 0.7);
-        assert!(settings.uses.kind && settings.model_is_owner_choice);
+        assert!(settings.uses.kind && !settings.model_is_owner_choice);
         assert_eq!(settings.changed_by, ChangedBy::V1Import);
         assert_eq!(
             with_key.projects[0].granted_by.as_deref(),
@@ -529,9 +555,15 @@ mod tests {
         )
         .unwrap();
 
-        let report = apply(&fixture.policy_path, &fixture.service, &converted, true)
-            .await
-            .unwrap();
+        let report = apply(
+            &fixture.policy_path,
+            &fixture.service,
+            &converted,
+            true,
+            true,
+        )
+        .await
+        .unwrap();
 
         assert!(report.is_dry_run && !report.routing_written && report.decision_model_changed);
         assert!(!fixture.policy_path.exists());
@@ -563,18 +595,30 @@ mod tests {
             &registered(),
         )
         .unwrap();
-        apply(&fixture.policy_path, &fixture.service, &converted, false)
-            .await
-            .unwrap();
+        apply(
+            &fixture.policy_path,
+            &fixture.service,
+            &converted,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
         let revision = fixture.service.settings().await.unwrap().revision;
         let written = std::fs::metadata(&fixture.policy_path)
             .unwrap()
             .modified()
             .unwrap();
 
-        let again = apply(&fixture.policy_path, &fixture.service, &converted, false)
-            .await
-            .unwrap();
+        let again = apply(
+            &fixture.policy_path,
+            &fixture.service,
+            &converted,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
 
         assert!(!again.routing_written && !again.decision_model_changed);
         assert_eq!(fixture.service.settings().await.unwrap().revision, revision);
@@ -647,13 +691,19 @@ mod tests {
         .unwrap();
 
         let over = serde_json::to_value(
-            apply(&fixture.policy_path, &fixture.service, &unpriced, true)
-                .await
-                .unwrap(),
+            apply(
+                &fixture.policy_path,
+                &fixture.service,
+                &unpriced,
+                true,
+                true,
+            )
+            .await
+            .unwrap(),
         )
         .unwrap();
         let under = serde_json::to_value(
-            apply(&fixture.policy_path, &fixture.service, &cheap, true)
+            apply(&fixture.policy_path, &fixture.service, &cheap, true, true)
                 .await
                 .unwrap(),
         )
@@ -708,9 +758,15 @@ mod tests {
         .unwrap();
 
         let report = serde_json::to_value(
-            apply(&fixture.policy_path, &fixture.service, &converted, false)
-                .await
-                .unwrap(),
+            apply(
+                &fixture.policy_path,
+                &fixture.service,
+                &converted,
+                false,
+                true,
+            )
+            .await
+            .unwrap(),
         )
         .unwrap();
         let settings = fixture.service.settings().await.unwrap();
@@ -729,5 +785,45 @@ mod tests {
                     .starts_with("decide (the decision model stays off")),
             "{report:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_applied_unbounded_model_needs_its_allowance_and_is_never_the_owners_choice() {
+        let fixture = fixture().await;
+        let converted = convert(
+            &table(Some(decide_block())),
+            &harness_map(),
+            fixture.service.catalog(),
+            &registered(),
+        )
+        .unwrap();
+
+        let refused = apply(
+            &fixture.policy_path,
+            &fixture.service,
+            &converted,
+            false,
+            false,
+        )
+        .await;
+        let is_written = fixture.policy_path.exists();
+        let untouched = fixture.service.settings().await.unwrap();
+        let allowed = apply(
+            &fixture.policy_path,
+            &fixture.service,
+            &converted,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        let settings = fixture.service.settings().await.unwrap();
+
+        assert!(format!("{:#}", refused.unwrap_err()).contains("--allow-unbounded-model"));
+        assert!(!is_written);
+        assert_eq!(untouched.revision, 1);
+        assert!(!allowed.is_model_bounded);
+        assert_eq!(settings.model_id.as_deref(), Some("one"));
+        assert!(!settings.model_is_owner_choice);
     }
 }
