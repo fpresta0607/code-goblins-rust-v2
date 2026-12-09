@@ -1362,7 +1362,7 @@ impl ProjectService {
             let files: Vec<String> = ignored
                 .split(|byte| *byte == 0)
                 .filter(|name| !name.is_empty())
-                .map(|name| String::from_utf8_lossy(name).into_owned())
+                .map(|name| crate::shows::visible(&String::from_utf8_lossy(name)))
                 .collect();
             if !files.is_empty() {
                 return Err(IgnoredFilesKept {

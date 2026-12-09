@@ -6,7 +6,7 @@ The sections below it are older checkpoints and are kept for history.
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed, with draft pull request 43 against `main`.
-Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 67 gates for v2.0 since December 9 and the architecture decisions the owner approved.
+Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 68 gates for v2.0 since December 9 and the architecture decisions the owner approved.
 The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
 V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in `C:\Users\fpres\Code Goblins kept`.
 
@@ -110,6 +110,19 @@ In the same message he wrote "Goblin should be able to have full computer use wi
 Shown the computer use design and asked "Do you want only the goblin's own screen in 2.0, or also control of your own Windows apps with approval per app?", with the recommendation of the screen in 2.0 and his own applications first in 2.1, he answered "Go with your recommendation, keep working".
 The contract says so: gates E12 and E13 are in 2.0, which makes 67, and control of his own applications is named first for 2.1.
 A probe on his machine with the sandbox's base mounts showed that a program inside cannot start a Windows program: WSL's interop interpreter `/init` is not mounted there and the registration carries no fixed-binary flag, so the exec fails; `wsl_interop_probe.sh` beside the other scripts repeats it, and step 2 of the design makes it a test.
+Near 13:00 on December 9 the owner wrote "I give you permission to approve and merge everything that we have, and fully complete any partial build and then start any main work", and that he wants the pre-release out so he can start using it.
+It is read as a standing permission to merge checked, CI-green integration work to `main` through its pull request without asking each time; he was asked whether it also covers pushing the version tag and approving the release steps, and until he says so those stay his by hand.
+CI failed on `9e31a46` in both Linux jobs on one test of the hidden key prompt, which typed a line and started the prompt before the kernel had handed the line to the terminal; `b69bcd0` makes the test wait for the line, and it is the tip to merge once CI is green on it.
+That day he also pointed at another product's character-drawn scenery as a detail he likes, asking for touches and not a redesign; a worker, `a9df81aea334f6e73`, is building proofs in pictures (the light theme's wall drawn in characters from Goblins' own scenes, and a loading picture), and one sentence of `DESIGN.md` changes only if he accepts them.
+State near 12:10 on December 9, newer than the two states below it and replacing them where they differ.
+The remote `feat/v2-integration` is at `9e31a46`, under draft pull request 44, and `main` is at `b22bc66`; nothing merges to `main` again without the owner's word.
+Since the merge to `main` the branch gained, each checked on the merged tree before its push: the key file under WSL with the hidden key prompt and the engine's proof of itself before the token is sent (`aa09406`, `8257af8`), landing group D (`1cd1431`), assignment and overlap on a quest's card (`073da53`) and in the engine with two rounds of review fixes (`9e31a46`), the shows follow-up on the picture pool (`3b6bbd2`), gate B11 in the contract (`88f6e96`) and C02's evidence replaced by the run on `b22bc66` (`8398b59`).
+The last engine check ran at a load of 17 on 14 processors: 917 tests passed and one timing test failed, a different one from the run before, and each failed binary passed three times in a row when rerun on the same commit.
+A worker, `a88b8c652048cfde4`, is removing the causes: the agent retry test moves a clock, the restart test stops depending on the speed of the Windows disk, the Herdr timeout test stops depending on the speed of its handshake, and goblin naming stops scanning every kept quest.
+Known and left: a choice between two overlapping quests made while one of them is Ready is not checked for a ring, so a follow-up that brings that quest back could close one; the way out is cancelling a quest.
+In fix rounds after review, none merged: the goblin's screen (`a92ca618833ff690b`, eleven items, with step 0 and step 2 of the network design), the context layer (`a55d7a49a70393931`, eleven items, then steps 5 to 8), and the decision model (`a4dfe8e6a6ac93741`, seven steps built, three medium and six low findings, plus the CEO's playbook lines and the failure notice).
+Building, started that morning: the engine side of the phone, steps 1 to 3 (`a37381dff2ebc147e`, `~/goblins-target-h`); the merge train list in the Command Center (`a4af6895792bdec97`); the decision model's Settings section and the route on a quest's card (`a3f635309937b3e39`), against the three fixtures of the decision model branch; and landing group C with the merge train steps (`a59dbd1cae92ced29`), which was also asked whether a train entry is verified on the moved base and whether a textual conflict is found locally and named.
+Next for the engine as places free: step 1 of the network design (the tool socket), then steps 3 to 7; the six-step qualification with live runs once the owner has saved his key through `goblinsd key save`, which needs a build of the pushed tip and an engine running on his state folder; the engine side of the browser; retention; push for the phone.
 State near 11:20 on December 9, newer than the 10:00 state below it and replacing it where they differ.
 Pull request 43 is merged into `main` as the merge commit `b22bc66`, whose tree equals `348feb9`, after all eleven checks passed on that tip; the owner's "Yes, merge then" covered that merge and no later one.
 The one CI failure on the way, on `368d440`, was the sandbox test that compiled before its handshake; `348feb9` fixed the test.
@@ -121,7 +134,7 @@ The context layer, `worktree-agent-a55d7a49a70393931` at `2749c1f`, steps 1 to 4
 The key file branch is merged; one follow-up, a proof that the listener knows the token before it is sent, is kept in `pending-messages`.
 The app refuses to start or resume workers until the owner removes `core.worktree` from the shared config, as the working rules below say; he was asked at about 10:35 and reminded by a notification, and had not answered when this was written.
 Still running then, started before the fault: `a59dbd1cae92ced29` landing group D then group C, `ad8d25ee1634ccc18` the overlap fix round, `ae3ad3ba36f60323b` the shows follow-up, `a4dfe8e6a6ac93741` the decision model, and `a500d0e4709a620ee` the screen side of assignment and overlap.
-Open decision for the owner: whether a network of its own for each sandbox is built in 2.0; without it the Linux desktop build refuses to start agents on an ordinary desktop, and every goblin reaches the machine's loopback services.
+The owner then wrote "You run it" of the config repair, which was done, and every kept message was delivered; and he put a network of its own for each sandbox into 2.0 as gate B11, in the words quoted in its design section.
 State near 10:00 on December 9, for whoever resumes; it replaces the 08:15 state that stood here.
 The remote `feat/v2-integration` is at `fcff976`, checked on Linux and on Windows before the push: it adds to `5fd069e` the pictures, drawings and generated components in the stream (`171e15d`) and the Phone tile opened from Settings (`fcff976`).
 Every CI job was green on `5fd069e`, the first tip green everywhere since the checks were tightened, and `release-validation.yml` dispatched on the branch with `qualification=local-embeddings` passed on `7727e3b` as run 48316821414.
@@ -1387,7 +1400,8 @@ For the owner, with the recommendation: goblin screens in 2.0 and his own applic
 
 ## Design for a network of its own for each sandbox
 
-Made from the code at `006d352` on December 9 by a read-only pass, with the unmerged screen branch at `d39bdbb` read beside it; none of it is built, and the owner has not yet been asked whether it is in 2.0.
+Made from the code at `006d352` on December 9 by a read-only pass, with the unmerged screen branch at `d39bdbb` read beside it; none of it is built.
+Asked "Shall I put a network of its own for each sandbox into 2.0, as recommended?", the owner answered "Go with your recommendation and keep building until complete", so it is gate B11 and the contract counts 68.
 It answers three findings of the screen review: a goblin can stand in for another quest's display through an abstract socket, the start check must refuse an ordinary desktop, and a goblin reaches every loopback service of the machine.
 
 Facts from the code.

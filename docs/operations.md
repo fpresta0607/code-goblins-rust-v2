@@ -120,6 +120,8 @@ The encryption protects only against a stray copy of the data file on its own, a
 It prints whether the key was saved and which agents it signs in, never the key, its length or any part of it, and with no engine running it says so in one line.
 A key typed at a terminal can be at most 4094 bytes on Linux, because the terminal cuts a longer line short, and a longer one is refused with nothing saved.
 Every command that talks to the running engine, this one included, sends nothing unless `connection.json` is a regular file owned by you with mode 0600, read without following a link, inside a state folder owned by you that nobody else can open.
+It then sends the program at the recorded address only a fresh random nonce, on `POST /v2/engine-challenge`, which needs no token, and sends the instance token, or a key, only after that program answers with the HMAC-SHA256, keyed by the token, of a fixed context, the nonce and the address it listens on.
+A stale record whose port another program has taken, or a listener that answers wrongly, for another address or with an answer to an older nonce, is told nothing.
 
 For example, save the following as `route.json`:
 
@@ -233,24 +235,30 @@ The task is found by its worktree project id or by its worktree path, so a workt
 
 `POST /v2/tasks/{id}/land` with `{"id": "<landing id>"}` puts a ready task on its project's merge train, and the assigned CEO does the same with the bridge tool `goblins_land`, giving the evidence it lands on.
 Goblins refuses, with 409 and the reason, a task that is not `ready`, whose worktree is gone, that has already landed, whose verification receipt is stale, or that has a required check that has not passed: on the plan stage and on every stage from the last verification on, each check must be `passed`, so a plan that wrote no acceptance checks keeps a Standard task from landing.
+The acceptance check `tier:acceptance-first` passes only once the latest independent review after the last verification answered every acceptance check the plan wrote as met, each with what its answer rests on; an unanswered check leaves it `not_run` and an unmet one makes it `failed`.
 The Deep and Critical tiers, and a task with no recorded tier, are refused until the merge train and the owner's approval land them.
 While Away is on, the CEO's landing records its decision, with the subject `{kind: "landing", task_id}` and its evidence, in the same transaction as the entry; `goblins_away_decide` refuses that subject, so no other path decides a landing.
 An unreadable Away switch refuses every landing.
+The owner's landing route and the removal of a merge train entry are steps only the owner takes, so while Away is on or its switch cannot be read both are refused, and the owner turns Away off first.
 The landing id is the entry's id: repeating the same call returns the same entry, and an id that already lands another task is refused.
 Each controller tick starts the first queued entry of a project when the project has no active entry, and drives it one step: commit the verified fingerprint on the branch `goblins/<task id>`, run the task's gate again on the new head, ship a pull request that is not a draft, merge it with the exact head, and read the merge status while a merge queue holds it.
+The pull request's title, the squash commit's subject and its body are the engine's own text: the task title's first line and the task's instruction, with hidden characters removed, every mention and issue reference broken and clipped to what the host accepts, so no commit message a goblin wrote on the branch reaches the default branch.
 Every step uses an operation id made from the entry id (`<id>-commit`, `<id>-verify`, `<id>-ship`, `<id>-merge`), so a restart repeats a lookup and never a push or a merge.
 A step that reports an unconfirmed outcome makes the entry `uncertain`; it keeps its project's train stopped and is never retried until the owner inspects it and removes it with `POST /v2/merge-train/{id}/remove`.
-A step whose call fails before it acts, such as a host that does not answer or a worktree that is briefly busy, is tried again on the next tick, and the entry keeps the error in `note`; such an error never fails the entry, and one project's errors never hold another project's train.
+A step whose call fails before it acts, such as a host that does not answer or a worktree that is briefly busy, is tried again on the next tick, and the entry keeps the error in `note`, with every hidden character removed before it is clipped to 1024 bytes; such an error never fails the entry, and one project's errors never hold another project's train.
 Each step records its `deadline_ms`: an hour for the commit, ship and merge steps, twelve hours for verification and a day in a host's merge queue; an entry still in that step past its deadline becomes `uncertain`.
 The owner removes a queued, verifying, merge-queued, uncertain or parked entry; an entry in its commit, ship or merge step cannot be removed, since that step may be acting.
+Removing a merge-queued or uncertain entry whose push or merge record may have taken effect says so in the entry's reason and in the reply, and that entry stays in the train's list and under what the Away report says needs the owner until the task lands again, so a pull request that merged later is never hidden.
 A failed step makes the entry `failed` and frees the train, and the task keeps its work.
 It can be landed again with a new landing id: when the failed or removed landing had committed, the new one resumes from that commit, as long as the worktree still holds exactly that commit and content, and verifies it again before it ships.
 While a merge of the task's pull request may have happened, only the owner lands it again.
 A head the owner has not approved parks the entry as `awaiting_owner` and frees the train.
 Landing never removes the task's worktree: the entry ends as `landed` and the worktree stays until the owner removes it himself.
 `GET /v2/merge-train/{id}` returns the entry, and every entry that lands, fails, parks, becomes uncertain or is removed wakes the CEO once.
-`GET /v2/merge-train?project=<id>` lists the project's train: every entry that has not ended and its twenty latest ended ones, each with its state, reason, last error and deadline.
+`GET /v2/merge-train?project=<id>` lists the project's train: its first hundred entries that have not ended, with `open_not_listed` saying how many more there are, its twenty latest ended ones and every removed entry that may have merged, each with its state, reason, last error and deadline.
+Each listed title is clipped to 256 bytes and each reason and last error to 1024, with hidden characters removed.
 The Away return report lists, under what needs the owner, every entry that is uncertain or parked and every failed entry that is its task's latest landing.
+It lists uncertain, parked and possibly merged removed entries first and then failures newest first, at most 64 in all, and a note says how many more need the owner.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
 The stage kinds are `plan`, `implement`, `verify`, `repair`, `review`, `product_test`, `security_review` and `adversarial_test`.
 A task created before checking tiers answers with a `null` tier and a `tier_note` saying that no tier was recorded.
@@ -301,7 +309,7 @@ goblins task cleanup fix-parser
 
 Cleanup is an explicit action and waits for owned processes and uncertain operations to be resolved. Retained worktrees give you a chance to inspect or publish the result. Task cancellation does not assert that earlier remote effects were undone.
 Removing a worktree deletes the files Git ignores in it, such as a local environment file or a local database, and Goblins keeps no backup of them.
-So cleanup, `goblins task cleanup` and `POST /v2/projects/{id}/worktrees/{worktree}/remove` refuse with 409 while such files exist, naming some of them and the worktree id.
+So cleanup, `goblins task cleanup` and `POST /v2/projects/{id}/worktrees/{worktree}/remove` refuse with 409 while such files exist, naming some of them, with hidden characters removed from each name, and the worktree id.
 Removal goes ahead only when the owner confirms it for that worktree, with `goblins task cleanup fix-parser --discard-ignored <worktree id>` or `?discard_ignored=<worktree id>` on either route.
 
 A task in `needs_attention` can be resumed with `task resume fix-parser` after resolving its blocker. The default starts fresh verification and retains the existing repair budget. For a specific repair, use `--file resume.json` with `{"instruction":"Your precise follow-up","reset_repair_budget":false}`. Resetting the budget requires explicit `true`; lifetime repair counts remain recorded. Uncertain or still-active child work must be reconciled before resume.

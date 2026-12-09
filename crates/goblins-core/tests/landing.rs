@@ -32,8 +32,7 @@ use tempfile::TempDir;
 
 const URL: &str = "https://example.invalid/acme/project/pull/1";
 const PLANNED: &str = "Write the notes.\n\nAcceptance checks:\n- notes.txt holds the line\n- nothing else changes\n- the checks pass\n";
-const APPROVED: &str =
-    r#"{"verdict":"approved","summary":"The notes say what was asked.","findings":[]}"#;
+const APPROVED: &str = r#"{"verdict":"approved","summary":"The notes say what was asked.","findings":[],"acceptance":[{"check":"notes.txt holds the line","met":true,"evidence":"notes.txt reads the line"},{"check":"nothing else changes","met":true,"evidence":"the diff holds only notes.txt"},{"check":"the checks pass","met":true,"evidence":"the gate receipt passed"}]}"#;
 const EVIDENCE: &str = "Acceptance checks, project checks and the independent review passed.";
 
 const HERDR: &str = r#"#!/usr/bin/python3
@@ -65,7 +64,9 @@ state_file=root/'github.json'
 state=json.loads(state_file.read_text())
 prs=state.setdefault('prs',{})
 args=sys.argv[1:]
-with (root/'gh-calls.jsonl').open('a') as f: f.write(json.dumps({'argv':args,'cwd':os.getcwd()})+'\n')
+call={'argv':args,'cwd':os.getcwd()}
+if '--body-file' in args: call['body']=Path(args[args.index('--body-file')+1]).read_text()
+with (root/'gh-calls.jsonl').open('a') as f: f.write(json.dumps(call)+'\n')
 def option(name): return args[args.index(name)+1]
 def save(): state_file.write_text(json.dumps(state))
 def fail(message):
@@ -82,11 +83,12 @@ if args[:2]==['pr','view']:
  pr=find(args[2])
  if pr is None: fail('fixture: no pull request')
  save()
- if pr['branch'] in state.get('failing_views',[]): fail('fixture: the host did not answer')
+ if pr['branch'] in state.get('failing_views',[]): fail('fixture: the host\u202e did not\u2028answer\x1b')
  print(json.dumps({key:pr.get(key) for key in option('--json').split(',')}))
 elif args[:2]==['pr','create']:
  branch=option('--head')
  if find(branch) is not None: fail('fixture: duplicate PR creation')
+ if branch in state.get('failing_creates',[]): fail('fixture: the host did not answer')
  remote=git('ls-remote','--exit-code','origin','refs/heads/'+branch).split()[0]
  pr={'url':'https://example.invalid/acme/project/pull/'+str(len(prs)+1),'branch':branch,'headRefOid':remote,'state':'OPEN','isDraft':'--draft' in args,'autoMergeRequest':None,'title':option('--title'),'origin':git('remote','get-url','origin')}
  prs[branch]=pr
@@ -109,7 +111,9 @@ elif args[:2]==['pr','merge']:
  merged=subprocess.run(['/usr/bin/git',*origin,'merge-tree','--write-tree','refs/heads/main',pr['headRefOid']],capture_output=True,text=True)
  if merged.returncode!=0: fail('fixture: the pull request does not merge cleanly')
  identity={**os.environ,'GIT_AUTHOR_NAME':'Host','GIT_AUTHOR_EMAIL':'host@example.invalid','GIT_COMMITTER_NAME':'Host','GIT_COMMITTER_EMAIL':'host@example.invalid'}
- squash=subprocess.check_output(['/usr/bin/git',*origin,'commit-tree',merged.stdout.split()[0],'-p','refs/heads/main','-m',pr['title']],text=True,env=identity).strip()
+ subject=next((arg.split('=',1)[1] for arg in args if arg.startswith('--subject=')),pr['title'])
+ message=subject+('\n\n'+call['body'] if 'body' in call else '')
+ squash=subprocess.check_output(['/usr/bin/git',*origin,'commit-tree',merged.stdout.split()[0],'-p','refs/heads/main','-m',message],text=True,env=identity).strip()
  git(*origin,'update-ref','refs/heads/main',squash)
  pr['state']='MERGED'
  save()
@@ -201,6 +205,7 @@ fn resources() -> ResourceRequest {
 struct Fixture {
     root: PathBuf,
     source: PathBuf,
+    goblin_commit: Option<(&'static str, &'static str)>,
     projects: Arc<ProjectService>,
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
@@ -316,6 +321,7 @@ impl Fixture {
         Self {
             root,
             source,
+            goblin_commit: None,
             projects,
             sessions,
             chats,
@@ -500,11 +506,13 @@ impl Fixture {
             .unwrap();
         self.finish_chat(task_id, TaskStepKind::Plan, plan).await;
         let implementing = self.running(task_id, TaskStepKind::Implement).await;
-        fs::write(
-            implementing.worktree.unwrap().path.join("notes.txt"),
-            "the line\n",
-        )
-        .unwrap();
+        let worktree = implementing.worktree.unwrap().path;
+        fs::write(worktree.join("notes.txt"), "the line\n").unwrap();
+        if let Some((name, message)) = self.goblin_commit {
+            fs::write(worktree.join(name), "the goblin's own commit\n").unwrap();
+            git(&worktree, &["add", name]);
+            git(&worktree, &["commit", "--quiet", "-m", message]);
+        }
         self.finish_chat(task_id, TaskStepKind::Implement, "Wrote the notes.")
             .await;
         self.finish_gate(task_id).await;
@@ -620,428 +628,728 @@ async fn run_case(name: &str, root: PathBuf) {
     let fixture = Fixture::new(root).await;
     match name {
         "test_ceo_lands_a_standard_task_without_owner_action" => {
-            let task = fixture.ready(PLANNED).await;
-            let scope = fixture.bind_ceo().await;
-
-            let queued = fixture.ceo_lands(&scope, "land-notes").await.unwrap();
-            let state = fixture.settle("land-notes").await;
-
-            assert_eq!(queued["entry"]["state"], "queued");
-            assert_eq!(queued["entry"]["lander"], "ceo");
-            assert_eq!(state, EntryState::Landed);
-            let entry = fixture.tasks.landing("land-notes").await.unwrap();
-            let head = entry.head.clone().unwrap();
-            assert_eq!(
-                git(
-                    &fixture.root.join("origin.git"),
-                    &["rev-parse", "refs/heads/goblins/task"]
-                ),
-                head
-            );
-            assert_eq!(fixture.gh_calls("merge"), 1);
-            let merge = fs::read_to_string(fixture.root.join("gh-calls.jsonl"))
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .find(|call| call["argv"][1] == "merge")
-                .unwrap();
-            assert_eq!(
-                merge["argv"],
-                json!(["pr", "merge", URL, "--squash", "--match-head-commit", head])
-            );
-            assert_eq!(
-                fixture.ends(),
-                [("land-notes".to_owned(), "landed".to_owned())]
-            );
-            let after = fixture.task().await;
-            assert_eq!(after.cleanup, CleanupState::Retained);
-            assert!(task.worktree.unwrap().path.join("notes.txt").exists());
-            let repeated = fixture.ceo_lands(&scope, "land-notes").await.unwrap();
-            assert_eq!(repeated["entry"]["state"], "landed");
-            assert_eq!(fixture.gh_calls("merge"), 1);
+            Box::pin(ceo_lands_a_standard_task_without_owner_action(fixture)).await
         }
         "test_landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_confirmed" => {
-            let task = fixture.ready(PLANNED).await;
-            let worktree = task.worktree.unwrap();
-            fs::write(
-                fixture.source.join(".git/info/exclude"),
-                "local.env
-",
+            Box::pin(
+                landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_confirmed(
+                    fixture,
+                ),
             )
-            .unwrap();
-            fs::write(
-                worktree.path.join("local.env"),
-                "only copy
-",
-            )
-            .unwrap();
-            fixture
-                .tasks
-                .land(
-                    "task",
-                    LandRequest {
-                        id: "land-notes".into(),
-                        evidence: None,
-                    },
-                    Lander::Owner,
-                )
-                .await
-                .unwrap();
-
-            let state = fixture.settle("land-notes").await;
-            let refused = fixture.tasks.cleanup("task", None).await.unwrap_err();
-            let other = fixture
-                .tasks
-                .cleanup("task", Some("another-worktree"))
-                .await
-                .unwrap_err();
-
-            assert_eq!(state, EntryState::Landed);
-            assert!(
-                refused.to_string().contains("local.env")
-                    && refused
-                        .to_string()
-                        .contains(&format!("discard_ignored={}", worktree.id)),
-                "{refused:#}"
-            );
-            assert!(other.to_string().contains("local.env"), "{other:#}");
-            assert_eq!(
-                fs::read_to_string(worktree.path.join("local.env")).unwrap(),
-                "only copy
-"
-            );
-            assert_eq!(fixture.task().await.cleanup, CleanupState::Retained);
-            let removed = fixture
-                .tasks
-                .cleanup("task", Some(&worktree.id))
-                .await
-                .unwrap();
-            assert_eq!(removed.cleanup, CleanupState::Removed);
-            assert!(!worktree.path.exists());
-            assert_eq!(
-                fixture.tasks.landing("land-notes").await.unwrap().state,
-                EntryState::Landed
-            );
+            .await
         }
         "test_land_refuses_a_task_with_a_required_check_not_run" => {
-            fixture.ready("Write the notes.").await;
-            let scope = fixture.bind_ceo().await;
-
-            let refused = fixture.ceo_lands(&scope, "land-notes").await.unwrap_err();
-
-            assert!(
-                refused.to_string().contains("tier:acceptance-first"),
-                "{refused:#}"
-            );
-            assert!(fixture.tasks.landing("land-notes").await.is_err());
-            let owner = fixture
-                .tasks
-                .land(
-                    "task",
-                    LandRequest {
-                        id: "owner-land".into(),
-                        evidence: None,
-                    },
-                    Lander::Owner,
-                )
-                .await
-                .unwrap_err();
-            assert!(
-                owner.to_string().contains("tier:acceptance-first"),
-                "{owner:#}"
-            );
-            let mut worker = scope.clone();
-            worker.chat_id = "worker".into();
-            assert!(
-                fixture
-                    .ceo_lands(&worker, "goblin-land")
-                    .await
-                    .unwrap_err()
-                    .to_string()
-                    .contains("only the assigned CEO")
-            );
-            assert_eq!(fixture.gh_calls("merge"), 0);
+            Box::pin(land_refuses_a_task_with_a_required_check_not_run(fixture)).await
         }
         "test_land_while_away_records_the_decision" => {
-            fixture.ready(PLANNED).await;
-            let scope = fixture.bind_ceo().await;
-            let away = Away::open(fixture.sessions.store.clone()).await.unwrap();
-            away.turn_on(Requester::OwnerApi).await.unwrap();
-
-            let queued = fixture.ceo_lands(&scope, "land-away").await.unwrap();
-            let state = fixture.settle("land-away").await;
-
-            let decision = queued["entry"]["away_decision"].as_i64().unwrap();
-            let (request_id, record): (String, String) = fixture
-                .database()
-                .query_row(
-                    "SELECT request_id,record FROM away_records_v1 WHERE seq=?1",
-                    [decision],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .unwrap();
-            let record: Value = serde_json::from_str(&record).unwrap();
-            assert_eq!(request_id, "land-away");
-            assert_eq!(record["outcome"], "decided");
-            assert_eq!(record["decided"], "land");
-            assert_eq!(record["evidence"], EVIDENCE);
-            assert_eq!(
-                record["subject"],
-                json!({"kind":"landing","task_id":"task"})
-            );
-            assert_eq!(record["task_id"], "task");
-            assert_eq!(state, EntryState::Landed);
-            assert_eq!(fixture.task().await.cleanup, CleanupState::Retained);
-            assert_eq!(fixture.gh_calls("merge"), 1);
+            Box::pin(land_while_away_records_the_decision(fixture)).await
         }
         "test_restart_mid_landing_never_repeats_a_merge" => {
-            fixture.ready(PLANNED).await;
-            fixture.configure(|state| state["lose_merge_reply"] = json!(true));
-            let entry = fixture
-                .tasks
-                .land(
-                    "task",
-                    LandRequest {
-                        id: "land-notes".into(),
-                        evidence: None,
-                    },
-                    Lander::Owner,
-                )
+            Box::pin(restart_mid_landing_never_repeats_a_merge(fixture)).await
+        }
+        "test_the_ceo_never_lands_again_while_a_push_or_merge_may_have_happened" => {
+            Box::pin(the_ceo_never_lands_again_while_a_push_or_merge_may_have_happened(fixture))
                 .await
-                .unwrap();
-            for _ in 0..12 {
-                fixture.tick().await;
-                fixture.finish_live_terminals();
-                if fixture.gh_calls("merge") == 1 {
-                    break;
-                }
-            }
-            assert_eq!(fixture.gh_calls("merge"), 1);
-            let merge_operation = format!("{}-merge", entry.id);
-            fixture
-                .database()
-                .execute(
-                    "UPDATE delivery_operations_v1 SET data=json_set(data,'$.state','pending') WHERE kind='merge' AND operation_id=?1",
-                    [&merge_operation],
-                )
-                .unwrap();
-            let fixture = fixture.reopened().await;
-
-            for _ in 0..6 {
-                fixture.tick().await;
-            }
-
-            let stuck = fixture.tasks.landing("land-notes").await.unwrap();
-            assert_eq!(stuck.state, EntryState::Uncertain, "{stuck:?}");
-            assert_eq!(fixture.gh_calls("merge"), 1);
-            assert_eq!(
-                fixture.ends(),
-                [("land-notes".to_owned(), "uncertain".to_owned())]
-            );
-            let removed = fixture.tasks.remove_landing("land-notes").await.unwrap();
-            assert_eq!(removed.state, EntryState::Removed);
-            fixture.tick().await;
-            assert_eq!(fixture.gh_calls("merge"), 1);
+        }
+        "test_the_ceo_never_lands_again_while_a_push_may_have_happened" => {
+            Box::pin(the_ceo_never_lands_again_while_a_push_may_have_happened(
+                fixture,
+            ))
+            .await
+        }
+        "test_resume_is_refused_unless_the_worktree_holds_exactly_its_commit" => {
+            Box::pin(resume_is_refused_unless_the_worktree_holds_exactly_its_commit(fixture)).await
         }
         "test_a_failed_landing_resumes_from_its_committed_head" => {
-            let task = fixture.ready(PLANNED).await;
-            let worktree = task.worktree.unwrap().path;
-            let tree = git(&fixture.source, &["rev-parse", "HEAD^{tree}"]);
-            let elsewhere = git(
-                &fixture.source,
-                &["commit-tree", &tree, "-m", "Someone else's branch"],
-            );
-            git(
-                &fixture.source,
-                &[
-                    "push",
-                    "--quiet",
-                    "origin",
-                    &format!("{elsewhere}:refs/heads/goblins/task"),
-                ],
-            );
-            fixture.land("task", "land-notes").await;
-            let failed = fixture.settle("land-notes").await;
-            let first = fixture.tasks.landing("land-notes").await.unwrap();
-            git(
-                &fixture.source,
-                &["push", "--quiet", "origin", ":refs/heads/goblins/task"],
-            );
-
-            let resumed = fixture.land("task", "land-again").await;
-            let landed = fixture.settle("land-again").await;
-
-            assert_eq!(failed, EntryState::Failed);
-            assert!(
-                first
-                    .reason
-                    .as_deref()
-                    .is_some_and(|reason| reason.contains("already exists on the remote")),
-                "{first:?}"
-            );
-            assert_eq!(resumed.head, first.head);
-            assert_eq!(landed, EntryState::Landed);
-            let second = fixture.tasks.landing("land-again").await.unwrap();
-            assert_eq!(second.head, first.head);
-            assert_eq!(
-                git(&worktree, &["rev-list", "--count", "origin/main..HEAD"]),
-                "1"
-            );
-            assert_eq!(fixture.gh_calls("merge"), 1);
-            assert_eq!(
-                fixture.ends(),
-                [
-                    ("land-notes".to_owned(), "failed".to_owned()),
-                    ("land-again".to_owned(), "landed".to_owned())
-                ]
-            );
+            Box::pin(a_failed_landing_resumes_from_its_committed_head(fixture)).await
         }
         "test_an_error_before_a_step_acts_is_retried_and_not_a_failure" => {
-            fixture.ready(PLANNED).await;
-            fixture.land("task", "land-notes").await;
-            fixture
-                .ticked_until("land-notes", EntryState::Merging)
-                .await;
-            fixture.configure(|state| state["failing_views"] = json!(["goblins/task"]));
-
-            fixture.tick().await;
-            let waiting = fixture.tasks.landing("land-notes").await.unwrap();
-            fixture.configure(|state| state["failing_views"] = json!([]));
-            let landed = fixture.settle("land-notes").await;
-
-            assert_eq!(waiting.state, EntryState::Merging, "{waiting:?}");
-            assert!(
-                waiting
-                    .note
-                    .as_deref()
-                    .is_some_and(|note| note.contains("did not answer")),
-                "{waiting:?}"
-            );
-            assert_eq!(landed, EntryState::Landed);
-            assert_eq!(
-                fixture.tasks.landing("land-notes").await.unwrap().note,
-                None
-            );
-            assert_eq!(fixture.gh_calls("merge"), 1);
-            assert_eq!(
-                fixture.ends(),
-                [("land-notes".to_owned(), "landed".to_owned())]
-            );
+            Box::pin(an_error_before_a_step_acts_is_retried_and_not_a_failure(
+                fixture,
+            ))
+            .await
         }
         "test_one_projects_stuck_merge_queue_does_not_stop_another_projects_train" => {
-            let second = fixture.add_project("second").await;
-            fixture.ready(PLANNED).await;
-            fixture
-                .ready_task("other", "second", &second, PLANNED)
-                .await;
-            fixture.configure(|state| state["queued_branches"] = json!(["goblins/task"]));
-            fixture.land("task", "land-task").await;
-            fixture
-                .ticked_until("land-task", EntryState::Requested)
-                .await;
-            fixture.configure(|state| state["failing_views"] = json!(["goblins/task"]));
-
-            fixture.land("other", "land-other").await;
-            let other = fixture.settle("land-other").await;
-            let stuck = fixture.tasks.landing("land-task").await.unwrap();
-            let removed = fixture.tasks.remove_landing("land-task").await.unwrap();
-
-            assert_eq!(other, EntryState::Landed);
-            assert_eq!(stuck.state, EntryState::Requested);
-            assert!(
-                stuck
-                    .note
-                    .as_deref()
-                    .is_some_and(|note| note.contains("did not answer")),
-                "{stuck:?}"
-            );
-            assert!(stuck.deadline_ms.is_some());
-            assert_eq!(removed.state, EntryState::Removed);
-            assert_eq!(
-                git(
-                    &fixture.root.join("second-origin.git"),
-                    &["cat-file", "-p", "main:notes.txt"]
-                ),
-                "the line"
-            );
+            Box::pin(one_projects_stuck_merge_queue_does_not_stop_another_projects_train(fixture))
+                .await
         }
         "test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it" => {
-            fixture.ready(PLANNED).await;
-            fixture.land("task", "land-notes").await;
-            let verifying = fixture
-                .ticked_until("land-notes", EntryState::Verifying)
-                .await;
-            fixture.tick().await;
-            fixture
-                .database()
-                .execute(
-                    "UPDATE merge_train_v1 SET data=json_set(data,'$.deadline_ms',0) WHERE id='land-notes'",
-                    [],
-                )
-                .unwrap();
-
-            fixture.tick().await;
-            let expired = fixture.tasks.landing("land-notes").await.unwrap();
-            let removed = fixture.tasks.remove_landing("land-notes").await.unwrap();
-
-            assert!(verifying.deadline_ms.is_some_and(|deadline| deadline > 0));
-            assert_eq!(expired.state, EntryState::Uncertain);
-            assert!(
-                expired
-                    .reason
-                    .as_deref()
-                    .is_some_and(|reason| reason
-                        .contains("verification step did not finish by its deadline")),
-                "{expired:?}"
-            );
-            assert_eq!(removed.state, EntryState::Removed);
-            assert_eq!(
-                fixture.ends(),
-                [
-                    ("land-notes".to_owned(), "uncertain".to_owned()),
-                    ("land-notes".to_owned(), "removed".to_owned())
-                ]
-            );
-            assert_eq!(fixture.gh_calls("merge"), 0);
+            Box::pin(
+                an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it(fixture),
+            )
+            .await
+        }
+        "test_the_squash_carries_only_the_engines_text_whatever_the_goblin_committed" => {
+            Box::pin(
+                the_squash_carries_only_the_engines_text_whatever_the_goblin_committed(fixture),
+            )
+            .await
         }
         "test_an_unreadable_away_switch_lands_nothing" => {
-            fixture.ready(PLANNED).await;
-            let land = |id: &str| LandRequest {
-                id: id.into(),
-                evidence: None,
-            };
-            fixture
-                .tasks
-                .land("task", land("land-notes"), Lander::Owner)
-                .await
-                .unwrap();
-            fixture
-                .database()
-                .execute(
-                    "UPDATE away_switch_v1 SET stored='not a switch' WHERE singleton=1",
-                    [],
-                )
-                .unwrap();
-
-            for _ in 0..4 {
-                fixture.tick().await;
-            }
-            let refused = fixture
-                .tasks
-                .land("task", land("land-again"), Lander::Owner)
-                .await;
-
-            assert_eq!(
-                fixture.tasks.landing("land-notes").await.unwrap().state,
-                EntryState::Queued
-            );
-            assert!(fixture.tasks.landing("land-again").await.is_err());
-            assert!(refused.is_err());
-            assert_eq!(fixture.gh_calls("create"), 0);
-            assert_eq!(fixture.gh_calls("merge"), 0);
+            Box::pin(an_unreadable_away_switch_lands_nothing(fixture)).await
         }
         other => panic!("unknown case {other}"),
     }
+}
+
+async fn ceo_lands_a_standard_task_without_owner_action(fixture: Fixture) {
+    let task = fixture.ready(PLANNED).await;
+    let scope = fixture.bind_ceo().await;
+
+    let queued = fixture.ceo_lands(&scope, "land-notes").await.unwrap();
+    let state = fixture.settle("land-notes").await;
+
+    assert_eq!(queued["entry"]["state"], "queued");
+    assert_eq!(queued["entry"]["lander"], "ceo");
+    assert_eq!(state, EntryState::Landed);
+    let entry = fixture.tasks.landing("land-notes").await.unwrap();
+    let head = entry.head.clone().unwrap();
+    assert_eq!(
+        git(
+            &fixture.root.join("origin.git"),
+            &["rev-parse", "refs/heads/goblins/task"]
+        ),
+        head
+    );
+    assert_eq!(fixture.gh_calls("merge"), 1);
+    let merge = fs::read_to_string(fixture.root.join("gh-calls.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|call| call["argv"][1] == "merge")
+        .unwrap();
+    assert_eq!(
+        merge["argv"].as_array().unwrap()[..8],
+        json!([
+            "pr",
+            "merge",
+            URL,
+            "--squash",
+            "--match-head-commit",
+            head,
+            "--subject=Write the notes",
+            "--body-file"
+        ])
+        .as_array()
+        .unwrap()[..]
+    );
+    assert_eq!(merge["argv"].as_array().unwrap().len(), 9);
+    assert_eq!(merge["body"], json!(entry.body));
+    assert_eq!(
+        fixture.ends(),
+        [("land-notes".to_owned(), "landed".to_owned())]
+    );
+    let after = fixture.task().await;
+    assert_eq!(after.cleanup, CleanupState::Retained);
+    assert!(task.worktree.unwrap().path.join("notes.txt").exists());
+    let repeated = fixture.ceo_lands(&scope, "land-notes").await.unwrap();
+    assert_eq!(repeated["entry"]["state"], "landed");
+    assert_eq!(fixture.gh_calls("merge"), 1);
+}
+
+async fn landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_confirmed(
+    fixture: Fixture,
+) {
+    let task = fixture.ready(PLANNED).await;
+    let worktree = task.worktree.unwrap();
+    fs::write(fixture.source.join(".git/info/exclude"), "*.env\n").unwrap();
+    fs::write(worktree.path.join("local.env"), "only copy\n").unwrap();
+    fs::write(worktree.path.join("hidden\u{202e}vne.env"), "a copy\n").unwrap();
+    fixture
+        .tasks
+        .land(
+            "task",
+            LandRequest {
+                id: "land-notes".into(),
+                evidence: None,
+            },
+            Lander::Owner,
+        )
+        .await
+        .unwrap();
+
+    let state = fixture.settle("land-notes").await;
+    let refused = fixture.tasks.cleanup("task", None).await.unwrap_err();
+    let other = fixture
+        .tasks
+        .cleanup("task", Some("another-worktree"))
+        .await
+        .unwrap_err();
+
+    assert_eq!(state, EntryState::Landed);
+    assert!(
+        refused.to_string().contains("local.env")
+            && refused
+                .to_string()
+                .contains(&format!("discard_ignored={}", worktree.id)),
+        "{refused:#}"
+    );
+    assert!(other.to_string().contains("local.env"), "{other:#}");
+    assert!(
+        refused.to_string().contains("hiddenvne.env") && !refused.to_string().contains('\u{202e}'),
+        "{refused:#}"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("local.env")).unwrap(),
+        "only copy\n"
+    );
+    assert_eq!(fixture.task().await.cleanup, CleanupState::Retained);
+    let removed = fixture
+        .tasks
+        .cleanup("task", Some(&worktree.id))
+        .await
+        .unwrap();
+    assert_eq!(removed.cleanup, CleanupState::Removed);
+    assert!(!worktree.path.exists());
+    assert_eq!(
+        fixture.tasks.landing("land-notes").await.unwrap().state,
+        EntryState::Landed
+    );
+}
+
+async fn land_refuses_a_task_with_a_required_check_not_run(fixture: Fixture) {
+    fixture.ready("Write the notes.").await;
+    let scope = fixture.bind_ceo().await;
+
+    let refused = fixture.ceo_lands(&scope, "land-notes").await.unwrap_err();
+
+    assert!(
+        refused.to_string().contains("tier:acceptance-first"),
+        "{refused:#}"
+    );
+    assert!(fixture.tasks.landing("land-notes").await.is_err());
+    let owner = fixture
+        .tasks
+        .land(
+            "task",
+            LandRequest {
+                id: "owner-land".into(),
+                evidence: None,
+            },
+            Lander::Owner,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        owner.to_string().contains("tier:acceptance-first"),
+        "{owner:#}"
+    );
+    let mut worker = scope.clone();
+    worker.chat_id = "worker".into();
+    assert!(
+        fixture
+            .ceo_lands(&worker, "goblin-land")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("only the assigned CEO")
+    );
+    assert_eq!(fixture.gh_calls("merge"), 0);
+}
+
+async fn land_while_away_records_the_decision(fixture: Fixture) {
+    fixture.ready(PLANNED).await;
+    let scope = fixture.bind_ceo().await;
+    let away = Away::open(fixture.sessions.store.clone()).await.unwrap();
+    away.turn_on(Requester::OwnerApi).await.unwrap();
+
+    let queued = fixture.ceo_lands(&scope, "land-away").await.unwrap();
+    let state = fixture.settle("land-away").await;
+
+    let decision = queued["entry"]["away_decision"].as_i64().unwrap();
+    let (request_id, record): (String, String) = fixture
+        .database()
+        .query_row(
+            "SELECT request_id,record FROM away_records_v1 WHERE seq=?1",
+            [decision],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let record: Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(request_id, "land-away");
+    assert_eq!(record["outcome"], "decided");
+    assert_eq!(record["decided"], "land");
+    assert_eq!(record["evidence"], EVIDENCE);
+    assert_eq!(
+        record["subject"],
+        json!({"kind":"landing","task_id":"task"})
+    );
+    assert_eq!(record["task_id"], "task");
+    assert_eq!(state, EntryState::Landed);
+    assert_eq!(fixture.task().await.cleanup, CleanupState::Retained);
+    assert_eq!(fixture.gh_calls("merge"), 1);
+}
+
+async fn restart_mid_landing_never_repeats_a_merge(fixture: Fixture) {
+    fixture.ready(PLANNED).await;
+    fixture.configure(|state| state["lose_merge_reply"] = json!(true));
+    let entry = fixture
+        .tasks
+        .land(
+            "task",
+            LandRequest {
+                id: "land-notes".into(),
+                evidence: None,
+            },
+            Lander::Owner,
+        )
+        .await
+        .unwrap();
+    for _ in 0..12 {
+        fixture.tick().await;
+        fixture.finish_live_terminals();
+        if fixture.gh_calls("merge") == 1 {
+            break;
+        }
+    }
+    assert_eq!(fixture.gh_calls("merge"), 1);
+    let merge_operation = format!("{}-merge", entry.id);
+    fixture
+        .database()
+        .execute(
+            "UPDATE delivery_operations_v1 SET data=json_set(data,'$.state','pending') WHERE kind='merge' AND operation_id=?1",
+            [&merge_operation],
+        )
+        .unwrap();
+    let fixture = fixture.reopened().await;
+
+    for _ in 0..6 {
+        fixture.tick().await;
+    }
+
+    let stuck = fixture.tasks.landing("land-notes").await.unwrap();
+    assert_eq!(stuck.state, EntryState::Uncertain, "{stuck:?}");
+    assert_eq!(fixture.gh_calls("merge"), 1);
+    assert_eq!(
+        fixture.ends(),
+        [("land-notes".to_owned(), "uncertain".to_owned())]
+    );
+    let removed = fixture.tasks.remove_landing("land-notes").await.unwrap();
+    assert_eq!(removed.state, EntryState::Removed);
+    fixture.tick().await;
+    assert_eq!(fixture.gh_calls("merge"), 1);
+}
+
+async fn the_ceo_never_lands_again_while_a_push_or_merge_may_have_happened(fixture: Fixture) {
+    fixture.ready(PLANNED).await;
+    let scope = fixture.bind_ceo().await;
+    fixture.configure(|state| state["queued_branches"] = json!(["goblins/task"]));
+    fixture.land("task", "land-queued").await;
+    fixture
+        .ticked_until("land-queued", EntryState::Requested)
+        .await;
+    fixture.tasks.remove_landing("land-queued").await.unwrap();
+
+    let after_a_merge = fixture
+        .ceo_lands(&scope, "ceo-after-merge")
+        .await
+        .unwrap_err();
+
+    assert!(
+        after_a_merge
+            .to_string()
+            .contains("a merge of its pull request may already have happened"),
+        "{after_a_merge:#}"
+    );
+}
+
+async fn the_ceo_never_lands_again_while_a_push_may_have_happened(fixture: Fixture) {
+    fixture.ready(PLANNED).await;
+    let scope = fixture.bind_ceo().await;
+    fixture.configure(|state| state["failing_creates"] = json!(["goblins/task"]));
+    fixture.land("task", "land-pushed").await;
+    fixture
+        .ticked_until("land-pushed", EntryState::Uncertain)
+        .await;
+    let removed = fixture.tasks.remove_landing("land-pushed").await.unwrap();
+
+    let after_a_push = fixture
+        .ceo_lands(&scope, "ceo-after-push")
+        .await
+        .unwrap_err();
+    let by_the_owner = fixture.land("task", "owner-after-push").await;
+
+    assert!(removed.has_possible_merge);
+    assert!(
+        after_a_push
+            .to_string()
+            .contains("a push of its last landing may already have happened"),
+        "{after_a_push:#}"
+    );
+    assert_eq!(by_the_owner.state, EntryState::Queued);
+}
+
+async fn resume_is_refused_unless_the_worktree_holds_exactly_its_commit(fixture: Fixture) {
+    let task = fixture.ready(PLANNED).await;
+    let worktree = task.worktree.unwrap().path;
+    let tree = git(&fixture.source, &["rev-parse", "HEAD^{tree}"]);
+    let elsewhere = git(
+        &fixture.source,
+        &["commit-tree", &tree, "-m", "Someone else's branch"],
+    );
+    git(
+        &fixture.source,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("{elsewhere}:refs/heads/goblins/task"),
+        ],
+    );
+    fixture.land("task", "land-notes").await;
+    assert_eq!(fixture.settle("land-notes").await, EntryState::Failed);
+    let again = |id: &'static str| {
+        let tasks = fixture.tasks.clone();
+        async move {
+            tasks
+                .land(
+                    "task",
+                    LandRequest {
+                        id: id.into(),
+                        evidence: None,
+                    },
+                    Lander::Owner,
+                )
+                .await
+                .unwrap_err()
+                .to_string()
+        }
+    };
+
+    fs::write(
+        worktree.join("notes.txt"),
+        "a later line
+",
+    )
+    .unwrap();
+    let tracked = again("after-a-tracked-change").await;
+    fs::write(
+        worktree.join("notes.txt"),
+        "the line
+",
+    )
+    .unwrap();
+    fs::write(
+        worktree.join("new.txt"),
+        "untracked
+",
+    )
+    .unwrap();
+    let untracked = again("after-an-untracked-file").await;
+    fs::remove_file(worktree.join("new.txt")).unwrap();
+    git(
+        &worktree,
+        &["commit", "--quiet", "--allow-empty", "-m", "Another head"],
+    );
+    let moved = again("after-another-head").await;
+    git(&worktree, &["reset", "--quiet", "--soft", "HEAD~1"]);
+    let database = fixture.database();
+    database
+        .execute(
+            "UPDATE merge_train_v1 SET data=json_set(data,'$.head',NULL) WHERE id='land-notes'",
+            [],
+        )
+        .unwrap();
+    database
+        .execute(
+            "UPDATE delivery_operations_v1 SET data=json_set(data,'$.state','uncertain') WHERE kind='commit' AND operation_id='land-notes-commit'",
+            [],
+        )
+        .unwrap();
+    let unconfirmed = again("after-an-uncertain-commit").await;
+
+    for refused in [tracked, untracked, moved, unconfirmed] {
+        assert!(
+            refused.contains("verification receipt is stale"),
+            "{refused}"
+        );
+    }
+    assert_eq!(fixture.ends().len(), 1);
+}
+
+async fn a_failed_landing_resumes_from_its_committed_head(fixture: Fixture) {
+    let task = fixture.ready(PLANNED).await;
+    let worktree = task.worktree.unwrap().path;
+    let tree = git(&fixture.source, &["rev-parse", "HEAD^{tree}"]);
+    let elsewhere = git(
+        &fixture.source,
+        &["commit-tree", &tree, "-m", "Someone else's branch"],
+    );
+    git(
+        &fixture.source,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("{elsewhere}:refs/heads/goblins/task"),
+        ],
+    );
+    fixture.land("task", "land-notes").await;
+    let failed = fixture.settle("land-notes").await;
+    let first = fixture.tasks.landing("land-notes").await.unwrap();
+    git(
+        &fixture.source,
+        &["push", "--quiet", "origin", ":refs/heads/goblins/task"],
+    );
+
+    let resumed = fixture.land("task", "land-again").await;
+    let landed = fixture.settle("land-again").await;
+
+    assert_eq!(failed, EntryState::Failed);
+    assert!(
+        first
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("already exists on the remote")),
+        "{first:?}"
+    );
+    assert_eq!(resumed.head, first.head);
+    assert_eq!(landed, EntryState::Landed);
+    let second = fixture.tasks.landing("land-again").await.unwrap();
+    assert_eq!(second.head, first.head);
+    assert_eq!(
+        git(&worktree, &["rev-list", "--count", "origin/main..HEAD"]),
+        "1"
+    );
+    assert_eq!(fixture.gh_calls("merge"), 1);
+    assert_eq!(
+        fixture.ends(),
+        [
+            ("land-notes".to_owned(), "failed".to_owned()),
+            ("land-again".to_owned(), "landed".to_owned())
+        ]
+    );
+}
+
+async fn an_error_before_a_step_acts_is_retried_and_not_a_failure(fixture: Fixture) {
+    fixture.ready(PLANNED).await;
+    fixture.land("task", "land-notes").await;
+    fixture
+        .ticked_until("land-notes", EntryState::Merging)
+        .await;
+    fixture.configure(|state| state["failing_views"] = json!(["goblins/task"]));
+
+    fixture.tick().await;
+    let waiting = fixture.tasks.landing("land-notes").await.unwrap();
+    fixture.configure(|state| state["failing_views"] = json!([]));
+    let landed = fixture.settle("land-notes").await;
+
+    assert_eq!(waiting.state, EntryState::Merging, "{waiting:?}");
+    assert!(
+        waiting
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("the host did not answer")
+                && !note.contains('\u{202e}')
+                && !note.contains('\u{1b}')),
+        "{waiting:?}"
+    );
+    assert_eq!(landed, EntryState::Landed);
+    assert_eq!(
+        fixture.tasks.landing("land-notes").await.unwrap().note,
+        None
+    );
+    assert_eq!(fixture.gh_calls("merge"), 1);
+    assert_eq!(
+        fixture.ends(),
+        [("land-notes".to_owned(), "landed".to_owned())]
+    );
+}
+
+async fn one_projects_stuck_merge_queue_does_not_stop_another_projects_train(fixture: Fixture) {
+    let second = fixture.add_project("second").await;
+    fixture.ready(PLANNED).await;
+    fixture
+        .ready_task("other", "second", &second, PLANNED)
+        .await;
+    fixture.configure(|state| state["queued_branches"] = json!(["goblins/task"]));
+    fixture.land("task", "land-task").await;
+    fixture
+        .ticked_until("land-task", EntryState::Requested)
+        .await;
+    fixture.configure(|state| state["failing_views"] = json!(["goblins/task"]));
+
+    fixture.land("other", "land-other").await;
+    let other = fixture.settle("land-other").await;
+    let stuck = fixture.tasks.landing("land-task").await.unwrap();
+    let removed = fixture.tasks.remove_landing("land-task").await.unwrap();
+
+    assert_eq!(other, EntryState::Landed);
+    assert_eq!(stuck.state, EntryState::Requested);
+    assert!(
+        stuck
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("the host did not answer")
+                && !note.contains('\u{202e}')
+                && !note.contains('\u{1b}')),
+        "{stuck:?}"
+    );
+    assert!(stuck.deadline_ms.is_some());
+    assert_eq!(removed.state, EntryState::Removed);
+    assert!(removed.has_possible_merge);
+    assert!(
+        removed
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("may have happened")),
+        "{removed:?}"
+    );
+    let listed = fixture.tasks.train("source").await.unwrap();
+    assert!(
+        listed
+            .entries
+            .iter()
+            .any(|entry| entry.id == "land-task" && entry.state == EntryState::Removed),
+        "{listed:?}"
+    );
+    assert_eq!(
+        git(
+            &fixture.root.join("second-origin.git"),
+            &["cat-file", "-p", "main:notes.txt"]
+        ),
+        "the line"
+    );
+}
+
+async fn an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it(
+    fixture: Fixture,
+) {
+    fixture.ready(PLANNED).await;
+    fixture.land("task", "land-notes").await;
+    let verifying = fixture
+        .ticked_until("land-notes", EntryState::Verifying)
+        .await;
+    fixture.tick().await;
+    fixture
+        .database()
+        .execute(
+            "UPDATE merge_train_v1 SET data=json_set(data,'$.deadline_ms',0) WHERE id='land-notes'",
+            [],
+        )
+        .unwrap();
+
+    fixture.tick().await;
+    let expired = fixture.tasks.landing("land-notes").await.unwrap();
+    let removed = fixture.tasks.remove_landing("land-notes").await.unwrap();
+
+    assert!(verifying.deadline_ms.is_some_and(|deadline| deadline > 0));
+    assert_eq!(expired.state, EntryState::Uncertain);
+    assert!(
+        expired.reason.as_deref().is_some_and(
+            |reason| reason.contains("verification step did not finish by its deadline")
+        ),
+        "{expired:?}"
+    );
+    assert_eq!(removed.state, EntryState::Removed);
+    assert!(!removed.has_possible_merge);
+    assert_eq!(
+        removed.reason.as_deref(),
+        Some("the owner removed it from the merge train")
+    );
+    assert_eq!(
+        fixture.ends(),
+        [
+            ("land-notes".to_owned(), "uncertain".to_owned()),
+            ("land-notes".to_owned(), "removed".to_owned())
+        ]
+    );
+    assert_eq!(fixture.gh_calls("merge"), 0);
+}
+
+async fn the_squash_carries_only_the_engines_text_whatever_the_goblin_committed(
+    mut fixture: Fixture,
+) {
+    fixture.goblin_commit = Some((
+        "extra.txt",
+        "Fixes #7 and resolves https://github.com/acme/project/issues/8 for @someone",
+    ));
+    fixture.ready(PLANNED).await;
+    fixture.land("task", "land-notes").await;
+
+    let landed = fixture.settle("land-notes").await;
+
+    assert_eq!(landed, EntryState::Landed);
+    let entry = fixture.tasks.landing("land-notes").await.unwrap();
+    let merge = fs::read_to_string(fixture.root.join("gh-calls.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|call| call["argv"][1] == "merge")
+        .unwrap();
+    assert_eq!(merge["argv"][6], format!("--subject={}", entry.title));
+    assert_eq!(merge["body"], json!(entry.body));
+    let squashed = git(
+        &fixture.root.join("origin.git"),
+        &["log", "-1", "--format=%B", "main"],
+    );
+    for engine_text in [merge.to_string(), squashed] {
+        assert!(
+            !engine_text.contains("Fixes #7")
+                && !engine_text.contains("issues/8")
+                && !engine_text.contains("@someone"),
+            "{engine_text}"
+        );
+    }
+    assert_eq!(
+        git(
+            &fixture.root.join("origin.git"),
+            &["cat-file", "-p", "main:extra.txt"]
+        ),
+        "the goblin's own commit"
+    );
+}
+
+async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {
+    fixture.ready(PLANNED).await;
+    let land = |id: &str| LandRequest {
+        id: id.into(),
+        evidence: None,
+    };
+    fixture
+        .tasks
+        .land("task", land("land-notes"), Lander::Owner)
+        .await
+        .unwrap();
+    fixture
+        .database()
+        .execute(
+            "UPDATE away_switch_v1 SET stored='not a switch' WHERE singleton=1",
+            [],
+        )
+        .unwrap();
+
+    for _ in 0..4 {
+        fixture.tick().await;
+    }
+    let refused = fixture
+        .tasks
+        .land("task", land("land-again"), Lander::Owner)
+        .await;
+
+    assert_eq!(
+        fixture.tasks.landing("land-notes").await.unwrap().state,
+        EntryState::Queued
+    );
+    assert!(fixture.tasks.landing("land-again").await.is_err());
+    assert!(refused.is_err());
+    assert_eq!(fixture.gh_calls("create"), 0);
+    assert_eq!(fixture.gh_calls("merge"), 0);
+}
+
+#[test]
+fn test_the_ceo_never_lands_again_while_a_push_or_merge_may_have_happened() {
+    isolated_case("test_the_ceo_never_lands_again_while_a_push_or_merge_may_have_happened");
+}
+
+#[test]
+fn test_the_ceo_never_lands_again_while_a_push_may_have_happened() {
+    isolated_case("test_the_ceo_never_lands_again_while_a_push_may_have_happened");
+}
+
+#[test]
+fn test_resume_is_refused_unless_the_worktree_holds_exactly_its_commit() {
+    isolated_case("test_resume_is_refused_unless_the_worktree_holds_exactly_its_commit");
 }
 
 #[test]
@@ -1062,6 +1370,11 @@ fn test_one_projects_stuck_merge_queue_does_not_stop_another_projects_train() {
 #[test]
 fn test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it() {
     isolated_case("test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it");
+}
+
+#[test]
+fn test_the_squash_carries_only_the_engines_text_whatever_the_goblin_committed() {
+    isolated_case("test_the_squash_carries_only_the_engines_text_whatever_the_goblin_committed");
 }
 
 #[test]
