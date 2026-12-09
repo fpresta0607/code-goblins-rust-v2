@@ -1650,6 +1650,9 @@ async fn terminal_ws(
     if ticket.phone.is_some() != arrived_on_phone.is_some() {
         return Err(anyhow::anyhow!("terminal ticket was issued to another client").into());
     }
+    let listener_stopped = arrived_on_phone
+        .map(|Extension(ArrivedOnPhone(stopped))| stopped)
+        .unwrap_or_default();
     let ended = match &ticket.phone {
         Some(phone) => c.app.phone_sessions.hold(phone),
         None => CancellationToken::new(),
@@ -1670,7 +1673,15 @@ async fn terminal_ws(
         .protocols(["goblins-terminal"])
         .max_message_size(128 * 1024)
         .max_frame_size(128 * 1024)
-        .on_upgrade(move |socket| terminal_socket(socket, reader, writer, ended, activity)))
+        .on_upgrade(move |socket| {
+            terminal_socket(
+                socket,
+                reader,
+                writer,
+                [ended, listener_stopped],
+                activity,
+            )
+        }))
 }
 
 struct PhoneActivity {
@@ -1698,13 +1709,14 @@ async fn terminal_socket(
     socket: WebSocket,
     mut reader: terminal::TerminalReader,
     writer: terminal::TerminalWriter,
-    ended: CancellationToken,
+    [ended, listener_stopped]: [CancellationToken; 2],
     activity: Option<PhoneActivity>,
 ) {
     let (mut sink, mut source) = socket.split();
     loop {
         let next = tokio::select! {
             _ = ended.cancelled() => None,
+            _ = listener_stopped.cancelled() => None,
             output=reader.next()=>match output {
                 Ok(Some(TerminalOutput::Data(bytes)))=>Some(Message::Binary(bytes.into())),
                 Ok(Some(TerminalOutput::Notice(notice)))=>Some(Message::Text(serde_json::to_string(&notice).unwrap_or_default().into())),

@@ -17,6 +17,7 @@ use std::{
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
+use tokio_util::sync::CancellationToken;
 
 // An isolated protocol peer, not a coding agent. It records requested mutations
 // so the API tests can distinguish enqueueing from actually starting a terminal.
@@ -1231,7 +1232,7 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .as_str()
         .unwrap()
         .to_owned();
-    let gateway = goblinsd::phone::router(f.control.clone());
+    let gateway = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
     async fn call(
         router: &Router,
         method: &str,

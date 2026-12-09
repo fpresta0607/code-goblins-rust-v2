@@ -21,6 +21,7 @@ use goblins_core::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
 
 const DEVICE_COOKIE: &str = "__Host-goblins-device";
 const DEVICE_KEY_HEADER: &str = "x-goblins-device";
@@ -33,7 +34,7 @@ const PAIRING_PATH: &str = "/v2/device/pair";
 pub struct PhoneCaller(pub PhoneDevice);
 
 #[derive(Clone)]
-pub struct ArrivedOnPhone;
+pub struct ArrivedOnPhone(pub CancellationToken);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
@@ -294,13 +295,15 @@ pub fn reach(method: &str, path: &str) -> Reach {
 #[derive(Clone)]
 struct Gate {
     control: Control,
+    stop: CancellationToken,
     unpaired: Arc<RequestBudget>,
     pairing: Arc<RequestBudget>,
 }
 
-pub fn router(control: Control) -> Router {
+pub fn router(control: Control, stop: CancellationToken) -> Router {
     let gate = Gate {
         control: control.clone(),
+        stop,
         unpaired: Arc::new(RequestBudget::new(
             Arc::new(SystemClock),
             UNPAIRED_REQUESTS_PER_MINUTE,
@@ -441,7 +444,9 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
     {
         return slowed(wait);
     }
-    request.extensions_mut().insert(ArrivedOnPhone);
+    request
+        .extensions_mut()
+        .insert(ArrivedOnPhone(gate.stop.clone()));
     let Some(device) = caller else {
         return next.run(request).await;
     };

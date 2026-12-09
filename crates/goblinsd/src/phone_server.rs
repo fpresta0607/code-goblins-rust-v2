@@ -12,19 +12,33 @@ use hyper_util::{
 };
 use std::{io, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::Semaphore};
+use tokio_util::sync::CancellationToken;
 
 pub(crate) const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const MAX_OPEN_CONNECTIONS: usize = 64;
 
-pub(crate) async fn serve(listener: TcpListener, router: Router, connections: usize) {
+pub(crate) async fn serve(
+    listener: TcpListener,
+    router: Router,
+    connections: usize,
+    stop: CancellationToken,
+) {
     let router = router.layer(middleware::from_fn(bounded_body));
     let open = Arc::new(Semaphore::new(connections));
     loop {
-        let Ok(permit) = open.clone().acquire_owned().await else {
-            return;
+        let permit = tokio::select! {
+            () = stop.cancelled() => return,
+            permit = open.clone().acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return,
+            },
         };
-        let stream = match listener.accept().await {
+        let accepted = tokio::select! {
+            () = stop.cancelled() => return,
+            accepted = listener.accept() => accepted,
+        };
+        let stream = match accepted {
             Ok((stream, _)) => stream,
             Err(error) if is_connection_error(&error) => continue,
             Err(error) => {
@@ -33,6 +47,7 @@ pub(crate) async fn serve(listener: TcpListener, router: Router, connections: us
             }
         };
         let service = TowerToHyperService::new(router.clone());
+        let stop = stop.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let connection = hyper::server::conn::http1::Builder::new()
@@ -40,8 +55,11 @@ pub(crate) async fn serve(listener: TcpListener, router: Router, connections: us
                 .header_read_timeout(HEADER_READ_TIMEOUT)
                 .serve_connection(TokioIo::new(stream), service)
                 .with_upgrades();
-            if let Err(error) = connection.await {
-                eprintln!("phone connection: {error}");
+            tokio::select! {
+                () = stop.cancelled() => {}
+                served = connection => if let Err(error) = served {
+                    eprintln!("phone connection: {error}");
+                },
             }
         });
     }
@@ -98,7 +116,7 @@ mod tests {
         let router = Router::new()
             .route("/", get(|| async { "ok" }))
             .route("/echo", post(|body: String| async move { body }));
-        tokio::spawn(serve(listener, router, connections));
+        tokio::spawn(serve(listener, router, connections, CancellationToken::new()));
         port
     }
 

@@ -27,6 +27,7 @@ use std::{
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const OWNER_ADDRESS: &str = "127.0.0.1:32131";
@@ -277,7 +278,7 @@ impl Fixture {
         body: Option<Value>,
     ) -> (StatusCode, HeaderMap, Vec<u8>) {
         through(
-            &goblinsd::phone::router(self.control.clone()),
+            &goblinsd::phone::router(self.control.clone(), CancellationToken::new()),
             method,
             path,
             headers,
@@ -773,7 +774,7 @@ async fn a_paired_device_never_counts_against_the_unpaired_limit() {
     let f = Fixture::new().await;
     f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
-    let listener = goblinsd::phone::router(f.control.clone());
+    let listener = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
     let cookie_only = [("Cookie", phone.cookie.as_str())];
 
     let mut unpaired = Vec::new();
@@ -1507,7 +1508,7 @@ async fn junk_elsewhere_cannot_refuse_a_pairing_attempt_and_pairing_has_its_own_
         .owner("POST", "/v2/phone/pairing", Some(json!({"label": "Pixel"})))
         .await;
     let code = issued["pairing"]["code"].as_str().unwrap().to_owned();
-    let listener = goblinsd::phone::router(f.control.clone());
+    let listener = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
     let junk_code = format!("{}{}", if code.starts_with('Z') { 'Y' } else { 'Z' }, &code[1..]);
 
     for _ in 0..60 {
@@ -1523,7 +1524,7 @@ async fn junk_elsewhere_cannot_refuse_a_pairing_attempt_and_pairing_has_its_own_
         Some(json!({"code": code})),
     )
     .await;
-    let budget = goblinsd::phone::router(f.control.clone());
+    let budget = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
     let mut junk = Vec::new();
     for _ in 0..10 {
         junk.push(
@@ -1628,7 +1629,7 @@ async fn a_port_held_by_another_program_is_reported_and_retried_only_by_setup() 
 async fn the_unpaired_limit_runs_before_any_store_lookup() {
     let f = Fixture::new().await;
     f.set_up_phone().await;
-    let listener = goblinsd::phone::router(f.control.clone());
+    let listener = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
     for _ in 0..60 {
         through(&listener, "GET", "/v2/health", &[], None).await;
     }
@@ -1658,7 +1659,7 @@ async fn the_unpaired_limit_runs_before_any_store_lookup() {
 async fn a_pairing_attempt_is_held_to_its_budget_before_any_device_lookup() {
     let f = Fixture::new().await;
     f.set_up_phone().await;
-    let listener = goblinsd::phone::router(f.control.clone());
+    let listener = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
     let junk = json!({"code": "0".repeat(12)});
     for _ in 0..10 {
         through(&listener, "POST", "/v2/device/pair", &[], Some(junk.clone())).await;
@@ -1704,5 +1705,109 @@ async fn the_pairing_routes_take_at_most_one_kibibyte() {
     assert_eq!(phone_long, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(owner_short, StatusCode::OK);
     assert_eq!(phone_short, StatusCode::OK);
+    f.application.phone.stop().await;
+}
+
+impl Fixture {
+    async fn start_shell(&self, id: &str, phone: Option<&Paired>) -> StatusCode {
+        let body = json!({"id":id,"cwd":self.root.path().join("project"),"argv":["/bin/echo",id],
+            "resources":{"memory_bytes":1048576,"cpu_slots":1,"disk_bytes":0,"max_processes":8,"enforcement":"admission_only"},
+            "priority":0});
+        let status = match phone {
+            Some(phone) => {
+                self.phone("POST", "/v2/sessions", &phone.credential(), Some(body))
+                    .await
+                    .0
+            }
+            None => self.owner("POST", "/v2/sessions", Some(body)).await.0,
+        };
+        self.service.tick().await.unwrap();
+        status
+    }
+
+    async fn phone_ticket(&self, session: &str, phone: &Paired) -> (StatusCode, String) {
+        let (status, _, body) = self
+            .phone(
+                "POST",
+                &format!("/v2/sessions/{session}/terminal/ticket"),
+                &phone.credential(),
+                Some(json!({"cols": 80, "rows": 24})),
+            )
+            .await;
+        let ticket = json_of(&body)["ticket"].as_str().unwrap_or_default().to_owned();
+        (status, ticket)
+    }
+}
+
+async fn open_terminal(port: u16, session: &str, ticket: &str) -> (String, tokio::net::TcpStream) {
+    let nonce = format!("{}==", &uuid::Uuid::new_v4().simple().to_string()[..22]);
+    let mut terminal = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    terminal
+        .write_all(
+            format!(
+                "GET /v2/sessions/{session}/terminal/ws HTTP/1.1\r\nHost: {PHONE_HOST}\r\nOrigin: {PHONE_ORIGIN}\r\n\
+                 Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                 Sec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Protocol: goblins-terminal, ticket.{ticket}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    (read_head(&mut terminal).await, terminal)
+}
+
+async fn open_stream(port: u16, phone: &Paired) -> (String, tokio::net::TcpStream) {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    stream
+        .write_all(
+            format!(
+                "GET /v2/orchestration/stream HTTP/1.1\r\nHost: {PHONE_HOST}\r\nCookie: {}\r\n\
+                 X-Goblins-Device: {}\r\nConnection: close\r\n\r\n",
+                phone.cookie, phone.key
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    (read_head(&mut stream).await, stream)
+}
+
+#[tokio::test]
+async fn moving_the_listener_ends_the_old_listeners_streams_and_sockets() {
+    let f = Fixture::new().await;
+    let first_port = f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    assert_eq!(f.start_shell("shell", None).await, StatusCode::ACCEPTED);
+    let (status, ticket) = f.phone_ticket("shell", &phone).await;
+    assert_eq!(status, StatusCode::OK);
+    let (upgraded, terminal) = open_terminal(first_port, "shell", &ticket).await;
+    let (streaming, stream) = open_stream(first_port, &phone).await;
+    let terminal_closed = tokio::spawn(read_until_closed(terminal));
+    let stream_closed = tokio::spawn(read_until_closed(stream));
+
+    let second_port = f.free_port();
+    let (moved, reply) = f
+        .owner(
+            "POST",
+            "/v2/phone/setup",
+            Some(json!({"origin": PHONE_ORIGIN, "port": second_port})),
+        )
+        .await;
+    let terminal_closed =
+        tokio::time::timeout(std::time::Duration::from_secs(1), terminal_closed).await;
+    let stream_closed =
+        tokio::time::timeout(std::time::Duration::from_secs(1), stream_closed).await;
+    let served = over_tcp(second_port, PHONE_HOST, "/v2/health").await;
+
+    assert!(upgraded.starts_with("HTTP/1.1 101"), "{upgraded}");
+    assert!(streaming.starts_with("HTTP/1.1 200"), "{streaming}");
+    assert_eq!(moved, StatusCode::OK, "{reply}");
+    assert!(terminal_closed.is_ok(), "the old terminal stayed open");
+    assert!(stream_closed.is_ok(), "the old stream stayed open");
+    assert_eq!(status_line(&served), "HTTP/1.1 200 OK");
     f.application.phone.stop().await;
 }

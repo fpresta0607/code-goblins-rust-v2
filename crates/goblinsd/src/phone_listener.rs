@@ -12,6 +12,7 @@ use std::{
     },
 };
 use tokio::{net::TcpListener, sync::Mutex, task::JoinHandle};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Serialize)]
 pub struct ListenerReport {
@@ -56,7 +57,25 @@ pub struct PhoneListener {
     current: RwLock<Option<PhoneSettings>>,
     problem: RwLock<Option<String>>,
     is_set_by_flags: AtomicBool,
-    server: Mutex<Option<JoinHandle<()>>>,
+    server: Mutex<Option<Serving>>,
+}
+
+struct Serving {
+    task: JoinHandle<()>,
+    stop: CancellationToken,
+}
+
+impl Serving {
+    fn is_running(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    async fn end(self) {
+        self.stop.cancel();
+        if let Err(error) = self.task.await {
+            eprintln!("phone listener: {error}");
+        }
+    }
 }
 
 impl PhoneListener {
@@ -147,7 +166,7 @@ impl PhoneListener {
             return Err(SetUpError::SetByFlags);
         }
         let settings = PhoneSettings::on_port(origin, port)?;
-        let is_serving_the_port = server.as_ref().is_some_and(|task| !task.is_finished())
+        let is_serving_the_port = server.as_ref().is_some_and(Serving::is_running)
             && self
                 .settings()
                 .is_some_and(|running| running.address() == settings.address());
@@ -158,7 +177,7 @@ impl PhoneListener {
                 Ok(listener) => Some(listener),
                 Err(error) => {
                     let refusal = format!("port {port} could not be opened: {error}");
-                    if server.as_ref().is_none_or(JoinHandle::is_finished) {
+                    if !server.as_ref().is_some_and(Serving::is_running) {
                         self.note(Some(refusal.clone()));
                     }
                     return Err(SetUpError::PortUnavailable(refusal));
@@ -171,8 +190,7 @@ impl PhoneListener {
         if let Some(listener) = listener
             && let Some(previous) = server.replace(serve(control, listener))
         {
-            previous.abort();
-            let _ = previous.await;
+            previous.end().await;
         }
         Ok(settings)
     }
@@ -183,7 +201,7 @@ impl PhoneListener {
             .lock()
             .await
             .as_ref()
-            .is_some_and(|task| !task.is_finished());
+            .is_some_and(Serving::is_running);
         match self.settings() {
             Some(settings) => ListenerReport {
                 port: settings.address().port(),
@@ -205,18 +223,22 @@ impl PhoneListener {
     }
 
     pub async fn stop(&self) {
-        if let Some(task) = self.server.lock().await.take() {
-            task.abort();
-            let _ = task.await;
+        if let Some(serving) = self.server.lock().await.take() {
+            serving.end().await;
         }
     }
 }
 
-fn serve(control: &Control, listener: TcpListener) -> JoinHandle<()> {
-    let router = crate::phone::router(control.clone());
-    tokio::spawn(crate::phone_server::serve(
-        listener,
-        router,
-        crate::phone_server::MAX_OPEN_CONNECTIONS,
-    ))
+fn serve(control: &Control, listener: TcpListener) -> Serving {
+    let stop = CancellationToken::new();
+    let router = crate::phone::router(control.clone(), stop.clone());
+    Serving {
+        task: tokio::spawn(crate::phone_server::serve(
+            listener,
+            router,
+            crate::phone_server::MAX_OPEN_CONNECTIONS,
+            stop.clone(),
+        )),
+        stop,
+    }
 }
