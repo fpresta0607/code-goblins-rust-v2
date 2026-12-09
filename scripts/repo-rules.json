@@ -265,7 +265,7 @@
     "crates/goblins-core/tests/fixtures/acp_agent.py": 3,
     "crates/goblins-core/tests/fixtures/fake_herdr.py": 3,
     "crates/goblins-core/tests/fixtures/fake_npm.py": 2,
-    "crates/goblins-core/tests/harness_turns.rs": 13,
+    "crates/goblins-core/tests/harness_turns.rs": 11,
     "crates/goblins-core/tests/herdr_adapter.rs": 5,
     "crates/goblins-core/tests/integration_catalog.rs": 4,
     "crates/goblins-core/tests/repository_index.rs": 1,

@@ -259,9 +259,13 @@ async fn services(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::Ar
     let sessions = SessionService::open(&root.join("state"), &executables().1, "chat-test", policy)
         .await
         .unwrap();
-    let chats = ChatService::open(sessions.clone(), executables().0)
-        .await
-        .unwrap();
+    let chats = ChatService::open(
+        sessions.clone(),
+        executables().0,
+        goblins_core::harness::Sandbox::start(Path::new("bwrap")).await,
+    )
+    .await
+    .unwrap();
     (sessions, chats)
 }
 async fn create(chats: &ChatService, root: &Path) {
@@ -906,41 +910,6 @@ async fn restricted_review_uses_native_discovery_controls_and_rejects_pi_mcp() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
-    if !Path::new("/usr/bin/bwrap").exists() {
-        return;
-    }
-    let namespaces_work = std::process::Command::new("/usr/bin/bwrap")
-        .args([
-            "--die-with-parent",
-            "--new-session",
-            "--unshare-user",
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--unshare-uts",
-            "--unshare-net",
-            "--cap-drop",
-            "ALL",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--ro-bind",
-            "/lib",
-            "/lib",
-            "--ro-bind",
-            "/lib64",
-            "/lib64",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--",
-            "/usr/bin/true",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success();
     let outside = tempfile::tempdir().unwrap();
     let outside_file = outside.path().join("private-other-project");
     fs::write(&outside_file, "not visible").unwrap();
@@ -955,22 +924,7 @@ async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
             v["options"]["sandbox"] = json!({"mode":mode,"network":"disabled"})
         });
         let code = run_wrapper(&path).await.unwrap();
-        if namespaces_work {
-            assert_eq!(
-                code,
-                0,
-                "working bwrap namespaces must run the configured provider profile: {}",
-                result(&path)
-            );
-        }
-        if code != 0 {
-            // Some CI/container kernels forbid user namespaces. The required
-            // policy must fail before the provider, never launch uncontained.
-            assert!(!root.path().join("observed.json").exists());
-            assert!(!root.path().join("sandbox-write").exists());
-            assert_eq!(result(&path)["state"], "failed");
-            continue;
-        }
+        assert_eq!(code, 0, "{}", result(&path));
         let lines = events(&path);
         let answer = lines
             .lines()

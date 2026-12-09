@@ -1,6 +1,6 @@
 use super::{
-    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, digest, goblin_names, types::*, validate_id,
-    wrapper,
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, digest, goblin_names, types::*,
+    validate_id, wrapper,
 };
 use crate::{
     controller::{executable_path, private_dir, write_json},
@@ -60,6 +60,7 @@ pub struct ChatService {
     store: StateStore,
     directory: PathBuf,
     wrapper: PathBuf,
+    sandbox: Arc<Sandbox>,
     environment: OnceLock<Arc<EnvironmentService>>,
     operations: Mutex<()>,
 }
@@ -68,6 +69,7 @@ impl ChatService {
     pub async fn open(
         sessions: Arc<SessionService>,
         wrapper_executable: PathBuf,
+        sandbox: Arc<Sandbox>,
     ) -> Result<Arc<Self>> {
         let wrapper = executable_path(&wrapper_executable, &sessions.state_dir)?;
         let directory = sessions.state_dir.join("chats");
@@ -95,6 +97,7 @@ impl ChatService {
             store,
             directory,
             wrapper,
+            sandbox,
             environment: OnceLock::new(),
             operations: Mutex::new(()),
         }))
@@ -102,6 +105,10 @@ impl ChatService {
 
     pub fn wrapper_program(&self) -> &Path {
         &self.wrapper
+    }
+
+    pub fn sandbox(&self) -> &Sandbox {
+        &self.sandbox
     }
 
     pub fn attach_environment(&self, environment: Arc<EnvironmentService>) -> Result<()> {

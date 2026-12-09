@@ -289,6 +289,10 @@ Job resource requests default to admission reservations. To require OS limits, s
 
 Filesystem sandboxing is a separate chat/task-agent `sandbox` option. `project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces. Choose explicit `runtime_readonly_paths` for runtime dependencies outside standard system locations and `credential_mounts` for the provider's login storage. A credential mount can be writable when token refresh needs it. Do not expose your entire home directory or the Goblins state directory; those broad mounts are rejected.
 
+At start the engine runs the profile once on `/bin/true`.
+If Bubblewrap is missing, cannot create its namespaces, or the session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
+On macOS the same field says that sessions there are not sandboxed yet.
+
 ### Provider login mounts
 
 An existing login outside the sandbox is not automatically visible inside its empty home directory. The task reviewer defaults matter here: Claude and Pi require the Linux filesystem profile, whereas native Codex read-only review can use its existing login without Bubblewrap. Declaring host login readiness is not evidence that a sandbox has the necessary mounts.

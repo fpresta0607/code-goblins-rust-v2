@@ -16,7 +16,7 @@ mod update;
 use goblins_core::{
     agents::{AgentConfig, AgentService, AgentStatus, Fetch, FetchFuture},
     environment::EnvironmentService,
-    harness::{ChatCreateRequest, ChatService, TurnRecord, TurnRequest, run_wrapper},
+    harness::{ChatCreateRequest, ChatService, Sandbox, TurnRecord, TurnRequest, run_wrapper},
     integrations::{
         Capability, DriverSupport, ExecutionTarget, HarnessProfile, HarnessProtocol, HarnessVendor,
         IntegrationService, RouteRequest, RouteSelection, RuntimeSupport, host_platform,
@@ -198,9 +198,13 @@ impl Fixture {
         let mut config = local_config(root.path(), fetch.clone());
         configure(&mut config);
         // The chat service needs some program as its wrapper; no test here lets Herdr run it.
-        let chats = ChatService::open(sessions.clone(), tools.join("npm"))
-            .await
-            .unwrap();
+        let chats = ChatService::open(
+            sessions.clone(),
+            tools.join("npm"),
+            Sandbox::start(Path::new("bwrap")).await,
+        )
+        .await
+        .unwrap();
         let projects = ProjectService::open(sessions.store.clone(), sessions.state_dir.clone())
             .await
             .unwrap();
@@ -330,6 +334,33 @@ impl Fixture {
         .await
         .unwrap();
         (catalog, service)
+    }
+
+    async fn restart_without_sandbox(&self) -> Arc<AgentService> {
+        let refusing = self.path("tools/bwrap");
+        fs::write(
+            &refusing,
+            "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&refusing, fs::Permissions::from_mode(0o700)).unwrap();
+        let chats = ChatService::open(
+            self.sessions.clone(),
+            self.path("tools/npm"),
+            Sandbox::start(&refusing).await,
+        )
+        .await
+        .unwrap();
+        chats.attach_environment(self.environment.clone()).unwrap();
+        AgentService::open(
+            self.sessions.clone(),
+            chats,
+            self.catalog.clone(),
+            self.environment.clone(),
+            local_config(self.root.path(), self.fetch.clone()),
+        )
+        .await
+        .unwrap()
     }
 
     fn path(&self, name: &str) -> PathBuf {

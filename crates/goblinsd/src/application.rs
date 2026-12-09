@@ -12,7 +12,9 @@ use goblins_core::{
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
-    harness::{ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, SandboxPolicy},
+    harness::{
+        ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, Sandbox, SandboxPolicy,
+    },
     integrations::{
         BrowserControlProtocol, Capability, DriverSupport, HarnessProtocol, HarnessVendor,
         IntegrationService, McpTransportKind, ResolveRequest, RouteRequest, RouteSelection,
@@ -280,7 +282,8 @@ impl Application {
         support.mcp_transports = BTreeSet::from([McpTransportKind::Stdio, McpTransportKind::Http]);
         support.browser_controls = BTreeSet::from([BrowserControlProtocol::Mcp]);
         catalog.set_runtime_support(support)?;
-        let chats = ChatService::open(sessions.clone(), executable.clone()).await?;
+        let sandbox = Sandbox::start(std::path::Path::new("bwrap")).await;
+        let chats = ChatService::open(sessions.clone(), executable.clone(), sandbox).await?;
         let environment = EnvironmentService::open(
             sessions.store.clone(),
             Arc::new(SecretStore::new(secrets)),

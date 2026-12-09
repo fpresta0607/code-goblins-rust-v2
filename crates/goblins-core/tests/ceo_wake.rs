@@ -126,9 +126,13 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let chats = ChatService::open(sessions.clone(), "/bin/true".into())
-            .await
-            .unwrap();
+        let chats = ChatService::open(
+            sessions.clone(),
+            "/bin/true".into(),
+            goblins_core::harness::Sandbox::start(std::path::Path::new("bwrap")).await,
+        )
+        .await
+        .unwrap();
         let gates = GateService::open(sessions.clone(), projects.clone())
             .await
             .unwrap();

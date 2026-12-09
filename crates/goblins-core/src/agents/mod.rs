@@ -415,6 +415,7 @@ impl AgentService {
     /// Tell routing what the probes found. An agent with a working version is
     /// listed; it is ready only when its last probe passed.
     async fn publish(&self) -> Result<()> {
+        let refusal = self.chats.sandbox().refusal();
         let mut readiness = BTreeMap::new();
         for status in self.statuses().await? {
             let record = match life::catalog_version(&status) {
@@ -440,7 +441,11 @@ impl AgentService {
                     "the agent has not passed a probe yet".into()
                 }
             };
-            let ready = record.is_some() && life::routable(&status);
+            let ready = record.is_some() && life::routable(&status) && refusal.is_none();
+            let reason = refusal
+                .as_ref()
+                .map(|refusal| format!("the agent cannot run in its sandbox: {refusal}"))
+                .unwrap_or(reason);
             readiness.insert(
                 status.id,
                 AgentReadiness {
@@ -516,6 +521,15 @@ impl AgentService {
         Ok((status, record))
     }
 
+    fn sandboxed(&self) -> Result<()> {
+        match self.chats.sandbox().refusal() {
+            Some(refusal) => Err(AgentError::Unsupported(format!(
+                "agents cannot run in their sandbox: {refusal}"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Run the installed program of one version. Only a record that says
     /// `installed` names a program, so nothing else can be started here.
     async fn negotiate(
@@ -532,6 +546,7 @@ impl AgentService {
         authenticate: Option<(&str, Duration)>,
         candidate_key: Option<&str>,
     ) -> Result<probe::Negotiation> {
+        self.sandboxed()?;
         let Some(program) = record
             .program
             .as_ref()
@@ -861,6 +876,7 @@ impl AgentService {
         registry: &'static str,
     ) -> Result<InstallRecord> {
         safe_version(&agent.version)?;
+        self.sandboxed()?;
         let plan = install::plan(agent, &host_platform())?;
         // The catalog must be able to hold the profile before anything is fetched.
         harness_profile(

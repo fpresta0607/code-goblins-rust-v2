@@ -165,9 +165,13 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let chats = ChatService::open(sessions.clone(), "/bin/true".into())
-            .await
-            .unwrap();
+        let chats = ChatService::open(
+            sessions.clone(),
+            "/bin/true".into(),
+            goblins_core::harness::Sandbox::start(std::path::Path::new("bwrap")).await,
+        )
+        .await
+        .unwrap();
         let gates = GateService::open(sessions.clone(), projects.clone())
             .await
             .unwrap();
@@ -239,15 +243,19 @@ impl Fixture {
         request
     }
     async fn names(&self) -> BTreeMap<String, Option<String>> {
-        ChatService::open(self.sessions.clone(), "/bin/true".into())
-            .await
-            .unwrap()
-            .list()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|chat| (chat.id, chat.name))
-            .collect()
+        ChatService::open(
+            self.sessions.clone(),
+            "/bin/true".into(),
+            goblins_core::harness::Sandbox::start(std::path::Path::new("bwrap")).await,
+        )
+        .await
+        .unwrap()
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|chat| (chat.id, chat.name))
+        .collect()
     }
     async fn tick(&self) {
         self.sessions.tick().await.unwrap();
@@ -1105,14 +1113,6 @@ async fn every_native_worker_uses_its_own_plan_options_in_real_chat_creation() {
         fixture.tasks.tick().await.unwrap();
         fixture.tasks.tick().await.unwrap();
         let task = fixture.active().await;
-        let bwrap_available = cfg!(target_os = "linux")
-            && goblins_core::controller::executable_path(Path::new("bwrap"), &fixture.source)
-                .is_ok();
-        if kind == HarnessKind::Pi && !bwrap_available {
-            assert_eq!(task.state, TaskState::NeedsAttention);
-            assert!(task.last_error.as_deref().unwrap().contains("Bubblewrap"));
-            continue;
-        }
         assert_eq!(task.state, TaskState::Planning, "{:?}", task.last_error);
         let chat = fixture
             .chats
@@ -1215,43 +1215,6 @@ send(id=request['id'], result={'stopReason': 'end_turn'})
     ];
     fixture.tasks.create(request).await.unwrap();
 
-    let bwrap = goblins_core::controller::executable_path(Path::new("bwrap"), &fixture.source);
-    if bwrap.is_err() {
-        fixture.tick().await;
-        fixture.tick().await;
-        let task = fixture.active().await;
-        assert_eq!(task.state, TaskState::NeedsAttention);
-        assert!(task.last_error.unwrap().contains("Bubblewrap"));
-        assert_eq!(fixture.calls("terminal.run"), 0);
-        return;
-    }
-    let namespaces_work = Command::new(bwrap.unwrap())
-        .args([
-            "--unshare-user",
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--unshare-uts",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--ro-bind",
-            "/lib",
-            "/lib",
-            "--ro-bind",
-            "/lib64",
-            "/lib64",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--",
-            "/usr/bin/true",
-        ])
-        .output()
-        .unwrap()
-        .status
-        .success();
-
     for (kind, sandbox) in [
         (TaskStepKind::Plan, "project_readonly"),
         (TaskStepKind::Implement, "project_write"),
@@ -1310,12 +1273,6 @@ send(id=request['id'], result={'stopReason': 'end_turn'})
         let worktree = task.worktree.unwrap().path;
         assert!(!worktree.join("denied.txt").exists());
         assert!(!fixture.source.join("output.txt").exists());
-        if !namespaces_work {
-            assert_eq!(receipt["state"], "failed");
-            assert_eq!(fixture.active().await.state, TaskState::NeedsAttention);
-            assert!(!worktree.join("output.txt").exists());
-            return;
-        }
         assert_eq!(code, 0, "{kind:?}: {receipt}");
         assert_eq!(receipt["state"], "completed");
     }

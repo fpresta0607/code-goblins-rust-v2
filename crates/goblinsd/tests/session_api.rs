@@ -1797,6 +1797,7 @@ async fn message_queue_persists_edits_and_dispatches_once() {
     let reopened = goblins_core::harness::ChatService::open(
         f.service.clone(),
         std::env::current_exe().unwrap(),
+        goblins_core::harness::Sandbox::start(std::path::Path::new("bwrap")).await,
     )
     .await
     .unwrap();
