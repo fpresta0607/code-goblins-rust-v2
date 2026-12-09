@@ -46,6 +46,7 @@ const MAX_QUERY_BYTES: usize = 256 * 1024;
 const LISTED_STOWED: usize = 24;
 const NOTE_HEAD_BYTES: usize = 64 * 1024;
 const MAX_CACHED_REVISIONS: usize = 64;
+const MAX_CACHED_NOTE_BYTES: usize = 16 * 1024 * 1024;
 const CALLS_PER_WINDOW: u32 = 30;
 const CALL_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 const MAX_COUNTED_SESSIONS: usize = 256;
@@ -854,6 +855,28 @@ fn elapsed_ms(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+fn note_bytes(read: &RepositoryNotes) -> usize {
+    read.notes.iter().map(|note| note.body.len()).sum()
+}
+
+fn remember(
+    cached: &mut BTreeMap<(String, String), Arc<RepositoryNotes>>,
+    key: (String, String),
+    read: Arc<RepositoryNotes>,
+) {
+    let incoming = note_bytes(&read);
+    while !cached.is_empty()
+        && (cached.len() >= MAX_CACHED_REVISIONS
+            || cached.values().map(|held| note_bytes(held)).sum::<usize>() + incoming
+                > MAX_CACHED_NOTE_BYTES)
+    {
+        cached.pop_first();
+    }
+    if incoming <= MAX_CACHED_NOTE_BYTES {
+        cached.insert(key, read);
+    }
+}
+
 pub(crate) fn is_spacing(character: char) -> bool {
     character.is_whitespace() || crate::shows::is_hidden(character)
 }
@@ -929,11 +952,7 @@ impl ContextService {
             });
         };
         let read = Arc::new(read);
-        let mut cached = self.repository.lock().await;
-        if cached.len() >= MAX_CACHED_REVISIONS {
-            cached.pop_first();
-        }
-        cached.insert(key, read.clone());
+        remember(&mut *self.repository.lock().await, key, read.clone());
         read
     }
 
@@ -1684,6 +1703,54 @@ mod tests {
             order.query_cut_from_bytes,
             Some(title.len() + 1 + long.len())
         );
+    }
+
+    #[test]
+    fn the_repository_notes_cache_is_bounded_by_entries_and_bytes() {
+        let read = |bytes: usize| {
+            Arc::new(RepositoryNotes {
+                notes: vec![ContextEntry {
+                    project_id: "p".into(),
+                    id: "n".into(),
+                    title: "n".into(),
+                    body: "x".repeat(bytes),
+                    updated_at_ms: 0,
+                    author: NoteAuthor::Repository,
+                    task_id: None,
+                    goblin: None,
+                    pinned: false,
+                    origin: "n".into(),
+                    sha256: String::new(),
+                    chat_id: None,
+                    body_bytes: bytes,
+                }],
+                skipped: None,
+            })
+        };
+        let size = |cached: &BTreeMap<(String, String), Arc<RepositoryNotes>>| {
+            cached
+                .values()
+                .flat_map(|notes| notes.notes.iter())
+                .map(|note| note.body.len())
+                .sum::<usize>()
+        };
+        let mut cached = BTreeMap::new();
+
+        for revision in 0..MAX_CACHED_REVISIONS + 8 {
+            remember(&mut cached, ("p".into(), format!("{revision:03}")), read(8));
+        }
+        let by_entries = cached.len();
+        for revision in 0..8 {
+            remember(
+                &mut cached,
+                ("q".into(), format!("{revision:03}")),
+                read(4 * 1024 * 1024),
+            );
+        }
+
+        assert_eq!(by_entries, MAX_CACHED_REVISIONS);
+        assert!(size(&cached) <= MAX_CACHED_NOTE_BYTES, "{}", size(&cached));
+        assert!(cached.contains_key(&("q".to_owned(), "007".to_owned())));
     }
 
     #[test]

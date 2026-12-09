@@ -614,15 +614,23 @@ impl ProjectService {
     pub(crate) async fn note_heads(
         &self,
         project_id: &str,
-        body_characters: usize,
+        body_bytes: usize,
     ) -> Result<Vec<ContextEntry>> {
         self.get(project_id).await?;
         let project_id = project_id.to_owned();
-        let limit = i64::try_from(body_characters)?;
+        let limit = i64::try_from(body_bytes)?;
         Ok(self.store.call(move |db,_| {
-            let mut s=db.prepare("SELECT project_id,id,title,substr(body,1,?2),updated_at_ms,author,task_id,goblin,pinned,chat_id,length(CAST(body AS BLOB)) FROM context_entries_v1 WHERE project_id=?1 ORDER BY title,id")?;
+            let mut s=db.prepare("SELECT project_id,id,title,substr(CAST(body AS BLOB),1,?2),updated_at_ms,author,task_id,goblin,pinned,chat_id,length(CAST(body AS BLOB)) FROM context_entries_v1 WHERE project_id=?1 ORDER BY title,id")?;
             let rows = s.query_map(params![project_id, limit],|row| {
-                let mut entry = context_row(row)?;
+                let head: Vec<u8> = row.get(3)?;
+                let whole = match std::str::from_utf8(&head) {
+                    Ok(_) => head.len(),
+                    Err(error) => error.valid_up_to(),
+                };
+                let body = String::from_utf8(head[..whole].to_vec()).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Blob, Box::new(error))
+                })?;
+                let mut entry = context_entry(row, body)?;
                 entry.body_bytes = usize::try_from(row.get::<_, i64>(10)?).unwrap_or(usize::MAX);
                 Ok(entry)
             })?.collect::<std::result::Result<Vec<_>,_>>()?;
@@ -1515,8 +1523,11 @@ fn over_cap(
 }
 
 fn context_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContextEntry> {
+    context_entry(row, row.get(3)?)
+}
+
+fn context_entry(row: &rusqlite::Row<'_>, body: String) -> rusqlite::Result<ContextEntry> {
     let title: String = row.get(2)?;
-    let body: String = row.get(3)?;
     Ok(ContextEntry {
         project_id: row.get(0)?,
         id: row.get(1)?,
@@ -1678,6 +1689,53 @@ pub(crate) async fn run_read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn note_heads_are_cut_in_bytes_at_a_character_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        let repository = root.path().join("repository");
+        std::fs::create_dir(&repository).unwrap();
+        let initialized = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(&repository)
+            .status()
+            .unwrap();
+        assert!(initialized.success());
+        let store = StateStore::open(root.path().join("state.sqlite3")).unwrap();
+        let projects = ProjectService::open(store, root.path().join("state"))
+            .await
+            .unwrap();
+        projects
+            .register(RegisterProject {
+                id: "wide".into(),
+                name: "wide".into(),
+                cwd: repository,
+            })
+            .await
+            .unwrap();
+        let body = "\u{e9}".repeat(40_001);
+        projects
+            .put_context(
+                "wide",
+                WriteContext {
+                    id: "wide-note".into(),
+                    title: "Wide".into(),
+                    body: body.clone(),
+                    expected_updated_at_ms: None,
+                    pinned: None,
+                },
+                NoteWriter::Owner,
+            )
+            .await
+            .unwrap();
+
+        let heads = projects.note_heads("wide", 64 * 1024).await.unwrap();
+
+        assert_eq!(heads[0].body.len(), 64 * 1024);
+        assert!(body.starts_with(&heads[0].body));
+        assert_eq!(heads[0].body_bytes, body.len());
+    }
 
     #[test]
     fn notes_from_before_authors_are_unrecorded_and_only_agent_ids_are_agents() {
