@@ -72,7 +72,7 @@ This tests composition and recovery. It does not establish live Herdr binary beh
 
 ## Real local filesystem and process checks
 
-The Linux test run exercised installed Bubblewrap, including a private HOME, hidden outside files, a writable worker project, and a read-only reviewer project. The native-wrapper tests also verify explicit credential mounts and fail-closed required isolation.
+The Linux test run exercised installed Bubblewrap, including a private HOME, hidden outside files, a writable worker project, and a read-only reviewer project. The native-wrapper tests also verify that a request cannot name a mount and that required isolation fails closed.
 
 Project tests use actual Git repositories and detached worktrees. Dirty worktree cleanup is refused. A real commit invalidates a verification receipt for the old HEAD. Text-file reads use `cap-std` directory capabilities and reject parent traversal, outside symlinks, trailing-slash directory escapes, and nonregular files without waiting on a FIFO.
 

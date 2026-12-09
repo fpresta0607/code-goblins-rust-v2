@@ -563,10 +563,16 @@ mod tests {
             .unwrap();
         let made = row_counts(&made_the_old_way);
 
+        let kept = |counts: BTreeMap<String, i64>| -> BTreeMap<String, i64> {
+            counts
+                .into_iter()
+                .filter(|(table, _)| made.contains_key(table))
+                .collect()
+        };
         drop(StateStore::open(&path).unwrap());
-        let adopted = row_counts(&made_the_old_way);
+        let adopted = kept(row_counts(&made_the_old_way));
         drop(StateStore::open(&path).unwrap());
-        let reopened = row_counts(&made_the_old_way);
+        let reopened = kept(row_counts(&made_the_old_way));
 
         for schema in every_schema() {
             assert_eq!(

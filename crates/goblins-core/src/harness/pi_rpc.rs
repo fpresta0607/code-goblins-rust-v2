@@ -26,17 +26,20 @@ pub(super) async fn execute(
     private_dir(&mailbox)?;
     let mut args = provider_argv(descriptor);
     let generated = crate::harness::mcp_config::prepare(descriptor, turn_dir, &mut args)?;
-    let launch = crate::harness::sandbox::prepare(descriptor, args, &generated, turn_dir)?;
+    let launch = crate::harness::sandbox::prepare(descriptor, args, &generated)?;
     let mut command = Command::new(&launch.executable);
     command
-        .args(launch.args)
+        .args(&launch.args)
         .current_dir(&descriptor.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    journal.scrubber =
-        crate::secrets::Scrubber::new(&environment(&mut command, &descriptor.environment)?);
+    journal.scrubber = crate::secrets::Scrubber::new(&environment(
+        &mut command,
+        &descriptor.environment,
+        &launch,
+    )?);
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().context("Pi RPC input unavailable")?;
     let output = child.stdout.take().context("Pi RPC output unavailable")?;
