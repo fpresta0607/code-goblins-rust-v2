@@ -4,7 +4,8 @@ export type HelpStartId = "quest" | "card" | "away" | "tile";
 export type HelpStart = { id: HelpStartId; icon: IconName; name: string; detail: string };
 export type HelpKey = { keys: readonly string[]; label: string };
 export type Idea = { id: string; icon: IconName; name: string; detail: string; text: string; press: string };
-export type ReleaseNote = { version: string; lines: readonly string[] };
+export type ReleaseChange = { title: string; line: string };
+export type ReleaseNote = { version: string; changes: readonly ReleaseChange[] };
 
 export const IDEAS = [
   {
@@ -88,12 +89,12 @@ export const HELP_KEYS: readonly HelpKey[] = [
 export const WHATS_NEW: readonly ReleaseNote[] = [
   {
     version: "2.0.0-1",
-    lines: [
-      "You talk to one CEO, and it sends goblins to do the work.",
-      "Anything that needs you waits in the Command Center as one card.",
-      "The window title counts the cards waiting for you.",
-      "Settings can turn on a desktop notification for each new card.",
-      "Tiles open beside the CEO for a goblin, a terminal, files or Git.",
+    changes: [
+      { title: "One CEO", line: "You talk to one CEO, and it sends goblins to do the work." },
+      { title: "Command Center", line: "Anything that needs you waits there as one card." },
+      { title: "Title count", line: "The window title counts the cards waiting for you." },
+      { title: "Notifications", line: "Settings can turn on a desktop notification for each new card." },
+      { title: "Tiles", line: "A goblin, a terminal, files or Git open as tiles beside the CEO." },
     ],
   },
 ];
