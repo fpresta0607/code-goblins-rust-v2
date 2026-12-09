@@ -73,10 +73,10 @@ enum Command {
         /// Built apps/web directory containing index.html.
         #[arg(long)]
         ui_dist: Option<PathBuf>,
-        /// Optional separate phone gateway; must be loopback behind an HTTPS proxy.
+        /// Phone listener address for this run, in place of the one saved in Settings; loopback behind an HTTPS proxy.
         #[arg(long, requires = "mobile_origin")]
         mobile_listen: Option<SocketAddr>,
-        /// Exact public HTTPS origin of the separate mobile gateway.
+        /// Exact HTTPS origin the phone opens, for this run, in place of the one saved in Settings.
         #[arg(long, requires = "mobile_listen")]
         mobile_origin: Option<String>,
         /// Separate worker gateway, on loopback behind a trusted HTTPS proxy.

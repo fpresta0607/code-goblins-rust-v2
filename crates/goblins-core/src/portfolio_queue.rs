@@ -2,6 +2,7 @@
 //! durable before dispatch, and its task is created under the claim's own ID.
 //! No provider credentials, remote execution, or independent process launcher.
 use crate::{
+    decided_by::{self, Client, Decision},
     harness::{ChatService, TurnRequest},
     overlap::{Admission, Assignment, AssignmentChoice, Claim, MAX_CLAIMS, parse_claims},
     projects::validate_id,
@@ -241,6 +242,7 @@ pub struct PlanProposal {
     pub revision: u32,
     #[serde(flatten)]
     pub status: ProposalStatus,
+    pub decided_by: Option<Client>,
 }
 
 fn first_revision() -> u32 {
@@ -298,6 +300,7 @@ pub struct ProposalSummary {
     pub revision: u32,
     #[serde(flatten)]
     pub status: ProposalStatus,
+    pub decided_by: Option<Client>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -658,7 +661,7 @@ fn submit_plan(db: &Connection, now: i64, spec: PlanSpec) -> Result<PlanRecord> 
 const NOTED_REVISION: &str =
     "(SELECT max(v.revision) FROM portfolio_proposal_revisions_v1 v WHERE v.proposal_id=p.id)";
 
-fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
+fn read_proposal(db: &Connection, row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
     let stored: StoredProposal = serde_json::from_str(&row.get::<_, String>(0)?)?;
     let decision: Option<String> = row.get(1)?;
     let noted_revision: Option<u32> = row.get(4)?;
@@ -672,6 +675,7 @@ fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
         },
         _ => return Err(invalid("stored proposal resolution is invalid")),
     };
+    let decided_by = decided_by::read(db, Decision::Proposal, &[&stored.id])?;
     Ok(PlanProposal {
         id: stored.id,
         chat_id: stored.chat_id,
@@ -679,6 +683,7 @@ fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
         spec: stored.spec,
         revision: stored.revision,
         status,
+        decided_by,
     })
 }
 
@@ -687,7 +692,7 @@ pub(crate) fn load_proposal(db: &Connection, id: &str) -> Result<Option<PlanProp
         "SELECT p.body,r.decision,r.note,r.resolved_at_ms,{NOTED_REVISION} FROM portfolio_proposals_v1 p LEFT JOIN portfolio_proposal_resolutions_v1 r ON r.proposal_id=p.id WHERE p.id=?1"
     ))?;
     let mut rows = statement.query([id])?;
-    rows.next()?.map(read_proposal).transpose()
+    rows.next()?.map(|row| read_proposal(db, row)).transpose()
 }
 
 pub(crate) fn resolve_in(
@@ -947,6 +952,7 @@ impl PortfolioQueue {
                     spec: stored.spec,
                     revision: stored.revision,
                     status: ProposalStatus::Pending,
+                    decided_by: None,
                 })
             })
             .await
@@ -960,6 +966,7 @@ impl PortfolioQueue {
         id: String,
         decision: ProposalDecision,
         shown_revision: Option<u32>,
+        client: Client,
     ) -> Result<ProposalOutcome> {
         if let ProposalDecision::Decline { note: Some(note) } = &decision
             && (note.trim().is_empty()
@@ -980,8 +987,10 @@ impl PortfolioQueue {
                         ProposalStatus::Pending | ProposalStatus::Revising
                     )
                 });
-                let outcome = resolve_in(&tx, &id, &decision, shown_revision, clock.now_ms())?;
+                let mut outcome = resolve_in(&tx, &id, &decision, shown_revision, clock.now_ms())?;
                 if was_pending {
+                    decided_by::record(&tx, Decision::Proposal, &[&id], &client, clock.now_ms())?;
+                    outcome.proposal.decided_by = Some(client);
                     crate::away::record_act(
                         &tx,
                         &crate::away::Act::ResolvedProposal {
@@ -1130,7 +1139,7 @@ impl PortfolioQueue {
                 let mut rows = stmt.query([])?;
                 let mut proposals = Vec::new();
                 while let Some(row) = rows.next()? {
-                    let proposal = read_proposal(row)?;
+                    let proposal = read_proposal(db, row)?;
                     if routed_to_ceo.contains(&(String::new(), proposal.id.clone())) {
                         continue;
                     }
@@ -1149,6 +1158,7 @@ impl PortfolioQueue {
                             .collect(),
                         revision: proposal.revision,
                         status: proposal.status,
+                        decided_by: proposal.decided_by,
                     });
                 }
                 proposals

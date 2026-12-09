@@ -356,6 +356,7 @@ impl Fixture {
                 card.question.project_id.clone(),
                 card.question.id.clone(),
                 Answer::Choice { index: 0 },
+                goblins_core::decided_by::Client::Desktop,
             )
             .await
             .unwrap();
@@ -804,7 +805,12 @@ async fn an_owner_answer_to_a_proposal_wakes_the_ceo() {
         f.tick().await;
         let before_answer = f.wakes().await.len();
         f.proposals
-            .resolve("proposal-1".into(), decision, None)
+            .resolve(
+                "proposal-1".into(),
+                decision,
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
             .await
             .unwrap();
 
@@ -1039,7 +1045,12 @@ async fn answers_to_what_a_predecessor_asked_and_proposed_reach_the_successor() 
     };
 
     f.proposals
-        .resolve("proposal-1".into(), ProposalDecision::Approve, None)
+        .resolve(
+            "proposal-1".into(),
+            ProposalDecision::Approve,
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     f.answer_question().await;

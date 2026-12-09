@@ -431,7 +431,12 @@ impl World {
                 if let Some(proposal) = observed.listed_proposals.into_iter().next() {
                     refused.push(
                         self.proposals
-                            .resolve(proposal, ProposalDecision::Approve, None)
+                            .resolve(
+                                proposal,
+                                ProposalDecision::Approve,
+                                None,
+                                goblins_core::decided_by::Client::Desktop,
+                            )
                             .await
                             .is_err(),
                     );
@@ -444,6 +449,7 @@ impl World {
                                 card.question.project_id,
                                 card.question.id,
                                 Answer::Choice { index: 0 },
+                                goblins_core::decided_by::Client::Desktop,
                             )
                             .await
                             .is_err(),

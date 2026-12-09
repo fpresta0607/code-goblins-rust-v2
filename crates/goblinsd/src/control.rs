@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, ensure};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, OriginalUri, Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
@@ -60,7 +60,18 @@ pub struct Control {
     pub ui_dist: Option<PathBuf>,
 }
 
+pub(crate) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024 + 4096;
+pub(crate) const MAX_PAIRING_BODY_BYTES: usize = 1024;
+
 pub fn router(control: Control) -> Router {
+    owner_routes()
+        .fallback(static_file)
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(control.clone(), guard))
+        .with_state(control)
+}
+
+pub(crate) fn owner_routes() -> Router<Control> {
     Router::new()
         .route("/v2/health", get(health))
         .route("/v2/resources", get(resources))
@@ -86,16 +97,16 @@ pub fn router(control: Control) -> Router {
         .merge(crate::away_api::routes())
         .merge(crate::decision_api::routes())
         .merge(crate::environment_api::routes())
-        .fallback(static_file)
-        .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
-        .layer(middleware::from_fn_with_state(control.clone(), guard))
-        .with_state(control)
+        .merge(crate::phone_api::routes())
 }
 
-async fn guard(State(control): State<Control>, request: Request, next: Next) -> Response {
+async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {
     let mut response = if let Some(response) = authorize(&control, &request) {
         response
     } else {
+        request
+            .extensions_mut()
+            .insert(goblins_core::decided_by::Client::Desktop);
         next.run(request).await
     };
     response
@@ -177,7 +188,7 @@ fn refused(message: &str) -> Response {
     (StatusCode::FORBIDDEN, Json(json!({"error":message}))).into_response()
 }
 
-async fn health() -> Json<Value> {
+pub(crate) async fn health() -> Json<Value> {
     Json(json!({"protocol_version":1,"status":"ready","runtime":"herdr","api":"goblins_v2"}))
 }
 
@@ -253,11 +264,12 @@ async fn session(State(control): State<Control>, Path(id): Path<String>) -> ApiR
 
 async fn start_session(
     State(control): State<Control>,
+    Extension(client): Extension<goblins_core::decided_by::Client>,
     Json(request): Json<SessionStartRequest>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"session":control.sessions.start(request).await?})),
+        Json(json!({"session":control.sessions.start_by(request, client).await?})),
     ))
 }
 
@@ -499,9 +511,12 @@ pub async fn serve(
     sessions: Arc<SessionService>,
     address: SocketAddr,
     ui_dist: Option<PathBuf>,
-    mobile: Option<(SocketAddr, String)>,
+    phone: Option<(SocketAddr, String)>,
     worker_address: Option<SocketAddr>,
 ) -> Result<()> {
+    let phone = phone
+        .map(|(address, origin)| goblins_core::phone::PhoneSettings::at(address, &origin))
+        .transpose()?;
     let worker_listener = if let Some(address) = worker_address {
         ensure!(
             address.ip().is_loopback() && address.port() != 0,
@@ -539,27 +554,7 @@ pub async fn serve(
         format!("http://{}", connection.address),
     )
     .await?;
-    // The mobile gateway has its own listener and never receives the local UI
-    // bootstrap or controller API. The operator supplies HTTPS termination.
-    let mobile_listener = if let Some((address, origin)) = mobile {
-        let origin = crate::mobile::validate_config(address, &origin)?;
-        let listener = tokio::net::TcpListener::bind(address).await?;
-        let router = crate::mobile::router(app.clone(), origin.clone())?;
-        app.mobile_origin
-            .set(origin)
-            .map_err(|_| anyhow::anyhow!("mobile origin already configured"))?;
-        Some((listener, router))
-    } else {
-        None
-    };
     write_json(&sessions.state_dir.join("connection.json"), &connection)?;
-    let mobile_server = mobile_listener.map(|(listener, router)| {
-        tokio::spawn(async move {
-            if let Err(error) = axum::serve(listener, router).await {
-                eprintln!("mobile gateway: {error}");
-            }
-        })
-    });
     let worker_server = worker_listener.map(|listener| {
         let router = crate::worker::router(sessions.workers.clone());
         tokio::spawn(async move {
@@ -580,6 +575,7 @@ pub async fn serve(
         stopping: stopping.clone(),
         ui_dist,
     };
+    control.app.phone.start(&control, phone).await?;
     let scheduler = {
         let control = control.clone();
         tokio::spawn(async move {
@@ -605,12 +601,13 @@ pub async fn serve(
         }
         stopping.store(true, Ordering::Relaxed);
     };
-    let result = axum::serve(listener, router(control))
+    let result = axum::serve(listener, router(control.clone()))
         .with_graceful_shutdown(shutdown)
         .await;
     scheduler.abort();
     let _ = scheduler.await;
-    for server in [mobile_server, worker_server].into_iter().flatten() {
+    control.app.phone.stop().await;
+    if let Some(server) = worker_server {
         server.abort();
         let _ = server.await;
     }

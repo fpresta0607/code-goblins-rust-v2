@@ -868,6 +868,7 @@ async fn a_step_that_deletes_data_or_needs_the_owner_waits_for_him_as_one_card()
             PROJECT.into(),
             sign_in.question.id.clone(),
             Answer::Choice { index: 0 },
+            goblins_core::decided_by::Client::Desktop,
         )
         .await
         .unwrap();
@@ -1022,6 +1023,7 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
             PermissionDecision {
                 option_index: Some(0),
             },
+            goblins_core::decided_by::Client::Desktop,
         )
         .await
         .unwrap();
@@ -1182,11 +1184,17 @@ async fn an_unreadable_switch_decides_and_lands_nothing_until_the_owner_resets_i
             "worktree-task-1".into(),
             question.clone(),
             Answer::Choice { index: 0 },
+            goblins_core::decided_by::Client::Desktop,
         )
         .await;
     let owner_approves = f
         .proposals
-        .resolve(proposal_id.clone(), ProposalDecision::Approve, None)
+        .resolve(
+            proposal_id.clone(),
+            ProposalDecision::Approve,
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await;
     let commits = f
         .gates
@@ -1626,6 +1634,7 @@ async fn what_the_owners_api_does_while_away_turns_off_reaches_the_report() {
             "worktree-task-1".into(),
             question.clone(),
             Answer::Choice { index: 0 },
+            goblins_core::decided_by::Client::Desktop,
         )
         .await
         .unwrap();
@@ -1726,4 +1735,146 @@ async fn a_second_turn_off_at_the_same_time_reads_off_with_the_saved_report() {
     assert_eq!(first.unwrap(), Switch::Off);
     assert_eq!(second.unwrap(), Switch::Off);
     assert!(!f.away.report(None).await.unwrap().is_reset);
+}
+
+#[tokio::test]
+async fn a_permission_records_which_client_decided_it_once() {
+    let f = Fixture::new().await;
+    let (directory, turn_id) = f.running_acp_turn().await;
+    private_dir(&directory.join("permissions")).unwrap();
+    let request = PermissionRequest {
+        id: uuid::Uuid::new_v4().to_string(),
+        turn_id: turn_id.clone(),
+        title: "Run the migration".into(),
+        tool_kind: "execute".into(),
+        options: vec![PermissionOption {
+            index: 0,
+            kind: PermissionKind::AllowOnce,
+            label: "Allow once".into(),
+        }],
+        created_at_ms: now_ms(),
+        expires_at_ms: now_ms() + 60_000,
+    };
+    write_json(
+        &directory
+            .join("permissions")
+            .join(format!("{}.request.json", request.id)),
+        &request,
+    )
+    .unwrap();
+    let phone = goblins_core::decided_by::Client::Phone {
+        device_id: "phone-1".into(),
+    };
+    let allow = PermissionDecision {
+        option_index: Some(0),
+    };
+
+    let decided = f
+        .chats
+        .decide_permission(
+            "acp-goblin",
+            &turn_id,
+            &request.id,
+            allow.clone(),
+            phone.clone(),
+        )
+        .await;
+    let repeated = f
+        .chats
+        .decide_permission(
+            "acp-goblin",
+            &turn_id,
+            &request.id,
+            allow,
+            goblins_core::decided_by::Client::Desktop,
+        )
+        .await;
+    let recorded = goblins_core::decided_by::recorded(
+        &f.sessions.store,
+        goblins_core::decided_by::Decision::Permission,
+        &["acp-goblin", &turn_id, &request.id],
+    )
+    .await
+    .unwrap();
+
+    assert!(decided.is_ok(), "{decided:?}");
+    assert!(repeated.is_ok(), "{repeated:?}");
+    assert_eq!(recorded, Some(phone));
+}
+
+#[tokio::test]
+async fn a_permission_decider_is_recorded_before_the_decision_is_written() {
+    let f = Fixture::new().await;
+    let (directory, turn_id) = f.running_acp_turn().await;
+    let permissions = directory.join("permissions");
+    private_dir(&permissions).unwrap();
+    let request = PermissionRequest {
+        id: uuid::Uuid::new_v4().to_string(),
+        turn_id: turn_id.clone(),
+        title: "Run the migration".into(),
+        tool_kind: "execute".into(),
+        options: vec![PermissionOption {
+            index: 0,
+            kind: PermissionKind::AllowOnce,
+            label: "Allow once".into(),
+        }],
+        created_at_ms: now_ms(),
+        expires_at_ms: now_ms() + 60_000,
+    };
+    write_json(
+        &permissions.join(format!("{}.request.json", request.id)),
+        &request,
+    )
+    .unwrap();
+    let phone = goblins_core::decided_by::Client::Phone {
+        device_id: "phone-1".into(),
+    };
+    let allow = PermissionDecision {
+        option_index: Some(0),
+    };
+    std::fs::set_permissions(&permissions, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let failed = f
+        .chats
+        .decide_permission(
+            "acp-goblin",
+            &turn_id,
+            &request.id,
+            allow.clone(),
+            phone.clone(),
+        )
+        .await;
+    std::fs::set_permissions(&permissions, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let recorded_after_the_failure = goblins_core::decided_by::recorded(
+        &f.sessions.store,
+        goblins_core::decided_by::Decision::Permission,
+        &["acp-goblin", &turn_id, &request.id],
+    )
+    .await
+    .unwrap();
+    let retried = f
+        .chats
+        .decide_permission(
+            "acp-goblin",
+            &turn_id,
+            &request.id,
+            allow,
+            goblins_core::decided_by::Client::Desktop,
+        )
+        .await;
+    let recorded_after_the_retry = goblins_core::decided_by::recorded(
+        &f.sessions.store,
+        goblins_core::decided_by::Decision::Permission,
+        &["acp-goblin", &turn_id, &request.id],
+    )
+    .await
+    .unwrap();
+
+    assert!(failed.is_err());
+    assert_eq!(recorded_after_the_failure, Some(phone.clone()));
+    assert!(retried.is_ok(), "{retried:?}");
+    assert_eq!(
+        recorded_after_the_retry,
+        Some(goblins_core::decided_by::Client::Desktop)
+    );
 }

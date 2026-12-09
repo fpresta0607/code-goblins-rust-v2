@@ -110,7 +110,29 @@ try {
   assert.deepEqual(observed.data.projects.map(project=>project.id), ["alpha"]);
   assert.ok(!JSON.stringify(observed.data).includes(firstProject));
   assert.ok(!JSON.stringify(observed.data).includes(secondProject));
-  assert.equal(await page.evaluate(async () => (await fetch("/v2/resources")).status), 404);
+  const ownerToken = JSON.parse(await readFile(path.join(state, "connection.json"), "utf8")).instance;
+  assert.match(ownerToken, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  const askOwnerRoutes = target => target.evaluate(async () => {
+    const answers = {};
+    for (const [reach, route] of [["phone","/v2/resources"],["denied","/v2/keys"],["unserved","/v2/no-such-route"]]) {
+      const response = await fetch(route, {cache:"no-store"});
+      answers[reach] = {route, status:response.status, headers:JSON.stringify([...response.headers]), body:await response.text()};
+    }
+    return answers;
+  });
+  const assertOnlyRefused = (answer, status) => {
+    assert.equal(answer.status, status, answer.route);
+    const body = JSON.parse(answer.body);
+    assert.deepEqual(Object.keys(body), ["error"], answer.route);
+    assert.equal(typeof body.error, "string", answer.route);
+    assert.ok(!answer.headers.includes(ownerToken) && !answer.body.includes(ownerToken), answer.route);
+  };
+  const assertOwnerRoutesClosed = answers => {
+    assertOnlyRefused(answers.phone, 401);
+    assertOnlyRefused(answers.denied, 403);
+    assertOnlyRefused(answers.unserved, 404);
+  };
+  assertOwnerRoutesClosed(await askOwnerRoutes(page));
   const outsider = await browser.newContext({...devices["iPhone 13"], ignoreHTTPSErrors:true});
   const unpaired = await outsider.newPage();
   await unpaired.goto(origin);
@@ -118,6 +140,7 @@ try {
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code}),
   })).status, ticket.code);
   assert.equal(reused, 401);
+  assertOwnerRoutesClosed(await askOwnerRoutes(unpaired));
   await outsider.close();
   if (process.env.GOBLINS_SCREENSHOT_DIR) {
     await mkdir(process.env.GOBLINS_SCREENSHOT_DIR,{recursive:true});

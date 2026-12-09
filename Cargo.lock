@@ -1151,6 +1151,9 @@ dependencies = [
  "goblins-core",
  "hex",
  "http-body-util",
+ "hyper",
+ "hyper-util",
+ "qrcode",
  "reqwest 0.12.28",
  "reqwest 0.13.5",
  "rusqlite",
@@ -1158,6 +1161,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tower",
  "url",
  "uuid",
@@ -2102,6 +2106,12 @@ dependencies = [
  "tokio",
  "windows",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quinn"

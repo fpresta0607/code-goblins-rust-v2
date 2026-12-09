@@ -1102,6 +1102,7 @@ impl ChatService {
         turn_id: &str,
         request_id: &str,
         decision: super::PermissionDecision,
+        client: crate::decided_by::Client,
     ) -> Result<super::PermissionDecision> {
         self.store
             .call(|db, _| crate::away::require_readable(db))
@@ -1126,20 +1127,28 @@ impl ChatService {
         let active = turn.record.state == TurnState::Running
             && turn.cancel_operation.is_none()
             && !turn.interactive;
-        let is_new = super::permission::decision(&turn.directory, request_id)?.is_none();
-        let answered =
-            super::permission::answer(&turn.directory, turn_id, request_id, decision, active)?;
-        if is_new {
-            let act = crate::away::Act::AnsweredPermission {
-                chat_id: chat_id.to_owned(),
-                turn_id: turn_id.to_owned(),
-                request_id: request_id.to_owned(),
-                option_index: answered.option_index,
-            };
-            self.store
-                .call(move |db, clock| crate::away::record_act(db, &act, clock.now_ms()))
-                .await?;
+        if let Some(existing) =
+            super::permission::check(&turn.directory, turn_id, request_id, &decision, active)?
+        {
+            return Ok(existing);
         }
+        crate::decided_by::record_before_effect(
+            &self.store,
+            crate::decided_by::Decision::Permission,
+            &[chat_id, turn_id, request_id],
+            client,
+        )
+        .await?;
+        let answered = super::permission::write(&turn.directory, request_id, decision)?;
+        let act = crate::away::Act::AnsweredPermission {
+            chat_id: chat_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            request_id: request_id.to_owned(),
+            option_index: answered.option_index,
+        };
+        self.store
+            .call(move |db, clock| crate::away::record_act(db, &act, clock.now_ms()))
+            .await?;
         Ok(answered)
     }
 
