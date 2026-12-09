@@ -12,8 +12,6 @@ pub(crate) struct CurrentProgram {
     pub arguments: Vec<String>,
     pub environment: BTreeMap<String, String>,
     pub replaced_environment: BTreeMap<String, String>,
-    pub folder: PathBuf,
-    pub replaced_folder: PathBuf,
 }
 
 fn agent_and_version(agents: &Path, program: &Path) -> Option<(String, String)> {
@@ -122,7 +120,5 @@ pub(crate) async fn current_program(
         arguments: run.arguments,
         environment: run.environment,
         replaced_environment: created.environment,
-        folder: run.directory,
-        replaced_folder: created.directory,
     }))
 }

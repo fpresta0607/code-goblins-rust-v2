@@ -433,15 +433,6 @@ impl Application {
                 read_only: false,
             })
             .await?;
-        let mut sandbox = request.sandbox;
-        sandbox
-            .runtime_readonly_paths
-            .push(descriptor.parent().unwrap().to_owned());
-        // An installed agent is a folder of files, and a contained turn mounts
-        // programs one file at a time, so its version folder is mounted whole.
-        sandbox
-            .runtime_readonly_paths
-            .extend(self.agents.install_folder(&resolved.harness.executable));
         let options = HarnessOptions {
             effort: request.effort,
             mcp_bridge: Some(McpBridgeConfig {
@@ -452,7 +443,7 @@ impl Application {
                     descriptor.to_string_lossy().into_owned(),
                 ],
             }),
-            sandbox,
+            sandbox: request.sandbox,
             timeout_seconds: request.timeout_seconds,
             claude_strict_mcp: resolved.harness.protocol == HarnessProtocol::JsonLines
                 && resolved.harness.vendor == HarnessVendor::ClaudeCode,

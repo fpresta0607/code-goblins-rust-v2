@@ -89,8 +89,11 @@ fn descriptor(root: &Path, kind: &str, config: Value) -> PathBuf {
     fs::create_dir(&turn).unwrap();
     fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
     let path = turn.join("launch.json");
-    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{}})).unwrap();
+    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{},"containment":"uncontained"})).unwrap();
     path
+}
+fn bwrap() -> PathBuf {
+    goblins_core::controller::executable_path(Path::new("bwrap"), Path::new("/")).unwrap()
 }
 fn result(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path.parent().unwrap().join("result.json")).unwrap()).unwrap()
@@ -907,6 +910,99 @@ async fn restricted_review_uses_native_discovery_controls_and_rejects_pi_mcp() {
     );
 }
 
+#[test]
+fn a_chat_request_cannot_name_its_own_mounts() {
+    for named in [
+        json!({"runtime_readonly_paths": ["/opt/tool"]}),
+        json!({"credential_mounts": [{"path": "/home/avery/.pi/agent", "writable": true}]}),
+    ] {
+        let mut sandbox = json!({"mode": "project_write"});
+        sandbox
+            .as_object_mut()
+            .unwrap()
+            .extend(named.as_object().unwrap().clone());
+
+        let parsed = serde_json::from_value::<ChatCreateRequest>(json!({
+            "id": "chat-mounts", "kind": "codex", "executable": "/bin/true", "cwd": "/srv/project",
+            "options": {"sandbox": sandbox}
+        }));
+
+        let error = parsed.unwrap_err().to_string();
+        assert!(error.contains("unknown field"), "{named}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn a_sandboxed_project_inside_or_around_the_state_folder_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    let state = sessions.state_dir.canonicalize().unwrap();
+    let project = root.path().join("project");
+    for folder in [
+        state.join("secrets"),
+        state.join("agents/other-agent/home/default"),
+        project.clone(),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+    }
+    for (id, cwd, admitted) in [
+        ("chat-secrets", state.join("secrets"), false),
+        (
+            "chat-other-home",
+            state.join("agents/other-agent/home/default"),
+            false,
+        ),
+        ("chat-around", root.path().to_owned(), false),
+        ("chat-project", project.clone(), true),
+    ] {
+        let request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": id, "kind": "codex", "executable": executables().0, "cwd": cwd,
+            "options": {"sandbox": {"mode": "project_write"}}
+        }))
+        .unwrap();
+
+        let created = chats.create(request).await;
+
+        match created {
+            Ok(_) => assert!(admitted, "{id} was created"),
+            Err(error) => {
+                assert!(!admitted, "{id}: {error}");
+                assert!(error.to_string().contains("state folder"), "{id}: {error}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_chat_saved_with_caller_mounts_opens_without_them() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    drop(chats);
+    let database = rusqlite::Connection::open(sessions.state_dir.join("state.sqlite3")).unwrap();
+    database
+        .execute_batch(
+            "UPDATE harness_chats SET stored=json_set(stored,'$.spec.options.sandbox.runtime_readonly_paths',json('[\"/opt/tool\"]'),'$.spec.options.sandbox.credential_mounts',json('[]'));
+             UPDATE harness_schema SET version=3;",
+        )
+        .unwrap();
+
+    let reopened = ChatService::open(
+        sessions.clone(),
+        executables().0,
+        goblins_core::harness::Sandbox::start(Path::new("bwrap")).await,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(reopened.status("chat-one").await.unwrap().id, "chat-one");
+    let stored: String = database
+        .query_row("SELECT stored FROM harness_chats", [], |row| row.get(0))
+        .unwrap();
+    assert!(!stored.contains("runtime_readonly_paths"), "{stored}");
+    assert!(!stored.contains("credential_mounts"), "{stored}");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
@@ -921,7 +1017,8 @@ async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
             json!({"check_sandbox":true,"outside":outside_file}),
         );
         modify(&path, |v| {
-            v["options"]["sandbox"] = json!({"mode":mode,"network":"disabled"})
+            v["options"]["sandbox"] = json!({"mode":mode,"network":"disabled"});
+            v["containment"] = json!({"bubblewrap":{"program":bwrap(),"readable":[]}});
         });
         let code = run_wrapper(&path).await.unwrap();
         assert_eq!(code, 0, "{}", result(&path));

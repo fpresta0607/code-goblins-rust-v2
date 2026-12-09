@@ -26,7 +26,7 @@ pub(super) async fn execute(
     private_dir(&mailbox)?;
     let mut args = provider_argv(descriptor);
     let generated = crate::harness::mcp_config::prepare(descriptor, turn_dir, &mut args)?;
-    let launch = crate::harness::sandbox::prepare(descriptor, args, &generated, turn_dir)?;
+    let launch = crate::harness::sandbox::prepare(descriptor, args, &generated)?;
     let mut command = Command::new(&launch.executable);
     command
         .args(launch.args)

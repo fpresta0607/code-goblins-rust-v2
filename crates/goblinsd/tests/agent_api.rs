@@ -382,14 +382,28 @@ async fn a_chat_that_names_no_agent_runs_on_the_ready_installed_one() {
     assert_eq!(resolved.kind, goblins_core::harness::HarnessKind::Acp);
     assert!(resolved.executable.starts_with(&folder));
     assert_eq!(resolved.options.acp_arguments, ["agent-ready"]);
-    // A contained turn has to see the whole installed version, not one file of it.
-    assert!(
-        resolved
-            .options
-            .sandbox
-            .runtime_readonly_paths
-            .contains(&folder)
-    );
+}
+
+#[test]
+fn a_chat_or_task_request_cannot_name_mounts() {
+    for named in ["runtime_readonly_paths", "credential_mounts"] {
+        let sandbox = json!({"mode": "project_readonly", named: []});
+
+        let chat = serde_json::from_value::<goblinsd::application::CreateChat>(
+            json!({"id": "chat-1", "project_id": "project", "sandbox": sandbox}),
+        );
+        let task =
+            serde_json::from_value::<goblinsd::application::TaskAgent>(json!({"sandbox": sandbox}));
+
+        assert!(
+            chat.unwrap_err().to_string().contains("unknown field"),
+            "{named}"
+        );
+        assert!(
+            task.unwrap_err().to_string().contains("unknown field"),
+            "{named}"
+        );
+    }
 }
 
 #[tokio::test]

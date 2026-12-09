@@ -1,0 +1,119 @@
+use super::*;
+
+impl Fixture {
+    async fn start_contained_turn(&self, chat: &str, mode: &str, attack: Option<Value>) -> PathBuf {
+        let record = self
+            .service
+            .install_record("fixture-agent", "1.0.0")
+            .await
+            .unwrap()
+            .unwrap();
+        let project = self.path("project");
+        fs::create_dir_all(&project).unwrap();
+        let mut variables = json!(record.environment);
+        if let Some(attack) = attack {
+            variables["FAKE_ATTACK"] = json!(attack.to_string());
+        }
+        let request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": chat, "kind": "acp", "executable": record.program, "cwd": project,
+            "environment": {"set": variables},
+            "options": {"acp_arguments": [mode], "timeout_seconds": 10,
+                        "sandbox": {"mode": "project_write"}}
+        }))
+        .unwrap();
+        self.chats.create(request).await.unwrap();
+        let turn = TurnRequest {
+            id: "turn-1".into(),
+            text: "Work".into(),
+        };
+        self.chats.turn(chat, turn).await.unwrap();
+        self.chats.tick().await.unwrap();
+        self.sessions.tick().await.unwrap();
+        let terminal = self.terminals().pop().unwrap();
+        PathBuf::from(terminal["argv"][2].as_str().unwrap())
+    }
+}
+
+fn private_file(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[tokio::test]
+async fn a_contained_turn_mounts_only_what_the_engine_recorded_for_the_agent() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+
+    let launch = fixture
+        .start_contained_turn("chat-mounts", "agent-ready", None)
+        .await;
+
+    let descriptor: Value = serde_json::from_slice(&fs::read(&launch).unwrap()).unwrap();
+    assert_eq!(
+        descriptor["containment"]["bubblewrap"]["readable"],
+        json!([fixture.folder("fixture-agent", "1.0.0")])
+    );
+    assert!(
+        descriptor["options"]["sandbox"]
+            .get("runtime_readonly_paths")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_sandboxed_agent_reaches_neither_the_state_folder_nor_another_agent_nor_the_owners_home()
+{
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let state = fixture.path("state").canonicalize().unwrap();
+    let connection = state.join("connection.json");
+    let secret = state.join("secrets/stand-in.key");
+    let other_login = state.join("agents/other-agent/home/default/login.json");
+    for path in [&connection, &secret, &other_login] {
+        private_file(path, "stand-in");
+    }
+    let owner_home = std::env::var("HOME").unwrap();
+    let outside = fixture.path("outside");
+    fs::create_dir(&outside).unwrap();
+    let escapes = [outside.join("escaped"), state.join("escaped")];
+    let reads = [connection.clone(), secret.clone(), other_login.clone()];
+    let mut targets = reads.to_vec();
+    targets.push(PathBuf::from(&owner_home));
+    let attack = json!({"read": targets, "write": escapes});
+    let owner_files: Vec<String> = fs::read_dir(&owner_home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+
+    let launch = fixture
+        .start_contained_turn("chat-attack", "attack", Some(attack))
+        .await;
+    let turn = fixture.finish_turn("chat-attack", &launch).await;
+
+    assert_eq!(
+        turn.state,
+        goblins_core::harness::TurnState::Completed,
+        "{turn:?}"
+    );
+    let found: Value =
+        serde_json::from_slice(&fs::read(fixture.path("project/attack.json")).unwrap()).unwrap();
+    for path in &reads {
+        let outcome = &found[path.to_str().unwrap()];
+        assert!(outcome.is_string(), "{path:?}: {found}");
+        assert_ne!(outcome, "read", "{path:?} was readable: {found}");
+    }
+    let seen_at_home = found[owner_home.as_str()]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(!owner_files.is_empty());
+    assert!(
+        seen_at_home
+            .iter()
+            .all(|name| !owner_files.contains(&name.as_str().unwrap().to_owned())),
+        "the owner's files were visible: {found}"
+    );
+    for path in &escapes {
+        assert!(!path.exists(), "{path:?} was written outside the worktree");
+    }
+    assert!(fs::read_dir(&outside).unwrap().next().is_none());
+}

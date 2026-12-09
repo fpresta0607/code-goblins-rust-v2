@@ -12,6 +12,7 @@ pub use permission::{
     PermissionCard, PermissionDecision, PermissionKind, PermissionOption, PermissionRequest,
 };
 mod sandbox;
+pub(crate) use sandbox::upgrade_stored_sandboxes;
 pub use sandbox::{Sandbox, SandboxStatus};
 mod service;
 mod steering;

@@ -80,7 +80,8 @@ Admission uses memory, disk, CPU slots, concurrency, and sample freshness. CPU u
 
 Required systemd enforcement wraps the executable submitted to Herdr, not the `hc` transport client. Unique scope names derive from launch identities. Cleanup must be confirmed before a required reservation is released. An exited job and a retained cleanup reservation remain distinct.
 
-Bubblewrap is an explicit Linux filesystem/network policy. It mounts only the project and selected runtime/credential inputs, with a private HOME. Required sandbox failure has no uncontained fallback. Network sharing needed by model APIs does not enforce a destination allowlist. macOS admission does not claim Linux enforcement.
+Bubblewrap is an explicit Linux filesystem/network policy.
+It mounts only the project and what the engine's own records give for the agent, never a path a request names, with a private HOME. Required sandbox failure has no uncontained fallback. Network sharing needed by model APIs does not enforce a destination allowlist. macOS admission does not claim Linux enforcement.
 
 ## Web and terminal boundaries
 

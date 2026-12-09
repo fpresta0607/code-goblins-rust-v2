@@ -54,11 +54,14 @@ An agent started over ACP, and its sign-in terminal, receive the saved values on
 A stream scrubber replaces every known secret value in an agent's output, and its base64, URL and percent encoded forms, with `[redacted]`.
 `allowlist` clears the actual provider child's environment and copies only named variables, then applies declared nonsecret values and explicit secret references. Private secret files must belong to the current account and deny group/other access. Secret environment references are resolved in the execution environment before clearing. Neither mode changes the user's login files.
 
-Optional `project_readonly` and `project_write` profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables/generated configs, and explicitly selected runtime or credential paths. Whole-root and whole-home mounts are rejected. The controller's state directory is not mounted. Pi gets only its dedicated session storage directory.
+Optional `project_readonly` and `project_write` profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables and generated configs, and what the engine's own records give for the agent.
+No request can name a mount: the installed agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder are mounted read-only because the engine recorded them.
+Whole-root and whole-home mounts are rejected, a project inside or around the state folder is refused apart from the engine's own worktrees, and nothing else of the state folder is mounted, its `secrets` folder included.
+Pi gets only its dedicated session storage directory.
 
 The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. macOS can use native monitoring/admission and native harnesses, or a Linux guest for this filesystem profile.
 
-Subscription login directories and local runtime dependencies outside system paths must be explicit credential/runtime mounts. Credential directories that refresh tokens may require a writable mount. This exposes only the selected path but necessarily gives that provider access to it.
+A subscription login made outside the sandbox is not visible inside it, and no request can mount a login folder or a runtime folder into it.
 
 ## Primary protocol references
 
@@ -128,7 +131,7 @@ Routing gives work to an installed registry agent only while it is `ready`; any 
 A ready installed agent is chosen automatically like any other profile, by rank and then by ID, and an owner lane can name it without having to approve it first.
 Its program is an absolute path, so a routing decision looks at one file and scans nothing.
 A hand-added ACP profile is still run only when a request names it or an owner lane approves it, and is not looked for otherwise.
-A conversation on an installed agent mounts that version's folder read-only into a contained turn, because the sandbox otherwise mounts a program as one file.
+A contained turn on an installed agent mounts that version's folder read-only, because the sandbox otherwise mounts a program as one file; the engine takes the folder from the program it runs, not from the request.
 A catalog snapshot lists that finding under `agents`, and no request can declare an agent ready.
 Every agent with a status is listed there, so one with no version that passed a probe, or whose install record is gone, is not ready and says why.
 The application opens the agent service, which fills that list, before anything routes.

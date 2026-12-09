@@ -110,6 +110,33 @@ if mode == 'unsupported':
     assert sys.stdin.readline() == ''
     sys.exit(0)
 
+if mode == 'attack':
+    import os
+    reply(read('session/new'), sessionId='saved-acp')
+    prompt = read('session/prompt')
+    targets = json.loads(os.environ['FAKE_ATTACK'])
+    found = {}
+    for path in targets['read']:
+        try:
+            if os.path.isdir(path):
+                found[path] = sorted(os.listdir(path))
+            else:
+                Path(path).read_bytes()
+                found[path] = 'read'
+        except OSError as error:
+            found[path] = error.strerror
+    for path in targets['write']:
+        try:
+            Path(path).write_text('escaped')
+            found[path] = 'written'
+        except OSError as error:
+            found[path] = error.strerror
+    found['HOME'] = os.environ.get('HOME')
+    Path('attack.json').write_text(json.dumps(found))
+    update('saved-acp', 'tried')
+    reply(prompt, stopReason='end_turn')
+    sys.exit(0)
+
 if mode == 'usage':
     setup = json.loads(sys.stdin.readline())
     assert setup['method'] in ('session/new', 'session/load'), setup

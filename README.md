@@ -58,7 +58,7 @@ This development source combines opt-in ACP conversations and configured task la
 | Shared orchestration | Transactional SQLite observations, revision-checked optional Redis read cache, scoped current/history endpoints and durable replay cursors |
 | Verification and delivery | Content-bound check receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through `gh` |
 | Resources and recovery | Durable queue, measured headroom, reservations, priority, conditional Linux systemd limits, restart reconciliation and measurement freshness labels |
-| Linux isolation | Explicit Bubblewrap profiles for project access, private HOME, credential/runtime mounts, and network policy |
+| Linux isolation | Bubblewrap profiles for project access, private HOME, mounts taken only from the engine's own records, and network policy |
 
 Home uses the original Goblins mascot, uncrowned role portraits, a subdued workshop welcome screen, and Pixelify branding. The conversation layout and composer were refined using inspected Mobbin Claude and Bolt references; normal interface and code text stay readable. All artwork and fonts are local assets with their notices retained.
 
@@ -194,7 +194,7 @@ Passing deterministic checks is required before independent review. Review must 
 
 **Ready** means the task has fresh checks and an accepted independent review. It does not mean it has been published. Open its worktree project to inspect files and changes. Explicit delivery controls can commit to a task branch, run checks again for the new HEAD, create a draft PR, and request a merge.
 
-Codex review uses its native read-only mode and restricted configuration. Claude/Pi reviewers require a supported Bubblewrap filesystem boundary. A sandbox's private HOME does not inherit your host login automatically: configure explicit credential/runtime mounts as described in [operations](docs/operations.md). The UI exposes those settings for reviewers.
+Codex review uses its native read-only mode and restricted configuration. Claude/Pi reviewers require a supported Bubblewrap filesystem boundary. A sandbox's private HOME does not inherit your host login, and no request can mount a login or runtime folder into it; see [operations](docs/operations.md).
 
 ## Smart routing and universal skills
 
@@ -259,7 +259,7 @@ Detailed setup and CLI examples are in [operations](docs/operations.md). Ownersh
 npm --prefix apps/web run test:browser
 ```
 
-Rust subprocess tests use Python 3 fixtures at `/usr/bin/python3`. The browser suite uses Playwright Chromium and explicit fixture data. Native sandbox tests exercise Bubblewrap when available. These are distinct from a live provider account, real Herdr daemon, real systemd scope, or live GitHub delivery test.
+Rust subprocess tests use Python 3 fixtures at `/usr/bin/python3`. The browser suite uses Playwright Chromium and explicit fixture data. Native sandbox tests run under Bubblewrap and fail on Linux when it cannot start. These are distinct from a live provider account, real Herdr daemon, real systemd scope, or live GitHub delivery test.
 
 ## Release qualification and downloadable development artifacts
 

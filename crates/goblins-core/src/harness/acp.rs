@@ -62,7 +62,6 @@ pub(super) async fn run(
         descriptor,
         descriptor.options.acp_arguments.clone(),
         &[],
-        directory,
     )?;
     let mut command = crate::agents::async_agent_process(&launch.executable);
     command

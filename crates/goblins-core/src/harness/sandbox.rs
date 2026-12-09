@@ -1,8 +1,9 @@
 //! A required Bubblewrap filesystem profile, using the maintained bwrap binary.
 //! No host root/home mount and no unsupported-platform or failed-launch fallback.
 use super::types::*;
-use crate::controller::executable_path;
+use crate::{controller::executable_path, state::StateError};
 use serde::Serialize;
+use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -16,6 +17,7 @@ const INSTALL_STEP: &str =
     "Install Bubblewrap (on Ubuntu: sudo apt install bubblewrap), then restart Goblins";
 const NAMESPACES_STEP: &str =
     "Allow unprivileged user namespaces, which Bubblewrap needs, then restart Goblins";
+const ENGINE_FOLDERS: [&str; 3] = ["agents", "bridges", "worktrees"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -27,31 +29,50 @@ pub enum SandboxStatus {
 
 pub struct Sandbox {
     status: SandboxStatus,
+    bwrap: Option<PathBuf>,
 }
 
 impl Sandbox {
     pub async fn start(bwrap: &Path) -> Arc<Self> {
-        let status = if cfg!(target_os = "macos") {
-            SandboxStatus::NotSandboxedYet {
-                reason: "Sessions on macOS are not sandboxed yet: agents run with your account's access to its files".into(),
-            }
-        } else if cfg!(target_os = "linux") {
-            check(
-                bwrap,
-                std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
+        let (status, bwrap) = if cfg!(target_os = "macos") {
+            let reason = "Sessions on macOS are not sandboxed yet: agents run with your account's access to its files";
+            (
+                SandboxStatus::NotSandboxedYet {
+                    reason: reason.into(),
+                },
+                None,
             )
-            .await
+        } else if cfg!(target_os = "linux") {
+            let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+            match check(bwrap, session_bus.as_deref()).await {
+                Ok(program) => (SandboxStatus::Ready, Some(program)),
+                Err(status) => (status, None),
+            }
         } else {
-            unavailable(
-                "This system has no sandbox Goblins supports",
-                "Run Goblins on Linux, in WSL or on macOS",
+            (
+                unavailable(
+                    "This system has no sandbox Goblins supports",
+                    "Run Goblins on Linux, in WSL or on macOS",
+                ),
+                None,
             )
         };
-        Arc::new(Self { status })
+        Arc::new(Self { status, bwrap })
     }
 
     pub fn status(&self) -> &SandboxStatus {
         &self.status
+    }
+
+    pub(super) fn program(&self) -> Result<PathBuf> {
+        match (&self.bwrap, self.refusal()) {
+            (Some(program), _) => Ok(program.clone()),
+            (None, Some(refusal)) => Err(HarnessError::Invalid(refusal)),
+            (None, None) => Err(HarnessError::Invalid(
+                "this chat asks for a sandbox, and sessions on this system are not sandboxed yet"
+                    .into(),
+            )),
+        }
     }
 
     pub(crate) fn refusal(&self) -> Option<String> {
@@ -75,18 +96,21 @@ fn bus_is_reachable(address: &str) -> bool {
         .any(|one| !one.trim().is_empty() && !one.starts_with("unix:path="))
 }
 
-async fn check(bwrap: &Path, session_bus: Option<&str>) -> SandboxStatus {
+async fn check(
+    bwrap: &Path,
+    session_bus: Option<&str>,
+) -> std::result::Result<PathBuf, SandboxStatus> {
     if session_bus.is_some_and(bus_is_reachable) {
-        return unavailable(
+        return Err(unavailable(
             "The session bus listens where a sandboxed agent could reach it, which would open the system keyring to agents",
             "Run the session bus on a socket file, as a systemd user session does, then restart Goblins",
-        );
+        ));
     }
     let Ok(program) = executable_path(bwrap, Path::new("/")) else {
-        return unavailable(
+        return Err(unavailable(
             "Bubblewrap is not installed, so no agent can run in its sandbox",
             INSTALL_STEP,
-        );
+        ));
     };
     let mut arguments = base_arguments(SandboxNetwork::Shared);
     arguments.extend(["--".into(), "/bin/true".into()]);
@@ -97,8 +121,8 @@ async fn check(bwrap: &Path, session_bus: Option<&str>) -> SandboxStatus {
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .output();
-    match tokio::time::timeout(START_CHECK_TIMEOUT, run).await {
-        Ok(Ok(output)) if output.status.success() => SandboxStatus::Ready,
+    Err(match tokio::time::timeout(START_CHECK_TIMEOUT, run).await {
+        Ok(Ok(output)) if output.status.success() => return Ok(program),
         Ok(Ok(output)) => unavailable(
             &format!(
                 "Bubblewrap could not start a sandbox: {}",
@@ -114,7 +138,7 @@ async fn check(bwrap: &Path, session_bus: Option<&str>) -> SandboxStatus {
             "Bubblewrap did not finish starting a sandbox in time",
             NAMESPACES_STEP,
         ),
-    }
+    })
 }
 
 fn said(printed: &[u8]) -> String {
@@ -139,42 +163,11 @@ pub(super) fn validate(policy: &SandboxPolicy, cwd: &Path) -> Result<()> {
     if policy.mode == SandboxMode::Disabled {
         return Ok(());
     }
-    if !cfg!(target_os = "linux") {
-        return Err(HarnessError::Invalid("required Bubblewrap isolation needs Linux or a Linux guest; this host is admission-only".into()));
-    }
-    executable_path(Path::new("bwrap"), cwd).map_err(|_| {
-        HarnessError::Invalid(
-            "required Bubblewrap binary is unavailable; install bwrap before enabling this profile"
-                .into(),
-        )
-    })?;
-    if policy.runtime_readonly_paths.len() + policy.credential_mounts.len() > 64 {
-        return Err(HarnessError::Invalid(
-            "sandbox accepts at most 64 explicit mounts".into(),
-        ));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    validate_path(cwd, home.as_deref())?;
-    for path in policy
-        .runtime_readonly_paths
-        .iter()
-        .chain(policy.credential_mounts.iter().map(|m| &m.path))
-    {
-        let path = path.canonicalize()?;
-        validate_path(&path, home.as_deref())?;
-    }
-    for mount in &policy.credential_mounts {
-        let path = mount.path.canonicalize()?;
-        if mount.writable && (cwd.starts_with(&path) || path.starts_with(cwd)) {
-            return Err(HarnessError::Invalid(
-                "credential mounts cannot make a project or its parent writable".into(),
-            ));
-        }
-    }
-    Ok(())
+    validate_path(cwd)
 }
 
-fn validate_path(path: &Path, home: Option<&Path>) -> Result<()> {
+fn validate_path(path: &Path) -> Result<()> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     if !path.is_absolute()
         || path.to_str().is_none()
         || path.components().count() < 3
@@ -185,24 +178,110 @@ fn validate_path(path: &Path, home: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn admit_project(state: &Path, cwd: &Path) -> Result<()> {
+    let is_worktree = cwd
+        .strip_prefix(state.join("worktrees"))
+        .is_ok_and(|inside| inside.components().count() >= 2);
+    if state.starts_with(cwd) || (cwd.starts_with(state) && !is_worktree) {
+        return Err(HarnessError::Invalid(
+            "a sandboxed project cannot be inside or around the Goblins state folder, apart from the engine's own worktrees".into(),
+        ));
+    }
+    validate_path(cwd)
+}
+
+fn admit_mount(state: &Path, path: &Path) -> Result<()> {
+    let is_engine_record = path.strip_prefix(state).is_ok_and(|inside| {
+        let mut parts = inside.components();
+        parts.next().is_some_and(|first| {
+            ENGINE_FOLDERS
+                .iter()
+                .any(|folder| first.as_os_str() == *folder)
+        }) && parts.next().is_some()
+    });
+    if state.starts_with(path) || (path.starts_with(state) && !is_engine_record) {
+        return Err(HarnessError::Invalid(
+            "the Goblins state folder is never mounted into a sandbox, apart from the engine's own records for the agent".into(),
+        ));
+    }
+    validate_path(path)
+}
+
+pub(super) async fn contain(
+    sandbox: &Sandbox,
+    state: &Path,
+    cwd: &Path,
+    executable: &Path,
+    options: &HarnessOptions,
+) -> Result<Containment> {
+    if options.sandbox.mode == SandboxMode::Disabled {
+        return Ok(Containment::Uncontained);
+    }
+    let program = sandbox.program()?;
+    let state = state.canonicalize()?;
+    admit_project(&state, cwd)?;
+    let mut readable = Vec::new();
+    let agents = state.join("agents");
+    if let Ok(inside) = executable.strip_prefix(&agents) {
+        let mut parts = inside.components();
+        if let (Some(agent), Some(version), Some(_)) = (parts.next(), parts.next(), parts.next()) {
+            readable.push(agents.join(agent).join(version));
+        }
+    }
+    let descriptor = options.mcp_bridge.as_ref().and_then(|bridge| {
+        bridge
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--bridge")
+            .map(|pair| PathBuf::from(&pair[1]))
+    });
+    if let Some(descriptor) = descriptor {
+        let folder = descriptor
+            .parent()
+            .map(Path::canonicalize)
+            .transpose()?
+            .filter(|folder| {
+                folder.parent() == Some(state.join("bridges").as_path())
+                    && descriptor.file_name() == Some("bridge.json".as_ref())
+            })
+            .ok_or_else(|| {
+                HarnessError::Invalid(
+                    "the MCP bridge descriptor is not one the engine wrote".into(),
+                )
+            })?;
+        readable.push(folder);
+    }
+    if cwd.starts_with(state.join("worktrees")) {
+        let worktree = cwd.to_owned();
+        let inspected = tokio::task::spawn_blocking(move || crate::workspace::inspect(&worktree))
+            .await
+            .map_err(|error| HarnessError::Other(error.into()))??;
+        readable.push(inspected.common_dir);
+    }
+    for path in &readable {
+        admit_mount(&state, path)?;
+    }
+    Ok(Containment::Bubblewrap { program, readable })
+}
+
 pub(super) fn prepare(
     d: &LaunchDescriptor,
     provider_args: Vec<String>,
     readonly_generated: &[PathBuf],
-    turn_directory: &Path,
 ) -> Result<SandboxedCommand> {
+    let (executable, readable) = match &d.containment {
+        Containment::Uncontained => {
+            return Ok(SandboxedCommand {
+                executable: d.executable.clone(),
+                args: provider_args,
+            });
+        }
+        Containment::Bubblewrap { program, readable } => (program.clone(), readable),
+    };
     let policy = &d.options.sandbox;
-    if policy.mode == SandboxMode::Disabled {
-        return Ok(SandboxedCommand {
-            executable: d.executable.clone(),
-            args: provider_args,
-        });
-    }
-    validate(policy, &d.cwd)?;
     if policy.network == SandboxNetwork::Disabled && d.options.mcp_bridge.is_some() {
         return Err(HarnessError::Invalid("the local MCP bridge needs shared networking; a separate network proxy is required for a network-isolated provider".into()));
     }
-    let executable = executable_path(Path::new("bwrap"), &d.cwd)?;
     let mut args = base_arguments(policy.network);
     let home = d
         .environment
@@ -226,18 +305,6 @@ pub(super) fn prepare(
         "TMPDIR".into(),
         "/tmp".into(),
     ]);
-    let protected_state = turn_directory.ancestors().nth(3);
-    // A contained ACP child must not be able to read or forge its private
-    // invocation's permission records through an explicitly mounted path.
-    let overlaps_turn = |source: &Path| {
-        d.kind == HarnessKind::Acp
-            && (source.starts_with(turn_directory) || turn_directory.starts_with(source))
-    };
-    if overlaps_turn(&d.cwd) || protected_state.is_some_and(|root| root.starts_with(&d.cwd)) {
-        return Err(HarnessError::Invalid(
-            "sandbox project cannot contain the Goblins controller state directory".into(),
-        ));
-    }
     bind(
         &mut args,
         &d.cwd,
@@ -257,23 +324,8 @@ pub(super) fn prepare(
     if let Some(config) = &d.options.claude_mcp_config {
         bind(&mut args, config, config, false);
     }
-    for path in &policy.runtime_readonly_paths {
-        let source = path.canonicalize()?;
-        if overlaps_turn(&source) || protected_state.is_some_and(|root| root.starts_with(&source)) {
-            return Err(HarnessError::Invalid(
-                "the Goblins controller state directory cannot be mounted into a provider".into(),
-            ));
-        }
-        bind(&mut args, &source, path, false);
-    }
-    for mount in &policy.credential_mounts {
-        let source = mount.path.canonicalize()?;
-        if overlaps_turn(&source) || protected_state.is_some_and(|root| root.starts_with(&source)) {
-            return Err(HarnessError::Invalid(
-                "the Goblins controller state directory is not a provider credential mount".into(),
-            ));
-        }
-        bind(&mut args, &source, &mount.path, mount.writable);
+    for path in readable {
+        bind(&mut args, path, path, false);
     }
     if d.kind == HarnessKind::Pi {
         let sessions = d.pi_session_file.parent().ok_or_else(|| {
@@ -346,6 +398,39 @@ fn bind(args: &mut Vec<String>, source: &Path, target: &Path, writable: bool) {
     ]);
 }
 
+pub(crate) fn upgrade_stored_sandboxes(
+    tx: &rusqlite::Transaction,
+    table: &str,
+) -> std::result::Result<(), StateError> {
+    let rows: Vec<(i64, String)> = tx
+        .prepare(&format!("SELECT rowid,stored FROM {table}"))?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    for (row, stored) in rows {
+        let mut value: Value = serde_json::from_str(&stored)?;
+        upgrade_sandboxes(&mut value);
+        tx.execute(
+            &format!("UPDATE {table} SET stored=?2 WHERE rowid=?1"),
+            rusqlite::params![row, serde_json::to_string(&value)?],
+        )?;
+    }
+    Ok(())
+}
+
+fn upgrade_sandboxes(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            if let Some(Value::Object(sandbox)) = fields.get_mut("sandbox") {
+                sandbox.remove("runtime_readonly_paths");
+                sandbox.remove("credential_mounts");
+            }
+            fields.values_mut().for_each(upgrade_sandboxes);
+        }
+        Value::Array(items) => items.iter_mut().for_each(upgrade_sandboxes),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,11 +439,9 @@ mod tests {
     #[tokio::test]
     async fn the_start_check_passes_where_the_profile_runs() {
         for session_bus in [None, Some("unix:path=/run/user/1000/bus")] {
-            assert_eq!(
-                check(Path::new("bwrap"), session_bus).await,
-                SandboxStatus::Ready,
-                "{session_bus:?}"
-            );
+            let found = check(Path::new("bwrap"), session_bus).await;
+
+            assert!(found.is_ok(), "{session_bus:?}: {found:?}");
         }
     }
 
@@ -401,12 +484,12 @@ mod tests {
                 "socket file",
             ),
         ] {
-            let status = check(program, session_bus).await;
+            let found = check(program, session_bus).await;
 
-            let SandboxStatus::Unavailable {
+            let Err(SandboxStatus::Unavailable {
                 reason: said,
                 step: next,
-            } = status
+            }) = found
             else {
                 panic!("{program:?} {session_bus:?} passed the start check");
             };
@@ -416,10 +499,65 @@ mod tests {
     }
 
     #[test]
-    fn broad_mounts_are_rejected() {
-        for path in ["/", "/home", "/home/me"] {
-            assert!(validate_path(Path::new(path), Some(Path::new("/home/me"))).is_err());
+    fn a_project_inside_or_around_the_state_folder_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        for (project, admitted) in [
+            (root.path().join("project"), true),
+            (state.join("worktrees/project-a/task-1"), true),
+            (root.path().to_owned(), false),
+            (state.clone(), false),
+            (state.join("secrets"), false),
+            (state.join("agents/other-agent/home/default"), false),
+            (state.join("worktrees/project-a"), false),
+        ] {
+            let found = admit_project(&state, &project);
+
+            assert_eq!(found.is_ok(), admitted, "{project:?}: {found:?}");
         }
-        assert!(validate_path(Path::new("/home/me/project"), Some(Path::new("/home/me"))).is_ok());
+    }
+
+    #[test]
+    fn nothing_of_the_state_folder_is_mounted_but_the_engines_records() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        for (mount, admitted) in [
+            (state.join("agents/fixture-agent/1.0.0"), true),
+            (state.join("bridges/chat-one"), true),
+            (state.join("worktrees/project-a/task-1"), true),
+            (root.path().join("repository/.git"), true),
+            (state.clone(), false),
+            (state.join("secrets"), false),
+            (state.join("secrets/fallback.key"), false),
+            (state.join("connection.json"), false),
+            (state.join("agents"), false),
+            (root.path().to_owned(), false),
+            (PathBuf::from("/"), false),
+        ] {
+            let found = admit_mount(&state, &mount);
+
+            assert_eq!(found.is_ok(), admitted, "{mount:?}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_stored_request_forgets_the_mounts_a_caller_once_named() {
+        let mut stored = serde_json::json!({
+            "spec": {"options": {"sandbox": {"mode": "project_write", "network": "shared",
+                "runtime_readonly_paths": ["/opt/tool"],
+                "credential_mounts": [{"path": "/home/avery/.pi/agent", "writable": true}]}}},
+            "actions": [{"request": {"options": {"sandbox": {"mode": "project_readonly",
+                "runtime_readonly_paths": []}}}}]
+        });
+
+        upgrade_sandboxes(&mut stored);
+
+        assert_eq!(
+            stored,
+            serde_json::json!({
+                "spec": {"options": {"sandbox": {"mode": "project_write", "network": "shared"}}},
+                "actions": [{"request": {"options": {"sandbox": {"mode": "project_readonly"}}}}]
+            })
+        );
     }
 }

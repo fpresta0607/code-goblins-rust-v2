@@ -22,6 +22,7 @@ mod message_queue;
 use message_queue::{StoredMessage, load_pending, load_queue};
 
 const NAMED_GOBLINS_SCHEMA: i64 = 3;
+const RECORDED_MOUNTS_SCHEMA: i64 = 4;
 
 enum ChatRole {
     Goblin,
@@ -78,16 +79,19 @@ impl ChatService {
         store.call(|connection,clock| {
             connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_schema(version INTEGER NOT NULL); INSERT INTO harness_schema(version) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM harness_schema);")?;
             let version:i64=connection.query_row("SELECT version FROM harness_schema",[],|r| r.get(0))?;
-            if !(1..=NAMED_GOBLINS_SCHEMA).contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
+            if !(1..=RECORDED_MOUNTS_SCHEMA).contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
             connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY, stored TEXT NOT NULL); CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
                 CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));")?;
             connection.execute_batch(message_queue::SCHEMA)?;
             connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
             connection.execute_batch(goblin_names::NAMING_INDEXES)?;
-            if version < NAMED_GOBLINS_SCHEMA {
+            if version < RECORDED_MOUNTS_SCHEMA {
                 let tx = connection.transaction()?;
-                goblin_names::name_existing_goblins(&tx, clock.now_ms())?;
-                tx.execute("UPDATE harness_schema SET version=?1", [NAMED_GOBLINS_SCHEMA])?;
+                super::sandbox::upgrade_stored_sandboxes(&tx, "harness_chats")?;
+                if version < NAMED_GOBLINS_SCHEMA {
+                    goblin_names::name_existing_goblins(&tx, clock.now_ms())?;
+                }
+                tx.execute("UPDATE harness_schema SET version=?1", [RECORDED_MOUNTS_SCHEMA])?;
                 tx.commit()?;
             }
             crate::away::create_schema(connection)
@@ -185,6 +189,10 @@ impl ChatService {
             ));
         }
         wrapper::validate_environment(&request.environment)?;
+        if request.options.sandbox.mode != SandboxMode::Disabled {
+            self.sandbox.program()?;
+            super::sandbox::admit_project(&self.sessions.state_dir.canonicalize()?, &request.cwd)?;
+        }
         let instance_id = Uuid::new_v4().to_string();
         let directory = self.directory.join(&instance_id);
         private_dir(&directory)?;
@@ -203,6 +211,7 @@ impl ChatService {
             environment: request.environment.clone(),
             delivered: Delivery::default(),
             options: request.options.clone(),
+            containment: Containment::Uncontained,
         };
         wrapper::validate_descriptor(&validation)?;
         if request.kind != HarnessKind::ClaudeCode
@@ -377,12 +386,15 @@ impl ChatService {
                 }
             }
             environment.set.extend(current.environment);
-            for path in &mut options.sandbox.runtime_readonly_paths {
-                if *path == current.replaced_folder {
-                    path.clone_from(&current.folder);
-                }
-            }
         }
+        let containment = super::sandbox::contain(
+            &self.sandbox,
+            &self.sessions.state_dir,
+            &chat.spec.cwd,
+            &executable,
+            &options,
+        )
+        .await?;
         let delivered = match (chat.spec.kind, self.environment.get()) {
             (HarnessKind::Acp, Some(delivery)) => {
                 delivery
@@ -411,6 +423,7 @@ impl ChatService {
             environment,
             delivered,
             options,
+            containment,
         };
         wrapper::validate_descriptor(&descriptor)?;
         let descriptor_path = directory.join("launch.json");
@@ -532,6 +545,14 @@ impl ChatService {
         self.ensure_quiescent(turns.iter().chain(&takeovers))
             .await?;
         let provider_session_id=turns.last().and_then(|v|v.record.provider_session_id.clone()).ok_or_else(||HarnessError::Conflict("interactive takeover requires a confirmed provider session ID from a completed structured invocation".into()))?;
+        let containment = super::sandbox::contain(
+            &self.sandbox,
+            &self.sessions.state_dir,
+            &chat.spec.cwd,
+            &chat.spec.executable,
+            &chat.spec.options,
+        )
+        .await?;
         let nonce = Uuid::new_v4().to_string();
         let directory = self.directory.join(&chat.instance_id).join(&nonce);
         private_dir(&directory)?;
@@ -553,6 +574,7 @@ impl ChatService {
             environment: chat.spec.environment.clone(),
             delivered: Delivery::default(),
             options: chat.spec.options.clone(),
+            containment,
         };
         wrapper::validate_descriptor(&descriptor)?;
         let descriptor_path = directory.join("launch.json");

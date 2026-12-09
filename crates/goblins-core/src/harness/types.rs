@@ -117,16 +117,7 @@ pub enum SandboxNetwork {
     Disabled,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CredentialMount {
-    pub path: PathBuf,
-    #[serde(default)]
-    pub writable: bool,
-}
-
-/// An opt-in required filesystem boundary. Unsupported hosts or failed bwrap
-/// creation fail before the provider starts; there is no uncontained fallback.
+/// A filesystem boundary whose mounts come only from the engine's own records.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxPolicy {
@@ -134,10 +125,17 @@ pub struct SandboxPolicy {
     pub mode: SandboxMode,
     #[serde(default)]
     pub network: SandboxNetwork,
-    #[serde(default)]
-    pub runtime_readonly_paths: Vec<PathBuf>,
-    #[serde(default)]
-    pub credential_mounts: Vec<CredentialMount>,
+}
+
+/// How the wrapper starts a turn, decided by the engine when it wrote the descriptor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Containment {
+    Bubblewrap {
+        program: PathBuf,
+        readable: Vec<PathBuf>,
+    },
+    Uncontained,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -406,6 +404,7 @@ pub(super) struct LaunchDescriptor {
     #[serde(default)]
     pub delivered: crate::environment::Delivery,
     pub options: HarnessOptions,
+    pub containment: Containment,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

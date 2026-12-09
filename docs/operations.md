@@ -287,39 +287,22 @@ Use `task` or a portfolio plan to run work; they are the single orchestration pa
 
 Job resource requests default to admission reservations. To require OS limits, set `resources.enforcement` to `required`; the job must enter a supported systemd user scope. The controller checks delegated controllers and rejects unsupported required enforcement. A pending resource wait consumes no provider invocation. An uncertain job keeps its reservation until its lifetime is reconciled.
 
-Filesystem sandboxing is a separate chat/task-agent `sandbox` option. `project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces. Choose explicit `runtime_readonly_paths` for runtime dependencies outside standard system locations and `credential_mounts` for the provider's login storage. A credential mount can be writable when token refresh needs it. Do not expose your entire home directory or the Goblins state directory; those broad mounts are rejected.
+Filesystem sandboxing is a chat and task-agent `sandbox` option with a `mode` and a `network`.
+`project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces.
+A request cannot name mounts.
+The engine mounts only what its own records give for the agent: the project or worktree in the chosen mode, and read-only the installed agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder.
+A project inside or around the Goblins state folder is refused, apart from the engine's own worktrees, and so is any other path inside the state folder, `secrets` included.
+Whole-root and whole-home mounts are refused.
 
 At start the engine runs the profile once on `/bin/true`.
 If Bubblewrap is missing, cannot create its namespaces, or the session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
 On macOS the same field says that sessions there are not sandboxed yet.
 
-### Provider login mounts
+### Provider logins
 
-An existing login outside the sandbox is not automatically visible inside its empty home directory. The task reviewer defaults matter here: Claude and Pi require the Linux filesystem profile, whereas native Codex read-only review can use its existing login without Bubblewrap. Declaring host login readiness is not evidence that a sandbox has the necessary mounts.
-
-| Provider | Documented account location | Explicit sandbox choice |
-| --- | --- | --- |
-| Claude Code on Linux | `~/.claude/.credentials.json`, or `.credentials.json` under `CLAUDE_CONFIG_DIR`; `~/.claude.json` holds additional account/configuration state | Select the actual Claude account directory as a credential mount, plus the account-state file if that installation needs it. A writable account directory allows credential/session refresh. |
-| Codex | `auth.json` under its existing Codex account directory, normally `~/.codex`, or the OS credential store | Native Codex review needs no additional Goblins mount. For Bubblewrap, explicitly supply the account directory/file used by that Linux installation; an outer host's keychain does not become available through a file mount. |
-| Pi | `auth.json` under its agent directory, normally `~/.pi/agent`; `PI_CODING_AGENT_DIR` can select another directory | Select the actual agent directory as a credential mount when OAuth refresh needs directory writes. Restricted Pi review disables discovered extensions and MCP even when this directory is mounted. |
-
-For example, a Linux Pi reviewer using `/home/alex/.pi/agent` could include:
-
-```json
-{
-  "sandbox": {
-    "mode": "project_readonly",
-    "credential_mounts": [
-      {"path": "/home/alex/.pi/agent", "writable": true}
-    ],
-    "runtime_readonly_paths": []
-  }
-}
-```
-
-Replace the path with an existing private directory belonging to the execution account. Add only the installed provider's needed package/runtime directories to `runtime_readonly_paths` when they live outside standard system paths; a Node-based executable may need its package tree as well as the executable file. This depends on your installation, so Goblins does not invent or auto-mount a package-manager path. Missing mounts or unavailable credentials fail the turn; there is no silent expansion to the whole home directory. Mounting a refreshable credential directory permits that provider to update those credentials and its colocated state; choose a dedicated provider profile if you need to separate it from your normal interactive configuration.
-
-The paths above come from [Claude authentication and Linux credential storage](https://code.claude.com/docs/en/authentication), [Claude configuration locations](https://code.claude.com/docs/en/settings), [Codex configuration/auth locations](https://developers.openai.com/codex/config-advanced/), and [Pi configuration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md). Authenticate inside the Linux environment you intend to run; a Mac Keychain login is not a portable Linux credential file.
+A login made outside the sandbox is not visible inside its private home directory, and no request can mount a login folder into it.
+Native Codex read-only review can use its existing login without Bubblewrap.
+Authenticate inside the Linux environment you intend to run; a Mac Keychain login is not a portable Linux credential file.
 
 The default sandbox network is `shared`, which allows model requests and the scoped local MCP bridge. It is a filesystem boundary, not a network firewall. `disabled` creates a network namespace and is incompatible with the current local MCP bridge. Review tool restrictions also do not guarantee that every possible remote mutation is prevented; managed provider settings and network authorization are distinct concerns. See [structured harness behavior](harness-protocols.md).
 

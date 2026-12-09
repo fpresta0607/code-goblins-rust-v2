@@ -121,7 +121,7 @@ async fn execute_interactive(d: &LaunchDescriptor, directory: &Path) -> Result<T
     }
     let mut args = provider_argv(d);
     let generated = super::mcp_config::prepare(d, directory, &mut args)?;
-    let launch = super::sandbox::prepare(d, args, &generated, directory)?;
+    let launch = super::sandbox::prepare(d, args, &generated)?;
     // Herdr owns the foreground process group. In an ordinary inherited PTY,
     // Ctrl+C reaches both this wrapper and the native application. Observe it
     // here so an application that handles Ctrl+C can finish its own turn and
@@ -544,7 +544,7 @@ async fn execute(
 ) -> Result<TurnReceipt> {
     let mut args = provider_argv(d);
     let generated = super::mcp_config::prepare(d, directory, &mut args)?;
-    let launch = super::sandbox::prepare(d, args, &generated, directory)?;
+    let launch = super::sandbox::prepare(d, args, &generated)?;
     let mut command = Command::new(&launch.executable);
     command
         .args(launch.args)
