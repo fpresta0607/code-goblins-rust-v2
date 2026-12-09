@@ -54,6 +54,16 @@ Four workers run, each on a local branch in its own worktree, none pushed.
 `worktree-agent-ae3ad3ba36f60323b`, engine: the shows engine, continued from `wip/shows-engine` and building in `~/goblins-target-a`.
 `worktree-agent-a82390b218d49167d`, engine: the tier stages that run, then landing and the merge train, continued from `wip/tier-stages` and building in `~/goblins-target-d`.
 The worktree `agent-aea95a29ead6f8fe5` is locked by a worker that no longer runs; it holds an uncommitted attempt at the `/undefined` request in two browser suites, which the web worker was told to judge.
+Later on December 9 the owner decided four things.
+He asked for the command to save his OpenRouter key and was given `wsl -d Ubuntu --cd ~ -e secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which reads the key at a prompt; `secrets/mod.rs` reads a provider key under exactly those two attributes.
+Whether he has saved it is not known: the Linux keyring was locked after that morning's WSL start, and a lookup on a locked keyring raises an unlock window on his screen and waits, so wait for his word before looking.
+Nothing in the shell unlocks the Linux keyring yet, which the contract asks of the Windows launcher.
+He wrote "Notifications on by default".
+On whether card titles may leave Ubuntu for the Windows shell he wrote "You tell me what the best approach is. I'll go with your recommendation."; the recommendation given to him was to allow it within the design's limits, one engine-written line of at most 120 characters, a tool request shown only as "Asks to run a tool" and nothing while Away, and that is what gets built.
+Asked "Shall I write both stable-release changes into the contract: Codex, Gemini CLI and OpenCode marked "not yet qualified", and the Mac installer added after Apple's change?", he answered "Yes...we can qualify open code I think tho".
+The contract now says so: B02 qualifies Claude Code, OpenCode and Pi live and shows Codex and Gemini CLI as not yet qualified, and the stable release is published for Windows and Linux with the Mac installer following Apple's change.
+What that leaves to build: `release.yml` refuses a stable tag whose Mac identity is not the publisher, so a stable release with no Mac installer and no Mac entry in the update manifest needs a change there and a review; the README and the website must say the Mac version follows; and `catalog/agent-variables.json` has no entry for OpenCode, so a saved provider key signs in Pi only until one is added.
+On macOS no agent starts until the macOS sandbox is built, because the engine refuses an unsandboxed launch there, so a Mac pre-release installs and opens and can do no work yet.
 
 State for whoever resumes, written on December 8 near 23:35 Central; it is newer than everything below it and supersedes it where they differ.
 Read this block, then the owner's notes that follow it, then the design sections named here; a new account cannot message the workers of this session, so each unfinished branch below is picked up by a fresh worker told to start from that branch.

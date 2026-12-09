@@ -3,6 +3,7 @@
 Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
+On December 9 he narrowed two requirements for the 2.0 release: which agents must pass a live qualification, under B02, and when the macOS installer joins the stable release, under H05.
 The December 6 list had 79 gates; 53 of them are required for v2.0 and 26 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
@@ -156,7 +157,7 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 ### B. Universal harness
 
 - [ ] B01 Production ACP driver using the official Rust SDK.
-- [ ] B02 Claude Code, Codex, Gemini CLI, OpenCode and Pi.
+- [ ] B02 Claude Code, OpenCode and Pi qualified live, with Codex and Gemini CLI installable and shown as not yet qualified.
 - [ ] B03 Existing provider sessions continue over ACP, with no second driver.
 - [ ] B04 Isolated subscription accounts and guided login.
 - [ ] B05 Real quota monitoring and account allowance floors.
@@ -167,6 +168,9 @@ The CEO and the Usage tile read stalls, slow turns, tool error rates and cost fr
 - [ ] B10 Plan, standard and explicitly authorized full-access modes.
 
 Acceptance: for each harness in B02, negotiate capabilities for the pinned adapter and version.
+For 2.0 the live qualification covers the agents the owner can sign in to: Claude Code, OpenCode and Pi.
+Codex and Gemini CLI stay in the starter set and install from the registry, and each is shown as not yet qualified until it passes the same qualification run on that machine, which is the only way any agent is given work; its result is recorded here when it does.
+No README, website page or release note says an agent works that has no recorded passing run.
 Exercise streaming, tool calls, a second turn on the same session, cancellation, a permission request answered while the UI is closed, and an invalid or ambiguous effect.
 Preserve each provider's own session identity through ACP session load.
 Do not silently fall back after dispatch.
@@ -360,7 +364,7 @@ Every task, branch and receipt records the installation that made it.
 
 ### H. Installation and release
 
-- [ ] H05 Linux, macOS and Windows/WSL2 installers.
+- [ ] H05 Linux and Windows/WSL2 installers in the stable release, with the macOS installer built and signed as a pre-release.
 - [ ] H06 Dependency and harness setup wizard.
 - [ ] H07 Signed update packages and verified rollback.
 - [ ] H08 State backup, recovery and safe uninstall.
@@ -368,7 +372,7 @@ Every task, branch and receipt records the installation that made it.
 - [ ] H11 Updated README with actual final application screenshots.
 - [ ] H12 Publish the verified v2.0 release from main as the main installer on the SIQstack website.
 
-Acceptance: install on a clean machine for each supported platform, then connect a real account and project.
+Acceptance: install on a clean machine for each platform the release is published for, then connect a real account and project.
 Crash and recover.
 Uninstall while preserving explicitly retained data and unlanded work.
 A snapshot holds the whole state tree and restores on the same machine in a tested step; moving to another machine is a clone that gives the copy a new installation identity, new cache namespaces and new tokens.
@@ -378,6 +382,10 @@ The database file is owner-only wherever the controller is started.
 No unsupported native Windows or platform claim.
 Require platform-specific signing and release checks for every distributed artifact.
 Every installer carries the company's name and never a person's: a stable release is refused when the Mac signing identity does not name the same organisation as the Windows publisher.
+The 2.0 release is published for Windows through WSL2 and for Linux.
+The macOS installer is built, signed and notarised in every pre-release, and joins the stable release once Apple has moved the membership to the company and a certificate in the company's name is in place.
+Until then a stable release carries no Mac installer and no Mac update, and the README and the website say that the Mac version follows.
+The clean-machine install on macOS is recorded with the release that first carries the Mac installer.
 Publication needs the owner's explicit approval at that time.
 The app checks for a signed update, and Settings offers it as one press: it waits for running quests or carries them across, keeps the previous version, and rolls back if the new one does not start.
 The installer and updater also check Herdr Core and Chrome, and offer the same one press when either is out of date.
@@ -437,6 +445,10 @@ Delivery:
 - G13 State charts of a project's own product, with a failing path shown.
 - G14 Rules proposed by the CEO from review findings.
 
+Installation:
+- The macOS installer in the stable release, signed under the company's name, with its clean-machine install.
+- Live qualification of Codex and Gemini CLI, each when its account allows a run.
+
 Mobile and updates:
 - H01 Full mobile chat, terminal and browser interaction.
 - H02 Mobile code review and Command Center decisions.
@@ -473,6 +485,6 @@ Inspect the [V1 load map](https://github.com/fpresta0607/code-goblins/blob/c6c34
 2. Design system: `DESIGN.md`, tokens, art, primitives, gallery and design checks.
 3. New shell: crew sidebar, CEO chat, tiles and one stream renderer.
 4. CEO loop: approve and decline, wake, worker messages.
-5. Harnesses: Claude Code, Codex, Gemini CLI, OpenCode and Pi qualified over ACP.
+5. Harnesses: Claude Code, OpenCode and Pi qualified over ACP, with Codex and Gemini CLI following when their accounts allow a run.
 6. Verified delivery: review, acceptance evidence, merge trains and risk-based escalation.
 7. Remaining v2.0 gates, then installers and publication from a frozen, qualified `main`.
