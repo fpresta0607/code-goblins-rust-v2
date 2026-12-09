@@ -101,6 +101,9 @@ pub(crate) const SCHEMA: Schema = Schema {
         CREATE TRIGGER edit_overlap_decisions_v2_no_update BEFORE UPDATE ON edit_overlap_decisions_v2
             BEGIN SELECT RAISE(ABORT,'a decision is recorded once'); END;",
         "CREATE TABLE edit_overlap_running_v1(task_id TEXT PRIMARY KEY) WITHOUT ROWID;",
+        "ALTER TABLE task_observations_v1 ADD COLUMN is_incomplete_woken INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX task_observations_unwoken_v1 ON task_observations_v1(project_id)
+            WHERE is_incomplete=1 AND is_incomplete_woken=0;",
     ],
 };
 

@@ -1123,6 +1123,89 @@ fn quest_ids(reply: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+const INCOMPLETE_NAME: &str = "1 changed file name could not be recorded because it holds a quote";
+
+#[tokio::test]
+async fn a_new_session_is_told_which_open_quest_has_an_incomplete_record() {
+    let f = Fixture::new().await;
+    f.create_task("quest-a", &["src"]).await;
+    f.implement(
+        "quest-a",
+        |worktree| {
+            change_lines(&worktree.join("src/form.rs"), 10, 12, "a");
+            write_raw(worktree, b"src/a\"b.rs");
+        },
+        &[],
+    )
+    .await;
+    f.create_task("quest-b", &["src/form.rs"]).await;
+    let plan_b = f.stage("quest-b", TaskStepKind::Plan).await;
+
+    let prompt = first_prompt(&f, plan_b.chat_id.as_deref().unwrap()).await;
+
+    let line = prompt
+        .lines()
+        .find(|line| line.starts_with("- Quest quest-a "))
+        .unwrap_or_else(|| panic!("{prompt}"));
+    assert!(
+        line.contains(&format!(
+            "pending changes in \"src/form.rs\" lines 10 to 12; its record of changed files is incomplete: {INCOMPLETE_NAME}"
+        )),
+        "{line}"
+    );
+    assert!(
+        line.ends_with("those changes are checked when the quest lands, not here."),
+        "{line}"
+    );
+    assert_eq!(prompt.matches("is incomplete").count(), 1);
+}
+
+#[tokio::test]
+async fn the_next_overlap_wake_in_the_project_says_once_that_a_record_is_incomplete() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let quests = ["quest-a", "quest-b", "quest-c"];
+    for quest in quests {
+        f.create_task(quest, &[]).await;
+    }
+    for quest in quests {
+        f.settle_stage(quest, TaskStepKind::Plan, &[]).await;
+        f.stage(quest, TaskStepKind::Implement).await;
+    }
+    let worktree_a = f.worktree("quest-a").await;
+    change_lines(&worktree_a.join("src/form.rs"), 10, 12, "a");
+    write_raw(&worktree_a, b"src/a\"b.rs");
+    let form_b = f.worktree("quest-b").await.join("src/form.rs");
+    change_lines(&form_b, 15, 16, "b");
+    let form_c = f.worktree("quest-c").await.join("src/form.rs");
+    change_lines(&form_c, 18, 19, "c");
+    f.settle_stage("quest-a", TaskStepKind::Implement, &[])
+        .await;
+    f.stage("quest-a", TaskStepKind::Verify).await;
+    f.settle_stage("quest-b", TaskStepKind::Implement, &[])
+        .await;
+    for _ in 0..3 {
+        f.settle_wakes_in_progress().await;
+    }
+    f.settle_stage("quest-c", TaskStepKind::Implement, &[])
+        .await;
+    for _ in 0..3 {
+        f.settle_wakes_in_progress().await;
+    }
+
+    let wakes = f.wakes().await;
+    let telling =
+        |part: &str| -> Vec<&String> { wakes.iter().filter(|wake| wake.contains(part)).collect() };
+    let incomplete =
+        telling("The record of changed files of quest quest-a \"Quest quest-a\" is incomplete");
+    assert_eq!(incomplete.len(), 1, "{wakes:#?}");
+    assert!(incomplete[0].contains(INCOMPLETE_NAME));
+    assert!(incomplete[0].contains("quest quest-b \"Quest quest-b\" changed lines 15 to 16"));
+    let later = telling("quest quest-c \"Quest quest-c\" changed lines 18 to 19");
+    assert_eq!(later.len(), 1, "{wakes:#?}");
+    assert!(!later[0].contains("is incomplete"));
+}
+
 #[tokio::test]
 async fn a_new_session_starts_with_the_open_quests_and_a_goblin_can_ask_who_changes_a_file() {
     let f = Fixture::new().await;

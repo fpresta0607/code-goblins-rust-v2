@@ -352,7 +352,8 @@ pub(crate) async fn observe_boundary(
                 "INSERT INTO task_observations_v1(task_id,project_id,chat_id,observed_at_ms,files,is_incomplete,incomplete_reason)
                  VALUES(?1,?2,?3,?4,?5,?6,?7)
                  ON CONFLICT(task_id) DO UPDATE SET chat_id=excluded.chat_id,observed_at_ms=excluded.observed_at_ms,
-                    files=excluded.files,is_incomplete=excluded.is_incomplete,incomplete_reason=excluded.incomplete_reason",
+                    files=excluded.files,is_incomplete=excluded.is_incomplete,incomplete_reason=excluded.incomplete_reason,
+                    is_incomplete_woken=is_incomplete_woken AND excluded.is_incomplete",
                 params![
                     task_id,
                     project_id,

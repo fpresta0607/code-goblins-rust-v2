@@ -127,8 +127,22 @@ pub(crate) async fn digest(
                 } else {
                     format!("pending changes in {}", changed.join("; "))
                 };
+                let incomplete: Option<Option<String>> = db
+                    .query_row(
+                        "SELECT incomplete_reason FROM task_observations_v1 WHERE task_id=?1 AND is_incomplete=1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let record = match incomplete {
+                    Some(Some(reason)) => {
+                        format!("; its record of changed files is incomplete: {reason}")
+                    }
+                    Some(None) => "; its record of changed files is incomplete".to_owned(),
+                    None => String::new(),
+                };
                 lines.push(format!(
-                    "- Quest {id} {}, {}: {changes}.",
+                    "- Quest {id} {}, {}: {changes}{record}.",
                     quoted(title),
                     state.replace('_', " ")
                 ));

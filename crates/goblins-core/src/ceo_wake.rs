@@ -503,7 +503,7 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
     if from == to && overlaps.from == overlaps.through && wake.is_none() {
         return Ok(None);
     }
-    crate::overlap::mark_woken(&tx, overlaps.through)?;
+    crate::overlap::mark_woken(&tx, overlaps.through, &overlaps.incomplete_reported)?;
     tx.execute(
         "UPDATE ceo_wake_v1 SET observation_seq=?1,message_seq=?2,resolution_seq=?3,pending=?4 WHERE singleton=1",
         params![

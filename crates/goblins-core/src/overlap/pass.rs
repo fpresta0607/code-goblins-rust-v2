@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const PASS_BATCH: i64 = 64;
 const WAKE_BATCH: i64 = 64;
 const MAX_REGIONS_SHOWN: usize = 3;
+const MAX_INCOMPLETE_SHOWN: usize = 3;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +91,7 @@ pub(crate) struct WakeNews {
     pub from: i64,
     pub through: i64,
     pub lines: Vec<String>,
+    pub incomplete_reported: Vec<String>,
 }
 
 fn requeue_edits_of_quests_back_in_running_stages(
@@ -445,6 +447,7 @@ pub(crate) fn wake_news(db: &Connection) -> StateResult<WakeNews> {
             from,
             through,
             lines: Vec::new(),
+            incomplete_reported: Vec::new(),
         });
     }
     let mut statement = db.prepare(&format!(
@@ -454,8 +457,12 @@ pub(crate) fn wake_news(db: &Connection) -> StateResult<WakeNews> {
     ))?;
     let mut rows = statement.query(params![from, through, WAKE_BATCH])?;
     let mut lines = Vec::new();
+    let mut first_line_of_project: BTreeMap<String, usize> = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let overlap = read_record(row)?;
+        first_line_of_project
+            .entry(overlap.project_id.clone())
+            .or_insert(lines.len());
         let [first, second] = &overlap.quests;
         let place = |quest: &QuestRegions| -> StateResult<String> {
             Ok(format!(
@@ -474,6 +481,37 @@ pub(crate) fn wake_news(db: &Connection) -> StateResult<WakeNews> {
             place(second)?
         ));
     }
+    let mut incomplete_reported = Vec::new();
+    for (project_id, line) in first_line_of_project {
+        let incomplete: Vec<(String, Option<String>)> = db
+            .prepare(&format!(
+                "SELECT o.task_id,o.incomplete_reason FROM task_observations_v1 o
+                 JOIN autonomous_tasks_v1 t ON t.id=o.task_id
+                 WHERE o.project_id=?1 AND o.is_incomplete=1 AND o.is_incomplete_woken=0
+                   AND json_extract(t.stored,'$.record.state') IN ({})
+                 ORDER BY o.task_id",
+                state_list(&LIVE)?
+            ))?
+            .query_map([&project_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (task_id, reason) in incomplete.iter().take(MAX_INCOMPLETE_SHOWN) {
+            lines[line].push_str(&format!(
+                " The record of changed files of quest {task_id} {} is incomplete{}.",
+                quoted(&title(db, task_id)?),
+                reason
+                    .as_deref()
+                    .map(|reason| format!(": {reason}"))
+                    .unwrap_or_default()
+            ));
+            incomplete_reported.push(task_id.clone());
+        }
+        if incomplete.len() > MAX_INCOMPLETE_SHOWN {
+            lines[line].push_str(&format!(
+                " {} more quests there have incomplete records; goblins_quest shows each.",
+                incomplete.len() - MAX_INCOMPLETE_SHOWN
+            ));
+        }
+    }
     let listed = lines.len() as i64;
     let total: i64 = db.query_row(
         "SELECT COUNT(*) FROM edit_overlaps_v1 o WHERE o.seq>?1 AND o.seq<=?2
@@ -491,13 +529,24 @@ pub(crate) fn wake_news(db: &Connection) -> StateResult<WakeNews> {
         from,
         through,
         lines,
+        incomplete_reported,
     })
 }
 
-pub(crate) fn mark_woken(db: &Connection, through: i64) -> StateResult<()> {
+pub(crate) fn mark_woken(
+    db: &Connection,
+    through: i64,
+    incomplete_reported: &[String],
+) -> StateResult<()> {
     db.execute(
         "UPDATE edit_overlap_cursors_v1 SET seq=?1 WHERE name='wake'",
         [through],
     )?;
+    for task_id in incomplete_reported {
+        db.execute(
+            "UPDATE task_observations_v1 SET is_incomplete_woken=1 WHERE task_id=?1",
+            [task_id],
+        )?;
+    }
     Ok(())
 }
