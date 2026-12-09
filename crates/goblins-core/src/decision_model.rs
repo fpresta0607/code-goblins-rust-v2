@@ -396,6 +396,10 @@ pub struct Decision {
     pub cost_source: Option<CostSource>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct EngineFault(pub String);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportedDecide {
     pub provider_id: String,

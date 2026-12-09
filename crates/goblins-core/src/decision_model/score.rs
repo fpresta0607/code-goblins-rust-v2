@@ -1,11 +1,11 @@
 use super::{
-    Call, DecisionService, MAX_INPUT_BYTES, Outcome, ReasonCode, Use, digest, kind_question,
-    read_ceiling,
+    Call, DecisionService, EngineFault, MAX_INPUT_BYTES, Outcome, ReasonCode, Use, digest,
+    kind_question, read_ceiling,
     triage::TriageCase,
     wire::{self, Question},
     worst_case_micros,
 };
-use crate::projects::validate_id;
+use crate::{projects::validate_id, secrets::KeyringState};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -155,11 +155,29 @@ impl DecisionService {
             "the owner has not granted {} to the decision model",
             ungranted.join(", ")
         );
-        let model = self
+        let resolved = self
             .resolve(&settings, ceiling.as_ref())
-            .context("no model is chosen or under the ceiling")?
-            .model
-            .clone();
+            .context("no model is chosen or under the ceiling")?;
+        let (model, provider_id) = (resolved.model.clone(), resolved.provider.id.clone());
+        match self.secrets.state().await {
+            Ok(KeyringState::Available | KeyringState::Missing) => {}
+            Ok(KeyringState::Locked) => {
+                return Err(EngineFault(
+                    "the secret store is locked, so nothing is scored until the owner unlocks it"
+                        .into(),
+                )
+                .into());
+            }
+            Err(error) => {
+                return Err(anyhow::Error::from(error).context(EngineFault(
+                    "the secret store cannot be read; the detail is in the engine's log".into(),
+                )));
+            }
+        }
+        ensure!(
+            self.key_is_set(&provider_id).await,
+            "no key is saved for this provider"
+        );
         let worst = states
             .iter()
             .map(|state| {

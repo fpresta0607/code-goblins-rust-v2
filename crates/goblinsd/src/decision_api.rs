@@ -8,12 +8,16 @@ use axum::{
 };
 use goblins_core::{
     decision_model::{
-        Ceiling, ChangedBy, RouteFacts, ScoreItem, ScoreLimits, SettingsChange, Use, quest_route,
+        Ceiling, ChangedBy, EngineFault, RouteFacts, ScoreItem, ScoreLimits, SettingsChange, Use,
+        quest_route,
     },
     state::StateError,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+const STORE_FAULT: &str = "the engine could not read or write its state; the detail is in its log";
+const POLICY_FAULT: &str = "the dispatch policy cannot be read; the detail is in the engine's log";
 
 struct DecisionError(anyhow::Error);
 
@@ -27,14 +31,20 @@ impl<E: Into<anyhow::Error>> From<E> for DecisionError {
 
 impl IntoResponse for DecisionError {
     fn into_response(self) -> Response {
-        match self.0.downcast_ref::<StateError>() {
-            Some(StateError::InvalidInput(_)) | None => ApiError(self.0).into_response(),
-            Some(_) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": self.0.to_string() })),
-            )
-                .into_response(),
-        }
+        let words = if let Some(fault) = self.0.downcast_ref::<EngineFault>() {
+            fault.to_string()
+        } else if let Some(StateError::InvalidInput(_)) | None = self.0.downcast_ref::<StateError>()
+        {
+            return ApiError(self.0).into_response();
+        } else {
+            STORE_FAULT.to_owned()
+        };
+        eprintln!("decision model: {:#}", self.0);
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": words })),
+        )
+            .into_response()
     }
 }
 
@@ -230,7 +240,10 @@ async fn route(
     Path(id): Path<String>,
 ) -> DecisionResult<(StatusCode, Json<Value>)> {
     let task = c.app.tasks.get(&id).await?;
-    let policy = c.app.dispatch_policy()?;
+    let policy = c
+        .app
+        .dispatch_policy()
+        .map_err(|error| error.context(EngineFault(POLICY_FAULT.into())))?;
     let decision = c.app.decision_model.decision(Use::Kind, &id).await?;
     let route = match (decision, task.checking.as_ref()) {
         (Some(decision), Some(checking)) => quest_route(RouteFacts {
@@ -278,5 +291,26 @@ mod tests {
         ] {
             assert_eq!(DecisionError(error).into_response().status(), status);
         }
+    }
+
+    #[tokio::test]
+    async fn a_store_failure_answers_fixed_words_and_keeps_its_detail_for_the_log() {
+        let response = DecisionError(anyhow::Error::from(StateError::InvalidInput("kept".into())))
+            .into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = DecisionError(anyhow::Error::from(StateError::Database(
+            rusqlite::Error::InvalidQuery,
+        )))
+        .into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(
+            body,
+            json!({"error": "the engine could not read or write its state; the detail is in its log"})
+        );
     }
 }
