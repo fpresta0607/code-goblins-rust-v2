@@ -7,8 +7,10 @@
 /apps/desktop/package.json @fpresta0607
 /apps/desktop/src-tauri/Cargo.lock @fpresta0607
 /apps/desktop/src-tauri/Cargo.toml @fpresta0607
+/apps/desktop/src-tauri/Entitlements.plist @fpresta0607
 /apps/desktop/src-tauri/Info.plist @fpresta0607
 /apps/desktop/src-tauri/build.rs @fpresta0607
+/apps/desktop/src-tauri/src/ @fpresta0607
 /apps/desktop/src-tauri/tauri.conf.json @fpresta0607
 /apps/desktop/src-tauri/tauri.windows.conf.json @fpresta0607
 /apps/desktop/src-tauri/windows-installer-content.txt @fpresta0607

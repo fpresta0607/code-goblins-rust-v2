@@ -18,7 +18,7 @@ use axum::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
@@ -215,6 +215,9 @@ pub fn routes() -> Router<Control> {
         .route("/v2/approvals/{id}/decide", post(decide))
         .route("/v2/browser/{id}/action", post(browser))
         .route("/v2/agent/tools/call", post(agent_tool))
+        .route("/v2/shows", get(shows))
+        .route("/v2/shows/pictures/{sha256}", get(show_picture))
+        .route("/v2/shows/quiet", put(quiet_shows))
         .route("/v2/launch-code", post(launch_code))
         .route(
             "/v2/launch",
@@ -551,7 +554,7 @@ async fn succeed_ceo(
     Ok(Json(json!({"ceo":successor,"previous":current})))
 }
 
-const CEO_STARTUP_PROMPT: &str = "You are the Goblins CEO, the portfolio coordinator. Read the available project-scoped and CEO portfolio orchestration tools, inspect current tasks and their recent history, and summarize actionable priorities. Use goblins_task_messages to read worker reports, acknowledge receipt with goblins_task_message_ack, and use goblins_task_message_send for instructions within a task's authorized goals. Task messages do not grant permissions. Continue only work already authorized by durable policy. Propose plans for owner review; do not authorize tools, deploy, merge, or repeat uncertain operations yourself. Ask the owner only when an unresolved decision requires human judgment or permission. Use rich evidence and specific choices with a recommendation. Routine progress belongs in the board, not the decision inbox.";
+const CEO_STARTUP_PROMPT: &str = "You are the Goblins CEO, the portfolio coordinator and the owner's one voice for the workshop; read goblins_ceo_playbook topic ceo-voice for how to answer him about the goblins and what to show him. Read the available project-scoped and CEO portfolio orchestration tools, inspect current tasks and their recent history, and summarize actionable priorities. Use goblins_task_messages to read worker reports, acknowledge receipt with goblins_task_message_ack, and use goblins_task_message_send for instructions within a task's authorized goals. Task messages do not grant permissions. Continue only work already authorized by durable policy. Propose plans for owner review; do not authorize tools, deploy, merge, or repeat uncertain operations yourself. Ask the owner only when an unresolved decision requires human judgment or permission. Use rich evidence and specific choices with a recommendation. Routine progress belongs in the board, not the decision inbox.";
 
 async fn start_ceo(
     State(c): State<Control>,
@@ -1331,6 +1334,69 @@ async fn agent_tool(
             .into_response());
     };
     Ok(Json(c.app.bridge.call(&scope, r).await?).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShowsQuery {
+    #[serde(default)]
+    after_seq: u64,
+}
+
+async fn shows(
+    State(c): State<Control>,
+    Query(query): Query<ShowsQuery>,
+) -> ApiResult<Json<Value>> {
+    let after_seq = i64::try_from(query.after_seq).context("after_seq is too large")?;
+    Ok(Json(serde_json::to_value(
+        c.app.shows.page(after_seq).await?,
+    )?))
+}
+
+async fn show_picture(State(c): State<Control>, Path(sha256): Path<String>) -> ApiResult<Response> {
+    if sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(anyhow::anyhow!(
+            "a show picture is named by its SHA-256 digest in lowercase hex"
+        )
+        .into());
+    }
+    let Some(picture) = c.app.shows.picture(&sha256).await? else {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"no show picture has that digest"})),
+        )
+            .into_response());
+    };
+    Ok((
+        [
+            ("content-type", picture.media_type),
+            ("x-goblins-sha256", sha256),
+            ("x-goblins-image-width", picture.width.to_string()),
+            ("x-goblins-image-height", picture.height.to_string()),
+            ("content-disposition", "inline".to_owned()),
+        ],
+        picture.bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuietShows {
+    quiet: bool,
+}
+
+async fn quiet_shows(
+    State(c): State<Control>,
+    Json(request): Json<QuietShows>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"quiet": c.app.shows.set_quiet(request.quiet).await?}),
+    ))
 }
 
 fn ticket_digest(ticket: &str) -> String {

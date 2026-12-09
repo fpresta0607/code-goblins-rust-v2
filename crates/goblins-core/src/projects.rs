@@ -159,6 +159,103 @@ fn image_dimensions(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
     bail!("only bounded PNG and JPEG raster previews are supported")
 }
 
+pub(crate) fn raster(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
+    let (media_type, width, height) = image_dimensions(bytes)?;
+    ensure!(
+        width > 0
+            && height > 0
+            && width <= 8192
+            && height <= 8192
+            && u64::from(width) * u64::from(height) <= 32_000_000,
+        "image dimensions exceed the preview limit"
+    );
+    Ok((media_type, width, height))
+}
+
+pub(crate) enum FileChange {
+    Diff(String),
+    Added(String),
+}
+
+fn open_entry(directory: &cap_std::fs::Dir, name: &Path, is_folder: bool) -> Result<std::fs::File> {
+    let seen = directory
+        .symlink_metadata(name)
+        .with_context(|| format!("{} does not exist", name.display()))?;
+    ensure!(
+        !seen.file_type().is_symlink(),
+        "{} is a symbolic link, and a link is never followed",
+        name.display()
+    );
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(
+            libc::O_NOFOLLOW
+                | libc::O_CLOEXEC
+                | if is_folder {
+                    libc::O_DIRECTORY
+                } else {
+                    libc::O_NONBLOCK
+                },
+        );
+    }
+    let file = directory.open_with(name, &options)?.into_std();
+    let opened = file.metadata()?;
+    ensure!(
+        opened.is_dir() == is_folder,
+        "{} is not the kind of entry the path names",
+        name.display()
+    );
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt;
+        use std::os::unix::fs::MetadataExt as _;
+        ensure!(
+            opened.dev() == seen.dev() && opened.ino() == seen.ino(),
+            "{} changed while it was opened",
+            name.display()
+        );
+    }
+    Ok(file)
+}
+
+fn read_inside_without_links(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut root_options = std::fs::OpenOptions::new();
+    root_options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        root_options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let root = root_options.open(root).context("open the worktree")?;
+    let mut directory = cap_std::fs::Dir::from_std_file(root);
+    let parts: Vec<&Path> = Path::new(relative)
+        .components()
+        .map(|part| Path::new(part.as_os_str()))
+        .collect();
+    let (name, folders) = parts.split_last().context("the path names no file")?;
+    for folder in folders {
+        directory = cap_std::fs::Dir::from_std_file(open_entry(&directory, folder, true)?);
+    }
+    let file = open_entry(&directory, name, false)?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "{relative} is not a regular file");
+    ensure!(
+        metadata.len() <= limit as u64,
+        "{relative} is larger than {limit} bytes"
+    );
+    let mut content = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut content)?;
+    ensure!(
+        content.len() <= limit,
+        "{relative} is larger than {limit} bytes"
+    );
+    Ok(content)
+}
+
 pub struct ProjectService {
     pub store: StateStore,
     state_dir: PathBuf,
@@ -512,15 +609,7 @@ impl ProjectService {
         let content = self
             .read_project_bytes(id, relative, 8 * 1024 * 1024)
             .await?;
-        let (media_type, width, height) = image_dimensions(&content)?;
-        ensure!(
-            width > 0
-                && height > 0
-                && width <= 8192
-                && height <= 8192
-                && u64::from(width) * u64::from(height) <= 32_000_000,
-            "image dimensions exceed the preview limit"
-        );
+        let (media_type, width, height) = raster(&content)?;
         let sha256 = hex::encode(Sha256::digest(&content));
         Ok(ProjectImage {
             content,
@@ -529,6 +618,82 @@ impl ProjectService {
             height,
             sha256,
         })
+    }
+
+    pub(crate) async fn read_picture(
+        &self,
+        id: &str,
+        relative: &str,
+        limit: usize,
+    ) -> Result<ProjectImage> {
+        let project = self.get(id).await?;
+        validate_relative(relative, false)?;
+        let relative = relative.to_owned();
+        let content = tokio::task::spawn_blocking(move || {
+            read_inside_without_links(&project.cwd, &relative, limit)
+        })
+        .await??;
+        let (media_type, width, height) = raster(&content)?;
+        Ok(ProjectImage {
+            sha256: hex::encode(Sha256::digest(&content)),
+            content,
+            media_type,
+            width,
+            height,
+        })
+    }
+
+    pub(crate) async fn file_change(&self, id: &str, relative: &str) -> Result<FileChange> {
+        let project = self.get(id).await?;
+        validate_relative(relative, false)?;
+        let repo = self.repo(&project.cwd).await?;
+        let diff = git_read(
+            &repo,
+            &[
+                "--literal-pathspecs",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "HEAD",
+                "--",
+                relative,
+            ],
+            MAX_OUTPUT,
+        )
+        .await?
+        .checked()?;
+        if !diff.is_empty() {
+            return Ok(FileChange::Diff(
+                String::from_utf8(diff).context("the change is not UTF-8 text")?,
+            ));
+        }
+        let untracked = git_read(
+            &repo,
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+                relative,
+            ],
+            8192,
+        )
+        .await?
+        .checked()?;
+        if untracked.is_empty() {
+            return Ok(FileChange::Diff(String::new()));
+        }
+        let relative = relative.to_owned();
+        let content = tokio::task::spawn_blocking(move || {
+            read_inside_without_links(&project.cwd, &relative, MAX_TEXT)
+        })
+        .await??;
+        Ok(FileChange::Added(
+            String::from_utf8(content).context("the new file is not UTF-8 text")?,
+        ))
     }
     pub async fn changes(&self, id: &str) -> Result<Changes> {
         let project = self.get(id).await?;

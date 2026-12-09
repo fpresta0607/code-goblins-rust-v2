@@ -2,14 +2,17 @@
 //! in goblinsd. A window close is not an engine shutdown.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod connection;
+mod edit_menu;
 #[cfg(unix)]
 #[path = "engine_unix.rs"]
 mod engine;
 #[cfg(windows)]
 #[path = "engine_windows.rs"]
 mod engine;
+mod link;
 #[cfg(windows)]
 mod native_windows;
+mod permission;
 #[cfg(unix)]
 mod record;
 #[cfg(any(windows, test))]
@@ -37,6 +40,8 @@ use tauri::{
     tray::TrayIconBuilder,
     webview::{NewWindowResponse, PageLoadEvent},
 };
+#[cfg(target_os = "linux")]
+use webkit2gtk::{SettingsExt, WebViewExt};
 
 struct Shell {
     engine: Arc<engine::Engine>,
@@ -190,6 +195,7 @@ fn main() {
             let engine = Arc::new(engine);
             let origin = Arc::new(Mutex::new(None));
             let navigation = origin.clone();
+            let engine_origin = origin.clone();
             app.manage(Shell {
                 engine: engine.clone(),
                 origin,
@@ -201,7 +207,11 @@ fn main() {
                 .separator()
                 .text("quit", engine::QUIT_LABEL)
                 .build()?;
-            app.set_menu(MenuBuilder::new(app).item(&workshop).build()?)?;
+            let mut menu_bar = MenuBuilder::new(app).item(&workshop);
+            if edit_menu::IS_SHOWN {
+                menu_bar = menu_bar.item(&edit_menu::build(app)?);
+            }
+            app.set_menu(menu_bar.build()?)?;
             let tray_menu = MenuBuilder::new(app)
                 .text("reconnect", "Show / reconnect")
                 .text("quit", "Quit desktop")
@@ -217,6 +227,7 @@ fn main() {
             let retry = app.handle().clone();
             let current_page: Arc<Mutex<Option<Url>>> = Arc::new(Mutex::new(None));
             let loaded_page = current_page.clone();
+            let asking_page = current_page.clone();
             let window = WebviewWindowBuilder::new(app, "workshop", start_page())
                 .title("Code Goblins | Connecting")
                 .inner_size(1280.0, 860.0)
@@ -240,7 +251,12 @@ fn main() {
                         refresh(&retry, false);
                         return false;
                     }
-                    connection::allowed_navigation(url, origin.as_ref())
+                    let is_kept = connection::allowed_navigation(url, origin.as_ref());
+                    drop(origin);
+                    if !is_kept && let Some(address) = link::BrowserAddress::checked(url) {
+                        address.open();
+                    }
+                    is_kept
                 })
                 .on_page_load(move |_, payload| {
                     if payload.event() == PageLoadEvent::Started
@@ -249,13 +265,29 @@ fn main() {
                         *current = Some(payload.url().clone());
                     }
                 })
-                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .on_new_window(|url, _| {
+                    if let Some(address) = link::BrowserAddress::checked(&url) {
+                        address.open();
+                    }
+                    NewWindowResponse::Deny
+                })
+                .on_permission_request(move |_, kind| {
+                    let page = asking_page.lock().ok().and_then(|page| page.clone());
+                    let engine = engine_origin.lock().ok().and_then(|engine| engine.clone());
+                    permission::answer(kind, page.as_ref(), engine.as_ref())
+                })
                 .build()?;
             #[cfg(windows)]
             if let Ok(handle) = window.hwnd() {
                 engine.set_owner(handle.0 as isize);
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
+            window.with_webview(|webview| {
+                if let Some(settings) = WebViewExt::settings(&webview.inner()) {
+                    settings.set_enable_media_stream(true);
+                }
+            })?;
+            #[cfg(target_os = "macos")]
             let _ = window;
             refresh(app.handle(), false);
             Ok(())

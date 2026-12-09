@@ -117,12 +117,17 @@ fn private_file(path: &Path, create_new: bool) -> Result<File> {
 }
 
 pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    write_private(path, &bytes)
+}
+
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().context("private file needs a parent")?;
     let temporary = parent.join(format!(".write-{}", Uuid::new_v4()));
     let result = (|| {
         let mut file = private_file(&temporary, true)?;
-        file.write_all(&serde_json::to_vec(value)?)?;
-        file.write_all(b"\n")?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&temporary, path)?;
         File::open(parent)?.sync_all()?;

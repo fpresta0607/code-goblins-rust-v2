@@ -1104,6 +1104,7 @@ dependencies = [
  "agent-client-protocol",
  "anyhow",
  "aws-lc-rs",
+ "base64 0.22.1",
  "cap-std",
  "flate2",
  "hex",

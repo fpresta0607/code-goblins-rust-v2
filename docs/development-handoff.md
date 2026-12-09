@@ -6,7 +6,7 @@ The sections below it are older checkpoints and are kept for history.
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed, with draft pull request 43 against `main`.
-Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 53 gates for v2.0 and the architecture decisions the owner approved.
+Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 64 gates for v2.0 since December 9 and the architecture decisions the owner approved.
 The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
 V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in `C:\Users\fpres\Code Goblins kept`.
 
@@ -38,6 +38,64 @@ The scanner checks every commit of the pull request, so the made-up token stays 
 The rule that follows: no credential-shaped literal in the source; tests build such values at run time.
 The scan before a push and the push are separate commands, so the count is read first; on December 8 a push went out in the same command as a scan that reported six lines, all of them test values.
 On December 8 the owner said "Implement all the remaining changes before production release", after being asked whether overlap detection between running goblins belongs in 2.0; it is in section A of the acceptance document.
+
+State for whoever resumes, written on December 9 near 07:00 Central by a session on another account; it is newer than the block below it and supersedes it where they differ.
+On December 9 the owner wrote: "continue and compelte all goblin v2 production work from latest ahndoff untill fully released adn running all 2.0 work in the impelmentaiton plan should be done verified and tested", and then "complete all".
+That names the release as the goal; it names no merge to `main`, no tag and no deployment approval, so each of those is still asked for at the time, and the tag and the release approvals stay his by hand.
+The owner session's steps 3 and 4 are merged, so the list "What to start next" below begins at the shows engine.
+CI on `9b36768` was red in three jobs for two causes.
+Both desktop jobs failed one test: `record.rs` compiles only on Unix and kept its own copy of the launch fragment after `connection::launched` gained the shell mark; the fix compares against that function and passed in WSL with 76 desktop tests and a clean lint.
+The desktop crate is outside the workspace and its Unix-only modules never compile on Windows, so a change under `apps/desktop/src-tauri` is checked in WSL before a push with `wsl_desktop_tests.sh` in `C:\dev\.goblins-orchestrator`, which prepares the ignored `runtime`, `icons` and offline files the way the desktop workflow does.
+The job `linux` passed all 24 suites in Chromium and then failed the copy suite in WebKit: Copy on a finished message put the words on the clipboard and the note "Copied" never showed; Firefox runs after WebKit and was not reached.
+The release environment holds every name the release workflow reads, checked by name on December 9: eleven secrets and three settings in `release`, and three settings on the repository.
+Four workers run, each on a local branch in its own worktree, none pushed.
+`worktree-agent-affd5d90d3f9b7916`, web: the WebKit copy fault, the `/undefined` request in the shell suite, then every browser suite on Linux in Chromium, WebKit and Firefox.
+`worktree-agent-aea4928a3bf07c61a`, desktop: links that leave the app through one https-only opener, an Edit menu on macOS, and the microphone on all three platforms.
+`worktree-agent-ae3ad3ba36f60323b`, engine: the shows engine, continued from `wip/shows-engine` and building in `~/goblins-target-a`.
+`worktree-agent-a82390b218d49167d`, engine: the tier stages that run, then landing and the merge train, continued from `wip/tier-stages` and building in `~/goblins-target-d`.
+The worktree `agent-aea95a29ead6f8fe5` is locked by a worker that no longer runs; it holds an uncommitted attempt at the `/undefined` request in two browser suites, which the web worker was told to judge.
+Later on December 9 the owner decided four things.
+He asked for the command to save his OpenRouter key and was given `wsl -d Ubuntu --cd ~ -e secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which reads the key at a prompt; `secrets/mod.rs` reads a provider key under exactly those two attributes.
+Whether he has saved it is not known: the Linux keyring was locked after that morning's WSL start, and a lookup on a locked keyring raises an unlock window on his screen and waits, so wait for his word before looking.
+Nothing in the shell unlocks the Linux keyring yet, which the contract asks of the Windows launcher.
+He wrote "Notifications on by default".
+On whether card titles may leave Ubuntu for the Windows shell he wrote "You tell me what the best approach is. I'll go with your recommendation."; the recommendation given to him was to allow it within the design's limits, one engine-written line of at most 120 characters, a tool request shown only as "Asks to run a tool" and nothing while Away, and that is what gets built.
+Asked "Shall I write both stable-release changes into the contract: Codex, Gemini CLI and OpenCode marked "not yet qualified", and the Mac installer added after Apple's change?", he answered "Yes...we can qualify open code I think tho".
+The contract now says so: B02 qualifies Claude Code, OpenCode and Pi live and shows Codex and Gemini CLI as not yet qualified, and the stable release is published for Windows and Linux with the Mac installer following Apple's change.
+What that leaves to build: `release.yml` refuses a stable tag whose Mac identity is not the publisher, so a stable release with no Mac installer and no Mac entry in the update manifest needs a change there and a review; the README and the website must say the Mac version follows; and `catalog/agent-variables.json` has no entry for OpenCode, so a saved provider key signs in Pi only until one is added.
+On macOS no agent starts until the macOS sandbox is built, because the engine refuses an unsandboxed launch there, so a Mac pre-release installs and opens and can do no work yet.
+He then wrote "Use same open router key" and "Can we remove the Linux key ring".
+The first is read as one key saved once for both Pi and OpenCode.
+On the second he was told the trade: the engine's own encrypted file has its key beside it, so anything running as him inside Ubuntu can read it, as it can read an unlocked keyring, while the sandbox keeps agents out of both.
+Asked "Shall I make that the rule: on Windows, Goblins keeps keys in its own encrypted file and stops using the Linux keyring?", he answered "Perfect."
+The contract now says so, and the Windows launcher no longer has a keyring to unlock; holding the file's key under his Windows sign-in is listed for after 2.0.
+To build: on WSL the store is the file without a record having to say so, a way to save a key at a hidden prompt without the web app, since the `secret-tool` command he was given saves into the keyring and is withdrawn, and the OpenCode entry in the agent catalog; then the live runs of Pi and OpenCode on a low-cost open model.
+His Linux keyring stays installed and unused: it holds one item that could not be identified while locked.
+He also wrote "Make sure we have all the other remaining work that needs to be done for the release completed today."
+He was told that every gate cannot close in a day: the day's target is the signed pre-release, the stable release as scoped is about a week of continuous work, and everything on the after 2.0 list is about three weeks.
+On the context layer he wrote "I don't think it should be a scope change to add Redis. I think we should have the best context layer to start out with." and "I think we should have all of this, buttoned up in the first release."
+He was asked which he wants in the first release, the current scope with the Redis context layer or everything on the after 2.0 list, and answered "current scope plus redis context layer and mobile...distributed execution will be 2.1".
+The contract and `scripts/production-preflight.py` now hold 64 gates for 2.0: D02 to D06, D08 and D09 and H01 to H04 moved in with the acceptance text they had on December 6, their boxes open, and the two results recorded in the release line for D04 and D06 sit under section D.
+The orchestrator's reading, for him to overrule: Redis and the embedding model are used when present and never required, as he was told before he chose; and the items he did not name (the code editor, shared browser profiles, image editing, the delivery extras G03, G07, G08 and G10 to G14, local speech to text and the live multi-machine tests) stay after 2.0.
+He was told the estimate grows to about ten days of continuous work for the stable release, mobile needing a real phone in his hand.
+He also asked whether JEV is implemented for decision modeling: `decision_model.rs` holds it as an optional classifier, off by default, with a daily call cap, a confidence floor and the built-in rules as the fallback, and gates B06 and B07 are open for what is missing, which is the import of his V1 decide block, seven of V1's eleven classes, and a provider's address written in engine code.
+On goblins working in the same files he wrote that "being smart about the exact line or places that you're working" is what a private product does and that "we can have a similar approach with our context layer that we can share if we design correctly".
+The orchestrator's reading, for him to overrule: the edit record keeps the lines changed against the base and not only the paths, two goblins in separate sections of one file both continue, the wake is for overlapping lines or a test merge in conflict, and a session's digest and a read tool say who has pending changes where.
+The contract's sentences under A say so, and the assignment and overlap worker on `worktree-agent-ad8d25ee1634ccc18` was told.
+It is not a shared live buffer: goblins still work in separate worktrees and do not commit, so the comparable form is each worktree's diff against the base.
+More workers started that morning, each on a local branch in its own worktree: `worktree-agent-a108bd800d28f8d59` on the release workflow, a stable release without the Mac installer and the pinned Mac entitlement; `worktree-agent-a7dbac20e6e836518` on the key file under WSL, saving a key at a hidden prompt and the catalog entries for OpenCode and Gemini CLI; and `worktree-agent-ad8d25ee1634ccc18` on assignment and overlap.
+Merged and pushed that morning: the shows engine (`898d476`), with a security fix round of four mediums and five lows still on `worktree-agent-ae3ad3ba36f60323b`, and the desktop links, Edit menu and microphone (`a037a93`), with a fix round of two highs on `worktree-agent-aea4928a3bf07c61a`: a framed https page opened the system browser with no press on macOS and Linux, and the signed entitlement set was not pinned.
+Neither fix round is merged, so nothing goes to `main` before they are.
+The release workflow change is merged as `31b4eeb`: `macos-sign` now decides `included` or `absent` before any signing and every later job checks that one output, a stable tag whose Mac certificate is not the company's publishes Windows and Linux alone, and the Mac entitlement is written in the workflow and read back exactly.
+Older lines of this document that say such a stable release is refused describe the workflow before that merge.
+It has never run and is under a security review, which starts from the worker's own list: where the fact that a stable release already carried the Mac comes from, the draft job running a repository script while it holds the release permission, and the four allowed combinations of pre-release, signer and Mac.
+Asked "When CI is green and the open security fix rounds are merged, may I merge pull request 43 into `main` with a merge commit without asking you again?", he answered "Yes, merge then".
+That is his word for that one merge under those two conditions; it names no tag and no release approval, which stay his by hand, and no later merge to `main`.
+The merge is a merge commit and never a squash, because a gate's evidence must sit on a commit reachable from `main` and the results recorded so far are on this branch's own commits.
+He also wrote "Make sure you're closing gates and contracts as they come, and that they're useful contracts, and that you're not wasting your time. I want everything completed as soon as everything is verified."
+A read-only audit of all 64 gates was started for that: it drafts the evidence line of every gate that can close once the branch is on `main` and names the acceptance sentences too vague to verify, with a rewording for him to accept or not.
+On the decision model he wrote "make sure that is released in V2 and it's easy control. Whether that's through settings or through the CEO or connected to OpenRouter, enabled through OpenRouter essentially, or Pi or whatever"; a design pass for it, one for the Redis context layer and one for mobile were started, none of which builds anything.
+Heavy builds in WSL now go through `wsl_build_slot.sh` in `C:\dev\.goblins-orchestrator`, a lock with two places that every worker and every merge check takes, so more than two engine workers can be active while no more than two builds run.
 
 State for whoever resumes, written on December 8 near 23:35 Central; it is newer than everything below it and supersedes it where they differ.
 Read this block, then the owner's notes that follow it, then the design sections named here; a new account cannot message the workers of this session, so each unfinished branch below is picked up by a fresh worker told to start from that branch.
@@ -968,6 +1026,138 @@ Steps, each mergeable alone:
 5. From the audit, not yet designed in detail: an Edit menu on macOS; the microphone entitlement and usage string in macOS signing, and media streams enabled for WebKitGTK; the shell opening https links in the system browser through one https-only opener; and the drop handler for uploads.
 
 For the owner: notifications on or off by default; whether card titles may leave Ubuntu for Windows; `notify-rust` in the shell's lock file; a single instance guard on Windows; the microphone entitlement in macOS signing; an Edit menu on macOS; and the shell opening https links in the system browser.
+
+## Design for the decision model and smart routing
+
+Made from the code at `4d46f70` on December 9 by a read-only design pass for gates B06, B07 and B08, after the owner wrote that a decision model is "a critical part of orchestration and task routing, or even model routing" and must ship in V2 with "easy control", through Settings, through the CEO, or "enabled through OpenRouter essentially"; none of it is built.
+V1 was read at `c6c3449e3`, the contract's V1 reference, with `git show c6c3449e3:<path>` in `~/code/code-goblins`, whose checkout is older and has no `internal/decide`.
+It rests on these facts.
+`crates/goblins-core/src/decision_model.rs` holds a provider's web address in a constant (line 30), sends two fields only that provider understands (line 135) and reads the key from an environment variable (line 303), all three against the contract.
+Its settings (lines 41 to 91) are a model, an API, a key variable, named projects with no wildcard, a floor of 0.8, at most 100 calls a day and a switch for billed calls; it knows four classes (111 to 118).
+`settle` (339 to 353) keeps Deep and Debug and otherwise lets the answer replace the rules' class, so a Build task can move to the mechanical lane.
+`reserve` (243 to 274) writes the row before the call, counts a rolling 24 hours, counts an uncertain call and never repeats one, and a test (404) proves that across a restart.
+`delivery_policy.rs` has four classes (22 to 29) and a keyword `classify` (83 to 134), keeps `decide` in the private file `dispatch-policy.json` (270 to 272, 300 to 336) so it is set only by hand, and branches on two agents by name at 585 to 590.
+`crates/goblinsd/src/application.rs` 671 to 688 asks the model only when the worker is Automatic; `tasks.rs` 2282 to 2288 and `task_checks.rs` 313 to 319 take the highest tier of the rules' class and the model's, so a tier already cannot go down, and `checking.rs` 93 to 103 records each raise.
+`catalog/providers.json` holds only `id`, `name` and `env`: no address, no models, no prices.
+`apps/web/src/settings-api.ts` has model prices (176 to 191) and provider keys (196 to 206) and no ceiling or decision model; the quest view shows only the tier, and `ui/cards/stage-routing.tsx` draws a radar of what a stage needs.
+V1 has eleven classes in `internal/routing/execution.go`: scout, mechanical, implementation, architecture, review, verification, debug, migration, deployment, security and rescue, matched by ordered patterns, with a lane named after the class winning, the mechanical lane for narrow work and the escalation lane for risky work.
+V1's decide settings (`internal/decide/decide.go`) are a model, an API (chat by default, or system-one), a key variable and project, a floor of 0.6, a base address, the uses and the projects, with no list meaning every project and no daily cap; `docs/commands/decide.md` defines triage (already fixed, duplicate or open, floor 0.8, a proposal only) and `score` (a labelled set with a money budget and a worst case per call).
+The owner's V1 archive has a routing table of ten lanes at `~/goblins-v1-archive/data/routing.json` and no decide block to import: the only one is a proposal of December 4 in `state/cg-jev-decisions.status` (`typesafe/jev-1.14`, system-one, two projects), never written to the file, and the V1 key was removed with V1.
+Measured in V1 on 320 labelled issues: the rules agreed on 301, a small chat model on 304 and JEV on 315, at 186 ms a call, for 0.11 dollars in all.
+Left out of V1 on purpose, and out of this design: answering goblins' questions (near chance) and judging whether a repair is complete (60 to 66 percent right).
+
+Decisions, each for the owner to overrule.
+The engine makes the call itself over HTTPS and not through an agent's turn: it is one closed question of a few hundred tokens answered in a fraction of a second with a certainty, where a turn adds an agent start, tools, seconds and no strict schema, and hands a brief that may be hostile to something that can run tools.
+The address and the key's provider come from catalog data, and the engine speaks two wire formats chosen by the model's record and never by a provider's name: chat completions with a JSON schema, and the System One choice format; `semantic_index.rs` is the precedent for an engine call to a model.
+Judgments that need tools, such as checking a claimed fix in the source, run as ordinary helper quests through an agent.
+Settings move from the policy file to SQLite so nothing is edited by hand, and the key is read from the secret store by provider id.
+The provider's address is pinned when the owner turns the model on, and a refreshed catalog that changes it stops calls until he confirms, so an edit to the catalog cannot redirect where his key is sent.
+The model answers the class, one of the eleven; the tier is the highest of the rules' class, the model's class, the playbook floor and the risk paths, so it only rises; the lane follows the model's class and goes below the rules' lane only when the owner allows it and never below the default lane at Deep or Critical; effort comes from the lane.
+The built-in rules apply whenever the model is off, not granted for the project, without a key, over its cap, below the floor, slower than ten seconds, wrong or uncertain, each recorded with a closed reason code.
+In 2.0 it is used for the kind of every task, for triage as a proposal only, and for evaluation through `score` and the agreement shown in Settings; never for assignment and overlap, goblins' questions, whether a repair is complete, or anything that merges, deletes, spends, messages or touches credentials.
+The CEO may read the state and the decisions, turn the model off, turn it on only by quoting the owner's newest message under the Away rule in `away/switch.rs`, and propose a card written by the engine and bound to a digest of its settings, which the owner's press applies exactly; it never changes the cap, the model, the ceiling or the projects, and no card is raised while Away is on.
+Disclosure stays explicit and takes one press: Settings lists every registered project with a checkbox, the project-add card carries a switch that is off, the first-run offer lists projects by name, and each grant records when and how it was made.
+
+Shapes.
+Tables, in a new migration of `decision_model::SCHEMA`, with the rows of `routing_decisions_v1` copied in as use `kind`:
+`decision_settings_v1(id=1, revision, enabled, provider_id, address, model_id, protocol in chat_schema or system_one, model_is_owner_choice, daily_cap 0 to 1000, confidence_floor 0.6 to 1.0, use_kind, use_triage, lane_may_go_down, changed_at_ms, changed_by in owner, owner_card or v1_import)`;
+`decision_disclosure_v1(project_id, granted_at_ms, granted_by)`;
+`decision_calls_v1(call_id, use in kind or triage, item, project_id, input_sha256, provider_id, model_id, started_at_ms, finished_at_ms, outcome, proposed, confidence, reason_code, input_tokens, output_tokens, cost_micros, cost_source in reported_tokens or worst_case, price_dated_ms, unique on use and item)`.
+Routes: `GET /v2/decision-model` answering `{decision_model}`; `POST /v2/decision-model` taking `{revision, enabled, provider_id, model_id, daily_cap, confidence_floor, uses, lane_may_go_down}`; `POST /v2/decision-model/projects` taking `{revision, project_ids}`; `POST /v2/decision-model/address/confirm` taking `{revision}`; `GET /v2/decision-model/decisions?limit=20` answering `{decisions}`; and `GET /v2/tasks/{id}/route` answering `{route}`.
+CEO tools: `goblins_decision_model`, `goblins_decision_model_switch {on, owner_words}`, `goblins_decision_model_propose {model_id?, daily_cap?, project_ids}` and `goblins_triage {project_id, issue}`.
+Reply shapes, as zod schemas in `settings-api.ts` and JSON fixtures in `apps/web/src/gallery/` that both sides test against:
+`reasonCode` is one of answered, below_floor, off, not_granted, no_key, over_cap, timeout, unreachable, key_rejected, no_credit, rate_limited, http_error, invalid_reply, too_long, previous_call_uncertain, ask_held_secret, ask_empty_or_long, address_changed, over_ceiling;
+`taskClass` is one of mechanical, build, debug, scout, review, verification, architecture, migration, deployment, security, rescue;
+`decisionModel` is `{enabled, revision, state: off | on | needs_key | needs_model | needs_projects | over_cap | address_changed | failing, provider: {id, name, key_is_set, address_known} | null, model: {id, name, protocol, input_price?, output_price?, is_owner_choice, is_over_ceiling} | null, choices: model[], ceiling: {per_million, currency} | null, price_list?: {source, dated_ms, currency}, confidence_floor, daily_cap, window: {calls, uncertain, spent?, worst_case_per_call?, frees_at_ms?}, uses: {kind, triage}, lane_may_go_down, projects: [{id, name, may_send, granted_by?, granted_at_ms?}], last_failure?: {at_ms, reason}, agreement?: {days, answered, same_class, raised, lane_down}}`;
+`decision` is `{call_id, use, item, task_id?, project_id, at_ms, model, outcome: answered | abstained | failed | uncertain | not_asked, proposed?, confidence?, reason: reasonCode, rules_class?, class?, effect?: same | raised | lane_down | kept_rules, cost?, cost_source?}`;
+`questRoute` is `{class, class_by: rules | decision_model | playbook | owner, rules_class, decision?, stages: [{stage, lane_wanted, lane, agent, model, effort?, fallback: string[], reason, needs: [{axis, need: 0..1, model: 0..1 | null}]}], tier, tier_raises: [{from, to, by: rules | decision_model | playbook | risk_path | gate, reason}]}`.
+No reply carries text written by the model, and the words for each reason come from a fixed map on the web side.
+
+Steps for the engine, each mergeable alone, tests first.
+
+1. The eleven classes (B06): `classification.rs` and `policy/classification.json` (class, meaning, risk, escalates, minimum tier, ordered patterns, dropped sections) with the `regex` crate, which matches in linear time; `TaskClass` widened so that `build` accepts `implementation` and a stored `deep` reads as `architecture`; class-named lanes in `wanted()`.
+   Tests: `eleven_classes_match_v1_order` on synthetic phrases ported from V1's tests and never its private briefs, `the_ask_drops_boilerplate_code_spans_and_paths`, `a_stored_deep_class_reads_as_architecture`, `a_class_named_lane_wins_and_escalation_wins_over_it`, `class_minimum_tier_only_raises`, `every_playbook_file_still_parses`.
+2. Catalog address, prices and the settings tables: `providers.json` gains `api` and per model its prices, context size, `tool_call`, `structured_output`, `open_weights` and a date; the ceiling lives in `owner_settings_v1`; the address constant, the key variable and the provider-only fields go.
+   Tests: `no_provider_address_in_engine_code`, `the_key_comes_from_the_store_by_provider_id`, `a_changed_catalog_address_stops_calls_until_confirmed`, `the_default_is_the_cheapest_open_weight_with_structured_output_under_the_ceiling`, `a_model_over_the_ceiling_runs_only_as_the_owners_choice`, `the_request_has_only_chat_completions_fields`, `old_decisions_migrate`.
+3. Spending bounds: tokens and cost recorded, the worst case counted when a reply reports no usage, unfinished calls marked uncertain at open, one notice per run of failures, and the secret scrubber run over the ask before it is sent.
+   Tests: the existing restart test adapted, `an_unfinished_call_is_uncertain_at_open_and_counted`, `a_reply_without_usage_counts_its_worst_case`, `an_ask_holding_a_stored_secret_is_not_sent`, `one_notice_per_failure_run`, `the_key_is_absent_from_record_and_body`, `a_redirect_is_not_followed`.
+4. `settle` and the route record.
+   Tests: `settle_never_lowers_a_tier` over all eleven classes, `the_lane_goes_down_only_when_allowed_and_never_below_default_at_deep_or_critical`, `an_answer_outside_the_closed_set_fails`, `every_task_is_classed_with_the_model_off`, `the_route_reply_parses_against_the_web_fixture`, `needs_are_null_without_a_catalog_fact`.
+5. Control: `crates/goblinsd/src/decision_api.rs`, the bridge tools and the proposal card.
+   Tests: `only_the_owner_changes_cap_model_or_projects`, `the_ceo_turns_it_on_only_quoting_the_newest_owner_message`, `the_ceo_may_always_turn_it_off`, `a_card_applies_exactly_what_it_showed`, `no_card_while_away`, `the_settings_reply_parses_against_the_web_fixture`.
+6. Triage and evaluation: `goblins_triage`, which reads through `gh` only, and `goblinsd decide score`.
+   Tests: `triage_never_closes_labels_or_comments`, `triage_removes_closing_keywords`, `score_stops_before_the_budget`, `score_rejudges_reused_answers_at_this_floor`, `score_refuses_unknown_labels_first`.
+7. The V1 import: `goblinsd v1-import` writes the routing table itself with an owner-only mode, V1 harness names map to registry ids through `catalog/v1-harnesses.json`, a V1 decide block maps to the settings table with its projects recorded as granted by the import, and the dry run names every V1 key it did not carry; `README.md` near line 205 and `docs/dispatch-policy.md` are corrected.
+   Tests: `a_v1_table_without_decide_imports_routing_on_and_the_model_off`, which is the owner's real case, `a_v1_decide_block_needs_only_a_key`, `the_dry_run_names_every_key_not_carried`, `a_second_import_writes_nothing`.
+
+Steps for the web, one each after engine step 2: the schemas, client and fixtures; `ui/settings/decision-model-section.tsx` with `decision-reasons.ts` after the Keys section; `ui/quests/quest-route.tsx` in the quest detail, feeding the radar from `needs` with a null axis drawn as not known; and the "may send briefs" switch on the project-add card.
+Only a live call proves: that the default model honours a strict JSON schema, that the System One endpoint still answers in its shape, real latency and cost and whether replies report usage, whether the public catalog lists the owner's model with a price, how refusals for a bad key, no credit and a rate limit map to reason codes, and agreement on the eleven classes against his own work.
+For the owner, with the recommendation that is being built as the default: his own model if `score` shows it within the ceiling, else the cheapest open-weight model under it; the lane may go down as in V1, within the guard above; briefs are sent for no project until he grants it; 200 calls in any 24 hours; and the CEO switches it on or off only by quoting him.
+
+## Design for the phone
+
+Made from the code at `4d46f70` on December 9 by a read-only audit and design pass for gates H01 to H04, which the owner moved into 2.0 that day; none of it is built, and the choices at the end are his.
+It rests on these facts.
+The phone does not get the shell: `crates/goblinsd/src/mobile.rs` 57 to 128 serves its own small page (`mobile_assets`, a 269 line script) and eleven `/api/*` routes, never `ui_dist` and never a `/v2` route.
+The listener starts only from the flags `serve --mobile-listen --mobile-origin` (`main.rs` 66 to 71, `control.rs` 542 to 560), and the desktop app passes neither (`engine_unix.rs` 150 to 163), so under the app pairing answers "mobile gateway is not configured" (`api.rs` 717 to 721).
+A pairing code and a device token are each 64 hex characters, a code lasts ten minutes and works once, a token thirty days, and only hashes are stored (`goblins-core/src/mobile.rs` 29 to 31, 69 to 80, 167 to 196).
+The cookie is `__Host-goblins-mobile` with Secure, HttpOnly and SameSite Strict, every request reads the device row again so a revoked device fails its next request, and there is no rate limit and no last-seen time.
+The owner session and the phone are separate: the phone never sees the owner token and the owner listener never accepts the phone's cookie; issuing a code needs the owner token and is refused while Away.
+The pairing screen exists only in the old workspace, and the shell's Settings has no phone row.
+Notifications are the browser's, only while the page is open; there is no push, no VAPID key and no subscription anywhere.
+The Browser tile has no engine side yet, which gate E07 covers.
+A repeated answer already does nothing and a different one is refused (`questions.rs` 156 to 163, `harness/service.rs` 1121 to 1134), and nothing records which client decided.
+The three remote mobile branches are ancestors of the integration branch, so nothing of theirs is outstanding.
+The phone workflow's path filter leaves out `apps/web/src`, and `docs/portfolio-and-mobile.md` lines 141, 153 and 155 are stale.
+Today a phone can see questions and task titles for granted projects, answer questions and, if granted, hold a text conversation with the CEO; it cannot see a goblin's stream, a terminal, the browser, files or diffs, answer a permission or a plan, or be notified.
+
+Decisions, each for the owner to overrule.
+The phone listener serves the same built shell and the same `/v2` handlers behind device authentication, and the old page and `/api/*` are deleted, so there is one client to test and the gates' features are the shell's.
+A device is the owner's phone with the owner's reach minus a deny list, classified route by route, and the per-project and CEO grants retire, because the shell has no per-project filtering.
+The listener's settings live in state and the engine starts it on a fixed loopback port, because the app passes no flags and Tailscale Serve needs a stable port.
+Private Tailscale access means: both listeners bind only to 127.0.0.1; the phone reaches the engine only through Tailscale Serve inside the tailnet and never Funnel; the certificate is Tailscale's for the machine's tailnet name; the engine runs no Tailscale command and the desktop shell runs only the two status commands, which read; and Settings shows the `tailscale serve` command for the owner to run himself.
+The credential is split: an HttpOnly cookie `__Host-goblins-device` and a key in the header `X-Goblins-Device` kept in IndexedDB, both hashed by the engine, because a cookie ignores the port and an agent's preview server on another port would receive it.
+A pairing code is 12 Crockford base32 characters shown as text and as a QR picture of the address with the code in its fragment, lasts ten minutes and is void after five wrong tries, because on iOS a camera scan opens Safari and not the installed app, so the code must be typeable.
+Push goes from the engine straight to the browser vendor's push service with VAPID and the standard payload encryption built on `aws-lc-rs`, already a dependency; the payload holds a card id, its kind and a count and never text, endpoints are limited to an allowlist of push hosts, and where push is unavailable the count shows when the app opens.
+Each card is pushed once after a 30 second grace and never while Away is on or unreadable.
+Revoking a device ends its sockets, streams, terminal tickets and push subscription in the same call, and every decision records `decided_by`.
+
+Steps, each mergeable alone, tests first.
+
+1. Engine, phone settings and a self-started listener that still serves the old page: `goblins-core/src/phone.rs`, `control.rs`, `api.rs`, `main.rs` with the flags kept as an override.
+   Tests in `goblinsd/tests/phone_api.rs`: `the_phone_listener_starts_from_saved_settings_after_a_restart`, `setup_refuses_a_non_https_origin_or_a_non_loopback_address`, `an_unpaired_phone_reaches_only_health_pairing_and_assets`.
+2. Engine, pairing version 2: a second migration in `goblins-core/src/mobile.rs` (kind, failures, last seen, key hash, push columns), the QR picture, the new routes.
+   Tests: `a_code_works_once_within_ten_minutes`, `five_wrong_codes_void_the_code_and_a_new_one_works`, `a_paired_device_never_counts_against_the_unpaired_limit`, `the_cookie_alone_or_the_key_alone_is_refused`, `pairing_codes_are_sixty_bits_of_crockford_base32`.
+3. Engine, what the phone may reach: `goblinsd/src/phone.rs` mounts the shared handlers through one table of allowed and denied routes, the terminal socket checks the phone origin, one cancellation handle per device, and `decided_by` on questions, permissions, approvals and proposals.
+   Tests: `every_owner_route_is_classified_for_the_phone`, `the_phone_cannot_reach_keys_environment_secret_store_agents_setup_workers_or_pairing`, `revoking_a_device_closes_its_terminal_and_stream_within_a_second`, `a_phone_answer_and_a_different_desktop_answer_record_once`, `a_repeated_answer_after_a_lost_reply_wakes_the_ceo_once`, `no_phone_response_carries_the_owner_token`.
+4. Web, desktop side: a Phone row in Settings opening `shell/phone-tile.tsx` with the address, the QR and code, the devices with last seen, and Revoke.
+   Tests: `shell/phone-model.test.ts` and `tests/phone-settings.browser.mjs`.
+5. Web, phone side: `owner-session.ts` returns a device session when `GET /v2/device` answers, `client.ts` sends the device key, a pairing screen, Settings hides denied rows, the listener serves `ui_dist`, and the old page, `/api/*` and the old pairing pane are deleted.
+   Tests: device cases in `owner-session.test.ts` and `tests/phone.browser.mjs` in place of the old phone suite, with the real engine behind a TLS proxy and WebKit phone emulation: pairing by fragment, the Command Center pager and advance after an answer, a different answer from a desktop context refused, terminal echo, a goblin's stream, a revoke ending the session within a second, and reconnect after the proxy restarts; the workflow's path filter gains `apps/web/**`.
+6. Push: `goblins-core/src/push.rs`, an engine-side card list with the web's ids and a `push_sent_v1` table, `/v2/device/push`, and push handlers in the service worker.
+   Tests: `the_payload_matches_the_rfc_8291_vector`, `the_vapid_token_verifies`, `an_endpoint_outside_the_push_services_is_refused`, `a_card_is_pushed_once_after_the_grace_and_never_while_away`, and a browser suite in Chromium that delivers through the developer tools' push call.
+7. Desktop shell: a read-only Tailscale status reader in `apps/desktop/src-tauri/src/tailscale.rs`.
+   Tests: `only_status_subcommands_are_run`, `a_funnel_on_the_phone_port_reads_refused`, `a_missing_cli_reads_not_installed`.
+8. Documents: `docs/portfolio-and-mobile.md` lines 128 to 159, the README where it describes the phone, and `docs/capabilities.md`.
+
+Shapes.
+On the owner listener with the owner token: `GET /v2/phone` answering `{listener: {port, origin | null, running}, devices: [Device], push: {enabled}}`; `POST /v2/phone/setup {origin, port}`; `POST /v2/phone/pairing {label}` answering `{pairing: {id, code, expires_at_ms, address, qr_svg}}`; `POST /v2/phone/devices/{id}/revoke`; and `Device` is `{id, label, kind: "owner_phone", created_at_ms, expires_at_ms, idle_expires_at_ms, last_seen_at_ms, status: pending | paired | revoked | expired, push}`.
+On the phone listener, with Host and Origin pinned and no forwarded header trusted: `GET /v2/health`, the shell's files, `POST /v2/device/pair {code}` setting the cookie and answering `{device, key}`, `GET /v2/device`, `POST /v2/device/forget`, `GET /v2/device/push-key`, `POST /v2/device/push {endpoint, keys}`, `POST /v2/device/push/remove`, `GET /v2/device/notice/{card_id}` answering `{title, kind}`, and every other `/v2` route allowed or denied by the table.
+Denied to a phone: keys, environment writes, the secret store, tool stores, agent install, update and sign-in, setup, the launch code, pairing itself, workers, task cleanup, worktree removal, clearing an index and applying updates.
+The push payload, encrypted, is `{card, kind, count}`, and `decided_by` is `{client: "desktop"}` or `{client: "phone", device_id}`.
+
+Security.
+The phone listener can be reached by any node on the tailnet, by agents on the same machine and by whoever holds the phone.
+Behind Tailscale every request arrives from 127.0.0.1, so limits are global and not per address: five wrong tries void a code, twenty failed pairings in ten minutes void every pending code until the desktop issues a new one, unauthenticated requests are limited to sixty a minute, and a valid device and the desktop's own issuing are never limited, so the owner cannot be locked out.
+A stolen phone, until revoked, can do what the table allows, which with terminal typing is a shell as the owner; it is bounded by a seven day idle and thirty day absolute expiry, a desktop notice on every pairing, last seen, `decided_by`, immediate revocation and lock-screen notices without text.
+Turning on Tailscale's certificates puts the machine's and the tailnet's names into public certificate logs.
+Not established: how Tailscale marks a Funnel request to the backend, whether a sandboxed agent can reach the Tailscale socket (the sandbox must not bind it), and whether a cookie set in Safari carries into the installed app on iOS.
+
+Only a real phone proves: Safari trusting the certificate on a cellular connection, storage in the installed app, the push prompt, delivery and tap, reconnect after the app was suspended, and typing in a terminal with the on-screen keyboard.
+The owner's script, after he has installed and signed in to Tailscale on both devices himself: run the shown `tailscale serve` command; on cellular open the address, add it to the home screen and type the code; send the CEO a message, open a goblin's stream and type in a terminal; page through cards, open a diff and approve; turn on notifications, lock the phone and raise a card, then again while Away; answer on the phone and try a different answer at the desk, then two minutes of airplane mode; and revoke the phone while its terminal is open.
+Each step leaves a picture or a recording and a record in the engine, and each gate's evidence line names the phone, its system version and the Tailscale versions.
+
+For the owner, with the recommendation: Tailscale required for the gates, with his own proxy left as a documented unassisted way; the phone as the owner's phone and not per-project grants; no text in a push; terminal typing and approvals allowed from the phone, with a biometric check left for 2.1; seven days idle and thirty absolute; the `tailscale serve` command shown and never run for him; the QR crate in the lock file; a thirty second grace before a card buzzes the phone; recordings kept out of the public repository; and renaming the machine before certificates are turned on.
 
 ## How to work here without losing time
 

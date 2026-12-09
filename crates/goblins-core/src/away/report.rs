@@ -125,6 +125,8 @@ pub struct ReturnReport {
     pub needs_owner: Vec<NeedsOwner>,
     pub under_way: Vec<TaskLine>,
     pub notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shows_withheld: Option<i64>,
     pub saved_at_ms: i64,
 }
 
@@ -246,6 +248,14 @@ fn acts(db: &Connection, stretch: &Stretch) -> Result<Vec<ActLine>, AwayError> {
         });
     }
     Ok(acts)
+}
+
+fn withheld_shows(db: &Connection, stretch: &Stretch) -> Result<i64, AwayError> {
+    Ok(db.query_row(
+        "SELECT COUNT(*) FROM shows_v1 WHERE withheld_in=?1",
+        [&stretch.id],
+        |row| row.get(0),
+    )?)
 }
 
 fn waiting_questions(db: &Connection) -> Result<Vec<NeedsOwner>, AwayError> {
@@ -415,6 +425,9 @@ pub(super) fn build(
         hidden_acts(db, stretch)
     })
     .unwrap_or_default();
+    let shows_withheld = section(&mut notes, "the shows held back from the chat", || {
+        withheld_shows(db, stretch)
+    });
     if hidden > 0 {
         notes.push(format!(
             "{hidden} more of what was done through the owner's API in this stretch is not listed, past the first {MAX_LISTED_ACTS}"
@@ -437,6 +450,7 @@ pub(super) fn build(
         needs_owner,
         under_way: section(&mut notes, "work under way", || under_way(db)).unwrap_or_default(),
         notes,
+        shows_withheld,
         saved_at_ms: now,
     }
 }
