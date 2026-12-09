@@ -679,6 +679,8 @@ impl IntoResponse for ApiError {
         }
         let status = if self.0.is::<goblins_core::gates::OperationNotFound>() {
             StatusCode::NOT_FOUND
+        } else if self.0.is::<goblins_core::attachments::AttachmentTooLarge>() {
+            StatusCode::PAYLOAD_TOO_LARGE
         } else if is_state_conflict(&self.0)
             || self.0.is::<goblins_core::gates::CriticalMergeRefused>()
             || self.0.is::<goblins_core::tasks::LandingRefused>()

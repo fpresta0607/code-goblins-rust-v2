@@ -197,6 +197,14 @@ pub fn routes() -> Router<Control> {
         .route("/v2/chats", get(chats).post(create_chat))
         .route("/v2/chats/{id}", get(chat))
         .route("/v2/chats/{id}/full-access", post(grant_full_access))
+        .route(
+            "/v2/chats/{id}/attachments/{key}",
+            get(attachment_picture)
+                .post(upload_attachment)
+                .layer(DefaultBodyLimit::max(
+                    goblins_core::attachments::MAX_FILE_BYTES,
+                )),
+        )
         .route("/v2/chats/{id}/turns", post(turn))
         .route("/v2/chats/{id}/queue", post(queue_message))
         .route("/v2/chats/{id}/queue/{message}", post(queue_action))
@@ -1239,6 +1247,53 @@ async fn grant_full_access(
 }
 async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"chat":c.app.chats.status(&id).await?})))
+}
+async fn chat_project(c: &Control, chat_id: &str) -> anyhow::Result<String> {
+    let chat = c.app.chats.status(chat_id).await?;
+    c.app
+        .projects
+        .owner_of(&chat.cwd)
+        .await?
+        .context("this chat's folder belongs to no registered project")
+}
+async fn upload_attachment(
+    State(c): State<Control>,
+    Path((id, operation)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let name = headers
+        .get("x-goblins-file-name")
+        .context("X-Goblins-File-Name names the upload")?;
+    let name = std::str::from_utf8(name.as_bytes())?;
+    let project = chat_project(&c, &id).await?;
+    Ok(Json(json!({
+        "attachment": c.app.attachments.upload(&id, &project, &operation, name, &body).await?
+    })))
+}
+async fn attachment_picture(
+    State(c): State<Control>,
+    Path((id, sha256)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let project = chat_project(&c, &id).await?;
+    let Some(picture) = c.app.attachments.picture(&id, &project, &sha256).await? else {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"this chat has no attachment with that digest"})),
+        )
+            .into_response());
+    };
+    Ok((
+        [
+            ("content-type", picture.media_type.to_owned()),
+            ("x-goblins-sha256", sha256),
+            ("x-goblins-image-width", picture.width.to_string()),
+            ("x-goblins-image-height", picture.height.to_string()),
+            ("content-disposition", "inline".to_owned()),
+        ],
+        picture.bytes,
+    )
+        .into_response())
 }
 async fn turn(
     State(c): State<Control>,

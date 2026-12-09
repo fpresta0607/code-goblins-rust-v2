@@ -69,7 +69,7 @@ const SESSIONS: Schema = Schema {
     ],
 };
 
-const SCHEMAS: [&Schema; 30] = [
+const SCHEMAS: [&Schema; 31] = [
     &crate::projects::SCHEMA,
     &crate::repository_index::SCHEMA,
     &crate::semantic_index::SCHEMA,
@@ -100,6 +100,7 @@ const SCHEMAS: [&Schema; 30] = [
     &crate::shows::SCHEMA,
     &crate::speech::SCHEMA,
     &crate::workflow::SCHEMA,
+    &crate::attachments::SCHEMA,
 ];
 
 pub type Result<T> = std::result::Result<T, StateError>;

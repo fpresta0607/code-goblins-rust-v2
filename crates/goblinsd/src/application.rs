@@ -68,6 +68,7 @@ pub struct Application {
     pub tasks: Arc<TaskService>,
     pub shows: goblins_core::shows::ShowsService,
     pub speech: goblins_core::speech::SpeechService,
+    pub attachments: goblins_core::attachments::AttachmentService,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
@@ -412,6 +413,10 @@ impl Application {
                 .await?;
         let shows =
             goblins_core::shows::ShowsService::new(sessions.store.clone(), projects.clone());
+        let attachments = goblins_core::attachments::AttachmentService::open(
+            sessions.store.clone(),
+            &sessions.state_dir,
+        )?;
         Ok(Arc::new(Self {
             projects,
             portfolio,
@@ -434,6 +439,7 @@ impl Application {
             tasks,
             shows,
             speech,
+            attachments,
             executable,
             dispatch_policy_path,
             decision_model,
@@ -542,6 +548,10 @@ impl Application {
             ("landing", self.tasks.tick_landing().await),
             ("portfolio", self.dispatch_portfolio().await),
             ("away", self.away.tick().await.map_err(anyhow::Error::from)),
+            (
+                "attachments",
+                self.attachments.sweep(goblins_core::state::now_ms()).await,
+            ),
             (
                 "ceo wake",
                 match self.portfolio.ceo().await {

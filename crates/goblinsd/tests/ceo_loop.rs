@@ -1552,3 +1552,333 @@ async fn test_decline_refuses_stale_revision() {
     assert_eq!(declined["proposal"]["state"], "declined");
     assert_eq!(declined["proposal"]["note"], "Not now");
 }
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn png(width: u32, height: u32, padding: usize) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    bytes.extend(width.to_be_bytes());
+    bytes.extend(height.to_be_bytes());
+    bytes.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    bytes.resize(bytes.len() + padding, 0);
+    bytes
+}
+
+fn digest_of(bytes: &[u8]) -> String {
+    hex::encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes))
+}
+
+impl Fixture {
+    fn stored_attachment(&self, digest: &str) -> PathBuf {
+        self.root
+            .path()
+            .join("state/attachments/project")
+            .join(digest)
+    }
+
+    async fn upload_as(
+        &self,
+        operation: &str,
+        name: Option<&str>,
+        bytes: Vec<u8>,
+        token: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(format!("/v2/chats/ceo/attachments/{operation}"))
+            .header("Host", HOST)
+            .header("Origin", format!("http://{HOST}"))
+            .header("Content-Type", "application/octet-stream");
+        if let Some(name) = name {
+            request = request.header("X-Goblins-File-Name", name);
+        }
+        if let Some(token) = token {
+            request = request.header("X-Goblins-Token", token);
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(request.body(Body::from(bytes)).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&body).unwrap_or_else(|_| json!({})),
+        )
+    }
+
+    async fn upload(&self, operation: &str, name: &str, bytes: Vec<u8>) -> (StatusCode, Value) {
+        self.upload_as(operation, Some(name), bytes, Some(OWNER_TOKEN))
+            .await
+    }
+
+    async fn attachment(&self, digest: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let request = Request::builder()
+            .method("GET")
+            .uri(format!("/v2/chats/ceo/attachments/{digest}"))
+            .header("Host", HOST)
+            .header("X-Goblins-Token", OWNER_TOKEN)
+            .body(Body::empty())
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let (status, headers) = (response.status(), response.headers().clone());
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, body.to_vec())
+    }
+}
+
+#[tokio::test]
+async fn test_upload_stores_by_digest() {
+    let f = Fixture::new().await;
+    let picture = png(3, 2, 0);
+
+    let (status, uploaded) = f.upload("upload-1", "diagram.png", picture.clone()).await;
+    let (_, text) = f
+        .upload("upload-2", "notes.md", b"# Notes\n".to_vec())
+        .await;
+    let (_, binary) = f.upload("upload-3", "data.bin", vec![0, 1, 2]).await;
+
+    assert_eq!(status, StatusCode::OK, "{uploaded}");
+    let attachment = &uploaded["attachment"];
+    let mut keys: Vec<&str> = attachment
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "bytes",
+            "created_at_ms",
+            "height",
+            "id",
+            "kind",
+            "name",
+            "width"
+        ]
+    );
+    assert_eq!(
+        (
+            &attachment["id"],
+            &attachment["name"],
+            &attachment["kind"],
+            &attachment["bytes"],
+            &attachment["width"],
+            &attachment["height"]
+        ),
+        (
+            &json!(digest_of(&picture)),
+            &json!("diagram.png"),
+            &json!("image"),
+            &json!(picture.len()),
+            &json!(3),
+            &json!(2)
+        )
+    );
+    let stored = f.stored_attachment(&digest_of(&picture));
+    assert_eq!(fs::read(&stored).unwrap(), picture);
+    assert_eq!(
+        fs::metadata(&stored).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    for folder in ["state/attachments", "state/attachments/project"] {
+        let mode = fs::metadata(f.root.path().join(folder))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "{folder}");
+    }
+    assert_eq!(text["attachment"]["kind"], "text");
+    assert!(text["attachment"].get("width").is_none(), "{text}");
+    assert_eq!(binary["attachment"]["kind"], "file");
+}
+
+#[tokio::test]
+async fn test_upload_refuses_over_size() {
+    let f = Fixture::new().await;
+
+    let (empty, refused) = f.upload("upload-1", "empty.txt", Vec::new()).await;
+    let (too_long, _) = f
+        .upload("upload-2", "large.txt", vec![b'x'; 20 * 1024 * 1024 + 1])
+        .await;
+    let (too_large_picture, large) = f
+        .upload("upload-3", "large.png", png(10, 10, 8 * 1024 * 1024))
+        .await;
+
+    assert_eq!(empty, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(too_long, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(too_large_picture, StatusCode::PAYLOAD_TOO_LARGE, "{large}");
+    let folder = f.root.path().join("state/attachments/project");
+    assert!(!folder.exists() || fs::read_dir(folder).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn test_upload_refuses_over_project_quota() {
+    let f = Fixture::new().await;
+    for number in 0..500 {
+        let (status, uploaded) = f
+            .upload(
+                &format!("upload-{number}"),
+                "note.txt",
+                format!("note {number}\n").into_bytes(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{number}: {uploaded}");
+    }
+
+    let (status, refused) = f
+        .upload("upload-500", "note.txt", b"one too many\n".to_vec())
+        .await;
+    let (again, kept) = f
+        .upload("upload-again", "note.txt", b"note 7\n".to_vec())
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(!f.stored_attachment(&digest_of(b"one too many\n")).exists());
+    assert_eq!(again, StatusCode::OK, "{kept}");
+}
+
+#[tokio::test]
+async fn test_upload_name_never_becomes_a_path() {
+    let f = Fixture::new().await;
+    let name = "../../escape.txt";
+
+    let (status, uploaded) = f.upload("upload-1", name, b"inside\n".to_vec()).await;
+    let (long, refused) = f
+        .upload("upload-2", &"n".repeat(256), b"inside\n".to_vec())
+        .await;
+    let (unnamed, _) = f
+        .upload_as("upload-3", None, b"inside\n".to_vec(), Some(OWNER_TOKEN))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{uploaded}");
+    assert_eq!(uploaded["attachment"]["name"], name);
+    assert!(f.stored_attachment(&digest_of(b"inside\n")).is_file());
+    let mut folders = vec![f.root.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            assert_ne!(
+                path.file_name().unwrap(),
+                "escape.txt",
+                "{}",
+                path.display()
+            );
+            if path.is_dir() && !path.is_symlink() {
+                folders.push(path);
+            }
+        }
+    }
+    assert_eq!(long, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(unnamed, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_upload_repeat_returns_same_attachment() {
+    let f = Fixture::new().await;
+    let (_, first) = f
+        .upload("upload-1", "notes.md", b"# Notes\n".to_vec())
+        .await;
+
+    let (status, repeated) = f
+        .upload("upload-1", "notes.md", b"# Notes\n".to_vec())
+        .await;
+    let (other, refused) = f
+        .upload("upload-1", "notes.md", b"# Other\n".to_vec())
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated, first);
+    assert_eq!(other, StatusCode::CONFLICT, "{refused}");
+    assert!(!f.stored_attachment(&digest_of(b"# Other\n")).exists());
+}
+
+#[tokio::test]
+async fn test_upload_requires_the_owner_token() {
+    let f = Fixture::new().await;
+
+    for token in [None, Some(f.ceo_capability().await)] {
+        let (status, _) = f
+            .upload_as(
+                "upload-1",
+                Some("notes.md"),
+                b"# Notes\n".to_vec(),
+                token.as_deref(),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    assert!(!f.stored_attachment(&digest_of(b"# Notes\n")).exists());
+}
+
+#[tokio::test]
+async fn test_attachment_read_returns_picture_with_digest() {
+    let f = Fixture::new().await;
+    let picture = png(3, 2, 16);
+    let digest = digest_of(&picture);
+    f.upload("upload-1", "diagram.png", picture.clone()).await;
+
+    let (status, headers, body) = f.attachment(&digest).await;
+    let (unknown, _, _) = f.attachment(&"0".repeat(64)).await;
+    let (malformed, _, _) = f.attachment("not-a-digest").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, picture);
+    for (name, value) in [
+        ("content-type", "image/png"),
+        ("x-goblins-sha256", digest.as_str()),
+        ("x-goblins-image-width", "3"),
+        ("x-goblins-image-height", "2"),
+        ("x-content-type-options", "nosniff"),
+    ] {
+        assert_eq!(headers[name], value, "{name}");
+    }
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+    assert_eq!(malformed, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_attachment_read_refuses_svg() {
+    let f = Fixture::new().await;
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"/>"#.to_vec();
+    let (_, uploaded) = f.upload("upload-1", "diagram.svg", svg.clone()).await;
+
+    let (status, headers, _) = f.attachment(&digest_of(&svg)).await;
+
+    assert_eq!(uploaded["attachment"]["kind"], "text");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_ne!(headers.get("content-type").unwrap(), "image/svg+xml");
+}
+
+#[tokio::test]
+async fn test_unused_upload_swept_after_a_day() {
+    let f = Fixture::new().await;
+    let picture = png(3, 2, 0);
+    let (_, uploaded) = f.upload("upload-1", "diagram.png", picture.clone()).await;
+    let created = uploaded["attachment"]["created_at_ms"].as_i64().unwrap();
+    let stored = f.stored_attachment(&digest_of(&picture));
+
+    f.application
+        .attachments
+        .sweep(created + DAY_MS - 1)
+        .await
+        .unwrap();
+    let kept = stored.exists();
+    f.application
+        .attachments
+        .sweep(created + DAY_MS + 1)
+        .await
+        .unwrap();
+
+    assert!(kept);
+    assert!(!stored.exists());
+    assert_eq!(
+        f.attachment(&digest_of(&picture)).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
