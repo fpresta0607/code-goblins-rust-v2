@@ -2,7 +2,9 @@
 use std::process::{Command, Stdio};
 use std::{
     net::{IpAddr, Ipv4Addr},
+    sync::Mutex,
     thread,
+    time::{Duration, Instant},
 };
 use tauri::Url;
 
@@ -13,9 +15,42 @@ const SYSTEM_OPENER: &str = "xdg-open";
 const THIS_MACHINE_SUFFIXES: [&str; 4] = [".localhost", ".local", ".internal", ".localdomain"];
 const NAT64_PREFIX: [u16; 6] = [0x64, 0xff9b, 0, 0, 0, 0];
 
+const IS_NEW_WINDOW_DECIDED_AS_A_NAVIGATION: bool = cfg!(target_os = "macos");
+const BURST: Duration = Duration::from_secs(2);
+
+static RECENT: Mutex<Recent> = Mutex::new(Recent(Vec::new()));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    NewWindow,
+    Navigation,
+}
+
+#[derive(Default)]
+struct Recent(Vec<(String, Instant)>);
+
+impl Recent {
+    fn admits(&mut self, address: &str, now: Instant) -> bool {
+        self.0
+            .retain(|(_, at)| now.saturating_duration_since(*at) < BURST);
+        let is_repeat = self.0.iter().any(|(asked, _)| asked == address);
+        self.0.retain(|(asked, _)| asked != address);
+        self.0.push((address.to_owned(), now));
+        !is_repeat
+    }
+}
+
 pub struct BrowserAddress(Url);
 
 impl BrowserAddress {
+    pub fn requested(url: &Url, request: Request) -> Option<Self> {
+        let may_open = match request {
+            Request::NewWindow => true,
+            Request::Navigation => IS_NEW_WINDOW_DECIDED_AS_A_NAVIGATION,
+        };
+        may_open.then(|| Self::checked(url)).flatten()
+    }
+
     pub fn checked(url: &Url) -> Option<Self> {
         Self::checked_on(url, machine_name().as_deref())
     }
@@ -34,6 +69,12 @@ impl BrowserAddress {
     }
 
     pub fn open(self) {
+        let is_admitted = RECENT
+            .lock()
+            .is_ok_and(|mut recent| recent.admits(self.as_str(), Instant::now()));
+        if !is_admitted {
+            return;
+        }
         thread::spawn(move || {
             if !hand_to_system_browser(&self) {
                 eprintln!("desktop link: the system browser did not take the address");
@@ -216,6 +257,65 @@ mod tests {
         for url in kept {
             assert!(BrowserAddress::checked(&url).is_none(), "{url}");
         }
+    }
+
+    const ELSEWHERE: [&str; 3] = [
+        "https://github.com/owner/repository/pull/7",
+        "https://example.com/sign-in",
+        "https://preview.example.com/",
+    ];
+
+    #[test]
+    fn a_new_window_request_reaches_the_system_browser_on_every_platform() {
+        for address in ELSEWHERE {
+            let url = Url::parse(address).unwrap();
+            assert!(
+                BrowserAddress::requested(&url, Request::NewWindow).is_some(),
+                "{address}"
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_navigation_never_reaches_the_system_browser_where_new_windows_are_asked_for_apart() {
+        for address in ELSEWHERE {
+            let url = Url::parse(address).unwrap();
+            assert!(
+                BrowserAddress::requested(&url, Request::Navigation).is_none(),
+                "{address}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn on_macos_a_navigation_reaches_the_system_browser_because_webkit_decides_new_windows_by_it() {
+        for address in ELSEWHERE {
+            let url = Url::parse(address).unwrap();
+            assert!(
+                BrowserAddress::requested(&url, Request::Navigation).is_some(),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_address_asked_for_again_within_a_burst_is_opened_once() {
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+        let mut recent = Recent::default();
+        let first = "https://example.com/";
+        let second = "https://example.org/";
+
+        assert!(recent.admits(first, at(0)));
+        assert!(!recent.admits(first, at(500)));
+        assert!(recent.admits(second, at(600)));
+        assert!(!recent.admits(first, at(2_400)));
+        assert!(!recent.admits(second, at(2_500)));
+        assert!(!recent.admits(first, at(4_300)));
+        assert!(recent.admits(first, at(6_400)));
+        assert!(recent.admits(second, at(6_400)));
     }
 
     #[test]

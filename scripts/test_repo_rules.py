@@ -18,6 +18,7 @@ LOCK_FILES = ("Cargo.lock", "package-lock.json")
 PROCESS_CREATION = re.compile(r"\bCommand::new\(")
 ENGINE_SLEEP = re.compile(r"\b(?:thread|time)::sleep\(")
 WEB_TIMER = re.compile(r"\b(?:setTimeout|setInterval)\(")
+SCRIPTED_WINDOW = re.compile(r"\bwindow\.open\(")
 TOOL_DIRECTIVES = ("// SAFETY", "/// <reference")
 SOURCE_CHECK_SCRIPTS = ("scripts/check.sh", "scripts/package-dev.sh")
 SOURCE_CHECK_NEEDS = ("dbus-daemon", "gnome-keyring", "libsecret-tools", "libglib2.0-bin", "bubblewrap",
@@ -544,6 +545,20 @@ class RepositoryRuleTests(unittest.TestCase):
         found = call_counts(tracked_text(), web_source, WEB_TIMER)
         self.assert_no_problems(ratchet_problems("web_timers", RECORD["web_timers"], found,
             "The web app must not add timers; react to state or events instead, or raise the record only with the owner's approval."))
+
+    def test_scripted_window_matching(self):
+        texts = {
+            "apps/web/src/a.ts": 'window.open(url); window.open ("x"); window.opener; open("connections")',
+            "apps/web/src/b.tsx": "dialog.open(); popup.window.opened(); reopen(window)",
+            "apps/web/src/c.test.ts": "window.open(url)",
+        }
+        self.assertEqual(call_counts(texts, web_source, SCRIPTED_WINDOW), {"apps/web/src/a.ts": 1})
+
+    def test_the_web_app_opens_no_window_from_script(self):
+        self.assert_no_problems([
+            f"{path}: calls window.open {count} times. WebView2 hands the desktop shell a new-window request for it "
+            "without any press, and the shell opens such a request in the system browser. Use a link the owner presses."
+            for path, count in sorted(call_counts(tracked_text(), web_source, SCRIPTED_WINDOW).items())])
 
     def test_comment_scanners_skip_literals_and_count_real_comments(self):
         cases = [

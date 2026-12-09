@@ -253,7 +253,10 @@ fn main() {
                     }
                     let is_kept = connection::allowed_navigation(url, origin.as_ref());
                     drop(origin);
-                    if !is_kept && let Some(address) = link::BrowserAddress::checked(url) {
+                    if !is_kept
+                        && let Some(address) =
+                            link::BrowserAddress::requested(url, link::Request::Navigation)
+                    {
                         address.open();
                     }
                     is_kept
@@ -266,7 +269,9 @@ fn main() {
                     }
                 })
                 .on_new_window(|url, _| {
-                    if let Some(address) = link::BrowserAddress::checked(&url) {
+                    if let Some(address) =
+                        link::BrowserAddress::requested(&url, link::Request::NewWindow)
+                    {
                         address.open();
                     }
                     NewWindowResponse::Deny
