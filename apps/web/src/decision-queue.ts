@@ -46,7 +46,7 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
   const plans = sources.proposals
     .filter((proposal) => proposal.state === "pending" && !sources.submittedPlanIds.includes(proposal.plan_id))
     .map(planDecision);
-  const landings = sources.landings.map((landing): Decision => ({ kind: "landing", id: `landing:${landing.entry.id}:${landing.need}`, landing }));
+  const landings = sources.landings.map((landing): Decision => ({ kind: "landing", id: `landing:${landing.entry.id}`, landing }));
   return [...permissions, ...[...questions, ...approvals, ...plans].sort(byAge), ...landings];
 }
 

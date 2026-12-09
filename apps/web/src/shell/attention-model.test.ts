@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Decision } from "../decision-queue.ts";
 import type { Chat } from "../workspace-api";
-import { ANNOUNCED_STORAGE_KEY, announcement, notificationText, persistAnnounced, readAnnounced, windowTitle, type AnnounceMoment } from "./attention-model.ts";
+import { ANNOUNCED_STORAGE_KEY, announcement, announcementKey, notificationText, persistAnnounced, readAnnounced, windowTitle, type AnnounceMoment } from "./attention-model.ts";
 import type { CrewSources } from "./crew-model.ts";
 
 const TITLE_CASES: readonly (readonly [number, string])[] = [
@@ -24,12 +24,12 @@ function storageHolding(value: string | null = null) {
 }
 
 type Storage = ReturnType<typeof storageHolding>;
-type Card = { id: string };
+type Card = { id: string; announcedAs: string };
 
 const BACKGROUND: AnnounceMoment = { isQuiet: false, isWindowFocused: false };
 const FOCUSED: AnnounceMoment = { isQuiet: false, isWindowFocused: true };
 const QUIET: AnnounceMoment = { isQuiet: true, isWindowFocused: false };
-const cards = (...ids: readonly string[]): Card[] => ids.map((id) => ({ id }));
+const cards = (...ids: readonly string[]): Card[] => ids.map((id) => ({ id, announcedAs: id }));
 
 function poll(storage: Storage, shown: readonly Card[], moment: AnnounceMoment): string[] {
   const { announce, remembered } = announcement(shown, readAnnounced(storage), moment);
@@ -263,3 +263,38 @@ for (const [name, projectName] of UNSEEN_PROJECT_NAMES) {
     });
   }
 }
+
+const waitingLanding = (need: "uncertain" | "possible_merge"): Decision => ({
+  kind: "landing",
+  id: "landing:land-search",
+  landing: {
+    projectId: "atlas",
+    need,
+    readFailure: null,
+    entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: need === "uncertain" ? "uncertain" : "removed", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+  },
+});
+const announceable = (decision: Decision): Card => ({ id: decision.id, announcedAs: announcementKey(decision) });
+
+test("a landing is announced once for each need it comes to have", () => {
+  const storage = storageHolding();
+  assert.deepEqual(poll(storage, [announceable(waitingLanding("uncertain"))], BACKGROUND), ["landing:land-search"]);
+  assert.deepEqual(poll(storage, [announceable(waitingLanding("uncertain"))], BACKGROUND), []);
+  assert.deepEqual(poll(storage, [announceable(waitingLanding("possible_merge"))], BACKGROUND), ["landing:land-search"]);
+  assert.deepEqual(poll(storage, [announceable(waitingLanding("possible_merge"))], BACKGROUND), []);
+});
+
+const STORED_FORMS: readonly (readonly [string, string])[] = [
+  ["its card id", "landing:land-search"],
+  ["its card id and need", "landing:land-search:uncertain"],
+];
+
+for (const [name, stored] of STORED_FORMS) {
+  test(`a landing already announced under ${name} is not announced again`, () => {
+    assert.deepEqual(poll(storageHolding(stored), [announceable(waitingLanding("uncertain"))], BACKGROUND), []);
+  });
+}
+
+test("every card but a landing is announced under its own id", () => {
+  for (const decision of TEXT_CASES.map((textCase) => textCase.decision).filter((decision) => decision.kind !== "landing")) assert.equal(announcementKey(decision), decision.id);
+});
