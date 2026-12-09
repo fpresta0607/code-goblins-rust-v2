@@ -18,7 +18,7 @@ use axum::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
@@ -28,7 +28,7 @@ use goblins_core::{
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
     portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus},
-    projects::{RegisterProject, WriteContext},
+    projects::{NoteWriter, RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
     worker_ledger::{EnrollmentTicket, WorkerEnrollment},
 };
@@ -117,6 +117,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/projects/{id}/task-skills", get(task_skills))
         .route("/v2/tasks/{id}", get(task))
         .route("/v2/tasks/{id}/checks", get(task_checks))
+        .route("/v2/tasks/{id}/context", get(task_context))
         .route("/v2/tasks/{id}/edits", get(task_edits))
         .route("/v2/projects/{id}/rules", get(project_rules))
         .route(
@@ -176,6 +177,7 @@ pub fn routes() -> Router<Control> {
             "/v2/projects/{id}/context",
             get(context).post(write_context),
         )
+        .route("/v2/projects/{id}/context/{note}", delete(delete_context))
         .route(
             "/v2/projects/{id}/worktrees",
             get(worktrees).post(create_worktree),
@@ -1028,7 +1030,15 @@ async fn write_context(
     Json(r): Json<WriteContext>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"entry":c.app.projects.put_context(&id,r).await?}),
+        json!({"entry":c.app.tasks.write_note(&id,r,NoteWriter::Owner).await?}),
+    ))
+}
+async fn delete_context(
+    State(c): State<Control>,
+    Path((id, note)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"removed":c.app.projects.delete_context(&id,&note,NoteWriter::Owner).await?}),
     ))
 }
 #[derive(Deserialize)]
@@ -1678,6 +1688,11 @@ async fn task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Jso
 }
 async fn task_checks(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(c.app.tasks.checks(&id).await?)?))
+}
+async fn task_context(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.tasks.context_packs(&id).await?,
+    )?))
 }
 async fn task_edits(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     c.app.tasks.get(&id).await?;

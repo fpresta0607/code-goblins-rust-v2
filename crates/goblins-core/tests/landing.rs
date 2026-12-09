@@ -317,6 +317,19 @@ impl Fixture {
         )
         .await
         .unwrap();
+        let environment = goblins_core::environment::EnvironmentService::open(
+            sessions.store.clone(),
+            Arc::new(goblins_core::secrets::SecretStore::new(
+                goblins_core::secrets::StoreChoice::File {
+                    directory: root.join("secrets"),
+                },
+            )),
+            projects.clone(),
+            &state_dir,
+        )
+        .await
+        .unwrap();
+        chats.attach_environment(environment).unwrap();
         let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone())
             .await
             .unwrap();
@@ -393,6 +406,7 @@ impl Fixture {
         self.chats.tick().await.unwrap();
         self.gates.tick().await.unwrap();
         self.tasks.tick().await.unwrap();
+        self.tasks.finish_context_builds().await.unwrap();
         self.tasks.tick_landing().await.unwrap();
     }
 

@@ -80,12 +80,14 @@ Fixture tests cover these rules; no live agent has received a follow-up.
 The CEO's dispatch procedure, read with `goblins_ceo_playbook` and topic `ceo-dispatch`, tells it to put related requests for one project into one plan and to start a new session only for a new piece of work, another project, or a follow-up that was not routed.
 This is guidance to the agent; the controller does not group requests itself.
 A project's notes are its shared context entries, the store behind `goblins_context_list`, `goblins_context_search`, `goblins_context_write` and Home's context pane.
-A new task copies its project's notes into its planning and implementing prompts when it is created, so the next session starts from them.
+Each stage starts with a context pack of the project's notes and code that fit its budget, so the next session starts from them.
 A writable task stage reads and saves the notes of the project its task serves, not of its private worktree project, and its prompt asks it to save what the next session must know before it finishes.
 A stage saves only under an ID that begins with `agent-`, so it adds to the project's notes without replacing the owner's, and its notes can be told apart.
 A read-only planning or review stage cannot save notes.
 The CEO reads and saves the notes of its own project only; it has no access to another project's notes and asks that project's goblins to record what matters.
-Notes copied into a prompt are cut at 32 KiB without a notice, and the number of notes per project is not capped.
+A project keeps at most 64 notes that goblins wrote in tasks and sessions, 16 that the CEO wrote and 64 that the owner wrote, each counted on its own.
+A task keeps one goblin note and a session outside a task keeps one; when goblins have filled their share, a new note replaces the oldest unpinned note of a task that has ended, and only when every one belongs to a task still open or to a session is the write refused, naming the oldest by id, which the CEO with `goblins_context_remove` or the owner can remove.
+The owner removes any note with `DELETE /v2/projects/{id}/context/{note}`; only the owner changes a pinned note.
 
 ## CEO and worker messages
 

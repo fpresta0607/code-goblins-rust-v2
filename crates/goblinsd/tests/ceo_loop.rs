@@ -231,6 +231,11 @@ impl Fixture {
     async fn tick(&self) {
         self.service.tick().await.unwrap();
         self.application.tick().await.unwrap();
+        self.application
+            .tasks
+            .finish_context_builds()
+            .await
+            .unwrap();
     }
 
     /// The same pass, stopped before the step that wakes the CEO.
@@ -239,6 +244,11 @@ impl Fixture {
         self.application.chats.tick().await.unwrap();
         self.application.gates.tick().await.unwrap();
         self.application.tasks.tick().await.unwrap();
+        self.application
+            .tasks
+            .finish_context_builds()
+            .await
+            .unwrap();
     }
 
     fn exit_terminal(&self, address: &str) {
