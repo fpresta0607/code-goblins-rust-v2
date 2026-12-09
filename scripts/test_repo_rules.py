@@ -23,6 +23,22 @@ SOURCE_CHECK_SCRIPTS = ("scripts/check.sh", "scripts/package-dev.sh")
 SOURCE_CHECK_NEEDS = ("dbus-daemon", "gnome-keyring", "libsecret-tools", "libglib2.0-bin", "bubblewrap",
                       "kernel.apparmor_restrict_unprivileged_userns=0")
 WORKFLOW_JOB = re.compile(r"^  ([\w-]+):\n((?:(?: {4}.*)?\n)*)", re.M)
+WORKFLOW_STEP = re.compile(r"^      - ", re.M)
+MAC_SIGNING_JOB = "macos-sign"
+MAC_DECISION_STEP_ID = "keychain"
+MAC_ARTIFACTS = ("macos-update", "macos-disk-image")
+MAC_SIGNING_COMMANDS = ("codesign", "notarytool", "stapler", "hdiutil", "actions/upload-artifact@")
+MAC_SIGNED = "steps.keychain.outputs.mac == 'included'"
+MAC_INCLUDED = "needs.macos-sign.outputs.mac == 'included'"
+MAC_DECISIONS = ("true/company/included", "true/individual/included", "false/company/included", "false/individual/absent")
+MAC_DECISION_PRERELEASE = "PRERELEASE: ${{ needs.gate.outputs.prerelease }}"
+MAC_DECISION_CHECK = (
+    "SIGNER: ${{ needs.macos-sign.outputs.signer }}",
+    "MAC: ${{ needs.macos-sign.outputs.mac }}",
+    'case "$PRERELEASE/$SIGNER/$MAC" in',
+    " | ".join(MAC_DECISIONS) + ") ;;",
+    'echo "MAC=$MAC" >> "$GITHUB_ENV"',
+)
 PRODUCT_VERSION_FIELDS = (
     ("Cargo.toml", ("workspace", "package", "version")),
     ("apps/desktop/src-tauri/Cargo.toml", ("package", "version")),
@@ -42,6 +58,12 @@ RELEASE_WORKFLOW = ".github/workflows/release.yml"
 MICROPHONE_ENTITLEMENT = "com.apple.security.device.audio-input"
 MICROPHONE_USAGE = "NSMicrophoneUsageDescription"
 HARDENED_APP_SIGNING = re.compile(r'^[ \t]*codesign\b[^\n]*--options runtime[^\n]*"\$app"[ \t]*$', re.M)
+PINNED_MAC_ENTITLEMENTS = {MICROPHONE_ENTITLEMENT: True}
+PINNED_ENTITLEMENTS_WRITE = re.compile(r"""^( *)cat > "\$entitlements" <<'EOF'\n(.*?)^\1EOF$""", re.M | re.S)
+ENTITLEMENTS_READ_BACK = (
+    "codesign --display --entitlements - --xml \"$1\" 2>/dev/null | python3 -I -c 'import json, plistlib, sys; "
+    "data = sys.stdin.buffer.read(); signed = plistlib.loads(data) if data.strip() else {}; "
+    "sys.exit(plistlib.dumps(signed) != plistlib.dumps(json.loads(sys.argv[1])))' \"$2\"")
 CREDENTIAL_SHAPE = re.compile("|".join([
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
@@ -320,6 +342,46 @@ def jobs_missing_test_packages(workflow: str) -> list[str]:
             and not all(need in body for need in SOURCE_CHECK_NEEDS)]
 
 
+def step_field(step: str, field: str) -> str | None:
+    match = re.search(rf"^(?:      - |        ){field}: (.+)$", step, re.M)
+    return match.group(1) if match else None
+
+
+def mac_release_problems(workflow: str) -> list[str]:
+    problems = []
+    for job, body in WORKFLOW_JOB.findall(workflow.partition("\njobs:\n")[2] + "\n"):
+        head, _, step_text = body.partition("    steps:\n")
+        steps = ["      - " + step for step in WORKFLOW_STEP.split(step_text)[1:]]
+        is_decided = job != MAC_SIGNING_JOB
+        for step in steps:
+            label = step_field(step, "name") or step.partition("\n")[0].removeprefix("      - ")
+            condition = step_field(step, "if")
+            artifact = re.search(r"^          name: (\S+)$", step, re.M)
+            if job == MAC_SIGNING_JOB and step_field(step, "id") == MAC_DECISION_STEP_ID:
+                is_decided = True
+            elif job == MAC_SIGNING_JOB and any(command in step for command in MAC_SIGNING_COMMANDS):
+                if not is_decided:
+                    problems.append(f"{job}: '{label}' signs or keeps a Mac file before the Mac decision")
+                elif condition != MAC_SIGNED:
+                    problems.append(f"{job}: '{label}' signs or keeps a Mac file without if: {MAC_SIGNED}")
+            if (artifact and artifact.group(1) in MAC_ARTIFACTS and "actions/download-artifact@" in step
+                    and condition != MAC_INCLUDED):
+                problems.append(f"{job}: downloads {artifact.group(1)} without if: {MAC_INCLUDED}")
+            if "continue-on-error" in step:
+                problems.append(f"{job}: '{label}' continues on error")
+            if "actions/upload-artifact@" in step and "if-no-files-found: error" not in step:
+                problems.append(f"{job}: '{label}' keeps an artifact without if-no-files-found: error")
+        needs = re.search(r"^    needs: \[?([^\]\n]*)\]?$", head, re.M)
+        if needs and MAC_SIGNING_JOB in [need.strip() for need in needs.group(1).split(",")]:
+            if f"needs.{MAC_SIGNING_JOB}.outputs." in head:
+                problems.append(f"{job}: reads the outputs of {MAC_SIGNING_JOB} outside its steps")
+            first = steps[0] if steps else ""
+            if not (all(text in first for text in MAC_DECISION_CHECK)
+                    and (MAC_DECISION_PRERELEASE in first or MAC_DECISION_PRERELEASE in head)):
+                problems.append(f"{job}: needs {MAC_SIGNING_JOB} and does not check the Mac decision in its first step")
+    return problems
+
+
 def product_versions(texts: dict[str, str]) -> dict[str, str | None]:
     versions = {}
     for path, keys in PRODUCT_VERSION_FIELDS:
@@ -372,23 +434,35 @@ def plist_in(texts: dict[str, str], path: str) -> dict:
 
 def mac_microphone_problems(texts: dict[str, str]) -> list[str]:
     problems = []
-    if plist_in(texts, MAC_ENTITLEMENTS).get(MICROPHONE_ENTITLEMENT) is not True:
-        problems.append(f"{MAC_ENTITLEMENTS}: does not set {MICROPHONE_ENTITLEMENT} to true, so the hardened runtime "
-                        "refuses the signed Mac app the microphone and dictation fails without a prompt.")
+    if plistlib.dumps(plist_in(texts, MAC_ENTITLEMENTS)) != plistlib.dumps(PINNED_MAC_ENTITLEMENTS):
+        problems.append(f"{MAC_ENTITLEMENTS}: is not exactly {MICROPHONE_ENTITLEMENT} set to true, the pinned entitlements "
+                        "of the Mac app. Change the pinned set only on purpose, in PINNED_MAC_ENTITLEMENTS, this file and "
+                        f"the signing step of {RELEASE_WORKFLOW} together.")
     usage = plist_in(texts, MAC_INFO).get(MICROPHONE_USAGE)
     if not isinstance(usage, str) or not usage.strip():
         problems.append(f"{MAC_INFO}: carries no {MICROPHONE_USAGE}, so macOS refuses the app the microphone without asking.")
     release = texts.get(RELEASE_WORKFLOW, "")
-    signings = HARDENED_APP_SIGNING.findall(release)
-    if not signings:
-        problems.append(f'{RELEASE_WORKFLOW}: signs no "$app" with the hardened runtime, so nothing shows the entitlements '
-                        "reach the Mac app's signature.")
-    problems += [f"{RELEASE_WORKFLOW}: signs the Mac app without --entitlements naming Entitlements.plist, "
-                 f"which drops the microphone from its signature: {line.strip()}"
-                 for line in signings if not re.search(r"--entitlements \S*Entitlements\.plist", line)]
-    if MICROPHONE_ENTITLEMENT not in release:
-        problems.append(f"{RELEASE_WORKFLOW}: never reads {MICROPHONE_ENTITLEMENT} back from the signed app, "
-                        "so a signature without it would be published.")
+    if "Entitlements.plist" in release:
+        problems.append(f"{RELEASE_WORKFLOW}: names Entitlements.plist, so a job could take the entitlements from the "
+                        "unprivileged build; the signing step writes its own pinned copy.")
+    problems += [f'{RELEASE_WORKFLOW}: signs the Mac app without --entitlements "$entitlements", the pinned copy the '
+                 f"signing step writes: {line.strip()}"
+                 for line in HARDENED_APP_SIGNING.findall(release) if '--entitlements "$entitlements"' not in line]
+    jobs = dict(WORKFLOW_JOB.findall(release.partition("\njobs:\n")[2] + "\n"))
+    signing = [step for step in WORKFLOW_STEP.split(jobs.get(MAC_SIGNING_JOB, ""))[1:] if HARDENED_APP_SIGNING.search(step)]
+    if len(signing) != 1:
+        problems.append(f'{RELEASE_WORKFLOW}: {MAC_SIGNING_JOB} signs "$app" with the hardened runtime in {len(signing)} '
+                        "steps, not one, so nothing ties the pinned entitlements to the app's signature.")
+        return problems
+    written = ["".join(line[len(indent):] for line in content.splitlines(keepends=True))
+               for indent, content in PINNED_ENTITLEMENTS_WRITE.findall(signing[0])]
+    if written != [texts.get(MAC_ENTITLEMENTS)]:
+        problems.append(f"{RELEASE_WORKFLOW}: the signing step does not write its entitlements once, from text equal to "
+                        f"{MAC_ENTITLEMENTS}, so the signed set and the tracked one can drift.")
+    read_backs = (ENTITLEMENTS_READ_BACK, f"entitled \"$app\" '{json.dumps(PINNED_MAC_ENTITLEMENTS)}'", "entitled \"$engine\" '{}'")
+    problems += [f"{RELEASE_WORKFLOW}: the signing step does not read back exactly the pinned entitlements from the app "
+                 f"and none from the engine; it lacks: {text}"
+                 for text in read_backs if text not in signing[0]]
     return problems
 
 
@@ -591,6 +665,52 @@ class RepositoryRuleTests(unittest.TestCase):
             for path, text in sorted(tracked_text().items()) if path.startswith(".github/workflows/")
             for job in jobs_missing_test_packages(text)])
 
+    def test_mac_release_rule_matching(self):
+        def artifact(action, name, condition=None, extra=""):
+            return (f"      - uses: actions/{action}-artifact@pinned\n"
+                    + (f"        if: {condition}\n" if condition else "")
+                    + f"        with:\n          name: {name}\n" + extra)
+
+        check = ("      - name: Check the Mac decision\n        env:\n"
+                 + "".join(f"          {binding}\n" for binding in MAC_DECISION_CHECK[:2])
+                 + "        run: |\n"
+                 + "".join(f"          {line}\n" for line in MAC_DECISION_CHECK[2:3])
+                 + f"            {MAC_DECISION_CHECK[3]}\n            *) exit 1 ;;\n          esac\n"
+                 + f"          {MAC_DECISION_CHECK[4]}\n")
+        workflow = (
+            "on: push\njobs:\n"
+            "  macos-sign:\n    steps:\n"
+            "      - name: Too early\n        run: codesign --sign x app\n"
+            "      - name: Decide\n        id: keychain\n        run: security import c -T /usr/bin/codesign\n"
+            f"      - name: Sign\n        if: {MAC_SIGNED}\n        run: codesign --sign x app\n"
+            "      - name: Notarise\n        run: xcrun notarytool submit app\n"
+            + artifact("upload", "macos-update", MAC_SIGNED, "          if-no-files-found: error\n")
+            + f"  checked:\n    needs: [gate, macos-sign]\n    env:\n      {MAC_DECISION_PRERELEASE}\n    steps:\n" + check
+            + artifact("download", "macos-update", MAC_INCLUDED)
+            + "  unchecked:\n    needs: macos-sign\n    env:\n      MAC: ${{ needs.macos-sign.outputs.mac }}\n    steps:\n"
+            + artifact("download", "macos-disk-image", "needs.gate.outputs.prerelease == 'true'", "        continue-on-error: true\n")
+            + artifact("upload", "release", None, "          if-no-files-found: warn\n")
+            + "  other:\n    needs: gate\n    steps:\n" + artifact("download", "macos-update"))
+
+        self.assertEqual(mac_release_problems(workflow), [
+            "macos-sign: 'Too early' signs or keeps a Mac file before the Mac decision",
+            f"macos-sign: 'Notarise' signs or keeps a Mac file without if: {MAC_SIGNED}",
+            f"unchecked: downloads macos-disk-image without if: {MAC_INCLUDED}",
+            "unchecked: 'uses: actions/download-artifact@pinned' continues on error",
+            "unchecked: 'uses: actions/upload-artifact@pinned' keeps an artifact without if-no-files-found: error",
+            "unchecked: reads the outputs of macos-sign outside its steps",
+            "unchecked: needs macos-sign and does not check the Mac decision in its first step",
+            f"other: downloads macos-update without if: {MAC_INCLUDED}",
+        ])
+
+    def test_the_release_takes_mac_files_only_by_the_checked_mac_decision(self):
+        self.assert_no_problems([
+            f"{RELEASE_WORKFLOW}: {problem}. The keychain step of {MAC_SIGNING_JOB} decides once whether the Mac is in "
+            "the release: nothing is signed before it or without its 'included', every job that needs it checks the "
+            "decision in its first step, Mac artifacts are fetched only when it says 'included', and no step may "
+            "pass over a missing file."
+            for problem in mac_release_problems(tracked_text()[RELEASE_WORKFLOW])])
+
     def test_product_version_matching(self):
         texts = {
             "Cargo.toml": '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "2.0.0-1"\n',
@@ -665,32 +785,53 @@ class RepositoryRuleTests(unittest.TestCase):
         self.assert_no_problems(desktop_smoke_title_problems(tracked_text()))
 
     def test_mac_microphone_matching(self):
-        signing = ('          codesign --force --options runtime --entitlements "$RUNNER_TEMP/macos/Entitlements.plist" '
-                   '--sign "$SIGNING_HASH" "$app"\n')
-        unentitled = signing.replace(' --entitlements "$RUNNER_TEMP/macos/Entitlements.plist"', "")
-        engine = '          codesign --force --options runtime --sign "$SIGNING_HASH" "$engine"\n'
-        read_back = f"          python3 -c 'import plistlib' {MICROPHONE_ENTITLEMENT}\n"
+        pinned = plistlib.dumps(PINNED_MAC_ENTITLEMENTS).decode()
+        loose = plistlib.dumps({**PINNED_MAC_ENTITLEMENTS, "com.apple.security.cs.disable-library-validation": True}).decode()
+
+        def workflow(entitlements=pinned, function=ENTITLEMENTS_READ_BACK, app_entitlements='--entitlements "$entitlements" ',
+                     app_check=f"entitled \"$app\" '{json.dumps(PINNED_MAC_ENTITLEMENTS)}'",
+                     engine_check="entitled \"$engine\" '{}'", packed=""):
+            lines = ['entitlements="$(mktemp -d)/pinned-entitlements.plist"', "cat > \"$entitlements\" <<'EOF'",
+                     *entitlements.splitlines(), "EOF", "entitled() {", f"  {function}", "}",
+                     'codesign --force --options runtime --sign "$SIGNING_HASH" "$engine"',
+                     f'codesign --force --options runtime {app_entitlements}--sign "$SIGNING_HASH" "$app"',
+                     f"if ! {app_check}; then exit 1; fi", f"if ! {engine_check}; then exit 1; fi"]
+            return ("on: push\njobs:\n  macos-build:\n    steps:\n      - run: tar -cf app.tar app" + packed + "\n"
+                    "  macos-sign:\n    steps:\n      - name: Sign\n        run: |\n"
+                    + "".join(f"          {line}\n" for line in lines))
+
         good = {
-            MAC_ENTITLEMENTS: plistlib.dumps({MICROPHONE_ENTITLEMENT: True}).decode(),
+            MAC_ENTITLEMENTS: pinned,
             MAC_INFO: plistlib.dumps({MICROPHONE_USAGE: "Code Goblins uses the microphone when you dictate."}).decode(),
-            RELEASE_WORKFLOW: engine + signing + read_back,
+            RELEASE_WORKFLOW: workflow(),
         }
         self.assertEqual(mac_microphone_problems(good), [])
-        for broken in [
-            {MAC_ENTITLEMENTS: plistlib.dumps({MICROPHONE_ENTITLEMENT: False}).decode()},
-            {MAC_ENTITLEMENTS: plistlib.dumps({"com.apple.security.device.camera": True}).decode()},
-            {MAC_INFO: plistlib.dumps({MICROPHONE_USAGE: " "}).decode()},
-            {MAC_INFO: plistlib.dumps({}).decode()},
-            {RELEASE_WORKFLOW: engine + unentitled + read_back},
-            {RELEASE_WORKFLOW: engine + signing + unentitled + read_back},
-            {RELEASE_WORKFLOW: engine + read_back},
-            {RELEASE_WORKFLOW: engine + signing},
-        ]:
-            with self.subTest(broken=broken):
+        cases = {
+            "an extra entitlement in the tracked file": ({MAC_ENTITLEMENTS: loose}, [MAC_ENTITLEMENTS, RELEASE_WORKFLOW]),
+            "an extra entitlement in both copies": (
+                {MAC_ENTITLEMENTS: loose, RELEASE_WORKFLOW: workflow(entitlements=loose)}, [MAC_ENTITLEMENTS]),
+            "an extra entitlement in the signing step": ({RELEASE_WORKFLOW: workflow(entitlements=loose)}, [RELEASE_WORKFLOW]),
+            "the microphone as a number": (
+                {MAC_ENTITLEMENTS: plistlib.dumps({MICROPHONE_ENTITLEMENT: 1}).decode()}, [MAC_ENTITLEMENTS, RELEASE_WORKFLOW]),
+            "the microphone set to false": (
+                {MAC_ENTITLEMENTS: plistlib.dumps({MICROPHONE_ENTITLEMENT: False}).decode()}, [MAC_ENTITLEMENTS, RELEASE_WORKFLOW]),
+            "a blank usage string": ({MAC_INFO: plistlib.dumps({MICROPHONE_USAGE: " "}).decode()}, [MAC_INFO]),
+            "no usage string": ({MAC_INFO: plistlib.dumps({}).decode()}, [MAC_INFO]),
+            "the build packing the tracked file": ({RELEASE_WORKFLOW: workflow(packed=" Entitlements.plist")}, [RELEASE_WORKFLOW]),
+            "the app signed without the pinned copy": ({RELEASE_WORKFLOW: workflow(app_entitlements="")}, [RELEASE_WORKFLOW]),
+            "a read-back that only looks for the key": (
+                {RELEASE_WORKFLOW: workflow(function=f"codesign --display --entitlements - --xml \"$1\" | grep -q {MICROPHONE_ENTITLEMENT}")},
+                [RELEASE_WORKFLOW]),
+            "no read-back of the app": ({RELEASE_WORKFLOW: workflow(app_check=f"true {MICROPHONE_ENTITLEMENT}")}, [RELEASE_WORKFLOW]),
+            "no read-back of the engine": ({RELEASE_WORKFLOW: workflow(engine_check="true")}, [RELEASE_WORKFLOW]),
+            "no hardened signing of the app": ({RELEASE_WORKFLOW: "on: push\njobs:\n"}, [RELEASE_WORKFLOW]),
+        }
+        for label, (broken, paths) in cases.items():
+            with self.subTest(label):
                 problems = mac_microphone_problems({**good, **broken})
-                self.assertEqual([problem.partition(":")[0] for problem in problems], list(broken), problems)
-        self.assertEqual([problem.partition(":")[0] for problem in mac_microphone_problems({RELEASE_WORKFLOW: good[RELEASE_WORKFLOW]})],
-                         [MAC_ENTITLEMENTS, MAC_INFO])
+                self.assertEqual([problem.partition(":")[0] for problem in problems], paths, problems)
+        self.assertEqual([problem.partition(":")[0] for problem in mac_microphone_problems({RELEASE_WORKFLOW: workflow()})],
+                         [MAC_ENTITLEMENTS, MAC_INFO, RELEASE_WORKFLOW])
 
     def test_the_mac_app_is_signed_to_ask_for_the_microphone(self):
         self.assert_no_problems(mac_microphone_problems(tracked_text()))

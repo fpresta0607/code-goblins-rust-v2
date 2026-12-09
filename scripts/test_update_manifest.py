@@ -1,10 +1,13 @@
 import base64
+import contextlib
 import datetime
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -86,22 +89,25 @@ class UpdateManifestTests(unittest.TestCase):
         self.folder.mkdir()
         self.signer = Signer(self.root)
 
-    def bundles(self, version):
-        return [self.folder / f"Code-Goblins_{version}{suffix}" for suffix, _ in MANIFEST.PLATFORMS]
+    def bundles(self, version, platforms=MANIFEST.PLATFORMS):
+        return [self.folder / f"Code-Goblins_{version}{platform.bundle}" for platform in platforms]
 
-    def release(self, version, signer=None):
-        for path in self.bundles(version):
+    def release(self, version, signer=None, platforms=MANIFEST.PLATFORMS):
+        for path in self.bundles(version, platforms):
             path.write_bytes(f"fixture bundle {path.name}".encode("utf-8"))
             (signer or self.signer).sign(path, f"timestamp:1\tfile:{path.name}\tversion:{version}")
 
-    def write(self, version="2.0.0"):
-        return MANIFEST.write(self.folder, version, f"v{version}", REPOSITORY, self.signer.public, NOW)
+    def empty(self):
+        for path in self.folder.iterdir():
+            path.unlink()
+
+    def write(self, version="2.0.0", mac=MANIFEST.MAC_INCLUDED):
+        return MANIFEST.write(self.folder, version, f"v{version}", REPOSITORY, self.signer.public, mac, NOW)
 
     def test_manifest_offers_each_bundle_under_both_updater_keys_on_its_channel(self):
         for version, channel in (("2.0.0", "latest.json"), ("2.0.0-1", "preview.json")):
             with self.subTest(version=version):
-                for path in self.folder.iterdir():
-                    path.unlink()
+                self.empty()
                 self.release(version)
 
                 target = self.write(version)
@@ -112,14 +118,62 @@ class UpdateManifestTests(unittest.TestCase):
                 self.assertEqual(manifest["version"], version)
                 self.assertEqual(manifest["pub_date"], "2026-12-08T12:00:00Z")
                 self.assertEqual(manifest["notes"], f"https://github.com/{REPOSITORY}/releases/tag/v{version}")
-                for (suffix, names), path in zip(MANIFEST.PLATFORMS, self.bundles(version)):
+                for platform, path in zip(MANIFEST.PLATFORMS, self.bundles(version)):
                     expected = {
                         "signature": path.with_name(path.name + ".sig").read_text(encoding="ascii").strip(),
                         "url": f"https://github.com/{REPOSITORY}/releases/download/v{version}/{path.name}",
                     }
-                    for name in names:
+                    for name in platform.updater_names:
                         self.assertEqual(manifest["platforms"][name], expected)
                 self.assertEqual(len(manifest["platforms"]), 6)
+
+    def test_manifest_offers_the_mac_exactly_when_the_mac_is_included(self):
+        cases = {
+            MANIFEST.MAC_INCLUDED: ["darwin-aarch64", "darwin-aarch64-app", "linux-x86_64", "linux-x86_64-deb",
+                                    "windows-x86_64", "windows-x86_64-msi"],
+            MANIFEST.MAC_ABSENT: ["linux-x86_64", "linux-x86_64-deb", "windows-x86_64", "windows-x86_64-msi"],
+        }
+        for mac, names in cases.items():
+            with self.subTest(mac=mac):
+                self.empty()
+                self.release("2.0.0", platforms=MANIFEST.offered("2.0.0", mac))
+
+                manifest = json.loads(self.write(mac=mac).read_text(encoding="utf-8"))
+
+                self.assertEqual(sorted(manifest["platforms"]), names)
+
+    def test_refuses_a_mac_bundle_or_signature_when_the_mac_is_absent(self):
+        bundle = "Code-Goblins_2.0.0_aarch64.app.tar.gz"
+        cases = {"bundle and signature": (), "bundle alone": (f"{bundle}.sig",), "signature alone": (bundle,)}
+        for label, removed in cases.items():
+            with self.subTest(label):
+                self.empty()
+                self.release("2.0.0")
+                for name in removed:
+                    (self.folder / name).unlink()
+
+                with self.assertRaisesRegex(ValueError, "which this release does not offer"):
+                    self.write(mac=MANIFEST.MAC_ABSENT)
+                self.assertEqual(list(self.folder.glob("*.json")), [])
+
+    def test_refuses_a_missing_mac_bundle_when_the_mac_is_included(self):
+        self.release("2.0.0", platforms=(MANIFEST.LINUX, MANIFEST.WINDOWS))
+
+        with self.assertRaisesRegex(ValueError, "Code-Goblins_2.0.0_aarch64.app.tar.gz is missing"):
+            self.write(mac=MANIFEST.MAC_INCLUDED)
+
+    def test_refuses_a_pre_release_without_the_mac_and_any_other_mac_decision(self):
+        self.release("2.0.0-1", platforms=(MANIFEST.LINUX, MANIFEST.WINDOWS))
+        cases = {
+            MANIFEST.MAC_ABSENT: "a pre-release always carries the Mac app",
+            "": "the Mac decision must be",
+            "Included": "the Mac decision must be",
+            "none": "the Mac decision must be",
+        }
+        for mac, message in cases.items():
+            with self.subTest(mac=mac), self.assertRaisesRegex(ValueError, message):
+                self.write("2.0.0-1", mac=mac)
+        self.assertEqual(list(self.folder.glob("*.json")), [])
 
     def test_rejects_signatures_the_update_public_key_does_not_verify(self):
         cases = {
@@ -181,8 +235,7 @@ class UpdateManifestTests(unittest.TestCase):
         }
         for message, change in cases.items():
             with self.subTest(message=message):
-                for path in self.folder.iterdir():
-                    path.unlink()
+                self.empty()
                 self.release("2.0.0")
                 change()
 
@@ -200,7 +253,7 @@ class UpdateManifestTests(unittest.TestCase):
         for message, (version, tag, repository, key) in cases.items():
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, message):
-                    MANIFEST.write(self.folder, version, tag, repository, key, NOW)
+                    MANIFEST.write(self.folder, version, tag, repository, key, MANIFEST.MAC_INCLUDED, NOW)
 
     def test_refuses_to_overwrite_a_manifest(self):
         self.release("2.0.0")
@@ -208,6 +261,180 @@ class UpdateManifestTests(unittest.TestCase):
 
         with self.assertRaises(FileExistsError):
             self.write()
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class ReleaseCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.signer = Signer(self.root)
+
+    def build(self, version, mac):
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        platforms = MANIFEST.offered(version, mac)
+        for platform in platforms:
+            bundle = folder / f"Code-Goblins_{version}{platform.bundle}"
+            bundle.write_bytes(f"fixture bundle {bundle.name}".encode("utf-8"))
+            self.signer.sign(bundle, f"timestamp:1\tfile:{bundle.name}\tversion:{version}")
+        MANIFEST.write(folder, version, f"v{version}", REPOSITORY, self.signer.public, mac, NOW)
+        for platform in platforms:
+            installer = folder / f"Code-Goblins_{version}{platform.installer}"
+            if not installer.exists():
+                installer.write_bytes(b"fixture disk image")
+        lines = [f"{sha256(path)}  {path.name}" for path in sorted(folder.iterdir())]
+        for platform in platforms:
+            copy = folder / f"Code-Goblins{platform.installer}"
+            shutil.copyfile(folder / f"Code-Goblins_{version}{platform.installer}", copy)
+            lines.append(f"{sha256(copy)}  {copy.name}")
+        (folder / "SHA256SUMS").write_bytes(("\n".join(lines) + "\n").encode("ascii"))
+        return folder
+
+    def check(self, folder, version, mac):
+        MANIFEST.check_release(folder, version, f"v{version}", REPOSITORY, mac)
+
+    def test_accepts_the_release_each_mac_decision_describes(self):
+        expected = {
+            ("2.0.0", MANIFEST.MAC_INCLUDED): 12,
+            ("2.0.0", MANIFEST.MAC_ABSENT): 8,
+            ("2.0.0-1", MANIFEST.MAC_INCLUDED): 12,
+        }
+        for (version, mac), count in expected.items():
+            with self.subTest(version=version, mac=mac):
+                folder = self.build(version, mac)
+
+                self.check(folder, version, mac)
+
+                self.assertEqual(len(list(folder.iterdir())), count)
+
+    def test_refuses_a_release_built_for_the_other_mac_decision(self):
+        cases = {
+            (MANIFEST.MAC_INCLUDED, MANIFEST.MAC_ABSENT): "which the Mac decision absent does not offer",
+            (MANIFEST.MAC_ABSENT, MANIFEST.MAC_INCLUDED): "the release lacks Code-Goblins_2.0.0_aarch64.app.tar.gz",
+        }
+        for (built, told), message in cases.items():
+            with self.subTest(built=built, told=told):
+                folder = self.build("2.0.0", built)
+
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check(folder, "2.0.0", told)
+
+    def test_refuses_any_mac_entry_when_the_mac_is_absent(self):
+        def add_file(name):
+            return lambda folder: (folder / name).write_bytes(b"fixture disk image")
+
+        def list_in_checksums(folder):
+            with (folder / "SHA256SUMS").open("ab") as stream:
+                stream.write(f"{'0' * 64}  Code-Goblins_2.0.0_aarch64.app.tar.gz\n".encode("ascii"))
+
+        def offer_in_manifest(folder):
+            manifest = json.loads((folder / "latest.json").read_text(encoding="utf-8"))
+            manifest["platforms"]["darwin-aarch64"] = manifest["platforms"]["linux-x86_64"]
+            (folder / "latest.json").write_bytes(json.dumps(manifest).encode("utf-8"))
+
+        cases = {
+            "a disk image": (add_file("Code-Goblins_2.0.0_aarch64.dmg"), "the release holds Code-Goblins_2.0.0_aarch64.dmg"),
+            "an unchanging-name disk image": (add_file("Code-Goblins_aarch64.dmg"), "the release holds Code-Goblins_aarch64.dmg"),
+            "an update bundle": (add_file("Code-Goblins_2.0.0_aarch64.app.tar.gz"), "the release holds Code-Goblins_2.0.0_aarch64.app.tar.gz"),
+            "a SHA256SUMS line": (list_in_checksums, "SHA256SUMS lists Code-Goblins_2.0.0_aarch64.app.tar.gz"),
+            "an update manifest entry": (offer_in_manifest, "latest.json offers darwin-aarch64"),
+        }
+        for label, (change, message) in cases.items():
+            with self.subTest(label):
+                folder = self.build("2.0.0", MANIFEST.MAC_ABSENT)
+                change(folder)
+
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check(folder, "2.0.0", MANIFEST.MAC_ABSENT)
+
+    def test_refuses_a_missing_mac_entry_when_the_mac_is_included(self):
+        def remove_file(name):
+            return lambda folder: (folder / name).unlink()
+
+        def unlist_from_checksums(folder):
+            lines = (folder / "SHA256SUMS").read_bytes().decode("ascii").splitlines(keepends=True)
+            kept = [line for line in lines if not line.endswith("  Code-Goblins_aarch64.dmg\n")]
+            (folder / "SHA256SUMS").write_bytes("".join(kept).encode("ascii"))
+
+        def withdraw_from_manifest(folder):
+            manifest = json.loads((folder / "latest.json").read_text(encoding="utf-8"))
+            del manifest["platforms"]["darwin-aarch64-app"]
+            (folder / "latest.json").write_bytes(json.dumps(manifest).encode("utf-8"))
+
+        cases = {
+            "the disk image": (remove_file("Code-Goblins_2.0.0_aarch64.dmg"), "the release lacks Code-Goblins_2.0.0_aarch64.dmg"),
+            "the update signature": (remove_file("Code-Goblins_2.0.0_aarch64.app.tar.gz.sig"), "the release lacks Code-Goblins_2.0.0_aarch64.app.tar.gz.sig"),
+            "a SHA256SUMS line": (unlist_from_checksums, "SHA256SUMS does not list Code-Goblins_aarch64.dmg"),
+            "an update manifest entry": (withdraw_from_manifest, "latest.json does not offer exactly the signed update bundles"),
+        }
+        for label, (change, message) in cases.items():
+            with self.subTest(label):
+                folder = self.build("2.0.0", MANIFEST.MAC_INCLUDED)
+                change(folder)
+
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check(folder, "2.0.0", MANIFEST.MAC_INCLUDED)
+
+    def test_refuses_checksums_or_entries_that_do_not_describe_the_files(self):
+        def rewrite_checksums(edit):
+            def change(folder):
+                text = (folder / "SHA256SUMS").read_bytes().decode("ascii")
+                (folder / "SHA256SUMS").write_bytes(edit(text).encode("ascii"))
+            return change
+
+        def last_line_twice(text):
+            return text + text.splitlines(keepends=True)[-1]
+
+        def one_space(text):
+            return text.replace("  latest.json", " latest.json")
+
+        def other_copy(text):
+            line = next(line for line in text.splitlines() if line.endswith("  Code-Goblins_x64.msi"))
+            return text.replace(line, f"{'0' * 64}  Code-Goblins_x64.msi")
+
+        def other_signature(folder):
+            manifest = json.loads((folder / "latest.json").read_text(encoding="utf-8"))
+            manifest["platforms"]["linux-x86_64"]["signature"] = "another signature"
+            (folder / "latest.json").write_bytes(json.dumps(manifest).encode("utf-8"))
+
+        cases = {
+            "a file listed twice": (rewrite_checksums(last_line_twice), "lists Code-Goblins_x64.msi twice"),
+            "a malformed line": (rewrite_checksums(one_space), "a line that is not a SHA-256"),
+            "a copy listed with another SHA-256": (rewrite_checksums(other_copy), "Code-Goblins_x64.msi with the SHA-256 of Code-Goblins_2.0.0_x64.msi"),
+            "no final line break": (rewrite_checksums(str.rstrip), "does not end with a line break"),
+            "an entry with another signature": (other_signature, "does not offer exactly the signed update bundles"),
+        }
+        for label, (change, message) in cases.items():
+            with self.subTest(label):
+                folder = self.build("2.0.0", MANIFEST.MAC_ABSENT)
+                change(folder)
+
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check(folder, "2.0.0", MANIFEST.MAC_ABSENT)
+
+    def test_refuses_a_pre_release_without_the_mac(self):
+        folder = self.build("2.0.0", MANIFEST.MAC_ABSENT)
+
+        with self.assertRaisesRegex(ValueError, "a pre-release always carries the Mac app"):
+            self.check(folder, "2.0.0-1", MANIFEST.MAC_ABSENT)
+
+    def test_command_checks_the_release_and_refuses_with_exit_status_two(self):
+        folder = self.build("2.0.0", MANIFEST.MAC_ABSENT)
+        arguments = ["check", "--folder", str(folder), "--version", "2.0.0", "--tag", "v2.0.0", "--repository", REPOSITORY]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            MANIFEST.main(arguments + ["--mac", MANIFEST.MAC_ABSENT])
+        self.assertIn("absent", output.getvalue())
+
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as raised:
+            MANIFEST.main(arguments + ["--mac", MANIFEST.MAC_INCLUDED])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("Release refused: the release lacks", errors.getvalue())
 
 
 if __name__ == "__main__":
