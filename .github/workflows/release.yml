@@ -1146,8 +1146,8 @@ jobs:
           bundles="$RUNNER_TEMP/bundles"
           mkdir "$bundles" "$RUNNER_TEMP/update-manifest"
           cp "$RUNNER_TEMP"/linux/* "$RUNNER_TEMP"/windows/* "$RUNNER_TEMP"/macos/* "$RUNNER_TEMP"/signatures/* "$bundles/"
-          python3 scripts/update-manifest.py --folder "$bundles" --version "$VERSION" --tag "$RELEASE_TAG" \
-            --repository "$GITHUB_REPOSITORY" --public-key "$TAURI_UPDATER_PUBLIC_KEY"
+          python3 scripts/update-manifest.py write --folder "$bundles" --version "$VERSION" --tag "$RELEASE_TAG" \
+            --repository "$GITHUB_REPOSITORY" --public-key "$TAURI_UPDATER_PUBLIC_KEY" --mac included
           mv "$bundles/$MANIFEST" "$RUNNER_TEMP/update-manifest/"
           echo "manifest_sha256=$(sha256sum "$RUNNER_TEMP/update-manifest/$MANIFEST" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Keep the update manifest
