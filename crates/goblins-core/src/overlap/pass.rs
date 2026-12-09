@@ -1,5 +1,5 @@
 use super::{
-    MARGIN_LINES, RUNNING,
+    LIVE, MARGIN_LINES, RUNNING,
     assignment::is_plain_reason,
     hold::{Hold, OverlapView, overlap_hold},
     quoted,
@@ -7,7 +7,10 @@ use super::{
     ring::closes_a_waiting_ring,
     state_list,
 };
-use crate::state::{Result as StateResult, StateError, StateStore};
+use crate::{
+    state::{Result as StateResult, StateError, StateStore},
+    tasks::TaskState,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,31 +136,31 @@ fn requeue_edits_of_quests_back_in_running_stages(
     Ok(())
 }
 
-fn is_running(db: &Connection, task_id: &str) -> StateResult<bool> {
+fn is_in(db: &Connection, task_id: &str, states: &[TaskState]) -> StateResult<bool> {
     Ok(db.query_row(
         &format!(
             "SELECT EXISTS(SELECT 1 FROM autonomous_tasks_v1 WHERE id=?1 AND json_extract(stored,'$.record.state') IN ({}))",
-            state_list(&RUNNING)?
+            state_list(states)?
         ),
         [task_id],
         |row| row.get(0),
     )?)
 }
 
-fn running_quests(db: &Connection) -> StateResult<BTreeMap<String, String>> {
+fn quests_in(db: &Connection, states: &[TaskState]) -> StateResult<BTreeMap<String, String>> {
     Ok(db
         .prepare(&format!(
             "SELECT id,json_extract(stored,'$.record.project_id') FROM autonomous_tasks_v1
              WHERE json_extract(stored,'$.record.state') IN ({})",
-            state_list(&RUNNING)?
+            state_list(states)?
         ))?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn waits_among_running(db: &Connection, deciding: i64) -> StateResult<Vec<(String, String)>> {
-    let running = running_quests(db)?;
-    let ids = serde_json::to_string(&running.keys().collect::<Vec<_>>())?;
+fn waits_among_live(db: &Connection, deciding: i64) -> StateResult<Vec<(String, String)>> {
+    let live = quests_in(db, &LIVE)?;
+    let ids = serde_json::to_string(&live.keys().collect::<Vec<_>>())?;
     let decided: Vec<(String, String, String)> = db
         .prepare(
             "SELECT o.first_task_id,o.second_task_id,d.continues_task_id FROM edit_overlaps_v1 o
@@ -171,7 +174,7 @@ fn waits_among_running(db: &Connection, deciding: i64) -> StateResult<Vec<(Strin
         .collect::<rusqlite::Result<_>>()?;
     Ok(decided
         .into_iter()
-        .filter(|(_, second, _)| running.contains_key(second))
+        .filter(|(_, second, _)| live.contains_key(second))
         .map(|(first, second, continues)| {
             if continues == first {
                 (second, continues)
@@ -198,7 +201,7 @@ pub(crate) async fn pass(store: &StateStore) -> StateResult<()> {
     store
         .call(|db, clock| {
             let tx = db.transaction()?;
-            let running = running_quests(&tx)?;
+            let running = quests_in(&tx, &RUNNING)?;
             requeue_edits_of_quests_back_in_running_stages(&tx, &running)?;
             let cursor: i64 = tx.query_row(
                 "SELECT seq FROM edit_overlap_cursors_v1 WHERE name='pass'",
@@ -335,7 +338,7 @@ pub(crate) async fn hold(store: &StateStore, task_id: &str) -> StateResult<Optio
                     })?;
                 views.push(OverlapView {
                     id: overlap.id,
-                    is_other_running: is_running(db, &other)?,
+                    is_other_running: is_in(db, &other, &RUNNING)?,
                     other_title: title(db, &other)?,
                     other_task_id: other,
                     path: overlap.path,
@@ -409,8 +412,8 @@ pub async fn decide(
                 .map(|quest| quest.task_id.as_str())
                 .find(|quest| *quest != request.continues)
                 .ok_or_else(|| StateError::InvalidInput("an overlap pairs a quest with itself".into()))?;
-            if is_running(&tx, waiter)? && is_running(&tx, &request.continues)? {
-                let waits = waits_among_running(&tx, found.id)?;
+            if is_in(&tx, waiter, &LIVE)? && is_in(&tx, &request.continues, &LIVE)? {
+                let waits = waits_among_live(&tx, found.id)?;
                 if let Some(ring) = closes_a_waiting_ring(&waits, waiter, &request.continues) {
                     return Err(StateError::InvalidInput(format!(
                         "choosing quest {} to continue would leave quests {} each waiting on the next and the last on the first, so none could go on; choose quest {waiter} instead",

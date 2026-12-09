@@ -949,12 +949,7 @@ async fn ceo_chooses(
     .await
 }
 
-#[tokio::test]
-async fn a_choice_that_would_leave_quests_waiting_on_each_other_in_a_ring_is_refused_and_writes_nothing()
- {
-    let f = Fixture::new().await;
-    f.start_ceo().await;
-    let quests = ["quest-a", "quest-b", "quest-c", "quest-d"];
+async fn quests_changing_the_same_lines(f: &Fixture, quests: &[&str]) {
     for quest in quests {
         f.create_task(quest, &[]).await;
     }
@@ -972,6 +967,59 @@ async fn a_choice_that_would_leave_quests_waiting_on_each_other_in_a_ring_is_ref
     for _ in 0..3 {
         f.tick().await;
     }
+}
+
+#[tokio::test]
+async fn a_ring_through_a_quest_that_needs_attention_is_refused_and_writes_nothing() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    quests_changing_the_same_lines(&f, &["quest-a", "quest-b", "quest-c"]).await;
+    let (a_waits_on_b, _) = ceo_chooses(&f, "quest-a", "quest-b", "quest-b").await;
+    let (c_waits_on_b, _) = ceo_chooses(&f, "quest-b", "quest-c", "quest-b").await;
+    f.pass_gate("quest-b").await;
+    let review = f.stage("quest-b", TaskStepKind::Review).await;
+    f.fail_turn(
+        review.chat_id.as_deref().unwrap(),
+        review.turn_id.as_deref().unwrap(),
+    )
+    .await;
+    f.tick_until("quest-b", TaskState::NeedsAttention).await;
+    let b_and_c = overlap_between(&f, "quest-b", "quest-c").await;
+    let (b_now_waits_on_c, _) = f
+        .call(
+            "POST",
+            &format!("/v2/portfolio/overlaps/{}/decide", b_and_c["id"]),
+            Some(json!({"continues":"quest-c","reason":"The owner wants C first."})),
+        )
+        .await;
+
+    let (closing_the_ring, refused) = ceo_chooses(&f, "quest-a", "quest-c", "quest-a").await;
+    let a_and_c_after_the_refusal = overlap_between(&f, "quest-a", "quest-c").await;
+    let (no_ring, accepted) = ceo_chooses(&f, "quest-a", "quest-c", "quest-c").await;
+
+    assert_eq!(a_waits_on_b, StatusCode::OK);
+    assert_eq!(c_waits_on_b, StatusCode::OK);
+    assert_eq!(f.task_state("quest-b").await, TaskState::NeedsAttention);
+    assert_eq!(b_now_waits_on_c, StatusCode::OK);
+    assert_eq!(closing_the_ring, StatusCode::BAD_REQUEST);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("quests quest-c, quest-a, quest-b each waiting on the next"),
+        "{refused}"
+    );
+    assert_eq!(a_and_c_after_the_refusal["decision"], Value::Null);
+    assert_eq!(no_ring, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["decision"]["continues"], "quest-c");
+}
+
+#[tokio::test]
+async fn a_choice_that_would_leave_quests_waiting_on_each_other_in_a_ring_is_refused_and_writes_nothing()
+ {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    quests_changing_the_same_lines(&f, &["quest-a", "quest-b", "quest-c", "quest-d"]).await;
 
     let (b_waits_on_a, _) = ceo_chooses(&f, "quest-a", "quest-b", "quest-a").await;
     let (c_waits_on_b, _) = ceo_chooses(&f, "quest-b", "quest-c", "quest-b").await;
