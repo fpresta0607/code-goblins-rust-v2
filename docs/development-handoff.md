@@ -60,6 +60,16 @@ Until both land, an owner decision, a permission answer and the Away switch are 
 The Browser tile (gate E07) and the app update (gate H07) each have a design section further down; neither is built.
 Web workers running: the Away row wired to the engine's routes, and tile swap by drag with the recorded contrast check and goblin mentions.
 Pushes are held while a desktop qualification run is in flight when its verdict is wanted, as it was for the smoke fix.
+Both CI fixes are confirmed on GitHub: the source checks pass with Bubblewrap installed, and the Linux desktop smoke passes on `976c3d3`.
+Tile swap by drag and by Alt, Shift and an arrow key, the contrast check with corrected tokens, and goblin mentions are merged as `2a7fe07` and pushed; the merged tree passed 1,350 web unit tests and every browser suite with 294 views of 80 features.
+The checks and rules fix round is done as `9b16355` (644 engine tests) and is in one last correction: the round blanked the owner's global git configuration for worktree calls at my request, which would break Git LFS, signing and filters, so that is being undone while the explicit git directory stays.
+On the evening of December 8 the owner gave three sets of notes, all being built and all in `DESIGN.md` except the last, which waits for its design.
+On the Away report: "that could be a full modal pop-up that goes over the center of the screen", with what needs him "the main thing at the top with a little button", and V1's return report as the reference, "they had like some icons and goblins. It was pretty clean and I liked it."
+V1's report is in WSL at `~/code/code-goblins/internal/supervisor/afk_report_http.go` and `internal/afk/report.go`.
+On the workshop: "It bothers me that the chat input boxes are not in line between CEO and a goblin when it's tiled in", a nicer tile surface with "some of that artistic background, or maybe a gradient", speech to text that is "global across the entire app, depending on where your cursor was or whatever focused chat pane you were in", and copy "based on select and drag and release".
+On the CEO chat as the live window, for about twenty goblins at once: "there should be a way to kind of make grids or squares with more tiles", and "bring that back to the CEO chat and just kind of show me and just give me a cool, hey, look at this, Overlord, almost showing off some of the goblin work as it's happening, especially with images", "a live chat window that keeps getting updated as these goblins work for you", "universal in our AGUI, essentially harness connection via ACP".
+A read-only design pass for that last one is running; its result belongs here as a design section, in `DESIGN.md` and as acceptance text.
+Also running: the Away screens with those notes (`worktree-agent-ae99bf03fef23b0d1`), the workshop notes (`worktree-agent-acb782ae17c9541a3`), notes on a plan review card for gate E08, the web half of the Browser tile against the fixture controller, and the app update's transition function in the desktop crate.
 
 Status as of December 8 at 15:40 Central, written by the session that resumed this work on another account.
 That session restarted the three stopped workers on the owner's yes and started five more.
