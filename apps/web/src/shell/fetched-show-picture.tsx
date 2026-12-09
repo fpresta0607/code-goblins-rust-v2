@@ -23,7 +23,16 @@ export function FetchedShowPicture({ picture, alt, label, onOpen }: FetchedShowP
   }
   return (
     <div ref={frameRef} className="min-w-0">
-      <ShowPicture url={shown.status === "ready" ? shown.data.url : null} alt={alt} width={picture.width} height={picture.height} label={label} onOpen={onOpen} />
+      <ShowPicture
+        url={shown.status === "ready" ? shown.data.url : null}
+        alt={alt}
+        width={picture.width}
+        height={picture.height}
+        label={label}
+        isLoading={isSeen && shown.status === "loading"}
+        shouldFadeIn
+        onOpen={onOpen}
+      />
     </div>
   );
 }

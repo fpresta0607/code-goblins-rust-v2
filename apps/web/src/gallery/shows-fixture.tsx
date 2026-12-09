@@ -107,7 +107,7 @@ export function ShowsFixture() {
       </Show>
       <Show label="Moss: Kept the sessions table and added one column instead of a new table" line="Moss kept the sessions table and added one column. A new table would have meant a migration on every install." persona="reviewer" goblinName="Moss" quest="Session cleanup" caption="Kept the sessions table and added one column instead of a new table" onOpenGoblin={noop} onExplain={noop} />
       <Show label="Pip: The sign-in page, still on its way" line="Pip has a new sign-in page for you, it is still on its way." persona="builder" goblinName="Pip" quest="Login timeout fix" caption="The sign-in page, still on its way" onOpenGoblin={noop} onExplain={noop}>
-        <ShowPicture url={null} alt="The sign-in page" width={640} height={400} />
+        <ShowPicture url={null} alt="The sign-in page" width={640} height={400} isLoading />
       </Show>
       <Show label="Wren: A goblin the crew no longer lists" line="A goblin who has since left showed this checkout page." persona="general" goblinName="Wren" quest={null} caption="A goblin the crew no longer lists" onExplain={noop}>
         <ShowPicture url={checkoutBefore} alt="Checkout before the fix" width={520} height={360} />

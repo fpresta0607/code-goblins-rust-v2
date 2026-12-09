@@ -161,7 +161,31 @@ try {
   const pair = showOf("The retry banner replaces the 502 on checkout");
   await expect(pair).not.toBeInViewport();
   assert.equal(pictureReads.length, 0, "a picture is not read before it comes into view");
+  await expect(pair.locator("[data-picture-field]"), "a picture that is not being read shows no field").toHaveCount(0);
+  let releaseBefore;
+  const beforeHeld = new Promise((resolve) => {
+    releaseBefore = resolve;
+  });
+  const beforeRoute = `${origin}/v2/shows/pictures/${pictures.before.sha256}`;
+  await page.route(beforeRoute, async (route) => {
+    await beforeHeld;
+    await route.fallback();
+  });
   await pair.scrollIntoViewIfNeeded();
+  const beforeFrame = pair.getByRole("button", { name: "Open Before" });
+  const field = beforeFrame.locator("[data-picture-field]");
+  await expect(field, "the reserved box shows a still field of characters while its bytes are on their way").toBeVisible();
+  const fieldBox = await box(field);
+  releaseBefore();
+  await expect(field, "the field leaves once the picture has arrived").toHaveCount(0);
+  const arrived = beforeFrame.getByRole("img");
+  const pictureBox = await box(arrived);
+  assert.deepEqual([pictureBox.width, pictureBox.height], [fieldBox.width, fieldBox.height], "the picture takes exactly the box the field held");
+  assert.deepEqual(await arrived.evaluate((image) => [getComputedStyle(image).animationName, getComputedStyle(image).animationDuration]), ["picture-arrive", "0.18s"], "the picture replaces the field with one 180ms fade");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(await arrived.evaluate((image) => getComputedStyle(image).animationName), "none", "with reduced motion the picture replaces the field without a fade");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.unroute(beforeRoute);
   await expect(pair.getByRole("img", { name: "The retry banner replaces the 502 on checkout" })).toHaveCount(2);
   await expect(pair.getByRole("img").first()).toBeVisible();
   assert.equal(pictureReads.length, 2, "each picture shown is read once, a JPEG among them");
