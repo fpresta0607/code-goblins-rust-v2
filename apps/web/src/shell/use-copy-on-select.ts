@@ -18,9 +18,9 @@ function copyInsideTheRelease(text: string): boolean {
     isWritten = true;
   };
   document.addEventListener("copy", write, true);
-  const isCopied = document.execCommand("copy");
+  document.execCommand("copy");
   document.removeEventListener("copy", write, true);
-  return isCopied && isWritten;
+  return isWritten;
 }
 
 export function useCopyOnSelect() {

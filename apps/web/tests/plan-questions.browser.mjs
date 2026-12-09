@@ -174,6 +174,7 @@ try {
     await setTheme(theme);
     for (const [label, viewport] of WIDTHS) {
       await page.setViewportSize(viewport);
+      await expect(crew).toHaveCount(label === "phone" ? 0 : 1);
       await checkDesign(`${label} ${theme}`);
       layouts[label] = await checkLayout(`${label} ${theme}`);
       await picture(`plan-long-${label}-${theme}`);
