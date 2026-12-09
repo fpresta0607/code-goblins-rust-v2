@@ -543,6 +543,7 @@ impl Application {
     }
 
     pub async fn tick(&self) -> Result<()> {
+        self.start_index_upkeep();
         let steps = [
             ("held permissions", self.hold_permissions().await),
             (
@@ -570,6 +571,15 @@ impl Application {
             .collect::<Vec<_>>();
         anyhow::ensure!(failures.is_empty(), "{}", failures.join("; "));
         Ok(())
+    }
+
+    fn start_index_upkeep(&self) {
+        let projects = self.projects.clone();
+        tokio::spawn(async move {
+            if let Err(error) = projects.run_index_upkeep().await {
+                eprintln!("index upkeep: {error:#}");
+            }
+        });
     }
 
     async fn hold_permissions(&self) -> Result<()> {

@@ -45,6 +45,15 @@ impl SecretValue {
         &self.0
     }
 
+    pub(crate) fn squeezed(&self) -> Option<Self> {
+        let kept: String = self
+            .0
+            .chars()
+            .filter(|c| !crate::context::is_spacing(*c))
+            .collect();
+        (!kept.is_empty()).then(|| Self(Zeroizing::new(kept)))
+    }
+
     pub(crate) fn set_in_environment(&self, command: &mut Command, name: &str) {
         command.env(name, self.0.as_str());
     }

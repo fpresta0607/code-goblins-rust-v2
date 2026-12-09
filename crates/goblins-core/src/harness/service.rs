@@ -361,6 +361,10 @@ impl ChatService {
         self.create_inner(request, ChatRole::Goblin).await
     }
 
+    pub(crate) fn environment(&self) -> Option<&Arc<EnvironmentService>> {
+        self.environment.get()
+    }
+
     /// Atomically register a new chat and the singleton CEO binding. A failed
     /// competing bind rolls back the chat record, not just its CEO assignment.
     pub async fn create_ceo(

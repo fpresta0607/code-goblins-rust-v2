@@ -359,6 +359,11 @@ impl Fixture {
     async fn tick(&self) {
         self.service.tick().await.unwrap();
         self.application.tick().await.unwrap();
+        self.application
+            .tasks
+            .finish_context_builds()
+            .await
+            .unwrap();
     }
 
     fn exit_terminal(&self, address: &str) {
@@ -1111,6 +1116,36 @@ async fn a_planned_node_names_the_kind_of_its_first_stage() {
     };
     assert_eq!(first_stage("plan"), "plan");
     assert_eq!(first_stage("more"), "implement");
+}
+
+#[tokio::test]
+async fn the_owner_removes_a_project_note_and_an_unknown_note_is_refused() {
+    let f = Fixture::new().await;
+    f.ok(
+        "POST",
+        "/v2/projects/project/context",
+        json!({"id":"rules","title":"Rules","body":"Run make check."}),
+    )
+    .await;
+
+    let (removed, reply) = f
+        .call("DELETE", "/v2/projects/project/context/rules", None)
+        .await;
+    let (unknown, refusal) = f
+        .call("DELETE", "/v2/projects/project/context/never-written", None)
+        .await;
+    let (_, left) = f.call("GET", "/v2/projects/project/context", None).await;
+
+    assert!(removed.is_success(), "{reply}");
+    assert_eq!(reply["removed"]["id"], "rules");
+    assert!(!unknown.is_success());
+    assert!(
+        refusal
+            .to_string()
+            .contains("there is no note never-written"),
+        "{refusal}"
+    );
+    assert_eq!(left["entries"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]

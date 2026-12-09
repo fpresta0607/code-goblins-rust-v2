@@ -1,12 +1,14 @@
 //! A per-chat MCP bridge. Its capability grants one project's tools, never the
 //! controller API. The descriptor is the only state a sandbox needs to mount.
 
+mod context_tools;
+
 use crate::{
     away::{Away, DecisionRequest, HoldRequest, ProposalRouting, Requester, RoutedKind},
     controller::{private_dir, write_json},
     mcp::{McpCallRequest, McpService},
     portfolio_queue::ProposalStatus,
-    projects::{ProjectService, WriteContext, validate_id},
+    projects::{ProjectService, validate_id},
     state::{Schema, StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
     tasks::{FollowUpRoute, NotRoutedReason, TaskService, WorktreeOwner},
@@ -937,43 +939,8 @@ impl BridgeService {
                         .await?,
                 )?)
             }
-            "goblins_context_search" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    query: String,
-                }
-                let a: Args = serde_json::from_value(args)?;
-                let (project, _) = self.notes_project(scope).await?;
-                Ok(json!({"entries":self.projects.search_context(Some(&project), &a.query).await?}))
-            }
-            "goblins_repository_search" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    query: String,
-                }
-                let a: Args = serde_json::from_value(args)?;
-                Ok(serde_json::to_value(
-                    self.projects
-                        .hybrid_repository_search(&scope.project_id, &a.query)
-                        .await?,
-                )?)
-            }
-            "goblins_context_list" => {
-                empty(args)?;
-                let (project, _) = self.notes_project(scope).await?;
-                Ok(json!({"entries":self.projects.context(&project).await?}))
-            }
-            "goblins_context_write" => {
-                ensure!(!scope.read_only, "review context is read-only");
-                let a: WriteContext = serde_json::from_value(args)?;
-                let (project, is_stage) = self.notes_project(scope).await?;
-                ensure!(
-                    !is_stage || a.id.starts_with("agent-"),
-                    "a task stage saves project notes under an ID that begins with agent-"
-                );
-                Ok(json!({"entry":self.projects.put_context(&project,a).await?}))
+            name if context_tools::CONTEXT_TOOLS.contains(&name) => {
+                self.context_tool(scope, name, args).await
             }
             "goblins_files" => {
                 #[derive(Deserialize)]
@@ -1324,25 +1291,43 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_context_search",
-            "Search this project's shared context. A task stage searches the notes of the project its task serves.",
+            "Search this project's shared notes. Each hit names the note by id, its title as a label, who wrote it, whether the owner pinned it and its size in bytes; read a note whole with goblins_context_get and note:<id>. A task stage searches the notes of the project its task serves.",
             json!({"query":string()}),
             vec!["query"],
         ),
         (
             "goblins_repository_search",
-            "Search the owner-enabled committed source index for this project. Combines exact keyword matches with authorized, current local-embedding Redis candidates when available; otherwise uses SQLite FTS. An absent or stale snapshot returns no hits. Uncommitted work is not included.",
+            "Search the committed source index of this project, or for a task stage of the project its task serves, at the stage's base commit. Each excerpt has a header with its path, lines and commit, and says whether keyword or semantic search found it; semantic search joins when local Redis and an embedding model run. An index built at another commit returns no code and says so. Uncommitted work is not included.",
             json!({"query":string()}),
             vec!["query"],
         ),
         (
+            "goblins_context_get",
+            "Read one context item whole by its id, such as note:agent-build or code:src/main.rs:10-42, as your context pack names it, including items the pack left out for its budget. A task stage reads the project its task serves at its base commit.",
+            json!({"id":string()}),
+            vec!["id"],
+        ),
+        (
+            "goblins_context_pack",
+            "Read your session's context pack again, for example after your context was compacted, or with query a pack of notes and code for that query. Every item carries a header the engine wrote with its source and author, and the pack ends with what was left out.",
+            json!({"query":string()}),
+            vec![],
+        ),
+        (
+            "goblins_context_remove",
+            "Assigned CEO only: remove a project note that a goblin wrote and the owner has not pinned, by its id, for example to make room when goblins have written the most notes the project holds.",
+            json!({"id":string()}),
+            vec!["id"],
+        ),
+        (
             "goblins_context_list",
-            "Read this project's shared context entries. A task stage reads the notes of the project its task serves, which the next session also starts from.",
+            "List this project's shared notes by id, title label, author, pin and size in bytes, without their text, which goblins_context_get reads, and as repository the notes committed under .goblins/notes/, which are read-only here. A task stage reads the notes of the project its task serves and the repository notes at its base commit, which the next session also starts from.",
             json!({}),
             vec![],
         ),
         (
             "goblins_context_write",
-            "Save project context. Updating an entry requires its current expected_updated_at_ms. A task stage saves to the notes of the project its task serves, only under an ID that begins with agent-.",
+            "Save project context. Updating an entry requires its current expected_updated_at_ms. The engine records you as the author; you cannot change a note the owner wrote. A task stage saves to the notes of the project its task serves, only under an ID that begins with agent-, and keeps one note per task, which later stages update. A project holds at most 64 notes; past that, merge into a note the refusal names.",
             json!({"id":string(),"title":string(),"body":string(),"expected_updated_at_ms":{"type":"integer"}}),
             vec!["id", "title", "body"],
         ),
