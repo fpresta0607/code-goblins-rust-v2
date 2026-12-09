@@ -847,7 +847,7 @@ async fn authentication_covers_bootstrap_mutations_and_read_only_data() {
             .to_vec(),
     )
     .unwrap();
-    assert!(html.contains("name=\"goblins-instance\" content=\"test-instance-token\""));
+    assert!(!html.contains("test-instance-token"));
     assert_eq!(
         f.call("GET", "/escape.txt", None).await.0,
         StatusCode::NOT_FOUND

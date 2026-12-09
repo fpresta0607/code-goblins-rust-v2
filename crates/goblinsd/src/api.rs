@@ -5,6 +5,7 @@ use crate::{
     control::{ApiResult, Control},
 };
 use anyhow::{Context, ensure};
+use aws_lc_rs::hmac;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -41,6 +42,7 @@ use std::{
 use uuid::Uuid;
 
 const LAUNCH_BODY_LIMIT: usize = 256;
+const ENGINE_PROOF_CONTEXT: &[u8] = b"goblins-engine-proof:";
 
 pub fn routes() -> Router<Control> {
     Router::new()
@@ -217,6 +219,10 @@ pub fn routes() -> Router<Control> {
         .route(
             "/v2/launch",
             post(launch).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
+        )
+        .route(
+            "/v2/engine-proof",
+            post(engine_proof).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
         )
         .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
@@ -1334,8 +1340,33 @@ fn ticket_digest(ticket: &str) -> String {
     ))
 }
 
-async fn launch_code(State(c): State<Control>) -> Json<Value> {
-    Json(json!({"code":c.app.launch_codes.mint().await}))
+async fn launch_code(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"code":c.app.launch_codes.mint().await?})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProofRequest {
+    nonce: String,
+}
+async fn engine_proof(
+    State(c): State<Control>,
+    Json(r): Json<ProofRequest>,
+) -> ApiResult<Json<Value>> {
+    if r.nonce.len() != 64
+        || !r
+            .nonce
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(anyhow::anyhow!(
+            "an engine proof needs a nonce of 64 lowercase hex characters"
+        )
+        .into());
+    }
+    let key = hmac::Key::new(hmac::HMAC_SHA256, c.connection.instance.as_bytes());
+    let proof = hmac::sign(&key, &[ENGINE_PROOF_CONTEXT, r.nonce.as_bytes()].concat());
+    Ok(Json(json!({"proof":hex::encode(proof.as_ref())})))
 }
 
 #[derive(Deserialize)]

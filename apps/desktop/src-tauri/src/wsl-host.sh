@@ -1,10 +1,10 @@
 # Runs inside the WSL distribution. The Windows shell sends this text to
 # /bin/sh on standard input, after one quoted assignment for each variable:
 # ACTION, ROOT_REL, STATE_REL and HERDR_VERSION always, RESOURCES, COMMIT and
-# ARCHIVE for install, RESOURCES, HERDR_ARCHIVE and HERDR_SHA256 for herdr.
+# ARCHIVE for install, RESOURCES, HERDR_ARCHIVE and HERDR_SHA256 for herdr, NONCE for open.
 # It answers with one key=value line per fact after a marker line. It reads
 # the address and process id from the controller's connection record and
-# never prints the instance token kept in the same file.
+# never prints the instance token kept in the same file, only its signature of NONCE.
 
 fail() {
   printf 'error=%s\n' "$(printf '%s' "$1" | tr '\n' ' ')"
@@ -86,10 +86,17 @@ print(int(value["active_jobs"]), int(value["queued_jobs"]))' 2>/dev/null); then
 open_home() {
   locate
   [ "$engine" = found ] || fail "the engine is not running"
+  proof=$(python3 -c 'import hashlib, hmac, json, sys
+token = json.load(open(sys.argv[1], "rb"))["instance"].encode()
+print(hmac.new(token, b"goblins-engine-proof:" + sys.argv[2].encode(), hashlib.sha256).hexdigest())' "$record" "$NONCE" 2>/dev/null </dev/null) ||
+    fail "the engine's record could not sign the shell's nonce"
   home=$(timeout 10 "$binary" --state-dir "$state" open --print 2>/dev/null </dev/null) ||
     fail "the engine gave no launch code"
   case "$home" in
-    "http://$address/#launch="*) echo "code=${home#*#launch=}" ;;
+    "http://$address/#launch="*)
+      echo "code=${home#*#launch=}"
+      echo "proof=$proof"
+      ;;
     *) fail "the engine gave no launch code" ;;
   esac
 }

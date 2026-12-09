@@ -232,10 +232,15 @@ fn main() {
                         }
                         return false;
                     }
-                    navigation
-                        .lock()
-                        .ok()
-                        .is_some_and(|origin| connection::allowed_navigation(url, origin.as_ref()))
+                    let Ok(origin) = navigation.lock() else {
+                        return false;
+                    };
+                    if connection::is_launch_again(url, origin.as_ref()) {
+                        drop(origin);
+                        refresh(&retry, false);
+                        return false;
+                    }
+                    connection::allowed_navigation(url, origin.as_ref())
                 })
                 .on_page_load(move |_, payload| {
                     if payload.event() == PageLoadEvent::Started

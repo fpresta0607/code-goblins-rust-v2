@@ -1,6 +1,8 @@
 import { Suspense, lazy, useSyncExternalStore } from "react";
 import { ArtPackProvider } from "./GoblinArt";
+import type { OwnerSession } from "./owner-session";
 import { ShellApp } from "./shell/app";
+import { SessionClosed } from "./shell/session-closed";
 
 const Gallery = lazy(() => import("./gallery/gallery").then((module) => ({ default: module.Gallery })));
 // The classic workspace keeps the panes the shell has not taken over yet.
@@ -12,7 +14,7 @@ function subscribeToHash(notify: () => void) {
 }
 
 /** The shell is the application. #legacy and #gallery are the two other pages. */
-export function AppRoot() {
+export function AppRoot({ session }: { session: OwnerSession }) {
   const hash = useSyncExternalStore(subscribeToHash, () => window.location.hash);
   if (hash === "#gallery") {
     return (
@@ -21,6 +23,7 @@ export function AppRoot() {
       </Suspense>
     );
   }
+  if (!session.isOpen) return <SessionClosed isShell={session.isShell} />;
   if (hash === "#legacy") {
     return (
       <Suspense fallback={null}>

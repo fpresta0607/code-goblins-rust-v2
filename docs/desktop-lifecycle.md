@@ -51,8 +51,11 @@ The controller is started from the Linux home directory, never from a mounted Wi
 Its state is in `~/.local/state/goblins-v2` and its output goes to the private `desktop-engine.log` there.
 The shell opens Home only after the controller answers on the Windows side of the forwarded loopback address, and says so when WSL does not forward it.
 The controller's instance token stays inside Ubuntu.
-The engine's own client authenticates there with the private connection record, and only the address and the counts of running and queued jobs reach Windows.
-The Windows side therefore confirms that a Goblins controller answers at that address, not which instance it is.
+The engine's own client authenticates there with the private connection record, and only the address, the counts of running and queued jobs, a single-use launch code and a signature reach Windows.
+Before it opens Home the shell sends a random nonce to the host script, which signs it inside Ubuntu with the token, and asks the program on the forwarded port to sign the same nonce; Home opens only when the two signatures match, so a program that took the port first is shown as a problem and never handed the code.
+Home opens with the launch code in the address fragment, and the page redeems it for the token, which stays in that page's session storage.
+On Linux and macOS the shell reads the record itself, checks the token against the engine and mints the code the same way.
+When the page has no session, Try again asks the shell for a new code.
 Closing the window or quitting leaves the engine running while it has a running or queued job.
 With no job, the shell stops an engine that was started from its own install folder, so that WSL can release its memory.
 It stops that engine with SIGTERM, never signals a Herdr-owned terminal, and never stops an engine started any other way.

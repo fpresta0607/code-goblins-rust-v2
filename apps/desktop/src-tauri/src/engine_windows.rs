@@ -215,6 +215,24 @@ fn reach(address: SocketAddr) -> Result<Url, Problem> {
     Url::parse(&format!("{origin}/")).map_err(|_| wsl::loopback_blocked())
 }
 
+fn proof_from_port(home: &Url, nonce: &str) -> Option<String> {
+    let origin = home.origin().ascii_serialization();
+    let response = connection::client()
+        .ok()?
+        .post(home.join("v2/engine-proof").ok()?)
+        .header("origin", &origin)
+        .header("content-type", "application/json")
+        .body(format!("{{\"nonce\":\"{nonce}\"}}"))
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let mut answer = Vec::new();
+    response.take(4096).read_to_end(&mut answer).ok()?;
+    let answer: serde_json::Value = serde_json::from_slice(&answer).ok()?;
+    answer["proof"].as_str().map(str::to_owned)
+}
+
 fn load(record: &Path) -> Progress {
     fs::read(record)
         .ok()
@@ -654,12 +672,14 @@ impl Engine {
     }
 
     fn open_home(&self, target: Target, home: Url) -> Result<Url, Problem> {
-        let launched = self
-            .host(&target, "open", &[], ANSWER)
-            .ok()
-            .and_then(|answers| wsl::launched(home, &answers));
+        let nonce = native_windows::nonce().ok_or_else(Problem::launch_refused)?;
+        let answers = self.host(&target, "open", &[("NONCE", &nonce)], ANSWER);
         *self.reached.lock().unwrap_or_else(PoisonError::into_inner) = Some(target);
-        launched.ok_or_else(Problem::launch_refused)
+        let answers = answers.map_err(|_| Problem::launch_refused())?;
+        if !wsl::is_engine(&answers, proof_from_port(&home, &nonce).as_deref()) {
+            return Err(wsl::port_taken());
+        }
+        wsl::launched(home, &answers).ok_or_else(Problem::launch_refused)
     }
 
     /// An idle engine would hold the WSL virtual machine and its memory for
@@ -709,8 +729,12 @@ mod live {
     fn engine() -> Engine {
         let resources = env::var_os("GOBLINS_DESKTOP_CHECK_RESOURCES")
             .expect("GOBLINS_DESKTOP_CHECK_RESOURCES names the scratch installer folder");
+        engine_with(PathBuf::from(resources))
+    }
+
+    fn engine_with(resources: PathBuf) -> Engine {
         Engine {
-            resources: PathBuf::from(resources),
+            resources,
             record: env::temp_dir().join("goblins-desktop-check-setup.json"),
             layout: CHECK,
             setup: Mutex::new(Setup::resume(Progress::default())),
@@ -847,5 +871,33 @@ mod live {
             .start_or_connect(&narrate(started), false)
             .expect("previous version starts");
         println!("{:>6} ms  answered at {url}", started.elapsed().as_millis());
+    }
+
+    fn open_running_engine() -> Result<Url, Problem> {
+        let engine = engine_with(PathBuf::new());
+        let target = ubuntu();
+        let EngineState::Running { address, .. } = engine.state(&target, ANSWER).expect("status")
+        else {
+            panic!("an engine running in the check state folder");
+        };
+        engine.open_home(target, reach(address)?)
+    }
+
+    #[test]
+    #[ignore = "needs an engine running in the check state folder inside Ubuntu"]
+    fn live_6_home_opens_with_a_code_once_the_port_signs_the_nonce() {
+        let url = open_running_engine().expect("Home opens");
+        let fragment = url.fragment().expect("a launch fragment");
+        assert!(fragment.starts_with("launch=") && fragment.ends_with("&shell"));
+        println!(
+            "opened {} with a launch code",
+            url.origin().ascii_serialization()
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a Windows program holding the port of an engine running in the check state folder"]
+    fn live_7_a_program_that_took_the_port_is_never_handed_a_code() {
+        assert_eq!(open_running_engine(), Err(wsl::port_taken()));
     }
 }
