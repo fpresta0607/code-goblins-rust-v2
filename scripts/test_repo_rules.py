@@ -29,6 +29,10 @@ PRODUCT_VERSION_FIELDS = (
     ("apps/web/package-lock.json", ("version",)),
     ("apps/web/package-lock.json", ("packages", "", "version")),
 )
+DESKTOP_SMOKE_SCRIPT = "scripts/native-desktop-smoke.sh"
+LINUX_SHELL_REASON_SOURCES = ("apps/desktop/src-tauri/src/status.rs", "apps/desktop/src-tauri/src/engine_unix.rs")
+WAITED_WINDOW_TITLE = re.compile(r"capture_window '([^']+)'")
+SHELL_PROBLEM_REASON = re.compile(r'(?:Self|Problem)::new\(\s*"[a-z-]+",\s*"([^"]+)"')
 CREDENTIAL_SHAPE = re.compile("|".join([
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
     r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
@@ -317,6 +321,16 @@ def version_disagreements(versions: dict[str, str | None]) -> list[str]:
     return [f"{field} = {json.dumps(value)}" for field, value in versions.items()]
 
 
+def shell_window_titles(sources: list[str]) -> list[str]:
+    return ["Code Goblins"] + [f"Code Goblins | {reason}"
+                               for source in sources for reason in SHELL_PROBLEM_REASON.findall(source)]
+
+
+def title_waits_the_shell_never_meets(script: str, titles: list[str]) -> list[str]:
+    return [pattern for pattern in WAITED_WINDOW_TITLE.findall(script)
+            if not any(re.search(pattern, title) for title in titles)]
+
+
 def ratchet_problems(rule, recorded, found, advice):
     problems = []
     for path in sorted(recorded.keys() | found.keys()):
@@ -525,6 +539,28 @@ class RepositoryRuleTests(unittest.TestCase):
             f"{field}, and every product version field must hold the same release version. "
             "Set them together, and regenerate the lock files with cargo and npm."
             for field in version_disagreements(product_versions(tracked_text()))])
+
+    def test_window_title_wait_matching(self):
+        status = 'Self::new(\n            "engine-exited",\n            "The engine stopped while it was starting",\n        )'
+        unix = 'Problem::new("herdr-missing", "Herdr Core 0.1.23 is not installed")'
+        titles = shell_window_titles([status, unix])
+        self.assertEqual(titles, ["Code Goblins",
+                                  "Code Goblins | The engine stopped while it was starting",
+                                  "Code Goblins | Herdr Core 0.1.23 is not installed"])
+        script = ("capture_window '^Code Goblins \\| Herdr Core [0-9.]+ is not installed$' \"$SCREENSHOT\"\n"
+                  "capture_window '^(Code Goblins|Goblins . Home)$' \"$CONNECTED\"\n"
+                  "capture_window '^Code Goblins.*[Dd]isconnected' \"$SCREENSHOT\"\n")
+        self.assertEqual(title_waits_the_shell_never_meets(script, titles), ["^Code Goblins.*[Dd]isconnected"])
+        self.assertEqual(title_waits_the_shell_never_meets("", titles), [])
+
+    def test_the_desktop_smoke_waits_only_for_titles_the_shell_shows(self):
+        texts = tracked_text()
+        titles = shell_window_titles([texts[path] for path in LINUX_SHELL_REASON_SOURCES])
+        self.assert_no_problems([
+            f"{DESKTOP_SMOKE_SCRIPT}: waits for a window title matching {pattern}, which the Linux shell never shows, "
+            "so the smoke would time out. Match a title that apps/desktop/src-tauri/src/main.rs builds from the reasons in "
+            + " and ".join(LINUX_SHELL_REASON_SOURCES) + "."
+            for pattern in title_waits_the_shell_never_meets(texts[DESKTOP_SMOKE_SCRIPT], titles)])
 
     def test_ratchet_reports_growth_new_files_and_unrecorded_falls(self):
         recorded = {"same.rs": 2, "grew.rs": 1, "fell.rs": 3, "gone.rs": 1}
