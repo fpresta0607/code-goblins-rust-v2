@@ -1030,6 +1030,7 @@ impl PortfolioQueue {
         let (proposal, recorded) = self
             .0
             .call(move |db, _| {
+                crate::away::require_readable(db)?;
                 let recorded: Option<(String, u32)> = db
                     .query_row(
                         "SELECT digest,revision FROM portfolio_proposal_revisions_v1 WHERE proposal_id=?1 AND operation_id=?2",
@@ -1094,7 +1095,18 @@ impl PortfolioQueue {
                     id: message_id,
                     text,
                 },
-                move |db| record_revision(db, &proposal_id, revision, &operation_id, &digest),
+                move |db| {
+                    crate::away::require_readable(db)?;
+                    record_revision(db, &proposal_id, revision, &operation_id, &digest)?;
+                    crate::away::record_act(
+                        db,
+                        &crate::away::Act::RevisedProposal {
+                            proposal_id,
+                            revision,
+                        },
+                        now_ms(),
+                    )
+                },
             )
             .await?;
         Ok(revising(revision))

@@ -1148,6 +1148,55 @@ async fn test_revise_queues_notes_once() {
 }
 
 #[tokio::test]
+async fn test_revise_takes_the_away_guard_and_leaves_an_act_as_resolve_does() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let (_, other) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"other-request","plan":questioned_plan("other")}),
+        )
+        .await;
+    let other = other["proposal_id"].as_str().unwrap().to_owned();
+
+    let (on, turned_on) = f.call("POST", "/v2/away/on", None).await;
+    let (revised, sent) = f.revise(&proposal, plan_notes("notes-1", 1)).await;
+    let (off, turned_off) = f.call("POST", "/v2/away/off", None).await;
+    let report = f.call("GET", "/v2/away/report", None).await.1;
+    rusqlite::Connection::open(f.root.path().join("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE away_switch_v1 SET stored='{\"state\":' WHERE singleton=1",
+            [],
+        )
+        .unwrap();
+    let (unreadable_revise, refused) = f.revise(&other, plan_notes("notes-2", 1)).await;
+    let (unreadable_approve, _) = f
+        .call(
+            "POST",
+            &format!("/v2/portfolio/proposals/{other}/approve"),
+            None,
+        )
+        .await;
+
+    assert!(on.is_success(), "{turned_on}");
+    assert_eq!(revised, StatusCode::OK, "{sent}");
+    assert!(off.is_success(), "{turned_off}");
+    let acts = report["report"]["done_through_owner_api"]
+        .as_array()
+        .unwrap();
+    assert!(
+        acts.iter().any(|act| act["kind"] == "revised_proposal"
+            && act["proposal_id"] == proposal.as_str()
+            && act["revision"] == 1),
+        "{report}"
+    );
+    assert!(!unreadable_revise.is_success(), "{refused}");
+    assert_eq!(unreadable_revise, unreadable_approve, "{refused}");
+    assert_eq!(f.queued_plan_notes().await.len(), 1);
+}
+
+#[tokio::test]
 async fn test_revise_refuses_stale_revision() {
     let f = Fixture::new().await;
     let proposal = f.propose_questioned().await;
