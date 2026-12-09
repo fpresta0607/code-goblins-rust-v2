@@ -18,7 +18,7 @@ const INSTALL_STEP: &str =
     "Install Bubblewrap (on Ubuntu: sudo apt install bubblewrap), then restart Goblins";
 const NAMESPACES_STEP: &str =
     "Allow unprivileged user namespaces, which Bubblewrap needs, then restart Goblins";
-const ENGINE_FOLDERS: [&str; 3] = ["agents", "bridges", "worktrees"];
+const ENGINE_FOLDERS: [&str; 4] = ["agents", "bridges", "gates", "worktrees"];
 const ACCOUNT: &str = "default";
 const SHIMS: &str = "/run/goblins";
 const OPENER: &str = "/run/goblins/xdg-open";
@@ -44,10 +44,11 @@ pub enum SandboxStatus {
 pub struct Sandbox {
     status: SandboxStatus,
     bwrap: Option<PathBuf>,
+    owner_home: PathBuf,
 }
 
 impl Sandbox {
-    pub async fn start(bwrap: &Path) -> Arc<Self> {
+    pub async fn start(bwrap: &Path, owner_home: PathBuf) -> Arc<Self> {
         let (status, bwrap) = if cfg!(target_os = "macos") {
             let reason = "Sessions on macOS are not sandboxed yet: agents run with your account's access to its files";
             (
@@ -72,11 +73,23 @@ impl Sandbox {
                 None,
             )
         };
-        Arc::new(Self { status, bwrap })
+        Arc::new(Self {
+            status,
+            bwrap,
+            owner_home,
+        })
     }
 
     pub fn status(&self) -> &SandboxStatus {
         &self.status
+    }
+
+    pub(super) fn owner_home(&self) -> &Path {
+        &self.owner_home
+    }
+
+    pub(super) fn is_contained(&self) -> bool {
+        !matches!(self.status, SandboxStatus::NotSandboxedYet { .. })
     }
 
     pub(super) fn program(&self) -> Result<PathBuf> {
@@ -251,11 +264,139 @@ pub(crate) struct AgentRun<'a> {
     pub environment: &'a BTreeMap<String, String>,
 }
 
+fn tool_arguments(args: &mut Vec<String>, tools: &ToolMounts, path_front: &[&str]) {
+    for folder in &tools.folders {
+        bind(args, folder, folder, false);
+    }
+    for hidden in &tools.hidden {
+        bind(args, Path::new("/dev/null"), hidden, false);
+    }
+    for (name, value) in &tools.variables {
+        args.extend([
+            "--setenv".into(),
+            name.clone(),
+            value.to_string_lossy().into_owned(),
+        ]);
+    }
+    let engine_path = std::env::var("PATH").unwrap_or_default();
+    let path = path_front
+        .iter()
+        .map(|front| front.to_string())
+        .chain(
+            tools
+                .bins
+                .iter()
+                .map(|bin| bin.to_string_lossy().into_owned()),
+        )
+        .chain(std::iter::once(engine_path))
+        .collect::<Vec<_>>()
+        .join(":");
+    args.extend(["--setenv".into(), "PATH".into(), path]);
+}
+
+fn bind_file(args: &mut Vec<String>, file: &Path, tools: &ToolMounts) {
+    let is_visible = ["/usr", "/bin"]
+        .iter()
+        .any(|system| file.starts_with(system))
+        || tools.folders.iter().any(|folder| file.starts_with(folder));
+    if !is_visible {
+        bind(args, file, file, false);
+    }
+}
+
+fn git_arguments(args: &mut Vec<String>, cwd: &Path) -> Result<()> {
+    let git = cwd.join(".git");
+    match std::fs::symlink_metadata(&git) {
+        Ok(found) if found.is_symlink() => Err(HarnessError::Invalid(
+            "a project whose .git is a link cannot run in the sandbox".into(),
+        )),
+        Ok(_) => {
+            bind(args, &git, &git, false);
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn project_records(
+    projects: &crate::projects::ProjectService,
+    state: &Path,
+    cwd: &Path,
+) -> Result<Vec<PathBuf>> {
+    admit_project(state, cwd)?;
+    if !cwd.starts_with(state.join("worktrees")) {
+        return Ok(Vec::new());
+    }
+    let repo = projects.repo(cwd).await?;
+    if !repo.is_managed_worktree() {
+        return Err(HarnessError::Invalid(
+            "a project inside the engine's worktrees folder must be one of its managed worktrees"
+                .into(),
+        ));
+    }
+    let inspected = tokio::task::spawn_blocking(move || crate::workspace::inspect(&repo))
+        .await
+        .map_err(|error| HarnessError::Other(error.into()))??;
+    Ok(vec![inspected.common_dir])
+}
+
+const SANDBOX_OWNED_VARIABLES: [&str; 4] = ["HOME", "PATH", "TMPDIR", "BROWSER"];
+
 impl Sandbox {
+    pub(crate) async fn gate_launch(
+        &self,
+        projects: &crate::projects::ProjectService,
+        state: &Path,
+        project_id: &str,
+        cwd: &Path,
+        argv: &[String],
+        tools: &ToolMounts,
+    ) -> Result<Vec<String>> {
+        if !self.is_contained() {
+            return Ok(argv.to_vec());
+        }
+        let program = self.program()?;
+        let state = state.canonicalize()?;
+        let readable = project_records(projects, &state, cwd).await?;
+        let home = state.join("gates").join(project_id).join("home");
+        crate::controller::private_dir(&home)?;
+        for path in readable.iter().chain(std::iter::once(&home)) {
+            admit_mount(&state, path, None)?;
+        }
+        let mut args = vec![program.to_string_lossy().into_owned()];
+        args.extend(base_arguments(SandboxNetwork::Shared));
+        args.push("--clearenv".into());
+        for name in crate::child_process::BASE_ENVIRONMENT {
+            let is_left_out = OWNER_VARIABLES.contains(&name)
+                || SANDBOX_OWNED_VARIABLES.contains(&name)
+                || name.to_ascii_uppercase().contains("PROXY");
+            if let (false, Ok(value)) = (is_left_out, std::env::var(name)) {
+                args.extend(["--setenv".into(), name.into(), value]);
+            }
+        }
+        bind(&mut args, cwd, cwd, true);
+        git_arguments(&mut args, cwd)?;
+        for path in &readable {
+            bind(&mut args, path, path, false);
+        }
+        bind(&mut args, &home, &home, true);
+        home_arguments(&mut args, &home);
+        tool_arguments(&mut args, tools, &[]);
+        args.extend([
+            "--chdir".into(),
+            cwd.to_string_lossy().into_owned(),
+            "--".into(),
+        ]);
+        args.extend(argv.iter().cloned());
+        Ok(args)
+    }
+
     pub(crate) fn agent_launch(
         &self,
         agents: &Path,
         opener: &Path,
+        tools: &ToolMounts,
         run: AgentRun,
     ) -> Result<SandboxedCommand> {
         let AgentRun {
@@ -282,10 +423,7 @@ impl Sandbox {
         inner_environment(&mut args, environment)?;
         bind(&mut args, version, version, false);
         bind(&mut args, &home, &home, true);
-        if !opener.starts_with("/usr") && !opener.starts_with("/bin") {
-            bind(&mut args, opener, opener, false);
-        }
-        let path = std::env::var("PATH").unwrap_or_default();
+        bind_file(&mut args, opener, tools);
         args.extend([
             "--bind".into(),
             links.to_string_lossy().into_owned(),
@@ -296,11 +434,9 @@ impl Sandbox {
             "--setenv".into(),
             "BROWSER".into(),
             OPENER.into(),
-            "--setenv".into(),
-            "PATH".into(),
-            format!("{SHIMS}:{path}"),
         ]);
         home_arguments(&mut args, &home);
+        tool_arguments(&mut args, tools, &[SHIMS]);
         args.extend([
             "--chdir".into(),
             home.to_string_lossy().into_owned(),
@@ -316,6 +452,7 @@ impl Sandbox {
         staging: &Path,
         npm: &Path,
         arguments: Vec<String>,
+        tools: &ToolMounts,
     ) -> Result<SandboxedCommand> {
         if matches!(self.status, SandboxStatus::NotSandboxedYet { .. }) {
             return Ok(SandboxedCommand::uncontained(
@@ -327,11 +464,10 @@ impl Sandbox {
         let executable = self.program()?;
         let mut args = base_arguments(SandboxNetwork::Shared);
         bind(&mut args, staging, staging, true);
-        if !npm.starts_with("/usr") && !npm.starts_with("/bin") {
-            bind(&mut args, npm, npm, false);
-        }
+        bind_file(&mut args, npm, tools);
         args.extend(["--dir".into(), INSTALL_HOME.into()]);
         home_arguments(&mut args, Path::new(INSTALL_HOME));
+        tool_arguments(&mut args, tools, &[]);
         args.extend([
             "--chdir".into(),
             staging.to_string_lossy().into_owned(),
@@ -414,16 +550,14 @@ pub(super) async fn contain(
     cwd: &Path,
     executable: &Path,
     options: &HarnessOptions,
+    tools: ToolMounts,
 ) -> Result<Containment> {
-    if options.sandbox.mode == SandboxMode::FullAccess
-        || matches!(sandbox.status(), SandboxStatus::NotSandboxedYet { .. })
-    {
+    if options.sandbox.mode == SandboxMode::FullAccess || !sandbox.is_contained() {
         return Ok(Containment::Uncontained);
     }
     let program = sandbox.program()?;
     let state = state.canonicalize()?;
-    admit_project(&state, cwd)?;
-    let mut readable = Vec::new();
+    let mut readable = project_records(projects, &state, cwd).await?;
     let mut home = None;
     let mut launching = None;
     let agents = state.join("agents");
@@ -460,19 +594,6 @@ pub(super) async fn contain(
             })?;
         readable.push(folder);
     }
-    if cwd.starts_with(state.join("worktrees")) {
-        let repo = projects.repo(cwd).await?;
-        if !repo.is_managed_worktree() {
-            return Err(HarnessError::Invalid(
-                "a project inside the engine's worktrees folder must be one of its managed worktrees"
-                    .into(),
-            ));
-        }
-        let inspected = tokio::task::spawn_blocking(move || crate::workspace::inspect(&repo))
-            .await
-            .map_err(|error| HarnessError::Other(error.into()))??;
-        readable.push(inspected.common_dir);
-    }
     for path in readable.iter().chain(&home) {
         admit_mount(&state, path, launching)?;
     }
@@ -480,6 +601,7 @@ pub(super) async fn contain(
         program,
         readable,
         home,
+        tools,
     })
 }
 
@@ -492,7 +614,7 @@ pub(super) fn prepare(
     provider_args: Vec<String>,
     readonly_generated: &[PathBuf],
 ) -> Result<SandboxedCommand> {
-    let (executable, readable, agent_home) = match &d.containment {
+    let (executable, readable, agent_home, tools) = match &d.containment {
         Containment::Uncontained => {
             return Ok(SandboxedCommand::uncontained(
                 &d.executable,
@@ -504,7 +626,8 @@ pub(super) fn prepare(
             program,
             readable,
             home,
-        } => (program.clone(), readable, home),
+            tools,
+        } => (program.clone(), readable, home, tools),
     };
     let policy = &d.options.sandbox;
     if policy.network == SandboxNetwork::Disabled && d.options.mcp_bridge.is_some() {
@@ -544,26 +667,15 @@ pub(super) fn prepare(
         &d.cwd,
         policy.mode == SandboxMode::ProjectWrite,
     );
-    let git = d.cwd.join(".git");
-    match std::fs::symlink_metadata(&git) {
-        Ok(found) if found.is_symlink() => {
-            return Err(HarnessError::Invalid(
-                "a project whose .git is a link cannot run in the sandbox".into(),
-            ));
-        }
-        Ok(_) => bind(&mut args, &git, &git, false),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    git_arguments(&mut args, &d.cwd)?;
+    tool_arguments(&mut args, tools, &[]);
     // Binary/config files are individual mounts; never bind the descriptor's
     // parent or the controller state just to make a program accessible.
     for file in std::iter::once(&d.executable)
         .chain(readonly_generated)
         .chain(d.options.mcp_bridge.iter().map(|m| &m.command))
     {
-        if !file.starts_with("/usr") && !file.starts_with("/bin") {
-            bind(&mut args, file, file, false);
-        }
+        bind_file(&mut args, file, tools);
     }
     if let Some(config) = &d.options.claude_mcp_config {
         bind(&mut args, config, config, false);

@@ -334,7 +334,8 @@ Whole-root and whole-home mounts are refused.
 The project's `.git` is read-only inside the sandbox, so a goblin cannot commit in a registered project directly; the engine commits for it in a managed worktree.
 Inside the sandbox `HOME` is the agent's own home, and the owner's `XDG_*` folders and session bus address are not passed on.
 An interactive takeover of a sandboxed chat runs the agent in its own terminal session: a full-screen agent reads Ctrl+C itself, but a line-mode Ctrl+C stops the sandbox and a window resize does not reach the agent.
-Verification gates are not run in the profile yet: a gate starts its command in the worktree with the owner's account.
+A verification gate runs in the same profile with the same tool stores: its worktree writable, the worktree's `.git` and the Git common folder read-only, and a home of its own under `gates/<project>/home` in the state folder for build caches.
+A gate starts from an empty environment plus the base list, without proxy settings, because its command is stored with the session.
 
 At start the engine runs the profile once on `/bin/true`.
 If Bubblewrap is missing, cannot create its namespaces, lives where your account could replace it, or a session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
@@ -344,7 +345,7 @@ On macOS the same field says that sessions there are not sandboxed yet: every se
 
 Probes, agent sign-ins and terminal logins run in the same profile, with the agent's own home as `HOME` and working folder and its version folder read-only.
 An npm install runs in the profile too, with only its staging folder writable and a throwaway `HOME`, so npm sees neither your `~/.npmrc` nor your npm cache.
-npm must therefore live under `/usr` or `/usr/local`; an npm under your home, such as one from nvm, cannot run there.
+npm must therefore live under `/usr`, `/usr/local` or a tool store such as `~/.nvm/versions`.
 An agent that opens a sign-in page calls `xdg-open` or `$BROWSER`, which inside the sandbox is `goblinsd internal-open-link`.
 It accepts only an https address to a public host and leaves it for your browser; any other address, such as `file:`, `http:`, `javascript:` or a loopback host, is refused and the agent sees the open fail.
 `GET /v2/agents/{id}/sign-in-link` returns the newest address the agent handed out since its last sign-in started, and Home does not show it yet.
@@ -357,9 +358,19 @@ Authenticate inside the Linux environment you intend to run; a Mac Keychain logi
 
 ### Toolchains under your home
 
-The owner's home is not visible in the sandbox, so a toolchain installed under it, such as `~/.rustup` with `~/.cargo/bin`, or an npm global prefix such as `~/.local`, cannot be run by an agent.
-Toolchains under `/usr` and `/usr/local` work, and `/etc/alternatives` is mounted so that `cc` resolves.
-A list of tool folders the owner chooses, mounted read-only, is not built yet.
+The owner's home is not visible in the sandbox; only the tool stores are, read-only, at the same paths, in every chat, probe, sign-in, install and gate.
+The list starts from `crates/goblins-core/catalog/tool-stores.json`: `~/.rustup` (as `RUSTUP_HOME`), `~/.cargo/bin`, `~/.nvm/versions`, `~/.volta`, `~/.local/share/fnm`, `~/.local/share/pnpm`, `/usr/local/go`, `~/go/bin`, `~/.local/share/uv/python` and `~/.pyenv`, each mounted only when it exists.
+Only the named folder is mounted, never its parent: `~/.cargo` stays out, so `~/.cargo/credentials.toml` is not visible, and `~/.local/bin` with your own scripts stays out.
+A global `npmrc` inside an nvm or fnm Node version is covered with an empty file.
+Each store's `bin` folders go first on `PATH` inside the sandbox, and its home variable, such as `RUSTUP_HOME`, points at the mounted folder.
+Writable caches stay in the agent's own home, because `HOME` is that home: `~/.cargo` there holds the registry and Git checkouts, `~/.npm` the npm cache.
+`GET /v2/tool-stores` lists the effective stores with their source and whether they exist.
+`POST /v2/tool-stores` with `{"path": "<folder>"}` adds a folder of your own, or brings back a catalog store you removed, and `POST /v2/tool-stores/remove` with the same body removes one.
+Both need the instance token, no agent bridge tool can call them, and while Away mode is on they are refused as steps only you take.
+A folder is refused when it is your home or holds it, holds or lies inside the state folder, or holds or lies inside a credentials location such as `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.npmrc` or `~/.cargo/credentials.toml`; a folder of your own named `bin` also goes on `PATH`.
+A catalog store that a link has turned into such a folder makes every launch fail with that reason until you remove it.
+nvm, pyenv and fnm choose a version per shell: the sandbox keeps the engine's own `PATH` after the stores, so the Node or Python version the engine was started with is the one a goblin gets, and the uv binary itself, usually in `~/.local/bin`, is not a store.
+Toolchains under `/usr` and `/usr/local` work as before, and `/etc/alternatives` is mounted so that `cc` resolves.
 
 The default sandbox network is `shared`, which allows model requests and the scoped local MCP bridge. It is a filesystem boundary, not a network firewall.
 With it a sandboxed agent still reaches every host abstract socket, such as an X11 display's or systemd's, every loopback service, the engine's port included, the local network and cloud metadata addresses.

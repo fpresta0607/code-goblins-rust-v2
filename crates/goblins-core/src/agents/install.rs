@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     controller::executable_path,
-    harness::Sandbox,
+    harness::{Sandbox, ToolMounts},
     integrations::{AgentManifest, DistributionChoice},
 };
 use sha2::{Digest, Sha256};
@@ -355,7 +355,7 @@ fn tool(program: &Path, cwd: &Path, purpose: &str) -> Result<PathBuf> {
 
 async fn package(
     config: &AgentConfig,
-    sandbox: &Sandbox,
+    (sandbox, tools): (&Sandbox, &ToolMounts),
     package: &str,
     version: &str,
     staging: &Path,
@@ -376,7 +376,7 @@ async fn package(
     ]
     .map(str::to_owned)
     .to_vec();
-    let launch = sandbox.install_launch(staging, &npm, arguments)?;
+    let launch = sandbox.install_launch(staging, &npm, arguments, tools)?;
     let mut command = super::async_agent_process(&launch.executable);
     command.args(launch.args).current_dir(staging);
     run(command, "npm install").await?;
@@ -573,7 +573,7 @@ pub(super) struct Fetched {
 /// Bring the planned files into `staging`, and stop by `deadline`.
 pub(super) async fn fetch(
     config: &AgentConfig,
-    sandbox: &Sandbox,
+    sandbox: (&Sandbox, &ToolMounts),
     plan: &Plan,
     version: &str,
     staging: &Path,

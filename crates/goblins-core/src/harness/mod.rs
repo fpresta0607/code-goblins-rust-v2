@@ -16,6 +16,8 @@ pub(crate) use sandbox::{AgentRun, LINK_OUTBOX, agent_home, upgrade_stored_sandb
 pub use sandbox::{Sandbox, SandboxStatus};
 mod service;
 mod steering;
+mod tool_stores;
+pub use tool_stores::{ToolStore, ToolStoreSource};
 mod types;
 mod wrapper;
 pub use service::ChatService;

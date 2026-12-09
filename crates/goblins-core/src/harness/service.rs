@@ -1,6 +1,6 @@
 use super::{
-    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, SandboxStatus, digest, goblin_names,
-    types::*, validate_id, wrapper,
+    MAX_DESCRIPTOR, MAX_EVENT_LINE, MAX_JOURNAL, Sandbox, SandboxStatus, ToolStore,
+    ToolStoreSource, digest, goblin_names, tool_stores, types::*, validate_id, wrapper,
 };
 use crate::{
     controller::{executable_path, private_dir, write_json},
@@ -88,7 +88,8 @@ impl ChatService {
             connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
             connection.execute_batch("DROP TABLE IF EXISTS full_access_grants_v1;
                 CREATE TABLE IF NOT EXISTS full_access_grants_v2(chat_id TEXT PRIMARY KEY,instance_id TEXT,cwd TEXT NOT NULL,granted_at_ms INTEGER NOT NULL,ends_at_ms INTEGER NOT NULL);
-                CREATE TRIGGER IF NOT EXISTS full_access_ends_with_its_chat AFTER DELETE ON harness_chats BEGIN DELETE FROM full_access_grants_v2 WHERE chat_id=OLD.id; END;")?;
+                CREATE TRIGGER IF NOT EXISTS full_access_ends_with_its_chat AFTER DELETE ON harness_chats BEGIN DELETE FROM full_access_grants_v2 WHERE chat_id=OLD.id; END;
+                CREATE TABLE IF NOT EXISTS tool_store_choices_v1(path TEXT PRIMARY KEY,added INTEGER NOT NULL CHECK(added IN (0,1)),at_ms INTEGER NOT NULL);")?;
             connection.execute_batch(goblin_names::NAMING_INDEXES)?;
             if version < SANDBOX_SCHEMA {
                 let tx = connection.transaction()?;
@@ -122,6 +123,105 @@ impl ChatService {
 
     pub fn sandbox(&self) -> &Sandbox {
         &self.sandbox
+    }
+
+    async fn tool_store_choices(&self) -> Result<tool_stores::OwnerChoices> {
+        Ok(self
+            .store
+            .call(|db, _| {
+                let mut statement = db.prepare("SELECT path,added FROM tool_store_choices_v1")?;
+                let choices = statement
+                    .query_map([], |row| {
+                        let added: bool = row.get(1)?;
+                        Ok((
+                            PathBuf::from(row.get::<_, String>(0)?),
+                            if added {
+                                tool_stores::OwnerChoice::Added
+                            } else {
+                                tool_stores::OwnerChoice::Removed
+                            },
+                        ))
+                    })?
+                    .collect::<std::result::Result<_, _>>()?;
+                Ok(choices)
+            })
+            .await?)
+    }
+
+    pub async fn tool_stores(&self) -> Result<Vec<ToolStore>> {
+        let choices = self.tool_store_choices().await?;
+        Ok(tool_stores::effective(self.sandbox.owner_home(), &choices))
+    }
+
+    pub async fn add_tool_store(&self, path: &Path) -> Result<Vec<ToolStore>> {
+        let state = self.sessions.state_dir.canonicalize()?;
+        tool_stores::admit(self.sandbox.owner_home(), &state, path)?;
+        let in_catalog = tool_stores::is_in_catalog(self.sandbox.owner_home(), path);
+        let path = path.to_string_lossy().into_owned();
+        self.store
+            .call(move |db, clock| {
+                if in_catalog {
+                    db.execute("DELETE FROM tool_store_choices_v1 WHERE path=?1", [path])?;
+                } else {
+                    db.execute(
+                        "INSERT OR REPLACE INTO tool_store_choices_v1(path,added,at_ms) VALUES(?1,1,?2)",
+                        params![path, clock.now_ms()],
+                    )?;
+                }
+                Ok(())
+            })
+            .await?;
+        self.tool_stores().await
+    }
+
+    pub async fn remove_tool_store(&self, path: &Path) -> Result<Vec<ToolStore>> {
+        let listed = self
+            .tool_stores()
+            .await?
+            .into_iter()
+            .find(|store| store.path == path)
+            .ok_or_else(|| HarnessError::NotFound(path.display().to_string()))?;
+        let path = path.to_string_lossy().into_owned();
+        self.store
+            .call(move |db, clock| {
+                match listed.source {
+                    ToolStoreSource::Catalog => db.execute(
+                        "INSERT OR REPLACE INTO tool_store_choices_v1(path,added,at_ms) VALUES(?1,0,?2)",
+                        params![path, clock.now_ms()],
+                    )?,
+                    ToolStoreSource::Owner => {
+                        db.execute("DELETE FROM tool_store_choices_v1 WHERE path=?1", [path])?
+                    }
+                };
+                Ok(())
+            })
+            .await?;
+        self.tool_stores().await
+    }
+
+    pub(crate) async fn tool_mounts(&self) -> Result<ToolMounts> {
+        let choices = self.tool_store_choices().await?;
+        let state = self.sessions.state_dir.canonicalize()?;
+        tool_stores::mounts(self.sandbox.owner_home(), &state, &choices)
+    }
+
+    pub(crate) async fn gate_launch(
+        &self,
+        project_id: &str,
+        cwd: &Path,
+        argv: &[String],
+    ) -> Result<Vec<String>> {
+        let tools = self.tool_mounts().await?;
+        self.sandbox
+            .gate_launch(
+                &self.projects,
+                &self.sessions.state_dir,
+                project_id,
+                cwd,
+                argv,
+                &tools,
+            )
+            .await
     }
 
     pub async fn grant_full_access(&self, chat_id: &str, cwd: &Path) -> Result<FullAccessGrant> {
@@ -476,6 +576,7 @@ impl ChatService {
             &chat.spec.cwd,
             &executable,
             &options,
+            self.tool_mounts().await?,
         )
         .await?;
         let delivered = match (chat.spec.kind, self.environment.get()) {
@@ -639,6 +740,7 @@ impl ChatService {
             &chat.spec.cwd,
             &chat.spec.executable,
             &chat.spec.options,
+            self.tool_mounts().await?,
         )
         .await?;
         let nonce = Uuid::new_v4().to_string();

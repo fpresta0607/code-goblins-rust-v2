@@ -310,6 +310,7 @@ impl AgentService {
         let contained = self.chats.sandbox().agent_launch(
             &self.directory,
             self.chats.wrapper_program(),
+            &self.chats.tool_mounts().await?,
             crate::harness::AgentRun {
                 agent: &agent_id,
                 version: &launch.directory,

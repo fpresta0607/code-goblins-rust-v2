@@ -1,7 +1,7 @@
 //! The application composition root. Runtime implementations, not client
 //! declarations, determine which integration capabilities can be routed.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use aws_lc_rs::{
     constant_time::verify_slices_are_equal,
     digest::{Digest, SHA256, digest},
@@ -336,7 +336,9 @@ impl Application {
         support.mcp_transports = BTreeSet::from([McpTransportKind::Stdio, McpTransportKind::Http]);
         support.browser_controls = BTreeSet::from([BrowserControlProtocol::Mcp]);
         catalog.set_runtime_support(support)?;
-        let sandbox = Sandbox::start(std::path::Path::new("bwrap")).await;
+        let owner_home = std::env::var_os("HOME")
+            .context("HOME is not set, so the engine cannot find your tool stores")?;
+        let sandbox = Sandbox::start(std::path::Path::new("bwrap"), owner_home.into()).await;
         let chats = ChatService::open(sessions.clone(), executable.clone(), sandbox).await?;
         let environment = EnvironmentService::open(
             sessions.store.clone(),
@@ -354,7 +356,7 @@ impl Application {
             agent_config,
         )
         .await?;
-        let gates = GateService::open(sessions.clone(), projects.clone()).await?;
+        let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone()).await?;
         let mcp =
             McpService::open(sessions.store.clone(), catalog.clone(), projects.clone()).await?;
         let bridge = BridgeService::open(

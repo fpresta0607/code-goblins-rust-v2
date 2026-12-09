@@ -193,11 +193,15 @@ impl Fixture {
         let chats = ChatService::open(
             sessions.clone(),
             "/bin/true".into(),
-            goblins_core::harness::Sandbox::start(std::path::Path::new("bwrap")).await,
+            goblins_core::harness::Sandbox::start(
+                std::path::Path::new("bwrap"),
+                root.path().join("owner-home"),
+            )
+            .await,
         )
         .await
         .unwrap();
-        let gates = GateService::open(sessions.clone(), projects.clone())
+        let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone())
             .await
             .unwrap();
         let tasks = TaskService::open(
@@ -272,7 +276,11 @@ impl Fixture {
         ChatService::open(
             self.sessions.clone(),
             "/bin/true".into(),
-            goblins_core::harness::Sandbox::start(std::path::Path::new("bwrap")).await,
+            goblins_core::harness::Sandbox::start(
+                std::path::Path::new("bwrap"),
+                self.root.path().join("owner-home"),
+            )
+            .await,
         )
         .await
         .unwrap()
@@ -3204,4 +3212,136 @@ async fn a_passed_gate_decides_again_on_the_real_diff_and_only_raises_the_tier()
             raise.reasons
         );
     }
+}
+
+impl Fixture {
+    async fn run_gate_as_herdr(
+        &self,
+        project_id: &str,
+        id: &str,
+        argv: &[&str],
+    ) -> (String, String) {
+        let mut request = self.request().gate;
+        request.id = id.into();
+        request.argv = argv.iter().map(|part| part.to_string()).collect();
+        let gate = self.gates.run(project_id, request).await.unwrap();
+        self.sessions.tick().await.unwrap();
+        let session = self.sessions.status(&gate.session_id).await.unwrap();
+        let address = session.address.unwrap();
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(self.root.path().join("terminals.json")).unwrap())
+                .unwrap();
+        let terminal = &terminals[&address];
+        let command: Vec<String> = serde_json::from_value(terminal["argv"].clone()).unwrap();
+        let ran = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .current_dir(terminal["cwd"].as_str().unwrap())
+            .output()
+            .unwrap();
+        self.finish_session(&address, ran.status.code().unwrap_or(-1));
+        self.sessions.tick().await.unwrap();
+        self.gates.tick().await.unwrap();
+        let status = self.gates.get(project_id, id).await.unwrap().status;
+        let printed = String::from_utf8_lossy(&ran.stdout).into_owned()
+            + &String::from_utf8_lossy(&ran.stderr);
+        (status, printed)
+    }
+
+    async fn checked_worktree(&self, id: &str) -> PathBuf {
+        let worktree = self
+            .projects
+            .create_worktree("source", id, "HEAD")
+            .await
+            .unwrap();
+        self.projects
+            .register(RegisterProject {
+                id: id.into(),
+                name: "Checked worktree".into(),
+                cwd: worktree.path.clone(),
+            })
+            .await
+            .unwrap();
+        worktree.path
+    }
+}
+
+#[tokio::test]
+async fn a_gate_runs_in_the_sandbox_and_reaches_neither_the_state_folder_nor_outside_its_worktree()
+{
+    let fixture = Fixture::new().await;
+    let worktree = fixture.checked_worktree("checked").await;
+    let state = fixture.root.path().join("state").canonicalize().unwrap();
+    let connection = state.join("connection.json");
+    fs::write(&connection, "stand-in-connection").unwrap();
+    let outside = fixture.root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let attack = format!(
+        "cat {}; cat {}/README.md; echo escaped > {}/escaped; echo escaped > {}/escaped; echo $CARGO_MANIFEST_DIR",
+        connection.display(),
+        fixture.source.display(),
+        outside.display(),
+        state.display()
+    );
+
+    let (status, printed) = fixture
+        .run_gate_as_herdr("checked", "attack", &["sh", "-c", &attack])
+        .await;
+
+    assert!(!printed.contains("stand-in-connection"), "{printed}");
+    assert!(!printed.contains("original"), "{printed}");
+    assert!(!outside.join("escaped").exists());
+    assert!(!state.join("escaped").exists());
+    assert!(!printed.contains(env!("CARGO_MANIFEST_DIR")), "{printed}");
+    assert_eq!(status, "passed", "{printed}");
+    assert!(worktree.is_dir());
+}
+
+#[tokio::test]
+async fn a_gate_builds_through_a_tool_store() {
+    let fixture = Fixture::new().await;
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let rustup = std::env::var("RUSTUP_HOME").map_or_else(|_| home.join(".rustup"), PathBuf::from);
+    let cargo = std::env::var("CARGO_HOME").map_or_else(|_| home.join(".cargo"), PathBuf::from);
+    let owner_home = fixture.root.path().join("owner-home");
+    fs::create_dir_all(owner_home.join(".cargo")).unwrap();
+    std::os::unix::fs::symlink(cargo.join("bin"), owner_home.join(".cargo/bin")).unwrap();
+    std::os::unix::fs::symlink(rustup, owner_home.join(".rustup")).unwrap();
+    fs::create_dir(fixture.source.join("src")).unwrap();
+    fs::write(
+        fixture.source.join("Cargo.toml"),
+        "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(fixture.source.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(fixture.source.join(".gitignore"), "/target\n/Cargo.lock\n").unwrap();
+    git(
+        &fixture.source,
+        &["add", "Cargo.toml", "src/main.rs", ".gitignore"],
+    );
+    git(
+        &fixture.source,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "tiny crate",
+        ],
+    );
+    let worktree = fixture.checked_worktree("built").await;
+
+    let (status, printed) = fixture
+        .run_gate_as_herdr(
+            "built",
+            "build",
+            &["cargo", "build", "--offline", "--quiet"],
+        )
+        .await;
+
+    assert_eq!(status, "passed", "{printed}");
+    assert!(worktree.join("target/debug/tiny").exists(), "{printed}");
 }

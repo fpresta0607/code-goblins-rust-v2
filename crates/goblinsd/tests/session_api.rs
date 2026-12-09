@@ -467,6 +467,78 @@ async fn full_access_is_granted_only_on_the_owners_route_never_through_a_bridge(
 }
 
 #[tokio::test]
+async fn tool_stores_change_only_on_the_owners_route_and_never_hold_the_home_or_the_state() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let path = f
+        .application
+        .bridge
+        .prepare(goblins_core::bridge::BridgeScope {
+            chat_id: "goblin".into(),
+            project_id: "project".into(),
+            server_ids: Default::default(),
+            browser_ids: Default::default(),
+            read_only: false,
+        })
+        .await
+        .unwrap();
+    let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let capability = descriptor["capability_token"].as_str().unwrap();
+    let by_capability = Request::builder()
+        .method("POST")
+        .uri("/v2/tool-stores")
+        .header("Host", "127.0.0.1:32123")
+        .header("Origin", "http://127.0.0.1:32123")
+        .header("Authorization", format!("Bearer {capability}"))
+        .header("Content-Type", "application/json")
+        .body(Body::from(json!({"path": f.project}).to_string()))
+        .unwrap();
+    let state = f.root.path().join("state").canonicalize().unwrap();
+    let home = std::env::var("HOME").unwrap();
+
+    let by_bridge = f.app.clone().oneshot(by_capability).await.unwrap();
+    let mut refused = Vec::new();
+    for folder in [
+        json!(state.join("agents")),
+        json!(state),
+        json!(home),
+        json!("/"),
+    ] {
+        refused.push(
+            f.call("POST", "/v2/tool-stores", Some(json!({"path": folder})))
+                .await,
+        );
+    }
+    let (added_status, added) = f
+        .call("POST", "/v2/tool-stores", Some(json!({"path": f.project})))
+        .await;
+    let (removed_status, removed) = f
+        .call(
+            "POST",
+            "/v2/tool-stores/remove",
+            Some(json!({"path": f.project})),
+        )
+        .await;
+
+    assert_eq!(by_bridge.status(), StatusCode::FORBIDDEN);
+    for (status, answer) in &refused {
+        assert_eq!(*status, StatusCode::BAD_REQUEST, "{answer}");
+    }
+    assert_eq!(added_status, StatusCode::OK, "{added}");
+    let owner_stores = |list: &Value| -> Vec<Value> {
+        list["tool_stores"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|store| store["source"] == "owner")
+            .map(|store| store["path"].clone())
+            .collect()
+    };
+    assert_eq!(owner_stores(&added), [json!(f.project)]);
+    assert_eq!(removed_status, StatusCode::OK, "{removed}");
+    assert!(owner_stores(&removed).is_empty());
+}
+#[tokio::test]
 async fn scoped_agent_endpoint_cannot_use_the_full_controller_token_or_mutate_other_projects() {
     let f = Fixture::new().await;
     f.register().await;
@@ -1861,7 +1933,11 @@ async fn message_queue_persists_edits_and_dispatches_once() {
     let reopened = goblins_core::harness::ChatService::open(
         f.service.clone(),
         std::env::current_exe().unwrap(),
-        goblins_core::harness::Sandbox::start(std::path::Path::new("bwrap")).await,
+        goblins_core::harness::Sandbox::start(
+            std::path::Path::new("bwrap"),
+            std::path::PathBuf::from("/nonexistent/owner-home"),
+        )
+        .await,
     )
     .await
     .unwrap();

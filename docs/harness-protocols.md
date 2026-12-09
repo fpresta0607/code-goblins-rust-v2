@@ -65,6 +65,8 @@ Inside, `HOME` is that home and the owner's `XDG_*` folders and session bus addr
 The project's `.git`, a folder or a worktree's pointer file, is mounted read-only in every mode, so an agent cannot plant a filter, pager or SSH command that the engine's own Git would run with the owner's account; a project whose `.git` is a link is refused.
 Whole-root and whole-home mounts are rejected, a project inside or around the state folder is refused apart from the engine's own worktrees, and nothing else of the state folder is mounted, its `secrets` folder included.
 Pi gets only its dedicated session storage directory.
+The owner's tool stores, listed in `catalog/tool-stores.json` and changed on the owner's routes, are mounted read-only at their own paths, with their `bin` folders first on `PATH` and their home variables pointing at them; `docs/operations.md` lists them.
+A verification gate is launched as Bubblewrap itself, with `--clearenv`, the base variables, the worktree writable, its `.git` and Git common folder read-only, the tool stores and a home under `gates/<project>/home`.
 
 The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. On macOS sessions are not sandboxed yet, and the engine's status says so.
 

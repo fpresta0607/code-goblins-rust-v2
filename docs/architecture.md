@@ -86,7 +86,7 @@ Admission uses memory, disk, CPU slots, concurrency, and sample freshness. CPU u
 Required systemd enforcement wraps the executable submitted to Herdr, not the `hc` transport client. Unique scope names derive from launch identities. Cleanup must be confirmed before a required reservation is released. An exited job and a retained cleanup reservation remain distinct.
 
 Every agent runs in Bubblewrap on Linux unless the owner granted its chat full access, and the engine checks at start that the profile runs.
-Probes, sign-ins, login terminals and npm installs run in the same profile, and a sign-in page leaves it only as an https address to a public host handed to the owner's browser.
+Probes, sign-ins, login terminals, npm installs and verification gates run in the same profile, with the owner's tool stores mounted read-only, and a sign-in page leaves it only as an https address to a public host handed to the owner's browser.
 It mounts only the project and what the engine's own records give for the agent, never a path a request names, with a private HOME. Required sandbox failure has no uncontained fallback. Network sharing needed by model APIs does not enforce a destination allowlist. macOS admission does not claim Linux enforcement.
 
 ## Web and terminal boundaries

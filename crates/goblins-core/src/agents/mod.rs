@@ -585,6 +585,7 @@ impl AgentService {
         let launch = self.chats.sandbox().agent_launch(
             &self.directory,
             self.chats.wrapper_program(),
+            &self.chats.tool_mounts().await?,
             crate::harness::AgentRun {
                 agent: &record.agent_id,
                 version: &record.directory,
@@ -930,9 +931,10 @@ impl AgentService {
         let staging = home.join(format!(".staging-{}", Uuid::new_v4()));
         private_dir(&staging)?;
         let deadline = tokio::time::Instant::now() + self.config.install_timeout;
+        let tools = self.chats.tool_mounts().await?;
         let fetched = install::fetch(
             &self.config,
-            self.chats.sandbox(),
+            (self.chats.sandbox(), &tools),
             &plan,
             &agent.version,
             &staging,

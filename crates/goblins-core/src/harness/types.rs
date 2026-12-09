@@ -143,8 +143,19 @@ pub(super) enum Containment {
         program: PathBuf,
         readable: Vec<PathBuf>,
         home: Option<PathBuf>,
+        #[serde(default)]
+        tools: ToolMounts,
     },
     Uncontained,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolMounts {
+    pub folders: Vec<PathBuf>,
+    pub hidden: Vec<PathBuf>,
+    pub bins: Vec<PathBuf>,
+    pub variables: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

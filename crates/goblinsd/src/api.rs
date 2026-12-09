@@ -65,6 +65,8 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agents/{id}/update", post(update_agent))
         .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
         .route("/v2/agents/{id}/sign-in-link", get(sign_in_link))
+        .route("/v2/tool-stores", get(tool_stores).post(add_tool_store))
+        .route("/v2/tool-stores/remove", post(remove_tool_store))
         .route("/v2/acp/permissions", get(acp_permissions))
         .route(
             "/v2/chats/{id}/turns/{turn}/permissions/{request}",
@@ -1057,6 +1059,38 @@ async fn create_chat(
     let request = c.app.resolve_chat(r).await?;
     Ok(Json(json!({"chat":c.app.chats.create(request).await?})))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolStoreRequest {
+    path: std::path::PathBuf,
+}
+
+async fn tool_stores(State(c): State<Control>) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"tool_stores": c.app.chats.tool_stores().await?}),
+    ))
+}
+
+async fn add_tool_store(
+    State(c): State<Control>,
+    Json(request): Json<ToolStoreRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Adding a tool store").await?;
+    Ok(Json(
+        json!({"tool_stores": c.app.chats.add_tool_store(&request.path).await?}),
+    ))
+}
+
+async fn remove_tool_store(
+    State(c): State<Control>,
+    Json(request): Json<ToolStoreRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Removing a tool store").await?;
+    Ok(Json(
+        json!({"tool_stores": c.app.chats.remove_tool_store(&request.path).await?}),
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FullAccessRequest {

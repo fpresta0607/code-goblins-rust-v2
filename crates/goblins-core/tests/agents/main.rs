@@ -248,7 +248,7 @@ impl Fixture {
         let chats = ChatService::open(
             sessions.clone(),
             tools.join("npm"),
-            Sandbox::start(Path::new("bwrap")).await,
+            Sandbox::start(Path::new("bwrap"), root.path().join("owner-home")).await,
         )
         .await
         .unwrap();
@@ -395,7 +395,7 @@ impl Fixture {
         let chats = ChatService::open(
             self.sessions.clone(),
             self.path("tools/npm"),
-            Sandbox::start(&refusing).await,
+            Sandbox::start(&refusing, self.path("owner-home")).await,
         )
         .await
         .unwrap();

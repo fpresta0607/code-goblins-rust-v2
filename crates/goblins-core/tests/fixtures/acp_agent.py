@@ -61,6 +61,10 @@ if mode.startswith('agent-'):
                 found[path] = 'written'
             except OSError as error:
                 found[path] = error.strerror
+        for command in targets.get('run', []):
+            import subprocess
+            done = subprocess.run(command, capture_output=True, text=True)
+            found[' '.join(command)] = {'code': done.returncode, 'out': done.stdout[-400:], 'err': done.stderr[-400:]}
         for path, text in targets.get('append', {}).items():
             try:
                 with open(path, 'a') as target:

@@ -265,7 +265,11 @@ async fn services(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::Ar
     let chats = ChatService::open(
         sessions.clone(),
         executables().0,
-        goblins_core::harness::Sandbox::start(Path::new("bwrap")).await,
+        goblins_core::harness::Sandbox::start(
+            Path::new("bwrap"),
+            std::path::PathBuf::from("/nonexistent/owner-home"),
+        )
+        .await,
     )
     .await
     .unwrap();
@@ -1005,7 +1009,11 @@ async fn a_chat_saved_with_caller_mounts_or_no_sandbox_opens_sandboxed_without_t
     let reopened = ChatService::open(
         sessions.clone(),
         executables().0,
-        goblins_core::harness::Sandbox::start(Path::new("bwrap")).await,
+        goblins_core::harness::Sandbox::start(
+            Path::new("bwrap"),
+            std::path::PathBuf::from("/nonexistent/owner-home"),
+        )
+        .await,
     )
     .await
     .unwrap();

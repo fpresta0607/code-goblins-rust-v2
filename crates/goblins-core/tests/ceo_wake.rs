@@ -129,11 +129,15 @@ impl Fixture {
         let chats = ChatService::open(
             sessions.clone(),
             "/bin/true".into(),
-            goblins_core::harness::Sandbox::start(std::path::Path::new("bwrap")).await,
+            goblins_core::harness::Sandbox::start(
+                std::path::Path::new("bwrap"),
+                std::path::PathBuf::from("/nonexistent/owner-home"),
+            )
+            .await,
         )
         .await
         .unwrap();
-        let gates = GateService::open(sessions.clone(), projects.clone())
+        let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone())
             .await
             .unwrap();
         let tasks = TaskService::open(
