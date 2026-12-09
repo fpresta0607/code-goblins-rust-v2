@@ -37,6 +37,7 @@ const heroField = page.getByRole("textbox", { name: "Tell the CEO what to build"
 const modeButton = (name) => page.getByRole("button", { name, exact: true });
 const awayRow = (name) => crew.getByRole("button", { name, exact: true });
 const report = page.getByRole("group", { name: "While you were away", exact: true });
+const heading = page.getByRole("heading", { name: "What are we building?", exact: true });
 const posts = (route) => requests.filter((request) => request.path === route);
 
 const setTheme = (theme) => page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
@@ -62,6 +63,15 @@ function overflowingComposer() {
     .map(({ button }) => (button.getAttribute("aria-label") ?? button.textContent ?? "").trim());
 }
 
+function wrappedModeWord() {
+  const button = document.querySelector("[data-mode] button[title='Shift Tab']");
+  if (!button) return [];
+  const words = document.createRange();
+  words.selectNodeContents(button);
+  const lines = new Set([...words.getClientRects()].filter((box) => box.width > 0).map((box) => Math.round(box.top)));
+  return lines.size > 1 ? [button.textContent.trim()] : [];
+}
+
 function smallTargets() {
   return [...document.querySelectorAll(".ui button")]
     .map((button) => ({ button, box: button.getBoundingClientRect() }))
@@ -69,7 +79,7 @@ function smallTargets() {
     .map(({ button, box }) => `${(button.getAttribute("aria-label") ?? button.textContent ?? "").trim().slice(0, 30)} ${Math.round(box.width)}x${Math.round(box.height)}`);
 }
 
-async function review(name, shown) {
+async function review(name, shown, inView = []) {
   await page.mouse.move(0, 0);
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
@@ -78,12 +88,14 @@ async function review(name, shown) {
       await page.setViewportSize(viewport);
       await expect(crew).toHaveCount(label === "phone" ? 0 : 1);
       await expect(shown, `${where}: shown`).toBeVisible();
-      await shown.scrollIntoViewIfNeeded();
+      if (inView.length === 0) await shown.scrollIntoViewIfNeeded();
+      for (const kept of inView) await expect(kept, `${where}: kept in view`).toBeInViewport();
       await settle();
       for (const [rule, offenders] of Object.entries(await page.evaluate(inspectUi))) assert.deepEqual(offenders, [], `${where}: ${rule}`);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${where}: no sideways scroll`);
       assert.deepEqual(await page.evaluate(outsideViewport), [], `${where}: every control is on screen`);
       assert.deepEqual(await page.evaluate(overflowingComposer), [], `${where}: the composer holds its controls`);
+      assert.deepEqual(await page.evaluate(wrappedModeWord), [], `${where}: the mode word fits on one line`);
       if (label === "phone") assert.deepEqual(await page.evaluate(smallTargets), [], `${where}: touch targets are 44px`);
       if (output) {
         await mkdir(output, { recursive: true });
@@ -129,6 +141,7 @@ try {
   await expect(modeButton("Mode: Away is saving its report")).toBeDisabled();
   await expect(awayRow("Saving report")).toBeDisabled();
   await expect(composer).toHaveAttribute("data-mode", "saving");
+  await expect(page.getByRole("status").filter({ hasText: "Away is saving its report" })).toBeVisible();
   await heroField.focus();
   await page.keyboard.press("Shift+Tab");
   await expect(heroField).toBeFocused();
@@ -148,13 +161,14 @@ try {
   await review("away-report", report);
 
   await report.getByRole("button", { name: "Full report", exact: true }).click();
-  await expect(report.getByRole("button", { name: "Full report", exact: true })).toHaveAttribute("aria-expanded", "true");
+  await expect(report.getByRole("button", { name: "Summary", exact: true })).toHaveAttribute("aria-expanded", "true");
+  await expect(report.getByRole("button", { name: "Full report", exact: true })).toHaveCount(0);
   for (const group of ["Finished", "Decided", "Needs you", "Under way", "Spent"]) await expect(report.getByRole("group", { name: group, exact: true })).toBeVisible();
   await expect(report.getByRole("group", { name: "Spent", exact: true })).toContainText("Not reported");
   assert.equal(await report.getByText(/\$|0 spent/).count(), 0, "what was spent reads as not reported, never as zero");
   await expect(report.getByText("Chose v2, for you", { exact: true })).toBeVisible();
   await expect(report.getByText("Chose retry twice, for a goblin", { exact: true })).toBeVisible();
-  await review("away-full-report", report);
+  await review("away-full-report", report, [heading, composer]);
 
   await report.getByRole("button", { name: "Change: Which schema?", exact: true }).click();
   const changeField = report.getByRole("textbox", { name: "Your change", exact: true });
@@ -175,7 +189,15 @@ try {
   assert.equal(posts("/v2/away/decisions/5/change").length, 1, "a refused change is sent once and not repeated");
   await report.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(report.getByRole("button", { name: "Change: Retry the flaky checkout test?", exact: true })).toBeFocused();
-  await review("away-changed", report);
+  await review("away-changed", report, [heading, composer]);
+
+  await page.reload();
+  await report.getByRole("button", { name: "Full report", exact: true }).click();
+  await expect(report.getByText("Changed: Use v1 instead", { exact: true })).toBeVisible();
+  await expect(report.getByText("Changed: Quarantine it", { exact: true })).toBeVisible();
+  await expect(report.getByRole("button", { name: /^Change: / })).toHaveCount(0);
+  await report.getByRole("button", { name: "Summary", exact: true }).click();
+  await expect(report.getByRole("button", { name: "Full report", exact: true })).toHaveAttribute("aria-expanded", "false");
 
   await report.getByRole("button", { name: "Got it", exact: true }).click();
   await expect(report).toHaveCount(0);
@@ -188,7 +210,8 @@ try {
   fixture.away.openStretch = awayStretch("away-9", Date.now() - AWAY_FOR_MS);
   fixture.away.switch = { state: "unreadable", reason: "its stored record is not a known switch state" };
   await modeButton("Mode: Ask first. Shift Tab switches").click();
-  await page.getByText(/^Away's switch cannot be read/).waitFor();
+  await page.getByRole("alert").filter({ hasText: "Away cannot be read, so nothing is decided or landed until you reset it" }).waitFor();
+  await expect(page.getByText(/the owner resets it|his own app/)).toHaveCount(0);
   assert.equal(posts("/v2/away/on").length, 2, "a refused switch is sent once and not repeated");
   await expect(modeButton("Away cannot be read: reset Away")).toBeEnabled();
   await expect(awayRow("Reset Away")).toBeEnabled();

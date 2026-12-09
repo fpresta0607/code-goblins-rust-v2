@@ -1156,7 +1156,8 @@ export function createFixtureController() {
             await route.fulfill({ status: 404, json: { error: "no return report is saved" } });
             return;
           }
-          value = { report };
+          const withChange = (decided) => ({ ...decided, changed_to: fixture.away.changes.get(decided.seq)?.text ?? null });
+          value = { report: { ...report, decided_for_owner: report.decided_for_owner.map(withChange), decided_for_goblins: report.decided_for_goblins.map(withChange) } };
         } else if (parts[2] === "away" && parts[3] === "decisions" && parts[5] === "change" && parts.length === 6 && method === "POST") {
           assert.deepEqual(Object.keys(body), ["text"], "a change carries its text alone");
           const seq = Number(parts[4]);

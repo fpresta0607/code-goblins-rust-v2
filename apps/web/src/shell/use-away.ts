@@ -4,11 +4,9 @@ import type { DecisionChanges } from "../ui/cards/away-report";
 import { useLoadable } from "../ui/use-loadable";
 import { useOperationPress } from "../use-operation-press";
 import { usePolled } from "../use-polled";
-import { awayMode, isSilencing, persistSeenReport, readSeenReport, shownReportId, switchPress, type AwayPress } from "./away-model";
+import { awayMode, awayNotice, isSilencing, persistSeenReport, readSeenReport, shownReportId, switchPress, type AwayPress } from "./away-model";
 import { PREFERENCES } from "./preferences";
 import { POLL_INTERVAL_MS } from "./use-shell-data";
-
-const UNREADABLE_LINE = "Away cannot be read";
 
 export function useAway(token: string) {
   const client = useMemo(() => createSettingsClient(token), [token]);
@@ -51,7 +49,8 @@ export function useAway(token: string) {
   return {
     mode,
     isSilencing: isSilencing(mode),
-    problem: (operation.failure?.scope === "switch" ? operation.failure.message : "") || (mode === "unreadable" ? UNREADABLE_LINE : "") || status.error,
+    notice: awayNotice(mode),
+    problem: mode === "unreadable" ? "" : (operation.failure?.scope === "switch" ? operation.failure.message : "") || status.error,
     switchMode: press === null ? undefined : () => flip(press),
     turnOn: () => flip("on"),
     report: reportId === null ? null : report.state,

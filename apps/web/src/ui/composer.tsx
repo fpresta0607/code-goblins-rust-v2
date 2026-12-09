@@ -247,14 +247,17 @@ export function Composer({
     >
       {menuPanel}
       {field}
-      <div className="flex items-center gap-2">
-        <IconButton isLarge isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
-        <ModeButton isLarge mode={mode} onClick={onModeSwitch} />
-        <span className="flex-1" />
-        <IconButton isLarge isStrong icon="mic" label="Dictate" disabled={!onDictate} onClick={onDictate} />
-        <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
-          {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
-        </Keycap>
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2">
+          <IconButton isLarge isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
+          <ModeButton isLarge mode={mode} onClick={onModeSwitch} />
+        </span>
+        <span className="flex flex-none items-center gap-2">
+          <IconButton isLarge isStrong icon="mic" label="Dictate" disabled={!onDictate} onClick={onDictate} />
+          <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
+            {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
+          </Keycap>
+        </span>
       </div>
     </div>
   );

@@ -4,7 +4,7 @@ import { StateLine } from "../state-line";
 import { TextButton } from "../text-button";
 import { NoteField } from "./note-field";
 
-export type DecisionLine = { seq: number; question: string; detail: string; options: readonly string[]; evidence: string };
+export type DecisionLine = { seq: number; question: string; detail: string; options: readonly string[]; evidence: string; changedTo: string | null };
 
 type DecisionRowProps = {
   decision: DecisionLine;

@@ -52,6 +52,7 @@ export function HomeComposer({ session, slash, mention, blocker, connectionError
           onStop={session.canStop ? session.stop : undefined}
           onDismiss={isTourShown(tour) ? () => moveTour("leave") : undefined}
         />
+        {away.notice && <StatusLine tone={away.notice.tone} text={away.notice.text} />}
         {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} />}
         {failure && <StatusLine tone="danger" text={failure} />}
       </div>

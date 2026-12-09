@@ -72,9 +72,9 @@ export const AWAY_FINISHED: readonly ReportLine[] = [
 ];
 
 export const AWAY_DECISIONS: readonly DecisionLine[] = [
-  { seq: 4, question: "Which schema should the export use?", detail: "Chose v2, for you", options: ["v1", "v2"], evidence: "v2 keeps the old readers working." },
-  { seq: 5, question: "Retry the flaky checkout test?", detail: "Chose retry twice, for Login tests", options: ["retry twice", "quarantine"], evidence: "It failed 1 run in 12." },
-  { seq: 6, question: "Keep the old export endpoint?", detail: "Chose keep it, for you", options: ["keep it", "remove it"], evidence: "Two clients still call it." },
+  { seq: 4, question: "Which schema should the export use?", detail: "Chose v2, for you", options: ["v1", "v2"], evidence: "v2 keeps the old readers working.", changedTo: null },
+  { seq: 5, question: "Retry the flaky checkout test?", detail: "Chose retry twice, for Login tests", options: ["retry twice", "quarantine"], evidence: "It failed 1 run in 12.", changedTo: null },
+  { seq: 6, question: "Keep the old export endpoint?", detail: "Chose keep it, for you", options: ["keep it", "remove it"], evidence: "Two clients still call it.", changedTo: null },
 ];
 
 export const AWAY_ACTS: readonly ReportLine[] = [{ id: "merge", icon: "merge", title: "Merge started", detail: "Atlas, in your name" }];

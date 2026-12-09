@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { AwayReport, AwayStatus } from "../settings-api.ts";
 import type { ComposerMode } from "../ui/composer-mode.ts";
-import { awayMode, formatStretch, isSilencing, persistSeenReport, readSeenReport, reportView, SEEN_REPORT_KEY, shownReportId, switchPress } from "./away-model.ts";
+import { awayMode, awayNotice, formatStretch, isSilencing, persistSeenReport, readSeenReport, reportView, SEEN_REPORT_KEY, shownReportId, switchPress, type AwayNotice } from "./away-model.ts";
 
 const status = (state: AwayStatus["switch"]["state"], lastReport: string | null = null): AwayStatus => ({ switch: { state }, last_report: lastReport });
 
@@ -19,6 +19,22 @@ const MODE_CASES: readonly (readonly [string, AwayStatus | null, string, Compose
 for (const [name, read, error, expected] of MODE_CASES) {
   test(`awayMode shows ${name} as ${expected}`, () => {
     assert.equal(awayMode(read, error), expected);
+  });
+}
+
+const NOTICE_CASES: readonly (readonly [ComposerMode, AwayNotice | null])[] = [
+  ["checking", null],
+  ["ask", null],
+  ["away", null],
+  ["saving", { text: "Away is saving its report", tone: "muted" }],
+  ["unreadable", { text: "Away cannot be read, so nothing is decided or landed until you reset it", tone: "danger" }],
+  ["unknown", null],
+];
+
+for (const [mode, notice] of NOTICE_CASES) {
+  test(`the ${mode} mode ${notice ? "tells the owner in his own words" : "adds no line"}`, () => {
+    assert.deepEqual(awayNotice(mode), notice);
+    if (notice) assert.doesNotMatch(notice.text, /owner|his /);
   });
 }
 
@@ -79,8 +95,9 @@ test("the report seen last is kept under its own key", () => {
   assert.deepEqual([...stored.keys()], [SEEN_REPORT_KEY]);
 });
 
-const decision = (seq: number, subject: "choice" | "goblin_question" | "proposal", decided: string, taskId: string | null) => ({
+const decision = (seq: number, subject: "choice" | "goblin_question" | "proposal", decided: string, taskId: string | null, changedTo?: string | null) => ({
   seq,
+  ...(changedTo === undefined ? {} : { changed_to: changedTo }),
   record: { outcome: "decided" as const, question: `Question ${seq}?`, options: ["v1", "v2", "approve", "decline"], decided, evidence: `Evidence ${seq}.`, subject: { kind: subject }, task_id: taskId },
 });
 
@@ -92,8 +109,8 @@ const REPORT: AwayReport = {
     { task_id: "login-fix", title: "Login timeout fix", project_id: "atlas", state: "ready" },
     { task_id: "old-export", title: "Old export", project_id: "studio", state: "cancelled" },
   ],
-  decided_for_owner: [decision(4, "choice", "v2", null), decision(6, "proposal", "approve", null)],
-  decided_for_goblins: [decision(5, "goblin_question", "v1", "login-fix"), decision(7, "goblin_question", "v1", "gone")],
+  decided_for_owner: [decision(4, "choice", "v2", null), decision(6, "proposal", "approve", null, "Hold the plan until Monday")],
+  decided_for_goblins: [decision(5, "goblin_question", "v1", "login-fix", null), decision(7, "goblin_question", "v1", "gone")],
   done_through_owner_api: [
     { kind: "answered_question", project_id: "atlas" },
     { kind: "resolved_proposal", decision: "declined" },
@@ -141,6 +158,16 @@ test("each decision says what was chosen and for whom, and carries what was weig
       [5, "Question 5?", "Chose v1, for Login timeout fix"],
       [7, "Question 7?", "Chose v1, for a goblin"],
     ],
+  );
+  assert.deepEqual(
+    decisions.map((line) => [line.seq, line.changedTo]),
+    [
+      [4, null],
+      [6, "Hold the plan until Monday"],
+      [5, null],
+      [7, null],
+    ],
+    "a decision the engine reports as changed carries what it was changed to",
   );
   assert.deepEqual(decisions[0].options, ["v1", "v2", "approve", "decline"]);
   assert.equal(decisions[0].evidence, "Evidence 4.");

@@ -39,7 +39,7 @@ export function AwayReport({ problems, finished, decisions, acts, needsYou, unde
               <DecisionRow
                 key={decision.seq}
                 decision={decision}
-                changed={changes.changed.get(decision.seq)}
+                changed={changes.changed.get(decision.seq) ?? decision.changedTo ?? undefined}
                 isBusy={changes.isBusy}
                 failure={changes.failure?.seq === decision.seq ? changes.failure.message : ""}
                 onChange={(text) => changes.onChange(decision.seq, text)}

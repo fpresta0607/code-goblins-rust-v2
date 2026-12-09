@@ -10,6 +10,8 @@ import type { PreferenceStorage } from "./preferences.ts";
 
 export type AwayPress = "on" | "off";
 
+export type AwayNotice = { text: string; tone: "muted" | "danger" };
+
 export type ReportNames = { project: (projectId: string) => string; quest: (taskId: string) => string | null };
 
 export type ReportView = {
@@ -42,6 +44,11 @@ const REASON_WORDS: Readonly<Record<OwnersReason, string>> = {
   deletes_data_without_verified_backup: "deletes data with no tested backup",
 };
 
+const NOTICES: Readonly<Partial<Record<ComposerMode, AwayNotice>>> = {
+  saving: { text: "Away is saving its report", tone: "muted" },
+  unreadable: { text: "Away cannot be read, so nothing is decided or landed until you reset it", tone: "danger" },
+};
+
 const FINISHED_WORDS: Readonly<Record<string, string>> = { ready: "done", cancelled: "cancelled" };
 
 export function awayMode(status: AwayStatus | null, readError: string): ComposerMode {
@@ -51,6 +58,10 @@ export function awayMode(status: AwayStatus | null, readError: string): Composer
 
 export function switchPress(mode: ComposerMode): AwayPress | null {
   return PRESS_OF_MODE[mode] ?? null;
+}
+
+export function awayNotice(mode: ComposerMode): AwayNotice | null {
+  return NOTICES[mode] ?? null;
 }
 
 export function isSilencing(mode: ComposerMode): boolean {
@@ -86,9 +97,9 @@ function taskLine(task: AwayTask, names: ReportNames, stateWord: string): Omit<R
   return { id: task.task_id, title: task.title || task.task_id, detail: `${names.project(task.project_id)}, ${stateWord}` };
 }
 
-function decisionLine({ seq, record }: AwayDecision, forWhom: string): DecisionLine {
+function decisionLine({ seq, record, changed_to: changedTo }: AwayDecision, forWhom: string): DecisionLine {
   const chose = record.subject.kind === "proposal" ? (record.decided === "approve" ? "Approved" : "Declined") : `Chose ${record.decided}`;
-  return { seq, question: record.question, detail: `${chose}, for ${forWhom}`, options: record.options, evidence: record.evidence };
+  return { seq, question: record.question, detail: `${chose}, for ${forWhom}`, options: record.options, evidence: record.evidence, changedTo: changedTo ?? null };
 }
 
 function actLine(act: AwayAct, index: number, names: ReportNames): ReportLine {

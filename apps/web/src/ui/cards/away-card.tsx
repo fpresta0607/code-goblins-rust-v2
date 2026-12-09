@@ -22,10 +22,16 @@ export function AwayCard({ duration, stats, facts, isReportOpen, children, onFul
     <DialogueFrame role="group" aria-label="While you were away" data-feature={feature} className="w-setup max-w-full">
       <CardHeader persona="ceo" title="While you were away" meta={duration} />
       <StatGroup stats={stats} />
-      {isReportOpen ? <div id={reportId}>{children}</div> : <FactList facts={facts} />}
+      {isReportOpen ? (
+        <div id={reportId} role="region" aria-label="Full report" tabIndex={0} className="max-h-report overflow-y-auto">
+          {children}
+        </div>
+      ) : (
+        <FactList facts={facts} />
+      )}
       <CardFoot>
         <TextButton aria-expanded={isReportOpen} aria-controls={isReportOpen ? reportId : undefined} onClick={onFullReport}>
-          Full report
+          {isReportOpen ? "Summary" : "Full report"}
         </TextButton>
         <span className="flex-1" />
         <TextButton onClick={onGotIt}>Got it</TextButton>

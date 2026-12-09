@@ -411,6 +411,21 @@ for (const [name, broken] of [
   });
 }
 
+test("a decision the engine reports as already changed keeps what it was changed to, and one without the field reads as unchanged", () => {
+  const changed = { ...ENGINE_DECISION(4, { kind: "choice" }, null), changed_to: "Use v1 instead" };
+  const unchanged = { ...ENGINE_DECISION(5, { kind: "choice" }, null), changed_to: null };
+  const report = awayReportSchema.parse({ ...ENGINE_REPORT, decided_for_owner: [changed, unchanged, ENGINE_DECISION(6, { kind: "choice" }, null)] });
+  assert.deepEqual(
+    report.decided_for_owner.map((decision) => [decision.seq, decision.changed_to]),
+    [
+      [4, "Use v1 instead"],
+      [5, null],
+      [6, undefined],
+    ],
+  );
+  assert.equal(awayReportSchema.safeParse({ ...ENGINE_REPORT, decided_for_owner: [{ ...changed, changed_to: "" }] }).success, false);
+});
+
 test("a decision is changed through its own route with the text alone", async () => {
   await withResponses([{ body: { change: { seq: 1, decision_seq: 4, text: "Use v1 instead", changed_at_ms: 9 } } }], async (calls) => {
     assert.deepEqual(await createSettingsClient("token").changeAwayDecision(4, "Use v1 instead"), { decision_seq: 4, text: "Use v1 instead" });

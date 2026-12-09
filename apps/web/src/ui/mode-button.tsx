@@ -27,9 +27,9 @@ export function ModeButton({ mode, isLarge = false, onClick }: ModeButtonProps) 
       disabled={!onClick}
       onClick={onClick}
       className={joinClasses(
-        "inline-flex min-w-0 items-center gap-2 rounded-control text-left leading-tight font-medium transition-colors hover:bg-tint disabled:cursor-not-allowed disabled:hover:bg-transparent motion-reduce:transition-none",
+        "inline-flex min-w-0 items-center gap-1 rounded-control px-2 text-left leading-tight font-medium transition-colors hover:bg-tint disabled:cursor-not-allowed disabled:hover:bg-transparent motion-reduce:transition-none",
         MODE_TONES[mode],
-        isLarge ? "h-control-lg px-3 text-md" : "h-control-md px-2",
+        isLarge ? "h-control-lg text-md" : "h-control-md",
       )}
     >
       <Icon name={MODE_ICONS[mode]} className={isLarge ? "size-icon-lg flex-none" : "flex-none"} />

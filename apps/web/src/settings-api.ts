@@ -412,6 +412,7 @@ export type AwayTask = z.infer<typeof awayTaskSchema>;
 
 const awayDecisionSchema = z.object({
   seq: z.number().int().positive(),
+  changed_to: z.string().min(1).nullable().optional(),
   record: z.object({
     outcome: z.literal("decided"),
     question: z.string().min(1),

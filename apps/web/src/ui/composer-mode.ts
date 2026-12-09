@@ -4,8 +4,8 @@ export const MODE_WORDS: Readonly<Record<ComposerMode, string>> = {
   checking: "Checking",
   ask: "Ask first",
   away: "Away",
-  saving: "Saving report",
-  unreadable: "Reset Away",
+  saving: "Saving",
+  unreadable: "Reset",
   unknown: "Unknown",
 };
 

@@ -25,8 +25,8 @@ const NAMES: readonly (readonly [ComposerMode, string, string])[] = [
   ["checking", "Checking", "Mode: checking"],
   ["ask", "Ask first", "Mode: Ask first. Shift Tab switches"],
   ["away", "Away", "Mode: Away. Shift Tab switches"],
-  ["saving", "Saving report", "Mode: Away is saving its report"],
-  ["unreadable", "Reset Away", "Away cannot be read: reset Away"],
+  ["saving", "Saving", "Mode: Away is saving its report"],
+  ["unreadable", "Reset", "Away cannot be read: reset Away"],
   ["unknown", "Unknown", "Mode: unknown"],
 ];
 
