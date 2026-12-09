@@ -85,6 +85,7 @@ pub fn router(control: Control) -> Router {
         .merge(crate::api::routes())
         .merge(crate::away_api::routes())
         .merge(crate::environment_api::routes())
+        .merge(crate::progress_api::routes())
         .fallback(static_file)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
         .layer(middleware::from_fn_with_state(control.clone(), guard))
@@ -665,6 +666,15 @@ impl IntoResponse for ApiError {
         }
         let status = if self.0.is::<goblins_core::gates::OperationNotFound>() {
             StatusCode::NOT_FOUND
+        } else if let Some(error) = self
+            .0
+            .downcast_ref::<goblins_core::root_issues::FileAgainRefused>()
+        {
+            use goblins_core::root_issues::FileAgainRefused;
+            match error {
+                FileAgainRefused::Unknown(_) => StatusCode::NOT_FOUND,
+                FileAgainRefused::NotAsked { .. } => StatusCode::CONFLICT,
+            }
         } else if self.0.is::<goblins_core::gates::CriticalMergeRefused>()
             || self.0.is::<goblins_core::tasks::LandingRefused>()
             || self.0.is::<goblins_core::projects::IgnoredFilesKept>()
