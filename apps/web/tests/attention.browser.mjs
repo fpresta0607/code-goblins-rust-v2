@@ -128,6 +128,7 @@ async function pictureNote(on, note) {
     for (const width of ["desktop", "phone"]) {
       const where = `whats-new ${theme} ${width}`;
       await on.setViewportSize(VIEWPORTS[width]);
+      await expect(on.getByRole("complementary", { name: "Crew" }), where).toHaveCount(width === "phone" ? 0 : 1);
       await setTheme(theme, on);
       await expect(note, where).toBeVisible();
       for (const [rule, offenders] of Object.entries(await on.evaluate(inspectUi))) assert.deepEqual(offenders, [], `${where}: ${rule}`);
