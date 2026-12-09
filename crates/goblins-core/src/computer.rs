@@ -550,7 +550,15 @@ impl ComputerService {
                 Ok(rows)
             })
             .await?;
-        rows.into_iter().collect::<Result<Vec<_>>>()
+        rows.into_iter()
+            .map(|record| {
+                let mut record = record?;
+                if let ScreenAction::Type { text } = &mut record.action {
+                    *text = crate::overlap::quoted(text);
+                }
+                Ok(record)
+            })
+            .collect()
     }
 
     pub async fn no_longer_kept(&self, project_id: &str, limit: usize) -> Result<NoLongerKept> {

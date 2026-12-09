@@ -640,3 +640,20 @@ async fn compact_lines_are_capped_per_project_and_count_what_they_drop() {
     assert!(!oldest_is_kept);
     assert!(first_is_kept);
 }
+
+#[tokio::test]
+async fn typed_text_in_the_actions_list_shows_its_hidden_characters_escaped() {
+    let f = Fixture::new().await;
+    f.act(
+        "typed",
+        json!({"action": "type", "text": "ok\u{202e}live\u{200b}"}),
+    )
+    .await;
+
+    let listed = f.computer.actions("quest-1", 10).await.unwrap();
+
+    let ScreenAction::Type { text } = &listed[0].action else {
+        panic!("the listed action is not the typed text");
+    };
+    assert_eq!(text, &["\"ok", "u202elive", "u200b\""].join("\\"));
+}
