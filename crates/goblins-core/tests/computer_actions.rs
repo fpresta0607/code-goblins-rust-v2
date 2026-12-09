@@ -481,3 +481,45 @@ async fn a_second_quests_screen_is_reachable_while_the_first_is_starting() {
     started.unwrap();
     assert!(f.screens.running("quest-held").await.is_some());
 }
+
+fn screen_action(operation_id: &str, action: Value) -> Map<String, Value> {
+    let mut arguments = action.as_object().unwrap().clone();
+    arguments.insert("operation_id".into(), operation_id.into());
+    arguments.insert("target".into(), json!({"screen": true}));
+    arguments
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_dropped_once_its_turn_is_granted_still_finishes_its_action() {
+    let f = Fixture::new().await;
+    f.act("open", json!({"action": "screenshot"})).await;
+    let screen = f.screens.running("quest-1").await.unwrap();
+    let mut driver = screen.driving.watch();
+    driver.borrow_and_update();
+    let mut writer = rusqlite::Connection::open(f.root.path().join("state.sqlite3")).unwrap();
+    let held = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    f.pass(1000);
+    let computer = f.computer.clone();
+    let acting = tokio::spawn(async move {
+        computer
+            .act(
+                "quest-1",
+                "chat-1",
+                screen_action("dropped", json!({"action": "screenshot"})),
+            )
+            .await
+    });
+    driver.changed().await.unwrap();
+
+    acting.abort();
+    let dropped = acting.await;
+    held.rollback().unwrap();
+    screen.driving.take().await.unwrap();
+    let record = f.computer.record("quest-1", "dropped").await.unwrap();
+
+    assert!(dropped.unwrap_err().is_cancelled());
+    let record = record.expect("the dropped request left no record of its action");
+    assert_eq!(serde_json::to_value(record.state).unwrap(), "complete");
+}

@@ -309,31 +309,45 @@ impl ComputerService {
                 "the owner has taken control of this screen; you get a message when he releases it, then act with a new operation_id",
             ));
         };
+        let acting = Arc::clone(self);
+        let (project, chat) = (project_id.to_owned(), chat_id.to_owned());
+        tokio::spawn(async move {
+            let acted = acting
+                .acted(&project, &chat, &operation_id, &digest, &screen, &action)
+                .await;
+            drop(turn);
+            acted
+        })
+        .await?
+    }
+
+    async fn acted(
+        &self,
+        project_id: &str,
+        chat_id: &str,
+        operation_id: &str,
+        digest: &str,
+        screen: &Screen,
+        action: &ScreenAction,
+    ) -> Result<Value> {
         let operations = self.operations.lock().await;
-        if let Some(record) = self.record(project_id, &operation_id).await? {
-            return self.replay(record, &digest).await;
+        if let Some(record) = self.record(project_id, operation_id).await? {
+            return self.replay(record, digest).await;
         }
         if !self
-            .begin(project_id, chat_id, &operation_id, &digest, &action)
+            .begin(project_id, chat_id, operation_id, digest, action)
             .await?
         {
             return Ok(refused(
-                &operation_id,
+                operation_id,
                 "rate",
                 "at most five actions a second; this one was not done, so send it again with a new operation_id",
             ));
         }
         drop(operations);
-        let performing = Arc::clone(self);
-        let project = project_id.to_owned();
-        let record = tokio::spawn(async move {
-            let record = performing
-                .perform(&project, &operation_id, &screen, &action)
-                .await;
-            drop(turn);
-            record
-        })
-        .await??;
+        let record = self
+            .perform(project_id, operation_id, screen, action)
+            .await?;
         self.reply(record).await
     }
 
