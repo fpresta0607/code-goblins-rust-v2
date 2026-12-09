@@ -297,7 +297,7 @@ const questCheckSchema = z.discriminatedUnion("result", [
   z.object({
     ...checkFields,
     result: z.enum(["passed", "failed"]),
-    commit,
+    commit: commit.optional(),
     evidence: z.object({ receipt_id: id, command: z.array(z.string()).min(1).optional(), output: z.string().optional(), findings: z.array(z.string().min(1)) }),
   }),
   z.object({ ...checkFields, result: z.literal("not_run") }),
@@ -329,7 +329,7 @@ export const projectRuleSchema = z.object({
   id,
   name: z.string().min(1),
   count: z.number().int().min(0),
-  previous_count: z.number().int().min(0),
+  previous_count: z.number().int().min(0).nullable(),
 });
 export type ProjectRule = z.infer<typeof projectRuleSchema>;
 

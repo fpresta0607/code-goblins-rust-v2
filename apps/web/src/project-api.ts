@@ -21,8 +21,9 @@ const gateSchema = gateReceiptSchema.extend({ updated_at_ms: timestamp });
 export type Gate = z.infer<typeof gateSchema>;
 
 const commitRecordSchema = z.object({ operation_id: id, branch: z.string().min(1), state: z.string().min(1), head: commitHash.nullable(), error: z.string().nullable() });
-const shipRecordSchema = z.object({ operation_id: id, gate_id: id, head: commitHash, state: z.string().min(1), url: z.string().url().nullable(), error: z.string().nullable() });
-const mergeRecordSchema = z.object({ operation_id: id, gate_id: id, head: commitHash, url: z.string().url(), state: z.string().min(1), error: z.string().nullable() });
+const webAddress = z.string().url().startsWith("https://");
+const shipRecordSchema = z.object({ operation_id: id, gate_id: id, head: commitHash, state: z.string().min(1), url: webAddress.nullable(), error: z.string().nullable() });
+const mergeRecordSchema = z.object({ operation_id: id, gate_id: id, head: commitHash, url: webAddress, state: z.string().min(1), error: z.string().nullable() });
 export type CommitRecord = z.infer<typeof commitRecordSchema>;
 export type ShipRecord = z.infer<typeof shipRecordSchema>;
 export type MergeRecord = z.infer<typeof mergeRecordSchema>;

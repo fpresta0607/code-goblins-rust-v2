@@ -106,6 +106,15 @@ test("commit, ship and merge each send one operation and the engine's own record
   });
 });
 
+for (const url of ["javascript:alert(1)", "http://example.org/pull/4", "file:///etc/hosts"]) {
+  test(`a ship record that links to ${url} is refused`, async () => {
+    const ship = { operation_id: "s1", project_id: "atlas", gate_id: "g1", head: HEAD, state: "created", url, error: null, created_at_ms: 1, fence: 2 };
+    await withResponses([{ body: { ship } }], async () => {
+      await assert.rejects(client.ship("atlas", { operation_id: "s1", gate_id: "g1", title: "Fix login" }), /does not understand/);
+    });
+  });
+}
+
 const PROPOSED: readonly { name: string; call: () => Promise<unknown>; path: string }[] = [
   { name: "history", call: () => client.history("atlas"), path: "/v2/projects/atlas/history" },
   { name: "a commit's diff", call: () => client.commitDiff("atlas", HEAD), path: `/v2/projects/atlas/history/${HEAD}` },
