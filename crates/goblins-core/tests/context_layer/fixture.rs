@@ -103,6 +103,19 @@ impl StageFixture {
         other_files: &[(&str, &str)],
         keyring: Option<Arc<dyn Keyring>>,
     ) -> Self {
+        Self::build(source_files, other_files, keyring, true).await
+    }
+
+    pub async fn detached(source_files: &[(&str, &str)], other_files: &[(&str, &str)]) -> Self {
+        Self::build(source_files, other_files, None, false).await
+    }
+
+    async fn build(
+        source_files: &[(&str, &str)],
+        other_files: &[(&str, &str)],
+        keyring: Option<Arc<dyn Keyring>>,
+        is_attached: bool,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("source");
         let other = root.path().join("other");
@@ -177,7 +190,9 @@ impl StageFixture {
         )
         .await
         .unwrap();
-        chats.attach_environment(environment.clone()).unwrap();
+        if is_attached {
+            chats.attach_environment(environment.clone()).unwrap();
+        }
         let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone())
             .await
             .unwrap();

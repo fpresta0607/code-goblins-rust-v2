@@ -178,3 +178,67 @@ async fn the_held_set_follows_a_saved_and_a_removed_key() {
     assert!(after_save.is_err());
     assert!(after_removal.is_ok(), "{after_removal:?}");
 }
+
+#[tokio::test]
+async fn an_engine_without_a_secret_store_refuses_context_instead_of_scrubbing_nothing() {
+    let f =
+        StageFixture::detached(&[("README.md", "fixture\n")], &[("README.md", "other\n")]).await;
+    let reader = f.session("reader", "source").await;
+
+    let listed = f.tool(&reader, "goblins_context_list", json!({})).await;
+    f.tasks
+        .create(f.request("detached", "Build the project", "Build it."))
+        .await
+        .unwrap();
+    f.tasks.tick().await.unwrap();
+    f.tasks.finish_context_builds().await.unwrap();
+    let task = f.tasks.get("detached").await.unwrap();
+
+    assert!(listed.unwrap_err().to_string().contains("no secret store"),);
+    assert_eq!(task.state, goblins_core::tasks::TaskState::NeedsAttention);
+    assert!(
+        task.last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("no secret store")),
+        "{:?}",
+        task.last_error
+    );
+}
+
+#[tokio::test]
+async fn the_ceo_is_refused_before_a_note_is_removed_when_the_keyring_is_locked() {
+    let keyring = TestKeyring::new();
+    let f = StageFixture::with_keyring(
+        &[("README.md", "fixture\n")],
+        &[("README.md", "other\n")],
+        Some(keyring.clone()),
+    )
+    .await;
+    let ceo = f.ceo().await;
+    f.projects
+        .put_context(
+            "source",
+            WriteContext {
+                id: "agent-kept".into(),
+                title: "Kept".into(),
+                body: "A goblin's note.".into(),
+                expected_updated_at_ms: None,
+                pinned: None,
+            },
+            NoteWriter::Agent {
+                task_id: Some("finished".into()),
+                chat_id: "goblin".into(),
+                goblin: None,
+            },
+        )
+        .await
+        .unwrap();
+    keyring.locked.store(true, Ordering::SeqCst);
+
+    let removed = f
+        .tool(&ceo, "goblins_context_remove", json!({"id":"agent-kept"}))
+        .await;
+
+    assert!(removed.is_err());
+    assert_eq!(f.projects.context("source").await.unwrap().len(), 1);
+}

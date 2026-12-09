@@ -943,7 +943,9 @@ impl ContextService {
 
     async fn held(&self, project_id: &str) -> Result<HeldSet> {
         let Some(environment) = self.chats.environment() else {
-            return Ok(HeldSet::default());
+            anyhow::bail!(
+                "the engine has no secret store attached, so it cannot keep held secrets out of context"
+            );
         };
         let change = environment.change_count().await?;
         if let Some((seen, set)) = self.held_sets()?.get(project_id)
