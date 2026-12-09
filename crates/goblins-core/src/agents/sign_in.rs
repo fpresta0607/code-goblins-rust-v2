@@ -33,7 +33,7 @@ const LINK_FILE: &str = "link.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignInLink {
-    pub link: String,
+    pub url: String,
     pub at_ms: i64,
 }
 
@@ -43,7 +43,7 @@ fn https_link(text: &str) -> Option<String> {
 }
 
 pub fn hand_out_link(text: &str) -> Result<()> {
-    let link = https_link(text).ok_or_else(|| {
+    let url = https_link(text).ok_or_else(|| {
         AgentError::Invalid(
             "only an https address to a public host is handed to the owner's browser".into(),
         )
@@ -51,7 +51,7 @@ pub fn hand_out_link(text: &str) -> Result<()> {
     write_json(
         &Path::new(crate::harness::LINK_OUTBOX).join(LINK_FILE),
         &SignInLink {
-            link,
+            url,
             at_ms: now_ms(),
         },
     )?;
@@ -167,7 +167,7 @@ impl AgentService {
             Err(error) => return Err(error.into()),
         };
         let handed: SignInLink = serde_json::from_slice(&bytes)?;
-        Ok(https_link(&handed.link).map(|link| SignInLink { link, ..handed }))
+        Ok(https_link(&handed.url).map(|url| SignInLink { url, ..handed }))
     }
 
     /// Sign an agent in with one of the methods it advertises. Without a

@@ -132,7 +132,8 @@ A probe starts the installed program, sends `initialize` and sets a session up; 
 Each step is given fifteen seconds, and the agent runs as a short-lived child of the controller, not as a Herdr session.
 A probe, an `agent` sign-in and a login terminal run the program in the Bubblewrap profile, with the version folder read-only and the agent's home under `agents/<id>/home/default` as `HOME` and working folder.
 In that profile `xdg-open` and `$BROWSER` run `goblinsd internal-open-link`, which writes an https address to a public host into the agent's `links` folder and refuses every other address with a failed exit.
-`GET /v2/agents/{id}/sign-in-link` checks that address again and returns it; starting a sign-in clears it.
+`GET /v2/agents/{id}/sign-in-link` checks that address again and returns `{"link": {"url": "https://...", "at_ms": 1765...}}`, or `{"link": null}` when there is none; starting a sign-in clears it.
+The engine never opens a browser for a sign-in: the screen the owner is looking at shows the address and its own browser opens it.
 The engine keeps, per agent and version, what the agent reported: the protocol version, its name and version, its capabilities, its sign-in methods and, when the session setup returned them, its model, mode and effort options.
 A sign-in method is kept with its ID, type, and its name and arguments with anything that looks like a credential replaced; a variable it sets is kept by name only.
 A method whose ID looks like a credential is not kept, and the report says that a method was left out and why, without its ID.

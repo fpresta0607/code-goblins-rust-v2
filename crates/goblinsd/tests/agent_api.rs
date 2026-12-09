@@ -242,7 +242,7 @@ async fn a_sign_in_link_leaves_the_sandbox_only_as_an_https_address_for_the_owne
 
     assert_eq!(status, StatusCode::OK, "{signed}");
     assert_eq!(before["link"], Value::Null);
-    assert_eq!(after["link"]["link"], offered);
+    assert_eq!(after["link"]["url"], offered);
     let home = f
         .root
         .path()
