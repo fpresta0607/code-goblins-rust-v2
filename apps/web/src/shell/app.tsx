@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createDraftStore } from "../chat-drafts";
 import { createOperationIntents } from "../operation-intents";
+import { createShowsClient } from "../shows-api";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import { persistMode, readMode, type ComposerMode } from "../ui/composer-mode";
 import type { IdeaId } from "../ui/help/help-content";
@@ -44,7 +45,8 @@ export function ShellApp() {
   const [api] = useState(() => createWorkspaceClient(token));
   const [drafts] = useState(() => createDraftStore(PREFERENCES));
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
-  const data = useShellData(api);
+  const [showsClient] = useState(() => createShowsClient(token));
+  const data = useShellData(api, showsClient);
   const decisions = useDecisions(api, intents);
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
@@ -146,6 +148,8 @@ export function ShellApp() {
     ceoChat,
     crew,
     crewSources,
+    shows: data.shows,
+    showsClient,
     decisions,
     mode,
     setMode,

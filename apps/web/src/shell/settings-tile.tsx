@@ -1,9 +1,13 @@
+import { useState } from "react";
 import { Icon } from "../Icon";
 import type { Theme } from "../theme";
 import { AccountLine } from "../ui/cards/account-line";
+import { CheckOption } from "../ui/cards/check-option";
 import { RadioOption } from "../ui/cards/radio-option";
 import { ListGroup } from "../ui/list-group";
+import { failureMessage } from "../ui/loadable";
 import { SettingsLive } from "../ui/settings/settings-live";
+import { StateLine } from "../ui/state-line";
 import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 
@@ -14,7 +18,12 @@ const THEMES: readonly { theme: Theme; label: string }[] = [
 
 /** Settings on the running engine, then what the shell itself owns: the theme, Help and the way to the classic workspace. */
 export function SettingsTile({ tileId }: { tileId: string }) {
-  const { token, theme, setTheme, tiles } = useShell();
+  const { token, theme, setTheme, tiles, shows, showsClient, refresh } = useShell();
+  const [showsFailure, setShowsFailure] = useState("");
+  const setQuiet = (quiet: boolean) => {
+    setShowsFailure("");
+    showsClient.setQuiet(quiet).then(refresh, (error: unknown) => setShowsFailure(failureMessage(error)));
+  };
   return (
     <TileFrame tileId={tileId} data-feature="settings" lead={<Icon name="settings" />} name="Settings">
       <SettingsLive token={token}>
@@ -25,6 +34,12 @@ export function SettingsTile({ tileId }: { tileId: string }) {
             ))}
           </div>
         </ListGroup>
+        {shows && (
+          <ListGroup label="Shows">
+            <CheckOption label="Quiet shows" hint="goblin work in the CEO's chat" isChecked={shows.isQuiet} onToggle={() => setQuiet(!shows.isQuiet)} />
+            {showsFailure && <StateLine kind="error" text={showsFailure} />}
+          </ListGroup>
+        )}
         <ListGroup label="More">
           <AccountLine lead={<Icon name="spark" className="mx-1 size-icon-lg text-muted" />} name="Help" detail="ways to start, keys" onSelect={() => tiles.open({ kind: "help" }, tileId)} />
           <AccountLine

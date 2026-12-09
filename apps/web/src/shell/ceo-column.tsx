@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Composer, type ComposerMention, type ComposerSlash } from "../ui/composer";
 import { joinClasses } from "../ui/join-classes";
 import { Keycap } from "../ui/keycap";
@@ -10,6 +10,7 @@ import type { HomeBlocker } from "./home-composer";
 import { QueuedRow } from "./queued-row";
 import { SessionStream } from "./session-stream";
 import { useShell } from "./shell-context";
+import { chatShows } from "./shows-model";
 import { StatusLine } from "./status-line";
 import { Tour } from "./tour";
 import { isTourShown } from "./tour-model";
@@ -26,8 +27,9 @@ type CeoColumnProps = {
 
 /** The CEO's one durable conversation beside the tiles. It points to waiting cards and never repeats them. */
 export function CeoColumn({ chat, session, slash, mention, blocker, connectionError, focusRevision }: CeoColumnProps) {
-  const { mode, setMode, decisions, openCommandCenter, isPhone, tiles, tour, moveTour } = useShell();
+  const { mode, setMode, decisions, openCommandCenter, isPhone, tiles, tour, moveTour, shows } = useShell();
   const dockRef = useRef<HTMLDivElement>(null);
+  const shown = useMemo(() => chatShows(shows, mode === "away"), [shows, mode]);
   useEffect(() => {
     if (!isPhone) dockRef.current?.querySelector("textarea")?.focus();
   }, [focusRevision, isPhone]);
@@ -51,6 +53,7 @@ export function CeoColumn({ chat, session, slash, mention, blocker, connectionEr
         emptyText="No messages yet"
         isCentered={isCentered}
         pointsToCards={false}
+        shows={shown}
         onPickChoice={(option) => session.setDraft(session.draft ? `${session.draft}\n${option}` : option)}
         trailing={
           <>
