@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { joinClasses } from "../join-classes";
 
 type RadioOptionProps = {
-  label: string;
+  label: ReactNode;
   isChecked: boolean;
   lead?: ReactNode;
   hint?: string;

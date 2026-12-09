@@ -53,6 +53,51 @@ pub(crate) const SCHEMA: Schema = Schema {
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_by_worktree_v1 ON autonomous_tasks_v1(json_extract(stored,'$.record.worktree_project_id'));
                 CREATE INDEX IF NOT EXISTS autonomous_tasks_in_play_v1 ON autonomous_tasks_v1(id) WHERE json_extract(stored,'$.record.state')<>'cancelled' AND json_extract(stored,'$.record.cleanup')<>'removed';",
         "CREATE TABLE autonomous_tasks_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
+        "CREATE TABLE quest_chats_in_play_v1(chat_id TEXT PRIMARY KEY NOT NULL,naming_steps INTEGER NOT NULL) WITHOUT ROWID;
+                INSERT INTO quest_chats_in_play_v1(chat_id,naming_steps)
+                SELECT json_extract(step.value,'$.chat_id'),count(*)
+                FROM autonomous_tasks_v1 task,json_each(task.stored,'$.record.steps') step
+                WHERE json_extract(task.stored,'$.record.state')<>'cancelled' AND json_extract(task.stored,'$.record.cleanup')<>'removed'
+                  AND json_extract(step.value,'$.chat_id') IS NOT NULL
+                GROUP BY 1;
+                CREATE TRIGGER quest_chats_enter_play_v1 AFTER INSERT ON autonomous_tasks_v1 BEGIN
+                  INSERT INTO quest_chats_in_play_v1(chat_id,naming_steps)
+                  SELECT json_extract(step.value,'$.chat_id'),count(*) FROM json_each(NEW.stored,'$.record.steps') step
+                  WHERE json_extract(NEW.stored,'$.record.state')<>'cancelled' AND json_extract(NEW.stored,'$.record.cleanup')<>'removed'
+                    AND json_extract(step.value,'$.chat_id') IS NOT NULL
+                  GROUP BY 1
+                  ON CONFLICT(chat_id) DO UPDATE SET naming_steps=naming_steps+excluded.naming_steps;
+                END;
+                CREATE TRIGGER quest_chats_change_play_v1 AFTER UPDATE ON autonomous_tasks_v1
+                WHEN CASE WHEN json_extract(OLD.stored,'$.record.state')<>'cancelled' AND json_extract(OLD.stored,'$.record.cleanup')<>'removed'
+                       THEN (SELECT json_group_array(json_extract(step.value,'$.chat_id')) FROM json_each(OLD.stored,'$.record.steps') step
+                             WHERE json_extract(step.value,'$.chat_id') IS NOT NULL) END
+                  IS NOT CASE WHEN json_extract(NEW.stored,'$.record.state')<>'cancelled' AND json_extract(NEW.stored,'$.record.cleanup')<>'removed'
+                       THEN (SELECT json_group_array(json_extract(step.value,'$.chat_id')) FROM json_each(NEW.stored,'$.record.steps') step
+                             WHERE json_extract(step.value,'$.chat_id') IS NOT NULL) END
+                BEGIN
+                  INSERT INTO quest_chats_in_play_v1(chat_id,naming_steps)
+                  SELECT json_extract(step.value,'$.chat_id'),count(*) FROM json_each(NEW.stored,'$.record.steps') step
+                  WHERE json_extract(NEW.stored,'$.record.state')<>'cancelled' AND json_extract(NEW.stored,'$.record.cleanup')<>'removed'
+                    AND json_extract(step.value,'$.chat_id') IS NOT NULL
+                  GROUP BY 1
+                  ON CONFLICT(chat_id) DO UPDATE SET naming_steps=naming_steps+excluded.naming_steps;
+                  UPDATE quest_chats_in_play_v1 SET naming_steps=naming_steps-(SELECT count(*) FROM json_each(OLD.stored,'$.record.steps') step
+                    WHERE json_extract(step.value,'$.chat_id')=quest_chats_in_play_v1.chat_id)
+                  WHERE json_extract(OLD.stored,'$.record.state')<>'cancelled' AND json_extract(OLD.stored,'$.record.cleanup')<>'removed'
+                    AND chat_id IN (SELECT json_extract(step.value,'$.chat_id') FROM json_each(OLD.stored,'$.record.steps') step);
+                  DELETE FROM quest_chats_in_play_v1 WHERE naming_steps<=0
+                    AND chat_id IN (SELECT json_extract(step.value,'$.chat_id') FROM json_each(OLD.stored,'$.record.steps') step);
+                END;
+                CREATE TRIGGER quest_chats_leave_play_v1 AFTER DELETE ON autonomous_tasks_v1 BEGIN
+                  UPDATE quest_chats_in_play_v1 SET naming_steps=naming_steps-(SELECT count(*) FROM json_each(OLD.stored,'$.record.steps') step
+                    WHERE json_extract(step.value,'$.chat_id')=quest_chats_in_play_v1.chat_id)
+                  WHERE json_extract(OLD.stored,'$.record.state')<>'cancelled' AND json_extract(OLD.stored,'$.record.cleanup')<>'removed'
+                    AND chat_id IN (SELECT json_extract(step.value,'$.chat_id') FROM json_each(OLD.stored,'$.record.steps') step);
+                  DELETE FROM quest_chats_in_play_v1 WHERE naming_steps<=0
+                    AND chat_id IN (SELECT json_extract(step.value,'$.chat_id') FROM json_each(OLD.stored,'$.record.steps') step);
+                END;
+                DROP INDEX autonomous_tasks_in_play_v1;",
     ],
 };
 

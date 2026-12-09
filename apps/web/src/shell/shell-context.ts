@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { AttachmentStore } from "../chat-attachments";
 import type { DraftStore } from "../chat-drafts";
+import type { DecisionModelLink } from "../decision-model-api";
 import type { OperationIntents } from "../operation-intents";
 import type { ShowsClient } from "../shows-api";
 import type { Theme } from "../theme";
@@ -14,6 +15,7 @@ import type { TourEvent, TourState } from "./tour-model";
 import type { CopiedPoint } from "./use-copy-on-select";
 import type { Dictation } from "./use-dictation";
 import type { FirstRun } from "./use-first-run";
+import type { MergeTrains } from "./use-merge-trains";
 import type { TileArea } from "./use-tile-area";
 import type { WhatsNew } from "./use-whats-new";
 
@@ -32,7 +34,9 @@ export type Shell = {
   crewSources: CrewSources;
   shows: ShowFeed | null;
   showsClient: ShowsClient;
+  decisionModel: DecisionModelLink;
   decisions: Decisions;
+  mergeTrains: MergeTrains;
   waitingCount: number;
   away: Away;
   whatsNew: WhatsNew;

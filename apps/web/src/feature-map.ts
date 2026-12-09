@@ -23,6 +23,8 @@ export type FixtureState =
   | "reviewing-long-plan"
   | "quests"
   | "overlaps"
+  | "merge-train"
+  | "merge-train-away"
   | "terminals"
   | "connectors"
   | "files"
@@ -36,7 +38,9 @@ export type FixtureState =
   | "waiting-evidence"
   | "phone-not-set-up"
   | "phone-running"
-  | "phone-not-running";
+  | "phone-not-running"
+  | "decision-model"
+  | "decision-model-unpriced";
 
 export type FeatureId =
   | "home"
@@ -79,6 +83,9 @@ export type FeatureId =
   | "phone-setup"
   | "phone-not-running"
   | "phone-unserved"
+  | "settings-decision-model"
+  | "settings-decision-model-unpriced"
+  | "settings-decision-model-confirm"
   | "whats-new"
   | "whats-new-change"
   | TileContent["kind"]
@@ -101,6 +108,17 @@ export type FeatureId =
   | "quest-overlap-overrule"
   | "quest-overlap-refused"
   | "quest-owner-decision"
+  | "quest-route"
+  | "quest-route-decision"
+  | "quest-route-stage"
+  | "merge-train"
+  | "merge-train-possible-merge"
+  | "merge-train-remove"
+  | "merge-train-removed"
+  | "merge-train-refused"
+  | "landing-card-waiting"
+  | "landing-card-uncertain"
+  | "landing-card-failed"
   | "terminal-screen"
   | "connection-detail"
   | "file-view"
@@ -201,6 +219,10 @@ const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", 
 const openQuest = (title: string): readonly Step[] => [...OPEN_QUESTS, press(title, { isNamePrefix: true, within: "quests" })];
 const decideOverlap = (title: string, path: string, choice: string): Reach =>
   everywhere([...openQuest(title), { kind: "type", field: `Reason for ${path}`, text: "The sign-in form needs the session first" }, press(choice, { within: "quest-overlaps" })]);
+const OPEN_TRAIN_ON_DESKTOP = press("Command Center, 4 waiting", { within: "crew-sidebar" });
+const OPEN_TRAIN_ON_PHONE = press("Command Center, 4 waiting");
+const inTrain = (...steps: readonly Step[]): Reach => ({ desktop: [OPEN_TRAIN_ON_DESKTOP, ...steps], phone: [OPEN_TRAIN_ON_PHONE, ...steps] });
+const NEXT_LANDING = press("Next card", { within: "landing-card" });
 const OPEN_TERMINAL: readonly Step[] = [NEW_TILE, press("Terminal", { within: "launcher" })];
 const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { within: "launcher" })];
 const OPEN_FILES: readonly Step[] = [NEW_TILE, press("Files", { within: "launcher" })];
@@ -304,6 +326,14 @@ export const FEATURES = {
   "phone-setup": { name: "Phone address", mark: "phone-setup", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE, press("Set address", { within: "phone" })) },
   "phone-not-running": { name: "Phone not running", mark: "phone", state: "phone-not-running", reach: inSettings(OPEN_PHONE) },
   "phone-unserved": { name: "Phone not served", mark: "phone", state: "ready", reach: inSettings(OPEN_PHONE) },
+  "settings-decision-model": { name: "Decision model", mark: "settings-decision-model", state: "decision-model", reach: inSettings() },
+  "settings-decision-model-unpriced": { name: "Unpriced decision model", mark: "settings-decision-model", state: "decision-model-unpriced", reach: inSettings() },
+  "settings-decision-model-confirm": {
+    name: "Briefs confirmation",
+    mark: "settings-decision-model-confirm",
+    state: "decision-model-unpriced",
+    reach: inSettings(press("Turn on decision model", { within: "settings" })),
+  },
   "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSettings(press("What's new", { isNamePrefix: true, within: "settings" })) },
   "whats-new-change": {
     name: "What's New next change",
@@ -347,6 +377,31 @@ export const FEATURES = {
   },
   "quest-overlap-refused": { name: "Refused decision", mark: "quest-overlap-refused", state: "overlaps", reach: decideOverlap("Token cleanup", "src/auth/schema.rs", "Token cleanup continues") },
   "quest-owner-decision": { name: "Owner decided", mark: "quest-owner-decision", state: "overlaps", reach: everywhere(openQuest("Token cleanup")) },
+  "quest-route": { name: "Route", mark: "quest-route", state: "decision-model", reach: everywhere(OPEN_QUEST) },
+  "quest-route-stage": { name: "Stage route", mark: "quest-route-stage", state: "decision-model", reach: everywhere([...OPEN_QUEST, press("Plan", { isNamePrefix: true, within: "quest-route" })]) },
+  "quest-route-decision": { name: "Route not asked", mark: "quest-route-decision", state: "decision-model", reach: everywhere(openQuest("Remember me")) },
+  "merge-train": { name: "Merge train", mark: "merge-train", state: "merge-train", reach: inTrain() },
+  "merge-train-possible-merge": { name: "Possibly merged removal", mark: "merge-train-possible-merge", state: "merge-train", reach: inTrain() },
+  "merge-train-remove": { name: "Removing from the train", mark: "merge-train", state: "merge-train", reach: inTrain(press("Remove Docs update", { within: "merge-train" })) },
+  "merge-train-removed": {
+    name: "Removal that may have merged",
+    mark: "merge-train-possible-merge",
+    state: "merge-train",
+    reach: inTrain(press("Remove Search ranking", { within: "merge-train" }), press("Remove Search ranking", { within: "merge-train" })),
+  },
+  "merge-train-refused": {
+    name: "Refused removal",
+    mark: "merge-train-refused",
+    state: "merge-train-away",
+    reach: {
+      desktop: [press("Command Center", { within: "crew-sidebar" }), press("Remove Docs update", { within: "merge-train" }), press("Remove Docs update", { within: "merge-train" })],
+      phone: [press("Command Center"), press("Remove Docs update", { within: "merge-train" }), press("Remove Docs update", { within: "merge-train" })],
+    },
+  },
+  "landing-card": { name: "Landing card", mark: "landing-card", state: "merge-train", reach: inTrain() },
+  "landing-card-waiting": { name: "Landing waiting for you", mark: "landing-card", state: "merge-train", reach: inTrain(NEXT_LANDING) },
+  "landing-card-uncertain": { name: "Uncertain landing", mark: "landing-card", state: "merge-train", reach: inTrain(NEXT_LANDING, NEXT_LANDING) },
+  "landing-card-failed": { name: "Failed landing", mark: "landing-card", state: "merge-train", reach: inTrain(NEXT_LANDING, NEXT_LANDING, NEXT_LANDING) },
   terminal: { name: "Terminal", mark: "terminal", state: "terminals", reach: everywhere(OPEN_TERMINAL) },
   "terminal-screen": { name: "Live terminal", mark: "terminal-screen", state: "terminals", reach: everywhere([...OPEN_TERMINAL, press("Atlas running", { within: "terminal" })]) },
   connections: { name: "Connections", mark: "connections", state: "connectors", reach: everywhere(OPEN_CONNECTIONS) },
@@ -404,6 +459,7 @@ export const FEATURES = {
   "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },
+  "decision-model-card": { name: "Decision model card", mark: "decision-model-card", state: "decision-model", reach: WAITING_CARD },
   "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },
   "plan-notes": { name: "Note on a stage", mark: "plan-notes", state: "reviewing-plan", reach: inWaitingCard(press("Retry failed charges", { isNamePrefix: true, within: "plan-card" })) },
   "plan-numbers": { name: "Numbered notes", mark: "plan-notes", state: "reviewing-plan", reach: { desktop: [OPEN_CARD_ON_DESKTOP, ...NOTE_ON_A_STAGE], phone: [OPEN_CARD_ON_PHONE, ...NOTE_ON_A_STAGE] } },
