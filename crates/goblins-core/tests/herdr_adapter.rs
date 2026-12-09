@@ -277,17 +277,18 @@ async fn uncertain_launch_is_reported_once_without_a_second_mutation() {
 #[tokio::test]
 async fn timeout_does_not_retry_or_kill_the_core() {
     let fixture = Fixture::new(json!({"silent":"terminal.run"}));
-    let client = fixture
-        .client
-        .clone()
-        .with_timeout(Duration::from_millis(100))
-        .unwrap();
-    assert!(matches!(
-        client.run(&fixture.run()).await,
-        Err(HerdrError::Timeout {
-            method: "terminal.run"
-        })
-    ));
+
+    let ran = fixture.client.run(&fixture.run()).await;
+
+    assert!(
+        matches!(
+            ran,
+            Err(HerdrError::Timeout {
+                method: "terminal.run"
+            })
+        ),
+        "{ran:?}"
+    );
     assert_eq!(fixture.launches(), 1);
     assert!(
         !fixture

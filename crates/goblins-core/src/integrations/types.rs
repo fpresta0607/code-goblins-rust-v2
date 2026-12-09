@@ -409,6 +409,7 @@ pub enum ReasonSeverity {
 pub enum RouteReasonCode {
     Disabled,
     ExecutableMissing,
+    NotRequested,
     AgentNotReady,
     ProjectScope,
     CapabilityMissing,

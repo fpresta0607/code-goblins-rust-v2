@@ -24,15 +24,38 @@ function clamp(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
-export function radarGeometry(axes: readonly string[], need: readonly number[], fit: readonly number[]) {
+type AxisPoint = Point & { axis: string };
+
+function knownRuns(points: readonly (AxisPoint | null)[]): AxisPoint[][] {
+  const start = points.indexOf(null);
+  if (start < 0) return [];
+  const runs: AxisPoint[][] = [];
+  let run: AxisPoint[] = [];
+  for (let offset = 1; offset <= points.length; offset += 1) {
+    const point = points[(start + offset) % points.length];
+    if (point !== null) {
+      run.push(point);
+      continue;
+    }
+    if (run.length > 1) runs.push(run);
+    run = [];
+  }
+  return runs;
+}
+
+export function radarGeometry(axes: readonly string[], need: readonly number[], fit: readonly (number | null)[]) {
   const count = axes.length;
   const polygon = (values: readonly number[]) => values.map((value, index) => radarPoint(index, count, clamp(value)));
+  const fitPoints = fit.map((value, index): AxisPoint | null => (value === null ? null : { ...radarPoint(index, count, clamp(value)), axis: axes[index] }));
+  const knownPoints = fitPoints.filter((point) => point !== null);
+  const isComplete = knownPoints.length === fitPoints.length;
   return {
     rings: RING_FRACTIONS.map((fraction) => toPolygonPoints(axes.map((_, index) => radarPoint(index, count, fraction)))),
-    spokes: axes.map((_, index) => radarPoint(index, count, 1)),
+    spokes: axes.map((axis, index) => ({ ...radarPoint(index, count, 1), axis })),
     need: toPolygonPoints(polygon(need)),
-    fit: toPolygonPoints(polygon(fit)),
-    dots: polygon(fit),
+    fit: isComplete ? toPolygonPoints(knownPoints) : null,
+    fitRuns: knownRuns(fitPoints).map((run) => ({ axis: run[0].axis, points: toPolygonPoints(run) })),
+    dots: knownPoints,
     labels: axes.map((axis, index) => {
       const point = radarPoint(index, count, RADAR_LABEL_RADIUS / RADAR_RADIUS);
       return { text: axis, x: point.x, y: point.y };

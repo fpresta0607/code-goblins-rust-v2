@@ -1,0 +1,7 @@
+{
+  "claude": "claude-acp",
+  "codex": "codex-acp",
+  "pi": "pi-acp",
+  "gemini": "gemini",
+  "opencode": "opencode"
+}
