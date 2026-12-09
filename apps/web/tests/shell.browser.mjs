@@ -415,7 +415,7 @@ try {
   await workingCeo.getByText("Pip has the fix.", { exact: true }).waitFor();
   await expect(workingCeo.locator("[data-feature='working-line']"), "no working line once the CEO's turn ends").toHaveCount(0);
   await expect(workingCeo.locator("[data-activity]"), "no working goblin once the CEO's turn ends").toHaveCount(0);
-  assert.equal(await workingCeo.evaluate((node) => node.getAnimations({ subtree: true }).length), 0, "nothing moves in the CEO's chat when no turn runs");
+  await expect.poll(() => workingCeo.evaluate((node) => node.getAnimations({ subtree: true }).length), { message: "nothing keeps moving in the CEO's chat when no turn runs" }).toBe(0);
   await expect(workingCeo.locator("[data-feature='message-foot']")).toHaveCount(2);
   await workPage.close();
 
@@ -809,8 +809,9 @@ try {
     if (name) fetchedArt.push(`${name} ${response.status()}`);
   });
   const wall = wallPage.locator('[data-feature="wall"]');
-  const wallScene = () =>
-    wall.evaluate(async (node) => {
+  const wallScene = async () => {
+    await expect.poll(() => wall.evaluate((node) => getComputedStyle(node).backgroundImage), { message: "the wall has a scene to draw" }).toMatch(/url\("/);
+    return wall.evaluate(async (node) => {
       const address = /url\("([^"]+)"\)/.exec(getComputedStyle(node).backgroundImage)?.[1];
       const picture = new Image();
       picture.src = address;
@@ -818,6 +819,7 @@ try {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       return { scene: node.dataset.scene, size: `${picture.naturalWidth}x${picture.naturalHeight}` };
     });
+  };
   const expectReadable = async (label, scope) => {
     await wallPage.mouse.move(0, 0);
     await settle(wallPage);
