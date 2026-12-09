@@ -19,6 +19,7 @@ import {
 } from "./overlap-fixtures";
 import { RULES } from "./quest-fixtures";
 import { ERROR_DETAIL, LIVE_TODAY_DETAIL, LOADING_DETAIL, LOGIN_DETAIL, NO_STAGES_DETAIL, QUEST_ROWS, questGroupsWith } from "./quest-panel-fixtures";
+import { QuestRouteStates } from "./quest-route-states";
 import { QuestsState } from "./quests-state";
 import { LIVE_STAGE_MAP, STAGE_MAPS } from "./stage-map-fixtures";
 import { StageMapState } from "./stage-map-state";
@@ -66,6 +67,7 @@ export function QuestsSection() {
         <QuestsState detail="changes unreadable" groups={LOGIN_ROW} openQuest={LOGIN_DETAIL} work={UNREADABLE_WORK} />
         <QuestsState detail="older engine" groups={LOGIN_ROW} openQuest={LOGIN_DETAIL} work={OLDER_ENGINE_WORK} />
       </StateGrid>
+      <QuestRouteStates />
     </GallerySection>
   );
 }

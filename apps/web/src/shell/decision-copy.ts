@@ -21,6 +21,8 @@ export function askedLine(decision: Decision): string {
       return toWords(decision.approval.tool);
     case "plan":
       return `Plan: ${decision.proposal.title}`;
+    case "decision-model":
+      return "Decision model change";
     case "landing":
       return `Landing: ${entryTitle(decision.landing.entry)}`;
   }
@@ -47,6 +49,8 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
       return { persona: "general", title: projectTitle(decision.approval.project_id, sources), detail: "Asks to run a tool" };
     case "plan":
       return { persona: memberForChat(decision.proposal.chat_id, sources)?.persona ?? "general", title: decision.proposal.title, detail: "Proposes a plan" };
+    case "decision-model":
+      return { persona: "ceo", title: "CEO", detail: "Proposes a decision model change" };
     case "landing": {
       const { entry, need } = decision.landing;
       const task = sources.tasks.find((candidate) => candidate.id === entry.task_id);

@@ -5,7 +5,7 @@ import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import PINNED_TRAIN from "../src/gallery/merge-train.json" with { type: "json" };
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { addShowPicture, addSitePicture, awayStretch, createFixtureController, fixtureTab, isUnservedRoute, origin, phoneDevice, plainPng, SAMPLE_SITE_PICTURE, sampleAwayReport, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
+import { addShowPicture, addSitePicture, awayStretch, createFixtureController, DECISION_MODEL, fixtureTab, isUnservedRoute, modelCard, origin, phoneDevice, plainPng, QUEST_ROUTE, SAMPLE_SITE_PICTURE, sampleAwayReport, serveDecisionModel, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
 import { POSSIBLE_MERGE_REMOVAL } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
@@ -448,6 +448,68 @@ export function addOverlaps(fixture) {
   );
   fixture.edits.set("token-cleanup", editsRecord("token-cleanup", { files: [changed("src/auth/tokens.rs", [1, 30]), changed("src/auth/schema.rs", [5, 5])], overlaps: [tokens, schema] }));
   fixture.overlapRefusals.set("overlap-schema", CYCLE_REFUSAL);
+}
+
+export const ROUTED_QUESTS = { changed: "Login timeout fix", notAsked: "Remember me", agreed: "Token cleanup", unrouted: "Session expiry banner" };
+
+export function routeOf(taskId) {
+  const route = structuredClone(QUEST_ROUTE);
+  return { ...route, decision: { ...route.decision, item: taskId, task_id: taskId } };
+}
+
+export function proposedCard(settings, id = "card-widen", revision = settings.revision) {
+  const priced = settings.choices.find((choice) => choice.is_over_ceiling && choice.input_price !== undefined);
+  const changes = { model_id: priced.id, daily_cap: 100, project_ids: settings.projects.map((project) => project.id) };
+  const projects = settings.projects.map((project) => project.name).join(", ");
+  const text = `The CEO proposes that the decision model ask ${priced.name} at ${priced.input_price} in and ${priced.output_price} out per million tokens, make at most 100 calls in any 24 hours, send briefs from ${projects}.`;
+  return modelCard(id, revision, text, changes);
+}
+
+export function addDecisionModel(fixture) {
+  addQuest(fixture);
+  const task = (id, title) => ({ ...fixture.tasks[0], id, title, state: "implementing", worktree_project_id: `task-${id}`, created_at_ms: 1, updated_at_ms: 1, steps: [{ id: "build", kind: "implement", state: "running", chat_id: "pip-chat" }] });
+  fixture.tasks.push(task("remember-me", ROUTED_QUESTS.notAsked), task("token-cleanup", ROUTED_QUESTS.agreed), task("session-banner", ROUTED_QUESTS.unrouted));
+  const [planStage] = QUEST_ROUTE.stages;
+  const [rulesRaise] = QUEST_ROUTE.tier_raises;
+  const { at_ms, model, cost } = QUEST_ROUTE.decision;
+  const classed = (taskId, class_by, decision) => ({
+    class: "build",
+    class_by,
+    rules_class: "build",
+    decision: { use: "kind", item: taskId, task_id: taskId, project_id: "atlas", at_ms, rules_class: "build", class: "build", ...decision },
+    stages: [planStage],
+    tier: "standard",
+    tier_raises: [rulesRaise],
+  });
+  const notAsked = classed("remember-me", "rules", { call_id: 44, model: null, outcome: "not_asked", reason: "off" });
+  const agreed = classed("token-cleanup", "decision_model", { call_id: 45, model, outcome: "answered", proposed: "build", confidence: 0.93, reason: "answered", effect: "same", cost, cost_source: "reported_tokens" });
+  const settings = structuredClone(DECISION_MODEL);
+  return serveDecisionModel(fixture, {
+    settings,
+    cards: [proposedCard(settings)],
+    routes: new Map([
+      ["login-fix", routeOf("login-fix")],
+      ["remember-me", notAsked],
+      ["token-cleanup", agreed],
+    ]),
+  });
+}
+
+export function addUnpricedDecisionModel(fixture) {
+  const settings = structuredClone(DECISION_MODEL);
+  const unpriced = settings.choices.find((choice) => choice.input_price === undefined);
+  const { last_failure: _failure, ...rest } = settings;
+  return serveDecisionModel(fixture, {
+    settings: {
+      ...rest,
+      enabled: false,
+      state: "off",
+      model: { ...unpriced, is_owner_choice: true },
+      choices: settings.choices.map((choice) => ({ ...choice, is_owner_choice: choice.id === unpriced.id })),
+      window: { calls: 0, uncertain: 0, is_spend_bounded: false },
+    },
+    decisions: [],
+  });
 }
 
 export const TRAIN_RETRY_NOTE = "the host did not answer";
@@ -1134,6 +1196,14 @@ const FIXTURE_STATES = {
   "phone-not-running": (fixture) => {
     addCeo(fixture);
     addPhones(fixture).listener.running = false;
+  },
+  "decision-model": (fixture) => {
+    addCeo(fixture);
+    addDecisionModel(fixture);
+  },
+  "decision-model-unpriced": (fixture) => {
+    addCeo(fixture);
+    addUnpricedDecisionModel(fixture);
   },
 };
 
