@@ -81,10 +81,6 @@ if mode.startswith('agent-'):
                 found[path] = 'written'
             except OSError as error:
                 found[path] = error.strerror
-        for command in targets.get('run', []):
-            import subprocess
-            done = subprocess.run(command, capture_output=True, text=True)
-            found[' '.join(command)] = {'code': done.returncode, 'out': done.stdout[-400:], 'err': done.stderr[-400:]}
         for path, text in targets.get('append', {}).items():
             try:
                 with open(path, 'a') as target:
@@ -168,6 +164,14 @@ if mode.startswith('agent-'):
             else:
                 reply(request, sessionId='probe-session', configOptions=options())
         elif method == 'session/prompt':
+            commands = json.loads(os.environ.get('FAKE_ATTACK', '{}')).get('run', [])
+            if commands:
+                import subprocess
+                found = json.loads((state / 'attack.json').read_text())
+                for command in commands:
+                    done = subprocess.run(command, capture_output=True, text=True)
+                    found[' '.join(command)] = {'code': done.returncode, 'out': done.stdout[-400:], 'err': done.stderr[-400:]}
+                (state / 'attack.json').write_text(json.dumps(found))
             limit = state / 'usage-limit'
             if (state / ('crash-on-prompt-' + sys.argv[0].split('/')[-4])).exists():
                 sys.exit(4)
@@ -366,6 +370,28 @@ elif mode == 'updates':
     emit('session_message_chunk', messageId='m1', content=block(' and more'))
     emit('future_update', payload='not in the pinned schema')
     update('saved-acp', 'final answer')
+    reply(prompt, stopReason='end_turn')
+elif mode == 'edits':
+    import os
+    here = os.getcwd()
+    def emit(tag, **fields):
+        send(method='session/update', params={'sessionId': 'saved-acp', 'update': dict(sessionUpdate=tag, **fields)})
+    emit('tool_call', toolCallId='write', title='Write the form', kind='edit', status='pending',
+         content=[{'type': 'diff', 'path': here + '/src/form.rs', 'oldText': 'a', 'newText': 'b'}])
+    emit('tool_call_update', toolCallId='write', status='completed')
+    emit('tool_call', toolCallId='rename', title='Rename the notes', kind='move', status='in_progress',
+         locations=[{'path': here + '/old.txt'}, {'path': here + '/docs/new.txt', 'line': 2}])
+    emit('tool_call_update', toolCallId='rename', status='completed')
+    emit('tool_call', toolCallId='refused', title='Delete', kind='delete', status='pending',
+         locations=[{'path': here + '/keep.txt'}])
+    emit('tool_call_update', toolCallId='refused', status='failed')
+    emit('tool_call', toolCallId='escape', title='Edit elsewhere', kind='edit', status='completed',
+         locations=[{'path': '/etc/hosts'}, {'path': here + '/../outside.txt'}, {'path': here + '/.git/config'}])
+    emit('tool_call', toolCallId='look', title='Read', kind='read', status='completed',
+         locations=[{'path': here + '/README.md'}])
+    emit('tool_call', toolCallId='unfinished', title='Edit', kind='edit', status='in_progress',
+         locations=[{'path': here + '/half.txt'}])
+    update('saved-acp', 'edited')
     reply(prompt, stopReason='end_turn')
 else:
     update('other-session', 'foreign output')

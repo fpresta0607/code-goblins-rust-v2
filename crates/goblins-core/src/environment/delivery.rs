@@ -1,6 +1,6 @@
 use super::{EnvironmentError, EnvironmentService, Result, Scope, VariableKind};
 use crate::secrets::{
-    Keyring, KeyringState, Scrubber, SecretAddress, SecretError, SecretStore, SecretValue,
+    Host, Keyring, KeyringState, Scrubber, SecretAddress, SecretError, SecretStore, SecretValue,
     StoreLocation,
 };
 use serde::{Deserialize, Serialize};
@@ -99,7 +99,9 @@ impl Delivery {
                     "the delivery names secrets but no store holds them".into(),
                 )
             })?;
-            let keyring = SecretStore::open_location(location).await?;
+            let keyring =
+                SecretStore::open_location(location, Host::running().map_err(SecretError::from)?)
+                    .await?;
             secrets = read_secrets(&self.secrets, keyring.as_ref()).await?;
         }
         Ok(ResolvedEnvironment::new(self.plain.clone(), secrets))

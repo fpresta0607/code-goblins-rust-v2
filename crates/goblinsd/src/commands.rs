@@ -1168,28 +1168,29 @@ mod tests {
             http::{HeaderMap, Method, Uri},
         };
         let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
         let router = Router::new().fallback(
             move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
                 let sender = sender.clone();
                 async move {
-                    sender
-                        .send((
-                            method,
-                            uri,
-                            headers,
-                            if body.is_empty() {
-                                Value::Null
-                            } else {
-                                serde_json::from_slice::<Value>(&body).unwrap()
-                            },
-                        ))
-                        .unwrap();
+                    let body = if body.is_empty() {
+                        Value::Null
+                    } else {
+                        serde_json::from_slice::<Value>(&body).unwrap()
+                    };
+                    if uri.path() == goblinsd::engine_challenge::PATH {
+                        return Json(json!({"proof": goblinsd::engine_challenge::answer(
+                            "fixture-token",
+                            body["nonce"].as_str().unwrap(),
+                            address,
+                        )}));
+                    }
+                    sender.send((method, uri, headers, body)).unwrap();
                     Json(json!({"accepted":true}))
                 }
             },
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
@@ -1200,11 +1201,12 @@ mod tests {
             instance: "fixture-token".into(),
             pid: std::process::id(),
         };
-        std::fs::write(
-            root.path().join("connection.json"),
-            serde_json::to_vec(&info).unwrap(),
+        std::fs::set_permissions(
+            root.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
         .unwrap();
+        goblins_core::controller::write_json(&root.path().join("connection.json"), &info).unwrap();
         chat(
             root.path(),
             ChatCommand::Send {

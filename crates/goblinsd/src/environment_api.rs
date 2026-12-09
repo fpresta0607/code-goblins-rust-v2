@@ -12,6 +12,9 @@ use goblins_core::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+pub const SIGNS_IN: &str = "signs in ";
+const KEYS_LEFT_IN_THE_KEYRING: &str = "Keys saved in the Linux keyring by an earlier version of Goblins are not used on Windows; enter each one again.";
+
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/keys", get(keys))
@@ -76,7 +79,7 @@ async fn key_row(control: &Control, key: KeyStatus) -> ApiResult<Value> {
             Err(goblins_core::agents::AgentError::NotFound(_)) => id.clone(),
             Err(error) => return Err(error.into()),
         };
-        used_for.push(format!("signs in {name}"));
+        used_for.push(format!("{SIGNS_IN}{name}"));
     }
     let mut row = json!({
         "provider": key.provider.id,
@@ -95,11 +98,15 @@ async fn keys(State(c): State<Control>) -> ApiResult<Json<Value>> {
     for key in c.app.environment.keys().await? {
         rows.push(key_row(&c, key).await?);
     }
-    Ok(Json(json!({
+    let mut listed = json!({
         "keys": rows,
         "keyring": c.app.environment.keyring_state().await?,
         "store": c.app.environment.store_kind().await?
-    })))
+    });
+    if c.app.environment.keyring_left_behind()? {
+        listed["notice"] = json!(KEYS_LEFT_IN_THE_KEYRING);
+    }
+    Ok(Json(listed))
 }
 
 async fn save_key(

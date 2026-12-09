@@ -6,7 +6,7 @@ The sections below it are older checkpoints and are kept for history.
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed, with draft pull request 43 against `main`.
-Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 67 gates for v2.0 since December 9 and the architecture decisions the owner approved.
+Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 68 gates for v2.0 since December 9 and the architecture decisions the owner approved.
 The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
 V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in `C:\Users\fpres\Code Goblins kept`.
 
@@ -57,7 +57,7 @@ The worktree `agent-aea95a29ead6f8fe5` is locked by a worker that no longer runs
 Later on December 9 the owner decided four things.
 He asked for the command to save his OpenRouter key and was given `wsl -d Ubuntu --cd ~ -e secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which reads the key at a prompt; `secrets/mod.rs` reads a provider key under exactly those two attributes.
 Whether he has saved it is not known: the Linux keyring was locked after that morning's WSL start, and a lookup on a locked keyring raises an unlock window on his screen and waits, so wait for his word before looking.
-Nothing in the shell unlocks the Linux keyring yet, which the contract asks of the Windows launcher.
+Nothing in the shell unlocks the Linux keyring, and after the decision below the contract no longer asks that of the Windows launcher.
 He wrote "Notifications on by default".
 On whether card titles may leave Ubuntu for the Windows shell he wrote "You tell me what the best approach is. I'll go with your recommendation."; the recommendation given to him was to allow it within the design's limits, one engine-written line of at most 120 characters, a tool request shown only as "Asks to run a tool" and nothing while Away, and that is what gets built.
 Asked "Shall I write both stable-release changes into the contract: Codex, Gemini CLI and OpenCode marked "not yet qualified", and the Mac installer added after Apple's change?", he answered "Yes...we can qualify open code I think tho".
@@ -110,12 +110,51 @@ In the same message he wrote "Goblin should be able to have full computer use wi
 Shown the computer use design and asked "Do you want only the goblin's own screen in 2.0, or also control of your own Windows apps with approval per app?", with the recommendation of the screen in 2.0 and his own applications first in 2.1, he answered "Go with your recommendation, keep working".
 The contract says so: gates E12 and E13 are in 2.0, which makes 67, and control of his own applications is named first for 2.1.
 A probe on his machine with the sandbox's base mounts showed that a program inside cannot start a Windows program: WSL's interop interpreter `/init` is not mounted there and the registration carries no fixed-binary flag, so the exec fails; `wsl_interop_probe.sh` beside the other scripts repeats it, and step 2 of the design makes it a test.
-State near 08:15 on December 9, for whoever resumes.
-Local `feat/v2-integration` is ahead of the pushed `7727e3b` by the merges of the tier stages and landing (`ebcb136`), the browser suite fixes (`15f3a33`), the release rules (`03f463a`) and the desktop fix round (`9c593f1`), and by documents; none of that is pushed, because the checks on the merged tree had not finished.
+State near 12:10 on December 9, newer than the two states below it and replacing them where they differ.
+The remote `feat/v2-integration` is at `9e31a46`, under draft pull request 44, and `main` is at `b22bc66`; nothing merges to `main` again without the owner's word.
+Since the merge to `main` the branch gained, each checked on the merged tree before its push: the key file under WSL with the hidden key prompt and the engine's proof of itself before the token is sent (`aa09406`, `8257af8`), landing group D (`1cd1431`), assignment and overlap on a quest's card (`073da53`) and in the engine with two rounds of review fixes (`9e31a46`), the shows follow-up on the picture pool (`3b6bbd2`), gate B11 in the contract (`88f6e96`) and C02's evidence replaced by the run on `b22bc66` (`8398b59`).
+The last engine check ran at a load of 17 on 14 processors: 917 tests passed and one timing test failed, a different one from the run before, and each failed binary passed three times in a row when rerun on the same commit.
+A worker, `a88b8c652048cfde4`, is removing the causes: the agent retry test moves a clock, the restart test stops depending on the speed of the Windows disk, the Herdr timeout test stops depending on the speed of its handshake, and goblin naming stops scanning every kept quest.
+Known and left: a choice between two overlapping quests made while one of them is Ready is not checked for a ring, so a follow-up that brings that quest back could close one; the way out is cancelling a quest.
+In fix rounds after review, none merged: the goblin's screen (`a92ca618833ff690b`, eleven items, with step 0 and step 2 of the network design), the context layer (`a55d7a49a70393931`, eleven items, then steps 5 to 8), and the decision model (`a4dfe8e6a6ac93741`, seven steps built, three medium and six low findings, plus the CEO's playbook lines and the failure notice).
+Building, started that morning: the engine side of the phone, steps 1 to 3 (`a37381dff2ebc147e`, `~/goblins-target-h`); the merge train list in the Command Center (`a4af6895792bdec97`); the decision model's Settings section and the route on a quest's card (`a3f635309937b3e39`), against the three fixtures of the decision model branch; and landing group C with the merge train steps (`a59dbd1cae92ced29`), which was also asked whether a train entry is verified on the moved base and whether a textual conflict is found locally and named.
+Next for the engine as places free: step 1 of the network design (the tool socket), then steps 3 to 7; the six-step qualification with live runs once the owner has saved his key through `goblinsd key save`, which needs a build of the pushed tip and an engine running on his state folder; the engine side of the browser; retention; push for the phone.
+State near 11:20 on December 9, newer than the 10:00 state below it and replacing it where they differ.
+Pull request 43 is merged into `main` as the merge commit `b22bc66`, whose tree equals `348feb9`, after all eleven checks passed on that tip; the owner's "Yes, merge then" covered that merge and no later one.
+The one CI failure on the way, on `368d440`, was the sandbox test that compiled before its handshake; `348feb9` fixed the test.
+`feat/v2-integration` is ahead of `main` by the key file branch with its review's fixes (`aa09406`; 850 engine tests passed on the merged tree) and by notes in this document.
+No gate was closed at the merge: D03 and D04 stay open because the context layer, now in its fix round, changes the code under both (the Redis writers and how the embedding model is set), and their runs repeat once it merges; C02's evidence line is to be replaced by the run on `b22bc66`.
+Three branches reported after the 10:00 state and two are not merged.
+The goblin's screen, `worktree-agent-a92ca618833ff690b` at `d39bdbb`, five engine steps: its review found one high (a goblin can stand in for another quest's display), two medium and six low; the fix round has two parts, kept in `pending-messages`, and the high one closes with step 0 of the network design.
+The context layer, `worktree-agent-a55d7a49a70393931` at `2749c1f`, steps 1 to 4: its review found two high (a goblin's rewrite of a pinned note keeps the owner's pin, and a key can travel between goblins inside a note or a path), five medium and four low; its fix round is kept in `pending-messages`, and steps 5 to 8 are not built.
+The key file branch is merged; one follow-up, a proof that the listener knows the token before it is sent, is kept in `pending-messages`.
+The app refuses to start or resume workers until the owner removes `core.worktree` from the shared config, as the working rules below say; he was asked at about 10:35 and reminded by a notification, and had not answered when this was written.
+Still running then, started before the fault: `a59dbd1cae92ced29` landing group D then group C, `ad8d25ee1634ccc18` the overlap fix round, `ae3ad3ba36f60323b` the shows follow-up, `a4dfe8e6a6ac93741` the decision model, and `a500d0e4709a620ee` the screen side of assignment and overlap.
+The owner then wrote "You run it" of the config repair, which was done, and every kept message was delivered; and he put a network of its own for each sandbox into 2.0 as gate B11, in the words quoted in its design section.
+State near 10:00 on December 9, for whoever resumes; it replaces the 08:15 state that stood here.
+The remote `feat/v2-integration` is at `fcff976`, checked on Linux and on Windows before the push: it adds to `5fd069e` the pictures, drawings and generated components in the stream (`171e15d`) and the Phone tile opened from Settings (`fcff976`).
+Every CI job was green on `5fd069e`, the first tip green everywhere since the checks were tightened, and `release-validation.yml` dispatched on the branch with `qualification=local-embeddings` passed on `7727e3b` as run 48316821414.
+Local `feat/v2-integration` is at `5c5b57b` plus this note, ahead of the remote by the Browser tile's address line, tabs and site cards (`16843a1`), a fix that refuses direction-override characters in a site's address (`b2e121c`), the shows security fix round (`45b817a`) and groups A and B of the landing review (`5c5b57b`).
+`b2e121c` passed every web check on Linux (2,177 unit tests, 478 views of 128 features, the copy suite in WebKit and Firefox); `5c5b57b` was in its engine, Linux web and Windows runs when this was written and is pushed only when all three pass.
+The merge of pull request 43 into `main` follows a green CI run on that pushed tip, with a merge commit, on the owner's "Yes, merge then"; that answer covers this one merge and no later one.
+After the merge: evidence lines for D03 and D04, a fresh result for C02 from `artifacts.browser.mjs`, and no other gate closed until its own test exists.
+A second reviewer read both fix rounds after they merged, and each has a short follow-up on its own branch that must merge before a version tag.
+Shows, `worktree-agent-ae3ad3ba36f60323b`: eight of nine findings are closed; once the 64 MiB picture pool is full, which takes five or more chats holding pictures, a goblin under its share can still push out another's, so the project-wide pass is being changed to take only from the chat that holds the most, `shows::is_hidden` gains the invisible characters outside the control and format classes, and one refusal sentence is corrected.
+Landing, `worktree-agent-a59dbd1cae92ced29`, group D of ten items: the squash merge must carry the engine's own subject and body so a goblin's commit messages never reach the default branch, removing an entry whose merge may have happened must say so, the CEO must be refused a second landing while a push may have happened, titles and bodies are clipped after they are made safe, issue references are broken and not only the keywords, and error notes are cleaned before they reach a prompt; the same worker then continues with group C and the merge train steps.
+Reported that morning, reviewed, and each in a fix round on `worktree-agent-<id>`:
+`ad8d25ee1634ccc18`, assignment and overlap, steps 5 to 8 of its design: at every stage boundary the engine records the base lines each quest changed, holds plan work whose claims meet a running quest, wakes the CEO once when two running quests change lines fewer than three unchanged lines apart, and ends each new session's prompt with the open quests of its project.
+It runs no test merge, on purpose: a test with real `git merge-file` shows every conflict among 330 pairs of edits falls inside that margin, and building trees from a goblin's worktree would run attribute filters on files a goblin controls.
+Its review found nothing critical or high; the round lets the owner overrule the CEO once, refuses a decision that would leave quests waiting on each other in a ring, stops an unrecordable file name from holding every new node of the project, bounds what the git commands at a boundary cost, pairs edits again when a paused quest resumes, and proves the diff is taken against a commit id recorded at creation.
+`a7dbac20e6e836518`, the key file under WSL, `goblinsd key save <provider>` at a hidden prompt, and the variables two more agents read: its review found nothing critical or high; the round makes the command refuse a connection file that is not the owner's own and prove the engine before a key is sent, says in the documents that the encryption key lies beside the data so the folder's permissions are the protection, and pins the whole map of providers to agents in a test.
+Started that morning: `a500d0e4709a620ee`, the screen side of assignment and overlap (the quest card saying which of the three choices was made and why, the lines a quest changed, and the owner's decision on an overlap), in `~/goblins-web-w5`.
+Still building: `a4dfe8e6a6ac93741` the decision model (`~/goblins-target-e`), `a55d7a49a70393931` the context layer (`-f`) and `a92ca618833ff690b` the goblin's own screen, steps 1 to 5 (`-g`).
+Found and not fixed: creating a stage chat runs goblin naming over every quest not yet removed (26.7 thousand SQLite steps behind 100 finished quests, 1.09 million behind 5,000), so a tick that starts a stage grows with kept quests; and `compiled_daemon_native_and_interactive_mcp_sessions_survive_restart_without_replay` fails in full runs while other builds are running, on its 10 second request limit, and passes alone.
+The owner's OpenRouter key is in the Linux keyring, because he ran the withdrawn command; after the key file branch merges he enters it again with the new command, from a build that has it and with the engine running that same build, and the copy in the keyring stays until he removes it.
+Not started and next for the engine as places free: the engine side of the phone (steps 1 to 3 and 6) and of the browser (steps 1, 2, 4, 5 and 9 to 11), the six-step qualification with live runs of Pi and OpenCode once the owner has saved his key again, retention steps 3 to 10 with the new overlap and shows tables, the routes the web already calls, attention and notifications from the shell, shared rules and skills, the child cap, code between stages and the loop stage, scheduling, root issues, lasting permissions and search, the macOS sandbox, the V1 importer, uploads and the app updater.
+Not started for the web: the decision model's Settings section and quest route, the context pack on the quest card, the merge train list in the Command Center, the phone side of the shell, the screen tile, and the reload of a local site after edits.
+The desktop round's stricter option of proving the engine on every dictation press was declined, since a reload already proves it.
 The first try at those checks waited fifteen minutes behind the workers for a build place; the orchestrator's own check now runs without the lock, and the Windows web check runs in its own worktree `C:\dev\.goblins-verify-win`, because a merge into `C:\dev\code-goblins-v2` during a run changes the files under it.
-Unmerged worker branches, all local, each `worktree-agent-<id>` with its build folder: `ae3ad3ba36f60323b` the shows security fix round (`~/goblins-target-b`); `a7dbac20e6e836518` the key file under WSL, saving a key at a hidden prompt and the OpenCode and Gemini catalog entries (`-a`); `ad8d25ee1634ccc18` assignment and overlap with the line-level edit record (`-c`); `a4dfe8e6a6ac93741` the decision model, seven steps (`-e`); `a59dbd1cae92ced29` the landing review's items first, then the merge train and hold (`-d`); `a55d7a49a70393931` the context layer, steps 1 to 4 and on (`-f`); and the web workers `a80888f88bbf82824` pictures and diagrams in the stream, `a65b0bc0eaa38361d` the Phone row and tile in Settings, `a1f08ec361d31a1ea` the Browser tile's address line, tabs and cards, and `affd5d90d3f9b7916` two more layout waits in the tour and shows suites.
-Before the merge to `main`: the checks green on the pushed tip, the shows fix round merged, and groups A and B of the landing review merged (no automatic worktree removal, titles cut to one line, a resumable landing, and a list of stuck entries); the desktop round's stricter option of proving the engine on every dictation press was declined, since a reload already proves it.
-Not started and next for the engine as places free: the engine side of the phone (steps 1 to 3 and 6), of the browser (steps 1, 2, 4, 5 and 9 to 11) and of computer use (steps 1 to 5), the six-step qualification with live runs of Pi and OpenCode once the owner has saved his key again through the new command, retention steps 3 to 10, the routes the web already calls, attention and notifications from the shell, shared rules and skills, the child cap, code between stages and the loop stage, scheduling, root issues, lasting permissions and search, the macOS sandbox, the V1 importer, uploads and the app updater; for the web: the decision model's Settings section and quest route, the context pack on the quest card, the merge train list in the Command Center, and the phone side of the shell.
+The orchestrator's web check has its own folder, `~/goblins-verify-web`, run by `wsl_verify_web_apart.sh`, so it runs beside the engine check in `~/goblins-verify`.
 Heavy builds in WSL now go through `wsl_build_slot.sh` in `C:\dev\.goblins-orchestrator`, a lock that every worker takes, raised to three places after a measurement of two builds holding both places for ten minutes showed a peak of 3.9 GB of WSL's 12 GB at a load of 5 on 14 processors; the restart of December 8 coincided with the disk at 3 GB free, so the disk is what to watch.
 
 State for whoever resumes, written on December 8 near 23:35 Central; it is newer than everything below it and supersedes it where they differ.
@@ -540,7 +579,7 @@ Still to build, grouped by who can build it and ordered by what unblocks most.
 Engine, which needs a build slot: (a) owner session step 3 and the sandbox on by default with agent homes (B04, B10, E07); (b) the six-step qualification, then deleting the older drivers (B02, B03, A07); (c) the turn ledger, prices, accounts, usage, compact and storage routes (B05, B08, D07, E11, G09); (d) routes the web already calls: plan revise and questions, file save and history, the browser service, shows, uploads, updates (E05, E07, E08, C03, C05, H07); (e) the edit record, claims, overlap wake, child cap, code between stages and the loop stage (A03, A04); (f) tier stages that run, the Critical stop, landing and the merge train (G01, G06, A05); (g) shared rules and skills and note budgets (A01, D07); (h) housekeeping, shared caches and restore (F06, H08); (i) V1 classes, the decide block, the importer and its rehearsal (B06, B07, D01, H09); (j) the scheduling tool, root-issue filing, lasting permissions and search (A06, A08, B09, C09).
 Web on existing routes: message timestamp, copy and zoom; pictures and diagrams drawn in the stream; the `!` shell mode; the title count and notifications; What's New; the AG-UI client.
 Web waiting on the engine: the attach control and the skill list.
-Desktop: the updater plugin wired to `update.rs`; a versioned engine on Unix; the macOS sandbox; the Windows keyring unlock.
+Desktop: the updater plugin wired to `update.rs`; a versioned engine on Unix; the macOS sandbox.
 Release: the first signed pre-release, final screenshots and the website.
 Only the owner or a real machine: the merge to `main` and the tag; the company Apple certificate; provider sign-ins and an OpenRouter key; clean installs on three platforms; the V1 project mapping; the approval to publish.
 
@@ -1355,6 +1394,225 @@ Shapes: `goblins_computer {operation_id, target: {screen: true} | {app: app_id},
 Rejected: a third-party desktop server, any listener on the Windows side, a grant implemented as a question, unmasked whole-screen pictures, the server inside the shell's window process, and macOS and Wayland in 2.0.
 For the owner, with the recommendation: goblin screens in 2.0 and his own applications as the first item of 2.1; no setting that allows every application; grants for a quest, a day or until revoked, with Away off unless he opts in; Stop from the phone; the emulator's device granted by card; and pictures kept 14 days with the provider named on every card.
 
+## Design for a network of its own for each sandbox
+
+Made from the code at `006d352` on December 9 by a read-only pass, with the unmerged screen branch at `d39bdbb` read beside it; none of it is built.
+Asked "Shall I put a network of its own for each sandbox into 2.0, as recommended?", the owner answered "Go with your recommendation and keep building until complete", so it is gate B11 and the contract counts 68.
+It answers three findings of the screen review: a goblin can stand in for another quest's display through an abstract socket, the start check must refuse an ordinary desktop, and a goblin reaches every loopback service of the machine.
+
+Facts from the code.
+Every launch but a screen shares the engine's network: `base_arguments` adds `--unshare-net` only for `SandboxNetwork::Disabled` (`harness/sandbox.rs` 729 to 777), and the start check, gate, agent and install profiles pass `Shared` (164, 398, 443, 482).
+Only the agent's program is inside Bubblewrap.
+A turn is a Herdr session running `goblinsd internal-harness-run <launch.json>` outside the sandbox with the owner's rights (`harness/service.rs` 632 to 686), and that wrapper starts Bubblewrap around the provider (`harness/wrapper.rs` 580 to 596, `harness/launcher.rs` 94 to 143).
+Probes, installs and logins use the same `launcher()` (`agents/probe.rs` 408, `agents/install.rs` 381, `agents/login.rs` 26).
+A gate is the exception: Herdr runs the Bubblewrap command line itself, with no engine process between (`gates.rs` 224 to 233, `harness/sandbox.rs` 380 to 420).
+The tool bridge is loopback TCP.
+The agent starts `goblinsd mcp --bridge <descriptor>` inside the sandbox as a stdio server (`application.rs` 514 to 523, `harness/mcp_config.rs` 42 to 110, `harness/acp.rs` 360 to 370).
+It reads an origin and a capability from the descriptor on every call and posts to `<origin>/v2/agent/tools/call` (`bridge.rs` 1254 to 1308).
+The origin must be a numeric loopback address (`bridge.rs` 1000 to 1020), and the engine's one listener is loopback TCP (`control.rs` 512 to 538).
+`prepare` already refuses a sandbox without network that has a bridge, in the words "the local MCP bridge needs shared networking" (`harness/sandbox.rs` 650 to 652).
+On the engine's port the tool route, `/v2/launch`, `/v2/engine-proof`, `/v2/health` and the terminal socket take no instance token, and the Host and Origin checks stop a browser, not a goblin that writes its own headers (`control.rs` 132 to 172).
+The start check reads `/proc/net/unix` and refuses an abstract or TCP session bus (`harness/sandbox.rs` 123 to 157); the screen branch adds the same for an X display.
+On the screen branch a quest's display is `Xvfb :0 -nolisten tcp -nolisten local` in a sandbox with `--unshare-net`, its socket folder is bound read-only at `/tmp/.X11-unix`, `DISPLAY` is `:0`, and the engine's own connector opens the socket file directly.
+So an impostor gets the other quest's application under test, not the engine's connector.
+The sandbox is given the owner's proxy variables (`child_process.rs` 39 to 46).
+A sign-in link leaves through `internal-open-link`, and nothing in the engine knows that some agents then wait on their own loopback for the browser's redirect.
+The WSL setup table lists six tools (`apps/desktop/src-tauri/src/wsl.rs` 127 to 158, `wsl-setup.sh` 25).
+CI installs Bubblewrap and lifts Ubuntu's namespace restriction in three workflows, guarded by `scripts/test_repo_rules.py` 24.
+`docs/capabilities.md` 50 already says the network is shared, down to the local network and cloud metadata addresses.
+
+Facts measured on the owner's machine (WSL2 with NAT networking, Ubuntu 24.04.4, kernel 6.6.87.2, Bubblewrap 0.9.0, AppArmor not enabled).
+`unshare -rn` works without privilege, `/dev/net/tun` is there with its module loaded, and a tap device can be made inside such a namespace.
+The profile starts in 6.2 ms at the median with the shared network and 6.7 ms with `--unshare-net` (150 runs each, interleaved, machine under load).
+`unshare -rn true` takes 1.9 ms against 0.7 ms for `true`, and one start of the engine binary takes about 5 ms (debug build).
+From today's profile a sandbox connects to an abstract socket and to a loopback port of the engine's namespace.
+With `--unshare-net` both are refused, and a socket file bound read-only still answers.
+In the other direction an abstract name bound inside is absent from the host's `/proc/net/unix`, and the host cannot reach the sandbox's loopback port.
+The owner outside reads the sandbox's listeners from `/proc/<child>/net/tcp`, and a helper that joins the namespace reaches `127.0.0.1:5173` inside.
+Bubblewrap's `--info-fd` names the child and its net namespace, and `--block-fd` holds the program until one byte arrives.
+Closing that pipe without a byte also starts the program, and a held child is not yet tied to its parent.
+Killing Bubblewrap alone and then closing the pipe ran the program as an orphan; killing the named child ended everything and the program never ran.
+The profile's `--dev` makes Bubblewrap move its child into a second user namespace, while the net namespace belongs to the first.
+Joining by the child's own namespaces fails with "Operation not permitted".
+Joining the owning user namespace, found with the `NS_GET_USERNS` request on the net namespace, works.
+A program started after that join is root there, enters the net namespace by its `/proc` path and configures it.
+The sandboxed program cannot change the interface, also not from a user namespace it makes itself.
+With libxcb 1.15, `:77` goes to the abstract name first and to the file only after a refusal.
+A full path as the display reaches neither socket, because that code is compiled only for macOS until 1.16 (`src/xcb_util.c` 149 to 153 at 1.15).
+From 1.16 a full path is accepted and the abstract name is then not tried at all.
+A socket bound to the abstract name that does not listen makes a second bind fail with "Address already in use" and makes libxcb fall through to the file.
+The resolver in `/etc/resolv.conf` is `10.255.255.254`, which sits on the host's `lo`; systemd-resolved also listens on `127.0.0.53`; there is no IPv6 route; a database of the owner's listens on a loopback port that every goblin can reach today.
+`passt` has the candidate `0.0~git20240220.1e6f92b-1` in universe, 163 KB, depending on libc only; `slirp4netns` has `1.2.1-1build2`; `nft` is installed.
+
+What goblins use the network for, and how each keeps working.
+Model providers, package registries and git over HTTPS and SSH are plain outbound connections; a routed namespace carries them unchanged, with no proxy variable to honour.
+SSH keys stay the agent's own, as today.
+DNS needs work: the resolver on WSL sits on the host's `lo` and the stub of systemd-resolved is `127.0.0.53`, and neither is the sandbox's own loopback any more.
+The launcher writes the sandbox's `/etc/resolv.conf` with one forward address and the host's `search` line, and the helper maps that address to the host's first resolver.
+IPv6 is as on the host; this machine has no IPv6 route, so a sandbox gets IPv4 and its own `::1`.
+The bridge moves to a socket file, described below.
+A goblin's own dev server listens on the sandbox's loopback, where the goblin's own tools reach it in the same turn as today.
+Two quests can then listen on the same port, which fails today.
+The engine reaches it through a reach socket, described below.
+Three uses not in the review also lean on the shared loopback today.
+A sign-in whose browser redirect lands on a port the agent opened on loopback.
+The framed preview in Home when a goblin, not a terminal, started the server.
+A proxy or a local model server the owner runs on loopback.
+
+Candidates.
+`pasta`, from the `passt` package, runs without root and joins an existing namespace: it puts a tap device inside and carries its traffic through ordinary sockets on the host.
+With `--config-net` it copies the host's address and routes into the namespace, so there is no second address plan.
+Its manual page for Ubuntu 24.04 says what it does when left alone: `-t` and `-u` default to `auto`, which publishes every port bound in the namespace on the host; `-T` and `-U` default to `auto`, which brings every port bound on the host into the namespace; and the gateway's address is mapped to the host's loopback unless `--no-map-gw` is given.
+So its defaults would rebuild the shared loopback, and five options must always be set.
+It says it terminates when the process whose namespace it joined is gone.
+It writes its pid file "once initialisation is done"; in the source the file is opened before pasta locks itself down and written after the tap is set up (`passt.c` 280, 312, 336 at `2024_02_20.1e6f92b`).
+It handles only the terminate and quit signals (`passt.c` 222), so an interrupt from a terminal would end it; it must not sit in the terminal's process group.
+The form in its manual, `pasta PID`, cannot work here, for the measured reason above.
+`slirp4netns` attaches the same way and has a ready descriptor and an exit descriptor built in, plus a socket for adding forwards later.
+It gives the namespace an address plan of its own with a built-in resolver, is slower, treats IPv6 as experimental, and is the tool its own users are leaving; it stays the fallback if step 4 finds a blocker in pasta.
+An engine proxy reached over a socket file, with no route at all, needs nothing installed and is the tightest.
+It breaks every program that does not honour proxy variables: Node's built-in fetch unless asked, raw sockets, SSH, databases.
+It is right where the client is known to honour a proxy, which is the browser, and it is rejected for goblins.
+Scoping abstract sockets with Landlock needs kernel 6.12 and says nothing about loopback.
+A seccomp filter cannot read a socket address, and a supervisor that inspects each connect is a large new boundary to own.
+Redirect rules inside the namespace feeding an engine relay would carry TCP only and is pasta written again.
+Rejected: `pasta` or `slirp4netns` attached by PID, pasta starting Bubblewrap as its own child (it would share the terminal's signals and own the process tree), any forward that opens a port on the host for every goblin listener, and forwarding the engine's port into the sandbox for the bridge.
+
+The mechanism.
+Bubblewrap makes every namespace, the net namespace included, for every sandbox, always: `--unshare-net` leaves the `network` parameter and sits in the fixed list.
+A network is something added to a closed sandbox, never something taken from a shared one, so a helper that is missing or fails leaves no network, not a shared one.
+What adds it is a launcher, `goblinsd internal-sandbox-launch`, which `launcher()` returns in place of the bare Bubblewrap command, and which a gate's stored command line starts with.
+It runs outside the sandbox with the owner's rights, lives exactly as long as one sandbox, and holds no state the engine needs, so a turn still outlives an engine restart.
+A sandbox with no network, such as a screen, needs no launcher.
+
+The sequence at launch.
+1. The launcher makes two pipes and starts Bubblewrap with `--info-fd`, `--block-fd` and a generated `/etc/resolv.conf` given as `--ro-bind-data`, leaving the inherited argument and filter descriptors open for it.
+2. It reads the child's pid and the net namespace id from the info pipe, opens `/proc/<child>/ns/net`, and checks that it is the namespace Bubblewrap named and not the launcher's own.
+3. It asks the kernel for the user namespace that owns that net namespace.
+4. It starts `pasta` as its own child: in a session of its own, with the parent-death signal set, after the child joins that user namespace, which makes it root there and nowhere else.
+5. The command is `pasta --foreground --config-net --netns /proc/<child>/ns/net --pid <fifo> -t none -u none -T none -U none --no-map-gw --dns-forward 169.254.1.1 --quiet`.
+6. The pid file is a FIFO the launcher already holds open; one line read from it is readiness, and end of file or pasta's exit is failure.
+7. On readiness the launcher writes one byte to the block pipe, and Bubblewrap drops its capabilities and starts the program.
+8. On failure the launcher kills the named child, then closes the pipe, then exits with the reason; the program never ran.
+9. When Bubblewrap exits the launcher ends pasta and exits with Bubblewrap's status; pasta also ends by itself when the child is gone.
+Nothing sleeps or polls; the start check's ten seconds bound a failure and are not a wait.
+If the machine has no default route, the launcher starts no helper and the sandbox has loopback only, as the machine itself has no network.
+
+What the goblin sees.
+`lo` with `127.0.0.1` and `::1`, and one interface carrying the host's own address and default route; IPv6 only when the host has it.
+`/etc/resolv.conf` with `nameserver 169.254.1.1` and the host's `search` line.
+Its user id and files are as today, and it cannot change the interface or the routes.
+
+How the host's loopback is kept out.
+`127.0.0.0/8` and `::1` inside are the namespace's own.
+`-T none -U none` stop the host's loopback ports from appearing inside.
+`-t none -u none` stop a goblin's listeners from appearing on the host.
+`--no-map-gw` stops the gateway's address from leading to the host's loopback.
+`--dns-forward` is the one door: port 53 of one address, to the host's first resolver.
+Because the namespace carries the host's own address, a connection to that address stays inside.
+
+The bridge.
+The engine opens a second listener, a socket file in a folder of its own under `<state>/bridges`, serving the tool route and nothing else, and the route leaves the TCP port.
+The descriptor names the socket in place of an origin, the folder is bound read-only into the sandbox like the descriptor's folder, and the capability still decides the scope.
+The bridge then works with no network at all, so a review stage without network keeps its tools, and a chat under a full-access grant and macOS use the same socket.
+
+The engine reaching a goblin's server.
+The launcher listens on a reach socket under `<state>/reach/<session>`, a folder `admit_mount` refuses, so no sandbox can see it and nothing on any network can.
+For a request it starts one relay that joins the namespace as pasta did, drops every capability, and either lists the sandbox's listeners or connects to a loopback port inside and carries the bytes.
+An address then names its sandbox, which answers the Browser section's "an address alone never says which project serves it" for sandboxed servers.
+A published port is the only way onto the host's loopback: an engine listener on `127.0.0.1` relaying to one reach socket.
+The engine opens one in two cases only: for the port in the `redirect_uri` of a sign-in link an agent handed out, for the life of that login session, and on the owner's press for a preview.
+The browser of the Browser tile becomes one more sandbox with no route.
+Its only way out is an engine proxy over a socket file, relayed from a port on the browser's own loopback.
+The engine answers a loopback address in a tab from the reach socket of the session that tab belongs to, and fetches any other address after site approval.
+Chromium skips a proxy for loopback unless `<-loopback>` is in its bypass list.
+A loopback port of the machine that the owner allows, for a proxy or a local model server, is given to the helper as `-T <port>`; the list is empty by default and no request can add to it.
+
+The virtual display is unaffected: a socket file is not tied to a network namespace (measured), and the screen's sandbox already has `--unshare-net`.
+The abstract name a client tries first is then one of the sandbox's own, so a goblin can stand in only for itself.
+
+Cost per sandbox.
+Two more processes, the launcher and pasta.
+About half a millisecond for the namespace and about five for the launcher's start; pasta's own start and memory are not measured, because it is not installed, and step 4 records them.
+
+macOS has no abstract sockets and no network namespaces, so the first two findings do not exist there.
+The third does, and the tool socket of step 1 is shared code.
+A Seatbelt rule that denies loopback would also cut a goblin off from its own dev server, so that choice belongs to the macOS section.
+
+The smaller step that closes the first finding alone.
+A full path as `DISPLAY` does not work on Ubuntu 24.04, as measured.
+What works: the engine binds the abstract name of the goblin display in the shared namespace before any agent starts, and never listens on it.
+A second bind then fails, and a client that tries the abstract name is refused and falls through to its quest's socket file (both measured).
+The display gets a number of its own, not 0 and not 99, so the name never collides with a desktop's display.
+If the name is already taken when the engine starts, screens are refused with that reason.
+It does not cover any other abstract name, the session bus and a desktop's display included, so the start check still refuses those desktops.
+It does not cover loopback TCP, a client that does not fall back after a refusal, or the moment between an engine's exit and its next start, when a sandbox that outlived it can take the name; that is detected, not prevented.
+Step 7 deletes it.
+
+What the start check becomes.
+It stays: Bubblewrap missing, unable to start, or replaceable by the owner's account.
+It gains: the helper missing or replaceable, each with one reason and one step.
+It gains a proof in place of an inference: the engine binds a canary abstract socket and a canary loopback port, runs the real profile with a small program of its own inside, and refuses unless both connects fail.
+A sandbox that shares the network refuses, as a macOS sandbox that denies nothing will.
+It loses: the read of `/proc/net/unix`, the abstract or TCP session bus, and the X display on an abstract socket or a loopback port.
+An ordinary desktop on X11 or Wayland then starts agents.
+Ubuntu's restriction on unprivileged user namespaces is as today: the existing step for Bubblewrap covers it.
+
+Steps, in build order.
+0. Hold the display's abstract name, on the screen branch: `crates/goblins-core/src/screens.rs`, `screen_connector.rs`, tests in `harness/sandbox.rs`.
+   Tests: `a_goblin_cannot_take_the_name_of_the_goblin_display` (from a sandbox on the shared network the bind fails, and a client trying the abstract name first reaches the quest's socket file) and `a_taken_display_name_refuses_screens`.
+   Merges alone.
+1. The tool socket: `crates/goblins-core/src/bridge.rs`, `crates/goblinsd/src/control.rs`, `api.rs`, `application.rs`, and `harness/sandbox.rs` for the folder in `contain` and the refusal at 650.
+   Tests: `a_sandboxed_bridge_calls_a_tool_with_no_network` (tools need no network), `the_loopback_port_does_not_serve_tool_calls`, `the_tool_socket_serves_only_tool_calls`, `a_bridge_reaches_the_engine_again_after_a_restart`.
+   Merges alone.
+2. Telling the owner and installing: `apps/desktop/src-tauri/src/wsl.rs` and `wsl-setup.sh` gain `pasta` from the package `passt`; `.github/workflows/check.yml`, `release-validation.yml`, `release.yml` and `scripts/test_repo_rules.py` gain the package.
+   Tests: the table tests with the seventh tool, and the rules test failing a source-check job without it.
+   Merges alone, ahead of need.
+3. The launcher with a stand-in helper: new `crates/goblins-core/src/harness/contain.rs`, `harness/launcher.rs`, `harness/sandbox.rs` (the gate's command line, the kind of network in `SandboxedCommand`), `harness/types.rs` (`SandboxNetwork::Own`), `crates/goblinsd/src/main.rs`.
+   Tests on real Bubblewrap: `the_program_starts_only_after_the_helper_says_ready`, `a_helper_that_fails_ends_the_launch_and_the_program_never_runs`, `a_killed_launcher_leaves_no_helper_and_no_sandbox`, `the_launcher_refuses_a_namespace_that_is_its_own`, `a_sandboxed_terminal_keeps_its_signals_through_the_launcher`.
+   `Own` is chosen per request and `Shared` stays the default, so it merges alone.
+4. pasta: `harness/contain.rs` and `harness/sandbox.rs`.
+   Tests with real pasta through the fixture agent's commands in `crates/goblins-core/tests/agents/sandbox.rs`: `a_goblin_reaches_no_abstract_socket_and_no_loopback_port_of_the_machine`, `the_gateway_address_does_not_lead_to_the_machines_loopback`, `a_goblins_listener_appears_nowhere_on_the_machine`, `two_goblins_listen_on_the_same_port`, `a_goblin_reaches_an_allowed_loopback_port_through_the_helper` (the data path without the internet), `the_helper_ends_with_its_sandbox`, `the_quests_display_socket_still_answers`.
+   Live in WSL, recorded and not in CI: a name resolves and an https page loads inside a sandbox, and the same on a machine with systemd-resolved's stub.
+   Merges alone behind `Own`.
+5. The reach socket and published ports: `harness/contain.rs`, new `crates/goblins-core/src/reach.rs`, `agents/sign_in.rs`, `crates/goblinsd/src/api.rs`.
+   Tests: `the_engine_reaches_a_goblins_server_through_its_reach_socket`, `no_sandbox_can_see_a_reach_socket`, `a_sign_in_redirect_reaches_the_agent_through_a_published_port`, `a_published_port_closes_with_its_session`, `nothing_is_published_without_a_sign_in_link_or_the_owners_press`.
+6. Ports the owner allows: `harness/sandbox.rs`, a settings route, Settings in `apps/web`.
+   Tests: `only_a_port_the_owner_allowed_is_reached`, `a_loopback_proxy_in_the_engines_environment_is_named_on_the_sandbox_card`.
+7. The switch: `Shared` is deleted and a stored `shared` becomes `own` (`harness/types.rs`, the stored upgrade in `harness/service.rs` and `tasks.rs`); `base_arguments` loses its parameter; the new start check; the old refusals and step 0 are deleted; `docs/capabilities.md` 50, `docs/operations.md` 386 to 388 and `docs/harness-protocols.md` say the new thing.
+   A gate saved before the switch holds a bare Bubblewrap line with the shared network; `gates.rs` fails it with that reason and does not start it.
+   Tests: `every_profile_unshares_the_network`, `the_start_check_refuses_a_sandbox_that_shares_the_network`, `a_missing_helper_names_one_reason_and_one_step`, `a_desktop_with_an_abstract_display_and_bus_starts_agents`, `a_gate_saved_before_the_switch_is_failed_not_started`, `a_stored_shared_network_becomes_its_own`.
+   It needs steps 1 to 5, and the screen branch merged first, because both change `base_arguments`.
+8. The Browser tile's steps 1 and 9 change: the browser's sandbox has no route and uses the engine proxy, and sites are listed per sandbox from the reach socket, with the kernel walk kept for servers in an owner terminal.
+9. Later: rules inside the namespace that drop the local network and the metadata addresses.
+
+Migration.
+The desktop app's setup table finds `pasta` missing at its next start and offers the one step it already offers for a missing tool; step 2 ships before step 7, so the owner is asked before anything depends on it.
+On Linux without the app, the sandbox card says that `pasta` is not installed and to install `passt` and restart, and every agent is not ready until then, as with Bubblewrap.
+No code path builds a profile without `--unshare-net`, and the start check proves it on a real sandbox, so nothing falls back to a shared network.
+
+Risks and open questions, most serious first.
+1. pasta was not run. Step 4's first test settles the join, readiness through the FIFO, the resolver on WSL and its end with the sandbox. If the join as root of the owning namespace fails on some Bubblewrap, pasta can make the join itself with `--userns /proc/<launcher>/fd/<n>`.
+2. Sign-in by loopback redirect breaks at the switch unless step 5 is in; a link without a `redirect_uri` needs the owner's press on a listener the reach socket lists.
+3. Ubuntu with AppArmor on: pasta runs under its own profile there, and whether that profile accepts this start is not established. CI's Ubuntu 24.04 runners have that profile active, with only the namespace restriction lifted, so step 4 answers it.
+4. Still reachable after the switch: the local network, cloud metadata addresses, and probably a host service bound to the wildcard address, through an address of the host other than the one copied inside. The last is to be tested in step 4. `docs/capabilities.md` must keep saying so until step 9.
+5. If the launcher itself is killed during the hold, the pipe closes and the program starts with no network and no parent (measured). It has no network at all and the same file sandbox. Closing the gap needs a small entry program inside the sandbox that treats a closed pipe as a refusal; decide in step 3.
+6. The resolver forward in Ubuntu 24.04's pasta carries UDP only, so an answer too large for UDP fails. Whether the forward reaches `127.0.0.53` together with `--no-map-gw` in that version is not established; `-D` with the upstream resolvers is the other way.
+7. WSL in mirrored networking mode, and a host with no default route, are not established; the second starts a sandbox with loopback only.
+8. A socket path is limited to 108 bytes on Linux and 104 on macOS; a long state path needs the connect to go through an open folder descriptor.
+9. Herdr's process budget per session counts the two extra processes.
+10. Every test suite that starts a real sandbox needs `passt` on the machine after step 7.
+
+Where the code or the measurements differ from the screen review's summary.
+libxcb 1.15 does not accept a full path to a socket on Linux; 1.16 and later do, and then skip the abstract name.
+Attaching a helper by PID cannot work with the engine's profile.
+A gate has no engine process around Bubblewrap.
+The engine's port has routes that take no instance token.
+The Browser sections plan one Chromium per project, and their site discovery reads the engine's own `/proc/net/tcp`, which will no longer show a goblin's listeners.
+Sign-in redirects, the framed preview and loopback proxies also depend on the shared network.
+
+What the owner is to be told with the recommendation: `passt` is added by the setup step he already presses; goblins keep the local network until step 9; a sign-in that needs a loopback redirect gets a port published for that login only; no loopback port of his machine is open to goblins unless he lists it; and the framed preview of a server a goblin started ends with the switch, replaced by a press and later by the Browser tile.
+
 ## How to work here without losing time
 
 - On December 8 the scan before a push found a made-up signed token and a cloud access key id in a redaction test, in commit `817adb6` of the agent install branch, before anything was published.
@@ -1380,6 +1638,14 @@ For the owner, with the recommendation: goblin screens in 2.0 and his own applic
   The owner said that evening he does not think the drive is needed and that he could approve removing it; before it goes, move `D:\goblins-moved-from-C` back, and ask him for a plain yes naming what is deleted.
   `wsl_free_idle_cache.sh` in the session scratch folder removes the incremental cache of every engine build folder that no cargo or rustc process is using; run it between rounds.
   Three engine builders with several browser suites at once is what was running when the machine restarted; keep to two.
+- Never export `GIT_DIR` or `GIT_WORK_TREE` in a shell that then runs cargo tests or anything else that makes a git repository.
+  On December 9 a worker had exported both for the Python rules suite, and a test's `git init` wrote `core.worktree`, naming that worker's folder by its `/mnt/c` path, into the config every worktree shares.
+  Linked worktrees, `C:\dev\code-goblins-v2` among them, kept working; git in the primary checkout answered `fatal: Invalid path '/mnt'`, and the app then refused to start any new isolated worker and to resume any stopped one, because it could not verify their worktrees.
+  Set the two variables on the one Python command line only.
+  The repair is `git config --file <primary checkout>/.git/config --unset core.worktree`; the app refused it to the worker, so it is the owner's to run or to hand to the orchestrator in his own words.
+  Messages that could not be delivered meanwhile are kept as files in `C:\dev\.goblins-orchestrator\pending-messages`, each named for the worker it is for.
+- A stand-in agent must answer the driver's handshake before it does anything slow: setup has fifteen seconds (`SETUP_TIMEOUT` in `harness/acp.rs`).
+  The sandbox test that builds with cargo did the build before the handshake, took thirteen seconds on the CI runner when green and failed on `368d440`; `348feb9` runs the commands when the prompt arrives and gives a contained turn a limit sized for a compile.
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
 - Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
 - A worker's own green run does not prove the merge: fetch the merged commit into the Linux clone `~/goblins-v2` and run the checks there.
@@ -1466,7 +1732,7 @@ For the owner, with the recommendation: goblin screens in 2.0 and his own applic
   Later on December 8 he said he had the company's D-U-N-S number and that he sent Apple the request; the next step is his when Apple answers.
   He asked whether a friend on a Mac will still be able to use Goblins: yes, on Apple silicon, from the signed and notarised disk image, sent privately from a pre-release or downloaded from the public release; that friend may be the first real Mac install.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
-  He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
+  The `secret-tool store` command he was given on December 8 saves into the Linux keyring, which the engine no longer uses under WSL; the key is saved instead in Ubuntu with `goblinsd --state-dir <his state folder> key save openrouter`, which reads it at a hidden prompt and hands it to the running engine.
   It was not saved yet at 14:05.
 - A Gemini CLI sign-in in WSL when its qualification is reached; only the Windows copy is on the WSL path today.
 - A Mac for the clean install check; on December 8 he said he can run it on his own Mac.

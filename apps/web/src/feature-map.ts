@@ -22,6 +22,7 @@ export type FixtureState =
   | "reviewing-plan"
   | "reviewing-long-plan"
   | "quests"
+  | "overlaps"
   | "terminals"
   | "connectors"
   | "files"
@@ -86,6 +87,18 @@ export type FeatureId =
   | "quest-checks"
   | "quest-check-evidence"
   | "quest-rules"
+  | "quest-assignment"
+  | "quest-waiting"
+  | "quest-joined"
+  | "quest-held"
+  | "quest-edits"
+  | "quest-edits-incomplete"
+  | "quest-reported"
+  | "quest-overlaps"
+  | "quest-overlap-decide"
+  | "quest-overlap-overrule"
+  | "quest-overlap-refused"
+  | "quest-owner-decision"
   | "terminal-screen"
   | "connection-detail"
   | "file-view"
@@ -177,6 +190,9 @@ const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "rad
 const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
 const TYPE_TO_PIP: Step = { kind: "type", field: "Message Pip", text: "Also cover the expired case" };
 const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", { isNamePrefix: true, within: "quests" })];
+const openQuest = (title: string): readonly Step[] => [...OPEN_QUESTS, press(title, { isNamePrefix: true, within: "quests" })];
+const decideOverlap = (title: string, path: string, choice: string): Reach =>
+  everywhere([...openQuest(title), { kind: "type", field: `Reason for ${path}`, text: "The sign-in form needs the session first" }, press(choice, { within: "quest-overlaps" })]);
 const OPEN_TERMINAL: readonly Step[] = [NEW_TILE, press("Terminal", { within: "launcher" })];
 const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { within: "launcher" })];
 const OPEN_FILES: readonly Step[] = [NEW_TILE, press("Files", { within: "launcher" })];
@@ -304,6 +320,23 @@ export const FEATURES = {
     reach: everywhere([...OPEN_QUEST, press("Build", { isNamePrefix: true, within: "quest-stage-map" }), press("Unit tests", { isNamePrefix: true, within: "quest-stage-map" })]),
   },
   "quest-rules": { name: "Rules", mark: "quest-rules", state: "quests", reach: everywhere(OPEN_QUESTS) },
+  "quest-assignment": { name: "CEO's choice", mark: "quest-assignment", state: "overlaps", reach: everywhere(OPEN_QUEST) },
+  "quest-waiting": { name: "Queued and waiting", mark: "quest-waiting", state: "overlaps", reach: everywhere(openQuest("Session expiry banner")) },
+  "quest-joined": { name: "Joined quest", mark: "quest-assignment", state: "overlaps", reach: everywhere(openQuest("Cover the expired case")) },
+  "quest-held": { name: "Held quest", mark: "quest-held", state: "overlaps", reach: everywhere(OPEN_QUESTS) },
+  "quest-edits": { name: "Changes", mark: "quest-edits", state: "overlaps", reach: everywhere(OPEN_QUEST) },
+  "quest-edits-incomplete": { name: "Incomplete changes", mark: "quest-edits-incomplete", state: "overlaps", reach: everywhere(openQuest("Remember me")) },
+  "quest-reported": { name: "Reported changes", mark: "quest-reported", state: "overlaps", reach: everywhere(OPEN_QUEST) },
+  "quest-overlaps": { name: "Overlaps", mark: "quest-overlaps", state: "overlaps", reach: everywhere(OPEN_QUEST) },
+  "quest-overlap-decide": { name: "Owner's decision", mark: "quest-owner-decision", state: "overlaps", reach: decideOverlap("Remember me", "src/auth/session.rs", "Login timeout fix continues") },
+  "quest-overlap-overrule": {
+    name: "Overruling the CEO",
+    mark: "quest-owner-decision",
+    state: "overlaps",
+    reach: decideOverlap("Remember me", "src/auth/refresh.rs", "Remember me continues instead"),
+  },
+  "quest-overlap-refused": { name: "Refused decision", mark: "quest-overlap-refused", state: "overlaps", reach: decideOverlap("Token cleanup", "src/auth/schema.rs", "Token cleanup continues") },
+  "quest-owner-decision": { name: "Owner decided", mark: "quest-owner-decision", state: "overlaps", reach: everywhere(openQuest("Token cleanup")) },
   terminal: { name: "Terminal", mark: "terminal", state: "terminals", reach: everywhere(OPEN_TERMINAL) },
   "terminal-screen": { name: "Live terminal", mark: "terminal-screen", state: "terminals", reach: everywhere([...OPEN_TERMINAL, press("Atlas running", { within: "terminal" })]) },
   connections: { name: "Connections", mark: "connections", state: "connectors", reach: everywhere(OPEN_CONNECTIONS) },
