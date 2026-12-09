@@ -459,6 +459,25 @@ class ReleaseCheckTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.check(folder, "2.0.0", MANIFEST.MAC_ABSENT)
 
+    def test_refuses_notes_for_another_release_and_a_publication_date_that_is_not_a_date(self):
+        cases = {
+            "notes for another tag": ("notes", f"https://github.com/{REPOSITORY}/releases/tag/v1.9.0", "not this release's own address"),
+            "notes for another repository": (
+                "notes", "https://github.com/other/code-goblins/releases/tag/v2.0.0", "not this release's own address"),
+            "a date in words": ("pub_date", "yesterday", "pub_date that is not a date and time"),
+            "a date without its time": ("pub_date", "2026-12-08", "pub_date that is not a date and time"),
+            "a date as a number": ("pub_date", 1765195200, "pub_date that is not a date and time"),
+        }
+        for label, (key, value, message) in cases.items():
+            with self.subTest(label):
+                folder = self.build("2.0.0", MANIFEST.MAC_ABSENT)
+                manifest = json.loads((folder / "latest.json").read_text(encoding="utf-8"))
+                manifest[key] = value
+                (folder / "latest.json").write_bytes(json.dumps(manifest).encode("utf-8"))
+
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check(folder, "2.0.0", MANIFEST.MAC_ABSENT)
+
     def test_refuses_a_pre_release_without_the_mac(self):
         folder = self.build("2.0.0", MANIFEST.MAC_ABSENT)
 
