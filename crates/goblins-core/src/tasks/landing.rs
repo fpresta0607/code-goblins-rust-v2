@@ -288,7 +288,9 @@ pub enum Event {
         fingerprint: String,
     },
     Shipped,
-    Merged,
+    Merged {
+        onto: Option<String>,
+    },
     MergeRequested,
     Failed {
         reason: String,
@@ -444,7 +446,17 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
         }
         (Shipping, Event::Shipped) => Merging,
         (Merging, Event::MergeRequested) => Requested,
-        (Merging | Requested, Event::Merged) => Landed,
+        (Merging | Requested, Event::Merged { onto }) => {
+            if onto.is_none() || onto != entry.base {
+                next.reason = Some(match (onto, &entry.base) {
+                    (Some(onto), Some(base)) => format!(
+                        "the forge merged it onto {onto}, not the tip {base} it was verified on, so verified work now stands on a base nobody verified; the owner checks the default branch"
+                    ),
+                    _ => "the base the forge merged it onto could not be read, so it may not be the tip it was verified on; the owner checks the default branch".into(),
+                });
+            }
+            Landed
+        }
         (Merging, Event::NeedsOwner { reason }) => {
             next.reason = Some(reason.clone());
             AwaitingOwner
@@ -1619,7 +1631,7 @@ impl TaskService {
                     body: Some(entry.body.clone()),
                 };
                 match self.gates.merge(project, request).await {
-                    Ok(merge) => merge_event(&merge.state, merge.error),
+                    Ok(merge) => merge_event(&merge.state, merge.error, merge.merged_onto),
                     Err(error) if error.is::<MergeHeld>() => return Ok(None),
                     Err(error) => match error.downcast::<CriticalMergeRefused>() {
                         Ok(refused) => Event::NeedsOwner {
@@ -1636,7 +1648,7 @@ impl TaskService {
                     .await?;
                 match merge.state.as_str() {
                     "requested" => return Ok(None),
-                    state => merge_event(state, merge.error),
+                    state => merge_event(state, merge.error, merge.merged_onto),
                 }
             }
         }))
@@ -1664,9 +1676,9 @@ fn conflict_feedback(tip: &str, conflicts: &[String], error: Option<&str>) -> St
     }
 }
 
-fn merge_event(state: &str, error: Option<String>) -> Event {
+fn merge_event(state: &str, error: Option<String>, onto: Option<String>) -> Event {
     match state {
-        "merged" => Event::Merged,
+        "merged" => Event::Merged { onto },
         "requested" => Event::MergeRequested,
         "head_changed" => Event::Failed {
             reason: error.unwrap_or_else(|| "the pull request head changed".into()),
@@ -1875,7 +1887,9 @@ mod tests {
             (Due::Ship, _) => Event::Shipped,
             (Due::Merge, Answer::Requested) => Event::MergeRequested,
             (Due::Merge, Answer::Critical) => Event::NeedsOwner { reason: reason() },
-            (Due::Merge | Due::MergeStatus, _) => Event::Merged,
+            (Due::Merge | Due::MergeStatus, _) => Event::Merged {
+                onto: entry.base.clone(),
+            },
         })
     }
 

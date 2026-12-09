@@ -6,10 +6,10 @@ CONSTANTS Tasks, CriticalTasks, MaxPushes, MaxLandings
 ASSUME CriticalTasks \subseteq Tasks
 
 States == {"idle", "queued", "committing", "updating", "verifying", "shipping",
-           "merging", "requested", "uncertain", "awaiting_owner", "landed",
-           "failed", "removed"}
+           "merging", "calling", "requested", "uncertain", "awaiting_owner",
+           "landed", "failed", "removed"}
 Active == {"committing", "updating", "verifying", "shipping", "merging",
-           "requested", "uncertain"}
+           "calling", "requested", "uncertain"}
 Removable == {"queued", "verifying", "requested", "uncertain", "awaiting_owner"}
 Due == {"committing", "updating", "verifying", "shipping", "merging", "requested"}
 Ended == {"idle", "landed", "failed", "removed"}
@@ -27,7 +27,7 @@ vars == <<state, position, nextPosition, landings, committed, contains, round,
           verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
 
 MergeFacts == [task : Tasks, held : BOOLEAN, current : BOOLEAN,
-               verified : BOOLEAN, approved : BOOLEAN]
+               verified : BOOLEAN, approved : BOOLEAN, reported : BOOLEAN]
 
 TypeOK ==
     /\ state \in [Tasks -> States]
@@ -155,7 +155,8 @@ NeedsOwner(t) ==
 Facts(t) ==
     [task |-> t, held |-> held, current |-> contains[t] = tip,
      verified |-> verified[t] = contains[t],
-     approved |-> t \notin CriticalTasks \/ approved[t] = round[t]]
+     approved |-> t \notin CriticalTasks \/ approved[t] = round[t],
+     reported |-> contains[t] # tip]
 
 MayMerge(t) ==
     /\ state[t] = "merging"
@@ -163,8 +164,16 @@ MayMerge(t) ==
     /\ contains[t] = tip
     /\ (t \notin CriticalTasks \/ approved[t] = round[t])
 
-MergeCall(t, outcome) ==
+Checked(t) ==
     /\ MayMerge(t)
+    /\ Set(t, "calling")
+    /\ UNCHANGED <<position, nextPosition, landings, committed, contains, round,
+                   verified, tip, pushes, held, approved, mergeCalls, mergeLog>>
+
+MergeCall(t, outcome) ==
+    /\ state[t] = "calling"
+    /\ ~held
+    /\ (t \notin CriticalTasks \/ approved[t] = round[t])
     /\ mergeCalls' = [mergeCalls EXCEPT ![t] = @ + 1]
     /\ mergeLog' = mergeLog \cup {Facts(t)}
     /\ Set(t, outcome)
@@ -234,7 +243,7 @@ Next ==
         \/ Land(t) \/ Start(t) \/ Commit(t)
         \/ Current(t) \/ Updated(t) \/ Conflicted(t)
         \/ Verified(t) \/ GateFailed(t) \/ Shipped(t)
-        \/ TipMoved(t) \/ NeedsOwner(t) \/ Merge(t)
+        \/ TipMoved(t) \/ NeedsOwner(t) \/ Checked(t) \/ Merge(t)
         \/ QueueMerged(t) \/ QueueDropped(t) \/ Unconfirmed(t)
         \/ Approve(t) \/ Reenter(t) \/ Remove(t)
 
@@ -244,8 +253,8 @@ OneActiveEntry == Cardinality({t \in Tasks : state[t] \in Active}) <= 1
 
 NoMergeWhileHeld == \A fact \in mergeLog : ~fact.held
 
-NoMergeUnverifiedOnTheCurrentTip ==
-    \A fact \in mergeLog : fact.current /\ fact.verified
+NoMergeUnverifiedOrOnAnUnreportedBase ==
+    \A fact \in mergeLog : fact.verified /\ (fact.current \/ fact.reported)
 
 NoCriticalMergeWithoutItsDecision ==
     \A fact \in mergeLog : fact.task \in CriticalTasks => fact.approved

@@ -56,6 +56,8 @@ pub struct MergeRecord {
     pub error: Option<String>,
     pub fence: u64,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_onto: Option<String>,
 }
 
 pub(crate) const SCHEMA: Schema = Schema {
@@ -375,6 +377,7 @@ impl GateService {
             error: None,
             fence: 0,
             created_at_ms: now_ms(),
+            merged_onto: None,
         };
         record.fence = self
             .delivery_intent(
@@ -438,14 +441,22 @@ impl GateService {
                 "PR HEAD changed while merging"
             );
             Ok::<_, anyhow::Error>(if observed["state"] == "MERGED" {
-                "merged"
+                (
+                    "merged",
+                    observed["mergeCommit"]["oid"].as_str().map(str::to_owned),
+                )
             } else {
-                "requested"
+                ("requested", None)
             })
         }
         .await;
         match result {
-            Ok(state) => record.state = state.into(),
+            Ok((state, commit)) => {
+                record.state = state.into();
+                if let Some(commit) = commit {
+                    record.merged_onto = self.base_of_merge(source, &commit).await;
+                }
+            }
             Err(_) => {
                 record.state = "uncertain".into();
                 record.error=Some("merge outcome is unconfirmed; inspect the PR or merge queue before another request".into());
@@ -476,6 +487,9 @@ impl GateService {
                 record.error=Some("PR HEAD changed after the request; the previous verification does not cover it".into());
             } else if observed["state"] == "MERGED" {
                 record.state = "merged".into();
+                if let Some(commit) = observed["mergeCommit"]["oid"].as_str() {
+                    record.merged_onto = self.base_of_merge(repo.source_checkout(), commit).await;
+                }
             }
             self.save_delivery(
                 "merge",
@@ -644,7 +658,7 @@ async fn pr_snapshot(cwd: &Path, url: &str) -> Result<Value> {
             "view",
             url,
             "--json",
-            "url,headRefOid,isDraft,state,autoMergeRequest",
+            "url,headRefOid,isDraft,state,autoMergeRequest,mergeCommit",
         ]),
         64 * 1024,
         Duration::from_secs(30),

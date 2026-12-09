@@ -115,11 +115,16 @@ elif args[:2]==['pr','merge']:
  merged=subprocess.run(['/usr/bin/git',*origin,'merge-tree','--write-tree','refs/heads/main',pr['headRefOid']],capture_output=True,text=True)
  if merged.returncode!=0: fail('fixture: the pull request does not merge cleanly')
  identity={**os.environ,'GIT_AUTHOR_NAME':'Host','GIT_AUTHOR_EMAIL':'host@example.invalid','GIT_COMMITTER_NAME':'Host','GIT_COMMITTER_EMAIL':'host@example.invalid'}
+ if state.get('advance_before_merge'):
+  other=subprocess.check_output(['/usr/bin/git',*origin,'commit-tree','refs/heads/main^{tree}','-p','refs/heads/main','-m','Someone else merged'],text=True,env=identity).strip()
+  git(*origin,'update-ref','refs/heads/main',other)
+  merged=subprocess.run(['/usr/bin/git',*origin,'merge-tree','--write-tree','refs/heads/main',pr['headRefOid']],capture_output=True,text=True)
  subject=next((arg.split('=',1)[1] for arg in args if arg.startswith('--subject=')),pr['title'])
  message=subject+('\n\n'+call['body'] if 'body' in call else '')
  squash=subprocess.check_output(['/usr/bin/git',*origin,'commit-tree',merged.stdout.split()[0],'-p','refs/heads/main','-m',message],text=True,env=identity).strip()
  git(*origin,'update-ref','refs/heads/main',squash)
  pr['state']='MERGED'
+ pr['mergeCommit']={'oid':squash}
  save()
  if state.get('lose_merge_reply'): fail('fixture: reply lost after merge')
 else: fail('fixture: unexpected gh command')
@@ -819,6 +824,9 @@ async fn run_case(name: &str, root: PathBuf) {
                 a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean(fixture),
             )
             .await
+        }
+        "test_a_merge_onto_a_tip_that_moved_after_verification_is_reported" => {
+            Box::pin(a_merge_onto_a_tip_that_moved_after_verification_is_reported(fixture)).await
         }
         "test_an_unreadable_away_switch_lands_nothing" => {
             Box::pin(an_unreadable_away_switch_lands_nothing(fixture)).await
@@ -2038,6 +2046,31 @@ async fn the_ceo_never_lands_a_task_that_changed_an_input_of_its_gate(mut fixtur
     assert_eq!(owner.state, EntryState::Queued);
 }
 
+async fn a_merge_onto_a_tip_that_moved_after_verification_is_reported(fixture: Fixture) {
+    fixture.ready(PLANNED).await;
+    fixture.configure(|state| state["advance_before_merge"] = json!(true));
+    fixture.land("task", "land-notes").await;
+
+    let state = fixture.settle("land-notes").await;
+
+    assert_eq!(state, EntryState::Landed);
+    let landed = fixture.tasks.landing("land-notes").await.unwrap();
+    let woken: String = fixture
+        .database()
+        .query_row(
+            "SELECT reason FROM merge_train_ends_v1 WHERE entry_id='land-notes'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    for text in [landed.reason.clone().unwrap_or_default(), woken] {
+        assert!(
+            text.contains("not the tip") && text.contains("it was verified on"),
+            "{text}"
+        );
+    }
+}
+
 async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let land = |id: &str| LandRequest {
@@ -2167,6 +2200,11 @@ fn test_a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing()
 #[test]
 fn test_a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean() {
     isolated_case("test_a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean");
+}
+
+#[test]
+fn test_a_merge_onto_a_tip_that_moved_after_verification_is_reported() {
+    isolated_case("test_a_merge_onto_a_tip_that_moved_after_verification_is_reported");
 }
 
 #[test]

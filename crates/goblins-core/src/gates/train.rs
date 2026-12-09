@@ -221,6 +221,16 @@ async fn holds(repo: &Repo, tip: &str, head: &str) -> Result<bool> {
 }
 
 impl GateService {
+    pub(super) async fn base_of_merge(
+        &self,
+        cwd: &std::path::Path,
+        merge_commit: &str,
+    ) -> Option<String> {
+        let repo = self.projects.repo(cwd).await.ok()?;
+        default_tip(&repo).await.ok()?;
+        revision(&repo, &format!("{merge_commit}^1")).await.ok()?
+    }
+
     pub async fn moved_tip(&self, project_id: &str, head: &str) -> Result<Option<String>> {
         let project = self.projects.get(project_id).await?;
         let repo = self.projects.repo(&project.cwd).await?;
