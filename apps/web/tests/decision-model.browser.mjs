@@ -141,6 +141,21 @@ const showConfirm = async (press) => {
 };
 const pressSwitchOn = () => sectionButton("Turn on decision model").click();
 const answered = (suffix) => page.waitForResponse((response) => response.url().endsWith(suffix));
+const holdReads = async () => {
+  let release = () => {};
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const hold = async (route) => {
+    if (route.request().method() === "GET") await held;
+    await route.fallback();
+  };
+  await page.route("**/v2/decision-model", hold);
+  return async () => {
+    release();
+    await page.unroute("**/v2/decision-model", hold);
+  };
+};
 
 try {
   await page.goto(origin);
@@ -150,9 +165,15 @@ try {
   await openCommandCenter();
   const proposal = fixture.decisionModel.cards[0];
   await expect(card.locator("p > bdi"), "the card shows exactly the engine's text").toHaveText(proposal.text);
-  await expect(card).toContainText(`${PRICED_OVER.name} in place of ${CHEAP.name}, over the ceiling`);
+  await expect(card, "a model change carries the model's price").toContainText(`${PRICED_OVER.name} in place of ${CHEAP.name}, ${PRICED_OVER.input_price} in, ${PRICED_OVER.output_price} out per million USD, over the ceiling`);
   await expect(card).toContainText("At most 100 calls in 24 hours, now 200");
   await expect(card).toContainText(`Briefs from ${LEDGER.name} will be sent to ${PROVIDER}`);
+  const isFactsFirst = await card.evaluate((node) => {
+    const facts = node.querySelector("ul");
+    const text = node.querySelector("p > bdi");
+    return facts !== null && text !== null && (facts.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  });
+  assert.ok(isFactsFirst, "what would change comes before the CEO's words");
   await review("decision-model-card", '[data-feature="command-center"]', card, openCommandCenter);
 
   await openSettings();
@@ -210,6 +231,18 @@ try {
   await expect(card.getByText(MARKUP, { exact: true }), "markup in a card is drawn as text").toBeVisible();
   await expect(page.locator("img[src='x']")).toHaveCount(0);
   await expect(card.locator("b")).toHaveCount(0);
+  fixture.decisionModel.cards = [];
+  await expect(card).toHaveCount(0);
+  const longWords = `The CEO proposes ${"that the decision model keep every setting it has while the owner reads this long proposal from start to end, ".repeat(10)}and nothing more.`;
+  fixture.decisionModel.cards = [modelCard("card-long", settingsOf().revision, longWords, { project_ids: settingsOf().projects.filter((candidate) => candidate.may_send).map((candidate) => candidate.id) })];
+  await card.waitFor();
+  const more = card.getByRole("button", { name: /^\d+ more lines$/ });
+  await expect(more, "long words from the CEO are clipped and open with the app's own fold").toBeVisible();
+  await expect(card.getByText("Nothing would change", { exact: true })).toBeVisible();
+  await review("decision-model-card-long", '[data-feature="command-center"]', more, openCommandCenter);
+  await more.click();
+  await expect(more).toHaveCount(0);
+  assert.ok(await card.locator("p", { has: page.locator("bdi") }).evaluate((node) => node.scrollHeight <= node.clientHeight + 1), "and the whole text shows once opened");
   fixture.decisionModel.cards = [];
   await expect(card).toHaveCount(0);
   fixture.decisionModel.cards = [modelCard("card-reversed", settingsOf().revision, `Send briefs ${RIGHT_TO_LEFT_OVERRIDE}saltA`, { project_ids: [] })];
@@ -357,11 +390,13 @@ try {
   await expect(sectionButton("Turn off decision model")).toBeVisible();
 
   const shownRevision = settingsOf().revision;
+  let releaseReads = await holdReads();
   settingsOf().revision += 3;
   settingsOf().daily_cap = 25;
   sent = writes().length;
   await sectionButton("Lower cap").click();
   await expect(section.getByRole("alert"), "a refusal is shown in the engine's words").toHaveText(staleSettings(shownRevision));
+  await releaseReads();
   await expect(section.getByText("14 of 25 calls", { exact: true }), "and the settings are read again").toBeVisible();
   assert.deepEqual(writes().slice(sent), [{ path: "/v2/decision-model", body: { ...change({ daily_cap: 25 }), revision: shownRevision } }], "the refused change was the one shown");
   await sectionButton("Raise cap").click();
@@ -369,10 +404,12 @@ try {
   await expect(section.getByRole("alert")).toHaveCount(0);
 
   const ceilingRevision = settingsOf().revision;
+  releaseReads = await holdReads();
   settingsOf().revision += 2;
   sent = writes().length;
   await sectionButton("Lower ceiling").click();
   await expect(section.getByRole("alert"), "a ceiling written at an old revision is refused like any other change").toHaveText(staleSettings(ceilingRevision));
+  await releaseReads();
   assert.deepEqual(writes().slice(sent), [{ path: "/v2/decision-model/ceiling", body: { ceiling: { per_million: 1, currency: "USD" }, revision: ceilingRevision } }]);
   await expect(section.getByText("2 USD ceiling", { exact: true }), "and changes nothing").toBeVisible();
   await sectionButton("Lower ceiling").click();

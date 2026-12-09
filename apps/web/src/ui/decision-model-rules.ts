@@ -8,7 +8,7 @@ export const CEILING_STEPS: readonly number[] = [0.1, 0.25, 0.5, 1, 2, 5, 10, 25
 export type Direction = "down" | "up";
 
 export type ListedLine = { phrase: Phrase; list: readonly Name[] };
-export type CardChange = ListedLine & { kind: "model" | "cap" | "sent" | "stopped" | "none"; isOverCeiling?: boolean };
+export type CardChange = ListedLine & { kind: "model" | "keep" | "cap" | "sent" | "stopped" | "none"; isOverCeiling?: boolean };
 
 const ZERO_WIDTH = /[\u200b-\u200d]/g;
 
@@ -138,10 +138,13 @@ export function failureMoment(at: number, timeZone?: string): string {
 export function cardChanges(card: ModelCard, model: DecisionModel): CardChange[] {
   const changes: CardChange[] = [];
   const { model_id: modelId, daily_cap: cap, project_ids: projectIds } = card.changes;
-  if (modelId !== undefined && modelId !== model.model?.id) {
+  const inUse = model.model;
+  if (modelId !== undefined && modelId === inUse?.id && !inUse.is_owner_choice) changes.push({ kind: "keep", phrase: ["Keeps ", { name: inUse.name }, " as your choice"], list: [] });
+  if (modelId !== undefined && modelId !== inUse?.id) {
     const proposed = model.choices.find((choice) => choice.id === modelId);
-    const current: Name | string = model.model ? { name: model.model.name } : "no model";
-    changes.push({ kind: "model", phrase: [{ name: proposed?.name ?? modelId }, " in place of ", current], list: [], isOverCeiling: proposed?.is_over_ceiling ?? false });
+    const current: Name | string = inUse ? { name: inUse.name } : "no model";
+    const price = proposed === undefined ? "price not known" : proposed.input_price === undefined ? "no price listed" : priceWords(proposed, priceCurrency(model));
+    changes.push({ kind: "model", phrase: [{ name: proposed?.name ?? modelId }, " in place of ", current, `, ${price}`], list: [], isOverCeiling: proposed?.is_over_ceiling ?? false });
   }
   if (cap !== undefined && cap !== model.daily_cap) changes.push({ kind: "cap", phrase: [`At most ${cap} calls in 24 hours, now ${model.daily_cap}`], list: [] });
   const names = projectNames(model.projects);

@@ -184,7 +184,7 @@ test("the last failure says when", () => {
 
 test("a card names each change against the settings now", () => {
   assert.deepEqual(cardChanges(card({ model_id: PRICED_OVER.id, daily_cap: 100, project_ids: [ATLAS.id, LEDGER.id] }), MODEL), [
-    { kind: "model", phrase: [{ name: PRICED_OVER.name }, " in place of ", { name: CHEAP.name }], list: [], isOverCeiling: true },
+    { kind: "model", phrase: [{ name: PRICED_OVER.name }, " in place of ", { name: CHEAP.name }, `, ${PRICED_OVER.input_price} in, ${PRICED_OVER.output_price} out per million USD`], list: [], isOverCeiling: true },
     { kind: "cap", phrase: ["At most 100 calls in 24 hours, now 200"], list: [] },
     { kind: "sent", phrase: ["Briefs from ", LEDGER_NAME, " will be sent to ", PROVIDER_NAME], list: [] },
   ]);
@@ -200,14 +200,23 @@ test("a card that sends several projects' briefs names them one to a line", () =
 });
 
 test("a card that changes nothing says so", () => {
-  assert.deepEqual(cardChanges(card({ model_id: CHEAP.id, daily_cap: MODEL.daily_cap, project_ids: [ATLAS.id] }), MODEL), [{ kind: "none", phrase: ["Nothing would change"], list: [] }]);
+  const own = withModel({ model: { ...CHEAP, is_owner_choice: true } });
+  assert.deepEqual(cardChanges(card({ model_id: CHEAP.id, daily_cap: MODEL.daily_cap, project_ids: [ATLAS.id] }), own), [{ kind: "none", phrase: ["Nothing would change"], list: [] }]);
+});
+
+test("a card naming the model in automatic use says it would keep it as the owner's choice", () => {
+  assert.deepEqual(cardChanges(card({ model_id: CHEAP.id, project_ids: [ATLAS.id] }), MODEL), [{ kind: "keep", phrase: ["Keeps ", { name: CHEAP.name }, " as your choice"], list: [] }]);
+});
+
+test("a model with no price listed says so", () => {
+  assert.deepEqual(cardChanges(card({ model_id: UNPRICED.id, project_ids: [ATLAS.id] }), MODEL)[0].phrase, [{ name: UNPRICED.name }, " in place of ", { name: CHEAP.name }, ", no price listed"]);
 });
 
 test("a card naming a model or project the settings do not list shows its id", () => {
   assert.deepEqual(
     cardChanges(card({ model_id: "lab/unlisted", project_ids: [ATLAS.id, "orbit"] }), MODEL).map((change) => change.phrase),
     [
-      [{ name: "lab/unlisted" }, " in place of ", { name: CHEAP.name }],
+      [{ name: "lab/unlisted" }, " in place of ", { name: CHEAP.name }, ", price not known"],
       ["Briefs from ", { name: "orbit" }, " will be sent to ", PROVIDER_NAME],
     ],
   );
