@@ -804,6 +804,62 @@ A train update makes a new head, so a Critical approval is asked again for that 
 Cleanup of a landed worktree waits for the owner while Away, as every deletion does.
 A tier is chosen at creation and can only be raised afterwards, by a risk path or the classifier, with each raise recorded; the code's raise at a passed gate stays.
 
+## Design for the routes the web already calls
+
+Made from the code on December 8 by a read-only inventory of every route the web calls or validates that the engine does not serve, or serves in another shape; none of it is built.
+There are 38 gaps: the sign-in outcome on the web 1; plan revise and questions 5; file save, history and notes 6; uploads 4; the skill list, search and the CEO runner 4; 15 already designed in the sections on the Browser tile, the app update and the usage, accounts and storage routes; and 3 in flight with shows.
+Engine files are under `crates/goblins-core/src` except `api.rs` and `control.rs` in `crates/goblinsd/src`; web files are under `apps/web/src`.
+The web reads 404, 405 and 501 as "not reported yet" (`ui/loadable.ts`), so a served route refuses with 400, 409, 413 or 422.
+Untyped engine errors answer 400 (`control.rs`), so each 409 needs a typed conflict.
+A repeat follows `commit` in `gates/delivery.rs`: the same `operation_id` and digest returns the record, and another digest is refused.
+
+Package 1, gate H06, web only: the sign-in outcome.
+`POST /v2/agents/{id}/sign-in` answers `{agent, sign_in: {outcome, method_id, session_id}, methods: [{id, name, description, kind}]}` and the web expects `{card_id}`, so the first run's Sign in fails to parse today.
+The engine's reply stays and the web changes: it draws the step card of `DESIGN.md` from the outcome.
+`signed_in` reloads the agents; `terminal_started` opens a Terminal tile on `session_id`; `choose_method` lists `methods` and a pick posts again with `method_id` and a new `operation_id`; `not_signed_in` shows `agent.reason.message` and offers Sign in again.
+The web reads `agents[].sign_in.session_id` so a reload reopens that terminal, and it stops sending `account_id`, which answers 422.
+Tests: `test_sign_in_terminal_started_opens_terminal_tile`, `test_sign_in_choose_method_reposts_with_method_id`, `test_sign_in_not_signed_in_shows_reason`, `test_sign_in_refuses_reply_without_outcome`.
+
+Package 2, gate E08: plan revise and questions.
+`GET /v2/portfolio/proposals` and `GET .../{id}` add `revision` of at least 1, the state `revising`, and `spec.questions: [{id, question, options: [{id, label}], recommended?, node_id}]`, built on `PlanSpec` and `ProposalStatus` in `portfolio_queue.rs`; at most 8 questions of 300 bytes, 2 to 8 options of 120 bytes, unique ids, `node_id` a node of the plan, `recommended` one of the options, unknown fields refused.
+`POST .../{id}/revise` takes `{operation_id, revision, notes: [{anchor, text}]}` and answers `{proposal: {id, state: "revising", revision}}`, built on `enqueue_guarded` in `harness/message_queue.rs`: the check, a new `portfolio_proposal_revisions_v1` row and the queued message in one transaction; at most 16 notes and 8 answers, text 2,048 bytes, quote 512, ids found in the stored plan, a point within 0 to 1, an answer's text equal to its option's label, and 409 unless the plan is pending at that revision.
+`POST .../approve` and `.../decline` take `revision` and answer 409 on another one, because an approve could otherwise land on a plan the owner has not seen.
+`propose` takes the same id only while `revising`, as the next revision.
+A phrase's `start` and `end` index a markdown split only the web performs, in UTF-16 units, so the engine checks only the node and the quote.
+Tests: `test_proposals_report_revision_and_questions`, `test_plan_questions_refuse_unknown_node`, `test_revise_queues_notes_once`, `test_revise_refuses_stale_revision`, `test_revise_refuses_anchor_outside_plan`, `test_revise_repeat_returns_recorded_reply`, `test_propose_while_revising_becomes_next_revision`, `test_propose_same_id_refused_while_pending`, `test_approve_refuses_stale_revision`, `test_decline_refuses_stale_revision`, and schema mirrors in the manner of `crates/goblinsd/tests/checks_api.rs`.
+
+Package 3, gate E05, with a security review before it merges: file save, history and notes.
+`POST /v2/projects/{id}/file` takes `{operation_id, path, expected_sha256, content}` and answers `{file: {path, content, sha256}}`, built on `commit`, `read_project_bytes` in `projects.rs` and `ensure_writers_idle` in `gates.rs`.
+The path is relative (`validate_relative`), has no `.git` component and no symlink component, and names an existing regular file; nothing is created, deleted or renamed.
+The content is at most 512 KiB as the read allows and holds no NUL, and the file on disk is checked the same way.
+It answers 409 unless the file's digest equals `expected_sha256`, checked before the intent and again before the rename, or while a session runs in that folder.
+The write is a `create_new` sibling with the old mode, synced and renamed over, so no link carries it outside the root; the record keeps `{path, sha256}` and a repeat answers 409 if the file changed since.
+`GET .../permissions` answers `{can_edit_files}` from the save's checks without writing.
+`GET .../history` answers `{commits: [{id, subject, author, chat_id?, committed_at_ms}], truncated}` through `git_read`, at most 200 commits and empty on an unborn HEAD; `chat_id` is omitted because nothing ties a commit to a chat.
+`GET .../history/{commit}` answers `{commit, diff, truncated}`; the id is `[0-9a-f]{7,64}` passed after `--end-of-options`, must be an ancestor of HEAD, runs with `--no-ext-diff --no-textconv`, and is cut at 2 MiB on a line.
+`GET .../notes` answers `{notes: [{id, path, line, text, head, created_at_ms}]}` at the current HEAD, 500 at most; `POST .../notes` takes `{operation_id, path, line, head, text}`, keeps them in a new `project_notes_v1` with the operation id as the note's id, caps text at 2,048 bytes, treats `path` as a label it never opens, answers 409 when `head` is not HEAD, and tells the CEO once through a new wake cursor source.
+The web's note has one `line` and unbounded text while the contract asks for range comments, so the web adds `end_line` and the cap.
+Tests: `test_file_save_writes_and_makes_gate_stale`, `test_file_save_refuses_path_outside_worktree`, `test_file_save_refuses_symlink_component`, `test_file_save_refuses_git_directory`, `test_file_save_refuses_file_changed_since_read`, `test_file_save_refuses_binary_content`, `test_file_save_repeat_writes_once`, `test_permissions_true_for_idle_project`, `test_permissions_false_while_session_runs`, `test_history_lists_commits`, `test_history_refuses_unknown_project`, `test_commit_diff_returns_diff`, `test_commit_diff_refuses_option_shaped_id`, `test_commit_diff_refuses_commit_outside_history`, `test_notes_list_only_current_head`, `test_notes_refuse_unknown_project`, `test_note_reaches_ceo_once`, `test_note_refuses_moved_head`.
+
+Package 4, gate C05, with a security review before it merges: uploads, storage first and prompt delivery second.
+`POST /v2/chats/{id}/attachments/{operation_id}` takes raw bytes and an `X-Goblins-File-Name` header and answers `{attachment: {id, name, kind, bytes, width?, height?, created_at_ms}}`, where `id` is the SHA-256 and `kind` is `image`, `text` or `file`; it is built on the speech upload, `image_dimensions` and a new `chat_attachments_v1`.
+`GET /v2/chats/{id}/attachments/{sha256}` answers the bytes with the image route's headers, PNG and JPEG only.
+`POST /v2/chats/{id}/turns` and `.../queue` take `attachments: [sha256]`, at most 8, each uploaded to this chat's project.
+A file is at most 20 MiB (413) and a picture 8 MiB, an empty one is refused, and a project stops at 256 MiB or 500 files (409).
+`kind` comes from the bytes, never from the name or a declared type, and SVG is never a picture.
+The name is a label of 255 bytes that never becomes a path; a folder is one request per file.
+Bytes live at `<state>/attachments/<project>/<sha256>` with mode 0600, staged then renamed, never run or unpacked.
+An unused upload is swept after a day and a used one leaves with its chat's archive unit, under the retention policy.
+An image goes to the agent as an image block where the probe recorded support, otherwise as a link to a read-only bind.
+Tests: `test_upload_stores_by_digest`, `test_upload_refuses_over_size`, `test_upload_refuses_over_project_quota`, `test_upload_name_never_becomes_a_path`, `test_upload_repeat_returns_same_attachment`, `test_attachment_read_returns_picture_with_digest`, `test_attachment_read_refuses_svg`, `test_turn_carries_image_block`, `test_turn_refuses_attachment_from_other_project`, `test_queue_keeps_attachments`, `test_queue_refuses_unknown_attachment`, `test_unused_upload_swept_after_a_day`.
+
+Package 5, gates C06, C09 and E11: the skill list, search and the CEO runner.
+`GET /v2/projects/{id}/task-skills` adds `description`, the first body line cut at 120 bytes, from `available_skills` in `delivery_policy.rs`; the body stays in the engine.
+`GET /v2/search/chats?q=&limit=` answers `{hits: [{chat_id, turn_id, role, excerpt, created_at_ms}], truncated}` from a new FTS5 table `chat_search_v1` over turn text and final replies; `q` is at most 512 bytes and 16 words, each quoted so operators are words, the limit is 40, `role` is owner or agent, and the excerpt is plain text of 240 characters.
+`GET /v2/portfolio/ceo/choices` answers `{choices: [{id, name, harness, is_recommended, is_current}]}` of ready agents only, from `overview` in `agents/overview.rs`; `is_recommended` has no engine source, so it is dropped or seeded as registry data.
+`POST /v2/portfolio/ceo/runner` takes `{choice_id, operation_id}`, answers `{choices}` and builds on `succeed_ceo`; a repeat creates no second successor chat.
+Tests: `test_task_skills_carry_description_not_body`, `test_task_skills_refuse_unknown_project`, `test_chat_search_finds_turn_text`, `test_chat_search_treats_operators_as_words`, `test_chat_search_refuses_empty_query`, `test_ceo_choices_list_ready_agents_only`, `test_ceo_runner_repeat_creates_one_successor`, `test_ceo_runner_refuses_agent_not_ready`.
+
 ## How to work here without losing time
 
 - On December 8 the scan before a push found a made-up signed token and a cloud access key id in a redaction test, in commit `817adb6` of the agent install branch, before anything was published.
