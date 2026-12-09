@@ -516,8 +516,56 @@ pub(crate) fn plain(text: &str) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn made_up_value(index: u64, length: usize) -> String {
+    let classes: [Vec<char>; 3] = [
+        ('a'..='z').collect(),
+        ('A'..='Z').collect(),
+        ('0'..='9').collect(),
+    ];
+    let mut state = index.wrapping_add(1);
+    (0..length)
+        .map(|position| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let class = &classes[position % classes.len()];
+            class[usize::try_from(state >> 33).unwrap_or_default() % class.len()]
+        })
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn base64url(text: &str) -> String {
+        let symbols: Vec<char> = ('A'..='Z')
+            .chain('a'..='z')
+            .chain('0'..='9')
+            .chain(['-', '_'])
+            .collect();
+        text.as_bytes()
+            .chunks(3)
+            .flat_map(|chunk| {
+                let bits = chunk
+                    .iter()
+                    .fold(0_u32, |bits, byte| (bits << 8) | u32::from(*byte))
+                    << (8 * (3 - chunk.len()));
+                (0..=chunk.len()).map(move |at| (bits >> (18 - 6 * at)) & 63)
+            })
+            .map(|index| symbols[index as usize])
+            .collect()
+    }
+
+    #[test]
+    fn a_made_up_value_is_the_same_for_the_same_index_and_mixes_every_class() {
+        let value = made_up_value(7, 24);
+
+        assert_eq!(value, made_up_value(7, 24));
+        assert_ne!(value, made_up_value(8, 24));
+        assert_eq!(value.len(), 24);
+        assert_eq!(classes(&value), (true, true, true));
+    }
 
     #[test]
     fn someone_elses_words_are_kept_to_one_bounded_line_without_credentials() {
@@ -536,17 +584,15 @@ mod tests {
 
     #[test]
     fn an_unknown_secret_in_someone_elses_words_never_reaches_the_record() {
-        let signed_token = [
-            "eyJhbGciOiJIUzI1NiJ9",
-            "eyJzdWIiOiJvd25lciJ9",
-            "c2lnbmF0dXJlLXZhbHVlLXg",
-        ]
-        .join(".");
-        let signed = signed_token.as_str();
-        let access_key_id = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
-        let access_key = access_key_id.as_str();
-        let random = "Zq7XkP2mWv9RtY4nLb8sHc3JdF6gQe1A";
-        for (text, secret) in [
+        let signed_value = [r#"{"alg":"HS256"}"#, r#"{"sub":"owner"}"#, "signature"]
+            .map(base64url)
+            .join(".");
+        let signed = signed_value.as_str();
+        let leaked_id = ["akia", "notarealaccount1"].concat().to_ascii_uppercase();
+        let access = leaked_id.as_str();
+        let random_value = made_up_value(1, 32);
+        let random = random_value.as_str();
+        for (text, leaked) in [
             (
                 "Open https://auth.example.com/device?code=ABCD-1234&state=s3cr3t to sign in",
                 "ABCD-1234",
@@ -569,61 +615,68 @@ mod tests {
             ),
             (&format!("token {signed} expired"), signed),
             (&format!("the agent printed {random} and stopped"), random),
-            (&format!("access key {access_key} is not valid"), access_key),
+            (&format!("access key {access} is not valid"), access),
         ] {
             let kept = plain(text);
-            assert!(!kept.contains(secret), "{secret} kept in {kept}");
+            assert!(!kept.contains(leaked), "{leaked} kept in {kept}");
         }
     }
 
     #[test]
     fn a_secret_beside_an_address_spaced_from_its_name_or_short_never_reaches_the_record() {
-        for (text, secret) in [
+        let hooked = made_up_value(2, 24);
+        let flagged = made_up_value(3, 12);
+        let segments = [
+            made_up_value(4, 11),
+            made_up_value(5, 12),
+            made_up_value(6, 12),
+        ];
+        let short = made_up_value(7, 20);
+        let letters: String = made_up_value(8, 60)
+            .chars()
+            .filter(char::is_ascii_alphabetic)
+            .take(34)
+            .collect();
+        for (text, leaked) in [
             (
-                r#"config {"u":"https://a","api_key":"abcdef12"} refused"#,
+                r#"config {"u":"https://a","api_key":"abcdef12"} refused"#.to_owned(),
                 "abcdef12",
             ),
             (
-                "go to https://a.example/next=https://owner:hunter2@b.example/x now",
+                "go to https://a.example/next=https://owner:hunter2@b.example/x now".to_owned(),
                 "hunter2",
             ),
+            (format!("hook https://hooks.example/T0/{hooked}"), &hooked),
+            ("api_key=abc;url=https://a.example/".to_owned(), "=abc"),
             (
-                "hook https://hooks.example/T0/Zq7XkP2mWv9RtY4nLb8sHc3J",
-                "Zq7XkP2mWv9RtY4nLb8sHc3J",
-            ),
-            ("api_key=abc;url=https://a.example/", "=abc"),
-            ("api_key = plainvalue77 was refused", "plainvalue77"),
-            (
-                "ran login --password plainvalue77 --verbose",
+                "api_key = plainvalue77 was refused".to_owned(),
                 "plainvalue77",
             ),
             (
-                "fetch https://hooks.example/Zq7XkP2mWv9/RtY4nLb8sHc3/JdF6gQe1AuIo failed",
-                "RtY4nLb8sHc3",
-            ),
-            (r#""password" : "plainvalue77""#, "plainvalue77"),
-            (
-                "the agent printed Zq7XkP2mWv9RtY4nLb8s and stopped",
-                "Zq7XkP2mWv9RtY4nLb8s",
+                format!("ran login --password {flagged} --verbose"),
+                &flagged,
             ),
             (
-                "the agent printed ZqXkPmWvRtYnLbsHcJdFgQeAuIoPaSdFwE and stopped",
-                "ZqXkPmWvRtYnLbsHcJdFgQeAuIoPaSdFwE",
+                format!("fetch https://hooks.example/{} failed", segments.join("/")),
+                &segments[1],
             ),
+            (r#""password" : "plainvalue77""#.to_owned(), "plainvalue77"),
+            (format!("the agent printed {short} and stopped"), &short),
+            (format!("the agent printed {letters} and stopped"), &letters),
         ] {
-            let kept = plain(text);
-            assert!(!kept.contains(secret), "{secret} kept in {kept}");
+            let kept = plain(&text);
+            assert!(!kept.contains(leaked), "{leaked} kept in {kept}");
         }
     }
 
     #[test]
     fn a_turn_failure_report_the_agent_could_rewrite_is_redacted_and_dated_no_later_than_now() {
-        let token = ["Zq7XkP2mWv9RtY4n", "Lb8sHc3JdF6gQe1A"].concat();
+        let printed = made_up_value(9, 32);
         let report = TurnFailureReport {
             turn_id: "turn-1".into(),
             failure: AgentFailure {
                 category: FailureCategory::Other,
-                message: format!("the agent printed {token}"),
+                message: format!("the agent printed {printed}"),
                 retry_at_ms: None,
                 at_ms: i64::MAX,
             },
@@ -637,13 +690,13 @@ mod tests {
 
     #[test]
     fn output_cut_inside_a_line_loses_that_line_not_its_secret_shape() {
-        let token = ["Zq7XkP2mWv9RtY4n", "Lb8sHc3JdF6gQe1A"].concat();
-        let printed = format!("export API_KEY={token}\nnpm error 404 Not Found\n");
+        let value = made_up_value(10, 32);
+        let printed = format!("export API_KEY={value}\nnpm error 404 Not Found\n");
         let cut = &printed[10..];
 
         let kept = plain(after_the_cut(cut));
 
-        assert!(!kept.contains(&token[4..]), "{kept}");
+        assert!(!kept.contains(&value[4..]), "{kept}");
         assert_eq!(kept, "npm error 404 Not Found");
         assert_eq!(
             after_the_cut("one long line without a break"),

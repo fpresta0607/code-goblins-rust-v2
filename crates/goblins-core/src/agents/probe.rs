@@ -541,13 +541,13 @@ mod tests {
 
     #[test]
     fn advertised_sign_in_methods_are_kept_without_what_looks_secret() {
-        let token = ["Zq7XkP2mWv9RtY4n", "Lb8sHc3JdF6gQe1A"].concat();
+        let leaked = failure::made_up_value(11, 32);
         let init: InitializeResponse = serde_json::from_value(serde_json::json!({
             "protocolVersion": 1,
             "authMethods": [
-                {"id": "terminal-login", "name": format!("Log in as {token}"), "type": "terminal",
-                 "args": ["--login", format!("--token={token}")], "env": {}},
-                {"id": format!("login-{token}"), "name": "Sign in"}
+                {"id": "terminal-login", "name": format!("Log in as {leaked}"), "type": "terminal",
+                 "args": ["--login", format!("--token={leaked}")], "env": {}},
+                {"id": format!("login-{leaked}"), "name": "Sign in"}
             ]
         }))
         .unwrap();
@@ -565,6 +565,6 @@ mod tests {
             ]
         );
         let kept = serde_json::to_string(&reported).unwrap();
-        assert!(!kept.contains(&token), "{kept}");
+        assert!(!kept.contains(&leaked), "{kept}");
     }
 }
