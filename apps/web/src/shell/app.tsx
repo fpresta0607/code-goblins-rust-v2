@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createDraftStore } from "../chat-drafts";
 import { createOperationIntents } from "../operation-intents";
+import { ownerToken } from "../owner-session";
 import { createShowsClient } from "../shows-api";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import type { IdeaId } from "../ui/help/help-content";
@@ -32,10 +33,6 @@ import { useUpdateNotice } from "./use-update-notice";
 const SIDEBAR_STORAGE_KEY = "goblins-sidebar";
 const ROOT_CLASSES = "ui h-dvh overflow-hidden bg-canvas font-body text-sm text-text";
 
-function readInstanceToken(): string {
-  return document.querySelector<HTMLMetaElement>('meta[name="goblins-instance"]')?.content ?? "";
-}
-
 function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | null {
   if (!data.isLoaded) return data.error ? { text: data.error, tone: "danger", isFirstRun: false } : { text: "Opening the workshop", tone: "muted", isFirstRun: false };
   if (data.ceo && !ceoChat) return { text: "The CEO's conversation is missing", tone: "danger", isFirstRun: false };
@@ -45,7 +42,7 @@ function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | 
 
 /** The application shell: the crew, the CEO, and the tiles opened beside it. */
 export function ShellApp() {
-  const [token] = useState(readInstanceToken);
+  const [token] = useState(() => ownerToken());
   const [api] = useState(() => createWorkspaceClient(token));
   const [drafts] = useState(() => createDraftStore(PREFERENCES));
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));

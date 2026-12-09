@@ -4,7 +4,7 @@ use aws_lc_rs::hmac;
 use axum::{
     Router,
     body::Body,
-    http::{Request, StatusCode},
+    http::{HeaderMap, Request, StatusCode},
 };
 use goblins_core::{
     bridge::BridgeScope, resources::ResourcePolicy, session::SessionService,
@@ -17,6 +17,7 @@ use goblinsd::{
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -67,6 +68,24 @@ fn holds(bytes: &[u8], text: &str) -> bool {
         .any(|window| window == text.as_bytes())
 }
 
+fn web_build(root: &Path) -> PathBuf {
+    let ui = root.join("web");
+    fs::create_dir_all(ui.join("assets")).unwrap();
+    fs::write(
+        ui.join("index.html"),
+        "<!doctype html><html><head><script type=\"module\" src=\"/assets/app.js\"></script><link rel=\"stylesheet\" href=\"/assets/app.css\"></head><body><div id=\"root\"></div></body></html>",
+    )
+    .unwrap();
+    fs::write(
+        ui.join("offline-worker.js"),
+        "self.addEventListener(\"fetch\", () => {});",
+    )
+    .unwrap();
+    fs::write(ui.join("assets/app.js"), "export {};").unwrap();
+    fs::write(ui.join("assets/app.css"), "body{}").unwrap();
+    ui.canonicalize().unwrap()
+}
+
 fn owner_routes() -> [(&'static str, String); 5] {
     [
         ("/v2/launch-code", String::new()),
@@ -97,6 +116,7 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let hc = herdr(root.path());
         fs::create_dir(root.path().join("project")).unwrap();
+        let ui = web_build(root.path());
         let service = SessionService::open(
             &root.path().join("state"),
             &hc,
@@ -123,7 +143,7 @@ impl Fixture {
                 pid: 1,
             },
             stopping: Arc::new(AtomicBool::new(false)),
-            ui_dist: None,
+            ui_dist: Some(ui),
         });
         Self {
             root,
@@ -139,6 +159,17 @@ impl Fixture {
         headers: &[(&str, &str)],
         body: String,
     ) -> (StatusCode, Vec<u8>) {
+        let (status, _, body) = self.reply(method, path, headers, body).await;
+        (status, body)
+    }
+
+    async fn reply(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: String,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
@@ -153,9 +184,9 @@ impl Fixture {
             .oneshot(request.body(Body::from(body)).unwrap())
             .await
             .unwrap();
-        let status = response.status();
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        (status, body.to_vec())
+        let (parts, body) = response.into_parts();
+        let body = body.collect().await.unwrap().to_bytes();
+        (parts.status, parts.headers, body.to_vec())
     }
 
     async fn owner(&self, method: &str, path: &str, body: Value) -> Value {
@@ -353,6 +384,73 @@ async fn an_oversized_launch_request_is_refused_and_spends_nothing() {
     assert_eq!(f.redeem(&code).await.0, StatusCode::OK);
 }
 
+fn v2_routes() -> BTreeSet<String> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut routes = BTreeSet::new();
+    for path in files(&source) {
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+        for piece in fs::read_to_string(&path).unwrap().split("\"/v2/").skip(1) {
+            let route = piece.split(['"', '?']).next().unwrap();
+            let probed: Vec<&str> = route
+                .split('/')
+                .map(|segment| {
+                    if segment.starts_with('{') {
+                        "probe"
+                    } else {
+                        segment
+                    }
+                })
+                .collect();
+            routes.insert(format!("/v2/{}", probed.join("/")));
+        }
+    }
+    routes
+}
+
+#[tokio::test]
+async fn no_unauthenticated_response_carries_a_credential() {
+    let f = Fixture::new().await;
+    let capability = f.bridge_capability().await;
+    let code = f.mint().await;
+    let web = f.root.path().join("web").canonicalize().unwrap();
+    let mut paths = vec!["/".to_owned()];
+    paths.extend(
+        files(&web)
+            .iter()
+            .map(|file| format!("/{}", file.strip_prefix(&web).unwrap().display())),
+    );
+    let routes = v2_routes();
+    assert!(routes.contains("/v2/health") && routes.contains("/v2/launch-code"));
+    paths.extend(routes);
+
+    for path in &paths {
+        for method in ["GET", "POST"] {
+            let (status, headers, body) = f
+                .reply(method, path, &[("Origin", ORIGIN)], String::new())
+                .await;
+
+            assert!(!headers.contains_key("set-cookie"), "{method} {path}");
+            for secret in [OWNER_TOKEN, capability.as_str(), code.as_str()] {
+                assert!(
+                    !holds(&body, secret),
+                    "{method} {path} answered {status} with a credential"
+                );
+                assert!(
+                    headers
+                        .values()
+                        .all(|value| !holds(value.as_bytes(), secret)),
+                    "{method} {path} answered a credential in a header"
+                );
+            }
+        }
+    }
+    let (status, page) = f.send("GET", "/", &[], String::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(holds(&page, "id=\"root\""), "the page is served");
+}
+
 #[tokio::test]
 async fn the_engine_signs_a_well_formed_nonce_with_its_token() {
     let f = Fixture::new().await;
@@ -412,14 +510,17 @@ impl Drop for Engine {
     }
 }
 
-async fn start_engine(state: &Path, hc: &Path, log: &Path) -> (Engine, ConnectionInfo) {
-    let log = fs::File::create(log).unwrap();
+async fn start_engine(root: &Path) -> (Engine, ConnectionInfo) {
+    let state = root.join("state");
+    let log = fs::File::create(root.join("engine.log")).unwrap();
     let engine = Engine(
         Command::new(env!("CARGO_BIN_EXE_goblinsd"))
             .arg("--state-dir")
-            .arg(state)
+            .arg(&state)
             .args(["serve", "--listen", "127.0.0.1:0", "--hc"])
-            .arg(hc)
+            .arg(herdr(root))
+            .arg("--ui-dist")
+            .arg(web_build(root))
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log)
@@ -466,7 +567,7 @@ async fn open_hands_codes_out_only_in_the_address_fragment_and_nothing_logs_them
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");
     let log = root.path().join("engine.log");
-    let (_engine, connection) = start_engine(&state, &herdr(root.path()), &log).await;
+    let (_engine, connection) = start_engine(root.path()).await;
     let openers = root.path().join("openers");
     fs::create_dir(&openers).unwrap();
     let opened = root.path().join("opened.txt");
@@ -529,5 +630,135 @@ async fn open_hands_codes_out_only_in_the_address_fragment_and_nothing_logs_them
                 path.display()
             );
         }
+    }
+}
+
+const ATTACKER: &str = r#"#!/usr/bin/python3
+import json, re, sys, urllib.error, urllib.request
+from pathlib import Path
+root = Path.cwd()
+plan = json.loads((root / 'attack.json').read_text())
+sys.stdin.read()
+seen = bytearray()
+def ask(method, path, body=None, origin=plan['origin']):
+    request = urllib.request.Request(plan['origin'] + path, data=body, method=method,
+                                     headers={'Origin': origin, 'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as reply:
+            status, headers, data = reply.status, str(reply.headers), reply.read()
+    except urllib.error.HTTPError as refusal:
+        status, headers, data = refusal.code, str(refusal.headers), refusal.read()
+    seen.extend(headers.encode() + data)
+    return status, data
+page = ask('GET', '/')[1].decode()
+assets = sorted(set(re.findall(r'(?:src|href)="(/[^"]+)"', page)))
+for path in ['/', '/offline-worker.js', *assets, *plan['routes']]:
+    ask('GET', path)
+    ask('POST', path, b'')
+used = json.dumps({'code': plan['used']}).encode()
+found = {
+    'assets': assets,
+    'replay': ask('POST', '/v2/launch', used)[0],
+    'forged_redeem': ask('POST', '/v2/launch', used, 'http://attacker.example')[0],
+    'other_port_redeem': ask('POST', '/v2/launch', used, plan['origin'].rsplit(':', 1)[0] + ':1')[0],
+    'forged_mutation': ask('POST', '/v2/away/on', b'', 'http://attacker.example')[0],
+    'mint': ask('POST', '/v2/launch-code', b'')[0],
+}
+try:
+    Path(plan['connection']).read_bytes()
+    found['connection'] = 'read'
+except OSError as refusal:
+    found['connection'] = type(refusal).__name__
+(root / 'seen.bin').write_bytes(bytes(seen))
+(root / 'found.json').write_text(json.dumps(found))
+print(json.dumps({'type': 'thread.started', 'thread_id': 'attacker'}), flush=True)
+print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'done'}}), flush=True)
+print(json.dumps({'type': 'turn.completed'}), flush=True)
+"#;
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_sandboxed_attacker_finds_no_credential_and_every_attempt_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (_engine, connection) = start_engine(&root).await;
+    let origin = format!("http://{}", connection.address);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let minted: Value = client
+        .post(format!("{origin}/v2/launch-code"))
+        .header("Origin", &origin)
+        .header("X-Goblins-Token", &connection.instance)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let used = minted["code"].as_str().unwrap().to_owned();
+    let redeemed = client
+        .post(format!("{origin}/v2/launch"))
+        .header("Origin", &origin)
+        .json(&json!({"code": used}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(redeemed.status(), reqwest::StatusCode::OK);
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let connection_record = root.join("state/connection.json");
+    fs::write(
+        project.join("attack.json"),
+        json!({"origin": origin, "used": used, "routes": v2_routes(), "connection": connection_record})
+            .to_string(),
+    )
+    .unwrap();
+    let attacker = root.join("tools/attacker");
+    fs::write(&attacker, ATTACKER).unwrap();
+    fs::set_permissions(&attacker, fs::Permissions::from_mode(0o500)).unwrap();
+    let turn = root.join("state/chats/attacker/turns/t1");
+    fs::create_dir_all(&turn).unwrap();
+    fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
+    let descriptor = turn.join("launch.json");
+    goblins_core::controller::write_json(
+        &descriptor,
+        &json!({
+            "version": 1, "turn_id": "t1", "kind": "codex", "executable": attacker, "cwd": project,
+            "text": "Look for the owner's credential", "model": null, "resume_id": null,
+            "pi_session_file": project.join("pi-session.jsonl"), "environment": {},
+            "options": {"sandbox": {"mode": "project_write", "network": "shared"}}
+        }),
+    )
+    .unwrap();
+
+    let exit = goblins_core::harness::run_wrapper(&descriptor)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        exit,
+        0,
+        "{}",
+        fs::read_to_string(turn.join("events.jsonl")).unwrap_or_default()
+    );
+    let found: Value =
+        serde_json::from_slice(&fs::read(project.join("found.json")).unwrap()).unwrap();
+    assert_eq!(
+        found["assets"],
+        json!(["/assets/app.css", "/assets/app.js"])
+    );
+    for attempt in [
+        "replay",
+        "forged_redeem",
+        "other_port_redeem",
+        "forged_mutation",
+        "mint",
+    ] {
+        assert_eq!(found[attempt], 403, "{attempt}: {found}");
+    }
+    assert_eq!(found["connection"], "FileNotFoundError", "{found}");
+    let seen = fs::read(project.join("seen.bin")).unwrap();
+    assert!(seen.len() > 1000, "the attacker read the engine's answers");
+    for secret in [connection.instance.as_str(), used.as_str()] {
+        assert!(!holds(&seen, secret), "the attacker saw a credential");
     }
 }

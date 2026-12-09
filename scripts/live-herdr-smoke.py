@@ -66,15 +66,17 @@ def smoke(binary, herdr, root, install_root=None):
             daemon = subprocess.Popen(argv, stdout=output, stderr=output)
         wait_for("the controller API", lambda: cli("resources"))
         if install_root is not None:
-            address = json.loads((state / "connection.json").read_text())["address"]
-            host, port = address.rsplit(":", 1)
+            record = json.loads((state / "connection.json").read_text())
+            host, port = record["address"].rsplit(":", 1)
             assert host == "127.0.0.1", "installed Home must bind only to loopback"
             connection = http.client.HTTPConnection(host, int(port), timeout=10)
             try:
                 connection.request("GET", "/")
                 response = connection.getresponse()
                 assert response.status == 200, "installed Home was not served"
-                assert b"goblins-instance" in response.read(262144), "installed Home missing instance bootstrap"
+                page = response.read(262144)
+                assert b'id="root"' in page, "installed Home was not the web app"
+                assert record["instance"].encode() not in page, "installed Home carries the instance token"
             finally:
                 connection.close()
             print("Verified installed Home served by selected runtime.", flush=True)

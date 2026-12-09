@@ -461,18 +461,6 @@ async fn static_file(
         "woff" => "font/woff",
         _ => "application/octet-stream",
     };
-    if relative == "index.html" {
-        let Ok(html) = String::from_utf8(bytes) else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        let bootstrap = format!(
-            "<meta name=\"goblins-instance\" content=\"{}\"><meta name=\"goblins-runtime\" content=\"herdr\">",
-            control.connection.instance
-        );
-        bytes = html
-            .replacen("</head>", &format!("{bootstrap}</head>"), 1)
-            .into_bytes();
-    }
     let mut response = Response::new(if method == Method::HEAD {
         Body::empty()
     } else {
