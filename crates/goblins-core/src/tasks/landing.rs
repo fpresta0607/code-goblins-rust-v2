@@ -93,6 +93,28 @@ const MAX_EVIDENCE_BYTES: usize = 3500;
 const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
 const MAX_NOTE_BYTES: usize = 1024;
+const MAX_GATE_INPUTS_SHOWN: usize = 8;
+const MAX_LISTED_NAMES_BYTES: usize = 16 * 1024 * 1024;
+const GATE_MANIFESTS: [&str; 18] = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "build.rs",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    ".npmrc",
+    "Makefile",
+    "makefile",
+    "GNUmakefile",
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "conftest.py",
+];
 const MAX_REPAIR_BYTES: usize = 16 * 1024;
 const MAX_CEO_LANDINGS_AFTER_FAILURE: i64 = 3;
 const KEPT_ENDS: i64 = 1000;
@@ -898,15 +920,25 @@ impl TaskService {
                 )),
             },
         };
-        if lander == Lander::Ceo
-            && let Some(program) = self.changed_gate_program(&task.spec, worktree).await?
-        {
-            bail!(refuse(
-                task_id,
-                format!(
-                    "its gate program {program} changed in this task and no fixed-files rule of the project covers it, so only the owner lands it"
-                )
-            ));
+        if lander == Lander::Ceo {
+            let inputs = self.changed_gate_inputs(&task.spec, worktree).await?;
+            if !inputs.is_empty() {
+                let shown: Vec<String> = inputs
+                    .iter()
+                    .take(MAX_GATE_INPUTS_SHOWN)
+                    .map(|path| clip(&visible(path), MAX_NOTE_BYTES / MAX_GATE_INPUTS_SHOWN))
+                    .collect();
+                bail!(refuse(
+                    task_id,
+                    format!(
+                        "its change touches {} of {} files its gate may run or read ({}), and no fixed-files rule of the project covers them, so only the owner lands it; the engine counts as the gate's inputs every file the gate command names, ignored ones included, and every build manifest a tool it starts reads ({}), and not the files those load in turn",
+                        shown.len(),
+                        inputs.len(),
+                        shown.join(", "),
+                        GATE_MANIFESTS.join(", ")
+                    )
+                ));
+            }
         }
         if lander == Lander::Ceo
             && self
@@ -1001,59 +1033,90 @@ impl TaskService {
             .await?
     }
 
-    async fn changed_gate_program(
+    async fn changed_gate_inputs(
         &self,
         spec: &super::CreateTask,
         worktree: &ManagedWorktree,
-    ) -> Result<Option<String>> {
-        let program = spec
+    ) -> Result<Vec<String>> {
+        let repo = self.projects.worktree_repo(worktree).await?;
+        let project = self.projects.get(&spec.project_id).await?;
+        let roots = [worktree.path.clone(), project.cwd.clone()];
+        let named: Vec<String> = spec
             .gate
             .argv
-            .first()
-            .context("the task has no gate program")?;
-        let relative = program.trim_start_matches("./");
-        if std::path::Path::new(program).is_absolute() {
-            return Ok(None);
-        }
-        let repo = self.projects.worktree_repo(worktree).await?;
-        let changed = git_read(
+            .iter()
+            .filter(|argument| !argument.starts_with('-'))
+            .filter_map(|argument| {
+                let path = std::path::Path::new(argument);
+                let relative = if path.is_absolute() {
+                    roots
+                        .iter()
+                        .find_map(|root| path.strip_prefix(root).ok())?
+                        .to_str()?
+                } else {
+                    argument.as_str()
+                };
+                let relative = relative.trim_start_matches("./");
+                (!relative.is_empty() && !relative.split('/').any(|part| part == ".."))
+                    .then(|| relative.to_owned())
+            })
+            .collect();
+        let tracked = git_read(
             &repo,
             &[
-                "--literal-pathspecs",
                 "diff",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--no-renames",
                 "--name-only",
+                "-z",
                 &spec.base,
                 "--",
-                relative,
             ],
-            64 * 1024,
+            MAX_LISTED_NAMES_BYTES,
         )
         .await?
         .checked()?;
-        let added = git_read(
+        let untracked = git_read(
             &repo,
-            &[
-                "--literal-pathspecs",
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "--",
-                relative,
-            ],
-            64 * 1024,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+            MAX_LISTED_NAMES_BYTES,
         )
         .await?
         .checked()?;
-        if changed.is_empty() && added.is_empty() {
-            return Ok(None);
+        let mut changed: Vec<String> = tracked
+            .split(|byte| *byte == 0)
+            .chain(untracked.split(|byte| *byte == 0))
+            .filter(|name| !name.is_empty())
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .filter(|name| {
+                let file_name = name.rsplit('/').next().unwrap_or(name);
+                named.contains(name)
+                    || GATE_MANIFESTS.contains(&file_name)
+                    || name.starts_with(".cargo/")
+            })
+            .collect();
+        for name in &named {
+            if changed.contains(name) {
+                continue;
+            }
+            let at_base = format!("{}:{name}", spec.base);
+            let is_at_base = git_read(&repo, &["cat-file", "-e", &at_base], 4096)
+                .await?
+                .status
+                == 0;
+            if !is_at_base && worktree.path.join(name).symlink_metadata().is_ok() {
+                changed.push(name.clone());
+            }
         }
-        let is_fixed = match rules::read_at(&repo, &spec.base).await? {
-            Some(file) => rules::parse(&file.bytes)?.fixes(relative),
-            None => false,
+        let fixed = match rules::read_at(&repo, &spec.base).await? {
+            Some(file) => Some(rules::parse(&file.bytes)?),
+            None => None,
         };
-        Ok((!is_fixed).then(|| relative.to_owned()))
+        Ok(changed
+            .into_iter()
+            .filter(|path| !fixed.as_ref().is_some_and(|file| file.fixes(path)))
+            .collect())
     }
 
     async fn committed_head(

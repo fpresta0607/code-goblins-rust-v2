@@ -262,7 +262,7 @@ While a merge of the task's pull request may have happened, only the owner lands
 After the train has returned a task to its worker or the owner has removed it three times, only the owner lands it again.
 Only a real conflict, a path the default branch adds over a file the worktree does not track, or Git's own refusal to overwrite untracked files returns a task to its worker; any other Git failure of the update, such as a lock file or an option an old Git does not know, fails the entry for the owner and returns nothing.
 Goblins refuses to start on a Git older than 2.40, which the train needs to read a merge's attributes from the default branch.
-The CEO also never lands a task whose change touches its own gate program, unless a fixed-files rule of the project covers that program.
+The CEO also never lands a task whose change touches an input of its gate that no fixed-files rule of the project covers: every file the gate command names, by a relative path or an absolute one inside the worktree or the source checkout and ignored files included, and every build manifest a tool it starts reads, such as `Cargo.toml`, `package.json` or `Makefile`; files those load in turn are not counted, so a project that needs them covered names them in a fixed-files rule.
 The CEO's landing decision carries, after its evidence, the task's checking tier, its verification receipt, head and worktree fingerprint, and it is recorded while Away is turning off too.
 Landing ends are kept until the CEO was woken for them and a thousand newer ones exist; older ones are pruned on the tick.
 A head the owner has not approved parks the entry as `awaiting_owner` and frees the train, and the refusal names the decision digest to record with `POST /v2/projects/{id}/rules/decisions`.

@@ -211,7 +211,7 @@ struct Fixture {
     source: PathBuf,
     goblin_commit: Option<(&'static str, &'static str)>,
     floor: Option<CheckingTier>,
-    gate_program: String,
+    gate: Vec<String>,
     projects: Arc<ProjectService>,
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
@@ -329,7 +329,7 @@ impl Fixture {
             source,
             goblin_commit: None,
             floor: None,
-            gate_program: "/bin/true".into(),
+            gate: vec!["/bin/true".into()],
             projects,
             sessions,
             chats,
@@ -524,7 +524,7 @@ impl Fixture {
                 routing: Default::default(),
                 gate: RunGate {
                     id: "verify-template".into(),
-                    argv: vec![self.gate_program.clone()],
+                    argv: self.gate.clone(),
                     resources: resources(),
                     priority: 0,
                     environment_digest: "landing-v1".into(),
@@ -802,8 +802,8 @@ async fn run_case(name: &str, root: PathBuf) {
             Box::pin(a_critical_head_waits_for_the_owner_and_a_train_update_asks_again(fixture))
                 .await
         }
-        "test_the_ceo_never_lands_a_task_that_changed_its_own_gate_program" => {
-            Box::pin(the_ceo_never_lands_a_task_that_changed_its_own_gate_program(fixture)).await
+        "test_the_ceo_never_lands_a_task_that_changed_an_input_of_its_gate" => {
+            Box::pin(the_ceo_never_lands_a_task_that_changed_an_input_of_its_gate(fixture)).await
         }
         "test_a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing" => {
             Box::pin(
@@ -1954,126 +1954,85 @@ async fn a_critical_head_waits_for_the_owner_and_a_train_update_asks_again(mut f
     );
 }
 
-async fn the_ceo_never_lands_a_task_that_changed_its_own_gate_program(mut fixture: Fixture) {
+async fn the_ceo_never_lands_a_task_that_changed_an_input_of_its_gate(mut fixture: Fixture) {
     let source = fixture.source.clone();
-    fs::write(source.join("check.sh"), "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(source.join("check.sh"), fs::Permissions::from_mode(0o755)).unwrap();
-    git(&source, &["add", "check.sh"]);
-    git(&source, &["commit", "--quiet", "-m", "Add the check"]);
-    git(&source, &["push", "--quiet", "origin", "main"]);
-    fixture.gate_program = "./check.sh".into();
-    fixture
-        .ready_writing(
-            "task",
-            "source",
-            &source,
-            PLANNED,
-            &[
-                ("notes.txt", "the line\n"),
-                ("check.sh", "#!/bin/sh\nexit 0\n\n"),
-            ],
-        )
-        .await;
-    let scope = fixture.bind_ceo().await;
-
-    let refused = fixture.ceo_lands(&scope, "land-notes").await.unwrap_err();
-    let owner = fixture.land("task", "owner-land").await;
-
-    assert!(
-        refused
-            .to_string()
-            .contains("gate program check.sh changed"),
-        "{refused:#}"
+    fs::create_dir_all(source.join("tools")).unwrap();
+    fs::write(source.join("check.sh"), "exit 0\n").unwrap();
+    fs::write(source.join("tools/run.sh"), "exit 0\n").unwrap();
+    fs::write(source.join("Makefile"), "test:\n\ttrue\n").unwrap();
+    fs::write(source.join(".gitignore"), "local/\n").unwrap();
+    git(
+        &source,
+        &["add", "check.sh", "tools/run.sh", "Makefile", ".gitignore"],
     );
-    assert_eq!(owner.state, EntryState::Queued);
-}
-
-async fn a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing(fixture: Fixture) {
-    let task = fixture.ready(PLANNED).await;
-    let source = fixture.source.clone();
-    fs::write(source.join("README.md"), "upstream\n").unwrap();
-    git(&source, &["commit", "--quiet", "-am", "Upstream change"]);
+    git(&source, &["commit", "--quiet", "-m", "Add the checks"]);
     git(&source, &["push", "--quiet", "origin", "main"]);
-    let worktree = task.worktree.unwrap().path;
-    fixture.land("task", "land-notes").await;
-    let updating = fixture
-        .ticked_until("land-notes", EntryState::Updating)
-        .await;
-    let git_dir = PathBuf::from(git(&worktree, &["rev-parse", "--absolute-git-dir"]));
-    let base = git(&worktree, &["rev-parse", "HEAD^"]);
-    fs::write(git_dir.join("MERGE_HEAD"), format!("{base}\n")).unwrap();
-
-    let state = fixture.settle("land-notes").await;
-
-    assert_eq!(state, EntryState::Failed);
-    let failed = fixture.tasks.landing("land-notes").await.unwrap();
-    assert!(
-        failed
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("for a reason that is not the task's")),
-        "{failed:?}"
-    );
-    assert!(!failed.returned && failed.repair.is_none(), "{failed:?}");
-    assert_eq!(fixture.task().await.state, TaskState::Ready);
-    assert_eq!(
-        git(&worktree, &["rev-parse", "HEAD"]),
-        updating.head.unwrap()
-    );
-    assert_eq!(fixture.gh_calls("merge"), 0);
-}
-
-async fn a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean(
-    fixture: Fixture,
-) {
-    let source = fixture.source.clone();
-    fs::write(source.join("old.txt"), "one\ntwo\nthree\n").unwrap();
-    git(&source, &["add", "old.txt"]);
-    git(&source, &["commit", "--quiet", "-m", "Add the old file"]);
-    git(&source, &["push", "--quiet", "origin", "main"]);
-    let renamed = "new\u{e0041}\u{202e}name.txt";
-    let task = fixture
-        .ready_writing(
-            "task",
-            "source",
-            &source,
-            PLANNED,
-            &[("old.txt", ""), (renamed, "one\ntwo\nthree\n")],
-        )
-        .await;
-    git(&source, &["rm", "--quiet", "old.txt"]);
-    git(&source, &["commit", "--quiet", "-m", "Delete the old file"]);
-    git(&source, &["push", "--quiet", "origin", "main"]);
-    fixture.land("task", "land-notes").await;
-
-    let state = fixture.settle("land-notes").await;
-
-    assert_eq!(state, EntryState::Failed);
-    let failed = fixture.tasks.landing("land-notes").await.unwrap();
-    let woken: String = fixture
-        .database()
-        .query_row(
-            "SELECT reason FROM merge_train_ends_v1 WHERE entry_id='land-notes'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let feedback = failed.repair.clone().unwrap_or_default();
-    let is_hidden = |character: char| {
-        character.is_control() && character != '\n'
-            || ('\u{200b}'..='\u{200f}').contains(&character)
-            || ('\u{202a}'..='\u{202e}').contains(&character)
-            || ('\u{e0000}'..='\u{e007f}').contains(&character)
-    };
-    for text in [
-        failed.reason.clone().unwrap_or_default(),
-        woken,
-        feedback.clone(),
-    ] {
-        assert!(!text.chars().any(is_hidden), "{text:?}");
+    let absolute = source.join("tools/run.sh").to_str().unwrap().to_owned();
+    let cases = [
+        (
+            "shell",
+            vec!["/bin/sh", "check.sh"],
+            ("check.sh", "exit 0\n\n"),
+            "check.sh",
+        ),
+        (
+            "absolute",
+            vec!["/bin/sh", absolute.as_str()],
+            ("tools/run.sh", "exit 0\n\n"),
+            "tools/run.sh",
+        ),
+        (
+            "manifest",
+            vec!["/bin/true"],
+            ("Makefile", "test:\n\tfalse\n"),
+            "Makefile",
+        ),
+        (
+            "ignored",
+            vec!["/bin/sh", "local/gate.sh"],
+            ("local/gate.sh", "exit 0\n"),
+            "local/gate.sh",
+        ),
+    ];
+    let mut refusals = Vec::new();
+    for (task_id, gate, file, _) in &cases {
+        fixture.gate = gate.iter().map(|argument| (*argument).to_owned()).collect();
+        fixture
+            .ready_writing(
+                task_id,
+                "source",
+                &source,
+                PLANNED,
+                &[("notes.txt", "the line\n"), *file],
+            )
+            .await;
+        refusals.push(
+            fixture
+                .tasks
+                .land(
+                    task_id,
+                    LandRequest {
+                        id: format!("ceo-{task_id}"),
+                        evidence: Some(EVIDENCE.into()),
+                    },
+                    Lander::Ceo,
+                )
+                .await
+                .unwrap_err()
+                .to_string(),
+        );
     }
-    assert!(feedback.contains("newname.txt"), "{feedback}");
-    assert!(task.worktree.unwrap().path.join(renamed).exists());
+    let owner = fixture.land("shell", "owner-shell").await;
+
+    for ((task_id, _, _, touched), refused) in cases.iter().zip(&refusals) {
+        assert!(
+            refused.contains("only the owner lands it")
+                && refused.contains(&format!("({touched})"))
+                && refused.contains("not the files those load in turn"),
+            "{task_id}: {refused}"
+        );
+    }
+    assert_eq!(owner.state, EntryState::Queued);
 }
 
 async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {
@@ -2193,8 +2152,8 @@ fn test_a_critical_head_waits_for_the_owner_and_a_train_update_asks_again() {
 }
 
 #[test]
-fn test_the_ceo_never_lands_a_task_that_changed_its_own_gate_program() {
-    isolated_case("test_the_ceo_never_lands_a_task_that_changed_its_own_gate_program");
+fn test_the_ceo_never_lands_a_task_that_changed_an_input_of_its_gate() {
+    isolated_case("test_the_ceo_never_lands_a_task_that_changed_an_input_of_its_gate");
 }
 
 #[test]
