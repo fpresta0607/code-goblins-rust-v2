@@ -136,6 +136,7 @@ export function ShellApp() {
     projects,
     isNeeded: data.isLoaded && !isCeoRunning(ceo, ceoChat),
     refresh: data.refresh,
+    openTerminal: (sessionId) => tiles.open({ kind: "terminal", sessionId }),
     onFinish: () => setTour((current) => offerTour(current, PREFERENCES)),
   });
   const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));

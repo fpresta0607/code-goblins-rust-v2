@@ -349,7 +349,9 @@ An npm install runs in the profile too, with only its staging folder writable an
 npm must therefore live under `/usr`, `/usr/local` or a tool store such as `~/.nvm/versions`.
 An agent that opens a sign-in page calls `xdg-open` or `$BROWSER`, which inside the sandbox is `goblinsd internal-open-link`.
 It accepts only an https address to a public host and leaves it for your browser; any other address, such as `file:`, `http:`, `javascript:` or a loopback host, is refused and the agent sees the open fail.
-`GET /v2/agents/{id}/sign-in-link` returns the newest address the agent handed out since its last sign-in started, and Home does not show it yet.
+`GET /v2/agents/{id}/sign-in-link` returns the newest address the agent handed out since its last sign-in started.
+While that agent's login terminal is open, the first run and Settings show the address's host in plain text beside Open and Copy; Open opens it in a new browser tab only when pressed, and only an https address is offered.
+The desktop app refuses new windows, so there Open does nothing today and Copy puts the address on the clipboard for your browser.
 
 ### Provider logins
 

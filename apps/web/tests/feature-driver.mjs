@@ -614,16 +614,57 @@ export function addShowsWork(fixture) {
   return { ceo, crew, records, pictures };
 }
 
+export const SIGN_IN_LINK = "https://login.example.test/device?code=WXYZ-1234";
+export const SIGN_IN_REASON = "the code expired";
+const SIGN_IN_METHODS = [
+  { id: "device-login", name: "Device code", description: "a login page and a code", kind: "terminal", arguments: ["login", "--device"], environment_names: [] },
+  { id: "api-key", name: "API key", description: null, kind: "agent", arguments: [], environment_names: ["PROVIDER_API_KEY"] },
+];
+
+export function startLogin(fixture, agent, methodId) {
+  const session_id = `agent-sign-in-${agent.id}`;
+  agent.sign_in = { session_id, method_id: methodId, started_at_ms: Date.now() };
+  fixture.sessions.push({ ...fixture.sessions[0], id: session_id, cwd: `/state/agents/${agent.id}/home`, address: `terminal-${session_id}`, created_at_ms: Date.now() });
+  fixture.signInLinks.set(agent.id, { url: SIGN_IN_LINK, at_ms: Date.now() });
+  return { sign_in: { outcome: "terminal_started", method_id: methodId, session_id }, methods: SIGN_IN_METHODS };
+}
+
+export function addSigningInAgents(fixture) {
+  const waiting = (id, name, version) => ({ id, name, version, state: "needs_sign_in", reason: null, sign_in: null });
+  fixture.agents = {
+    agents: [
+      { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null, sign_in: null },
+      waiting("codex", "Codex", "0.147.0"),
+      waiting("gemini", "Gemini CLI", "0.9.1"),
+      waiting("pi", "Pi", "1.4.0"),
+      waiting("lantern", "Lantern", "0.4.1"),
+    ],
+    available: [],
+  };
+  fixture.signInLinks = new Map();
+  fixture.answerSignIn = (agent, body) => {
+    if (agent.id === "codex" || body.method_id === "device-login") return startLogin(fixture, agent, "device-login");
+    if (agent.id === "gemini" && body.method_id === undefined) return { sign_in: { outcome: "choose_method", method_id: null, session_id: null }, methods: SIGN_IN_METHODS };
+    if (agent.id === "pi") {
+      agent.reason = { category: "needs_sign_in", message: SIGN_IN_REASON, retry_at_ms: null, at_ms: Date.now() };
+      return { sign_in: { outcome: "not_signed_in", method_id: "api-key", session_id: null }, methods: SIGN_IN_METHODS };
+    }
+    agent.state = "ready";
+    return { sign_in: { outcome: "signed_in", method_id: body.method_id ?? "api-key", session_id: null }, methods: SIGN_IN_METHODS };
+  };
+}
+
 const FIXTURE_STATES = {
   "first-run": (fixture) => {
     fixture.agents = {
       agents: [
-        { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null },
-        { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null },
+        { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null, sign_in: null },
+        { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null, sign_in: null },
       ],
       available: [{ id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
     };
   },
+  "signing-in": addSigningInAgents,
   ready: (fixture) => {
     addCeo(fixture);
   },

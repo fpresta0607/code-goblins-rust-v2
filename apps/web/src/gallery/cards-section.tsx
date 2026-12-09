@@ -13,6 +13,7 @@ import { QuestionCardFixture } from "./question-card-fixture";
 import { SetupCeoFixture } from "./setup-ceo-fixture";
 import { SetupProjectsFixture } from "./setup-projects-fixture";
 import { SetupStates } from "./setup-states";
+import { SignInStates } from "./sign-in-states";
 import { StepCardFixture } from "./step-card-fixture";
 
 export function CardsSection() {
@@ -96,6 +97,7 @@ export function CardsSection() {
         </div>
       </GalleryGroup>
       <SetupStates />
+      <SignInStates />
     </GallerySection>
   );
 }
