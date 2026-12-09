@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildDecisionQueue, cardPosition, commandCenterCards, formatAge, permissionChoices, questionCopy, questionDecision, questionOptionId, type DecisionSources } from "./decision-queue.ts";
+import type { LandingNeed } from "./shell/merge-train-model.ts";
 import type { AcpPermission, Approval, OwnerQuestion, PortfolioProposalSummary } from "./workspace-api";
 
 const NOW = 1_000_000;
@@ -50,7 +51,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], landings: [], ...parts });
 const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts), NOW).map((decision) => decision.id);
 
 test("nothing waiting is an empty queue", () => {
@@ -66,6 +67,23 @@ test("permission requests come first, soonest deadline on top, then the rest old
       proposals: [proposal("middle", { created_at_ms: NOW - 4000 })],
     }),
     ["permission:chat:turn:soon", "permission:chat:turn:late", "question:atlas:oldest", "plan:middle", "approval:newest"],
+  );
+});
+
+const landing = (id: string, need: LandingNeed["need"]): LandingNeed => ({
+  projectId: "atlas",
+  need,
+  entry: { id, position: 1, task_id: id, title: id, state: need === "possible_merge" ? "removed" : need, lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+});
+
+test("landings that need the owner wait after every timed card, in the order the train gives them", () => {
+  assert.deepEqual(
+    ids({
+      landings: [landing("land-parked", "awaiting_owner"), landing("land-failed", "failed")],
+      permissions: [permission("soon")],
+      questions: [question("oldest")],
+    }),
+    ["permission:chat:turn:soon", "question:atlas:oldest", "landing:land-parked", "landing:land-failed"],
   );
 });
 

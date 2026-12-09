@@ -183,6 +183,19 @@ const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnT
     expected: { title: "CEO", body: "Checkout hardening" },
   },
   {
+    name: "a landing that waits names its quest and what it needs, never its reason",
+    decision: {
+      kind: "landing",
+      id: "landing:land-search",
+      landing: {
+        projectId: "atlas",
+        need: "uncertain",
+        entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: "the host did not answer", note: null, deadline_ms: null },
+      },
+    },
+    expected: { title: "Search ranking", body: "Landing to inspect" },
+  },
+  {
     name: "a plan from a goblin names a goblin",
     decision: {
       kind: "plan",

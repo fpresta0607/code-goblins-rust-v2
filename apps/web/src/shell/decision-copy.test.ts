@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Decision } from "../decision-queue.ts";
-import type { Chat } from "../workspace-api";
+import type { Chat, TaskRecord } from "../workspace-api";
 import type { CrewSources } from "./crew-model.ts";
 import { askedLine, summarizeDecision, waitingLine } from "./decision-copy.ts";
 
@@ -34,6 +34,30 @@ const plan = (chatId: string): Decision => ({
   createdAtMs: 0,
   proposal: { id: "p", chat_id: chatId, created_at_ms: 0, plan_id: "plan", title: "Checkout hardening", node_count: 2, project_ids: ["atlas"], state: "pending" },
 });
+const landing = (need: "uncertain" | "awaiting_owner" | "failed" | "possible_merge", taskId = "search"): Decision => ({
+  kind: "landing",
+  id: "landing:land-search",
+  landing: {
+    projectId: "atlas",
+    need,
+    entry: { id: "land-search", position: 6, task_id: taskId, title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+  },
+});
+const SEARCH_QUEST: TaskRecord = {
+  id: "search",
+  project_id: "atlas",
+  title: "Search ranking",
+  state: "ready",
+  worktree: null,
+  worktree_project_id: "task-search",
+  steps: [{ id: "review", kind: "review", state: "completed", chat_id: null }],
+  repairs_used: 0,
+  repairs_by_signature: {},
+  freshness_restarts: 0,
+  cleanup: "retained",
+  created_at_ms: 0,
+  updated_at_ms: 0,
+};
 const approval: Decision = {
   kind: "approval",
   id: "approval",
@@ -49,6 +73,10 @@ const CASES: readonly { name: string; decision: Decision; expected: ReturnType<t
   { name: "a question for an unregistered project shows the project ID", decision: question("studio"), expected: { persona: "general", title: "studio", detail: "Needs your call" } },
   { name: "a tool approval is named for its project", decision: approval, expected: { persona: "general", title: "Atlas", detail: "Asks to run a tool" } },
   { name: "a plan from the CEO wears the CEO", decision: plan("ceo-chat"), expected: { persona: "ceo", title: "Checkout hardening", detail: "Proposes a plan" } },
+  { name: "an uncertain landing names its quest and asks for an inspection", decision: landing("uncertain"), expected: { persona: "general", title: "Search ranking", detail: "Landing to inspect" } },
+  { name: "a parked landing asks for the owner's approval", decision: landing("awaiting_owner"), expected: { persona: "general", title: "Search ranking", detail: "Waits for your approval" } },
+  { name: "a failed landing says it did not land", decision: landing("failed"), expected: { persona: "general", title: "Search ranking", detail: "Did not land" } },
+  { name: "a removal that may have merged says so", decision: landing("possible_merge"), expected: { persona: "general", title: "Search ranking", detail: "May have merged" } },
 ];
 
 for (const { name, decision, expected } of CASES) {
@@ -62,6 +90,7 @@ const ASKED_CASES: readonly (readonly [string, Decision, string])[] = [
   ["a permission request by what it would run", permission("pip"), "Run Run scoped tests"],
   ["a tool approval by its tool", approval, "Browser navigate"],
   ["a plan by its title", plan("ceo-chat"), "Plan: Checkout hardening"],
+  ["a landing by its quest", landing("failed"), "Landing: Search ranking"],
 ];
 
 for (const [name, decision, expected] of ASKED_CASES) {
@@ -82,3 +111,8 @@ for (const [name, queue, expected] of WAITING_CASES) {
     assert.deepEqual(waitingLine(queue), expected);
   });
 }
+
+test("a landing card wears the goblin of its quest's current stage", () => {
+  const summary = summarizeDecision(landing("failed"), { ...SOURCES, tasks: [SEARCH_QUEST] });
+  assert.equal(summary.persona, "reviewer");
+});

@@ -1,0 +1,169 @@
+import type { EntryState, Removal, Train, TrainEntry } from "../merge-train-api.ts";
+import { formatReset } from "../ui/figure-format.ts";
+import type { GoblinState } from "../ui/goblin-art.ts";
+import type { Loadable } from "../ui/loadable.ts";
+import type { LandingCardView, TrainGroupView, TrainReasonView, TrainRowView } from "../ui/train/train-types.ts";
+import type { TaskRecord } from "../workspace-api";
+import { isQuestInPlay } from "./crew-model.ts";
+
+export type OwnerNeed = "uncertain" | "awaiting_owner" | "failed" | "possible_merge";
+export type LandingNeed = { projectId: string; entry: TrainEntry; need: OwnerNeed };
+export type ProjectTrain = { projectId: string; state: Loadable<Train> };
+type QuestStates = readonly Pick<TaskRecord, "id" | "state" | "cleanup">[];
+
+export const PLAIN_REMOVAL = "the owner removed it from the merge train";
+
+export const STATE_WORDS: Readonly<Record<EntryState, string>> = {
+  queued: "Queued",
+  committing: "Committing",
+  verifying: "Verifying",
+  shipping: "Pushing",
+  merging: "Merging",
+  requested: "In merge queue",
+  uncertain: "Uncertain",
+  awaiting_owner: "Waiting for you",
+  landed: "Landed",
+  failed: "Failed",
+  removed: "Removed",
+};
+
+export const NEED_WORDS: Readonly<Record<OwnerNeed, string>> = {
+  uncertain: "Landing to inspect",
+  awaiting_owner: "Waits for your approval",
+  failed: "Did not land",
+  possible_merge: "May have merged",
+};
+
+const MAY_HAVE_MERGED = "Removed, may have merged";
+const REMOVABLE: ReadonlySet<EntryState> = new Set(["queued", "verifying", "requested", "uncertain", "awaiting_owner"]);
+const ENDED: ReadonlySet<EntryState> = new Set(["landed", "failed", "removed"]);
+const MARKS: Readonly<Record<EntryState, GoblinState>> = {
+  queued: "idle",
+  committing: "working",
+  verifying: "working",
+  shipping: "working",
+  merging: "working",
+  requested: "working",
+  uncertain: "waiting",
+  awaiting_owner: "waiting",
+  landed: "done",
+  failed: "failed",
+  removed: "idle",
+};
+
+export function isPossiblyMerged(entry: Pick<TrainEntry, "state" | "reason">): boolean {
+  return entry.state === "removed" && entry.reason !== PLAIN_REMOVAL;
+}
+
+export function stateWords(entry: Pick<TrainEntry, "state" | "reason">): string {
+  return isPossiblyMerged(entry) ? MAY_HAVE_MERGED : STATE_WORDS[entry.state];
+}
+
+export function canRemove(entry: Pick<TrainEntry, "state">): boolean {
+  return REMOVABLE.has(entry.state);
+}
+
+export function shownText(text: string | null): string | null {
+  return text === null || text.trim() === "" ? null : text;
+}
+
+function isLatestOfQuest(entry: TrainEntry, entries: readonly TrainEntry[]): boolean {
+  return !entries.some((other) => other.task_id === entry.task_id && other.position > entry.position);
+}
+
+function isQuestStillOpen(taskId: string, quests: QuestStates): boolean {
+  const quest = quests.find((candidate) => candidate.id === taskId);
+  return quest === undefined || isQuestInPlay(quest);
+}
+
+export function ownerNeed(entry: TrainEntry, entries: readonly TrainEntry[], quests: QuestStates): OwnerNeed | null {
+  if (entry.state === "uncertain" || entry.state === "awaiting_owner") return entry.state;
+  const need = entry.state === "failed" ? "failed" : isPossiblyMerged(entry) ? "possible_merge" : null;
+  if (need === null || !isLatestOfQuest(entry, entries) || !isQuestStillOpen(entry.task_id, quests)) return null;
+  return need;
+}
+
+function byOwnerOrder(first: LandingNeed, second: LandingNeed): number {
+  const isFirstFailed = first.need === "failed";
+  const isSecondFailed = second.need === "failed";
+  if (isFirstFailed !== isSecondFailed) return isFirstFailed ? 1 : -1;
+  if (isFirstFailed && first.entry.position !== second.entry.position) return second.entry.position - first.entry.position;
+  return first.projectId.localeCompare(second.projectId) || first.entry.position - second.entry.position;
+}
+
+export function readyTrains(trains: readonly ProjectTrain[]): Train[] {
+  return trains.flatMap((train) => (train.state.status === "ready" ? [train.state.data] : []));
+}
+
+export function landingNeeds(trains: readonly Train[], quests: QuestStates): LandingNeed[] {
+  return trains
+    .flatMap((train) =>
+      train.entries.flatMap((entry) => {
+        const need = ownerNeed(entry, train.entries, quests);
+        return need === null ? [] : [{ projectId: train.project_id, entry, need }];
+      }),
+    )
+    .sort(byOwnerOrder);
+}
+
+export function trainOrder(entries: readonly TrainEntry[]): { open: TrainEntry[]; ended: TrainEntry[] } {
+  return {
+    open: entries.filter((entry) => !ENDED.has(entry.state)).sort((first, second) => first.position - second.position),
+    ended: entries.filter((entry) => ENDED.has(entry.state)).sort((first, second) => second.position - first.position),
+  };
+}
+
+export function withRemoval(train: Train, removal: Removal): Train {
+  return { ...train, entries: train.entries.map((entry) => (entry.id === removal.id ? { ...entry, ...removal } : entry)) };
+}
+
+export function reasonView(entry: Pick<TrainEntry, "state" | "reason">): TrainReasonView | null {
+  const text = shownText(entry.reason);
+  return text === null ? null : { text, isPossibleMerge: isPossiblyMerged(entry) };
+}
+
+export function entryDetail(entry: TrainEntry, nowMs: number, timeZone?: string): string {
+  const deadline = entry.deadline_ms === null ? null : `deadline ${formatReset(entry.deadline_ms, nowMs, timeZone)}`;
+  return [stateWords(entry), deadline, `position ${entry.position}`].filter((part) => part !== null).join(", ");
+}
+
+function rowView(entry: TrainEntry, entries: readonly TrainEntry[], quests: QuestStates, nowMs: number, timeZone?: string): TrainRowView {
+  const isWaitingOnOwner = ownerNeed(entry, entries, quests) !== null;
+  return {
+    id: entry.id,
+    quest: { taskId: entry.task_id, title: entry.title },
+    detail: entryDetail(entry, nowMs, timeZone),
+    mark: isWaitingOnOwner ? "waiting" : MARKS[entry.state],
+    reason: reasonView(entry),
+    note: shownText(entry.note),
+    canRemove: canRemove(entry),
+  };
+}
+
+export function landingCardView(landing: LandingNeed, persona: string, project: string, nowMs: number, timeZone?: string): LandingCardView {
+  const { entry } = landing;
+  return {
+    entryId: entry.id,
+    taskId: entry.task_id,
+    persona,
+    title: entry.title,
+    project,
+    need: NEED_WORDS[landing.need],
+    detail: entryDetail(entry, nowMs, timeZone),
+    reason: reasonView(entry),
+    note: shownText(entry.note),
+    canRemove: canRemove(entry),
+  };
+}
+
+export function trainGroups(trains: readonly ProjectTrain[], quests: QuestStates, projectName: (projectId: string) => string, nowMs: number, timeZone?: string): TrainGroupView[] {
+  return trains.flatMap((train): TrainGroupView[] => {
+    const name = projectName(train.projectId);
+    if (train.state.status === "error") return [{ projectId: train.projectId, name, content: { kind: "error", message: train.state.message } }];
+    if (train.state.status !== "ready" || train.state.data.entries.length === 0) return [];
+    const { entries, open_not_listed: moreOpen } = train.state.data;
+    const { open, ended } = trainOrder(entries);
+    const rows = (listed: readonly TrainEntry[]) => listed.map((entry) => rowView(entry, entries, quests, nowMs, timeZone));
+    return [{ projectId: train.projectId, name, content: { kind: "rows", open: rows(open), moreOpen, ended: rows(ended) } }];
+  });
+}

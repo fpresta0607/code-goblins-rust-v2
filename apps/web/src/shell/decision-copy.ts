@@ -1,6 +1,7 @@
 import { questionCopy, type Decision } from "../decision-queue.ts";
 import { toWords } from "../stream-items.ts";
-import { memberForChat, type CrewSources } from "./crew-model.ts";
+import { memberForChat, questMember, type CrewSources } from "./crew-model.ts";
+import { NEED_WORDS } from "./merge-train-model.ts";
 
 export type DecisionSummary = { persona: string; title: string; detail: string };
 export type WaitingLine = { text: string; note?: string };
@@ -15,6 +16,8 @@ export function askedLine(decision: Decision): string {
       return toWords(decision.approval.tool);
     case "plan":
       return `Plan: ${decision.proposal.title}`;
+    case "landing":
+      return `Landing: ${decision.landing.entry.title}`;
   }
 }
 
@@ -40,5 +43,10 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
       return { persona: "general", title: projectName(decision.approval.project_id), detail: "Asks to run a tool" };
     case "plan":
       return { persona: memberForChat(decision.proposal.chat_id, sources)?.persona ?? "general", title: decision.proposal.title, detail: "Proposes a plan" };
+    case "landing": {
+      const { entry, need } = decision.landing;
+      const task = sources.tasks.find((candidate) => candidate.id === entry.task_id);
+      return { persona: task ? questMember(task, sources).persona : "general", title: entry.title, detail: NEED_WORDS[need] };
+    }
   }
 }

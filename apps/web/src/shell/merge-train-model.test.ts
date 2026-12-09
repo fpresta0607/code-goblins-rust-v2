@@ -1,0 +1,317 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import PINNED from "../gallery/merge-train.json" with { type: "json" };
+import { ENTRY_STATES, readTrain, type EntryState, type Train, type TrainEntry } from "../merge-train-api.ts";
+import {
+  canRemove,
+  entryDetail,
+  isPossiblyMerged,
+  landingCardView,
+  landingNeeds,
+  ownerNeed,
+  PLAIN_REMOVAL,
+  readyTrains,
+  reasonView,
+  shownText,
+  stateWords,
+  trainGroups,
+  trainOrder,
+  withRemoval,
+  type ProjectTrain,
+} from "./merge-train-model.ts";
+
+const NOW = Date.UTC(2026, 11, 9, 12, 0);
+const POSSIBLE_MERGE = "the owner removed it while a push or a merge of its pull request may have happened; inspect the pull request before landing the task again";
+const PINNED_TRAIN = readTrain(PINNED, "atlas");
+
+const entry = (id: string, position: number, state: EntryState, parts: Partial<TrainEntry> = {}): TrainEntry => ({
+  id,
+  position,
+  task_id: id,
+  title: `Quest ${id}`,
+  state,
+  lander: "ceo",
+  head: null,
+  reason: null,
+  note: null,
+  deadline_ms: null,
+  ...parts,
+});
+const train = (projectId: string, entries: readonly TrainEntry[], openNotListed = 0): Train => ({ project_id: projectId, entries: [...entries], open_not_listed: openNotListed });
+const quest = (id: string, state: string, cleanup: "retained" | "pending" | "removed" = "retained") => ({ id, state, cleanup });
+
+const WORDS: readonly (readonly [EntryState, string])[] = [
+  ["queued", "Queued"],
+  ["committing", "Committing"],
+  ["verifying", "Verifying"],
+  ["shipping", "Pushing"],
+  ["merging", "Merging"],
+  ["requested", "In merge queue"],
+  ["uncertain", "Uncertain"],
+  ["awaiting_owner", "Waiting for you"],
+  ["landed", "Landed"],
+  ["failed", "Failed"],
+  ["removed", "Removed"],
+];
+
+for (const [state, words] of WORDS) {
+  test(`an entry that is ${state} reads as ${words}`, () => {
+    const reason = state === "removed" ? PLAIN_REMOVAL : null;
+    assert.equal(stateWords({ state, reason }), words);
+  });
+}
+
+test("every state the engine writes has its words", () => {
+  assert.deepEqual(
+    WORDS.map(([state]) => state),
+    [...ENTRY_STATES],
+  );
+});
+
+const POSSIBLY_MERGED: readonly (readonly [string, Pick<TrainEntry, "state" | "reason">, boolean])[] = [
+  ["a removal in the engine's possible merge sentence", { state: "removed", reason: POSSIBLE_MERGE }, true],
+  ["a plain removal", { state: "removed", reason: PLAIN_REMOVAL }, false],
+  ["a removal with a reason this screen does not know", { state: "removed", reason: "removed while the host was down" }, true],
+  ["a removal with no reason", { state: "removed", reason: null }, true],
+  ["a failure", { state: "failed", reason: POSSIBLE_MERGE }, false],
+  ["an uncertain entry", { state: "uncertain", reason: "its merge step did not finish by its deadline" }, false],
+];
+
+for (const [name, value, expected] of POSSIBLY_MERGED) {
+  test(`${name} ${expected ? "may" : "did not"} have merged`, () => {
+    assert.equal(isPossiblyMerged(value), expected);
+  });
+}
+
+test("a removal that may have merged says so in its words", () => {
+  assert.equal(stateWords({ state: "removed", reason: POSSIBLE_MERGE }), "Removed, may have merged");
+});
+
+const REMOVABLE: readonly (readonly [EntryState, boolean])[] = [
+  ["queued", true],
+  ["committing", false],
+  ["verifying", true],
+  ["shipping", false],
+  ["merging", false],
+  ["requested", true],
+  ["uncertain", true],
+  ["awaiting_owner", true],
+  ["landed", false],
+  ["failed", false],
+  ["removed", false],
+];
+
+for (const [state, expected] of REMOVABLE) {
+  test(`an entry that is ${state} ${expected ? "offers" : "does not offer"} removal`, () => {
+    assert.equal(canRemove({ state }), expected);
+  });
+}
+
+const TEXTS: readonly (readonly [string, string | null, string | null])[] = [
+  ["no text", null, null],
+  ["empty text", "", null],
+  ["spaces", "   ", null],
+  ["words", "the host did not answer", "the host did not answer"],
+];
+
+for (const [name, value, shown] of TEXTS) {
+  test(`${name} is ${shown === null ? "not shown" : "shown as it is"}`, () => {
+    assert.equal(shownText(value), shown);
+  });
+}
+
+const NEEDS: readonly (readonly [string, TrainEntry, readonly TrainEntry[], ReturnType<typeof quest>[], ReturnType<typeof ownerNeed>])[] = [
+  ["an uncertain entry", entry("a", 1, "uncertain"), [], [], "uncertain"],
+  ["a parked entry", entry("a", 1, "awaiting_owner"), [], [], "awaiting_owner"],
+  ["a failure that is its quest's latest landing", entry("a", 1, "failed"), [], [quest("a", "ready")], "failed"],
+  ["a failure of a quest this screen has not read", entry("a", 1, "failed"), [], [], "failed"],
+  ["a failure the quest has landed again since", entry("a", 1, "failed"), [entry("a-again", 2, "landed", { task_id: "a" })], [], null],
+  ["a failure of a cancelled quest", entry("a", 1, "failed"), [], [quest("a", "cancelled")], null],
+  ["a failure of a quest whose worktree was removed", entry("a", 1, "failed"), [], [quest("a", "ready", "removed")], null],
+  ["a possible merge", entry("a", 1, "removed", { reason: POSSIBLE_MERGE }), [], [], "possible_merge"],
+  ["a possible merge the quest has landed again since", entry("a", 1, "removed", { reason: POSSIBLE_MERGE }), [entry("a-again", 2, "queued", { task_id: "a" })], [], null],
+  ["a plain removal", entry("a", 1, "removed", { reason: PLAIN_REMOVAL }), [], [], null],
+  ...(["queued", "committing", "verifying", "shipping", "merging", "requested", "landed"] as const).map(
+    (state): readonly [string, TrainEntry, readonly TrainEntry[], ReturnType<typeof quest>[], ReturnType<typeof ownerNeed>] => [`an entry that is ${state}`, entry("a", 1, state), [], [], null],
+  ),
+];
+
+for (const [name, subject, others, quests, expected] of NEEDS) {
+  test(`${name} ${expected === null ? "does not need" : "needs"} the owner`, () => {
+    assert.equal(ownerNeed(subject, [subject, ...others], quests), expected);
+  });
+}
+
+test("the pinned train needs the owner for its uncertain, parked and failed entries", () => {
+  assert.deepEqual(
+    landingNeeds([PINNED_TRAIN], []).map((need) => [need.entry.id, need.need]),
+    [
+      ["land-sign-in", "awaiting_owner"],
+      ["land-search", "uncertain"],
+      ["land-export", "failed"],
+    ],
+  );
+});
+
+test("what needs the owner comes in the engine's order: open and possible merges by project, then failures newest first", () => {
+  const atlas = train("atlas", [
+    entry("old-fail", 1, "failed"),
+    entry("maybe", 2, "removed", { reason: POSSIBLE_MERGE }),
+    entry("new-fail", 3, "failed"),
+    entry("parked", 4, "awaiting_owner"),
+  ]);
+  const studio = train("studio", [entry("stuck", 1, "uncertain"), entry("studio-fail", 2, "failed")]);
+  assert.deepEqual(
+    landingNeeds([studio, atlas], []).map((need) => `${need.projectId}:${need.entry.id}`),
+    ["atlas:maybe", "atlas:parked", "studio:stuck", "atlas:new-fail", "studio:studio-fail", "atlas:old-fail"],
+  );
+});
+
+test("only trains the engine answered are read for what needs the owner", () => {
+  const trains: ProjectTrain[] = [
+    { projectId: "atlas", state: { status: "ready", data: PINNED_TRAIN } },
+    { projectId: "studio", state: { status: "error", message: "The controller did not answer" } },
+    { projectId: "lab", state: { status: "loading" } },
+    { projectId: "older", state: { status: "unavailable" } },
+  ];
+  assert.deepEqual(readyTrains(trains), [PINNED_TRAIN]);
+});
+
+test("the train reads open entries head first, then ended ones newest first", () => {
+  const entries = [
+    entry("landed", 1, "landed"),
+    entry("removed", 2, "removed", { reason: PLAIN_REMOVAL }),
+    entry("verifying", 3, "verifying"),
+    entry("failed", 4, "failed"),
+    entry("parked", 5, "awaiting_owner"),
+    entry("queued", 6, "queued"),
+  ];
+  const { open, ended } = trainOrder(entries);
+  assert.deepEqual(
+    open.map((listed) => listed.id),
+    ["verifying", "parked", "queued"],
+  );
+  assert.deepEqual(
+    ended.map((listed) => listed.id),
+    ["failed", "removed", "landed"],
+  );
+});
+
+test("the pinned train reads in that order", () => {
+  const { open, ended } = trainOrder(PINNED_TRAIN.entries);
+  assert.deepEqual(
+    [...open, ...ended].map((listed) => listed.id),
+    ["land-sign-in", "land-search", "land-docs", "land-export", "land-login"],
+  );
+});
+
+const REASONS: readonly (readonly [string, Pick<TrainEntry, "state" | "reason">, ReturnType<typeof reasonView>])[] = [
+  ["a possible merge", { state: "removed", reason: POSSIBLE_MERGE }, { text: POSSIBLE_MERGE, isPossibleMerge: true }],
+  ["a failure", { state: "failed", reason: "the remote rejected the push" }, { text: "the remote rejected the push", isPossibleMerge: false }],
+  ["a failure with an empty reason", { state: "failed", reason: "" }, null],
+  ["a parked entry", { state: "awaiting_owner", reason: "task sign-in is Critical" }, { text: "task sign-in is Critical", isPossibleMerge: false }],
+  ["a plain removal", { state: "removed", reason: PLAIN_REMOVAL }, { text: PLAIN_REMOVAL, isPossibleMerge: false }],
+  ["a queued entry", { state: "queued", reason: null }, null],
+];
+
+for (const [name, value, expected] of REASONS) {
+  test(`${name} shows ${expected === null ? "no reason" : expected.isPossibleMerge ? "its reason set apart" : "its reason as it is"}`, () => {
+    assert.deepEqual(reasonView(value), expected);
+  });
+}
+
+const DETAILS: readonly (readonly [string, TrainEntry, string])[] = [
+  ["a queued entry", entry("a", 7, "queued"), "Queued, position 7"],
+  ["a verifying entry with its deadline", entry("a", 1, "verifying", { deadline_ms: NOW + 3 * 60 * 60_000 }), "Verifying, deadline 3:00 PM, position 1"],
+  ["an entry a day from its deadline", entry("a", 1, "requested", { deadline_ms: NOW + 30 * 60 * 60_000 }), "In merge queue, deadline Thursday, position 1"],
+  ["a removal that may have merged", entry("a", 2, "removed", { reason: POSSIBLE_MERGE }), "Removed, may have merged, position 2"],
+];
+
+for (const [name, value, expected] of DETAILS) {
+  test(`${name} reads as ${expected}`, () => {
+    assert.equal(entryDetail(value, NOW, "UTC"), expected);
+  });
+}
+
+test("a removal replaces its entry and leaves the rest of the train", () => {
+  const removal = { id: "land-search", state: "removed" as const, reason: POSSIBLE_MERGE, note: null, deadline_ms: null };
+  const removed = withRemoval(PINNED_TRAIN, removal);
+  assert.deepEqual(
+    removed.entries.find((listed) => listed.id === "land-search"),
+    { ...PINNED_TRAIN.entries.find((listed) => listed.id === "land-search"), ...removal },
+  );
+  assert.deepEqual(
+    removed.entries.filter((listed) => listed.id !== "land-search"),
+    PINNED_TRAIN.entries.filter((listed) => listed.id !== "land-search"),
+  );
+});
+
+test("a project's train becomes a group of rows with marks, reasons and removal where the engine allows it", () => {
+  const groups = trainGroups([{ projectId: "atlas", state: { status: "ready", data: PINNED_TRAIN } }], [], () => "Atlas", NOW, "UTC");
+  assert.equal(groups.length, 1);
+  const [group] = groups;
+  assert.equal(group.name, "Atlas");
+  assert.equal(group.content.kind, "rows");
+  if (group.content.kind !== "rows") return;
+  const shown = (rows: typeof group.content.open) => rows.map((row) => [row.quest.title, row.detail, row.mark, row.reason?.text.slice(0, 15) ?? null, row.canRemove]);
+  assert.deepEqual(shown(group.content.open), [
+    ["Sign-in session expiry", "Waiting for you, position 5", "waiting", "task sign-in is", true],
+    ["Search ranking", "Uncertain, position 6", "waiting", "its merge queue", true],
+    ["Docs update", "Queued, position 7", "idle", null, true],
+  ]);
+  assert.deepEqual(shown(group.content.ended), [
+    ["Export speed", "Failed, position 4", "waiting", "the remote reje", false],
+    ["Login timeout fix", "Landed, position 3", "done", null, false],
+  ]);
+  assert.deepEqual(group.content.open[0].quest, { taskId: "sign-in", title: "Sign-in session expiry" });
+});
+
+test("a train with entries the engine did not list says how many more are open", () => {
+  const [group] = trainGroups([{ projectId: "atlas", state: { status: "ready", data: train("atlas", [entry("a", 1, "queued")], 3) } }], [], (id) => id, NOW);
+  assert.deepEqual(group.content.kind === "rows" && group.content.moreOpen, 3);
+});
+
+test("an unanswered train is one error line, and an empty, unserved or loading train shows nothing", () => {
+  const groups = trainGroups(
+    [
+      { projectId: "atlas", state: { status: "error", message: "The controller returned a merge train this screen does not understand." } },
+      { projectId: "studio", state: { status: "ready", data: train("studio", []) } },
+      { projectId: "lab", state: { status: "loading" } },
+      { projectId: "older", state: { status: "unavailable" } },
+    ],
+    [],
+    (id) => id,
+    NOW,
+  );
+  assert.deepEqual(groups, [{ projectId: "atlas", name: "atlas", content: { kind: "error", message: "The controller returned a merge train this screen does not understand." } }]);
+});
+
+test("a failure the quest has landed again since keeps its own mark and needs nobody", () => {
+  const [group] = trainGroups([{ projectId: "atlas", state: { status: "ready", data: train("atlas", [entry("a", 1, "failed"), entry("b", 2, "landed", { task_id: "a" })]) } }], [], (id) => id, NOW);
+  assert.deepEqual(group.content.kind === "rows" && group.content.ended.map((row) => row.mark), ["done", "failed"]);
+});
+
+test("a landing card names the quest, its project, what it needs and what the owner may do", () => {
+  const [parked] = landingNeeds([PINNED_TRAIN], []);
+  assert.deepEqual(landingCardView(parked, "reviewer", "Atlas", NOW, "UTC"), {
+    entryId: "land-sign-in",
+    taskId: "sign-in",
+    persona: "reviewer",
+    title: "Sign-in session expiry",
+    project: "Atlas",
+    need: "Waits for your approval",
+    detail: "Waiting for you, position 5",
+    reason: { text: PINNED.entries[2].reason, isPossibleMerge: false },
+    note: null,
+    canRemove: true,
+  });
+});
+
+test("a failed landing card offers no removal, since the engine has none for it", () => {
+  const failed = landingNeeds([PINNED_TRAIN], []).find((need) => need.need === "failed");
+  assert.ok(failed);
+  const view = landingCardView(failed, "general", "Atlas", NOW);
+  assert.equal(view.need, "Did not land");
+  assert.equal(view.canRemove, false);
+  assert.equal(view.reason?.isPossibleMerge, false);
+});
