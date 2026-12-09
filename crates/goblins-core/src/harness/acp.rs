@@ -54,6 +54,7 @@ struct AcpOutput {
     directory: PathBuf,
     pictures: usize,
     has_plan: bool,
+    edits: crate::overlap::ReportedEdits,
 }
 
 pub(super) async fn run(
@@ -91,6 +92,10 @@ pub(super) async fn run(
         directory: directory.to_owned(),
         pictures: 0,
         has_plan: false,
+        edits: crate::overlap::ReportedEdits::new(
+            descriptor.cwd.clone(),
+            descriptor.turn_id.clone(),
+        ),
     }));
     let prompt_attempted = Arc::new(AtomicBool::new(false));
     let trouble = Arc::new(Mutex::new(None));
@@ -853,6 +858,12 @@ fn record_update(output: &mut AcpOutput, notification: &UntypedMessage) -> Resul
             let mut update = serde_json::to_value(parsed.update)?;
             output.journal.scrubber.scrub_json(&mut update);
             report_for_shows(output, &update)?;
+            if output.edits.observe(&update) {
+                crate::controller::write_json(
+                    &output.directory.join(crate::overlap::EDITS_FILE),
+                    output.edits.report(),
+                )?;
+            }
             project_update(output, &update)
         }
         Err(_) => unhandled(&mut output.journal, &params["update"], false),
@@ -1490,6 +1501,7 @@ mod tests {
                 directory: directory.to_owned(),
                 pictures: 0,
                 has_plan: false,
+                edits: crate::overlap::ReportedEdits::new(directory.to_owned(), "turn".into()),
             }),
             request,
         )
@@ -1737,6 +1749,7 @@ mod tests {
             directory: directory.to_owned(),
             pictures: 0,
             has_plan: false,
+            edits: crate::overlap::ReportedEdits::new(directory.to_owned(), "turn".into()),
         }
     }
 

@@ -1391,6 +1391,15 @@ impl TaskService {
             .context("active task has no durable stage")?;
         match task.actions[index].clone() {
             Action::Chat { request, turn } => {
+                if task.record.steps[index].state == TaskStepState::Pending {
+                    crate::overlap::bind_session(
+                        &self.store,
+                        &request.id,
+                        &task.record.id,
+                        &task.record.project_id,
+                    )
+                    .await?;
+                }
                 let chat = self.chats.create(*request).await?; // Also validates immutable launch identity on recovery.
                 ensure!(
                     owns_every_turn(task, &chat),
@@ -1412,6 +1421,24 @@ impl TaskService {
                         task.record.last_error=Some("agent turn failed or was cancelled; inspect its chat before continuing".into());
                     }
                     TurnState::Completed => {
+                        let worktree = self
+                            .projects
+                            .worktree_repo(
+                                task.record
+                                    .worktree
+                                    .as_ref()
+                                    .context("task worktree is missing")?,
+                            )
+                            .await?;
+                        crate::overlap::observe_boundary(
+                            &self.store,
+                            &worktree,
+                            &task.spec.base,
+                            &task.record.id,
+                            &task.record.project_id,
+                            &chat.id,
+                        )
+                        .await?;
                         if self
                             .bridge
                             .has_uncertain_operations(&task.record.worktree_project_id)
