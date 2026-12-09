@@ -49,6 +49,9 @@ const MAX_EVIDENCE_BYTES: usize = 4000;
 const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
 const MAX_NOTE_BYTES: usize = 1024;
+const STEP_DEADLINE_MS: i64 = 60 * 60 * 1000;
+const VERIFY_DEADLINE_MS: i64 = 12 * 60 * 60 * 1000;
+const MERGE_QUEUE_DEADLINE_MS: i64 = 24 * 60 * 60 * 1000;
 const REFERENCE_BREAK: char = '\u{200B}';
 const CLOSING_KEYWORDS: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
@@ -168,6 +171,8 @@ pub struct Entry {
     pub away_decision: Option<i64>,
     #[serde(default)]
     pub note: Option<String>,
+    #[serde(default)]
+    pub deadline_ms: Option<i64>,
 }
 
 impl Entry {
@@ -212,6 +217,26 @@ pub enum Due {
     Ship,
     Merge,
     MergeStatus,
+}
+
+impl Due {
+    fn deadline_after_ms(self) -> i64 {
+        match self {
+            Self::Verify => VERIFY_DEADLINE_MS,
+            Self::MergeStatus => MERGE_QUEUE_DEADLINE_MS,
+            Self::Commit | Self::Ship | Self::Merge => STEP_DEADLINE_MS,
+        }
+    }
+
+    fn step(self) -> &'static str {
+        match self {
+            Self::Commit => "commit",
+            Self::Verify => "verification",
+            Self::Ship => "ship",
+            Self::Merge => "merge",
+            Self::MergeStatus => "merge queue",
+        }
+    }
 }
 
 pub fn due(state: EntryState) -> Option<Due> {
@@ -275,7 +300,7 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
             next.note = Some(note.clone());
             return Some(next);
         }
-        (Queued | Uncertain | AwaitingOwner, Event::Removed) => {
+        (Queued | Verifying | Requested | Uncertain | AwaitingOwner, Event::Removed) => {
             next.reason = Some("the owner removed it from the merge train".into());
             Removed
         }
@@ -311,15 +336,23 @@ fn write_entry(db: &Connection, entry: &Entry) -> StateResult<()> {
     Ok(())
 }
 
-pub(crate) fn record(db: &Connection, id: &str, event: &Event) -> StateResult<Option<Entry>> {
+pub(crate) fn record(
+    db: &Connection,
+    id: &str,
+    event: &Event,
+    now: i64,
+) -> StateResult<Option<Entry>> {
     let Some(entry) = read_entry(db, id)? else {
         return Err(StateError::InvalidInput(
             "no merge train entry has that id".into(),
         ));
     };
-    let Some(next) = next(&entry, event) else {
+    let Some(mut next) = next(&entry, event) else {
         return Ok(None);
     };
+    if next.state != entry.state {
+        next.deadline_ms = due(next.state).map(|due| now.saturating_add(due.deadline_after_ms()));
+    }
     write_entry(db, &next)?;
     if next.state.wakes_the_ceo() {
         db.execute(
@@ -336,7 +369,11 @@ pub(crate) fn record(db: &Connection, id: &str, event: &Event) -> StateResult<Op
     Ok(Some(next))
 }
 
-pub(crate) fn start_next(db: &Connection, project_id: &str) -> StateResult<Option<Entry>> {
+pub(crate) fn start_next(
+    db: &Connection,
+    project_id: &str,
+    now: i64,
+) -> StateResult<Option<Entry>> {
     let active = sql_states(&EntryState::ACTIVE)?;
     let first: Option<String> = db
         .query_row(
@@ -350,7 +387,7 @@ pub(crate) fn start_next(db: &Connection, project_id: &str) -> StateResult<Optio
         )
         .optional()?;
     match first {
-        Some(id) => record(db, &id, &Event::Start),
+        Some(id) => record(db, &id, &Event::Start, now),
         None => Ok(None),
     }
 }
@@ -633,6 +670,7 @@ impl TaskService {
             reason: None,
             away_decision: None,
             note: None,
+            deadline_ms: None,
         };
         self.store
             .call(move |db, clock| {
@@ -654,11 +692,22 @@ impl TaskService {
     ) -> Result<Option<String>> {
         let task = task_id.to_owned();
         let prior = self.store.call(move |db, _| last_ended(db, &task)).await?;
-        let Some(head) = prior
-            .filter(|prior| prior.fingerprint == fingerprint)
-            .and_then(|prior| prior.head)
-        else {
+        let Some(prior) = prior.filter(|prior| prior.fingerprint == fingerprint) else {
             return Ok(None);
+        };
+        let head = match prior.head.clone() {
+            Some(head) => head,
+            None => match self
+                .gates
+                .commit_status(&prior.worktree_project_id, &prior.operation("commit"))
+                .await
+            {
+                Ok(commit) if commit.state == "committed" => match commit.head {
+                    Some(head) => head,
+                    None => return Ok(None),
+                },
+                _ => return Ok(None),
+            },
         };
         let repo = self.projects.worktree_repo(worktree).await?;
         let inspected = repo.clone();
@@ -699,9 +748,13 @@ impl TaskService {
         let id = id.to_owned();
         let removed = self
             .store
-            .call(move |db, _| in_transaction(db, |tx| record(tx, &id, &Event::Removed)))
+            .call(move |db, clock| {
+                in_transaction(db, |tx| record(tx, &id, &Event::Removed, clock.now_ms()))
+            })
             .await?;
-        removed.context("only a queued, uncertain or parked entry can be removed")
+        removed.context(
+            "only a queued, verifying, merge-queued, uncertain or parked entry can be removed",
+        )
     }
 
     pub async fn tick_landing(&self) -> Result<()> {
@@ -717,26 +770,44 @@ impl TaskService {
         projects.dedup();
         for project_id in projects {
             self.store
-                .call(move |db, _| in_transaction(db, |tx| start_next(tx, &project_id)))
+                .call(move |db, clock| {
+                    in_transaction(db, |tx| start_next(tx, &project_id, clock.now_ms()))
+                })
                 .await?;
         }
         let entries = self.store.call(|db, _| open_entries(db)).await?;
+        let now = self.store.call(|_, clock| Ok(clock.now_ms())).await?;
         let mut unrecorded = Vec::new();
         for entry in entries {
             let Some(due) = due(entry.state) else {
                 continue;
             };
-            let event = match self.perform(&entry, due).await {
-                Ok(Some(event)) => event,
-                Ok(None) => continue,
-                Err(error) => Event::Retry {
-                    note: clip(&format!("{error:#}"), MAX_NOTE_BYTES),
+            let event = match entry.deadline_ms {
+                Some(deadline) if now >= deadline => Event::Unconfirmed {
+                    reason: format!(
+                        "its {} step did not finish by its deadline{}",
+                        due.step(),
+                        entry
+                            .note
+                            .as_deref()
+                            .map(|note| format!("; the last attempt said: {note}"))
+                            .unwrap_or_default()
+                    ),
+                },
+                _ => match self.perform(&entry, due).await {
+                    Ok(Some(event)) => event,
+                    Ok(None) => continue,
+                    Err(error) => Event::Retry {
+                        note: clip(&format!("{error:#}"), MAX_NOTE_BYTES),
+                    },
                 },
             };
             let id = entry.id.clone();
             if let Err(error) = self
                 .store
-                .call(move |db, _| in_transaction(db, |tx| record(tx, &id, &event)))
+                .call(move |db, clock| {
+                    in_transaction(db, |tx| record(tx, &id, &event, clock.now_ms()))
+                })
                 .await
             {
                 unrecorded.push(format!("{}: {error:#}", entry.id));
@@ -903,6 +974,7 @@ mod tests {
         Tick(usize, Answer),
         CrashAfter(usize, Answer),
         CrashDuring(usize),
+        Expire(usize),
         Remove(usize),
     }
 
@@ -1074,6 +1146,7 @@ mod tests {
                 if matches!(due, Due::Commit | Due::Ship | Due::Merge) {
                     found.push(Action::CrashDuring(index));
                 }
+                found.push(Action::Expire(index));
             }
         }
         found.extend((0..PROJECTS.len()).map(Action::Start));
@@ -1106,6 +1179,7 @@ mod tests {
             reason: None,
             away_decision: None,
             note: None,
+            deadline_ms: None,
         }
     }
 
@@ -1119,7 +1193,15 @@ mod tests {
                 }
                 let attempt = rows.iter().filter(|row| row.task_id == task).count();
                 let mut entry = landing(task, project, attempt);
-                entry.head = last_ended(db, task).unwrap().and_then(|prior| prior.head);
+                let is_committed = world.answers.iter().any(|(operation, answer)| {
+                    operation.starts_with(&format!("{task}-"))
+                        && operation.ends_with("-commit")
+                        && *answer == Answer::Done
+                });
+                entry.head = last_ended(db, task)
+                    .unwrap()
+                    .and_then(|prior| prior.head)
+                    .or_else(|| is_committed.then(|| HEAD.into()));
                 let request = Enqueue {
                     entry,
                     decision: None,
@@ -1128,12 +1210,21 @@ mod tests {
                 Some(None)
             }
             Action::Start(project) => {
-                start_next(db, PROJECTS[project]).unwrap();
+                start_next(db, PROJECTS[project], 0).unwrap();
                 Some(None)
             }
             Action::Remove(index) => {
                 let row = live(&rows, TASKS[index].0)?;
-                record(db, &row.id, &Event::Removed).unwrap();
+                record(db, &row.id, &Event::Removed, 0).unwrap();
+                Some(None)
+            }
+            Action::Expire(index) => {
+                let row = live(&rows, TASKS[index].0)?;
+                read_entry(db, &row.id).unwrap().unwrap().deadline_ms?;
+                let event = Event::Unconfirmed {
+                    reason: "its step did not finish by its deadline".into(),
+                };
+                record(db, &row.id, &event, 0).unwrap();
                 Some(None)
             }
             Action::Tick(index, chosen) | Action::CrashAfter(index, chosen) => {
@@ -1143,7 +1234,7 @@ mod tests {
                 let operation = current.operation(step(due));
                 let answer = invoke(world, TASKS[index].0, &operation, due, chosen);
                 if let (Action::Tick(..), Some(event)) = (action, event(due, answer, &current)) {
-                    record(db, &row.id, &event).unwrap();
+                    record(db, &row.id, &event, 0).unwrap();
                 }
                 Some(Some(due))
             }
@@ -1198,6 +1289,12 @@ mod tests {
                 EntryState::Landed | EntryState::Failed | EntryState::Removed => {
                     assert_eq!(row.state, old.state, "an ended entry changed: {}", at())
                 }
+                EntryState::Committing | EntryState::Shipping | EntryState::Merging => assert_ne!(
+                    row.state,
+                    EntryState::Removed,
+                    "an entry was removed while its step could be acting: {}",
+                    at()
+                ),
                 EntryState::Queued if row.state == EntryState::Committing => assert!(
                     before
                         .iter()
@@ -1296,6 +1393,21 @@ mod tests {
         if let Action::Tick(_, Answer::Error) = action {
             found.push("a step retried after an error");
         }
+        if let Action::Expire(index) = action
+            && live(after, TASKS[index].0).is_some_and(|row| row.state == EntryState::Uncertain)
+        {
+            found.push("an entry past its deadline");
+        }
+        if matches!(action, Action::Remove(..))
+            && before.iter().any(|old| {
+                matches!(old.state, EntryState::Verifying | EntryState::Requested)
+                    && after
+                        .iter()
+                        .any(|row| row.id == old.id && row.state == EntryState::Removed)
+            })
+        {
+            found.push("a verifying or merge-queued entry removed by the owner");
+        }
         if after.iter().any(|row| {
             row.state == EntryState::Verifying
                 && row.id.ends_with("-1")
@@ -1374,6 +1486,8 @@ mod tests {
                 "a merge that is uncertain",
                 "a step retried after an error",
                 "a landing resumed from its committed head",
+                "an entry past its deadline",
+                "a verifying or merge-queued entry removed by the owner",
             ])
         );
     }

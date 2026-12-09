@@ -232,6 +232,8 @@ Each controller tick starts the first queued entry of a project when the project
 Every step uses an operation id made from the entry id (`<id>-commit`, `<id>-verify`, `<id>-ship`, `<id>-merge`), so a restart repeats a lookup and never a push or a merge.
 A step that reports an unconfirmed outcome makes the entry `uncertain`; it keeps its project's train stopped and is never retried until the owner inspects it and removes it with `POST /v2/merge-train/{id}/remove`.
 A step whose call fails before it acts, such as a host that does not answer or a worktree that is briefly busy, is tried again on the next tick, and the entry keeps the error in `note`; such an error never fails the entry, and one project's errors never hold another project's train.
+Each step records its `deadline_ms`: an hour for the commit, ship and merge steps, twelve hours for verification and a day in a host's merge queue; an entry still in that step past its deadline becomes `uncertain`.
+The owner removes a queued, verifying, merge-queued, uncertain or parked entry; an entry in its commit, ship or merge step cannot be removed, since that step may be acting.
 A failed step makes the entry `failed` and frees the train, and the task keeps its work.
 It can be landed again with a new landing id: when the failed or removed landing had committed, the new one resumes from that commit, as long as the worktree still holds exactly that commit and content, and verifies it again before it ships.
 While a merge of the task's pull request may have happened, only the owner lands it again.

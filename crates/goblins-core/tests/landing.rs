@@ -1,4 +1,5 @@
 #![cfg(unix)]
+#![recursion_limit = "256"]
 
 use goblins_core::{
     away::{Away, Requester},
@@ -200,6 +201,7 @@ fn resources() -> ResourceRequest {
 struct Fixture {
     root: PathBuf,
     source: PathBuf,
+    projects: Arc<ProjectService>,
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
     gates: Arc<GateService>,
@@ -207,36 +209,39 @@ struct Fixture {
     tasks: Arc<TaskService>,
 }
 
+fn repository(source: &Path, remote: &Path) {
+    fs::create_dir(source).unwrap();
+    fs::create_dir(remote).unwrap();
+    git(
+        remote,
+        &["init", "--quiet", "--bare", "--initial-branch", "main"],
+    );
+    git(source, &["init", "--quiet", "--initial-branch", "main"]);
+    for (key, value) in [
+        ("user.name", "Fixture"),
+        ("user.email", "fixture@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(source, &["config", key, value]);
+    }
+    fs::write(source.join("README.md"), "original\n").unwrap();
+    git(source, &["add", "README.md"]);
+    git(source, &["commit", "--quiet", "-m", "fixture"]);
+    git(
+        source,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(source, &["push", "--quiet", "origin", "main"]);
+    git(
+        source,
+        &["branch", "--quiet", "--set-upstream-to", "origin/main"],
+    );
+}
+
 impl Fixture {
     async fn new(root: PathBuf) -> Self {
         let source = root.join("source");
-        let remote = root.join("origin.git");
-        fs::create_dir(&source).unwrap();
-        fs::create_dir(&remote).unwrap();
-        git(
-            &remote,
-            &["init", "--quiet", "--bare", "--initial-branch", "main"],
-        );
-        git(&source, &["init", "--quiet", "--initial-branch", "main"]);
-        for (key, value) in [
-            ("user.name", "Fixture"),
-            ("user.email", "fixture@example.invalid"),
-            ("commit.gpgsign", "false"),
-        ] {
-            git(&source, &["config", key, value]);
-        }
-        fs::write(source.join("README.md"), "original\n").unwrap();
-        git(&source, &["add", "README.md"]);
-        git(&source, &["commit", "--quiet", "-m", "fixture"]);
-        git(
-            &source,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&source, &["push", "--quiet", "origin", "main"]);
-        git(
-            &source,
-            &["branch", "--quiet", "--set-upstream-to", "origin/main"],
-        );
+        repository(&source, &root.join("origin.git"));
         fs::write(root.join("github.json"), "{}").unwrap();
         let hc = PathBuf::from(std::env::var_os("GOBLINS_LANDING_BIN").unwrap()).join("hc");
         Self::open(root, source, &hc).await
@@ -311,12 +316,27 @@ impl Fixture {
         Self {
             root,
             source,
+            projects,
             sessions,
             chats,
             gates,
             bridge,
             tasks,
         }
+    }
+
+    async fn add_project(&self, id: &str) -> PathBuf {
+        let source = self.root.join(id);
+        repository(&source, &self.root.join(format!("{id}-origin.git")));
+        self.projects
+            .register(RegisterProject {
+                id: id.into(),
+                name: id.into(),
+                cwd: source.clone(),
+            })
+            .await
+            .unwrap();
+        source
     }
 
     async fn reopened(self) -> Self {
@@ -331,12 +351,16 @@ impl Fixture {
     }
 
     fn profile(&self, id: &str) -> ChatCreateRequest {
+        self.profile_in(id, &self.source)
+    }
+
+    fn profile_in(&self, id: &str, source: &Path) -> ChatCreateRequest {
         ChatCreateRequest {
             id: id.into(),
             title: None,
             kind: HarnessKind::Codex,
             executable: "/bin/true".into(),
-            cwd: self.source.clone(),
+            cwd: source.to_path_buf(),
             model: None,
             resources: resources(),
             priority: 0,
@@ -381,10 +405,10 @@ impl Fixture {
         .unwrap();
     }
 
-    async fn running(&self, kind: TaskStepKind) -> TaskRecord {
+    async fn running(&self, task_id: &str, kind: TaskStepKind) -> TaskRecord {
         for _ in 0..20 {
             self.tick().await;
-            let task = self.task().await;
+            let task = self.tasks.get(task_id).await.unwrap();
             assert!(
                 !matches!(task.state, TaskState::NeedsAttention | TaskState::Uncertain),
                 "{:?}: {:?}",
@@ -405,8 +429,8 @@ impl Fixture {
         panic!("the task never ran its {kind:?} stage");
     }
 
-    async fn finish_chat(&self, kind: TaskStepKind, message: &str) {
-        let task = self.running(kind).await;
+    async fn finish_chat(&self, task_id: &str, kind: TaskStepKind, message: &str) {
+        let task = self.running(task_id, kind).await;
         let step = task.steps.last().unwrap();
         let (chat_id, turn_id) = (
             step.chat_id.as_ref().unwrap(),
@@ -431,22 +455,33 @@ impl Fixture {
         self.tick().await;
     }
 
-    async fn finish_gate(&self) {
-        self.running(TaskStepKind::Verify).await;
+    async fn finish_gate(&self, task_id: &str) {
+        self.running(task_id, TaskStepKind::Verify).await;
         self.finish_live_terminals();
         self.tick().await;
     }
 
     async fn ready(&self, plan: &str) -> TaskRecord {
+        let source = self.source.clone();
+        self.ready_task("task", "source", &source, plan).await
+    }
+
+    async fn ready_task(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        source: &Path,
+        plan: &str,
+    ) -> TaskRecord {
         self.tasks
             .create(CreateTask {
-                id: "task".into(),
-                project_id: "source".into(),
+                id: task_id.into(),
+                project_id: project_id.into(),
                 title: "Write the notes".into(),
                 instruction: "Write the notes file with one line.".into(),
                 base: "HEAD".into(),
-                worker: self.profile("worker-template"),
-                reviewer: self.profile("review-template"),
+                worker: self.profile_in(&format!("{task_id}-worker"), source),
+                reviewer: self.profile_in(&format!("{task_id}-review"), source),
                 implementer: None,
                 repairer: None,
                 skills: Vec::new(),
@@ -463,18 +498,19 @@ impl Fixture {
             })
             .await
             .unwrap();
-        self.finish_chat(TaskStepKind::Plan, plan).await;
-        let implementing = self.running(TaskStepKind::Implement).await;
+        self.finish_chat(task_id, TaskStepKind::Plan, plan).await;
+        let implementing = self.running(task_id, TaskStepKind::Implement).await;
         fs::write(
             implementing.worktree.unwrap().path.join("notes.txt"),
             "the line\n",
         )
         .unwrap();
-        self.finish_chat(TaskStepKind::Implement, "Wrote the notes.")
+        self.finish_chat(task_id, TaskStepKind::Implement, "Wrote the notes.")
             .await;
-        self.finish_gate().await;
-        self.finish_chat(TaskStepKind::Review, APPROVED).await;
-        let task = self.task().await;
+        self.finish_gate(task_id).await;
+        self.finish_chat(task_id, TaskStepKind::Review, APPROVED)
+            .await;
+        let task = self.tasks.get(task_id).await.unwrap();
         assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
         task
     }
@@ -892,6 +928,82 @@ async fn run_case(name: &str, root: PathBuf) {
                 [("land-notes".to_owned(), "landed".to_owned())]
             );
         }
+        "test_one_projects_stuck_merge_queue_does_not_stop_another_projects_train" => {
+            let second = fixture.add_project("second").await;
+            fixture.ready(PLANNED).await;
+            fixture
+                .ready_task("other", "second", &second, PLANNED)
+                .await;
+            fixture.configure(|state| state["queued_branches"] = json!(["goblins/task"]));
+            fixture.land("task", "land-task").await;
+            fixture
+                .ticked_until("land-task", EntryState::Requested)
+                .await;
+            fixture.configure(|state| state["failing_views"] = json!(["goblins/task"]));
+
+            fixture.land("other", "land-other").await;
+            let other = fixture.settle("land-other").await;
+            let stuck = fixture.tasks.landing("land-task").await.unwrap();
+            let removed = fixture.tasks.remove_landing("land-task").await.unwrap();
+
+            assert_eq!(other, EntryState::Landed);
+            assert_eq!(stuck.state, EntryState::Requested);
+            assert!(
+                stuck
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("did not answer")),
+                "{stuck:?}"
+            );
+            assert!(stuck.deadline_ms.is_some());
+            assert_eq!(removed.state, EntryState::Removed);
+            assert_eq!(
+                git(
+                    &fixture.root.join("second-origin.git"),
+                    &["cat-file", "-p", "main:notes.txt"]
+                ),
+                "the line"
+            );
+        }
+        "test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it" => {
+            fixture.ready(PLANNED).await;
+            fixture.land("task", "land-notes").await;
+            let verifying = fixture
+                .ticked_until("land-notes", EntryState::Verifying)
+                .await;
+            fixture.tick().await;
+            fixture
+                .database()
+                .execute(
+                    "UPDATE merge_train_v1 SET data=json_set(data,'$.deadline_ms',0) WHERE id='land-notes'",
+                    [],
+                )
+                .unwrap();
+
+            fixture.tick().await;
+            let expired = fixture.tasks.landing("land-notes").await.unwrap();
+            let removed = fixture.tasks.remove_landing("land-notes").await.unwrap();
+
+            assert!(verifying.deadline_ms.is_some_and(|deadline| deadline > 0));
+            assert_eq!(expired.state, EntryState::Uncertain);
+            assert!(
+                expired
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason
+                        .contains("verification step did not finish by its deadline")),
+                "{expired:?}"
+            );
+            assert_eq!(removed.state, EntryState::Removed);
+            assert_eq!(
+                fixture.ends(),
+                [
+                    ("land-notes".to_owned(), "uncertain".to_owned()),
+                    ("land-notes".to_owned(), "removed".to_owned())
+                ]
+            );
+            assert_eq!(fixture.gh_calls("merge"), 0);
+        }
         "test_an_unreadable_away_switch_lands_nothing" => {
             fixture.ready(PLANNED).await;
             let land = |id: &str| LandRequest {
@@ -940,6 +1052,16 @@ fn test_a_failed_landing_resumes_from_its_committed_head() {
 #[test]
 fn test_an_error_before_a_step_acts_is_retried_and_not_a_failure() {
     isolated_case("test_an_error_before_a_step_acts_is_retried_and_not_a_failure");
+}
+
+#[test]
+fn test_one_projects_stuck_merge_queue_does_not_stop_another_projects_train() {
+    isolated_case("test_one_projects_stuck_merge_queue_does_not_stop_another_projects_train");
+}
+
+#[test]
+fn test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it() {
+    isolated_case("test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it");
 }
 
 #[test]
