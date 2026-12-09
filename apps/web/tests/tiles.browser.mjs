@@ -94,9 +94,17 @@ try {
   await expect(pip).toHaveAttribute("aria-keyshortcuts", "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight Alt+Shift+ArrowUp Alt+Shift+ArrowDown");
 
   await page.mouse.move(0, 0);
+  await pipField.focus();
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
     await expectInLine(ceo, pip, `the CEO and Pip side by side in ${theme}`);
+    for (const tile of [pip, center]) {
+      const surface = await tile.evaluate((node) => ({ image: getComputedStyle(node).backgroundImage, animations: node.getAnimations().length }));
+      assert.match(surface.image, /^linear-gradient/, `${theme}: a tile's surface is a gradient, never a flat fill`);
+      assert.equal(surface.animations, 0, `${theme}: a tile's surface never moves`);
+    }
+    assert.match(await pip.locator("header").evaluate((node) => getComputedStyle(node).boxShadow), new RegExp(`^${(await tokenColor("--color-focus")).replace(/[()]/g, "\\$&")}`), `${theme}: the tile that has focus is marked`);
+    assert.equal(await center.locator("header").evaluate((node) => getComputedStyle(node).boxShadow), "none", `${theme}: a tile without focus is not marked`);
     if (output) {
       await mkdir(output, { recursive: true });
       await page.screenshot({ path: path.join(output, `composers-in-line-${theme}.png`) });
