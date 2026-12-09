@@ -4,7 +4,7 @@ import { byRelevance } from "./files-model.ts";
 export type LauncherTool = "settings" | "usage" | "help" | "quests" | "files" | "git";
 export type NamedFileList = { projectId: string; projectName: string; paths: readonly string[] };
 export type FileResult = { projectId: string; projectName: string; path: string };
-export type LauncherResult = { kind: "goblin"; member: CrewMember & { chatId: string } } | { kind: "file"; file: FileResult } | { kind: LauncherTool };
+export type LauncherResult = { kind: "goblin"; member: CrewMember & { chatId: string } } | { kind: "file"; file: FileResult } | { kind: LauncherTool } | { kind: "away-report" };
 
 export const SUGGESTION_COUNT = 3;
 export const FILE_RESULT_COUNT = 5;
@@ -17,6 +17,7 @@ const TOOL_WORDS: readonly { kind: LauncherTool; words: string }[] = [
   { kind: "files", words: "files folders pictures images browse" },
   { kind: "git", words: "git changes diff history commits merge ship pull branch" },
 ];
+const AWAY_REPORT_WORDS = "away report return decided while you were away";
 
 function hasSession(member: CrewMember): member is CrewMember & { chatId: string } {
   return member.chatId !== null;
@@ -32,6 +33,7 @@ export function launcherResults(
   everyone: readonly CrewMember[],
   isListingAll: boolean,
   files: readonly FileResult[] = [],
+  hasAwayReport = false,
 ): LauncherResult[] {
   const search = query.trim().toLowerCase();
   const goblin = (member: CrewMember & { chatId: string }): LauncherResult => ({ kind: "goblin", member });
@@ -46,6 +48,7 @@ export function launcherResults(
   for (const tool of TOOL_WORDS) {
     if (tool.words.includes(search)) found.push({ kind: tool.kind });
   }
+  if (hasAwayReport && AWAY_REPORT_WORDS.includes(search)) found.push({ kind: "away-report" });
   return found;
 }
 

@@ -62,6 +62,7 @@ pub struct ChatService {
     directory: PathBuf,
     wrapper: PathBuf,
     sandbox: Arc<Sandbox>,
+    projects: Arc<crate::projects::ProjectService>,
     environment: OnceLock<Arc<EnvironmentService>>,
     operations: Mutex<()>,
 }
@@ -96,12 +97,16 @@ impl ChatService {
             }
             crate::away::create_schema(connection)
         }).await?;
+        let projects =
+            crate::projects::ProjectService::open(store.clone(), sessions.state_dir.clone())
+                .await?;
         Ok(Arc::new(Self {
             sessions,
             store,
             directory,
             wrapper,
             sandbox,
+            projects,
             environment: OnceLock::new(),
             operations: Mutex::new(()),
         }))
@@ -389,6 +394,7 @@ impl ChatService {
         }
         let containment = super::sandbox::contain(
             &self.sandbox,
+            &self.projects,
             &self.sessions.state_dir,
             &chat.spec.cwd,
             &executable,
@@ -547,6 +553,7 @@ impl ChatService {
         let provider_session_id=turns.last().and_then(|v|v.record.provider_session_id.clone()).ok_or_else(||HarnessError::Conflict("interactive takeover requires a confirmed provider session ID from a completed structured invocation".into()))?;
         let containment = super::sandbox::contain(
             &self.sandbox,
+            &self.projects,
             &self.sessions.state_dir,
             &chat.spec.cwd,
             &chat.spec.executable,

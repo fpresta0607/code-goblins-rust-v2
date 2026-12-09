@@ -2,12 +2,20 @@ import { Icon, type IconName } from "../Icon";
 import { MODE_WORDS, modeAccessibleName, type ComposerMode } from "./composer-mode";
 import { joinClasses } from "./join-classes";
 
-const MODE_ICONS: Readonly<Record<ComposerMode, IconName>> = { ask: "shield", away: "moon" };
+const MODE_ICONS: Readonly<Record<ComposerMode, IconName>> = { checking: "shield", ask: "shield", away: "moon", saving: "moon", unreadable: "warning", unknown: "question" };
+const MODE_TONES: Readonly<Record<ComposerMode, string>> = {
+  checking: "text-muted",
+  ask: "text-working",
+  away: "text-waiting",
+  saving: "text-muted",
+  unreadable: "text-danger",
+  unknown: "text-muted",
+};
 
 type ModeButtonProps = {
   mode: ComposerMode;
   isLarge?: boolean;
-  onClick: () => void;
+  onClick?: () => void;
 };
 
 export function ModeButton({ mode, isLarge = false, onClick }: ModeButtonProps) {
@@ -16,14 +24,15 @@ export function ModeButton({ mode, isLarge = false, onClick }: ModeButtonProps) 
       type="button"
       aria-label={modeAccessibleName(mode)}
       title="Shift Tab"
+      disabled={!onClick}
       onClick={onClick}
       className={joinClasses(
-        "inline-flex flex-none items-center gap-2 rounded-control font-medium transition-colors hover:bg-tint motion-reduce:transition-none",
-        mode === "away" ? "text-waiting" : "text-working",
-        isLarge ? "h-control-lg px-3 text-md" : "h-control-md px-2",
+        "inline-flex min-w-0 items-center gap-1 rounded-control px-2 text-left leading-tight font-medium transition-colors hover:bg-tint disabled:cursor-not-allowed disabled:hover:bg-transparent motion-reduce:transition-none",
+        MODE_TONES[mode],
+        isLarge ? "h-control-lg text-md" : "h-control-md",
       )}
     >
-      <Icon name={MODE_ICONS[mode]} className={isLarge ? "size-icon-lg" : undefined} />
+      <Icon name={MODE_ICONS[mode]} className={isLarge ? "size-icon-lg flex-none" : "flex-none"} />
       {MODE_WORDS[mode]}
     </button>
   );

@@ -8,6 +8,8 @@ import {
   accountSchema,
   agentModelsSchema,
   agentOverviewSchema,
+  awayReportSchema,
+  awayStatusSchema,
   ceoChoiceSchema,
   connectorSchema,
   createSettingsClient,
@@ -262,6 +264,12 @@ test("a rule with no count before it is read", () => {
   assert.equal(projectRuleSchema.parse({ ...questFixtures.RULES[0], previous_count: null }).previous_count, null);
 });
 
+test("a quest stored before tiers existed is read with no tier and the engine's note", () => {
+  const report = questChecksSchema.parse({ ...questFixtures.QUEST_CHECKS, tier: null, tier_note: "No checking tier was recorded" });
+  assert.equal(report.tier, null);
+  assert.equal(report.tier_note, "No checking tier was recorded");
+});
+
 test("a check run on work that is not committed yet is read without a commit", () => {
   const [check] = questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [{ ...PASSED_CHECK, commit: undefined }] }])).stages[0].checks;
   assert.equal(check.result === "passed" ? check.commit : "not passed", undefined);
@@ -305,6 +313,139 @@ for (const [name, body] of UNREADABLE_FILE_LISTS) {
     });
   });
 }
+
+const STRETCH = { id: "away-7f3a", since_ms: 1_000, turned_on_by: { by: "owner_api" } };
+const ENDING = { ended_at_ms: 11_801_000, turned_off_by: { by: "owner_api" } };
+
+const AWAY_SWITCHES: readonly (readonly [string, unknown])[] = [
+  ["off", { state: "off" }],
+  ["on", { state: "on", stretch: STRETCH }],
+  ["turning_off", { state: "turning_off", stretch: STRETCH, ending: ENDING }],
+  ["unreadable", { state: "unreadable", reason: "its stored record is not a known switch state: EOF" }],
+];
+
+for (const [state, engineSwitch] of AWAY_SWITCHES) {
+  test(`the Away status reads the ${state} switch and keeps only its state and the last report`, async () => {
+    const records = [{ seq: 4, stretch_id: STRETCH.id, request_id: "schema", recorded_at_ms: 2_000, record: { outcome: "decided", question: "Which schema?" } }];
+    await withResponses([{ body: { switch: engineSwitch, records, raised_to_ceo: [], last_report: "away-1" } }], async (calls) => {
+      assert.deepEqual(await createSettingsClient("token").away(), { switch: { state }, last_report: "away-1" });
+      assert.equal(calls[0].path, "/v2/away");
+      assert.equal(calls[0].options.method, "GET");
+    });
+  });
+}
+
+test("an Away switch in a state the screen does not know is refused, never read as off", () => {
+  assert.equal(awayStatusSchema.safeParse({ switch: { state: "paused" }, last_report: null }).success, false);
+  assert.equal(awayStatusSchema.safeParse({ switch: {}, last_report: null }).success, false);
+});
+
+for (const [name, path, turn] of [
+  ["on", "/v2/away/on", (client: ReturnType<typeof createSettingsClient>) => client.turnAwayOn()],
+  ["off", "/v2/away/off", (client: ReturnType<typeof createSettingsClient>) => client.turnAwayOff()],
+] as const) {
+  test(`turning Away ${name} posts to its own route and reads the switch back`, async () => {
+    await withResponses([{ body: { away: name === "on" ? { state: "on", stretch: STRETCH } : { state: "off" } } }], async (calls) => {
+      assert.deepEqual(await turn(createSettingsClient("token")), { state: name });
+      assert.equal(calls[0].path, path);
+      assert.equal(calls[0].options.method, "POST");
+      assert.equal(new Headers(calls[0].options.headers).get("X-Goblins-Token"), "token");
+    });
+  });
+}
+
+const ENGINE_DECISION = (seq: number, subject: unknown, taskId: string | null) => ({
+  seq,
+  stretch_id: STRETCH.id,
+  request_id: `decision-${seq}`,
+  recorded_at_ms: 3_000,
+  record: { outcome: "decided", question: "Which schema?", options: ["v1", "v2"], decided: "v2", evidence: "v2 keeps the old readers working.", subject, task_id: taskId },
+  change: `/v2/away/decisions/${seq}/change`,
+});
+
+const ENGINE_REPORT = {
+  stretch: STRETCH,
+  ending: ENDING,
+  is_reset: false,
+  finished: [{ task_id: "login-fix", title: "Login timeout fix", project_id: "atlas", state: "ready" }],
+  decided_for_owner: [ENGINE_DECISION(4, { kind: "choice" }, null)],
+  decided_for_goblins: [ENGINE_DECISION(5, { kind: "goblin_question", project_id: "atlas", question_id: "q-1" }, "login-fix")],
+  done_through_owner_api: [
+    { kind: "answered_question", project_id: "atlas", question_id: "q-2" },
+    { kind: "resolved_proposal", proposal_id: "retry", decision: "approved" },
+    { kind: "delivery", operation: "merge", project_id: "atlas", operation_id: "merge-1" },
+  ],
+  spent: "Goblins has no figure for what this stretch spent. Goblins never estimates one.",
+  needs_owner: [
+    { kind: "question", project_id: "atlas", question_id: "q-3", prompt: "Which release first?", waiting_since_ms: 4_000 },
+    { kind: "proposal", proposal_id: "export", title: "Export speed", waiting_since_ms: 4_000 },
+    { kind: "step", seq: 6, what: "Sign in to the registry", why: "sign_in", card: { project_id: "atlas", question_id: "away-6" } },
+    { kind: "landing", task_id: "login-fix", title: "Login timeout fix", project_id: "atlas" },
+    { kind: "permission", chat_id: "pip-chat", request_id: "r-1", title: "cargo test", waiting_since_ms: 4_000 },
+    { kind: "connector_approval", project_id: "atlas", server_id: "github", operation_id: "o-1", tool: "create_issue", waiting_since_ms: 4_000 },
+  ],
+  under_way: [{ task_id: "docs", title: "Docs update", project_id: "studio", state: "implementing" }],
+  notes: [],
+  saved_at_ms: ENDING.ended_at_ms,
+};
+
+test("the return report is read by its stretch and keeps every section the screen shows", async () => {
+  await withResponses([{ body: { report: ENGINE_REPORT } }], async (calls) => {
+    const report = await createSettingsClient("token").awayReport("away-7f3a");
+    assert.equal(calls[0].path, "/v2/away/report?stretch_id=away-7f3a");
+    assert.deepEqual(report.decided_for_owner, [
+      { seq: 4, record: { outcome: "decided", question: "Which schema?", options: ["v1", "v2"], decided: "v2", evidence: "v2 keeps the old readers working.", subject: { kind: "choice" }, task_id: null } },
+    ]);
+    assert.deepEqual(report.decided_for_goblins.map((decision) => [decision.seq, decision.record.task_id]), [[5, "login-fix"]]);
+    assert.deepEqual(report.needs_owner.map((need) => need.kind), ["question", "proposal", "step", "landing", "permission", "connector_approval"]);
+    assert.deepEqual(report.done_through_owner_api, [
+      { kind: "answered_question", project_id: "atlas" },
+      { kind: "resolved_proposal", decision: "approved" },
+      { kind: "delivery", operation: "merge", project_id: "atlas" },
+    ]);
+    assert.equal("spent" in report, false, "the engine reports no figure for what was spent, so none reaches the screen");
+  });
+});
+
+for (const [name, broken] of [
+  ["a decision the CEO left for the owner listed as decided", { ...ENGINE_REPORT, decided_for_owner: [{ ...ENGINE_DECISION(4, { kind: "choice" }, null), record: { outcome: "left_for_owner" } }] }],
+  ["something waiting of a kind the screen does not know", { ...ENGINE_REPORT, needs_owner: [{ kind: "invoice", title: "Pay" }] }],
+  ["no ending", { ...ENGINE_REPORT, ending: undefined }],
+] as const) {
+  test(`a return report with ${name} is refused`, () => {
+    assert.equal(awayReportSchema.safeParse(broken).success, false);
+  });
+}
+
+test("a decision the engine reports as already changed keeps what it was changed to, and one without the field reads as unchanged", () => {
+  const changed = { ...ENGINE_DECISION(4, { kind: "choice" }, null), changed_to: "Use v1 instead" };
+  const unchanged = { ...ENGINE_DECISION(5, { kind: "choice" }, null), changed_to: null };
+  const report = awayReportSchema.parse({ ...ENGINE_REPORT, decided_for_owner: [changed, unchanged, ENGINE_DECISION(6, { kind: "choice" }, null)] });
+  assert.deepEqual(
+    report.decided_for_owner.map((decision) => [decision.seq, decision.changed_to]),
+    [
+      [4, "Use v1 instead"],
+      [5, null],
+      [6, undefined],
+    ],
+  );
+  assert.equal(awayReportSchema.safeParse({ ...ENGINE_REPORT, decided_for_owner: [{ ...changed, changed_to: "" }] }).success, false);
+});
+
+test("a decision is changed through its own route with the text alone", async () => {
+  await withResponses([{ body: { change: { seq: 1, decision_seq: 4, text: "Use v1 instead", changed_at_ms: 9 } } }], async (calls) => {
+    assert.deepEqual(await createSettingsClient("token").changeAwayDecision(4, "Use v1 instead"), { decision_seq: 4, text: "Use v1 instead" });
+    assert.equal(calls[0].path, "/v2/away/decisions/4/change");
+    assert.deepEqual(JSON.parse(String(calls[0].options.body)), { text: "Use v1 instead" });
+  });
+});
+
+test("a refused switch reaches the screen as a 409 in the engine's words", async () => {
+  const words = "Away's switch cannot be read; nothing is decided or landed until the owner resets it";
+  await withResponses([{ status: 409, body: { error: words } }], async () => {
+    await assert.rejects(createSettingsClient("token").turnAwayOn(), (error: unknown) => error instanceof ApiError && error.status === 409 && error.message === words);
+  });
+});
 
 test("connectors come from the catalog with missing fields defaulted", async () => {
   await withResponses([{ body: { revision: 3, document: { mcp_servers: [{ id: "github", label: "GitHub", transport: { kind: "http", url: "https://mcp.example" } }] } } }], async () => {

@@ -26,7 +26,7 @@ type CeoColumnProps = {
 
 /** The CEO's one durable conversation beside the tiles. It points to waiting cards and never repeats them. */
 export function CeoColumn({ chat, session, slash, mention, blocker, connectionError, focusRevision }: CeoColumnProps) {
-  const { mode, setMode, decisions, openCommandCenter, isPhone, tiles, tour, moveTour } = useShell();
+  const { away, waitingCount, openCommandCenter, isPhone, tiles, tour, moveTour } = useShell();
   const dockRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!isPhone) dockRef.current?.querySelector("textarea")?.focus();
@@ -41,7 +41,6 @@ export function CeoColumn({ chat, session, slash, mention, blocker, connectionEr
   }
 
   const isCentered = !isPhone && tiles.tiles.length === 0;
-  const waitingCount = decisions.queue.length;
   const failure = session.error || slash.error || connectionError;
   const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
   return (
@@ -75,11 +74,12 @@ export function CeoColumn({ chat, session, slash, mention, blocker, connectionEr
         }
       />
       <div ref={dockRef} className={joinClasses(isPhone ? "dock-safe px-3" : "px-6 pb-6", isCentered && "mx-auto w-composer max-w-full")}>
+        {away.notice && <StatusLine tone={away.notice.tone} text={away.notice.text} className="pb-2" />}
         {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} className="pb-2" />}
         {failure && <StatusLine tone="danger" text={failure} className="pb-2" />}
         <Composer
           variant="dock"
-          mode={mode}
+          mode={away.mode}
           draft={session.draft}
           placeholder="Tell the CEO"
           canSend={session.canSend}
@@ -87,7 +87,7 @@ export function CeoColumn({ chat, session, slash, mention, blocker, connectionEr
           mention={mention}
           history={session.history}
           onDraftChange={session.setDraft}
-          onModeChange={setMode}
+          onModeSwitch={away.switchMode}
           onSend={session.send}
           onSendNow={session.canSendNow ? session.sendNow : undefined}
           onStop={session.canStop ? session.stop : undefined}

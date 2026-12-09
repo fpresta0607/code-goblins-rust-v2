@@ -18,7 +18,7 @@ import { TileFrame } from "./tile-frame";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
 export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string }) {
-  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, mode, setMode, openUsage } = useShell();
+  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, away, openUsage } = useShell();
   const chat = chats.find((candidate) => candidate.id === chatId);
   const member = memberForChat(chatId, crewSources);
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
@@ -54,7 +54,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
           <div className={isPhone ? "dock-safe px-3" : "px-4 pb-4"}>
             <Composer
               variant="dock"
-              mode={mode}
+              mode={away.mode}
               draft={session.draft}
               placeholder={placeholder}
               canSend={session.canSend}
@@ -62,7 +62,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
               mention={mention}
               history={session.history}
               onDraftChange={session.setDraft}
-              onModeChange={setMode}
+              onModeSwitch={away.switchMode}
               onSend={session.send}
               onSendNow={session.canSendNow ? session.sendNow : undefined}
               onStop={onStop}

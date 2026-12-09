@@ -209,6 +209,7 @@ fn admit_mount(state: &Path, path: &Path) -> Result<()> {
 
 pub(super) async fn contain(
     sandbox: &Sandbox,
+    projects: &crate::projects::ProjectService,
     state: &Path,
     cwd: &Path,
     executable: &Path,
@@ -252,8 +253,14 @@ pub(super) async fn contain(
         readable.push(folder);
     }
     if cwd.starts_with(state.join("worktrees")) {
-        let worktree = cwd.to_owned();
-        let inspected = tokio::task::spawn_blocking(move || crate::workspace::inspect(&worktree))
+        let repo = projects.repo(cwd).await?;
+        if !repo.is_managed_worktree() {
+            return Err(HarnessError::Invalid(
+                "a project inside the engine's worktrees folder must be one of its managed worktrees"
+                    .into(),
+            ));
+        }
+        let inspected = tokio::task::spawn_blocking(move || crate::workspace::inspect(&repo))
             .await
             .map_err(|error| HarnessError::Other(error.into()))??;
         readable.push(inspected.common_dir);
@@ -311,6 +318,10 @@ pub(super) fn prepare(
         &d.cwd,
         policy.mode == SandboxMode::ProjectWrite,
     );
+    let worktree_pointer = d.cwd.join(".git");
+    if std::fs::symlink_metadata(&worktree_pointer).is_ok_and(|metadata| metadata.is_file()) {
+        bind(&mut args, &worktree_pointer, &worktree_pointer, false);
+    }
     // Binary/config files are individual mounts; never bind the descriptor's
     // parent or the controller state just to make a program accessible.
     for file in std::iter::once(&d.executable)

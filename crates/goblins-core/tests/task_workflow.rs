@@ -2,7 +2,9 @@
 
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
+    checking::CheckingTier,
     controller::write_json,
+    delivery_policy::TaskClass,
     gates::{GateService, RunGate},
     harness::{
         ChatCreateRequest, ChatService, HarnessKind, choose_goblin_name, goblin_names, run_wrapper,
@@ -84,6 +86,29 @@ fn git(path: &Path, args: &[&str]) {
         output.status.success(),
         "fixture Git command failed: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn commit_files(path: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        let file = path.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+        git(path, &["add", name]);
+    }
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture files",
+        ],
     );
 }
 
@@ -232,6 +257,7 @@ impl Fixture {
                 environment_digest: "fixture-v1".into(),
             },
             repair_budget: RepairBudget::default(),
+            tiering: Default::default(),
         }
     }
     async fn start(&self) -> TaskRecord {
@@ -429,6 +455,67 @@ impl Fixture {
         )
         .await;
     }
+    fn stand_in_request(&self, instruction: &str) -> CreateTask {
+        let folder = self.root.path().join("stand-in");
+        fs::create_dir_all(&folder).unwrap();
+        let agent = folder.join("acp_agent.py");
+        fs::write(&agent, format!("#!/usr/bin/python3\n{STAND_IN_AGENT}")).unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut request = self.request();
+        request.instruction = instruction.into();
+        for profile in [&mut request.worker, &mut request.reviewer] {
+            profile.kind = HarnessKind::Acp;
+            profile.executable = agent.clone();
+            profile.options.acp_arguments = vec!["task".into()];
+        }
+        request
+    }
+    async fn run_stand_in(&self, kind: TaskStepKind) {
+        let task = self.wait_running(kind).await;
+        let step = task.steps.last().unwrap();
+        let chat = self
+            .chats
+            .status(step.chat_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        let turn = chat
+            .turns
+            .iter()
+            .find(|turn| Some(&turn.id) == step.turn_id.as_ref())
+            .unwrap();
+        let address = self
+            .sessions
+            .status(&turn.session_id)
+            .await
+            .unwrap()
+            .address
+            .unwrap();
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(self.root.path().join("terminals.json")).unwrap())
+                .unwrap();
+        let descriptor = PathBuf::from(terminals[&address]["argv"][2].as_str().unwrap());
+        let code = run_wrapper(&descriptor).await.unwrap();
+        assert_eq!(
+            code,
+            0,
+            "{kind:?}: {}",
+            fs::read_to_string(descriptor.with_file_name("result.json")).unwrap_or_default()
+        );
+        self.finish_session(&address, code);
+        self.tick().await;
+    }
+    async fn gate_after_implementing(&self, change: impl FnOnce(&Path)) {
+        self.finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+            .await;
+        let implementing = self.wait_running(TaskStepKind::Implement).await;
+        change(&implementing.worktree.unwrap().path);
+        self.finish_chat(TaskStepKind::Implement, Some("Implemented."))
+            .await;
+        self.finish_gate(0).await;
+    }
+    async fn checks(&self) -> Value {
+        serde_json::to_value(self.tasks.checks("task").await.unwrap()).unwrap()
+    }
     async fn reopened_tasks(&self) -> Arc<TaskService> {
         TaskService::open(
             self.sessions.clone(),
@@ -448,6 +535,63 @@ fn resources() -> ResourceRequest {
         ..Default::default()
     }
 }
+const STAND_IN_AGENT: &str = include_str!("fixtures/acp_agent.py");
+const BANNED_RULES: &str = r#"{"rules":[{"id":"no-banned","name":"No banned text","kind":"forbidden_text","text":"BANNED"}]}"#;
+const BANNED_FINDING: &str =
+    "notes.txt: 1 found where 0 are allowed, matching \"BANNED\" byte for byte";
+
+fn stand_in_agent_runs(fixture: &Fixture) -> bool {
+    let Ok(bwrap) = goblins_core::controller::executable_path(Path::new("bwrap"), &fixture.source)
+    else {
+        return false;
+    };
+    Command::new(bwrap)
+        .args([
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--ro-bind",
+            "/lib",
+            "/lib",
+            "--ro-bind",
+            "/lib64",
+            "/lib64",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--",
+            "/usr/bin/true",
+        ])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn stage_checks(report: &Value, kind: &str, nth: usize) -> Vec<Value> {
+    report["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|stage| stage["kind"] == kind)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("no {kind} stage {nth} in {report}"))["checks"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn named_check(checks: &[Value], id: &str) -> Value {
+    checks
+        .iter()
+        .find(|check| check["id"] == id)
+        .unwrap_or_else(|| panic!("no check {id} in {checks:?}"))
+        .clone()
+}
+
 const APPROVED: &str =
     r#"{"verdict":"approved","summary":"The change satisfies the requested scope.","findings":[]}"#;
 
@@ -557,7 +701,15 @@ async fn missing_provider_receipt_stops_the_graph_and_does_not_spend_a_repair() 
 #[tokio::test]
 async fn repair_budget_is_durable_and_caps_three_code_changes_across_repeated_failures() {
     let fixture = Fixture::new().await;
-    fixture.through_implementation().await;
+    let mut request = fixture.request();
+    request.tiering.classes = vec![TaskClass::Deep];
+    fixture.tasks.create(request).await.unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the deep change."))
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
     for round in 0..3 {
         fixture.finish_gate(1).await;
         let task = fixture.active().await;
@@ -2327,4 +2479,577 @@ async fn the_ceo_sees_every_unlanded_ready_task_and_is_told_how_much_of_a_long_l
     assert_eq!(by_project.work.len(), everything.work.len());
     assert!(elsewhere.work.is_empty());
     assert_eq!(elsewhere.not_listed.live, 0);
+}
+
+#[tokio::test]
+async fn a_stand_in_agent_that_adds_banned_text_fails_the_rule_check_and_a_repair_runs() {
+    let fixture = Fixture::new().await;
+    if !stand_in_agent_runs(&fixture) {
+        return;
+    }
+    commit_files(
+        &fixture.source,
+        &[(
+            ".goblins/rules.json",
+            r#"{"rules":[{"id":"no-banned","name":"No banned text","kind":"forbidden_text","text":"BANNED"}]}"#,
+        )],
+    );
+    fixture
+        .tasks
+        .create(fixture.stand_in_request(
+            "Add the notes file.\nimplement writes notes.txt: a BANNED word\nrepair writes notes.txt: a plain word",
+        ))
+        .await
+        .unwrap();
+    fixture.run_stand_in(TaskStepKind::Plan).await;
+    fixture.run_stand_in(TaskStepKind::Implement).await;
+
+    fixture.finish_gate(0).await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    assert_eq!(task.repairs_used, 1);
+    let report = fixture.checks().await;
+    assert_eq!(report["tier"], "standard");
+    let verify = stage_checks(&report, "verify", 0);
+    let gate_id = task.steps[2].gate_id.as_deref().unwrap();
+    let gate = named_check(&verify, &format!("gate:{gate_id}"));
+    assert_eq!(gate["result"], "passed");
+    assert_eq!(gate["ran_by"], json!({"kind":"engine"}));
+    assert!(gate.get("commit").is_none(), "{gate}");
+    let rule = named_check(&verify, "rule:no-banned");
+    assert_eq!(rule["result"], "failed");
+    assert_eq!(rule["name"], "No banned text");
+    assert_eq!(rule["evidence"]["findings"], json!([BANNED_FINDING]));
+    assert_eq!(rule["evidence"]["receipt_id"], gate_id);
+    let acceptance = named_check(&verify, "tier:acceptance-first");
+    assert_eq!(acceptance["result"], "not_run");
+    assert!(acceptance.get("evidence").is_none());
+    assert!(
+        acceptance["summary"]
+            .as_str()
+            .unwrap()
+            .contains("standard tier")
+    );
+    let repair = fixture.stored_task()["actions"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["turn"]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(repair.contains(BANNED_FINDING), "{repair}");
+
+    fixture.run_stand_in(TaskStepKind::Repair).await;
+    fixture.finish_gate(0).await;
+    fixture.run_stand_in(TaskStepKind::Review).await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+    let report = fixture.checks().await;
+    assert_eq!(
+        named_check(&stage_checks(&report, "verify", 1), "rule:no-banned")["result"],
+        "passed"
+    );
+    let review = stage_checks(&report, "review", 0);
+    assert_eq!(review.len(), 1);
+    assert_eq!(review[0]["result"], "passed");
+    assert_eq!(
+        review[0]["ran_by"],
+        json!({"kind":"goblin","step_id":task.steps.last().unwrap().id})
+    );
+}
+
+#[tokio::test]
+async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides() {
+    const RULES: &str = r#"{"rules":[{"id":"todo","name":"TODO lines","kind":"count_down","text":"TODO","counts":{"notes.txt":2}}]}"#;
+    let lowered = r#"{"rules":[{"id":"todo","name":"TODO lines","kind":"count_down","text":"TODO","counts":{"notes.txt":0}}]}"#;
+    let raised = r#"{"rules":[{"id":"todo","name":"TODO lines","kind":"count_down","text":"TODO","counts":{"notes.txt":3}}]}"#;
+
+    let lowering = Fixture::new().await;
+    if !stand_in_agent_runs(&lowering) {
+        return;
+    }
+    commit_files(
+        &lowering.source,
+        &[
+            (".goblins/rules.json", RULES),
+            ("notes.txt", "TODO\nTODO\n"),
+        ],
+    );
+    lowering
+        .tasks
+        .create(lowering.stand_in_request(&format!(
+            "Correct the notes and record the lower count.\nimplement writes notes.txt: done\nimplement writes .goblins/rules.json: {lowered}"
+        )))
+        .await
+        .unwrap();
+    lowering.run_stand_in(TaskStepKind::Plan).await;
+    lowering.run_stand_in(TaskStepKind::Implement).await;
+    lowering.finish_gate(0).await;
+    lowering.run_stand_in(TaskStepKind::Review).await;
+    assert_eq!(lowering.active().await.state, TaskState::Ready);
+    let verify = stage_checks(&lowering.checks().await, "verify", 0);
+    let edit = named_check(&verify, "engine:rules-file");
+    assert_eq!(edit["result"], "passed", "{edit}");
+    assert_eq!(named_check(&verify, "rule:todo")["result"], "passed");
+
+    let raising = Fixture::new().await;
+    commit_files(
+        &raising.source,
+        &[
+            (".goblins/rules.json", RULES),
+            ("notes.txt", "TODO\nTODO\n"),
+        ],
+    );
+    raising
+        .tasks
+        .create(raising.stand_in_request(&format!(
+            "Correct the notes and record the higher count.\nimplement writes notes.txt: TODO TODO TODO\nimplement writes .goblins/rules.json: {raised}"
+        )))
+        .await
+        .unwrap();
+    raising.run_stand_in(TaskStepKind::Plan).await;
+    raising.run_stand_in(TaskStepKind::Implement).await;
+    raising.finish_gate(0).await;
+    let task = raising.active().await;
+    assert_eq!(
+        task.checking.as_ref().unwrap().tier,
+        CheckingTier::Mechanical
+    );
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&raising.checks().await, "verify", 0);
+    let edit = named_check(&verify, "engine:rules-file");
+    assert_eq!(edit["result"], "failed", "{edit}");
+    let findings = edit["evidence"]["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding == "rule todo raises the count for notes.txt from 2 to 3"),
+        "{findings:?}"
+    );
+    assert_eq!(named_check(&verify, "rule:todo")["result"], "failed");
+    let digest = findings
+        .iter()
+        .find_map(|finding| finding.as_str()?.split("owner's decision ").nth(1))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    raising.run_stand_in(TaskStepKind::Repair).await;
+    raising.finish_gate(0).await;
+    assert_eq!(raising.active().await.state, TaskState::NeedsAttention);
+
+    raising
+        .tasks
+        .rule_decisions()
+        .record("source", &digest)
+        .await
+        .unwrap();
+    let resumed = raising
+        .tasks
+        .resume("task", ResumeTask::default())
+        .await
+        .unwrap();
+    assert_eq!(resumed.state, TaskState::Verifying);
+    raising.finish_gate(0).await;
+    raising.run_stand_in(TaskStepKind::Review).await;
+
+    assert_eq!(raising.active().await.state, TaskState::Ready);
+    let verify = stage_checks(&raising.checks().await, "verify", 2);
+    let edit = named_check(&verify, "engine:rules-file");
+    assert_eq!(edit["result"], "passed", "{edit}");
+    assert!(edit["summary"].as_str().unwrap().contains(&digest));
+    assert_eq!(named_check(&verify, "rule:todo")["result"], "passed");
+}
+
+#[tokio::test]
+async fn a_claim_on_a_risk_path_gives_the_critical_tier_with_its_reasons() {
+    let fixture = Fixture::new().await;
+    commit_files(
+        &fixture.source,
+        &[
+            (
+                ".goblins/rules.json",
+                r#"{"risk_paths":["feature:money"],"features":{"money":["ledger/**"]}}"#,
+            ),
+            ("ledger/entry.rs", "pub fn entry() {}\n"),
+        ],
+    );
+    let cases: [(&[&str], &[&str], &str); 4] = [
+        (
+            &["src/auth"],
+            &[],
+            "risk path src/auth: sign-in or authentication",
+        ),
+        (
+            &["ledger"],
+            &[],
+            "risk path ledger/entry.rs: project pattern ledger/**",
+        ),
+        (
+            &["feature:money"],
+            &[],
+            "risk path ledger/entry.rs: project pattern ledger/**",
+        ),
+        (
+            &["README.md"],
+            &["*.md"],
+            "risk path readme.md: project pattern *.md",
+        ),
+    ];
+    for (index, (touches, risk_paths, reason)) in cases.into_iter().enumerate() {
+        let mut request = fixture.request();
+        request.id = format!("claim-{index}");
+        request.tiering.touches = touches.iter().map(|touch| (*touch).into()).collect();
+        request.tiering.risk_paths = risk_paths.iter().map(|path| (*path).into()).collect();
+
+        let checking = fixture
+            .tasks
+            .create(request)
+            .await
+            .unwrap()
+            .checking
+            .unwrap();
+
+        assert_eq!(checking.tier, CheckingTier::Critical, "{touches:?}");
+        assert!(
+            checking.reasons.iter().any(|text| text == reason),
+            "{touches:?}: {:?}",
+            checking.reasons
+        );
+        assert!(checking.raises.is_empty());
+    }
+    let mut ordinary = fixture.request();
+    ordinary.id = "ordinary".into();
+    ordinary.tiering.touches = vec!["README.md".into()];
+    let checking = fixture
+        .tasks
+        .create(ordinary)
+        .await
+        .unwrap()
+        .checking
+        .unwrap();
+    assert_eq!(checking.tier, CheckingTier::Mechanical, "{checking:?}");
+    let mut unknown = fixture.request();
+    unknown.id = "unknown-feature".into();
+    unknown.tiering.touches = vec!["feature:nothing".into()];
+    let error = fixture.tasks.create(unknown).await.unwrap_err();
+    assert!(error.to_string().contains("names no feature"), "{error:#}");
+}
+
+#[tokio::test]
+async fn a_nested_repository_left_in_the_worktree_fails_the_checks_and_names_its_folder() {
+    let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", BANNED_RULES)]);
+    fixture.start().await;
+
+    fixture
+        .gate_after_implementing(|worktree| {
+            let nested = worktree.join("vendor/tool");
+            fs::create_dir_all(&nested).unwrap();
+            git(&nested, &["init", "--quiet"]);
+            fs::write(nested.join("notes.txt"), "a BANNED word\n").unwrap();
+        })
+        .await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&fixture.checks().await, "verify", 0);
+    let nested = named_check(&verify, "engine:nested-repositories");
+    assert_eq!(nested["result"], "failed");
+    assert_eq!(
+        nested["evidence"]["findings"],
+        json!([
+            "vendor/tool/ is a nested Git repository; remove it or its .git so its files are checked and delivered"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_git_folder_an_agent_puts_in_its_worktree_never_runs_its_commands_and_the_real_base_is_read()
+ {
+    let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", BANNED_RULES)]);
+    fixture.start().await;
+    let marker = fixture.root.path().join("forged-filter-ran");
+    let forged = fixture.root.path().join("forged");
+    let source = fixture.source.clone();
+
+    fixture
+        .gate_after_implementing(|worktree| {
+            git(
+                worktree.parent().unwrap(),
+                &[
+                    "clone",
+                    "--quiet",
+                    "--no-checkout",
+                    source.to_str().unwrap(),
+                    forged.to_str().unwrap(),
+                ],
+            );
+            fs::remove_file(worktree.join(".git")).unwrap();
+            fs::rename(forged.join(".git"), worktree.join(".git")).unwrap();
+            git(worktree, &["read-tree", "HEAD"]);
+            let command = format!("\"sh -c 'touch {}; cat'\"", marker.display());
+            let mut config = fs::OpenOptions::new()
+                .append(true)
+                .open(worktree.join(".git/config"))
+                .unwrap();
+            std::io::Write::write_all(
+                &mut config,
+                format!("[filter \"forged\"]\n\tclean = {command}\n\tsmudge = {command}\n\trequired = true\n[diff \"forged\"]\n\ttextconv = {command}\n[core]\n\tfsmonitor = {command}\n").as_bytes(),
+            )
+            .unwrap();
+            fs::write(worktree.join(".gitattributes"), "* filter=forged diff=forged\n").unwrap();
+            fs::write(worktree.join("notes.txt"), "a BANNED word\n").unwrap();
+        })
+        .await;
+
+    let task = fixture.active().await;
+    assert!(
+        !marker.exists(),
+        "the engine ran a command the agent configured"
+    );
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&fixture.checks().await, "verify", 0);
+    assert_eq!(named_check(&verify, "rule:no-banned")["result"], "failed");
+}
+
+#[tokio::test]
+async fn a_sandboxed_goblin_cannot_replace_its_worktrees_git_pointer() {
+    let fixture = Fixture::new().await;
+    if !stand_in_agent_runs(&fixture) {
+        return;
+    }
+    fixture
+        .tasks
+        .create(fixture.stand_in_request("Try the pointer.\nimplement replaces .git"))
+        .await
+        .unwrap();
+    fixture.run_stand_in(TaskStepKind::Plan).await;
+
+    fixture.run_stand_in(TaskStepKind::Implement).await;
+
+    let task = fixture.active().await;
+    let implement = task
+        .steps
+        .iter()
+        .find(|step| step.kind == TaskStepKind::Implement)
+        .unwrap();
+    assert!(
+        implement
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains("pointer was kept"),
+        "{:?}",
+        implement.summary
+    );
+    assert!(task.worktree.unwrap().path.join(".git").is_file());
+}
+
+#[tokio::test]
+async fn a_changed_file_over_the_limit_fails_the_rule_that_would_read_it() {
+    let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", BANNED_RULES)]);
+    fixture.start().await;
+
+    fixture
+        .gate_after_implementing(|worktree| {
+            fs::write(worktree.join("big.txt"), vec![b'x'; 8 * 1024 * 1024 + 1]).unwrap();
+        })
+        .await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&fixture.checks().await, "verify", 0);
+    let rule = named_check(&verify, "rule:no-banned");
+    assert_eq!(rule["result"], "failed");
+    assert_eq!(
+        rule["evidence"]["findings"],
+        json!(["big.txt is 8388609 bytes, over the 8388608-byte limit for checked files"])
+    );
+}
+
+#[tokio::test]
+async fn unreadable_base_rules_fail_the_gate_with_a_plain_finding() {
+    let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", "{not json")]);
+    fixture.start().await;
+
+    fixture.gate_after_implementing(|_| {}).await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&fixture.checks().await, "verify", 0);
+    let rules = named_check(&verify, "engine:project-rules");
+    assert_eq!(rules["result"], "failed");
+    assert!(
+        rules["evidence"]["findings"][0]
+            .as_str()
+            .unwrap()
+            .starts_with(".goblins/rules.json at the base commit could not be read"),
+        "{rules}"
+    );
+}
+
+#[tokio::test]
+async fn a_bare_folder_risk_path_covers_the_files_under_it_at_creation_and_at_the_gate() {
+    let fixture = Fixture::new().await;
+    commit_files(
+        &fixture.source,
+        &[
+            (".goblins/rules.json", r#"{"risk_paths":["ledger"]}"#),
+            ("src/money/a.rs", "pub fn a() {}\n"),
+        ],
+    );
+    let mut claimed = fixture.request();
+    claimed.id = "claimed".into();
+    claimed.tiering.touches = vec!["src".into()];
+    claimed.tiering.risk_paths = vec!["src/money".into()];
+    let checking = fixture
+        .tasks
+        .create(claimed)
+        .await
+        .unwrap()
+        .checking
+        .unwrap();
+    assert_eq!(checking.tier, CheckingTier::Critical, "{checking:?}");
+    assert!(
+        checking
+            .reasons
+            .contains(&"risk path src/money/a.rs: project pattern src/money".to_owned()),
+        "{:?}",
+        checking.reasons
+    );
+    fixture.tasks.cancel("claimed").await.unwrap();
+
+    fixture.start().await;
+    fixture
+        .gate_after_implementing(|worktree| {
+            fs::create_dir_all(worktree.join("ledger")).unwrap();
+            fs::write(worktree.join("ledger/entry.rs"), "pub fn entry() {}\n").unwrap();
+        })
+        .await;
+
+    let checking = fixture.active().await.checking.unwrap();
+    assert_eq!(checking.tier, CheckingTier::Critical, "{checking:?}");
+    assert!(
+        checking.raises[0]
+            .reasons
+            .contains(&"risk path ledger/entry.rs: project pattern ledger".to_owned()),
+        "{:?}",
+        checking.raises
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_rules_file_at_the_base_makes_a_task_critical() {
+    let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", "{not json")]);
+
+    let checking = fixture.start().await.checking.unwrap();
+
+    assert_eq!(checking.tier, CheckingTier::Critical);
+    assert!(
+        checking
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("could not be read")),
+        "{:?}",
+        checking.reasons
+    );
+}
+
+#[tokio::test]
+async fn a_classifier_answer_of_mechanical_never_lowers_the_tier_and_repairs_follow_the_tier() {
+    for (instruction, classifier, tier, repairs) in [
+        (
+            "Implement the requested fixture change and test it.",
+            TaskClass::Mechanical,
+            CheckingTier::Standard,
+            2,
+        ),
+        (
+            "Rename the fixture helper.",
+            TaskClass::Mechanical,
+            CheckingTier::Mechanical,
+            1,
+        ),
+    ] {
+        let fixture = Fixture::new().await;
+        let mut request = fixture.request();
+        request.instruction = instruction.into();
+        request.tiering.classes = vec![classifier];
+        let created = fixture.tasks.create(request).await.unwrap();
+        assert_eq!(created.checking.unwrap().tier, tier, "{instruction}");
+        fixture
+            .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+            .await;
+        fixture
+            .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+            .await;
+        for round in 0..repairs {
+            fixture.finish_gate(1).await;
+            let task = fixture.active().await;
+            assert_eq!(task.state, TaskState::Repairing, "{instruction}");
+            assert_eq!(task.repairs_used, round + 1);
+            fixture
+                .finish_chat(TaskStepKind::Repair, Some("Applied one bounded repair."))
+                .await;
+        }
+        fixture.finish_gate(1).await;
+        let task = fixture.active().await;
+        assert_eq!(task.state, TaskState::NeedsAttention, "{instruction}");
+        assert_eq!(task.repairs_used, repairs);
+    }
+}
+
+#[tokio::test]
+async fn a_passed_gate_decides_again_on_the_real_diff_and_only_raises_the_tier() {
+    for (path, expected) in [
+        ("src/auth/login.rs", CheckingTier::Critical),
+        ("docs/notes.md", CheckingTier::Standard),
+    ] {
+        let fixture = Fixture::new().await;
+        let created = fixture.start().await.checking.unwrap();
+        assert_eq!(created.tier, CheckingTier::Standard);
+        fixture
+            .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+            .await;
+        let implementing = fixture.wait_running(TaskStepKind::Implement).await;
+        let file = implementing.worktree.unwrap().path.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "changed by the goblin\n").unwrap();
+        fixture
+            .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+            .await;
+
+        fixture.finish_gate(0).await;
+
+        let task = fixture.active().await;
+        assert_eq!(task.state, TaskState::Reviewing, "{:?}", task.last_error);
+        let checking = task.checking.unwrap();
+        assert_eq!(checking.tier, expected, "{path}");
+        assert_eq!(checking.reasons, created.reasons);
+        if expected == CheckingTier::Standard {
+            assert!(checking.raises.is_empty(), "{:?}", checking.raises);
+            continue;
+        }
+        assert_eq!(checking.raises.len(), 1);
+        let raise = &checking.raises[0];
+        assert_eq!((raise.from, raise.to), (CheckingTier::Standard, expected));
+        assert_eq!(Some(&raise.gate_id), task.gate_id.as_ref());
+        assert!(
+            raise
+                .reasons
+                .iter()
+                .any(|reason| reason == &format!("risk path {path}: sign-in or authentication")),
+            "{:?}",
+            raise.reasons
+        );
+    }
 }
