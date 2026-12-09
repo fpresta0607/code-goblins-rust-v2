@@ -103,6 +103,10 @@ A worker listed as running belongs to that session; if the session has ended, re
   Long-name and extended header records in an archive are not counted against any budget and the unpack thread cannot be cancelled, so a small hostile archive can hold a thread and race the cleanup of its staging folder.
   Redaction now hides dated model names and checksums, so the checksum mismatch message cannot be acted on.
   Lower: a digest error leaves a version unpinned silently, the checksum and the unpack open the download separately, and a first install that needs sign-in shows the wrong reason.
+  Rounds four and five are on the integration branch as `005be6e` and `36fbe97`: all ten follow-ups fixed, and every made-up secret in the tests built at run time by `made_up_value` in `agents/failure.rs`.
+  An updated agent that fails in an unclear way is now held on the new version, shown as failed with the agent's own words, and probed again at the controller's next look; only a crash, a missing program or no answer returns it at once.
+  GitHub's secret scanner had reported three made-up values from round three as incident `42896787`, each a random-looking literal assigned to a variable named `token`; the owner marked it on December 8 and `4a8bf8a` adds a repository rule that matches exactly those lines.
+  The scan before a push now also counts such lines and lines holding the owner's first name.
   The life cycle is now one transition function in `crates/goblins-core/src/agents/life.rs`, with an exploration test that stops between any two writes.
   Not fixed: the sign-in reply is still `{agent, sign_in}` where the web contract expects `{card_id}`, because the Command Center has no step card that carries an agent, a version, steps and a login session and closes when a probe passes; that card source, its route and a `step` kind are separate work.
   A conversation moves to an updated agent only when the new version reports `loadSession` and accepts `session/load` with the saved session id; otherwise it stays on its last version.
@@ -465,10 +469,14 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
   His steps, from Apple's pages read that day: get the company's D-U-N-S number (free, up to five business days, then up to two more for Apple to receive it), then ask Apple to change the individual membership to an organisation at `developer.apple.com/contact/request/migrate-individual-account`, which needs him to be the founder, a work email on the company's domain and a public company website.
   Apple's pages do not say what happens to the team id or the existing certificates, nor how long the change takes.
   Once the membership names the company he makes a new Developer ID Application certificate the same way as before and replaces `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGNING_IDENTITY`; the API key changes only if the team does.
-  The release workflow is to refuse a stable release whose Mac identity does not name the Windows publisher; that check is being added.
+  The release workflow refuses a stable release whose Mac identity is not the Windows publisher (`efd4d2b`, `3f8a012`): `macos-sign` reads the identity from the imported certificate, masks it and the name inside it before printing anything, refuses a stable tag before signing when the name is not `SIGNING_PUBLISHER`, and checks the signed app's own authority afterwards.
+  There is no `APPLE_SIGNING_IDENTITY` setting any more; a setting's value is printed in public logs before a step can mask it, so it was removed from the repository and the environment.
+  A pre-release with an individual's certificate is allowed and says in a warning and in the draft notes, without the name, that it must not be published.
   He then set a condition: "I guess my personal if it's gonna cost money though".
   Apple's pages, read that day, give one price for the program, 99 US dollars per membership year, which he already pays as an individual, and a free D-U-N-S number; they state neither a fee nor the absence of one for changing a membership to an organisation.
   So the company stays the plan unless Apple asks him for a payment during the change; if it does, he keeps the personal certificate, and then the contract sentence on the company's name and the workflow check that enforces it are both taken out.
+  Later on December 8 he said he had the company's D-U-N-S number and that he sent Apple the request; the next step is his when Apple answers.
+  He asked whether a friend on a Mac will still be able to use Goblins: yes, on Apple silicon, from the signed and notarised disk image, sent privately from a pre-release or downloaded from the public release; that friend may be the first real Mac install.
 - An OpenRouter key with credit, saved by his hand, before Pi can pass a live turn.
   He was given the command on December 8: in WSL, `secret-tool store --label=goblins-openrouter service goblins-v2 provider openrouter`, which keeps it in the Linux keychain where the keys worker's store looks for it.
   It was not saved yet at 14:05.
@@ -477,6 +485,9 @@ Not established: each agent's own rule and skill paths, and whether adapters rea
 - The `cg-ci-runner` Windows service from V1 is still installed; removing it needs administrator rights.
 - A 127 GB Unreal Engine folder in the Linux home and the 200 GB Dev Drive file are the large disk users; both are his to keep or remove.
 - Raising the WSL memory limit from 12 GB was proposed and not approved.
+- Drive C fell to 24 GB free late on December 8, from 40 GB an hour earlier, because the WSL disk file grew to 309 GB under parallel builds.
+  The Linux clone's incremental build cache, 19 GB, was removed to stop the growth, and no new engine worker is started until space is back.
+  Space returns to drive C only when the WSL disk file is compacted, which needs every worker stopped for about ten minutes and his agreement on the moment; the incremental caches in `~/goblins-target-a` (25 GB) and `~/goblins-target-b` (16 GB) can be removed first, when no build is running.
 
 ## Notes and scripts outside the repository
 
