@@ -339,6 +339,14 @@ test("the product test, security review and adversarial test stages of a deep or
   );
 });
 
+test("a product test's attachments reach the screen by name and digest, and a digest that is not one is refused", () => {
+  const attachments = [{ name: "fixture output", sha256: "a".repeat(64) }];
+  const tested = { id: "review:product-test", name: "Product test", result: "passed", ran_by: { kind: "goblin", step_id: "test" }, evidence: { receipt_id: "verify-1", findings: [], attachments } };
+  assert.deepEqual(questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [tested] }])).stages[0].checks[0], tested);
+  const forged = { ...tested, evidence: { ...tested.evidence, attachments: [{ name: "fixture output", sha256: "fixture ok" }] } };
+  assert.equal(questChecksSchema.safeParse(stagesOf([{ ...PLAN_STAGE, checks: [forged] }])).success, false);
+});
+
 test("a check that has not run carries no commit and no evidence to the screen", () => {
   const notRun = { id: "product-test", name: "Product test", result: "not_run", ran_by: { kind: "engine" }, commit: questFixtures.QUEST_COMMIT, evidence: { receipt_id: "stale", findings: [] } };
   assert.deepEqual(questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [notRun] }])).stages[0].checks, [

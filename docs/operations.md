@@ -188,6 +188,12 @@ Closing the terminal tile only detaches; it does not end the provider. A missing
 
 A task creates an isolated managed worktree and runs Plan, Implement, deterministic Verify, bounded Repair when needed, and an independent Review. The reviewer gets a separate conversation.
 Reaching `ready` requires fresh deterministic evidence, the project's rules passing on the verified content and an approved structured review; it does not commit, push, merge, or deploy.
+After the review approves, the task runs the further stages its checking tier requires, each in a new read-only conversation from the reviewer's template, in this order: a product test for Deep and Critical, then a security review and an adversarial test for Critical.
+Each of them ends in the same JSON verdict as the review and is bound to the same fresh gate receipt; a stage that requests changes sends its findings to a repair, and every stage runs again after the repair's verification.
+The product test receives no diff and is told to use the product without reading the code; it passes only when its verdict carries `attachments`, each `{name, text}` with the exact output it saw, and the check keeps each attachment's name and the SHA-256 of its text.
+An approved product test without attachments counts as not run and stops the task for inspection.
+For the Standard, Deep and Critical tiers the plan prompt asks the planner to end the plan with a line `Acceptance checks:` and one `- ` line per check below it: three to five for Standard and at least three for Deep and Critical.
+The plan stage reports them as the check `tier:acceptance-first`, passed when the count is what the tier asks for, failed when it is not, and not run when the plan wrote none; the task goes on to implementation either way.
 
 A project keeps its rules in `.goblins/rules.json` in its repository, as `{"rules": [...], "risk_paths": [...], "features": {...}}`.
 Each rule has an `id`, a `name` and a `kind`: `forbidden_text` with `text`, `paths` and `except`; `count_down` with `text`, `paths`, `except` and `counts` per file; or `fixed_files` with `files`.
@@ -214,6 +220,7 @@ Until the owner session lands, an owner decision is only as strong as the instan
 `POST /v2/projects/{id}/merge` refuses the checkout of a Critical task, or of a task with no recorded tier, with 409 until the owner records on that route the digest the refusal names, which covers the source project, the task, the gate and the exact head, so a new commit needs a new decision.
 The task is found by its worktree project id or by its worktree path, so a worktree registered under another id is still stopped, and Away changes nothing about it.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
+The stage kinds are `plan`, `implement`, `verify`, `repair`, `review`, `product_test`, `security_review` and `adversarial_test`.
 A task created before checking tiers answers with a `null` tier and a `tier_note` saying that no tier was recorded.
 Check ids carry their source as a prefix (`gate:`, `rule:`, `engine:`, `tier:` or `review:`), so a rule can never take a gate's id, and the rows of every receipt are kept, so a repaired step shows each attempt.
 A check names a `commit` only when the checked worktree was clean at that commit.

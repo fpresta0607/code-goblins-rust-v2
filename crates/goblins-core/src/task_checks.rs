@@ -19,12 +19,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const GATE_CHECK_NAME: &str = "Project checks";
 const MAX_STATUS_BYTES: usize = 8 * 1024 * 1024;
-const TIER_CHECKS: [(CheckStage, &str, &str); 3] = [
-    (
-        CheckStage::AcceptanceFirst,
-        "acceptance-first",
-        "Acceptance checks written first",
-    ),
+const ACCEPTANCE_CHECK_ID: &str = "acceptance-first";
+const ACCEPTANCE_CHECK_NAME: &str = "Acceptance checks written first";
+const ACCEPTANCE_HEADING: &str = "acceptance checks";
+const TIER_CHECKS: [(CheckStage, &str, &str); 2] = [
     (CheckStage::MergeTrain, "merge-train", "Merge train"),
     (
         CheckStage::OwnerApproval,
@@ -432,6 +430,109 @@ pub(crate) fn tier_checks(tier: CheckingTier) -> Vec<QuestCheck> {
         .collect()
 }
 
+fn heading_words(line: &str) -> String {
+    line.chars()
+        .map(|character| {
+            if character.is_alphanumeric() {
+                character.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn list_item(line: &str) -> Option<&str> {
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let text = match line.strip_prefix(['-', '*']) {
+        Some(text) => text,
+        None if digits > 0 => line[digits..].strip_prefix(['.', ')'])?,
+        None => return None,
+    };
+    text.starts_with(' ')
+        .then(|| text.trim())
+        .filter(|text| !text.is_empty())
+}
+
+pub(crate) fn acceptance_checks(plan: &str) -> Option<Vec<String>> {
+    let lines: Vec<&str> = plan.lines().map(str::trim).collect();
+    let heading = lines
+        .iter()
+        .rposition(|line| heading_words(line) == ACCEPTANCE_HEADING)?;
+    Some(
+        lines[heading + 1..]
+            .iter()
+            .filter(|line| !line.is_empty())
+            .map_while(|line| list_item(line))
+            .take(checking::MAX_ACCEPTANCE_CHECKS + 1)
+            .map(str::to_owned)
+            .collect(),
+    )
+    .filter(|checks: &Vec<String>| !checks.is_empty())
+}
+
+fn acceptance_check(tier: CheckingTier, step: &TaskStepRecord) -> Option<QuestCheck> {
+    let wanted = checking::acceptance_checks_wanted(tier)?;
+    let check = |summary: String, outcome: CheckOutcome| QuestCheck {
+        id: CheckSource::Tier(ACCEPTANCE_CHECK_ID).id(),
+        name: ACCEPTANCE_CHECK_NAME.into(),
+        summary: Some(summary),
+        ran_by: RanBy::Goblin {
+            step_id: step.id.clone(),
+        },
+        outcome,
+    };
+    let Some(plan) = step
+        .summary
+        .as_deref()
+        .filter(|_| step.state == TaskStepState::Completed)
+    else {
+        return Some(check(
+            "The plan has not finished".into(),
+            CheckOutcome::NotRun,
+        ));
+    };
+    let Some(written) = acceptance_checks(plan) else {
+        return Some(check(
+            "The plan wrote no acceptance checks".into(),
+            CheckOutcome::NotRun,
+        ));
+    };
+    let count = written.len();
+    let is_passed = wanted.contains(&count);
+    let ran = Ran {
+        commit: None,
+        evidence: Evidence {
+            receipt_id: step.id.clone(),
+            command: None,
+            output: Some(written.join("\n")),
+            findings: if is_passed {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "The plan wrote {count} acceptance checks where the {} tier asks for {} to {}",
+                    tier.name(),
+                    wanted.start(),
+                    wanted.end()
+                )]
+            },
+            decisions_needed: Vec::new(),
+            attachments: Vec::new(),
+        },
+    };
+    Some(check(
+        format!("The plan wrote {count} acceptance checks before implementation"),
+        if is_passed {
+            CheckOutcome::Passed(ran)
+        } else {
+            CheckOutcome::Failed(ran)
+        },
+    ))
+}
+
 fn derived_gate_check(step: &TaskStepRecord, gates: &BTreeMap<String, GateRecord>) -> QuestCheck {
     let id = CheckSource::Gate(step.gate_id.as_deref().unwrap_or(&step.id)).id();
     let not_run = |summary: String| QuestCheck {
@@ -572,6 +673,10 @@ pub(crate) fn report(
                     .cloned()
                     .unwrap_or_else(|| vec![derived_gate_check(step, gates)]),
                 kind if kind.is_review() => vec![review_check(&steps[..index], step, written)],
+                TaskStepKind::Plan => tier
+                    .and_then(|tier| acceptance_check(tier, step))
+                    .into_iter()
+                    .collect(),
                 _ => Vec::new(),
             },
         })
@@ -611,6 +716,7 @@ mod tests {
                     !matches!(
                         stage,
                         CheckStage::ProjectChecks
+                            | CheckStage::AcceptanceFirst
                             | CheckStage::IndependentReview
                             | CheckStage::ProductTest
                             | CheckStage::SecurityReview
@@ -625,19 +731,117 @@ mod tests {
                     .all(|check| check.outcome == CheckOutcome::NotRun
                         && check.summary.as_deref().unwrap().contains(tier.name()))
             );
+            assert_eq!(
+                checking::acceptance_checks_wanted(tier).is_some(),
+                checking::stages(tier).contains(&CheckStage::AcceptanceFirst),
+                "{tier:?}"
+            );
         }
         assert!(tier_checks(CheckingTier::Mechanical).is_empty());
+        assert!(tier_checks(CheckingTier::Standard).is_empty());
         assert_eq!(
             tier_checks(CheckingTier::Critical)
                 .iter()
                 .map(|check| check.id.as_str())
                 .collect::<Vec<_>>(),
-            [
-                "tier:acceptance-first",
-                "tier:merge-train",
-                "tier:owner-approval"
-            ]
+            ["tier:merge-train", "tier:owner-approval"]
         );
+    }
+
+    fn completed_plan(text: &str) -> TaskStepRecord {
+        TaskStepRecord {
+            summary: Some(text.into()),
+            ..step("plan", TaskStepKind::Plan, TaskStepState::Completed)
+        }
+    }
+
+    #[test]
+    fn acceptance_checks_are_read_from_the_last_heading_of_the_plan_as_a_list() {
+        let cases: [(&str, Option<&[&str]>); 8] = [
+            ("Change the parser.", None),
+            ("Acceptance checks:\n\nNone yet.", None),
+            (
+                "Plan.\n\n## Acceptance checks\n- empty input answers 400\n* a long input is cut\n3. the log names the file\nLater prose.\n- not a check",
+                Some(&[
+                    "empty input answers 400",
+                    "a long input is cut",
+                    "the log names the file",
+                ]),
+            ),
+            (
+                "**Acceptance checks:**\n1) one\n2) two",
+                Some(&["one", "two"]),
+            ),
+            (
+                "Acceptance checks:\n- draft\nAcceptance checks:\n- final",
+                Some(&["final"]),
+            ),
+            ("Acceptance checks:\n-tight\n- loose", None),
+            ("Acceptance checks:\n-   \n- real", None),
+            (
+                "ACCEPTANCE   CHECKS\n\n- spaced\n\n- apart",
+                Some(&["spaced", "apart"]),
+            ),
+        ];
+        for (plan, expected) in cases {
+            let found = acceptance_checks(plan);
+
+            assert_eq!(
+                found,
+                expected.map(|checks| checks.iter().map(|check| (*check).to_owned()).collect()),
+                "{plan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_acceptance_check_on_the_plan_counts_what_the_tier_asks_for() {
+        let listed = |count: usize| {
+            let lines: Vec<String> = (0..count).map(|n| format!("- check {n}")).collect();
+            format!("Plan.\nAcceptance checks:\n{}", lines.join("\n"))
+        };
+        let cases = [
+            (CheckingTier::Standard, 2, "failed"),
+            (CheckingTier::Standard, 3, "passed"),
+            (CheckingTier::Standard, 5, "passed"),
+            (CheckingTier::Standard, 6, "failed"),
+            (CheckingTier::Deep, 2, "failed"),
+            (CheckingTier::Deep, 12, "passed"),
+            (
+                CheckingTier::Critical,
+                checking::MAX_ACCEPTANCE_CHECKS,
+                "passed",
+            ),
+            (
+                CheckingTier::Critical,
+                checking::MAX_ACCEPTANCE_CHECKS + 5,
+                "failed",
+            ),
+        ];
+        for (tier, count, result) in cases {
+            let check = acceptance_check(tier, &completed_plan(&listed(count))).unwrap();
+
+            let value = serde_json::to_value(&check).unwrap();
+            assert_eq!(value["result"], result, "{tier:?} {count}: {value}");
+            assert_eq!(value["id"], "tier:acceptance-first");
+            assert_eq!(value["ran_by"]["step_id"], "plan");
+            assert_eq!(value["evidence"]["receipt_id"], "plan");
+        }
+        assert!(acceptance_check(CheckingTier::Mechanical, &completed_plan(&listed(4))).is_none());
+        for (plan, summary) in [
+            (
+                step("plan", TaskStepKind::Plan, TaskStepState::Running),
+                "The plan has not finished",
+            ),
+            (
+                completed_plan("Just do it."),
+                "The plan wrote no acceptance checks",
+            ),
+        ] {
+            let check = acceptance_check(CheckingTier::Standard, &plan).unwrap();
+            assert_eq!(check.outcome, CheckOutcome::NotRun);
+            assert_eq!(check.summary.as_deref(), Some(summary));
+        }
     }
 
     #[test]

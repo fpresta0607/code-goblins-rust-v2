@@ -3,9 +3,10 @@
 
 use crate::{delivery_policy::TaskClass, tasks::TaskStepKind};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
+use std::{cell::Cell, ops::RangeInclusive};
 
 pub const MECHANICAL_MAX_LINES: u32 = 50;
+pub const MAX_ACCEPTANCE_CHECKS: usize = 32;
 const GLOBSTAR: &[u8] = b"**";
 pub const LARGE_DIFF_LINES: u32 = 400;
 
@@ -512,8 +513,31 @@ pub fn stages(tier: CheckingTier) -> &'static [CheckStage] {
     }
 }
 
-pub fn next_tier_stage(_tier: CheckingTier, _passed: &[TaskStepKind]) -> Option<TaskStepKind> {
-    None
+fn agent_stage(stage: CheckStage) -> Option<TaskStepKind> {
+    match stage {
+        CheckStage::IndependentReview => Some(TaskStepKind::Review),
+        CheckStage::ProductTest => Some(TaskStepKind::ProductTest),
+        CheckStage::SecurityReview => Some(TaskStepKind::SecurityReview),
+        CheckStage::AdversarialTest => Some(TaskStepKind::AdversarialTest),
+        CheckStage::ProjectChecks
+        | CheckStage::AcceptanceFirst
+        | CheckStage::MergeTrain
+        | CheckStage::OwnerApproval => None,
+    }
+}
+
+pub fn next_tier_stage(tier: CheckingTier, passed: &[TaskStepKind]) -> Option<TaskStepKind> {
+    std::iter::once(TaskStepKind::Review)
+        .chain(stages(tier).iter().copied().filter_map(agent_stage))
+        .find(|kind| !passed.contains(kind))
+}
+
+pub fn acceptance_checks_wanted(tier: CheckingTier) -> Option<RangeInclusive<usize>> {
+    match tier {
+        CheckingTier::Mechanical => None,
+        CheckingTier::Standard => Some(3..=5),
+        CheckingTier::Deep | CheckingTier::Critical => Some(3..=MAX_ACCEPTANCE_CHECKS),
+    }
 }
 
 pub fn repair_budget(tier: CheckingTier) -> u32 {

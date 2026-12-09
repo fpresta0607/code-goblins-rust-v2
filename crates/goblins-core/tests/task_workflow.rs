@@ -2534,15 +2534,16 @@ async fn a_stand_in_agent_that_adds_banned_text_fails_the_rule_check_and_a_repai
     assert_eq!(rule["name"], "No banned text");
     assert_eq!(rule["evidence"]["findings"], json!([BANNED_FINDING]));
     assert_eq!(rule["evidence"]["receipt_id"], gate_id);
-    let acceptance = named_check(&verify, "tier:acceptance-first");
+    assert!(
+        verify
+            .iter()
+            .all(|check| !check["id"].as_str().unwrap().starts_with("tier:")),
+        "{verify:?}"
+    );
+    let acceptance = named_check(&stage_checks(&report, "plan", 0), "tier:acceptance-first");
     assert_eq!(acceptance["result"], "not_run");
     assert!(acceptance.get("evidence").is_none());
-    assert!(
-        acceptance["summary"]
-            .as_str()
-            .unwrap()
-            .contains("standard tier")
-    );
+    assert_eq!(acceptance["summary"], "The plan wrote no acceptance checks");
     let repair = fixture.stored_task()["actions"]
         .as_array()
         .unwrap()
@@ -3218,6 +3219,57 @@ async fn a_passed_gate_decides_again_on_the_real_diff_and_only_raises_the_tier()
     }
 }
 
+const PLANNED: &str = "Change the fixture.\n\nAcceptance checks:\n- the fixture answers ok\n- an empty input is refused\n- the log names the input\n";
+
+#[tokio::test]
+async fn test_plan_records_acceptance_checks_before_implementation() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    let planning = fixture.wait_running(TaskStepKind::Plan).await;
+    let prompt = fixture.last_action()["turn"]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
+
+    let implementing = fixture.wait_running(TaskStepKind::Implement).await;
+    let acceptance = named_check(
+        &stage_checks(&fixture.checks().await, "plan", 0),
+        "tier:acceptance-first",
+    );
+    assert!(
+        prompt.contains("Acceptance checks:") && prompt.contains("write 3 to 5"),
+        "{prompt}"
+    );
+    assert_eq!(acceptance["result"], "passed", "{acceptance}");
+    assert_eq!(
+        acceptance["evidence"]["output"],
+        "the fixture answers ok\nan empty input is refused\nthe log names the input"
+    );
+    assert_eq!(acceptance["ran_by"]["step_id"], json!(planning.steps[0].id));
+    assert_eq!(implementing.state, TaskState::Implementing);
+}
+
+#[tokio::test]
+async fn test_plan_without_acceptance_checks_is_reported_and_implementation_still_runs() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Change the fixture."))
+        .await;
+
+    let implementing = fixture.wait_running(TaskStepKind::Implement).await;
+    let acceptance = named_check(
+        &stage_checks(&fixture.checks().await, "plan", 0),
+        "tier:acceptance-first",
+    );
+    assert_eq!(acceptance["result"], "not_run");
+    assert_eq!(acceptance["summary"], "The plan wrote no acceptance checks");
+    assert_eq!(implementing.state, TaskState::Implementing);
+}
+
 const PRODUCT_TESTED: &str = r#"{"verdict":"approved","summary":"I ran the fixture and it answered.","findings":[],"attachments":[{"name":"fixture output","text":"fixture ok\n"}]}"#;
 const BROKEN: &str = r#"{"verdict":"changes_requested","summary":"An empty input breaks it.","findings":["Empty input crashes the fixture."]}"#;
 
@@ -3388,12 +3440,7 @@ async fn test_product_test_without_attachments_is_not_run() {
         "review:product-test",
     );
     assert_eq!(product["result"], "not_run", "{product}");
-    assert!(
-        product["summary"]
-            .as_str()
-            .unwrap()
-            .contains("attachments")
-    );
+    assert!(product["summary"].as_str().unwrap().contains("attachments"));
     let calls = fixture.calls("terminal.run");
     fixture.tick().await;
     assert_eq!(fixture.calls("terminal.run"), calls);

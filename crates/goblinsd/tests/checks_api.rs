@@ -66,8 +66,8 @@ for line in sys.stdin:
 "#;
 
 const QUEST_CHECKS_SHAPE: &str = r#"{
-  "mirrors": "apps/web/src/settings-api.ts:290-326 questChecksSchema, read at line 490",
-  "refine": "settings-api.ts:319-325: step ids are unique and depends_on names only earlier stages",
+  "mirrors": "apps/web/src/settings-api.ts:323-367 questChecksSchema, read at line 623",
+  "refine": "settings-api.ts:360-366: step ids are unique and depends_on names only earlier stages",
   "shape": {"object": {
     "tier": {"enum": ["mechanical", "standard", "deep", "critical"]},
     "stages": {"array": {"object": {
@@ -85,8 +85,9 @@ const QUEST_CHECKS_SHAPE: &str = r#"{
             "receipt_id": "id",
             "command": {"nonempty_array": "string"},
             "output": "string",
-            "findings": {"array": "text"}
-          }, "optional": ["command", "output"]}
+            "findings": {"array": "text"},
+            "attachments": {"array": {"object": {"name": "text", "sha256": "sha256"}}}
+          }, "optional": ["command", "output", "attachments"]}
         }, "optional": ["summary"]},
         "not_run": {"object": {
           "id": "id",
@@ -100,7 +101,7 @@ const QUEST_CHECKS_SHAPE: &str = r#"{
 }"#;
 
 const PROJECT_RULES_SHAPE: &str = r#"{
-  "mirrors": "apps/web/src/settings-api.ts:328-333 projectRuleSchema, read as {rules: [...]} at lines 491-492",
+  "mirrors": "apps/web/src/settings-api.ts:369-374 projectRuleSchema, read as {rules: [...]} at lines 624-625",
   "pending": "previous_count is null for an unknown previous count; the web schema is to accept null there",
   "shape": {"object": {"rules": {"array": {"object": {
     "id": "id",
@@ -119,6 +120,12 @@ fn shape_problems(shape: &Value, value: &Value, at: &str, problems: &mut Vec<Str
                 "string" => value.is_string(),
                 "count" => value.as_u64().is_some(),
                 "count_or_null" => value.is_null() || value.as_u64().is_some(),
+                "sha256" => value.as_str().is_some_and(|text| {
+                    text.len() == 64
+                        && text
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                }),
                 "commit" => value.as_str().is_some_and(|text| {
                     (7..=64).contains(&text.len())
                         && text
@@ -708,6 +715,10 @@ async fn a_deep_quests_product_test_parses_against_the_web_contract() {
     );
     assert_eq!(report["stages"][4]["kind"], "product_test");
     assert_eq!(report["stages"][4]["checks"][0]["result"], "passed");
+    assert_eq!(
+        report["stages"][4]["checks"][0]["evidence"]["attachments"][0]["name"],
+        "notes"
+    );
 }
 
 #[tokio::test]
