@@ -38,6 +38,31 @@ pub struct CriticalMergeRefused {
 )]
 struct PushRejected(String);
 
+pub const FORGE_PROGRAM: &str = "gh";
+
+pub(crate) fn forge(program: &Path, cwd: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir(cwd);
+    command
+}
+
+pub(crate) fn body_file(directory: &Path, text: &str) -> Result<PathBuf> {
+    use std::io::Write;
+    crate::controller::private_dir(directory)?;
+    let path = directory.join(format!("{}.md", Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    Ok(path)
+}
+
 use crate::{
     harness::ChatService,
     projects::{ProjectService, bounded_text, git_read, is_default_branch, run_read, validate_id},
@@ -616,7 +641,7 @@ impl GateService {
         self.assert_fresh(&record.project_id, &request.gate_id)
             .await?;
         let existing = run_read(
-            Command::new("gh").current_dir(cwd).args([
+            forge(Path::new(FORGE_PROGRAM), cwd).args([
                 "pr",
                 "view",
                 branch,
@@ -638,25 +663,9 @@ impl GateService {
                 .map(str::to_owned)
                 .context("PR URL missing");
         }
-        let directory = self.sessions.state_dir.join("shipping");
-        crate::controller::private_dir(&directory)?;
-        let plain = directory.join(format!("{}.md", Uuid::new_v4()));
-        {
-            use std::io::Write;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&plain)?;
-            file.write_all(request.body.as_bytes())?;
-            file.sync_all()?;
-        }
-        let mut command = Command::new("gh");
+        let plain = body_file(&self.sessions.state_dir.join("shipping"), &request.body)?;
+        let mut command = forge(Path::new(FORGE_PROGRAM), cwd);
         command
-            .current_dir(cwd)
             .args([
                 "pr",
                 "create",
@@ -680,9 +689,7 @@ impl GateService {
             "gh returned an unexpected PR URL"
         );
         let observed = run_read(
-            Command::new("gh")
-                .current_dir(cwd)
-                .args(["pr", "view", &url, "--json", "headRefOid"]),
+            forge(Path::new(FORGE_PROGRAM), cwd).args(["pr", "view", &url, "--json", "headRefOid"]),
             64 * 1024,
             Duration::from_secs(30),
         )

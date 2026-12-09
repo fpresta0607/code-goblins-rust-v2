@@ -353,7 +353,7 @@
   ],
   "process_creation": {
     "crates/goblins-core/src/agents/probe.rs": 1,
-    "crates/goblins-core/src/gates.rs": 3,
+    "crates/goblins-core/src/gates.rs": 1,
     "crates/goblins-core/src/gates/delivery.rs": 3,
     "crates/goblins-core/src/harness/wrapper.rs": 1,
     "crates/goblins-core/src/herdr.rs": 1,
