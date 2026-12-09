@@ -196,6 +196,14 @@ export function createRequester(token: string) {
   };
 }
 
+export const SOCKET_TICKET = /^[A-Za-z0-9._~-]+$/;
+
+export function socketUrl(path: string, pageAddress: string): string {
+  const url = new URL(path, pageAddress);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.href;
+}
+
 export function createClient(token: string) {
   const request = createRequester(token);
   return {

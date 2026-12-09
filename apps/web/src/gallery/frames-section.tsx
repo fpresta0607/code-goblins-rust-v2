@@ -57,12 +57,18 @@ export function FramesSection() {
             <NavRow icon="search" label="Search" hint="Ctrl K" onClick={noop} />
             <CommandCenterButton count={0} onClick={noop} />
             <CommandCenterButton count={3} onClick={noop} />
+            <NavRow icon="moon" label="Away" aria-pressed={false} onClick={noop} />
+            <NavRow icon="moon" label="Away" tone="waiting" aria-pressed onClick={noop} />
+            <NavRow icon="moon" label="Saving report" disabled />
+            <NavRow icon="warning" label="Reset Away" tone="danger" onClick={noop} />
           </div>
           <div className="grid w-sidebar-collapsed justify-items-center gap-1 rounded-surface bg-sunk px-1 py-3">
             <Wordmark isCollapsed />
             <NavRow icon="plus" label="New quest" isCollapsed onClick={noop} />
             <CommandCenterButton count={0} isCollapsed onClick={noop} />
             <CommandCenterButton count={3} isCollapsed onClick={noop} />
+            <NavRow icon="moon" label="Away" tone="waiting" isCollapsed aria-pressed onClick={noop} />
+            <NavRow icon="warning" label="Reset Away" tone="danger" isCollapsed onClick={noop} />
           </div>
           <div className="grid w-sidebar gap-1 rounded-surface bg-sunk p-3">
             <CrewFixtureRow crew={CEO_CREW} isOpen />

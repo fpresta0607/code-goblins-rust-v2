@@ -19,7 +19,7 @@ const member = (title: string, parts: Partial<CrewMember> = {}): CrewMember => (
 
 const CREW = ["Login tests", "Checkout review", "Export speed", "Deploy script"].map((title) => member(title));
 const EVERYONE = [...CREW, member("Old cleanup", { goblinName: "Rollo", roleName: "Builder", repository: "Atlas", harness: "codex" })];
-const TOOL_TITLES = { settings: "Settings", usage: "Usage", help: "Help", quests: "Quests", files: "Files", git: "Git" } as const;
+const TOOL_TITLES = { settings: "Settings", usage: "Usage", help: "Help", quests: "Quests", files: "Files", git: "Git", "away-report": "Away report" } as const;
 const titleOf = (result: LauncherResult) => (result.kind === "goblin" ? result.member.title : result.kind === "file" ? result.file.path : TOOL_TITLES[result.kind]);
 const titles = (query: string) => launcherResults(query, CREW, EVERYONE).map(titleOf);
 
@@ -94,6 +94,13 @@ for (const [query, expected] of FILE_SEARCH_CASES) {
   test(`${JSON.stringify(query)} ${expected ? "searches" : "does not search"} files`, () => {
     assert.equal(isFileSearch(query), expected);
     if (!expected) assert.deepEqual(fileResults(query, LISTS), []);
+  });
+}
+
+for (const query of ["away", "Report", "decided"]) {
+  test(`searching ${JSON.stringify(query)} finds the last away report once one is saved, and never before`, () => {
+    assert.ok(launcherResults(query, CREW, EVERYONE, [], true).map(titleOf).includes("Away report"));
+    assert.ok(!launcherResults(query, CREW, EVERYONE, [], false).map(titleOf).includes("Away report"));
   });
 }
 

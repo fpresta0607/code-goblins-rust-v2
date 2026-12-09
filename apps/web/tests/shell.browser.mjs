@@ -44,13 +44,18 @@ const crew = page.getByRole("complementary", { name: "Crew" });
 const ceo = page.getByRole("region", { name: "CEO", exact: true });
 const posts = (suffix) => requests.filter((request) => request.path.endsWith(suffix));
 const setTheme = (theme, on = page) => on.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
-const settle = (on) =>
-  on.evaluate(async () => {
+const hasNoLoadingLine = () => ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^Loading\b/.test(line.textContent.trim()));
+const hasEveryImage = () => [...document.images].every((image) => image.complete);
+const settle = async (on) => {
+  await on.waitForFunction(hasNoLoadingLine);
+  await on.evaluate(async () => {
     await document.fonts.ready;
     await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
     // A hover that just ended is still fading: wait for it so a screenshot shows the resting state.
     await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   });
+  await on.waitForFunction(hasEveryImage);
+};
 
 // Runs in the page: controls and headings that reach past the sides of the window.
 function outsideViewport() {
@@ -213,7 +218,8 @@ try {
   await expect(heroField).toBeFocused();
   await expect(crew.getByRole("button", { name: /^CEO/ })).toContainText("all projects");
   await expect(page.getByRole("button", { name: "Attach", exact: true })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
   await page.mouse.move(0, 0);
   await review("home-empty");
@@ -234,12 +240,16 @@ try {
   const awayOutline = await composer.evaluate((node) => getComputedStyle(node).backgroundImage);
   assert.notEqual(awayOutline, askOutline, "the outline changes with the mode");
   assert.ok(awayOutline.includes(GOLD), "Away is outlined in gold");
-  assert.equal(await page.evaluate(() => localStorage.getItem("goblins-mode")), "away");
+  assert.equal(posts("/away/on").length, 1, "the mode is the engine's: Shift Tab turns Away on once");
   await page.reload();
   await expect(page.locator("[data-mode]")).toHaveAttribute("data-mode", "away");
   await awayRow.click();
   await expect(composer).toHaveAttribute("data-mode", "ask");
-  assert.equal(requests.length, 0, "the mode is a local preference: no controller call exists for it");
+  assert.equal(posts("/away/off").length, 1, "the sidebar row turns Away off once");
+  const awayReport = page.getByRole("dialog", { name: "While you were away", exact: true });
+  await awayReport.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(awayReport).toHaveCount(0);
+  assert.equal(requests.length, 2, "switching Away is the only write");
 
   await heroField.fill("/");
   await expect(page.getByRole("listbox", { name: "Skills and commands", exact: true })).toHaveCount(0);
@@ -408,7 +418,7 @@ try {
   await pipTile.getByRole("button", { name: "New tile", exact: true }).click();
   const launcher = page.getByRole("region", { name: "New tile", exact: true });
   await expect(launcher.getByRole("textbox", { name: "Search", exact: true })).toBeFocused();
-  await expect(launcher.getByRole("button", { name: "Browser", exact: true })).toBeDisabled();
+  await expect(launcher.getByRole("button", { name: "Browser", exact: true })).toBeEnabled();
   await expect(launcher.getByRole("button", { name: "Terminal", exact: true })).toBeEnabled();
   await launcher.getByRole("button", { name: /^Login tests/ }).waitFor();
   await expect.poll(() => placement(launcher, pipTile), { message: "a new tile opens to the right" }).toBe("right");
@@ -427,9 +437,10 @@ try {
   await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
   await pipTile.getByRole("button", { name: "Maximize", exact: true }).click();
   await expect(commandCenter).toBeHidden();
-  await expect(ceo).toBeVisible();
+  await expect(ceo, "a maximized tile takes the CEO's column too").toBeHidden();
   await pipTile.getByRole("button", { name: "Restore", exact: true }).click();
   await expect(commandCenter).toBeVisible();
+  await expect(ceo).toBeVisible();
   const divider = page.getByRole("separator").first();
   const dividerBox = await divider.boundingBox();
   const widthBefore = (await ceo.boundingBox()).width;
@@ -461,7 +472,9 @@ try {
   const greenButton = crew.getByRole("button", { name: "Command Center, 2 waiting", exact: true });
   await greenButton.waitFor();
   await expect(greenButton).toHaveAttribute("data-keycap", "");
-  await expect(ceo.getByRole("button", { name: /^Command Center/ })).toBeVisible();
+  await expect(ceo.getByRole("button", { name: /^Command Center/ })).toHaveCount(0);
+  await expect(ceo.getByText("Waits in the Command Center", { exact: true })).toHaveCount(2);
+  await expect(ceo.getByText(/^Run cargo test login -- --nocapture/)).toHaveCount(1);
   await expect(pipRow.getByRole("img", { name: "waiting" })).toBeVisible();
   await greenButton.click();
 
@@ -517,18 +530,19 @@ try {
   await commandCenter.getByRole("heading", { name: "Checkout retry", exact: true }).waitFor();
   await commandCenter.getByText("The CEO proposes this plan", { exact: true }).waitFor();
   await commandCenter.getByText("1 of 2", { exact: true }).waitFor();
-  await expect(commandCenter.getByRole("button", { name: /^Retry failed charges/ })).toContainText("Atlas");
-  await expect(commandCenter.getByRole("button", { name: /^Show the retry banner/ })).toContainText("Studio");
-  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
-  await expect(commandCenter.getByRole("button", { name: "Decline", exact: true })).toBeEnabled();
-  await expect(commandCenter.getByRole("button", { name: "Send notes", exact: true })).toBeDisabled();
+  await expect(commandCenter.getByText("Atlas", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByText("Studio", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByRole("button", { name: "Approve plan", exact: true })).toBeEnabled();
+  await expect(commandCenter.getByRole("button", { name: "Decline plan", exact: true })).toBeEnabled();
+  await expect(commandCenter.getByText("Notes are not reported yet", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByRole("button", { name: /^Send/ })).toHaveCount(0);
   await page.mouse.move(0, 0);
   await review("plan-card");
-  await commandCenter.getByRole("button", { name: "Approve", exact: true }).click();
+  await commandCenter.getByRole("button", { name: "Approve plan", exact: true }).click();
   await commandCenter.getByRole("status").filter({ hasText: "Approved" }).waitFor();
   await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).waitFor();
-  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
-  await expect(commandCenter.getByRole("button", { name: "Decline", exact: true })).toHaveCount(0);
+  await expect(commandCenter.getByRole("button", { name: "Approve plan", exact: true })).toHaveCount(0);
+  await expect(commandCenter.getByRole("button", { name: "Decline plan", exact: true })).toHaveCount(0);
   assert.deepEqual(posts("/portfolio/proposals/retry/approve").map((request) => request.body), [{}]);
   assert.equal(posts("/portfolio/plans").length, 0, "an approval is recorded on the proposal, never as a separately submitted plan");
   assert.equal(fixture.proposals.find((proposal) => proposal.id === "retry").state, "approved");
@@ -539,16 +553,16 @@ try {
   await commandCenter.getByRole("button", { name: "Next card", exact: true }).click();
   await commandCenter.getByRole("heading", { name: "Receipt banner", exact: true }).waitFor();
   await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
-  await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
+  await commandCenter.getByRole("button", { name: "Decline plan", exact: true }).click();
   const declineNote = commandCenter.getByRole("textbox", { name: "Decline note", exact: true });
   await declineNote.waitFor();
-  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await expect(commandCenter.getByRole("button", { name: "Approve plan", exact: true })).toHaveCount(0);
   await commandCenter.getByRole("button", { name: "Back", exact: true }).click();
-  await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await expect(commandCenter.getByRole("button", { name: "Approve plan", exact: true })).toBeVisible();
   assert.equal(posts("/decline").length, 0, "Back declines nothing");
-  await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
+  await commandCenter.getByRole("button", { name: "Decline plan", exact: true }).click();
   await declineNote.fill("Put the banner above the totals.");
-  await commandCenter.getByRole("button", { name: "Decline", exact: true }).click();
+  await commandCenter.getByRole("button", { name: "Decline plan", exact: true }).click();
   await commandCenter.getByRole("status").filter({ hasText: "Declined" }).waitFor();
   await commandCenter.getByText("Put the banner above the totals.", { exact: true }).waitFor();
   assert.deepEqual(posts("/portfolio/proposals/receipt/decline").map((request) => request.body), [{ note: "Put the banner above the totals." }]);
@@ -597,6 +611,7 @@ try {
   await expect(awayRow).toHaveAttribute("aria-pressed", "true");
   await awayRow.click();
   await expect(awayRow).toHaveAttribute("aria-pressed", "false");
+  await awayReport.getByRole("button", { name: "Close", exact: true }).click();
   await help.getByRole("button", { name: "Close tile", exact: true }).click();
 
   fixture.playbooks = [

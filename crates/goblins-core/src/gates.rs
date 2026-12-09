@@ -449,7 +449,12 @@ impl GateService {
         );
         let clean = git_read(
             &repo,
-            &["status", "--porcelain", "--untracked-files=normal"],
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--ignore-submodules=all",
+            ],
             1024 * 1024,
         )
         .await?

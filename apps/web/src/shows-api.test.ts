@@ -9,6 +9,8 @@ const OTHER_DIGEST = "d".repeat(64);
 const PICTURE = { sha256: DIGEST, width: 640, height: 400 };
 const DIAGRAM = { version: 1, kind: "diagram", title: "Login flow", nodes: [{ id: "web", label: "Web", x: 0, y: 0 }, { id: "api", label: "API", x: 100, y: 0 }], edges: [{ from: "web", to: "api" }] };
 const CHART = { version: 1, kind: "bar", title: "Suite time", unit: "s", items: [{ label: "before", value: 41 }, { label: "after", value: 12 }] };
+const EXPLAIN = { title: "Why the retry table must survive a restart", body: "A retry table is a list of payments to try again.\nIt now lives on disk, so a restart only pauses it." };
+const PROGRESS = { steps_done: 2, steps_total: 5, happened: "Unit tests passed", next: "Review by Moss" };
 const CHANGE = { path: "src/auth/session.rs", added: 2, removed: 1, lines: [{ tone: "remove", text: "let at = expiry;" }, { tone: "add", text: "let at = expiry - 60;" }] };
 
 const record = (parts: Record<string, unknown> = {}) => ({
@@ -37,7 +39,26 @@ const KINDS: readonly { name: string; parts: Record<string, unknown>; piece: str
   { name: "a chart", parts: { kind: "chart", pictures: [], widget: CHART }, piece: "widget" },
   { name: "a change", parts: { kind: "change", pictures: [], change: CHANGE }, piece: "change" },
   { name: "a route", parts: { kind: "route", pictures: [] }, piece: "route" },
+  { name: "an explanation in words alone", parts: { kind: "explain", pictures: [], explain: EXPLAIN }, piece: "explain" },
+  { name: "an explanation with a diagram under it", parts: { kind: "explain", pictures: [], explain: EXPLAIN, widget: DIAGRAM }, piece: "explain" },
+  { name: "an explanation with a picture under it", parts: { kind: "explain", explain: EXPLAIN }, piece: "explain" },
+  { name: "a progress check with steps", parts: { kind: "progress", pictures: [], progress: PROGRESS }, piece: "progress" },
+  { name: "a progress check by stage alone", parts: { kind: "progress", pictures: [], progress: { ...PROGRESS, steps_done: null, steps_total: null } }, piece: "progress" },
+  { name: "a progress check the engine made with no caption", parts: { kind: "progress", origin: "progress", caption: null, pictures: [], progress: PROGRESS }, piece: "progress" },
 ];
+
+test("an explanation keeps its title, its body on its lines and the diagram under it", () => {
+  const show = readShow(record({ kind: "explain", pictures: [], explain: EXPLAIN, widget: DIAGRAM }));
+  assert.ok(show?.piece.kind === "explain");
+  assert.deepEqual([show.piece.title, show.piece.body, show.piece.figure?.kind], [EXPLAIN.title, EXPLAIN.body, "widget"]);
+});
+
+test("a progress check keeps how far the quest is, what happened and what comes next", () => {
+  const show = readShow(record({ kind: "progress", origin: "progress", caption: null, pictures: [], progress: PROGRESS }));
+  assert.ok(show?.piece.kind === "progress");
+  assert.deepEqual(show.piece, { kind: "progress", stepsDone: 2, stepsTotal: 5, happened: "Unit tests passed", next: "Review by Moss" });
+  assert.equal(show.caption, null);
+});
 
 for (const { name, parts, piece } of KINDS) {
   test(`${name} is read as its piece`, () => {
@@ -52,6 +73,11 @@ test("a show keeps who, where and when as the engine recorded them", () => {
     { seq: show.seq, chat: show.chat_id, quest: show.quest_id, stage: show.stage, goblin: show.goblin, line: show.line, caption: show.caption, inChat: show.in_chat, at: show.created_at_ms },
     { seq: 7, chat: "pip-chat", quest: "login-fix", stage: "Build", goblin: "Pip", line: "Look at this, Overlord.", caption: "The sign-in page after the fix.", inChat: true, at: 1000 },
   );
+});
+
+test("the CEO may say in a sentence or two, up to 240 characters, why a show matters", () => {
+  const line = `Rollo fixed the checkout retry. ${"This is what a customer sees now instead of an error page. ".repeat(4)}`.slice(0, 240);
+  assert.equal(readShow(record({ line }))?.line, line);
 });
 
 test("a pair keeps its order: the first picture is before, the second after", () => {
@@ -70,7 +96,7 @@ const REFUSED: readonly { name: string; parts: Record<string, unknown> }[] = [
   { name: "a caption longer than one line of 180 characters", parts: { caption: "x".repeat(181) } },
   { name: "a caption that breaks the line", parts: { caption: "First line\nsecond line" } },
   { name: "an empty caption", parts: { caption: "" } },
-  { name: "a CEO line longer than 180 characters", parts: { line: "y".repeat(181) } },
+  { name: "a CEO line longer than 240 characters", parts: { line: "y".repeat(241) } },
   { name: "three pictures", parts: { pictures: [PICTURE, PICTURE, PICTURE] } },
   { name: "a picture with no picture", parts: { pictures: [] } },
   { name: "a pair with one picture", parts: { kind: "pair" } },
@@ -92,6 +118,17 @@ const REFUSED: readonly { name: string; parts: Record<string, unknown> }[] = [
   { name: "an origin the engine does not name", parts: { origin: "browser" } },
   { name: "no word on whether it reaches the chat", parts: { in_chat: undefined } },
   { name: "a goblin with no name", parts: { goblin: "" } },
+  { name: "no caption from a goblin", parts: { caption: null } },
+  { name: "an explanation with no words", parts: { kind: "explain", pictures: [] } },
+  { name: "an explanation titled past 80 characters", parts: { kind: "explain", pictures: [], explain: { ...EXPLAIN, title: "t".repeat(81) } } },
+  { name: "an explanation longer than 600 characters", parts: { kind: "explain", pictures: [], explain: { ...EXPLAIN, body: "b".repeat(601) } } },
+  { name: "an explanation under a chart", parts: { kind: "explain", pictures: [], explain: EXPLAIN, widget: CHART } },
+  { name: "explaining words on a picture show", parts: { explain: EXPLAIN } },
+  { name: "a progress check with no progress", parts: { kind: "progress", pictures: [] } },
+  { name: "a progress check past its own total", parts: { kind: "progress", pictures: [], progress: { ...PROGRESS, steps_done: 6 } } },
+  { name: "a progress check with half its count", parts: { kind: "progress", pictures: [], progress: { ...PROGRESS, steps_total: null } } },
+  { name: "a progress check with more steps than a meter holds", parts: { kind: "progress", pictures: [], progress: { ...PROGRESS, steps_total: 25 } } },
+  { name: "a progress check that carries a picture", parts: { kind: "progress", progress: PROGRESS } },
 ];
 
 for (const { name, parts } of REFUSED) {

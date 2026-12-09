@@ -4,8 +4,12 @@ import { isPictureSize, readPicture, type Picture } from "./project-api.ts";
 import { parseWidget, type Widget } from "./visual-schema.ts";
 
 const MAX_LINE = 180;
+const MAX_CEO_LINE = 240;
 const MAX_NAME = 48;
 const MAX_PICTURES = 2;
+const MAX_EXPLAIN_TITLE = 80;
+const MAX_EXPLAIN_BODY = 600;
+const MAX_STEPS = 24;
 
 const oneLine = (max: number) =>
   z
@@ -44,40 +48,64 @@ const changeSchema = z
   });
 export type ShowChange = z.infer<typeof changeSchema>;
 
+const explainSchema = z.object({
+  title: oneLine(MAX_EXPLAIN_TITLE),
+  body: z
+    .string()
+    .min(1)
+    .max(MAX_EXPLAIN_BODY)
+    .refine((body) => !/[\u0000-\u0009\u000b-\u001f\u007f]/.test(body)),
+});
+
+const steps = z.number().int().min(0).max(MAX_STEPS);
+const progressSchema = z
+  .object({ steps_done: steps.nullable(), steps_total: steps.min(1).nullable(), happened: oneLine(MAX_LINE), next: oneLine(MAX_LINE).nullable() })
+  .refine(({ steps_done, steps_total }) => (steps_done === null) === (steps_total === null) && (steps_done === null || steps_total === null || steps_done <= steps_total));
+
 const recordSchema = z.object({
   seq: z.number().int().positive(),
   chat_id: z.string().min(1),
   quest_id: z.string().min(1).nullable(),
   stage: oneLine(MAX_NAME).nullable(),
   goblin: oneLine(MAX_NAME),
-  origin: z.enum(["goblin", "picture", "plan"]),
-  kind: z.enum(["picture", "pair", "diagram", "chart", "change", "route"]),
-  line: oneLine(MAX_LINE),
-  caption: oneLine(MAX_LINE),
+  origin: z.enum(["goblin", "picture", "plan", "progress"]),
+  kind: z.enum(["picture", "pair", "diagram", "chart", "change", "route", "explain", "progress"]),
+  line: oneLine(MAX_CEO_LINE),
+  caption: oneLine(MAX_LINE).nullable(),
   pictures: z.array(pictureSchema).max(MAX_PICTURES),
   widget: widgetSchema,
   change: changeSchema.nullable(),
+  explain: explainSchema.nullish().transform((explain) => explain ?? null),
+  progress: progressSchema.nullish().transform((progress) => progress ?? null),
   in_chat: z.boolean(),
   created_at_ms: z.number().int().nonnegative(),
 });
 type ShowRecord = z.infer<typeof recordSchema>;
+
+export type ShowFigure = { kind: "picture"; picture: ShowPicture } | { kind: "widget"; widget: Widget };
 
 export type ShowPiece =
   | { kind: "picture"; picture: ShowPicture }
   | { kind: "pair"; before: ShowPicture; after: ShowPicture }
   | { kind: "widget"; widget: Widget }
   | { kind: "change"; change: ShowChange }
-  | { kind: "route" };
+  | { kind: "route" }
+  | { kind: "explain"; title: string; body: string; figure: ShowFigure | null }
+  | { kind: "progress"; stepsDone: number | null; stepsTotal: number | null; happened: string; next: string | null };
 
-export type Show = Omit<ShowRecord, "pictures" | "widget" | "change"> & { piece: ShowPiece };
+export type ShowKind = ShowRecord["kind"];
+
+export type Show = Omit<ShowRecord, "pictures" | "widget" | "change" | "explain" | "progress"> & { piece: ShowPiece };
 
 export type ShowsPage = { shows: Show[]; lastSeq: number; isQuiet: boolean };
 
 const CHART_KINDS: readonly Widget["kind"][] = ["bar", "line", "metrics"];
 
-function pieceOf({ kind, pictures, widget, change }: ShowRecord): ShowPiece | null {
+function pieceOf({ kind, origin, caption, pictures, widget, change, explain, progress }: ShowRecord): ShowPiece | null {
   const [first, second] = pictures;
-  const hasOnly = (count: number, hasWidget: boolean, hasChange: boolean) => pictures.length === count && (widget !== null) === hasWidget && (change !== null) === hasChange;
+  const hasOnly = (count: number, hasWidget: boolean, hasChange: boolean) =>
+    pictures.length === count && (widget !== null) === hasWidget && (change !== null) === hasChange && (explain === null) === (kind !== "explain") && (progress === null) === (kind !== "progress");
+  if (caption === null && origin !== "progress") return null;
   switch (kind) {
     case "picture":
       return hasOnly(1, false, false) ? { kind: "picture", picture: first } : null;
@@ -92,6 +120,15 @@ function pieceOf({ kind, pictures, widget, change }: ShowRecord): ShowPiece | nu
       return hasOnly(0, false, true) && change !== null ? { kind: "change", change } : null;
     case "route":
       return hasOnly(0, false, false) ? { kind: "route" } : null;
+    case "explain":
+      if (explain === null) return null;
+      if (hasOnly(0, false, false)) return { kind: "explain", ...explain, figure: null };
+      if (hasOnly(1, false, false)) return { kind: "explain", ...explain, figure: { kind: "picture", picture: first } };
+      return hasOnly(0, true, false) && widget?.kind === "diagram" ? { kind: "explain", ...explain, figure: { kind: "widget", widget } } : null;
+    case "progress":
+      return hasOnly(0, false, false) && progress !== null
+        ? { kind: "progress", stepsDone: progress.steps_done, stepsTotal: progress.steps_total, happened: progress.happened, next: progress.next }
+        : null;
   }
 }
 

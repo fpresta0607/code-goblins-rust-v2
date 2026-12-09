@@ -631,7 +631,7 @@ async fn a_quests_checks_parse_against_the_web_contract_and_name_the_commit_only
     assert_eq!(rule["result"], "failed");
     assert_eq!(
         rule["evidence"]["findings"],
-        json!(["notes.txt: 1 found where 0 are allowed, matching \"BANNED\" byte for byte"])
+        json!(["\"notes.txt\": 1 found where 0 are allowed, matching \"BANNED\" byte for byte"])
     );
 }
 

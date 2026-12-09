@@ -1,10 +1,24 @@
-import type { Show, ShowPicture, ShowsPage } from "../shows-api.ts";
+import type { Show, ShowKind, ShowPicture, ShowsPage } from "../shows-api.ts";
+import type { ComposerMode } from "../ui/composer-mode.ts";
 import type { ChatTurn } from "../workspace-api";
 
 export type ShowFeed = { shows: readonly Show[]; lastSeq: number; isQuiet: boolean };
 export type ShowPlacement = { leading: readonly Show[]; afterTurn: ReadonlyMap<string, readonly Show[]> };
+export type SquareFace =
+  | { kind: "picture"; picture: ShowPicture }
+  | { kind: "progress"; stepsDone: number | null; stepsTotal: number | null; stage: string | null }
+  | { kind: "explain"; title: string };
 
-export const MAX_OPEN_SHOWS = 3;
+const KIND_NOUNS: Readonly<Record<ShowKind, string>> = {
+  picture: "picture",
+  pair: "before and after",
+  diagram: "diagram",
+  chart: "chart",
+  change: "change",
+  route: "route",
+  explain: "explanation",
+  progress: "update",
+};
 
 export function nextShowFeed(previous: ShowFeed | null, page: ShowsPage | null): ShowFeed | null {
   if (page === null) return null;
@@ -17,9 +31,17 @@ export function nextShowFeed(previous: ShowFeed | null, page: ShowsPage | null):
   };
 }
 
-export function chatShows(feed: ShowFeed | null, isAway: boolean): readonly Show[] {
-  if (feed === null || feed.isQuiet || isAway) return [];
+export function areShowsHeld(mode: ComposerMode): boolean {
+  return mode !== "ask";
+}
+
+export function chatShows(feed: ShowFeed | null, isHeld: boolean): readonly Show[] {
+  if (feed === null || feed.isQuiet || isHeld) return [];
   return feed.shows.filter((show) => show.in_chat);
+}
+
+export function goblinShows(feed: ShowFeed | null, chatId: string): readonly Show[] {
+  return (feed?.shows ?? []).filter((show) => show.chat_id === chatId);
 }
 
 export function placeShows(turns: readonly Pick<ChatTurn, "id" | "created_at_ms">[], shows: readonly Show[]): ShowPlacement {
@@ -33,15 +55,35 @@ export function placeShows(turns: readonly Pick<ChatTurn, "id" | "created_at_ms"
   return { leading, afterTurn };
 }
 
-export function isFoldedRun(run: readonly Show[]): boolean {
-  return run.length > MAX_OPEN_SHOWS;
+export function showSubject(show: Show): string {
+  if (show.piece.kind === "explain") return show.piece.title;
+  if (show.caption !== null) return show.caption;
+  if (show.piece.kind === "progress") return show.piece.happened;
+  return KIND_NOUNS[show.kind];
 }
 
-export function latestPictures(shows: readonly Show[]): ReadonlyMap<string, ShowPicture> {
-  const pictures = new Map<string, ShowPicture>();
-  for (const show of [...shows].sort((a, b) => a.seq - b.seq)) {
-    if (show.piece.kind === "picture") pictures.set(show.chat_id, show.piece.picture);
-    if (show.piece.kind === "pair") pictures.set(show.chat_id, show.piece.after);
+export function explainRequest(show: Show, quest: string | null): string {
+  const about = quest ? ` on ${quest}` : "";
+  return `Explain in plain words what ${show.goblin} showed${about}: ${showSubject(show)}`;
+}
+
+function faceOf(show: Show): SquareFace | null {
+  switch (show.piece.kind) {
+    case "picture":
+      return { kind: "picture", picture: show.piece.picture };
+    case "pair":
+      return { kind: "picture", picture: show.piece.after };
+    case "progress":
+      return { kind: "progress", stepsDone: show.piece.stepsDone, stepsTotal: show.piece.stepsTotal, stage: show.stage };
+    case "explain":
+      return { kind: "explain", title: show.piece.title };
+    default:
+      return null;
   }
-  return pictures;
+}
+
+export function latestFaces(shows: readonly Show[]): ReadonlyMap<string, SquareFace | null> {
+  const faces = new Map<string, SquareFace | null>();
+  for (const show of [...shows].sort((a, b) => a.seq - b.seq)) faces.set(show.chat_id, faceOf(show));
+  return faces;
 }

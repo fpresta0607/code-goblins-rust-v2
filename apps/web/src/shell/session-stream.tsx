@@ -6,7 +6,7 @@ import { joinClasses } from "../ui/join-classes";
 import { FoldLine } from "../ui/stream/fold-line";
 import { Stream } from "../ui/stream/stream";
 import type { Chat } from "../workspace-api";
-import { ShowRun } from "./show-run";
+import { ShowView } from "./show-view";
 import { placeShows } from "./shows-model";
 import { StatusLine } from "./status-line";
 import { TurnStream } from "./turn-stream";
@@ -21,12 +21,13 @@ type SessionStreamProps = {
   isCentered?: boolean;
   pointsToCards?: boolean;
   shows?: readonly Show[];
+  onAskAboutShow?: (text: string) => void;
   trailing?: ReactNode;
   onPickChoice?: (option: string) => void;
 };
 
 /** The one stream renderer: the CEO's conversation and every goblin's session. */
-export function SessionStream({ chat, emptyText, isDense = false, isCentered = false, pointsToCards = true, shows = NO_SHOWS, trailing, onPickChoice }: SessionStreamProps) {
+export function SessionStream({ chat, emptyText, isDense = false, isCentered = false, pointsToCards = true, shows = NO_SHOWS, onAskAboutShow, trailing, onPickChoice }: SessionStreamProps) {
   const [windowSize, setWindowSize] = useState(TURN_WINDOW);
   const { visible, earlierCount } = windowTurns(chat.turns, windowSize);
   const placement = useMemo(() => placeShows(chat.turns, shows), [chat.turns, shows]);
@@ -38,13 +39,13 @@ export function SessionStream({ chat, emptyText, isDense = false, isCentered = f
           <Stream isDense={isDense}>
             {earlierCount > 0 && <FoldLine icon="arrow-up" label={`${earlierCount} earlier turns`} onClick={() => setWindowSize((current) => current + TURN_WINDOW)} />}
             {chat.turns.length === 0 && <StatusLine text={emptyText} />}
-            {earlierCount === 0 && placement.leading.length > 0 && <ShowRun shows={placement.leading} />}
+            {earlierCount === 0 && placement.leading.map((show) => <ShowView key={show.seq} show={show} onAsk={onAskAboutShow} />)}
             {visible.map((turn) => {
               const after = placement.afterTurn.get(turn.id);
               return (
                 <Fragment key={turn.id}>
                   <TurnStream chatId={chat.id} turn={turn} pointsToCards={pointsToCards} onPickChoice={onPickChoice} />
-                  {after && <ShowRun shows={after} />}
+                  {after?.map((show) => <ShowView key={show.seq} show={show} onAsk={onAskAboutShow} />)}
                 </Fragment>
               );
             })}

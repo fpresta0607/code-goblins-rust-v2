@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::record::MAX_RECORDS_PER_STRETCH;
+
 pub const MAX_OWNER_WORDS_CHARS: usize = 2000;
 pub const MODE_WORDS: [&str; 2] = ["away", "afk"];
 
@@ -97,6 +99,10 @@ pub enum Refusal {
         "{step} is the owner's alone, and while Away is on or its switch cannot be read Goblins does not do it; the owner turns Away off first"
     )]
     OwnersStep { step: String },
+    #[error(
+        "this stretch of Away already keeps {MAX_RECORDS_PER_STRETCH} decisions and steps left for the owner, the most one stretch keeps; record nothing more until the owner is back"
+    )]
+    StretchFull,
 }
 
 pub fn owner_words(text: &str) -> Result<String, Refusal> {

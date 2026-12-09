@@ -1,9 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { inputFrame, readNotice, TERMINAL_PROTOCOL, terminalSocketUrl, type TerminalClient, type TerminalFrame } from "../terminal-api";
+import { socketUrl } from "../client";
+import { inputFrame, readNotice, TERMINAL_PROTOCOL, type TerminalClient, type TerminalFrame } from "../terminal-api";
 import { errorMessage } from "../use-polled";
+import { useShell } from "./shell-context";
 import { terminalSize, terminalTheme, type Attachment } from "./terminal-model";
 
 type TerminalScreenProps = {
@@ -23,6 +25,11 @@ function readToken(element: Element): (name: string) => string {
 export function TerminalScreen({ client, sessionId, attempt, isObserving, onAttachment, onInputRefused }: TerminalScreenProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const screenRef = useRef<{ terminal: Terminal; fit: FitAddon } | null>(null);
+  const { copyText } = useShell();
+  const copyRef = useRef(copyText);
+  useLayoutEffect(() => {
+    copyRef.current = copyText;
+  });
 
   useEffect(() => {
     const host = hostRef.current;
@@ -47,8 +54,24 @@ export function TerminalScreen({ client, sessionId, attempt, isObserving, onAtta
       terminal.options.theme = terminalTheme(readToken(host));
     });
     themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    let hasSelectedDuringPress = false;
+    const selectionWatch = terminal.onSelectionChange(() => {
+      hasSelectedDuringPress = true;
+    });
+    const release = (event: MouseEvent) => {
+      if (hasSelectedDuringPress && terminal.hasSelection()) void copyRef.current(terminal.getSelection(), { x: event.clientX, y: event.clientY });
+    };
+    const press = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      hasSelectedDuringPress = false;
+      window.addEventListener("mouseup", release, { once: true });
+    };
+    host.addEventListener("pointerdown", press);
     return () => {
       themeWatch.disconnect();
+      selectionWatch.dispose();
+      host.removeEventListener("pointerdown", press);
+      window.removeEventListener("mouseup", release);
       screenRef.current = null;
       terminal.dispose();
     };
@@ -97,7 +120,7 @@ export function TerminalScreen({ client, sessionId, attempt, isObserving, onAtta
       try {
         const ticket = await client.ticket(sessionId, size.cols, size.rows, isObserving);
         if (isDisposed) return;
-        const opened = new WebSocket(terminalSocketUrl(ticket.path, window.location.href), [TERMINAL_PROTOCOL, `ticket.${ticket.ticket}`]);
+        const opened = new WebSocket(socketUrl(ticket.path, window.location.href), [TERMINAL_PROTOCOL, `ticket.${ticket.ticket}`]);
         socket = opened;
         opened.binaryType = "arraybuffer";
         opened.onmessage = (event: MessageEvent<unknown>) => {

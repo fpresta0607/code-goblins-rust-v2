@@ -1,9 +1,9 @@
 import { currentStep } from "../chat-activity.ts";
 import { projectForChat, roleForChat, roleForStage, ROLE_LABEL, sessionActivity, type CrewRole } from "../session-identity.ts";
-import type { ShowPicture } from "../shows-api.ts";
 import type { GoblinState } from "../ui/goblin-art.ts";
 import type { MentionGoblin } from "../ui/goblin-mentions.ts";
 import type { Chat, CeoBinding, Project, TaskRecord } from "../workspace-api";
+import type { SquareFace } from "./shows-model.ts";
 
 export type CrewMember = {
   id: string;
@@ -148,12 +148,12 @@ export function memberForChat(chatId: string, sources: CrewSources): CrewMember 
   return quest ? questMember(quest, sources, stageRole(latestGoblinStep(quest))) : goblinMember(chat, sources);
 }
 
-export type CrewSquare = { member: CrewMember; picture: ShowPicture | null; step: string | null };
+export type CrewSquare = { member: CrewMember; face: SquareFace | null; step: string | null };
 
-export function crewSquares(crew: readonly CrewMember[], chats: readonly Chat[], pictures: ReadonlyMap<string, ShowPicture>): CrewSquare[] {
+export function crewSquares(crew: readonly CrewMember[], chats: readonly Chat[], faces: ReadonlyMap<string, SquareFace | null>): CrewSquare[] {
   return [...crew].reverse().map((member) => {
     const chat = chats.find((candidate) => candidate.id === member.chatId);
-    return { member, picture: (member.chatId && pictures.get(member.chatId)) || null, step: chat ? currentStep(chat) : null };
+    return { member, face: (member.chatId && faces.get(member.chatId)) || null, step: chat ? currentStep(chat) : null };
   });
 }
 

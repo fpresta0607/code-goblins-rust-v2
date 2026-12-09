@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { DictationPhase } from "../dictation";
 import { escapeAction, isSendNowKey } from "./composer-keys";
-import { isModeShortcut, nextMode, type ComposerMode } from "./composer-mode";
+import { isModeShortcut, type ComposerMode } from "./composer-mode";
 import { insertMention, mentionAt, mentionItems, type MentionToken } from "./file-mentions";
 import { GlyphKey } from "./glyph-key";
 import { goblinMentionItems, type MentionGoblin } from "./goblin-mentions";
@@ -37,9 +38,10 @@ type ComposerProps = {
   mention?: ComposerMention;
   history?: readonly string[];
   onDraftChange: (draft: string) => void;
-  onModeChange: (mode: ComposerMode) => void;
+  onModeSwitch?: () => void;
   onAttach?: () => void;
   onDictate?: () => void;
+  dictationPhase?: DictationPhase;
   onSend: () => void;
   onSendNow?: () => void;
   onStop?: () => void;
@@ -47,6 +49,24 @@ type ComposerProps = {
 };
 
 const NO_HISTORY: readonly string[] = [];
+
+const DOCK_EDGES: Readonly<Record<ComposerMode, string>> = {
+  checking: "border-edge",
+  ask: "border-edge",
+  away: "border-waiting",
+  saving: "border-edge",
+  unreadable: "border-danger",
+  unknown: "border-edge",
+};
+
+const HERO_EDGES: Readonly<Record<ComposerMode, string>> = {
+  checking: "border-edge bg-surface",
+  ask: "composer-hero",
+  away: "composer-hero-away",
+  saving: "border-edge bg-surface",
+  unreadable: "border-danger bg-surface",
+  unknown: "border-edge bg-surface",
+};
 
 const hasModifier = (event: KeyboardEvent) => event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
 
@@ -60,9 +80,10 @@ export function Composer({
   mention,
   history = NO_HISTORY,
   onDraftChange,
-  onModeChange,
+  onModeSwitch,
   onAttach,
   onDictate,
+  dictationPhase = "idle",
   onSend,
   onSendNow,
   onStop,
@@ -101,7 +122,18 @@ export function Composer({
   const active = menuItems.at(Math.min(activeIndex, menuItems.length - 1));
   const isHero = variant === "hero";
   const keyKind = sendKeyKind(draft, onStop !== undefined, onSendNow !== undefined);
-  const switchMode = () => onModeChange(nextMode(mode));
+  const isListening = dictationPhase === "starting" || dictationPhase === "listening";
+  const dictate = (isLarge: boolean) => (
+    <IconButton
+      isLarge={isLarge}
+      isStrong
+      icon={isListening ? "stop-circle" : "mic"}
+      label="Dictate"
+      aria-pressed={isListening}
+      disabled={!onDictate || dictationPhase === "transcribing"}
+      onClick={onDictate}
+    />
+  );
 
   const pick = (id: string) => {
     setActiveIndex(0);
@@ -147,7 +179,7 @@ export function Composer({
       event.preventDefault();
     } else if (isModeShortcut(event)) {
       event.preventDefault();
-      switchMode();
+      onModeSwitch?.();
     } else if (isSendNowKey(event) && onSendNow) {
       event.preventDefault();
       onSendNow();
@@ -204,12 +236,12 @@ export function Composer({
     return (
       <div
         data-mode={mode}
-        className={joinClasses("relative flex items-center gap-1 rounded-surface border-2 bg-surface p-2", mode === "away" ? "border-waiting" : "border-edge")}
+        className={joinClasses("relative flex items-center gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}
       >
         {menuPanel}
         <IconButton isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
         {field}
-        <IconButton isStrong icon="mic" label="Dictate" disabled={!onDictate} onClick={onDictate} />
+        {dictate(false)}
         {keyKind === "now" ? (
           <GlyphKey data-feature="send-now" glyph="now" label={SEND_KEY_LABELS.now} onClick={onSendNow} />
         ) : (
@@ -225,19 +257,22 @@ export function Composer({
       data-mode={mode}
       className={joinClasses(
         "relative grid w-composer max-w-full gap-2 rounded-surface border-2 px-4 pt-4 pb-3",
-        mode === "away" ? "composer-hero-away" : "composer-hero",
+        HERO_EDGES[mode],
       )}
     >
       {menuPanel}
       {field}
-      <div className="flex items-center gap-2">
-        <IconButton isLarge isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
-        <ModeButton isLarge mode={mode} onClick={switchMode} />
-        <span className="flex-1" />
-        <IconButton isLarge isStrong icon="mic" label="Dictate" disabled={!onDictate} onClick={onDictate} />
-        <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
-          {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
-        </Keycap>
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2">
+          <IconButton isLarge isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
+          <ModeButton isLarge mode={mode} onClick={onModeSwitch} />
+        </span>
+        <span className="flex flex-none items-center gap-2">
+          {dictate(true)}
+          <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
+            {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
+          </Keycap>
+        </span>
       </div>
     </div>
   );

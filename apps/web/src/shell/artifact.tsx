@@ -1,5 +1,5 @@
 import { toWords } from "../stream-items";
-import { FlowDiagram } from "../ui/cards/flow-diagram";
+import { FlowDiagram } from "../ui/stream/flow-diagram";
 import { BarList } from "../ui/stream/bar-list";
 import { DiffBlock } from "../ui/stream/diff-block";
 import { PlanCard } from "../ui/stream/plan-card";

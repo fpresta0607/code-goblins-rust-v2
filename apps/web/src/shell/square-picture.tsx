@@ -16,8 +16,8 @@ export function SquarePicture({ picture, alt, fallback }: SquarePictureProps) {
   const isSeen = useSeen(frameRef);
   const shown = usePicture(isSeen ? (signal) => showsClient.picture(picture.sha256, signal) : null, picture.sha256);
   return (
-    <span ref={frameRef} className="grid size-full place-items-center">
-      {shown.status === "ready" ? <img src={shown.data.url} alt={alt} draggable={false} className="size-full object-cover object-top" /> : fallback}
+    <span ref={frameRef} className="grid size-full place-items-center p-1">
+      {shown.status === "ready" ? <img src={shown.data.url} alt={alt} draggable={false} className="size-full rounded-control object-cover object-top" /> : fallback}
     </span>
   );
 }

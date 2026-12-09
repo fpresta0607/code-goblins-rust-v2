@@ -6,6 +6,7 @@ import {
   createClient,
   parseOverview,
   parseSessions,
+  socketUrl,
   statusLabel,
 } from "./client.ts";
 
@@ -88,3 +89,14 @@ test("validation failures remain readable and a missing bootstrap never sends a 
     globalThis.fetch = original;
   }
 });
+
+const SOCKET_CASES: readonly (readonly [string, string])[] = [
+  ["http://127.0.0.1:49000/#legacy", "ws://127.0.0.1:49000/v2/sessions/terminal-1/terminal/ws"],
+  ["https://goblins.example/", "wss://goblins.example/v2/sessions/terminal-1/terminal/ws"],
+];
+
+for (const [page, expected] of SOCKET_CASES) {
+  test(`the socket for a page at ${page} is ${expected}`, () => {
+    assert.equal(socketUrl("/v2/sessions/terminal-1/terminal/ws", page), expected);
+  });
+}

@@ -196,12 +196,19 @@ The rules are read at the task's base commit and checked only over the files cha
 A rules file at the base that cannot be read or parsed fails the check with a finding, for a repair or the owner to deal with.
 A rule's `text` is matched byte for byte, so a `\n` in a rule never matches a carriage return and line feed pair.
 A changed file over 8 MiB (8388608 bytes) is not read, and fails every rule that would read it with a finding that names the file and the limit.
+One check reads at most 64 MiB (67108864 bytes) of changed files in all, and a file past that total fails the same way.
 A nested Git repository in the worktree fails the check with a finding that names its folder; remove the folder or its `.git`.
 Git-ignored files are not checked, because delivery stages with `git add --all`, which never includes them.
+The engine's status and diff ignore submodules, so it never runs Git inside a folder an agent could replace with its own repository.
 A risk path, feature path or claim written as a bare folder covers the files under it.
+In a path pattern, `*` and `?` stay within one folder name and `**` crosses folders only as a whole segment; a pattern holds at most four `**` segments and eight other wildcards.
+Rule matching runs off the engine's request workers with a bound on its work, and a check that reaches the bound fails with a finding instead of running on.
+Findings print paths, names and rule text quoted and escaped, cut at 200 characters.
 A task may lower a count, add a rule or add a path to a feature in its own edit of the file; raising a count, removing or changing a rule, adding an exception, releasing a fixed file, or removing a risk path, a feature or a feature's path fails until the owner records a decision with `POST /v2/projects/{id}/rules/decisions` and `{"sha256": "<digest named by the failed check>"}`.
 A fixed file changes only under such a decision for that file.
-The digest covers whether the subject is the rules file or a fixed file, its path, its blob at the base, whether it is present or deleted, and its new content, so a decision never approves another file, a deletion, or the same edit against another base.
+The failed check carries each digest the owner would approve in `evidence.decisions_needed`, as `{kind, path, sha256}` with `kind` either `rules_file` or `fixed_file`, so a screen reads it from that field and never from a finding's text.
+The digest covers whether the subject is the rules file or a fixed file, its path, its blob at the base, whether it is deleted or present with which file mode, and its new content, so a decision never approves another file, a deletion, a mode change, or the same edit against another base.
+An owner's decision stands for the project, so the same base and content is approved for any quest.
 That route takes the owner's instance token like every other owner route, and no agent bridge tool reaches it.
 Until the owner session lands, an owner decision is only as strong as the instance token.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
@@ -383,6 +390,11 @@ Use `systemctl --user show <unit-name> --property=MainPID --property=ControlGrou
 System logout or host/guest shutdown can still stop jobs; enable user lingering only if your operating policy permits running after logout. A Linux user service does not itself keep an outer WSL VM or Mac VM running indefinitely.
 
 These are installation instructions and a template; the build does not install services or change your login configuration. This service ownership has been checked against source, not exercised with a live Herdr binary in this build environment. For the underlying behavior, see the [pinned Herdr startup path](https://github.com/herdrdev/herdr-core/blob/23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46/crates/herdr-core/src/client.rs), [systemd adapter](https://github.com/herdrdev/herdr-core/blob/23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46/crates/herdr-core/src/platform/systemd.rs), and [systemd process cleanup documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
+
+## What Away mode cannot check
+
+Whether an answer or an approved plan deletes data is declared by the CEO when it decides while Away is on, and the engine cannot check that declaration.
+Any newest owner message in the CEO's conversation that contains the word away or afk lets the CEO turn Away on, so the judgment that the owner asked for it stays with the CEO.
 
 ## Recovery and diagnosis
 

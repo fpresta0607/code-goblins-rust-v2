@@ -31,10 +31,12 @@ export function StreamPicture({ widget, projectId }: StreamPictureProps) {
     return <StreamNote icon="image" text={widget.title} detail={picture.status === "error" ? picture.message : widget.path} />;
   }
   return (
-    <div ref={frameRef} data-feature="stream-picture">
+    <div ref={frameRef} data-feature="stream-picture" data-picture>
       <Picture caption={widget.title} onOpen={() => tiles.open({ kind: "files", projectId, path: widget.path })}>
         {picture.status === "ready" ? (
-          <img src={picture.data.url} alt={widget.title} width={picture.data.width} height={picture.data.height} draggable={false} className="block h-auto max-w-full rounded-control" />
+          <span className="block rounded-surface bg-sunk p-2 ring-1 ring-divider">
+            <img src={picture.data.url} alt={widget.title} width={picture.data.width} height={picture.data.height} draggable={false} className="block h-auto max-w-full rounded-control" />
+          </span>
         ) : (
           <span aria-hidden="true" className="block aspect-video w-full rounded-control bg-tint" />
         )}

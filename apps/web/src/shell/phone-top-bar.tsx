@@ -13,8 +13,7 @@ type PhoneTopBarProps = {
 
 /** The phone's one bar: where you are, the Command Center with its count, and the new-tile plus. */
 export function PhoneTopBar({ lead, name, detail, onBack }: PhoneTopBarProps) {
-  const { decisions, openCommandCenter, tiles } = useShell();
-  const waitingCount = decisions.queue.length;
+  const { waitingCount, openCommandCenter, tiles } = useShell();
   return (
     <header className="flex flex-none items-center gap-2 bg-sunk p-2">
       {onBack ? <IconButton isStrong icon="back" label="Back" onClick={onBack} /> : <img src={appIcon} alt="" className="mx-1 size-8 flex-none" />}

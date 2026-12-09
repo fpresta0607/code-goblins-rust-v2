@@ -1,4 +1,4 @@
-import { FLOW_NODE_HEIGHT, FLOW_WIDTH, type FlowNode } from "../ui/cards/flow-node.ts";
+import { FLOW_NODE_HEIGHT, FLOW_WIDTH, type FlowNode } from "../ui/stream/flow-node.ts";
 import type { Widget } from "../visual-schema.ts";
 
 type DiagramWidget = Extract<Widget, { kind: "diagram" }>;

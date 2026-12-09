@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DIAGRAM_WIDTH, diagramFlow } from "./diagram-flow.ts";
-import { FLOW_NODE_HEIGHT } from "../ui/cards/flow-node.ts";
+import { FLOW_NODE_HEIGHT } from "../ui/stream/flow-node.ts";
 import type { Widget } from "../visual-schema.ts";
 
 type Diagram = Extract<Widget, { kind: "diagram" }>;

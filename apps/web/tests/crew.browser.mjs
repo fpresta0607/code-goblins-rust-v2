@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { crewColumns } from "../src/ui/crew-grid-layout.ts";
-import { addShowsWork, WAITING_CREW } from "./feature-driver.mjs";
+import { addShowsWork, RETRY_EXPLAIN, WAITING_CREW } from "./feature-driver.mjs";
 import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
@@ -36,12 +36,15 @@ const grid = tile.getByRole("group", { name: "Crew", exact: true });
 const squares = grid.locator("[data-square]");
 const square = (index) => grid.locator(`[data-square="${index}"]`);
 const setTheme = (theme) => page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
-const settle = () =>
-  page.evaluate(async () => {
+const settle = async () => {
+  await page.waitForFunction(() => ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^Loading\b/.test(line.textContent.trim())));
+  await page.evaluate(async () => {
     await document.fonts.ready;
     await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
     await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   });
+  await page.waitForFunction(() => [...document.images].every((image) => image.complete));
+};
 const boxes = () => squares.evaluateAll((elements) => elements.map((element) => ({ label: element.getAttribute("aria-label"), x: Math.round(element.getBoundingClientRect().x), y: Math.round(element.getBoundingClientRect().y) })));
 const rowLengths = (placed) => Object.values(Object.groupBy(placed, (box) => box.y)).map((row) => row.length);
 const gridWidth = () => grid.evaluate((element) => element.clientWidth);
@@ -56,7 +59,6 @@ function outsideViewport() {
 const checkDesign = async (label) => {
   await page.mouse.move(0, 0);
   await settle();
-  await page.waitForFunction(() => [...document.images].every((image) => image.complete));
   const found = await page.evaluate(inspectUi);
   for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${label}: ${rule}`);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${label}: no sideways scroll`);
@@ -95,10 +97,17 @@ try {
   await expect(square(0).getByRole("img", { name: "working", exact: true })).toBeVisible();
   await expect(square(3).getByRole("img", { name: "waiting", exact: true })).toBeVisible();
 
-  await expect(square(4).getByRole("img", { name: crew[4].quest, exact: true })).toBeVisible();
-  assert.equal(await square(4).locator("img[src^='blob:']").getAttribute("draggable"), "false", "a square's picture cannot be dragged");
-  await expect(square(3).locator("img[src^='blob:']")).toHaveCount(0);
-  await expect(square(3).locator("picture img")).toHaveCount(1);
+  await expect(square(7).getByRole("img", { name: crew[7].quest, exact: true })).toBeVisible();
+  assert.equal(await square(7).locator("img[src^='blob:']").getAttribute("draggable"), "false", "a square's picture cannot be dragged");
+  await expect(square(0)).toContainText("What a session refresh is");
+  await expect(square(4)).toContainText(RETRY_EXPLAIN.title);
+  await expect(square(6).getByRole("img", { name: "1 of 5 steps done", exact: true })).toBeVisible();
+  await expect(square(13).getByRole("img", { name: "2 of 5 steps done", exact: true })).toBeVisible();
+  for (const index of [1, 5]) await expect(square(index).getByText("Review", { exact: true })).toHaveCount(1);
+  for (const index of [2, 3]) {
+    await expect(square(index).locator("img[src^='blob:']"), "a goblin whose latest show is a widget or none wears its portrait").toHaveCount(0);
+    await expect(square(index).locator("picture img")).toHaveCount(1);
+  }
 
   const frames = await squares.evaluateAll((elements) => elements.map((element) => Math.round(element.firstElementChild.getBoundingClientRect().width)));
   assert.equal(new Set(frames).size, 1, `every square's picture or portrait sits in the same frame: ${frames.join(" ")}`);
@@ -196,7 +205,7 @@ try {
   assert.deepEqual(fixture.requests, [], "the Crew tile reads and never writes");
   assert.deepEqual(errors, []);
   console.log(
-    "Crew browser check passed against the fixture controller: the launcher's goblin tool opens one tile with twenty goblins as squares, oldest first, each with its picture or portrait, quest, name, state mark and reported step, rows filled to the tile's width and two a row on a phone, no square moving when one finishes or another joins, no dragging, arrow keys, Home, End and Enter, a square opening its goblin, the six tile limit kept, reduced motion, both themes at desktop and phone width.",
+    "Crew browser check passed against the fixture controller: the launcher's goblin tool opens one tile with twenty goblins as squares, oldest first, each with its latest picture, progress meter or explanation title, else its portrait, quest, name, state mark and reported step, rows filled to the tile's width and two a row on a phone, no square moving when one finishes or another joins, no dragging, arrow keys, Home, End and Enter, a square opening its goblin, the six tile limit kept, reduced motion, both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {

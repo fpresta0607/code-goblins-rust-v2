@@ -42,8 +42,8 @@ export const IDEAS = [
     id: "away",
     icon: "moon",
     name: "Away",
-    detail: "the mode for when you step out",
-    text: "Turn on Away when you step out. Shift Tab switches between Away and Ask first.",
+    detail: "the CEO decides while you are out",
+    text: "Turn on Away when you step out, and the CEO decides what it may without asking you. When you turn it off, its report lists each decision, and you can change any of them.",
     press: "Turn on",
   },
 ] as const satisfies readonly Idea[];
@@ -80,4 +80,16 @@ export const HELP_KEYS: readonly HelpKey[] = [
   { keys: ["Esc"], label: "Stop a goblin" },
   { keys: ["Up"], label: "Earlier messages" },
   { keys: ["@"], label: "Mention goblins or files" },
+  { keys: ["Ctrl", "Shift", "Space"], label: "Hold to dictate" },
+  { keys: ["F8"], label: "Leave a page you drive" },
 ];
+
+export const PLAN_REVIEW = {
+  intro: (proposer: string) => `The ${proposer} gets them all at once when you send`,
+  howToMark: "Select words, a stage or a spot on a picture",
+  howToMarkWithoutPictures: "Select words or a stage",
+  approve: (proposer: string) => `The ${proposer} starts the plan as written`,
+  decline: (proposer: string) => `The ${proposer} drops the plan`,
+  send: (proposer: string) => `The ${proposer} revises the plan and proposes it again`,
+  answeredOnly: (proposer: string) => `Every question has an answer. Send them so the ${proposer} can revise the plan with them`,
+} as const;

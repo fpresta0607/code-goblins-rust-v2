@@ -1,7 +1,7 @@
-import checkoutAfter from "../assets/shows/checkout-after.png";
-import retryMap from "../assets/shows/checkout-retry-map.png";
-import exportDashboard from "../assets/shows/export-dashboard.jpg";
+import checkoutAfter from "../assets/shows/checkout-after.jpg";
+import checkoutBefore from "../assets/shows/checkout-before.png";
 import loginMockup from "../assets/shows/login-mockup.png";
+import { CrewFace } from "../ui/crew-face";
 import { Goblin } from "../ui/goblin";
 import type { GoblinState } from "../ui/goblin-art";
 import { CrewGrid, type CrewGridSquare } from "../ui/crew-grid";
@@ -28,14 +28,21 @@ const ROLES = [
 ];
 const STATES: readonly GoblinState[] = ["working", "working", "waiting", "working", "thinking", "done", "working", "waiting"];
 const STEPS = ["Running cargo test login", "Reading src/auth/session.rs", "Comparing the checkout screenshots", "Writing the retry queue", null];
-const PICTURES = [loginMockup, checkoutAfter, retryMap, exportDashboard];
+const PICTURES = [loginMockup, checkoutAfter, checkoutBefore];
+const EXPLAINED = ["Why the retry table must survive a restart", "What a session refresh is"];
+
+function faceOf(index: number, title: string) {
+  if (index % 4 === 0) return <img src={PICTURES[(index / 4) % PICTURES.length]} alt={title} draggable={false} className="size-full rounded-control object-cover object-top p-1" />;
+  if (index % 4 === 1) return <CrewFace face={{ kind: "progress", stepsDone: (index % 5) + 1, stepsTotal: 6, stage: "Build" }} />;
+  if (index % 8 === 2) return <CrewFace face={{ kind: "explain", title: EXPLAINED[index % 2] }} />;
+  return null;
+}
 
 function crewSquares(count: number): CrewGridSquare[] {
   return Array.from({ length: count }, (_, index) => {
     const { persona, role } = ROLES[index % ROLES.length];
     const state = STATES[index % STATES.length];
     const title = QUESTS[index % QUESTS.length];
-    const picture = index % 3 === 0 ? PICTURES[(index / 3) % PICTURES.length] : null;
     return {
       id: `goblin-${index}`,
       persona,
@@ -44,7 +51,7 @@ function crewSquares(count: number): CrewGridSquare[] {
       goblinName: NAMES[index],
       step: state === "working" || state === "thinking" ? STEPS[index % STEPS.length] : null,
       label: `${title}, ${NAMES[index]}, ${role}, atlas`,
-      picture: picture && <img src={picture} alt={title} draggable={false} className="size-full object-cover object-top" />,
+      face: faceOf(index, title),
       onOpen: noop,
     };
   });

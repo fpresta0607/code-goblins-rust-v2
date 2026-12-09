@@ -80,7 +80,7 @@ export function TileSection() {
           <div className="w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
             <Tile lead={<Icon name="inbox" />} name="Command Center" onNewTile={noop} onClose={noop} footer={
                 <div className="px-4 pb-4">
-                  <Composer variant="dock" mode="ask" draft="" placeholder="Message Pip" canSend={false} onDraftChange={noop} onModeChange={noop} onSend={noop} />
+                  <Composer variant="dock" mode="ask" draft="" placeholder="Message Pip" canSend={false} onDraftChange={noop} onSend={noop} />
                 </div>
               }>
               <CommandCenterPanel isWaiting={false}>
