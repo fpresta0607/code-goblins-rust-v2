@@ -188,7 +188,8 @@ Closing the terminal tile only detaches; it does not end the provider. A missing
 
 A task creates an isolated managed worktree and runs Plan, Implement, deterministic Verify, bounded Repair when needed, and an independent Review. The reviewer gets a separate conversation.
 Reaching `ready` requires fresh deterministic evidence, the project's rules passing on the verified content and an approved structured review; it does not commit, push, merge, or deploy.
-After the review approves, the task runs the further stages its checking tier requires, each in a new read-only conversation from the reviewer's template, in this order: a product test for Deep and Critical, then a security review and an adversarial test for Critical.
+A task whose reviewer runs on the same harness, executable, agent arguments and model as its implementer is refused when it is created.
+After the review approves, the task runs the further stages its checking tier requires, each in a new read-only conversation from the reviewer's template, except the adversarial test, which runs on the dispatch policy's escalation lane when the reviewer is chosen automatically, in this order: a product test for Deep and Critical, then a security review and an adversarial test for Critical.
 Each of them ends in the same JSON verdict as the review and is bound to the same fresh gate receipt; a stage that requests changes sends its findings to a repair, and every stage runs again after the repair's verification.
 The product test receives no diff and is told to use the product without reading the code; it passes only when its verdict carries `attachments`, each `{name, text}` with the exact output it saw, and the check keeps each attachment's name and the SHA-256 of its text.
 An approved product test without attachments counts as not run and stops the task for inspection.
@@ -295,7 +296,7 @@ goblins task list
 goblins task status fix-parser
 ```
 
-Using the same provider for worker and reviewer still uses separate conversations. Choose another eligible profile for cross-provider review. The coordinator enables restricted review switches: Codex uses native read-only execution; Claude and Pi require the Linux read-only filesystem profile. They need provider versions that implement the configured switches. A Mac-only installation can use native Codex review or a Linux environment for the required Bubblewrap profiles; Goblins does not pretend that macOS provides Bubblewrap.
+Using the same provider for worker and reviewer still uses separate conversations, but the reviewer must differ from the implementer in harness, executable, agent arguments or model. Choose another eligible profile for cross-provider review. The coordinator enables restricted review switches: Codex uses native read-only execution; Claude and Pi require the Linux read-only filesystem profile. They need provider versions that implement the configured switches. A Mac-only installation can use native Codex review or a Linux environment for the required Bubblewrap profiles; Goblins does not pretend that macOS provides Bubblewrap.
 
 The task status identifies its managed worktree, its separately registered worktree project ID, each stage, repair counts, the final gate, and any uncertainty.
 It also carries `checking`, the tier with its reasons and every later raise, and, before the first stage starts, `next_stage`. While the current stage waits for capacity, `waiting_reason` repeats what admission recorded for its queued session. Use that worktree project ID for inspection, commit, gates, and publication. Your source project remains the source of the task's integration authorization.

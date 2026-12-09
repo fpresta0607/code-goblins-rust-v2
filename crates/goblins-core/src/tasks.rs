@@ -105,6 +105,8 @@ pub struct CreateTask {
     pub implementer: Option<ChatCreateRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repairer: Option<ChatCreateRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adversary: Option<ChatCreateRequest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<FrozenSkill>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -609,6 +611,7 @@ impl TaskService {
             .into_iter()
             .chain(request.implementer.iter_mut())
             .chain(request.repairer.iter_mut())
+            .chain(request.adversary.iter_mut())
         {
             ensure!(
                 profile.cwd.canonicalize()? == project.cwd,
@@ -625,11 +628,31 @@ impl TaskService {
                 bridge.command = executable_path(&bridge.command, &project.cwd)?;
             }
         }
+        let implementer = request.implementer.as_ref().unwrap_or(&request.worker);
         ensure!(
-            request.reviewer.options.claude_mcp_config.is_none(),
-            "independent review cannot inherit an unmanaged MCP configuration"
+            (
+                request.reviewer.kind,
+                &request.reviewer.executable,
+                &request.reviewer.options.acp_arguments,
+                &request.reviewer.model
+            ) != (
+                implementer.kind,
+                &implementer.executable,
+                &implementer.options.acp_arguments,
+                &implementer.model
+            ),
+            "the reviewer must run on a different harness or model than the implementer"
         );
-        restrict_review(&mut request.reviewer);
+        for reviewer in [&mut request.reviewer]
+            .into_iter()
+            .chain(request.adversary.iter_mut())
+        {
+            ensure!(
+                reviewer.options.claude_mcp_config.is_none(),
+                "independent review cannot inherit an unmanaged MCP configuration"
+            );
+            restrict_review(reviewer);
+        }
         ensure!(
             !request.gate.argv.is_empty(),
             "a deterministic verification command is required"
@@ -1693,22 +1716,7 @@ impl TaskService {
         );
         let id = stage_id(task, kind);
         let is_review = kind.is_review();
-        let mut request = match kind {
-            _ if is_review => task.spec.reviewer.clone(),
-            TaskStepKind::Implement => task
-                .spec
-                .implementer
-                .as_ref()
-                .unwrap_or(&task.spec.worker)
-                .clone(),
-            TaskStepKind::Repair => task
-                .spec
-                .repairer
-                .as_ref()
-                .unwrap_or(&task.spec.worker)
-                .clone(),
-            _ => task.spec.worker.clone(),
-        };
+        let mut request = stage_template(&task.spec, kind).clone();
         let source_chat = request.id.clone();
         request.id = id.clone();
         request.title = Some(format!(
@@ -2612,6 +2620,16 @@ fn session_context(chat: &ChatRecord) -> Option<SessionContext> {
         })
 }
 
+fn stage_template(spec: &CreateTask, kind: TaskStepKind) -> &ChatCreateRequest {
+    match kind {
+        TaskStepKind::AdversarialTest => spec.adversary.as_ref().unwrap_or(&spec.reviewer),
+        _ if kind.is_review() => &spec.reviewer,
+        TaskStepKind::Implement => spec.implementer.as_ref().unwrap_or(&spec.worker),
+        TaskStepKind::Repair => spec.repairer.as_ref().unwrap_or(&spec.worker),
+        _ => &spec.worker,
+    }
+}
+
 fn sql_states(states: &[TaskState]) -> Result<String> {
     let mut names = Vec::new();
     for state in states {
@@ -2622,4 +2640,70 @@ fn sql_states(states: &[TaskState]) -> Result<String> {
         ));
     }
     Ok(names.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template(id: &str) -> ChatCreateRequest {
+        ChatCreateRequest {
+            id: id.into(),
+            title: None,
+            kind: HarnessKind::Codex,
+            executable: "/bin/true".into(),
+            cwd: "/".into(),
+            model: Some(id.into()),
+            resources: Default::default(),
+            priority: 0,
+            environment: Default::default(),
+            options: Default::default(),
+        }
+    }
+
+    #[test]
+    fn each_stage_runs_on_its_own_template_and_the_adversary_on_the_escalation_one() {
+        let mut spec = CreateTask {
+            id: "task".into(),
+            project_id: "project".into(),
+            title: "Task".into(),
+            instruction: "Do it.".into(),
+            base: default_base(),
+            worker: template("worker"),
+            reviewer: template("reviewer"),
+            implementer: Some(template("implementer")),
+            repairer: Some(template("repairer")),
+            adversary: Some(template("adversary")),
+            skills: Vec::new(),
+            routing: BTreeMap::new(),
+            gate: RunGate {
+                id: "verify".into(),
+                argv: vec!["/bin/true".into()],
+                resources: Default::default(),
+                priority: 0,
+                environment_digest: "digest".into(),
+            },
+            repair_budget: RepairBudget::default(),
+            tiering: TierRequest::default(),
+        };
+        let cases = [
+            (TaskStepKind::Plan, "worker"),
+            (TaskStepKind::Implement, "implementer"),
+            (TaskStepKind::Repair, "repairer"),
+            (TaskStepKind::Review, "reviewer"),
+            (TaskStepKind::ProductTest, "reviewer"),
+            (TaskStepKind::SecurityReview, "reviewer"),
+            (TaskStepKind::AdversarialTest, "adversary"),
+        ];
+        for (kind, id) in cases {
+            assert_eq!(stage_template(&spec, kind).id, id, "{kind:?}");
+        }
+
+        spec.adversary = None;
+
+        assert_eq!(
+            stage_template(&spec, TaskStepKind::AdversarialTest).id,
+            "reviewer"
+        );
+    }
 }

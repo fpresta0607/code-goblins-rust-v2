@@ -238,6 +238,10 @@ fn agent() -> Value {
     json!({"selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()})
 }
 
+fn review_agent() -> Value {
+    json!({"selection":{"mode":"explicit","profile_id":"fixture-review"},"resources":small_resources()})
+}
+
 fn git(project: &Path, args: &[&str]) {
     let output = Command::new("git")
         .arg("-C")
@@ -346,11 +350,12 @@ impl Fixture {
             .await;
         let catalog = fixture.call("GET", "/v2/catalog", None).await.1;
         let profile = json!({"id":"fixture","label":"Fixture","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","review","mcp_tools"]});
+        let review_profile = json!({"id":"fixture-review","label":"Fixture review","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/cat","capabilities":["structured_chat","streaming","resume","review","mcp_tools"]});
         fixture
             .ok(
                 "POST",
                 "/v2/catalog",
-                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile,review_profile]}}),
             )
             .await;
         fixture
@@ -510,7 +515,7 @@ impl Fixture {
             "POST",
             "/v2/tasks",
             json!({"id":id,"project_id":"project","title":"Check the notes","instruction":instruction,
-                "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()}}),
+                "worker":agent(),"reviewer":review_agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()}}),
         )
         .await["task"]
             .clone()
@@ -532,7 +537,7 @@ impl Fixture {
             "POST",
             "/v2/tasks",
             json!({"id":"sign-in","project_id":"project","title":"Fix the sign-in","instruction":"Fix the sign-in check.",
-                "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},
+                "worker":agent(),"reviewer":review_agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},
                 "touches":["src/auth/login.rs"]}),
         )
         .await;
@@ -682,7 +687,7 @@ async fn a_deep_quests_product_test_parses_against_the_web_contract() {
         "POST",
         "/v2/tasks",
         json!({"id":"deep","project_id":"project","title":"Check the notes","instruction":"Check the notes and change nothing.",
-            "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},"tier_floor":"deep"}),
+            "worker":agent(),"reviewer":review_agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},"tier_floor":"deep"}),
     )
     .await;
     f.settle_stage("deep", TaskStepKind::Plan, "Read the notes.")
@@ -1082,7 +1087,7 @@ async fn a_critical_merge_decision_is_refused_to_anyone_but_the_owner() {
 async fn a_planned_node_names_the_kind_of_its_first_stage() {
     let f = Fixture::new().await;
     let template = json!({"project_id":"project","title":"Check the notes","instruction":"Check the notes.",
-        "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()}});
+        "worker":agent(),"reviewer":review_agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()}});
     f.ok(
         "POST",
         "/v2/portfolio/plans",

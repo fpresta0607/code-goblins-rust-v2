@@ -92,6 +92,27 @@ fn routes_on_fresh_model_specific_allowance_and_fails_closed() {
     );
 }
 #[test]
+fn the_adversary_comes_from_the_escalation_lane_and_its_fallbacks() {
+    let p = policy();
+    let both = [
+        candidate("codex", HarnessVendor::Codex, true),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+    let only_claude = [
+        candidate("codex", HarnessVendor::Codex, false),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+
+    let strongest = p.choose(&p.adversary_order(), &both, 400_000, &[]).unwrap();
+    let fallback = p
+        .choose(&p.adversary_order(), &only_claude, 400_000, &[])
+        .unwrap();
+
+    assert_eq!(p.adversary_order(), ["deep", "alternate"]);
+    assert_eq!(strongest.selected, "deep");
+    assert_eq!(fallback.selected, "alternate");
+}
+#[test]
 fn independent_review_excludes_a_writing_model() {
     let p = policy();
     let c = [

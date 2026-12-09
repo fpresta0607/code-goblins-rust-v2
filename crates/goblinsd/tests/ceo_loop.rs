@@ -89,9 +89,10 @@ fn small_resources() -> Value {
 
 fn plan(id: &str) -> Value {
     let agent = json!({"selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()});
+    let reviewer = json!({"selection":{"mode":"explicit","profile_id":"fixture-review"},"resources":small_resources()});
     json!({"id":id,"title":"Proposed work","max_active":1,"nodes":[{"id":"work","task":{
         "project_id":"project","title":"Build the fixture feature","instruction":"Implement the fixture change.",
-        "worker":agent,"reviewer":agent,"gate":{"argv":["/bin/true"],"resources":small_resources()}}}]})
+        "worker":agent,"reviewer":reviewer,"gate":{"argv":["/bin/true"],"resources":small_resources()}}}]})
 }
 
 struct Fixture {
@@ -141,11 +142,12 @@ impl Fixture {
             .await;
         let catalog = fixture.call("GET", "/v2/catalog", None).await.1;
         let profile = json!({"id":"fixture","label":"Fixture","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","review","mcp_tools"]});
+        let review_profile = json!({"id":"fixture-review","label":"Fixture review","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/cat","capabilities":["structured_chat","streaming","resume","review","mcp_tools"]});
         fixture
             .ok(
                 "POST",
                 "/v2/catalog",
-                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile,review_profile]}}),
             )
             .await;
         fixture

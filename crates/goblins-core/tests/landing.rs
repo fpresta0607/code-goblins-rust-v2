@@ -511,9 +511,13 @@ impl Fixture {
                 instruction: "Write the notes file with one line.".into(),
                 base: "HEAD".into(),
                 worker: self.profile_in(&format!("{task_id}-worker"), source),
-                reviewer: self.profile_in(&format!("{task_id}-review"), source),
+                reviewer: ChatCreateRequest {
+                    model: Some("review-model".into()),
+                    ..self.profile_in(&format!("{task_id}-review"), source)
+                },
                 implementer: None,
                 repairer: None,
+                adversary: None,
                 skills: Vec::new(),
                 routing: Default::default(),
                 gate: RunGate {

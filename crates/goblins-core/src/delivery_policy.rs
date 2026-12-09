@@ -511,6 +511,18 @@ impl DispatchPolicy {
         unique(order)
     }
 
+    pub fn adversary_order(&self) -> Vec<String> {
+        let mut order = vec![self.escalation_lane.clone()];
+        order.extend(
+            self.fallbacks
+                .get(&self.escalation_lane)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+        unique(order)
+    }
+
     pub fn role_order(&self, lead: &DispatchChoice, stage: TaskStepKind) -> Vec<String> {
         let configured = self.roles.get(&lead.selected);
         let names = match stage {

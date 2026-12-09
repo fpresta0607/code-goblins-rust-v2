@@ -244,6 +244,7 @@ impl Fixture {
         };
         let mut reviewer = profile.clone();
         reviewer.id = "review-template".into();
+        reviewer.model = Some("fixture-reviewer".into());
         CreateTask {
             id: "task".into(),
             project_id: "source".into(),
@@ -254,6 +255,7 @@ impl Fixture {
             reviewer,
             implementer: None,
             repairer: None,
+            adversary: None,
             skills: Vec::new(),
             routing: Default::default(),
             gate: RunGate {
@@ -479,6 +481,8 @@ impl Fixture {
             profile.executable = agent.clone();
             profile.options.acp_arguments = vec!["task".into()];
         }
+        request.reviewer.model = None;
+        request.reviewer.options.acp_arguments = vec!["task".into(), "review".into()];
         request
     }
     async fn run_stand_in(&self, kind: TaskStepKind) {
@@ -933,6 +937,7 @@ async fn stage_bridges_are_rebound_and_review_cannot_inherit_worker_mutation_too
         ],
     });
     request.reviewer = request.worker.clone();
+    request.reviewer.model = Some("fixture-reviewer".into());
     fixture.tasks.create(request).await.unwrap();
     fixture
         .finish_chat(TaskStepKind::Plan, Some("Plan the isolated work."))
@@ -1370,6 +1375,7 @@ send(id=request['id'], result={'stopReason': 'end_turn'})
         profile.executable = "/usr/bin/python3".into();
         profile.options.acp_arguments = vec!["-c".into(), ADAPTER.into(), profile.id.clone()];
     }
+    request.reviewer.model = None;
     request.gate.argv = vec![
         "/usr/bin/python3".into(),
         "-c".into(),
@@ -3844,4 +3850,31 @@ async fn a_gate_builds_through_a_tool_store() {
 
     assert_eq!(status, "passed", "{printed}");
     assert!(worktree.join("target/debug/tiny").exists(), "{printed}");
+}
+
+#[tokio::test]
+async fn a_reviewer_on_the_implementers_harness_and_model_is_refused_at_creation() {
+    let fixture = Fixture::new().await;
+    let mut same_as_worker = fixture.request();
+    same_as_worker.reviewer.model = same_as_worker.worker.model.clone();
+    let mut same_as_implementer = fixture.request();
+    let mut implementer = same_as_implementer.worker.clone();
+    implementer.model = Some("fixture-reviewer".into());
+    same_as_implementer.implementer = Some(implementer);
+
+    let refusals = [
+        fixture.tasks.create(same_as_worker).await.unwrap_err(),
+        fixture.tasks.create(same_as_implementer).await.unwrap_err(),
+    ];
+    let created = fixture.tasks.create(fixture.request()).await;
+
+    for refusal in refusals {
+        assert!(
+            refusal.to_string().contains(
+                "the reviewer must run on a different harness or model than the implementer"
+            ),
+            "{refusal:#}"
+        );
+    }
+    assert!(created.is_ok(), "{created:?}");
 }
