@@ -1430,6 +1430,39 @@ async fn test_approve_refuses_stale_revision() {
     assert_eq!(approved["plan"]["title"], "Proposed work, split");
 }
 
+#[tokio::test]
+async fn test_approve_and_decline_keep_revision_optional_until_the_web_sends_it() {
+    let f = Fixture::new().await;
+    let approved_proposal = f.propose_questioned().await;
+    let (_, other) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"other-request","plan":questioned_plan("other")}),
+        )
+        .await;
+    let declined_proposal = other["proposal_id"].as_str().unwrap().to_owned();
+
+    let (approved, approval) = f
+        .call(
+            "POST",
+            &format!("/v2/portfolio/proposals/{approved_proposal}/approve"),
+            Some(json!({})),
+        )
+        .await;
+    let (declined, decline) = f
+        .call(
+            "POST",
+            &format!("/v2/portfolio/proposals/{declined_proposal}/decline"),
+            Some(json!({"note":"Not now"})),
+        )
+        .await;
+
+    assert_eq!(approved, StatusCode::OK, "{approval}");
+    assert_eq!(approval["proposal"]["state"], "approved");
+    assert_eq!(declined, StatusCode::OK, "{decline}");
+    assert_eq!(decline["proposal"]["state"], "declined");
+}
+
 fn project_git(f: &Fixture, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .arg("-C")
