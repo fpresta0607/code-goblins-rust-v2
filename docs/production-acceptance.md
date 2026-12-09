@@ -86,6 +86,7 @@ Control of the owner's whole desktop is after 2.0.
 Goblins never bills: each agent is charged by its provider under the account it is signed in with.
 A per-use key such as OpenRouter is used through an agent that accepts any provider, and is never forced into an agent that runs on a subscription.
 A per-use key never runs a model above the owner's price ceiling unless he chose that model himself.
+The decision model is the one call the engine makes to a provider itself: one closed question at a time, with no tools, through the address the catalog records for a provider whose key the owner saved.
 With no saved choice, Goblins picks a low-cost open-weight model under the ceiling, such as the GLM or Qwen families, from the price catalog and never from a model name written into the engine.
 Settings shows the ceiling, the chosen model and each model's price, and qualification and test runs through a per-use key use the cheapest model that supports tools.
 A stage that loops until its checks pass is run by the engine, never by the agent: a frozen goal and check commands, a fresh session for each pass, the engine runs the checks and decides when to stop, and every loop has a pass, token and time limit.
@@ -208,6 +209,8 @@ The owner sees two modes, Ask first and Away, switched with Shift Tab and shown 
 The CEO's harness and model are chosen at setup and changed in Settings; goblins are routed; the composer asks for neither a model nor a project.
 Routing is on after the V1 import without hand-editing a file: every task is classed, and its card shows the lane, the model, the effort, the fallback and the reason.
 The V1 importer carries the JEV decide block; JEV stays optional, is bounded by a daily call cap, and a task routes by the built-in rules when JEV is off or over its cap.
+The decision model is switched on and off in Settings with one press, and by the CEO only on the owner's quoted word; Settings shows its provider and model with their price, its daily cap and today's calls, the projects whose briefs may be sent, and the last decisions with their reasons.
+Only the owner changes the model, the cap, the ceiling and which projects' briefs may be sent, and no project's brief is sent until he grants it.
 A stage's card shows what the stage needs against the model it was routed to.
 
 ### C. Chat and generative UI
