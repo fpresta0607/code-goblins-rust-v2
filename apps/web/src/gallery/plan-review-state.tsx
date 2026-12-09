@@ -33,6 +33,7 @@ export function PlanReviewState({ detail, isServed = true, notes = [], marked, t
           draft: "",
           onDraftChange: noop,
           onAdd: noop,
+          onDictate: null,
           onFocus: noop,
           onShow: noop,
           onEdit: noop,

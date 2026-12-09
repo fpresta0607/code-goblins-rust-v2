@@ -204,6 +204,7 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
             target: pending?.target ?? null,
             draft,
             fieldRef,
+            onDictate: null,
             onDraftChange: (next) => setReview((current) => ({ ...current, draft: next })),
             onAdd: () =>
               setReview((current) =>

@@ -1,5 +1,5 @@
 import type { ReactNode, Ref } from "react";
-import { MAX_PLAN_NOTES, NOTE_MAX_BYTES, type PlanNote } from "../../plan-notes";
+import { MAX_PLAN_NOTES, NOTE_MAX_BYTES, primaryAction, type PlanNote } from "../../plan-notes";
 import { Goblin } from "../goblin";
 import { Keycap } from "../keycap";
 import { TextButton } from "../text-button";
@@ -22,7 +22,7 @@ export type PlanNotesControls = {
   fieldRef?: Ref<HTMLInputElement>;
   onDraftChange: (draft: string) => void;
   onAdd: () => void;
-  onDictate?: () => void;
+  onDictate: (() => void) | null;
   onFocus: (id: number | null) => void;
   onShow: (id: number) => void;
   onEdit: (id: number, text: string) => void;
@@ -46,6 +46,8 @@ type PlanReviewProps = {
 export function PlanReview({ persona, asker, title, document, notes, boundary, isBusy = false, decline, answer, onApprove }: PlanReviewProps) {
   const declineNote = decline?.note ?? null;
   const isEditable = notes.isServed && !answer;
+  const onDictate = notes.onDictate ?? undefined;
+  const isSending = primaryAction(notes.isServed, notes.items.length) === "send";
   return (
     <div className="@container h-full min-h-0 overflow-auto">
       <div className="grid grid-cols-1 @2xl:grid-review @2xl:h-full @2xl:min-h-0">
@@ -80,6 +82,7 @@ export function PlanReview({ persona, asker, title, document, notes, boundary, i
                       onFocusChange={(isFocused) => notes.onFocus(isFocused ? note.id : null)}
                       onEdit={isEditable ? (text) => notes.onEdit(note.id, text) : undefined}
                       onRemove={isEditable ? () => notes.onRemove(note.id) : undefined}
+                      onDictate={onDictate}
                     />
                   ))}
                 </ol>
@@ -121,7 +124,7 @@ export function PlanReview({ persona, asker, title, document, notes, boundary, i
                         maxBytes={NOTE_MAX_BYTES}
                         onDraftChange={notes.onDraftChange}
                         onSubmit={notes.onAdd}
-                        onDictate={notes.onDictate}
+                        onDictate={onDictate}
                       />
                     ) : (
                       <p className="text-sm text-muted">{MAX_PLAN_NOTES} notes at most</p>
@@ -129,7 +132,7 @@ export function PlanReview({ persona, asker, title, document, notes, boundary, i
                 </div>
               )}
               <CardFoot>
-                {notes.isServed && (
+                {isSending && (
                   <TextButton disabled={isBusy} onClick={onApprove}>
                     Approve
                   </TextButton>
@@ -140,8 +143,8 @@ export function PlanReview({ persona, asker, title, document, notes, boundary, i
                   </TextButton>
                 )}
                 <span className="flex-1" />
-                {notes.isServed ? (
-                  <Keycap icon="send" disabled={isBusy || notes.items.length === 0 || boundary !== undefined} onClick={notes.onSend}>
+                {isSending ? (
+                  <Keycap icon="send" disabled={isBusy || boundary !== undefined} onClick={notes.onSend}>
                     Send notes
                   </Keycap>
                 ) : (

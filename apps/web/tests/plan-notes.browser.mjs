@@ -36,6 +36,7 @@ const stage = (title) => card.getByRole("button", { name: new RegExp(`^${title}`
 const picture = card.getByRole("button", { name: "Point on App icon", exact: true });
 const marker = picture.locator("span[aria-hidden='true']");
 const send = notesPanel.getByRole("button", { name: "Send notes", exact: true });
+const keycap = notesPanel.locator("[data-keycap]");
 const revisions = () => requests.filter((request) => request.path.endsWith("/revise"));
 const setTheme = (theme) => page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
 const settle = () =>
@@ -135,8 +136,9 @@ try {
   await picture.waitFor();
   await expect(target).toHaveText("Nothing marked");
   await expect(field, "no note field until something is marked").toHaveCount(0);
-  await expect(send).toBeDisabled();
-  await expect(notesPanel.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
+  await expect(send, "nothing to send, so no Send notes").toHaveCount(0);
+  await expect(keycap, "with no notes, Approve is the one keycap").toHaveText("Approve");
+  await expect(keycap).toBeEnabled();
   await expect(notesPanel.getByRole("button", { name: "Decline", exact: true })).toBeEnabled();
   for (const name of ["Retry failed charges instruction", "Show the retry banner instruction"]) await expect(card.getByRole("textbox", { name, exact: true })).toHaveAttribute("aria-readonly", "true");
   const chargeText = card.getByRole("textbox", { name: "Retry failed charges instruction", exact: true });
@@ -151,6 +153,9 @@ try {
   await expect(stage("Retry failed charges").locator(".bg-waiting\\/30"), "the stage being noted is marked").toHaveCount(1);
   await expect(notesPanel.getByRole("button", { name: "Dictate", exact: true })).toBeVisible();
   await addNote("Retry failed charges", "Run this stage first.");
+  await expect(keycap, "once a note exists, Send notes is the one keycap").toHaveText("Send notes");
+  await expect(send).toBeEnabled();
+  await expect(notesPanel.getByRole("button", { name: "Approve", exact: true }), "Approve steps back to a quiet button").not.toHaveAttribute("data-keycap");
 
   await stage("Show the retry banner").focus();
   await page.keyboard.press("Enter");

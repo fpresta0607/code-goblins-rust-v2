@@ -121,6 +121,10 @@ export function reviseInput(operationId: string, revision: number, notes: readon
 
 export type NotesRefusal = "unserved" | "changed";
 
+export function primaryAction(isServed: boolean, noteCount: number): "send" | "approve" {
+  return isServed && noteCount > 0 ? "send" : "approve";
+}
+
 export const NOTES_BOUNDARY_LINES: Readonly<Record<NotesRefusal, string>> = {
   unserved: "Notes are not reported yet",
   changed: "This plan changed after you opened it",

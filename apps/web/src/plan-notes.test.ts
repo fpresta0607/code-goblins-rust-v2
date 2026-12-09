@@ -12,6 +12,7 @@ import {
   planComponents,
   pointAt,
   pointWords,
+  primaryAction,
   reviseInput,
   reviseInputSchema,
   reviseReplySchema,
@@ -192,5 +193,18 @@ const REFUSALS: readonly (readonly [string, unknown, "unserved" | "changed" | nu
 for (const [name, error, expected] of REFUSALS) {
   test(`${name} refuses notes as ${expected}`, () => {
     assert.equal(notesRefusal(error), expected);
+  });
+}
+
+const PRIMARY: readonly (readonly [string, boolean, number, "send" | "approve"])[] = [
+  ["a plan with no notes yet", true, 0, "approve"],
+  ["a plan with a note", true, 1, "send"],
+  ["an engine that takes no notes", false, 0, "approve"],
+  ["an engine that refused notes already written", false, 2, "approve"],
+];
+
+for (const [name, isServed, count, expected] of PRIMARY) {
+  test(`the one keycap for ${name} is ${expected}`, () => {
+    assert.equal(primaryAction(isServed, count), expected);
   });
 }
