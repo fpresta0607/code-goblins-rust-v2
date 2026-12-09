@@ -460,6 +460,7 @@ impl Application {
 
     pub async fn tick(&self) -> Result<()> {
         let steps = [
+            ("held permissions", self.hold_permissions().await),
             (
                 "chats",
                 self.chats.tick().await.map_err(anyhow::Error::from),
@@ -467,7 +468,7 @@ impl Application {
             ("gates", self.gates.tick().await),
             ("tasks", self.tasks.tick().await),
             ("portfolio", self.dispatch_portfolio().await),
-            ("away", self.hold_for_away().await),
+            ("away", self.away.tick().await.map_err(anyhow::Error::from)),
             (
                 "ceo wake",
                 match self.portfolio.ceo().await {
@@ -484,8 +485,7 @@ impl Application {
         Ok(())
     }
 
-    async fn hold_for_away(&self) -> Result<()> {
-        self.away.tick().await?;
+    async fn hold_permissions(&self) -> Result<()> {
         let held = self.chats.hold_permissions().await?;
         self.away.note_held_permissions(held).await?;
         Ok(())

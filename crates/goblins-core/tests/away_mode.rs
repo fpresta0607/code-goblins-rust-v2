@@ -2,7 +2,7 @@
 
 use goblins_core::{
     away::{
-        Away, NeedsOwner, Record, Requester, SPENT_NOT_REPORTED, Subject, Switch, Switcher,
+        Act, Away, NeedsOwner, Record, Requester, SPENT_NOT_REPORTED, Subject, Switch, Switcher,
         change_path,
     },
     bridge::{AgentToolCall, BridgeScope, BridgeService},
@@ -10,8 +10,9 @@ use goblins_core::{
     controller::{private_dir, write_json},
     gates::{CommitRequest, GateService, MergeRequest, ShipRequest},
     harness::{
-        ChatCreateRequest, ChatService, HarnessKind, HarnessOptions, PermissionKind,
-        PermissionOption, PermissionRequest, SandboxMode, SandboxPolicy, TurnRequest, TurnState,
+        ChatCreateRequest, ChatService, HarnessKind, HarnessOptions, PermissionDecision,
+        PermissionKind, PermissionOption, PermissionRequest, SandboxMode, SandboxPolicy,
+        TurnRequest, TurnState,
     },
     integrations::IntegrationService,
     mcp::McpService,
@@ -70,7 +71,8 @@ const CEO: &str = "ceo";
 const PROJECT: &str = "source";
 const OWNER_WORDS: &str = "I'm stepping away, turn Away on";
 const OWNER: Requester = Requester::OwnerApi;
-const NOT_THE_OWNERS_MESSAGE: &str = "not the whole of a message the owner sent";
+const NOT_THE_OWNERS_MESSAGE: &str = "not the whole of the owner's newest message";
+const NOT_AN_ASK_FOR_AWAY: &str = "names the mode with the word away or afk";
 
 struct Fixture {
     root: TempDir,
@@ -386,6 +388,15 @@ impl Fixture {
             .await
     }
 
+    async fn ceo_switches(&self, on: bool, words: &str) -> anyhow::Result<Value> {
+        self.tool(
+            &self.ceo_scope(),
+            "goblins_away_switch",
+            json!({"on":on,"owner_words":words}),
+        )
+        .await
+    }
+
     async fn ceo(&self, name: &str, arguments: Value) -> Value {
         self.tool(&self.ceo_scope(), name, arguments).await.unwrap()
     }
@@ -535,7 +546,7 @@ async fn the_ceo_switches_away_only_at_a_whole_message_the_owner_sent_and_only_o
     assert_eq!(off_after_refusals, Switch::Off);
     assert_eq!(
         on["away"]["stretch"]["turned_on_by"],
-        json!({"by":"ceo_at_owners_message","chat_id":CEO,"turn_id":"owner-1","owner_words":OWNER_WORDS})
+        json!({"by":"ceo_at_owners_message","chat_id":CEO,"turn_id":"owner-1","owner_words":OWNER_WORDS,"mode_word":"away"})
     );
     assert_eq!(on_again["away"], on["away"]);
     assert_eq!(off["away"], json!({"state":"off"}));
@@ -552,7 +563,72 @@ async fn the_ceo_switches_away_only_at_a_whole_message_the_owner_sent_and_only_o
         Switcher::CeoAtOwnersMessage {
             chat_id: CEO.into(),
             turn_id: "owner-3".into(),
-            owner_words: "I'm back, turn Away off".into()
+            owner_words: "I'm back, turn Away off".into(),
+            mode_word: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn only_the_owners_newest_message_naming_the_mode_turns_away_on_and_any_newest_turns_it_off()
+{
+    let f = Fixture::new().await;
+    f.owner_says("owner-1", "yes").await;
+    let yes = f.ceo_switches(true, "yes").await;
+    f.owner_says("owner-2", "Somewhere faraway").await;
+    let faraway = f.ceo_switches(true, "Somewhere faraway").await;
+    f.owner_says("owner-3", "Go AFK for the night").await;
+    f.owner_says("owner-4", "Thanks").await;
+    let older = f.ceo_switches(true, "Go AFK for the night").await;
+    f.owner_says("owner-5", "I'm heading out, go afk").await;
+    let on = f
+        .ceo_switches(true, "I'm heading out, go afk")
+        .await
+        .unwrap();
+    f.owner_says("owner-6", "yes").await;
+    let off = f.ceo_switches(false, "yes").await.unwrap();
+    let again = [
+        f.ceo_switches(true, "I'm heading out, go afk").await,
+        f.ceo_switches(true, "yes").await,
+    ];
+
+    assert!(yes.unwrap_err().to_string().contains(NOT_AN_ASK_FOR_AWAY));
+    assert!(
+        faraway
+            .unwrap_err()
+            .to_string()
+            .contains(NOT_AN_ASK_FOR_AWAY)
+    );
+    assert!(
+        older
+            .unwrap_err()
+            .to_string()
+            .contains(NOT_THE_OWNERS_MESSAGE)
+    );
+    assert_eq!(on["away"]["stretch"]["turned_on_by"]["turn_id"], "owner-5");
+    assert_eq!(on["away"]["stretch"]["turned_on_by"]["mode_word"], "afk");
+    assert_eq!(off["away"], json!({"state":"off"}));
+    for refused in again {
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains(NOT_THE_OWNERS_MESSAGE), "{refused}");
+    }
+    let report = f.away.report(None).await.unwrap();
+    assert_eq!(report.done_through_owner_api.len(), 1);
+    assert_eq!(
+        report.done_through_owner_api[0].act,
+        Act::MessageToCeo {
+            chat_id: CEO.into(),
+            turn_id: "owner-6".into(),
+            text: "yes".into(),
+        }
+    );
+    assert_eq!(
+        report.ending.turned_off_by,
+        Switcher::CeoAtOwnersMessage {
+            chat_id: CEO.into(),
+            turn_id: "owner-6".into(),
+            owner_words: "yes".into(),
+            mode_word: None,
         }
     );
 }
@@ -872,48 +948,90 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
     let f = Fixture::new().await;
     f.away.turn_on(OWNER).await.unwrap();
     let (directory, turn_id) = f.running_acp_turn().await;
-    let mut request = PermissionRequest {
-        id: uuid::Uuid::new_v4().to_string(),
-        turn_id,
-        title: "Run the migration".into(),
-        tool_kind: "execute".into(),
-        options: vec![PermissionOption {
-            index: 0,
-            kind: PermissionKind::AllowOnce,
-            label: "Allow once".into(),
-        }],
-        created_at_ms: now_ms(),
-        expires_at_ms: now_ms() + 60_000,
-    };
-    let file = directory
-        .join("permissions")
-        .join(format!("{}.request.json", request.id));
     private_dir(&directory.join("permissions")).unwrap();
-    write_json(&file, &request).unwrap();
+    let raise = |title: &str| {
+        let request = PermissionRequest {
+            id: uuid::Uuid::new_v4().to_string(),
+            turn_id: turn_id.clone(),
+            title: title.into(),
+            tool_kind: "execute".into(),
+            options: vec![PermissionOption {
+                index: 0,
+                kind: PermissionKind::AllowOnce,
+                label: "Allow once".into(),
+            }],
+            created_at_ms: now_ms(),
+            expires_at_ms: now_ms() + 60_000,
+        };
+        let file = directory
+            .join("permissions")
+            .join(format!("{}.request.json", request.id));
+        write_json(&file, &request).unwrap();
+        (request, file)
+    };
+    let (mut migration, migration_file) = raise("Run the migration");
+    let (cleanup, _) = raise("Clean the cache");
 
     let shown_while_away = f.chats.permissions().await.unwrap();
     let held = f.chats.hold_permissions().await.unwrap();
     f.away.note_held_permissions(held.clone()).await.unwrap();
-    request.expires_at_ms = now_ms() - 1;
-    write_json(&file, &request).unwrap();
+    migration.expires_at_ms = now_ms() - 1;
+    write_json(&migration_file, &migration).unwrap();
     let held_past_its_deadline = f.chats.hold_permissions().await.unwrap();
+    let answered_unseen = f
+        .chats
+        .decide_permission(
+            "acp-goblin",
+            &turn_id,
+            &cleanup.id,
+            PermissionDecision {
+                option_index: Some(0),
+            },
+        )
+        .await
+        .unwrap();
     f.away.turn_off(OWNER).await.unwrap();
     let held_after = f.chats.hold_permissions().await.unwrap();
     let shown_after = f.chats.permissions().await.unwrap();
 
     assert!(shown_while_away.is_empty());
-    assert_eq!(held.len(), 1);
+    assert_eq!(held.len(), 2);
     assert_eq!(held, held_past_its_deadline);
+    assert_eq!(answered_unseen.option_index, Some(0));
     assert!(held_after.is_empty());
     assert_eq!(shown_after.len(), 1);
-    assert_eq!(shown_after[0].request.id, request.id);
+    assert_eq!(shown_after[0].request.id, migration.id);
     let report = f.away.report(None).await.unwrap();
-    assert!(report.needs_owner.contains(&NeedsOwner::Permission {
-        chat_id: "acp-goblin".into(),
-        request_id: request.id.clone(),
-        title: "Run the migration".into(),
-        waiting_since_ms: request.created_at_ms,
-    }));
+    let permissions = report
+        .needs_owner
+        .iter()
+        .filter(|need| matches!(need, NeedsOwner::Permission { .. }))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        permissions,
+        [&NeedsOwner::Permission {
+            chat_id: "acp-goblin".into(),
+            request_id: migration.id.clone(),
+            title: "Run the migration".into(),
+            waiting_since_ms: migration.created_at_ms,
+        }]
+    );
+    let answers = report
+        .done_through_owner_api
+        .iter()
+        .filter(|line| matches!(line.act, Act::AnsweredPermission { .. }))
+        .collect::<Vec<_>>();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(
+        answers[0].act,
+        Act::AnsweredPermission {
+            chat_id: "acp-goblin".into(),
+            turn_id: turn_id.clone(),
+            request_id: cleanup.id.clone(),
+            option_index: Some(0),
+        }
+    );
+    assert!(answers[0].at_ms >= cleanup.created_at_ms);
 }
 
 #[tokio::test]
@@ -987,7 +1105,7 @@ async fn an_unreadable_switch_decides_and_lands_nothing_until_the_owner_resets_i
         )
         .unwrap();
 
-    f.owner_says("owner-1", "I'm back").await;
+    f.owner_says("owner-1", "I'm back from being away").await;
 
     let switch = f.away.switch().await.unwrap();
     let ceo_decides = f
@@ -1009,13 +1127,13 @@ async fn an_unreadable_switch_decides_and_lands_nothing_until_the_owner_resets_i
         f.tool(
             &f.ceo_scope(),
             "goblins_away_switch",
-            json!({"on":false,"owner_words":"I'm back"}),
+            json!({"on":false,"owner_words":"I'm back from being away"}),
         )
         .await,
         f.tool(
             &f.ceo_scope(),
             "goblins_away_switch",
-            json!({"on":true,"owner_words":"I'm back"}),
+            json!({"on":true,"owner_words":"I'm back from being away"}),
         )
         .await,
     ];

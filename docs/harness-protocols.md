@@ -246,11 +246,12 @@ The latest `context_usage` figures of a conversation are also on its record as `
 The controller refreshes that field each time it reconciles the running turn, and keeps the last reported figures after the turn ends.
 These are observations, not proof of completed work or remaining subscription allowance.
 
-The driver advertises no direct filesystem or terminal callbacks. Permission
-requests are cancelled in uncontained, read-only, restricted-review, inactive
-or foreign-session turns. In a contained writable ACP turn, the wrapper can
-publish a bounded private request record and wait up to five minutes (also
-subject to the prompt timeout) for an explicit owner choice in Command Center.
+The driver advertises no direct filesystem or terminal callbacks.
+Permission requests are cancelled in uncontained, read-only, restricted-review, inactive or foreign-session turns.
+In a contained writable ACP turn, the wrapper can publish a bounded private request record and wait up to five minutes, also subject to the prompt timeout, for an explicit owner choice in Command Center.
+While Away is on or its switch cannot be read, the controller holds every waiting request at the start of each tick: it does not expire, the prompt that waits on it is extended, and it stays out of Command Center.
+Once Away is off, a held request gets a full five-minute wait from that moment, appears in Command Center, and is listed in the return report.
+An answer given through the owner's API while Away is on is listed in the return report with when it was given.
 
 Only offered `allow_once` and `reject_once` options are selectable. Persistent
 options are never offered. The owner sees an adapter-reported tool description

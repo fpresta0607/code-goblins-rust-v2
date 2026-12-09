@@ -7,9 +7,14 @@ use axum::{
 };
 use goblins_core::{
     away::{DecisionRequest, Subject},
-    controller::write_json,
-    resources::ResourcePolicy,
+    controller::{private_dir, write_json},
+    harness::{
+        ChatCreateRequest, HarnessKind, HarnessOptions, PermissionKind, PermissionOption,
+        PermissionRequest, SandboxMode, SandboxPolicy, TurnRequest,
+    },
+    resources::{ResourcePolicy, ResourceRequest},
     session::SessionService,
+    state::now_ms,
     workflow::WorkflowService,
 };
 use goblinsd::{
@@ -22,6 +27,7 @@ use std::{
     fs,
     net::SocketAddr,
     os::unix::fs::PermissionsExt,
+    path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -32,6 +38,7 @@ const OWNER_TOKEN: &str = "away-owner-token";
 
 struct Fixture {
     root: TempDir,
+    sessions: Arc<SessionService>,
     application: Arc<Application>,
     app: Router,
     address: SocketAddr,
@@ -79,7 +86,7 @@ impl Fixture {
         let app = router(Control {
             app: application.clone(),
             sessions: service.clone(),
-            workflows: WorkflowService::open(service).await.unwrap(),
+            workflows: WorkflowService::open(service.clone()).await.unwrap(),
             connection,
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
@@ -88,6 +95,7 @@ impl Fixture {
         tokio::spawn(async move { axum::serve(listener, served).await });
         Self {
             root,
+            sessions: service,
             application,
             app,
             address,
@@ -147,6 +155,76 @@ impl Fixture {
             .await
             .unwrap()
             .seq
+    }
+
+    async fn raises_a_permission_request(&self) -> (PermissionRequest, PathBuf) {
+        let chats = &self.application.chats;
+        chats
+            .create(ChatCreateRequest {
+                id: "acp-goblin".into(),
+                title: None,
+                kind: HarnessKind::Acp,
+                executable: "/bin/true".into(),
+                cwd: self.root.path().to_owned(),
+                model: None,
+                resources: ResourceRequest {
+                    memory_bytes: 1024 * 1024,
+                    disk_bytes: 0,
+                    ..Default::default()
+                },
+                priority: 0,
+                environment: Default::default(),
+                options: HarnessOptions {
+                    sandbox: SandboxPolicy {
+                        mode: SandboxMode::ProjectWrite,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        chats
+            .turn(
+                "acp-goblin",
+                TurnRequest {
+                    id: "turn-1".into(),
+                    text: "Run the migration.".into(),
+                },
+            )
+            .await
+            .unwrap();
+        chats.tick().await.unwrap();
+        self.sessions.tick().await.unwrap();
+        chats.tick().await.unwrap();
+        let stored: String = self
+            .sql()
+            .query_row(
+                "SELECT stored FROM harness_turns WHERE chat_id='acp-goblin' AND id='turn-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let stored: Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(stored["record"]["state"], "running");
+        let directory = PathBuf::from(stored["directory"].as_str().unwrap()).join("permissions");
+        private_dir(&directory).unwrap();
+        let request = PermissionRequest {
+            id: uuid::Uuid::new_v4().to_string(),
+            turn_id: "turn-1".into(),
+            title: "Run the migration".into(),
+            tool_kind: "execute".into(),
+            options: vec![PermissionOption {
+                index: 0,
+                kind: PermissionKind::AllowOnce,
+                label: "Allow once".into(),
+            }],
+            created_at_ms: now_ms(),
+            expires_at_ms: now_ms() + 60_000,
+        };
+        let file = directory.join(format!("{}.request.json", request.id));
+        write_json(&file, &request).unwrap();
+        (request, file)
     }
 
     fn sql(&self) -> rusqlite::Connection {
@@ -444,4 +522,41 @@ async fn the_owners_own_steps_are_refused_while_away_is_on_or_unreadable() {
             "{value}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_permission_request_raised_while_away_never_expires_when_a_later_tick_step_fails() {
+    let f = Fixture::new().await;
+    f.ok("POST", "/v2/away/on", None).await;
+    let (mut request, file) = f.raises_a_permission_request().await;
+    f.sql()
+        .execute_batch(
+            "CREATE TRIGGER stop_the_wake BEFORE INSERT ON ceo_wake_v1
+             BEGIN SELECT RAISE(ABORT,'the wake cannot be written'); END;",
+        )
+        .unwrap();
+
+    let failed = f.application.tick().await;
+    request.expires_at_ms = now_ms() - 1;
+    write_json(&file, &request).unwrap();
+    let shown_while_away = f.ok("GET", "/v2/acp/permissions", None).await;
+    f.ok("POST", "/v2/away/off", None).await;
+    f.sql()
+        .execute_batch("DROP TRIGGER stop_the_wake;")
+        .unwrap();
+    let recovered = f.application.tick().await;
+    let shown_after = f.ok("GET", "/v2/acp/permissions", None).await;
+    let report = f.ok("GET", "/v2/away/report", None).await;
+
+    let failed = failed.unwrap_err().to_string();
+    assert!(failed.contains("ceo wake: "), "{failed}");
+    assert!(!failed.contains("held permissions"), "{failed}");
+    assert_eq!(shown_while_away["permissions"], json!([]));
+    assert!(recovered.is_ok(), "{recovered:?}");
+    assert_eq!(shown_after["permissions"][0]["id"], request.id.as_str());
+    assert_eq!(
+        report["report"]["needs_owner"],
+        json!([{"kind":"permission","chat_id":"acp-goblin","request_id":request.id,
+            "title":"Run the migration","waiting_since_ms":request.created_at_ms}])
+    );
 }

@@ -20,7 +20,10 @@ The assigned CEO can call `goblins_ceo_playbook` with no arguments to list proce
 | ceo-worktrees | CEO playbook |
 | lavish | CEO playbook; native rich chat and Command Center replace the former external review surface |
 
-The procedures direct the CEO to existing tools and explicit authority boundaries. They do not implement AFK authorization, root issue pickup, shared-service reservations, or any other missing runtime behavior. They are versioned with the application source.
+The procedures direct the CEO to existing tools and explicit authority boundaries.
+They do not implement root issue pickup, shared-service reservations, or any other missing runtime behavior.
+They are versioned with the application source.
+Away, V1's AFK mode, is enforced by the controller rather than by its procedure: who may switch it, what the CEO may decide while it is on, and the return report are checked in the engine, and `ceo-afk` tells the CEO how to use it.
 The controller queues CEO wakes itself, as [portfolio graphs](portfolio-and-mobile.md) describes, and the supervision and dispatch procedures say what a wake is and what to do with one.
 
 ## Worker guidance

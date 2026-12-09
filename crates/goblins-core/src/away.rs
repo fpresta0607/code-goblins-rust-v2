@@ -7,11 +7,11 @@ pub use record::{
     Subject,
 };
 pub use report::{
-    Act, DecisionLine, NeedsOwner, ReturnReport, SPENT_NOT_REPORTED, TaskLine, change_path,
+    Act, ActLine, DecisionLine, NeedsOwner, ReturnReport, SPENT_NOT_REPORTED, TaskLine, change_path,
 };
 pub use switch::{
-    Ending, Event, MAX_OWNER_WORDS_CHARS, Moment, Refusal, Stretch, Switch, Switcher, Transition,
-    owner_words, recovery, transition,
+    Ending, Event, MAX_OWNER_WORDS_CHARS, MODE_WORDS, Moment, Refusal, Stretch, Switch, Switcher,
+    Transition, mode_word, owner_words, recovery, transition,
 };
 
 use crate::{
@@ -317,48 +317,101 @@ pub(crate) fn record_act(db: &Connection, act: &Act, now: i64) -> StateResult<()
     Ok(())
 }
 
-fn owners_message(db: &Connection, quoted: &str) -> Result<Switcher, AwayError> {
-    let words = owner_words(quoted)?;
-    let chat_id: String = db
+fn ceo_chat(db: &Connection) -> StateResult<Option<String>> {
+    Ok(db
         .query_row(
             "SELECT chat_id FROM portfolio_ceo_v1 WHERE singleton=1",
             [],
             |row| row.get(0),
         )
-        .optional()?
-        .ok_or(Refusal::NotTheOwnersSwitch)?;
-    let mut statement = db.prepare(
-        "SELECT t.id,json_extract(t.stored,'$.record.text') FROM harness_turns t WHERE t.chat_id=?1
-           AND t.rowid>COALESCE((SELECT turns_seen FROM away_switch_log_v1 ORDER BY seq DESC LIMIT 1),0)
-           AND NOT EXISTS(SELECT 1 FROM away_owner_messages_v1 m WHERE m.chat_id=t.chat_id AND m.turn_id=t.id)
-         ORDER BY t.rowid DESC",
-    )?;
-    let rows = statement.query_map([&chat_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-    })?;
-    for row in rows {
-        let (turn_id, text) = row?;
-        let is_owners = !turn_id.starts_with(WAKE_ID_PREFIX) && turn_id != CEO_STARTUP_TURN_ID;
-        let is_quoted_whole = text
-            .as_deref()
-            .is_some_and(|text| owner_words(text).as_ref() == Ok(&words));
-        if is_owners && is_quoted_whole {
-            return Ok(Switcher::CeoAtOwnersMessage {
-                chat_id,
-                turn_id,
-                owner_words: words,
-            });
-        }
-    }
-    Err(Refusal::OwnerWordsNotFound.into())
+        .optional()?)
 }
 
-fn authorize(db: &Connection, requester: Requester) -> Result<Switcher, AwayError> {
+fn is_owner_turn(turn_id: &str) -> bool {
+    !turn_id.starts_with(WAKE_ID_PREFIX) && turn_id != CEO_STARTUP_TURN_ID
+}
+
+fn owners_message(
+    db: &Connection,
+    quoted: &str,
+    is_turning_on: bool,
+) -> Result<Switcher, AwayError> {
+    let words = owner_words(quoted)?;
+    let chat_id = ceo_chat(db)?.ok_or(Refusal::NotTheOwnersSwitch)?;
+    let mut statement = db.prepare(
+        "SELECT t.id,json_extract(t.stored,'$.record.text'),
+            t.rowid>COALESCE((SELECT turns_seen FROM away_switch_log_v1 ORDER BY seq DESC LIMIT 1),0)
+            AND NOT EXISTS(SELECT 1 FROM away_owner_messages_v1 m WHERE m.chat_id=t.chat_id AND m.turn_id=t.id)
+         FROM harness_turns t WHERE t.chat_id=?1 ORDER BY t.rowid DESC",
+    )?;
+    let mut rows = statement.query([&chat_id])?;
+    let newest = loop {
+        let Some(row) = rows.next()? else {
+            break None;
+        };
+        let turn_id: String = row.get(0)?;
+        if is_owner_turn(&turn_id) {
+            break Some((
+                turn_id,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, bool>(2)?,
+            ));
+        }
+    };
+    let Some((turn_id, Some(text), true)) = newest else {
+        return Err(Refusal::OwnerWordsNotFound.into());
+    };
+    if owner_words(&text).as_ref() != Ok(&words) {
+        return Err(Refusal::OwnerWordsNotFound.into());
+    }
+    let mode_word = match is_turning_on {
+        true => Some(
+            mode_word(&words)
+                .ok_or(Refusal::NotAnAskForAway)?
+                .to_owned(),
+        ),
+        false => None,
+    };
+    Ok(Switcher::CeoAtOwnersMessage {
+        chat_id,
+        turn_id,
+        owner_words: words,
+        mode_word,
+    })
+}
+
+pub(crate) fn record_owner_turn(
+    db: &Connection,
+    chat_id: &str,
+    turn_id: &str,
+    text: &str,
+    now: i64,
+) -> StateResult<()> {
+    if is_owner_turn(turn_id) && silence(db)?.is_some() && ceo_chat(db)?.as_deref() == Some(chat_id)
+    {
+        record_act(
+            db,
+            &Act::MessageToCeo {
+                chat_id: chat_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                text: text.to_owned(),
+            },
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+fn authorize(
+    db: &Connection,
+    requester: Requester,
+    is_turning_on: bool,
+) -> Result<Switcher, AwayError> {
     match requester {
         Requester::OwnerApi => Ok(Switcher::OwnerApi),
         Requester::Ceo {
             owner_words: Some(words),
-        } => owners_message(db, &words),
+        } => owners_message(db, &words, is_turning_on),
         Requester::Ceo { owner_words: None } => Err(Refusal::MissingOwnerWords.into()),
         Requester::Goblin => Err(Refusal::NotTheOwnersSwitch.into()),
     }
@@ -757,8 +810,8 @@ impl Away {
             let tx = db.transaction()?;
             let current = read_switch(&tx)?;
             let event = match switching {
-                Switching::On(requester) => Event::TurnOn(authorize(&tx, requester)?),
-                Switching::Off(requester) => Event::TurnOff(authorize(&tx, requester)?),
+                Switching::On(requester) => Event::TurnOn(authorize(&tx, requester, true)?),
+                Switching::Off(requester) => Event::TurnOff(authorize(&tx, requester, false)?),
                 Switching::SaveReport => Event::SaveReport,
             };
             let now = clock.now_ms();

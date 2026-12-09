@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const MAX_OWNER_WORDS_CHARS: usize = 2000;
+pub const MODE_WORDS: [&str; 2] = ["away", "afk"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
@@ -11,6 +12,8 @@ pub enum Switcher {
         chat_id: String,
         turn_id: String,
         owner_words: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode_word: Option<String>,
     },
 }
 
@@ -71,9 +74,13 @@ pub enum Refusal {
     )]
     MissingOwnerWords,
     #[error(
-        "the quoted words are not the whole of a message the owner sent in the CEO conversation since Away was last switched, or that message already switched it once"
+        "the quoted words are not the whole of the owner's newest message in the CEO conversation, or that message came before Away was last switched or already switched it once"
     )]
     OwnerWordsNotFound,
+    #[error(
+        "the CEO turns Away on only at the owner's newest message when it names the mode with the word away or afk; any newest message of his can only turn it off"
+    )]
+    NotAnAskForAway,
     #[error(
         "Away's switch cannot be read ({reason}); nothing is decided or landed until the owner resets it by turning Away off through his own app or terminal"
     )]
@@ -98,6 +105,15 @@ pub fn owner_words(text: &str) -> Result<String, Refusal> {
         return Err(Refusal::MissingOwnerWords);
     }
     Ok(words)
+}
+
+pub fn mode_word(text: &str) -> Option<&'static str> {
+    text.split(|character: char| !character.is_alphanumeric())
+        .find_map(|word| {
+            MODE_WORDS
+                .into_iter()
+                .find(|mode| word.eq_ignore_ascii_case(mode))
+        })
 }
 
 pub fn transition(switch: &Switch, event: Event, moment: Moment) -> Result<Transition, Refusal> {
@@ -162,10 +178,14 @@ fn is_consistent_switcher(switcher: &Switcher) -> bool {
             chat_id,
             turn_id,
             owner_words: words,
+            mode_word: matched,
         } => {
             !chat_id.is_empty()
                 && !turn_id.is_empty()
                 && owner_words(words).as_deref() == Ok(words.as_str())
+                && matched
+                    .as_deref()
+                    .is_none_or(|matched| mode_word(words) == Some(matched))
         }
     }
 }
