@@ -719,13 +719,16 @@ async fn a_sandboxed_attacker_finds_no_credential_and_every_attempt_fails() {
     fs::create_dir_all(&turn).unwrap();
     fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
     let descriptor = turn.join("launch.json");
+    let bwrap =
+        goblins_core::controller::executable_path(Path::new("bwrap"), Path::new("/")).unwrap();
     goblins_core::controller::write_json(
         &descriptor,
         &json!({
             "version": 1, "turn_id": "t1", "kind": "codex", "executable": attacker, "cwd": project,
             "text": "Look for the owner's credential", "model": null, "resume_id": null,
             "pi_session_file": project.join("pi-session.jsonl"), "environment": {},
-            "options": {"sandbox": {"mode": "project_write", "network": "shared"}}
+            "options": {"sandbox": {"mode": "project_write", "network": "shared"}},
+            "containment": {"bubblewrap": {"program": bwrap, "readable": [], "home": null}}
         }),
     )
     .unwrap();
