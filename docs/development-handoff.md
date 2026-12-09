@@ -1398,6 +1398,14 @@ For the owner, with the recommendation: goblin screens in 2.0 and his own applic
   The owner said that evening he does not think the drive is needed and that he could approve removing it; before it goes, move `D:\goblins-moved-from-C` back, and ask him for a plain yes naming what is deleted.
   `wsl_free_idle_cache.sh` in the session scratch folder removes the incremental cache of every engine build folder that no cargo or rustc process is using; run it between rounds.
   Three engine builders with several browser suites at once is what was running when the machine restarted; keep to two.
+- Never export `GIT_DIR` or `GIT_WORK_TREE` in a shell that then runs cargo tests or anything else that makes a git repository.
+  On December 9 a worker had exported both for the Python rules suite, and a test's `git init` wrote `core.worktree`, naming that worker's folder by its `/mnt/c` path, into the config every worktree shares.
+  Linked worktrees, `C:\dev\code-goblins-v2` among them, kept working; git in the primary checkout answered `fatal: Invalid path '/mnt'`, and the app then refused to start any new isolated worker and to resume any stopped one, because it could not verify their worktrees.
+  Set the two variables on the one Python command line only.
+  The repair is `git config --file <primary checkout>/.git/config --unset core.worktree`; the app refused it to the worker, so it is the owner's to run or to hand to the orchestrator in his own words.
+  Messages that could not be delivered meanwhile are kept as files in `C:\dev\.goblins-orchestrator\pending-messages`, each named for the worker it is for.
+- A stand-in agent must answer the driver's handshake before it does anything slow: setup has fifteen seconds (`SETUP_TIMEOUT` in `harness/acp.rs`).
+  The sandbox test that builds with cargo did the build before the handshake, took thirteen seconds on the CI runner when green and failed on `368d440`; `348feb9` runs the commands when the prompt arrives and gives a contained turn a limit sized for a compile.
 - The engine builds and runs only on Linux. On the owner's Windows machine run cargo inside WSL against the worktree path under `/mnt/c`, with `RUSTUP_TOOLCHAIN=1.95.0`, a named `CARGO_TARGET_DIR` on the Linux disk and `CARGO_BUILD_JOBS=6`, and run git from Windows.
 - Checks before any merge is pushed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and in `apps/web` `npx tsc --noEmit`, `npm test`, `npm run build`, `npm run test:browser`.
 - A worker's own green run does not prove the merge: fetch the merged commit into the Linux clone `~/goblins-v2` and run the checks there.
