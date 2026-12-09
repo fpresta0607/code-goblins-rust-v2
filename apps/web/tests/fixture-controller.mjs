@@ -43,27 +43,56 @@ export function awayStretch(id, sinceMs = Date.now()) {
   return { id, since_ms: sinceMs, turned_on_by: { by: "owner_api" } };
 }
 
-export function sampleAwayReport() {
-  const decision = (seq, question, decided, options, evidence, subject, taskId) => ({
+function awayDecision(seq, question, decided, options, evidence, subject, taskId) {
+  return {
     seq,
     stretch_id: "away-sample",
     request_id: `decision-${seq}`,
     recorded_at_ms: Date.now(),
     record: { outcome: "decided", question, options, decided, evidence, subject, task_id: taskId },
     change: `/v2/away/decisions/${seq}/change`,
-  });
+  };
+}
+
+export function sampleAwayReport() {
+  const at = Date.now();
   return {
-    finished: [{ task_id: "login-quest", title: "Login tests", project_id: "atlas", state: "ready" }],
-    decided_for_owner: [decision(4, "Which schema?", "v2", ["v1", "v2"], "v2 keeps the old readers working.", { kind: "choice" }, null)],
-    decided_for_goblins: [
-      decision(5, "Retry the flaky checkout test?", "retry twice", ["retry twice", "quarantine"], "It failed 1 run in 12.", { kind: "goblin_question", project_id: "atlas", question_id: "retry" }, "login-quest"),
+    finished: [
+      { task_id: "login-quest", title: "Login tests", project_id: "atlas", state: "ready", merge: "merged", goblin: "Pip" },
+      { task_id: "export-quest", title: "Export speed", project_id: "atlas", state: "ready", merge: "head_changed", goblin: null },
     ],
-    done_through_owner_api: [{ kind: "delivery", operation: "merge", project_id: "atlas", operation_id: "merge-1" }],
+    decided_for_owner: [awayDecision(4, "Which schema?", "v2", ["v1", "v2"], "v2 keeps the old readers working.", { kind: "choice" }, null)],
+    decided_for_goblins: [
+      awayDecision(5, "Retry the flaky checkout test?", "retry twice", ["retry twice", "quarantine"], "It failed 1 run in 12.", { kind: "goblin_question", project_id: "atlas", question_id: "retry" }, "login-quest"),
+    ],
+    done_through_owner_api: [
+      { at_ms: at, kind: "delivery", operation: "merge", project_id: "atlas", operation_id: "merge-1" },
+      { at_ms: at, kind: "answered_permission", chat_id: "pip-chat", turn_id: "pip-turn", request_id: "run-tests", option_index: 0 },
+      { at_ms: at, kind: "decided_connector_call", project_id: "atlas", server_id: "github", operation_id: "search-1", approved: true },
+      { at_ms: at, kind: "message_to_ceo", chat_id: "ceo-chat", turn_id: "owner-6", text: "Ship it once the checks pass." },
+      { at_ms: at, kind: "rotated_key", provider: "lantern" },
+    ],
     needs_owner: [
       { kind: "step", seq: 6, what: "Sign in to the registry", why: "sign_in", card: { project_id: "atlas", question_id: "away-6" } },
-      { kind: "landing", task_id: "login-quest", title: "Login tests", project_id: "atlas" },
+      { kind: "landing", task_id: "export-quest", title: "Export speed", project_id: "atlas" },
     ],
-    under_way: [{ task_id: "docs-update", title: "Docs update", project_id: "studio", state: "implementing" }],
+    under_way: [{ task_id: "docs-update", title: "Docs update", project_id: "studio", state: "implementing", merge: null, goblin: "Wren" }],
+  };
+}
+
+export function longAwayReport(count) {
+  const at = Date.now();
+  return {
+    ...sampleAwayReport(),
+    decided_for_owner: Array.from({ length: count }, (_, index) =>
+      awayDecision(1000 + index, `Which retry limit for batch ${index + 1}?`, "two", ["one", "two"], "Two retries cover the slow runs.", { kind: "choice" }, null),
+    ),
+    decided_for_goblins: [],
+    done_through_owner_api: Array.from({ length: count }, (_, index) => ({ at_ms: at, kind: "answered_question", project_id: "atlas", question_id: `batch-${index}` })),
+    notes: [
+      `this stretch reached the ${count} decisions and steps one stretch keeps, so the CEO's later ones were refused and are not here`,
+      `12 more of what was done through the owner's API in this stretch is not listed, past the first ${count}`,
+    ],
   };
 }
 

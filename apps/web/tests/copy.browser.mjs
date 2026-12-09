@@ -8,6 +8,7 @@ import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
 const SENTINEL = "nothing copied yet";
+const COPIED_NOTE_STAY_MS = 2000;
 const PIP_LINE = "The refresh timer starts after the token has expired.";
 const fixture = fixtureFor("crew");
 addProjectFiles(fixture);
@@ -65,6 +66,7 @@ try {
   await dragAcross(pipLine);
   await expect.poll(clipboard, { message: "releasing a selection in the stream copies it" }).toMatch(/refresh timer starts after the token/);
   await expect(notes).toHaveCount(1);
+  assert.equal(await notes.evaluate((note) => note.getAnimations()[0].effect.getTiming().duration), COPIED_NOTE_STAY_MS, "the note stays its full time in the built app");
   for (const theme of ["night", "light"]) {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await setTheme(theme);

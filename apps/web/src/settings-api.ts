@@ -414,7 +414,17 @@ export type AwaySwitch = z.infer<typeof awaySwitchSchema>;
 export const awayStatusSchema = z.object({ switch: awaySwitchSchema, last_report: id.nullable() });
 export type AwayStatus = z.infer<typeof awayStatusSchema>;
 
-const awayTaskSchema = z.object({ task_id: id, title: z.string(), project_id: id, state: z.string().min(1) });
+const awayMergeSchema = z.enum(["pending", "requested", "merged", "uncertain", "head_changed"]);
+export type AwayMerge = z.infer<typeof awayMergeSchema>;
+
+const awayTaskSchema = z.object({
+  task_id: id,
+  title: z.string(),
+  project_id: id,
+  state: z.string().min(1),
+  merge: awayMergeSchema.nullable().optional(),
+  goblin: z.string().min(1).nullable().optional(),
+});
 export type AwayTask = z.infer<typeof awayTaskSchema>;
 
 const awayDecisionSchema = z.object({
@@ -432,10 +442,18 @@ const awayDecisionSchema = z.object({
 });
 export type AwayDecision = z.infer<typeof awayDecisionSchema>;
 
-const awayActSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("answered_question"), project_id: id }),
-  z.object({ kind: z.literal("resolved_proposal"), decision: z.enum(["approved", "declined"]) }),
-  z.object({ kind: z.literal("delivery"), operation: z.string().min(1), project_id: id }),
+const AWAY_ACT_KINDS: readonly string[] = ["answered_question", "resolved_proposal", "delivery", "answered_permission", "decided_connector_call", "message_to_ceo"];
+const knownAwayActSchema = z.discriminatedUnion("kind", [
+  z.object({ at_ms: timestamp, kind: z.literal("answered_question"), project_id: id }),
+  z.object({ at_ms: timestamp, kind: z.literal("resolved_proposal"), decision: z.enum(["approved", "declined"]) }),
+  z.object({ at_ms: timestamp, kind: z.literal("delivery"), operation: z.string().min(1), project_id: id }),
+  z.object({ at_ms: timestamp, kind: z.literal("answered_permission"), chat_id: id, option_index: z.number().int().nonnegative().nullable().optional() }),
+  z.object({ at_ms: timestamp, kind: z.literal("decided_connector_call"), project_id: id, server_id: id, approved: z.boolean() }),
+  z.object({ at_ms: timestamp, kind: z.literal("message_to_ceo"), chat_id: id, text: z.string() }),
+]);
+const awayActSchema = z.union([
+  knownAwayActSchema,
+  z.object({ kind: z.string().refine((kind) => !AWAY_ACT_KINDS.includes(kind)) }).transform(() => ({ kind: "unknown" as const })),
 ]);
 export type AwayAct = z.infer<typeof awayActSchema>;
 

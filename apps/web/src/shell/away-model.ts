@@ -1,5 +1,5 @@
 import type { IconName } from "../Icon";
-import type { AwayAct, AwayDecision, AwayNeed, AwayReport, AwayStatus, AwayTask, OwnersReason } from "../settings-api.ts";
+import type { AwayAct, AwayDecision, AwayMerge, AwayNeed, AwayReport, AwayStatus, AwayTask, OwnersReason } from "../settings-api.ts";
 import { toWords } from "../stream-items.ts";
 import type { CardFact } from "../ui/cards/fact-list";
 import type { DecisionLine } from "../ui/cards/decision-row";
@@ -54,6 +54,18 @@ const NOTICES: Readonly<Partial<Record<ComposerMode, AwayNotice>>> = {
 
 const FINISHED_WORDS: Readonly<Record<string, string>> = { ready: "done", cancelled: "cancelled" };
 
+const MERGE_LOOKS: Readonly<Record<AwayMerge, { icon: IconName; words: string }>> = {
+  merged: { icon: "merge", words: "merged" },
+  pending: { icon: "merge", words: "merge started, not merged yet" },
+  requested: { icon: "merge", words: "merge started, not merged yet" },
+  uncertain: { icon: "warning", words: "merge could not be confirmed" },
+  head_changed: { icon: "warning", words: "the branch changed after it was checked" },
+};
+
+const NEUTRAL_PERSONA = "general";
+
+export const MESSAGE_LIMIT = 160;
+
 export function awayMode(status: AwayStatus | null, readError: string): ComposerMode {
   if (status) return MODE_OF_STATE[status.switch.state];
   return readError ? "unknown" : "checking";
@@ -96,10 +108,17 @@ export function formatStretch(ms: number): string {
 const firstLine = (text: string) => text.split("\n").map((line) => line.trim()).find(Boolean) ?? text;
 const lowerWords = (identifier: string) => toWords(identifier).toLowerCase();
 const said = (goblin: ReportGoblin | null, ...parts: readonly string[]) => [goblin?.name, ...parts].filter(Boolean).join(", ");
+const plainLine = (text: string) => text.replace(/\s+/g, " ").trim();
+const bounded = (text: string) => (text.length > MESSAGE_LIMIT ? `${text.slice(0, MESSAGE_LIMIT).trimEnd()}…` : text);
 
 function taskLine(task: AwayTask, icon: IconName, stateWord: string, names: ReportNames): ReportLine {
-  const goblin = names.goblinForTask(task.task_id);
+  const goblin = task.goblin ? { name: task.goblin, persona: names.goblinForTask(task.task_id)?.persona ?? NEUTRAL_PERSONA } : null;
   return { id: task.task_id, icon, title: task.title || task.task_id, detail: said(goblin, names.project(task.project_id), stateWord), goblin };
+}
+
+function finishedLine(task: AwayTask, names: ReportNames): ReportLine {
+  if (task.merge) return taskLine(task, MERGE_LOOKS[task.merge].icon, MERGE_LOOKS[task.merge].words, names);
+  return taskLine(task, task.state === "cancelled" ? "close" : "check", FINISHED_WORDS[task.state] ?? lowerWords(task.state), names);
 }
 
 function decisionLine({ seq, record, changed_to: changedTo }: AwayDecision, forWhom: string): DecisionLine {
@@ -116,6 +135,16 @@ function actLine(act: AwayAct, index: number, names: ReportNames): ReportLine {
       return { id, icon: "list", title: act.decision === "approved" ? "Approved a plan" : "Declined a plan", detail: "in your name", goblin: null };
     case "delivery":
       return { id, icon: act.operation === "merge" ? "merge" : act.operation === "ship" ? "pull-request" : "commit", title: `${toWords(act.operation)} started`, detail: `${names.project(act.project_id)}, in your name`, goblin: null };
+    case "answered_permission": {
+      const goblin = names.goblinForChat(act.chat_id);
+      return { id, icon: "shield", title: "Answered a permission request", detail: said(goblin, "in your name"), goblin };
+    }
+    case "decided_connector_call":
+      return { id, icon: "plug", title: act.approved ? "Approved a connector call" : "Declined a connector call", detail: said(null, toWords(act.server_id), names.project(act.project_id), "in your name"), goblin: null };
+    case "message_to_ceo":
+      return { id, icon: "comment", title: "Message to the CEO", detail: bounded(plainLine(act.text)), goblin: names.goblinForChat(act.chat_id) };
+    case "unknown":
+      return { id, icon: "question", title: "An action this screen does not know", detail: "in your name", goblin: null };
   }
 }
 
@@ -146,10 +175,10 @@ export function reportView(report: AwayReport, names: ReportNames): ReportView {
     duration: formatStretch(report.ending.ended_at_ms - report.stretch.since_ms),
     problems: [
       ...(report.is_reset ? [{ icon: "warning" as const, text: "Saved when Away was reset", tone: "danger" as const }] : []),
-      ...report.notes.map((note) => ({ icon: "warning" as const, text: note, tone: "danger" as const })),
+      ...report.notes.map((note) => ({ icon: "alert" as const, text: note })),
     ],
     needsYou: report.needs_owner.map((need, index) => needLine(need, index, names)),
-    finished: report.finished.map((task) => taskLine(task, task.state === "cancelled" ? "close" : "check", FINISHED_WORDS[task.state] ?? lowerWords(task.state), names)),
+    finished: report.finished.map((task) => finishedLine(task, names)),
     decisions: [
       ...report.decided_for_owner.map((decision) => decisionLine(decision, "you")),
       ...report.decided_for_goblins.map((decision) => decisionLine(decision, (decision.record.task_id && names.goblinForTask(decision.record.task_id)?.name) || "a goblin")),
