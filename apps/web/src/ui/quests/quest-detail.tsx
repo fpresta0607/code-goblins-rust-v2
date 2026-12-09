@@ -1,16 +1,23 @@
 import { useState } from "react";
 import { StageMap } from "../stage-map";
 import { StateLine } from "../state-line";
+import { AssignmentLines } from "./assignment-lines";
 import { CheckTimeline } from "./check-timeline";
+import type { QuestWorkView } from "./edit-types";
+import { QuestEdits } from "./quest-edits";
 import type { QuestDetailView } from "./quest-types";
 
 type QuestDetailProps = {
   quest: QuestDetailView;
+  work: QuestWorkView | null;
   initialCheckId?: string;
   onRetryChecks: () => void;
+  onOpenQuest: (taskId: string) => void;
+  onDecideOverlap: (overlapId: string, continues: string, reason: string) => void;
+  onRetryEdits: () => void;
 };
 
-export function QuestDetail({ quest, initialCheckId, onRetryChecks }: QuestDetailProps) {
+export function QuestDetail({ quest, work, initialCheckId, onRetryChecks, onOpenQuest, onDecideOverlap, onRetryEdits }: QuestDetailProps) {
   const [chosenStageId, setChosenStageId] = useState<string | null>(null);
   const [openCheckId, setOpenCheckId] = useState<string | null>(initialCheckId ?? null);
   const stages = quest.rows.flat();
@@ -18,6 +25,7 @@ export function QuestDetail({ quest, initialCheckId, onRetryChecks }: QuestDetai
   return (
     <div data-feature="quest-stage-map" className="grid gap-3 py-2">
       {quest.tier && <p className="text-xs text-muted">{quest.tier}</p>}
+      {work && <AssignmentLines assignment={work.assignment} waitsFor={work.waitsFor} onOpenQuest={onOpenQuest} />}
       {stage ? (
         <>
           <StageMap
@@ -39,6 +47,7 @@ export function QuestDetail({ quest, initialCheckId, onRetryChecks }: QuestDetai
       ) : (
         <StateLine kind="note" text="No stages yet" />
       )}
+      {work?.edits && <QuestEdits edits={work.edits} decision={work.decision} onDecide={onDecideOverlap} onOpenQuest={onOpenQuest} onRetry={onRetryEdits} />}
     </div>
   );
 }

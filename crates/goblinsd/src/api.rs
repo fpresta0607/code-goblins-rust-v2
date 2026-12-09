@@ -234,6 +234,10 @@ pub fn routes() -> Router<Control> {
             "/v2/engine-proof",
             post(engine_proof).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
         )
+        .route(
+            crate::engine_challenge::PATH,
+            post(engine_challenge).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
+        )
         .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
 }
@@ -1471,6 +1475,28 @@ async fn engine_proof(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ChallengeRequest {
+    nonce: String,
+}
+async fn engine_challenge(
+    State(c): State<Control>,
+    Json(r): Json<ChallengeRequest>,
+) -> ApiResult<Json<Value>> {
+    if !crate::engine_challenge::is_nonce(&r.nonce) {
+        return Err(anyhow::anyhow!(
+            "an engine challenge needs a nonce of 64 lowercase hex characters"
+        )
+        .into());
+    }
+    Ok(Json(json!({"proof": crate::engine_challenge::answer(
+        &c.connection.instance,
+        &r.nonce,
+        c.connection.address,
+    )})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LaunchRequest {
     code: String,
 }
@@ -1682,6 +1708,7 @@ async fn land_task(
     Path(id): Path<String>,
     Json(request): Json<OwnerLanding>,
 ) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Landing a task").await?;
     let request = goblins_core::tasks::LandRequest {
         id: request.id,
         evidence: None,
@@ -1713,6 +1740,10 @@ async fn remove_merge_train_entry(
     State(c): State<Control>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Removing a merge train entry")
+        .await?;
     Ok(Json(
         json!({"entry": c.app.tasks.remove_landing(&id).await?}),
     ))

@@ -24,6 +24,8 @@ const UNSERVED_ROUTES = [
   /^\/v2\/projects\/[^/]+\/environment(\/|$)/,
   /^\/v2\/chats\/[^/]+\/compact$/,
   /^\/v2\/tasks\/[^/]+\/checks$/,
+  /^\/v2\/tasks\/[^/]+\/edits$/,
+  /^\/v2\/portfolio\/overlaps\/[^/]+\/decide$/,
   /^\/v2\/projects\/[^/]+\/rules$/,
   /^\/v2\/projects\/[^/]+\/history(\/|$)/,
   /^\/v2\/projects\/[^/]+\/permissions$/,
@@ -605,6 +607,8 @@ export function createFixtureController() {
     gates,
     questChecks: new Map(),
     rules: new Map(),
+    edits: new Map(),
+    overlapRefusals: new Map(),
     isServingFiles: true,
     away: createAway(),
     projectFiles: new Map(),
@@ -1432,6 +1436,26 @@ export function createFixtureController() {
         else if (url.pathname === "/v2/updates" && method === "GET" && fixture.updates) value = fixture.updates;
         else if (parts[2] === "tasks" && parts[4] === "checks" && parts.length === 5 && method === "GET" && fixture.questChecks.has(parts[3])) value = fixture.questChecks.get(parts[3]);
         else if (parts[2] === "projects" && parts[4] === "rules" && parts.length === 5 && method === "GET" && fixture.rules.has(parts[3])) value = { rules: fixture.rules.get(parts[3]) };
+        else if (parts[2] === "tasks" && parts[4] === "edits" && parts.length === 5 && method === "GET" && fixture.edits.has(decodeURIComponent(parts[3]))) value = fixture.edits.get(decodeURIComponent(parts[3]));
+        else if (parts[2] === "portfolio" && parts[3] === "overlaps" && parts[5] === "decide" && parts.length === 6 && method === "POST" && fixture.edits.size > 0) {
+          assert.deepEqual(Object.keys(body).sort(), ["continues", "reason"], "a decision carries the quest that continues and the reason alone");
+          const id = decodeURIComponent(parts[4]);
+          const overlaps = [...fixture.edits.values()].flatMap((record) => record.overlaps.filter((overlap) => overlap.id === id));
+          assert.ok(overlaps.length > 0, "only a reported overlap is decided");
+          const [overlap] = overlaps;
+          assert.ok(overlap.quests.some((quest) => quest.task_id === body.continues), "the quest that continues is one of the two");
+          const { decision } = overlap;
+          const isOwners = decision?.decided_by === "owner";
+          const isRepeated = decision !== null && decision.continues === body.continues && (!isOwners || decision.reason === body.reason);
+          const refusal = fixture.overlapRefusals.get(id) ?? (isOwners && !isRepeated ? `this overlap was already decided: ${decision.continues} continues` : null);
+          if (refusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: refusal } });
+            return;
+          }
+          if (!isRepeated) for (const decided of overlaps) decided.decision = { continues: body.continues, decided_by: "owner", reason: body.reason, decided_at_ms: Date.now() };
+          value = { overlap };
+        }
         else if (parts[2] === "updates" && parts[5] === "apply" && method === "POST" && fixture.updates) {
           const update = fixture.updates.updates.find((u) => u.kind === parts[3] && u.id === parts[4]);
           assert.ok(update, "only a reported update can be applied");

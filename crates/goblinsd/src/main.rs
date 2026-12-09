@@ -18,11 +18,15 @@ use std::{
 use uuid::Uuid;
 
 const MAX_CONNECTION_RECORD_BYTES: u64 = 64 * 1024;
+const NO_ENGINE: &str = "no running controller; start goblinsd serve first";
 
 mod commands;
 mod decide_command;
 mod key_client;
+mod proven_engine;
 mod worker_client;
+
+use proven_engine::ProvenEngine;
 
 #[derive(Parser)]
 #[command(
@@ -428,7 +432,7 @@ async fn main() -> Result<()> {
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
         Command::Open { print } => {
-            let address = connection(&state_dir)?.address;
+            let address = connection(&state_dir).await?.address();
             let minted = call(&state_dir, "POST", "/v2/launch-code", None).await?;
             let code = minted["code"]
                 .as_str()
@@ -672,30 +676,16 @@ fn connection_record(state_dir: &Path) -> Result<Option<ConnectionInfo>> {
     Ok(Some(info))
 }
 
-fn connection(state_dir: &Path) -> Result<ConnectionInfo> {
-    connection_record(state_dir)?.context("no running controller; start goblinsd serve first")
+async fn connection(state_dir: &Path) -> Result<ProvenEngine> {
+    let info = connection_record(state_dir)?.context(NO_ENGINE)?;
+    ProvenEngine::prove(info)
+        .await
+        .context("the program at the recorded address did not prove it is this Goblins engine, so nothing was sent to it")?
+        .context(NO_ENGINE)
 }
 
 async fn call(state_dir: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
     call_within(state_dir, method, path, body, Duration::from_secs(120)).await
-}
-
-fn request_to(
-    info: &ConnectionInfo,
-    method: reqwest::Method,
-    path: &str,
-    limit: Duration,
-) -> Result<reqwest::RequestBuilder> {
-    let origin = format!("http://{}", info.address);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(limit)
-        .build()?;
-    Ok(client
-        .request(method, format!("{origin}{path}"))
-        .header("X-Goblins-Token", &info.instance)
-        .header("Origin", origin))
 }
 
 async fn call_within(
@@ -705,8 +695,9 @@ async fn call_within(
     body: Option<Value>,
     limit: Duration,
 ) -> Result<Value> {
-    let info = connection(state_dir)?;
-    let mut request = request_to(&info, method.parse()?, path, limit)?;
+    let mut request = connection(state_dir)
+        .await?
+        .request(method.parse()?, path, limit)?;
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -720,20 +711,12 @@ async fn call_within(
 }
 
 async fn follow_events(state_dir: &Path, id: &str) -> Result<()> {
-    let info = connection(state_dir)?;
-    let origin = format!("http://{}", info.address);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .build()?;
-    let request = client
-        .get(format!(
-            "{origin}/v2/sessions/{}/events/stream",
-            safe_id(id)?
-        ))
-        .header("X-Goblins-Token", info.instance)
-        .header("Origin", &origin)
+    let request = connection(state_dir)
+        .await?
+        .stream(
+            &format!("/v2/sessions/{}/events/stream", safe_id(id)?),
+            Duration::from_secs(10),
+        )?
         .header("Accept", "text/event-stream");
     let mut response = tokio::time::timeout(Duration::from_secs(30), request.send())
         .await
@@ -961,6 +944,17 @@ mod tests {
         }
         assert!(Args::try_parse_from(["goblinsd", "agent", "install", "codex-acp"]).is_ok());
         assert!(Args::try_parse_from(["goblinsd", "agent", "install"]).is_err());
+        assert!(
+            Args::try_parse_from([
+                "goblinsd",
+                "task",
+                "cleanup",
+                "task-1",
+                "--discard-ignored",
+                "worktree-1"
+            ])
+            .is_ok()
+        );
         assert!(
             Args::try_parse_from(["goblinsd", "internal-harness-run", "/private/launch.json"])
                 .is_ok()

@@ -6,7 +6,7 @@ The sections below it are older checkpoints and are kept for history.
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed, with draft pull request 43 against `main`.
-Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 67 gates for v2.0 since December 9 and the architecture decisions the owner approved.
+Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 68 gates for v2.0 since December 9 and the architecture decisions the owner approved.
 The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
 V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in `C:\Users\fpres\Code Goblins kept`.
 
@@ -121,7 +121,7 @@ The context layer, `worktree-agent-a55d7a49a70393931` at `2749c1f`, steps 1 to 4
 The key file branch is merged; one follow-up, a proof that the listener knows the token before it is sent, is kept in `pending-messages`.
 The app refuses to start or resume workers until the owner removes `core.worktree` from the shared config, as the working rules below say; he was asked at about 10:35 and reminded by a notification, and had not answered when this was written.
 Still running then, started before the fault: `a59dbd1cae92ced29` landing group D then group C, `ad8d25ee1634ccc18` the overlap fix round, `ae3ad3ba36f60323b` the shows follow-up, `a4dfe8e6a6ac93741` the decision model, and `a500d0e4709a620ee` the screen side of assignment and overlap.
-Open decision for the owner: whether a network of its own for each sandbox is built in 2.0; without it the Linux desktop build refuses to start agents on an ordinary desktop, and every goblin reaches the machine's loopback services.
+The owner then wrote "You run it" of the config repair, which was done, and every kept message was delivered; and he put a network of its own for each sandbox into 2.0 as gate B11, in the words quoted in its design section.
 State near 10:00 on December 9, for whoever resumes; it replaces the 08:15 state that stood here.
 The remote `feat/v2-integration` is at `fcff976`, checked on Linux and on Windows before the push: it adds to `5fd069e` the pictures, drawings and generated components in the stream (`171e15d`) and the Phone tile opened from Settings (`fcff976`).
 Every CI job was green on `5fd069e`, the first tip green everywhere since the checks were tightened, and `release-validation.yml` dispatched on the branch with `qualification=local-embeddings` passed on `7727e3b` as run 48316821414.
@@ -1387,7 +1387,8 @@ For the owner, with the recommendation: goblin screens in 2.0 and his own applic
 
 ## Design for a network of its own for each sandbox
 
-Made from the code at `006d352` on December 9 by a read-only pass, with the unmerged screen branch at `d39bdbb` read beside it; none of it is built, and the owner has not yet been asked whether it is in 2.0.
+Made from the code at `006d352` on December 9 by a read-only pass, with the unmerged screen branch at `d39bdbb` read beside it; none of it is built.
+Asked "Shall I put a network of its own for each sandbox into 2.0, as recommended?", the owner answered "Go with your recommendation and keep building until complete", so it is gate B11 and the contract counts 68.
 It answers three findings of the screen review: a goblin can stand in for another quest's display through an abstract socket, the start check must refuse an ordinary desktop, and a goblin reaches every loopback service of the machine.
 
 Facts from the code.

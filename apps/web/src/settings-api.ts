@@ -13,6 +13,7 @@
  * variable travels only in the body of the request that sets it. */
 import { z } from "zod";
 import { createRequester } from "./client.ts";
+import { assignmentSchema, waitsForSchema } from "./overlap-api.ts";
 
 const id = z.string().min(1);
 const timestamp = z.number().int().nonnegative();
@@ -430,6 +431,8 @@ export const questPlanSchema = z.object({
           title: z.string().min(1),
           phase: z.enum(["pending", "dispatching", "linked", "uncertain", "stopped"]),
           reason: z.string().min(1).nullable(),
+          assignment: assignmentSchema.nullish(),
+          waits_for: waitsForSchema.nullish(),
         }),
       ),
     }),
@@ -501,7 +504,7 @@ const awayNeedSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("landing"), task_id: id, title: z.string(), project_id: id }),
   z.object({ kind: z.literal("permission"), chat_id: id, request_id: id, title: z.string().min(1) }),
   z.object({ kind: z.literal("connector_approval"), project_id: id, server_id: id, operation_id: id, tool: z.string().min(1) }),
-  z.object({ kind: z.literal("merge_train"), entry_id: id, task_id: id, project_id: id, title: z.string(), state: z.enum(["uncertain", "awaiting_owner", "failed"]), reason: z.string().nullable() }),
+  z.object({ kind: z.literal("merge_train"), entry_id: id, task_id: id, project_id: id, title: z.string(), state: z.enum(["uncertain", "awaiting_owner", "failed", "removed"]), reason: z.string().nullable() }),
 ]);
 export type AwayNeed = z.infer<typeof awayNeedSchema>;
 

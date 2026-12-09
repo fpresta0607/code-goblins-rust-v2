@@ -715,6 +715,16 @@ impl GateService {
             .await?;
         Ok(())
     }
+    pub(crate) async fn may_have_shipped(
+        &self,
+        project_id: &str,
+        operation_id: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .ship_record(project_id, operation_id)
+            .await?
+            .is_some_and(|(_, record)| matches!(record.state.as_str(), "pending" | "uncertain")))
+    }
     pub async fn ship_status(&self, project_id: &str, operation_id: &str) -> Result<ShipRecord> {
         self.ship_record(project_id, operation_id)
             .await?

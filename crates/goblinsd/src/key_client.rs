@@ -1,4 +1,4 @@
-use crate::{connection_record, request_to, safe_id};
+use crate::{ProvenEngine, connection_record, safe_id};
 use anyhow::{Context, Result, anyhow, bail};
 use axum::body::Bytes;
 use clap::Subcommand;
@@ -68,7 +68,16 @@ async fn answer(
             )
         })?
         .ok_or_else(|| anyhow!(NOT_RUNNING))?;
-    let mut request = request_to(&info, method, path, SAVING)?;
+    let engine = ProvenEngine::prove(info)
+        .await
+        .map_err(|error| {
+            anyhow!(
+                "The program at Goblins's recorded address did not prove it is Goblins, so nothing was sent to it: {}",
+                printable(&format!("{error:#}"))
+            )
+        })?
+        .ok_or_else(|| anyhow!(NOT_RUNNING))?;
+    let mut request = engine.request(method, path, SAVING)?;
     if let Some(body) = body {
         request = request.header(CONTENT_TYPE, "application/json").body(body);
     }
