@@ -124,6 +124,15 @@ impl Fixture {
         }
     }
 
+    fn display_socket(&self) -> PathBuf {
+        self._root
+            .path()
+            .join("state")
+            .canonicalize()
+            .unwrap()
+            .join("screens/main/quest-1/x11/X47")
+    }
+
     fn origin(&self) -> String {
         format!("http://{}", self.address)
     }
@@ -478,13 +487,7 @@ async fn test_a_picture_that_made_room_is_gone_and_an_unknown_one_is_not_found()
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_noisy_screen_comes_out_at_half_size_and_says_so() {
     let f = Fixture::new().await;
-    let socket = f
-        ._root
-        .path()
-        .join("state")
-        .canonicalize()
-        .unwrap()
-        .join("screens/main/quest-1/x11/X47");
+    let socket = f.display_socket();
     let calm = f.goblin_looks("calm-look").await;
     tokio::task::spawn_blocking(move || paint_noise(&socket))
         .await
@@ -503,13 +506,7 @@ async fn test_a_noisy_screen_comes_out_at_half_size_and_says_so() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_releasing_or_closing_lets_go_of_every_held_key_and_button() {
     let f = Fixture::new().await;
-    let socket = f
-        ._root
-        .path()
-        .join("state")
-        .canonicalize()
-        .unwrap()
-        .join("screens/main/quest-1/x11/X47");
+    let socket = f.display_socket();
     let screen = f
         .application
         .computer
@@ -569,4 +566,56 @@ async fn test_releasing_or_closing_lets_go_of_every_held_key_and_button() {
         assert!(was_held, "closing: {is_closing}");
         assert!(!is_held, "closing: {is_closing}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_second_take_is_refused_where_its_viewer_sees_it() {
+    let f = Fixture::new().await;
+    let mut first = f.view(&f.owner_ticket().await, true).await.unwrap();
+    let mut second = f.view(&f.owner_ticket().await, true).await.unwrap();
+    send(&mut first, json!({"type": "take"})).await;
+    driver_until(&mut first, |driver| driver["who"] == "owner").await;
+
+    send(&mut second, json!({"type": "take"})).await;
+    let refused = next_text(&mut second, "refused").await;
+    send(&mut first, json!({"type": "release"})).await;
+    let released = driver_until(&mut first, |driver| driver["who"] == "goblin").await;
+
+    assert_eq!(
+        refused["reason"],
+        goblinsd::frame_socket::ANOTHER_VIEWER_DRIVES
+    );
+    assert_eq!(released["who"], "goblin");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_screen_takes_at_most_its_number_of_viewers() {
+    let f = Fixture::new().await;
+    let mut viewers = Vec::new();
+    for _ in 0..goblinsd::frame_socket::VIEWERS_PER_TARGET {
+        let mut viewer = f.view(&f.owner_ticket().await, true).await.unwrap();
+        next_text(&mut viewer, "ready").await;
+        viewers.push(viewer);
+    }
+
+    let mut one_more = f.view(&f.owner_ticket().await, true).await.unwrap();
+    let closed = next_text(&mut one_more, "closed").await;
+
+    assert_eq!(closed["reason"], "too_many_viewers");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_noisy_screen_frame_arrives_at_half_size() {
+    let f = Fixture::new().await;
+    let socket = f.display_socket();
+    tokio::task::spawn_blocking(move || paint_noise(&socket))
+        .await
+        .unwrap();
+    let mut viewer = f.view(&f.owner_ticket().await, true).await.unwrap();
+
+    let frame = next_frame(&mut viewer).await;
+
+    assert!(frame.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(frame[16..20], 640_u32.to_be_bytes());
+    assert_eq!(frame[20..24], 400_u32.to_be_bytes());
 }

@@ -71,6 +71,7 @@ pub struct Application {
     pub computer: Arc<goblins_core::computer::ComputerService>,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) screen_tickets: crate::frame_socket::Tickets<String>,
+    pub(crate) screen_viewers: crate::frame_socket::Viewers<String>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
@@ -457,6 +458,10 @@ impl Application {
             decision_model,
             tickets: Mutex::new(BTreeMap::new()),
             screen_tickets: crate::frame_socket::Tickets::default(),
+            screen_viewers: crate::frame_socket::Viewers::new(
+                crate::frame_socket::VIEWERS_PER_TARGET,
+                crate::frame_socket::VIEWERS,
+            ),
             launch_codes: LaunchCodes::new(Arc::new(SystemClock)),
         }))
     }

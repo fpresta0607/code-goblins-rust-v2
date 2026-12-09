@@ -18,7 +18,7 @@ use goblins_core::{
     screens::{OwnerInput, SCREEN_MEDIA_TYPE, Screen, browser_key_symbol},
 };
 use serde_json::json;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, watch};
 
 pub const SCREEN_PROTOCOL: &str = "goblins-screen";
@@ -26,6 +26,8 @@ pub const SCREEN_LIMITS: FrameLimits = FrameLimits {
     frames_per_second: 15,
     max_frame_bytes: MAX_PICTURE_BYTES,
     max_inbound_bytes: 4 * 1024,
+    max_inbound_per_second: 250,
+    ping_every: Duration::from_secs(15),
 };
 const LISTED_ACTIONS: usize = 100;
 const WHEEL_STEP: i16 = 100;
@@ -90,11 +92,17 @@ async fn socket(
         screen,
         held: Mutex::new(Held::default()),
     });
+    let viewing = c.app.screen_viewers.admit(&project_id);
     Ok(upgrade
         .protocols([SCREEN_PROTOCOL])
         .max_message_size(SCREEN_LIMITS.max_inbound_bytes)
         .max_frame_size(SCREEN_LIMITS.max_inbound_bytes)
-        .on_upgrade(move |socket| frame_socket::serve(socket, source, SCREEN_LIMITS)))
+        .on_upgrade(move |socket| async move {
+            match viewing {
+                Some(_viewing) => frame_socket::serve(socket, source, SCREEN_LIMITS).await,
+                None => frame_socket::refuse(socket, "too_many_viewers").await,
+            }
+        }))
 }
 
 async fn actions(State(c): State<Control>, Path(project_id): Path<String>) -> ApiResult<Response> {
@@ -227,11 +235,8 @@ impl FrameSource for ScreenFrames {
         Box::pin(self.screen.frame())
     }
 
-    fn take(&self) -> Pending<'_, ()> {
-        Box::pin(async move {
-            self.screen.driving.take().await;
-            Ok(())
-        })
+    fn take(&self) -> Pending<'_, bool> {
+        Box::pin(async move { Ok(self.screen.driving.take().await.is_ok()) })
     }
 
     fn release(&self) -> Pending<'_, ()> {

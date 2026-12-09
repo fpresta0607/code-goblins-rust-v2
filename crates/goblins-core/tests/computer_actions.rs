@@ -420,7 +420,7 @@ async fn a_dropped_request_still_resolves_its_record_and_take_waits_for_the_answ
     tokio::task::spawn_blocking(move || fs::write(gate, b"open").unwrap())
         .await
         .unwrap();
-    take.await;
+    take.await.unwrap();
     let resolved = f
         .computer
         .record("quest-1", "gated")

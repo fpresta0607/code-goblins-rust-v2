@@ -66,14 +66,18 @@ impl Driving {
         Ok(GoblinTurn { _turn: turn })
     }
 
-    pub async fn take(&self) {
+    pub async fn take(&self) -> Result<(), OwnerDrives> {
         let _turn = self.turn.lock().await;
+        if self.state.borrow().who == Driver::Owner {
+            return Err(OwnerDrives);
+        }
         self.state.send_modify(|state| {
             state.who = Driver::Owner;
             state.chat_id = None;
             state.tool = None;
             state.refused = 0;
         });
+        Ok(())
     }
 
     pub async fn release(&self) -> Vec<String> {
