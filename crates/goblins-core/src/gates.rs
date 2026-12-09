@@ -2,8 +2,10 @@
 //! A zero exit is accepted only while the actual worktree fingerprint is fresh.
 
 mod delivery;
+mod train;
 pub(crate) use delivery::SCHEMA as DELIVERY_SCHEMA;
 pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest};
+pub use train::{UpdateRecord, UpdateRequest};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "gates",
@@ -30,6 +32,15 @@ pub struct CriticalMergeRefused {
     pub reason: String,
     pub head: String,
     pub sha256: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the merge train of project {project_id} is held by the owner ({reason}), so nothing in it merges until he releases it"
+)]
+pub struct MergeHeld {
+    pub project_id: String,
+    pub reason: String,
 }
 
 #[derive(Debug, thiserror::Error)]

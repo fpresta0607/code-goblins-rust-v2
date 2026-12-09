@@ -4,14 +4,16 @@
 use goblins_core::{
     away::{Away, Requester},
     bridge::{AgentToolCall, BridgeScope, BridgeService},
+    checking::{CheckingTier, TierRequest},
     controller::write_json,
-    gates::{GateService, RunGate},
+    gates::{GateService, MergeRequest, RunGate},
     harness::{ChatCreateRequest, ChatService, HarnessKind},
     integrations::IntegrationService,
     mcp::McpService,
     portfolio::{CeoBinding, Portfolio},
     projects::{ProjectService, RegisterProject},
     resources::{ResourcePolicy, ResourceRequest},
+    rules::critical_merge_digest,
     session::SessionService,
     tasks::{
         CleanupState, CreateTask, Entry, EntryState, LandRequest, Lander, RepairBudget, TaskRecord,
@@ -30,10 +32,13 @@ use std::{
 };
 use tempfile::TempDir;
 
+const CASE_STACK_BYTES: usize = 64 * 1024 * 1024;
 const URL: &str = "https://example.invalid/acme/project/pull/1";
 const PLANNED: &str = "Write the notes.\n\nAcceptance checks:\n- notes.txt holds the line\n- nothing else changes\n- the checks pass\n";
 const APPROVED: &str = r#"{"verdict":"approved","summary":"The notes say what was asked.","findings":[],"acceptance":[{"check":"notes.txt holds the line","met":true,"evidence":"notes.txt reads the line"},{"check":"nothing else changes","met":true,"evidence":"the diff holds only notes.txt"},{"check":"the checks pass","met":true,"evidence":"the gate receipt passed"}]}"#;
 const EVIDENCE: &str = "Acceptance checks, project checks and the independent review passed.";
+const PRODUCT_TESTED: &str = r#"{"verdict":"approved","summary":"I read the notes as a user would.","findings":[],"attachments":[{"name":"notes","text":"the line\n"}]}"#;
+const PASSED_STAGE: &str = r#"{"verdict":"approved","summary":"Nothing found.","findings":[]}"#;
 
 const HERDR: &str = r#"#!/usr/bin/python3
 import json,os,sys
@@ -138,7 +143,7 @@ fn isolated_case(name: &str) {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(run_case(name, root));
+            .block_on(Box::pin(run_case(name, root)));
         return;
     }
     let bin = executables();
@@ -153,6 +158,7 @@ fn isolated_case(name: &str) {
         .env("PATH", path)
         .env("HOME", &home)
         .env("GOBLINS_LANDING_CHILD", name)
+        .env("RUST_MIN_STACK", CASE_STACK_BYTES.to_string())
         .env("GOBLINS_LANDING_ROOT", root.path())
         .env("GOBLINS_LANDING_BIN", bin)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -200,6 +206,7 @@ fn resources() -> ResourceRequest {
 struct Fixture {
     root: PathBuf,
     source: PathBuf,
+    floor: Option<CheckingTier>,
     projects: Arc<ProjectService>,
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
@@ -315,6 +322,7 @@ impl Fixture {
         Self {
             root,
             source,
+            floor: None,
             projects,
             sessions,
             chats,
@@ -472,6 +480,24 @@ impl Fixture {
         source: &Path,
         plan: &str,
     ) -> TaskRecord {
+        self.ready_writing(
+            task_id,
+            project_id,
+            source,
+            plan,
+            &[("notes.txt", "the line\n")],
+        )
+        .await
+    }
+
+    async fn ready_writing(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        source: &Path,
+        plan: &str,
+        files: &[(&str, &str)],
+    ) -> TaskRecord {
         self.tasks
             .create(CreateTask {
                 id: task_id.into(),
@@ -493,22 +519,42 @@ impl Fixture {
                     environment_digest: "landing-v1".into(),
                 },
                 repair_budget: RepairBudget::default(),
-                tiering: Default::default(),
+                tiering: TierRequest {
+                    floor: self.floor,
+                    ..Default::default()
+                },
             })
             .await
             .unwrap();
         self.finish_chat(task_id, TaskStepKind::Plan, plan).await;
         let implementing = self.running(task_id, TaskStepKind::Implement).await;
-        fs::write(
-            implementing.worktree.unwrap().path.join("notes.txt"),
-            "the line\n",
-        )
-        .unwrap();
+        let worktree = implementing.worktree.unwrap().path;
+        for (name, text) in files {
+            let path = worktree.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            if name.starts_with(".githooks/") {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
         self.finish_chat(task_id, TaskStepKind::Implement, "Wrote the notes.")
             .await;
         self.finish_gate(task_id).await;
         self.finish_chat(task_id, TaskStepKind::Review, APPROVED)
             .await;
+        for _ in 0..3 {
+            let task = self.tasks.get(task_id).await.unwrap();
+            if task.state == TaskState::Ready {
+                break;
+            }
+            let kind = task.steps.last().unwrap().kind;
+            let verdict = if kind == TaskStepKind::ProductTest {
+                PRODUCT_TESTED
+            } else {
+                PASSED_STAGE
+            };
+            self.finish_chat(task_id, kind, verdict).await;
+        }
         let task = self.tasks.get(task_id).await.unwrap();
         assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
         task
@@ -573,6 +619,24 @@ impl Fixture {
             self.finish_live_terminals();
         }
         panic!("{id} never reached {state:?}");
+    }
+
+    async fn approve(&self, entry: &Entry) {
+        let digest = critical_merge_digest(
+            &entry.project_id,
+            &entry.task_id,
+            entry.gate_id.as_deref().unwrap(),
+            entry.head.as_deref().unwrap(),
+        );
+        self.tasks
+            .rule_decisions()
+            .record(&entry.project_id, &digest)
+            .await
+            .unwrap();
+    }
+
+    async fn checks(&self) -> Value {
+        serde_json::to_value(self.tasks.checks("task").await.unwrap()).unwrap()
     }
 
     async fn settle(&self, id: &str) -> EntryState {
@@ -1003,6 +1067,408 @@ async fn run_case(name: &str, root: PathBuf) {
             );
             assert_eq!(fixture.gh_calls("merge"), 0);
         }
+        "test_two_tasks_ride_one_train_and_the_failing_one_returns_to_its_worker" => {
+            let source = fixture.source.clone();
+            fixture
+                .ready_writing(
+                    "first",
+                    "source",
+                    &source,
+                    PLANNED,
+                    &[("notes.txt", "first line\n")],
+                )
+                .await;
+            let second = fixture
+                .ready_writing(
+                    "second",
+                    "source",
+                    &source,
+                    PLANNED,
+                    &[("notes.txt", "second line\n")],
+                )
+                .await;
+            git(&source, &["config", "rerere.enabled", "true"]);
+            git(&source, &["config", "rerere.autoUpdate", "true"]);
+            fixture.land("first", "land-first").await;
+            fixture.land("second", "land-second").await;
+
+            let first_state = fixture.settle("land-first").await;
+            let second_state = fixture.settle("land-second").await;
+
+            assert_eq!(first_state, EntryState::Landed);
+            assert_eq!(second_state, EntryState::Failed);
+            let failed = fixture.tasks.landing("land-second").await.unwrap();
+            assert!(
+                failed
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("notes.txt")),
+                "{failed:?}"
+            );
+            let returned = fixture.tasks.get("second").await.unwrap();
+            assert_eq!(returned.state, TaskState::Repairing, "{returned:?}");
+            assert_eq!(returned.steps.last().unwrap().kind, TaskStepKind::Repair);
+            let repair: String = fixture
+                .database()
+                .query_row(
+                    "SELECT json_extract(stored,'$.actions[#-1].turn.text') FROM autonomous_tasks_v1 WHERE id='second'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(
+                repair.contains("notes.txt") && repair.contains("conflict"),
+                "{repair}"
+            );
+            let worktree = second.worktree.unwrap().path;
+            let notes = fs::read_to_string(worktree.join("notes.txt")).unwrap();
+            assert!(
+                notes.contains("<<<<<<<")
+                    && notes.contains("first line")
+                    && notes.contains("second line"),
+                "{notes}"
+            );
+            assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), failed.head.unwrap());
+            assert_eq!(
+                git(&worktree, &["rev-parse", "MERGE_HEAD"]),
+                git(&fixture.root.join("origin.git"), &["rev-parse", "main"])
+            );
+            assert!(!source.join(".git/rr-cache").exists());
+            assert_eq!(
+                git(
+                    &fixture.root.join("origin.git"),
+                    &["cat-file", "-p", "main:notes.txt"]
+                ),
+                "first line"
+            );
+            assert_eq!(fixture.gh_calls("merge"), 1);
+            assert_eq!(
+                fixture.ends(),
+                [
+                    ("land-first".to_owned(), "landed".to_owned()),
+                    ("land-second".to_owned(), "failed".to_owned())
+                ]
+            );
+        }
+        "test_second_entry_is_verified_again_after_the_first_merges" => {
+            let source = fixture.source.clone();
+            fixture
+                .ready_writing(
+                    "first",
+                    "source",
+                    &source,
+                    PLANNED,
+                    &[("first.txt", "first\n")],
+                )
+                .await;
+            let second = fixture
+                .ready_writing(
+                    "second",
+                    "source",
+                    &source,
+                    PLANNED,
+                    &[("second.txt", "second\n")],
+                )
+                .await;
+            fixture.land("first", "land-first").await;
+            fixture.land("second", "land-second").await;
+
+            let first_state = fixture.settle("land-first").await;
+            let tip = git(&fixture.root.join("origin.git"), &["rev-parse", "main"]);
+            let second_state = fixture.settle("land-second").await;
+
+            assert_eq!(first_state, EntryState::Landed);
+            assert_eq!(second_state, EntryState::Landed);
+            let entry = fixture.tasks.landing("land-second").await.unwrap();
+            assert_eq!(entry.round, 1);
+            let head = entry.head.clone().unwrap();
+            let worktree = second.worktree.unwrap().path;
+            assert_eq!(git(&worktree, &["rev-parse", "HEAD^2"]), tip);
+            let gate = fixture
+                .gates
+                .get(&second.worktree_project_id, &entry.operation("verify"))
+                .await
+                .unwrap();
+            assert_eq!(gate.status, "passed");
+            assert_eq!(gate.head.as_deref(), Some(head.as_str()));
+            assert_eq!(entry.gate_id.as_deref(), Some(gate.id.as_str()));
+            let origin = fixture.root.join("origin.git");
+            assert_eq!(git(&origin, &["cat-file", "-p", "main:first.txt"]), "first");
+            assert_eq!(
+                git(&origin, &["cat-file", "-p", "main:second.txt"]),
+                "second"
+            );
+            assert_eq!(fixture.gh_calls("merge"), 2);
+        }
+        "test_the_train_update_runs_nothing_a_goblin_left_in_its_worktree" => {
+            let source = fixture.source.clone();
+            fs::write(source.join("README.md"), "a\nb\nc\nd\ne\n").unwrap();
+            git(&source, &["commit", "--quiet", "-am", "Five lines"]);
+            git(&source, &["push", "--quiet", "origin", "main"]);
+            let marker = fixture.root.join("ran");
+            let hook = format!(
+                "#!/bin/sh\nmkdir -p {0}\ntouch {0}/hook-$(basename $0)\n",
+                marker.display()
+            );
+            let task = fixture
+                .ready_writing(
+                    "task",
+                    "source",
+                    &source,
+                    PLANNED,
+                    &[
+                        ("README.md", "a\nb\nc\nd\ngoblin\n"),
+                        (".gitattributes", "* merge=evil filter=evil\n"),
+                        (".githooks/post-merge", &hook),
+                        (".githooks/pre-merge-commit", &hook),
+                        (".githooks/prepare-commit-msg", &hook),
+                        (".githooks/commit-msg", &hook),
+                        (".githooks/reference-transaction", &hook),
+                        (".githooks/monitor", &hook),
+                    ],
+                )
+                .await;
+            fs::write(source.join("README.md"), "upstream\nb\nc\nd\ne\n").unwrap();
+            git(&source, &["commit", "--quiet", "-am", "Upstream change"]);
+            git(&source, &["push", "--quiet", "origin", "main"]);
+            fs::create_dir_all(source.join(".git/rr-cache")).unwrap();
+            for (key, value) in [
+                (
+                    "merge.evil.driver",
+                    format!("mkdir -p {0} && touch {0}/merge-driver", marker.display()),
+                ),
+                (
+                    "filter.evil.smudge",
+                    format!(
+                        "sh -c 'mkdir -p {0} && touch {0}/smudge && cat'",
+                        marker.display()
+                    ),
+                ),
+                ("core.hooksPath", ".githooks".to_owned()),
+                ("core.fsmonitor", ".githooks/monitor".to_owned()),
+                ("rerere.enabled", "true".to_owned()),
+            ] {
+                git(&source, &["config", &key, &value]);
+            }
+            let worktree = task.worktree.unwrap().path;
+            assert_eq!(
+                git(&worktree, &["check-attr", "merge", "--", "README.md"]),
+                "README.md: merge: evil"
+            );
+            fixture.land("task", "land-notes").await;
+
+            let landed = fixture.settle("land-notes").await;
+
+            assert_eq!(landed, EntryState::Landed);
+            assert!(
+                !marker.exists(),
+                "{:?}",
+                fs::read_dir(&marker).map(|found| found.count())
+            );
+            assert_eq!(
+                fs::read_to_string(worktree.join("README.md")).unwrap(),
+                "upstream\nb\nc\nd\ngoblin\n"
+            );
+            assert_eq!(
+                fs::read_dir(source.join(".git/rr-cache")).unwrap().count(),
+                0
+            );
+            assert_eq!(
+                git(
+                    &fixture.root.join("origin.git"),
+                    &["cat-file", "-p", "main:README.md"]
+                ),
+                "upstream\nb\nc\nd\ngoblin"
+            );
+        }
+        "test_a_path_the_tip_adds_over_an_ignored_file_stops_the_update_and_keeps_the_file" => {
+            let source = fixture.source.clone();
+            fs::write(source.join(".gitignore"), "build/\n").unwrap();
+            git(&source, &["add", ".gitignore"]);
+            git(&source, &["commit", "--quiet", "-m", "Ignore builds"]);
+            git(&source, &["push", "--quiet", "origin", "main"]);
+            let task = fixture.ready(PLANNED).await;
+            let worktree = task.worktree.unwrap().path;
+            fs::create_dir_all(worktree.join("build")).unwrap();
+            fs::write(worktree.join("build/output.txt"), "the goblin's build\n").unwrap();
+            fs::create_dir_all(source.join("build")).unwrap();
+            fs::write(source.join("build/output.txt"), "upstream\n").unwrap();
+            git(&source, &["add", "--force", "build/output.txt"]);
+            git(&source, &["commit", "--quiet", "-m", "Track a build file"]);
+            git(&source, &["push", "--quiet", "origin", "main"]);
+            fixture.land("task", "land-notes").await;
+
+            let state = fixture.settle("land-notes").await;
+
+            assert_eq!(state, EntryState::Failed);
+            assert_eq!(
+                fs::read_to_string(worktree.join("build/output.txt")).unwrap(),
+                "the goblin's build\n"
+            );
+            assert_eq!(fixture.task().await.state, TaskState::Repairing);
+            assert_eq!(fixture.gh_calls("merge"), 0);
+        }
+        "test_hold_stops_merges_and_release_resumes_in_order" => {
+            let source = fixture.source.clone();
+            fixture
+                .ready_writing(
+                    "first",
+                    "source",
+                    &source,
+                    PLANNED,
+                    &[("first.txt", "first\n")],
+                )
+                .await;
+            fixture
+                .ready_writing(
+                    "second",
+                    "source",
+                    &source,
+                    PLANNED,
+                    &[("second.txt", "second\n")],
+                )
+                .await;
+            let hold = fixture
+                .tasks
+                .hold_train("source", "the default branch is broken")
+                .await
+                .unwrap();
+            fixture.land("first", "land-first").await;
+            fixture.land("second", "land-second").await;
+
+            let waiting = fixture
+                .ticked_until("land-first", EntryState::Merging)
+                .await;
+            for _ in 0..4 {
+                fixture.tick().await;
+            }
+            let held = fixture.tasks.landing("land-first").await.unwrap();
+            let listed = fixture.tasks.train("source").await.unwrap();
+            let refused = fixture
+                .gates
+                .merge(
+                    &waiting.worktree_project_id,
+                    MergeRequest {
+                        operation_id: "owner-merge".into(),
+                        ship_operation_id: waiting.operation("ship"),
+                        gate_id: waiting.gate_id.clone().unwrap(),
+                        expected_head: waiting.head.clone().unwrap(),
+                        auto: false,
+                        ready: true,
+                    },
+                )
+                .await
+                .unwrap_err();
+            fixture.tasks.release_train("source").await.unwrap();
+            let first = fixture.settle("land-first").await;
+            let second = fixture.settle("land-second").await;
+
+            assert_eq!(hold.reason, "the default branch is broken");
+            assert_eq!(held.state, EntryState::Merging);
+            assert_eq!(
+                fixture.tasks.landing("land-second").await.unwrap().position,
+                held.position + 1
+            );
+            assert_eq!(listed.hold, Some(hold));
+            assert!(
+                refused.to_string().contains("held by the owner"),
+                "{refused:#}"
+            );
+            assert_eq!(first, EntryState::Landed);
+            assert_eq!(second, EntryState::Landed);
+            let merges: Vec<String> = fs::read_to_string(fixture.root.join("gh-calls.jsonl"))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|call| call["argv"][1] == "merge")
+                .map(|call| call["argv"][2].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(
+                merges,
+                [
+                    "https://example.invalid/acme/project/pull/1",
+                    "https://example.invalid/acme/project/pull/2"
+                ]
+            );
+            assert_eq!(
+                git(
+                    &fixture.root.join("origin.git"),
+                    &["log", "--format=%s", "-2", "main"]
+                ),
+                "Write the notes\nWrite the notes"
+            );
+        }
+        "test_a_critical_head_waits_for_the_owner_and_a_train_update_asks_again" => {
+            let mut fixture = fixture;
+            fixture.floor = Some(CheckingTier::Critical);
+            let task = fixture.ready(PLANNED).await;
+            let stages = task.steps.len();
+            fixture.land("task", "land-critical").await;
+            let parked = fixture
+                .ticked_until("land-critical", EntryState::AwaitingOwner)
+                .await;
+            let waiting = fixture.checks().await;
+            let source = fixture.source.clone();
+            fs::write(source.join("README.md"), "upstream\n").unwrap();
+            git(&source, &["commit", "--quiet", "-am", "Upstream change"]);
+            git(&source, &["push", "--quiet", "origin", "main"]);
+            fixture.approve(&parked).await;
+
+            let parked_again = fixture
+                .ticked_until("land-critical", EntryState::AwaitingOwner)
+                .await;
+            let merges_before_the_second_decision = fixture.gh_calls("merge");
+            fixture.approve(&parked_again).await;
+            let landed = fixture.settle("land-critical").await;
+            let entry = fixture.tasks.landing("land-critical").await.unwrap();
+            let reported = fixture.checks().await;
+
+            assert_eq!(parked.round, 0);
+            assert_eq!(parked_again.round, 1);
+            assert_ne!(parked_again.head, parked.head);
+            assert_eq!(merges_before_the_second_decision, 0);
+            assert_eq!(landed, EntryState::Landed);
+            assert_eq!(entry.head, parked_again.head);
+            assert_eq!(fixture.gh_calls("merge"), 1);
+            assert_eq!(fixture.task().await.steps.len(), stages);
+            let approval = |report: &Value| {
+                report["stages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|stage| stage["kind"] == "verify")
+                    .unwrap()["checks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|check| check["id"].as_str().unwrap().starts_with("tier:"))
+                    .map(|check| (check["id"].clone(), check["result"].clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                approval(&waiting),
+                [
+                    (json!("tier:merge-train"), json!("not_run")),
+                    (json!("tier:owner-approval"), json!("not_run"))
+                ]
+            );
+            assert_eq!(
+                approval(&reported),
+                [
+                    (json!("tier:merge-train"), json!("passed")),
+                    (json!("tier:owner-approval"), json!("passed"))
+                ]
+            );
+            assert_eq!(
+                fixture.ends(),
+                [
+                    ("land-critical".to_owned(), "awaiting_owner".to_owned()),
+                    ("land-critical".to_owned(), "awaiting_owner".to_owned()),
+                    ("land-critical".to_owned(), "landed".to_owned())
+                ]
+            );
+        }
         "test_an_unreadable_away_switch_lands_nothing" => {
             fixture.ready(PLANNED).await;
             let land = |id: &str| LandRequest {
@@ -1061,6 +1527,38 @@ fn test_one_projects_stuck_merge_queue_does_not_stop_another_projects_train() {
 #[test]
 fn test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it() {
     isolated_case("test_an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_it");
+}
+
+#[test]
+fn test_two_tasks_ride_one_train_and_the_failing_one_returns_to_its_worker() {
+    isolated_case("test_two_tasks_ride_one_train_and_the_failing_one_returns_to_its_worker");
+}
+
+#[test]
+fn test_second_entry_is_verified_again_after_the_first_merges() {
+    isolated_case("test_second_entry_is_verified_again_after_the_first_merges");
+}
+
+#[test]
+fn test_the_train_update_runs_nothing_a_goblin_left_in_its_worktree() {
+    isolated_case("test_the_train_update_runs_nothing_a_goblin_left_in_its_worktree");
+}
+
+#[test]
+fn test_a_path_the_tip_adds_over_an_ignored_file_stops_the_update_and_keeps_the_file() {
+    isolated_case(
+        "test_a_path_the_tip_adds_over_an_ignored_file_stops_the_update_and_keeps_the_file",
+    );
+}
+
+#[test]
+fn test_hold_stops_merges_and_release_resumes_in_order() {
+    isolated_case("test_hold_stops_merges_and_release_resumes_in_order");
+}
+
+#[test]
+fn test_a_critical_head_waits_for_the_owner_and_a_train_update_asks_again() {
+    isolated_case("test_a_critical_head_waits_for_the_owner_and_a_train_update_asks_again");
 }
 
 #[test]

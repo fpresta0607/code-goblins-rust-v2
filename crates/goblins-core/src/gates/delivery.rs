@@ -272,6 +272,26 @@ impl GateService {
             .store
             .call(move |db, _| crate::tasks::checkout_owner(db, &merged))
             .await?;
+        let mut held = vec![project_id.to_owned()];
+        held.extend(owners.iter().map(|owner| owner.project_id.clone()));
+        if let Some((project_id, hold)) = self
+            .store
+            .call(move |db, _| {
+                for project_id in held {
+                    if let Some(hold) = crate::tasks::read_hold(db, &project_id)? {
+                        return Ok(Some((project_id, hold)));
+                    }
+                }
+                Ok(None)
+            })
+            .await?
+        {
+            return Err(MergeHeld {
+                project_id,
+                reason: hold.reason,
+            }
+            .into());
+        }
         let decisions = RuleDecisions::open(self.store.clone()).await?;
         for owner in owners {
             let tier = owner
@@ -470,7 +490,7 @@ impl GateService {
             .await?)
     }
 
-    async fn assert_content(&self, repo: &Repo, expected: &str) -> Result<()> {
+    pub(super) async fn assert_content(&self, repo: &Repo, expected: &str) -> Result<()> {
         let repo = repo.clone();
         let fingerprint =
             tokio::task::spawn_blocking(move || workspace::fingerprint(&repo)).await??;
@@ -480,7 +500,7 @@ impl GateService {
         );
         Ok(())
     }
-    async fn assert_delivery_fence(&self, expected: u64) -> Result<()> {
+    pub(super) async fn assert_delivery_fence(&self, expected: u64) -> Result<()> {
         self.store
             .call(move |db, _| {
                 crate::away::require_readable(db)?;
@@ -499,7 +519,7 @@ impl GateService {
             .await?;
         Ok(())
     }
-    async fn delivery_intent(
+    pub(super) async fn delivery_intent(
         &self,
         kind: &str,
         project: &str,
@@ -546,7 +566,7 @@ impl GateService {
             })
             .await?)
     }
-    async fn delivery_record(
+    pub(super) async fn delivery_record(
         &self,
         kind: &str,
         project: &str,
@@ -558,7 +578,13 @@ impl GateService {
             saved.map(|(digest,text)|Ok((digest,serde_json::from_str(&text)?))).transpose()
         }).await?)
     }
-    async fn save_delivery(&self, kind: &str, project: &str, id: &str, data: Value) -> Result<()> {
+    pub(super) async fn save_delivery(
+        &self,
+        kind: &str,
+        project: &str,
+        id: &str,
+        data: Value,
+    ) -> Result<()> {
         let (kind, project, id) = (kind.to_owned(), project.to_owned(), id.to_owned());
         self.store.call(move|db,_| {db.execute("UPDATE delivery_operations_v1 SET data=?4 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",params![kind,project,id,data.to_string()])?;Ok(())}).await?;
         Ok(())
@@ -581,7 +607,7 @@ async fn pr_snapshot(cwd: &Path, url: &str) -> Result<Value> {
     .checked()?;
     Ok(serde_json::from_slice(&output)?)
 }
-fn private_text(directory: &Path, text: &str) -> Result<PathBuf> {
+pub(super) fn private_text(directory: &Path, text: &str) -> Result<PathBuf> {
     use std::io::Write;
     let path = directory.join(format!("{}.txt", Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();

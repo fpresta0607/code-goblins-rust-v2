@@ -126,6 +126,11 @@ pub fn routes() -> Router<Control> {
         .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
         .route("/v2/tasks/{id}/land", post(land_task))
         .route("/v2/merge-train", get(merge_train))
+        .route("/v2/projects/{id}/merge-train/hold", post(hold_merge_train))
+        .route(
+            "/v2/projects/{id}/merge-train/release",
+            post(release_merge_train),
+        )
         .route("/v2/merge-train/{id}", get(merge_train_entry))
         .route(
             "/v2/merge-train/{id}/remove",
@@ -1701,6 +1706,27 @@ async fn merge_train(
     Ok(Json(serde_json::to_value(
         c.app.tasks.train(&q.project).await?,
     )?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoldRequest {
+    reason: String,
+}
+async fn hold_merge_train(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<HoldRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"hold": c.app.tasks.hold_train(&id, &request.reason).await?}),
+    ))
+}
+async fn release_merge_train(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.app.tasks.release_train(&id).await?;
+    Ok(Json(json!({"hold": null})))
 }
 async fn merge_train_entry(
     State(c): State<Control>,

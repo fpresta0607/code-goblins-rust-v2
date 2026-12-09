@@ -37,9 +37,10 @@ use uuid::Uuid;
 
 mod landing;
 pub(crate) use landing::SCHEMA as LANDING_SCHEMA;
+pub(crate) use landing::read_hold;
 pub use landing::{
-    Due, Entry, EntryState, Event as LandingEvent, LandRequest, Lander, LandingRefused, Train,
-    TrainEntry, due, next as next_landing,
+    Due, Entry, EntryState, Event as LandingEvent, Hold, LandRequest, Lander, LandingRefused,
+    Train, TrainEntry, due, next as next_landing,
 };
 
 pub(crate) const SCHEMA: Schema = Schema {
@@ -761,11 +762,43 @@ impl TaskService {
             .into_iter()
             .map(|gate| (gate.id.clone(), gate))
             .collect();
+        let landing = match self.latest_landing(id).await? {
+            Some(entry) => {
+                let decision =
+                    entry
+                        .gate_id
+                        .as_ref()
+                        .zip(entry.head.as_ref())
+                        .map(|(gate_id, head)| {
+                            rules::critical_merge_digest(
+                                &entry.project_id,
+                                &entry.task_id,
+                                gate_id,
+                                head,
+                            )
+                        });
+                let is_approved = match &decision {
+                    Some(decision) => self
+                        .rule_decisions
+                        .approved(&entry.project_id)
+                        .await?
+                        .contains(decision),
+                    None => false,
+                };
+                Some(task_checks::Landing {
+                    entry,
+                    decision,
+                    is_approved,
+                })
+            }
+            None => None,
+        };
         Ok(task_checks::report(
             tier,
             &task.record.steps,
             &written,
             &gates,
+            landing.as_ref(),
         ))
     }
 
@@ -1566,10 +1599,9 @@ impl TaskService {
                             approved: &approved,
                         })
                         .await?;
-                        let mut checks = outcome.checks;
+                        let checks = outcome.checks;
                         if let Some(checking) = &mut task.record.checking {
                             checking.raise(outcome.decision, &gate.id);
-                            checks.extend(task_checks::tier_checks(checking.tier));
                         }
                         self.check_store
                             .write(

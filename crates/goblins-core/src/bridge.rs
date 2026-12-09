@@ -1056,7 +1056,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_land",
-            "Assigned CEO only: land a task that is ready, so its verified work is committed, verified again, shipped and merged on its project's default branch through the merge train, one task at a time per project. Goblins refuses a task that is not ready, has a required check that has not passed, has a stale verification receipt or has already landed, and refuses the deep and critical tiers, which wait for the owner. Give the evidence you land it on: which checks passed and what the change does. While Away is on, the same call records your decision with that evidence. Keep id stable; repeating the identical call returns the same entry. A wake tells you when it landed, failed or waits.",
+            "Assigned CEO only: land a task that is ready, so its verified work is committed, updated with the default branch, verified again, shipped and merged on its project's default branch through the merge train, one task at a time per project. Goblins refuses a task that is not ready, has a required check that has not passed, has a stale verification receipt or has already landed. A critical task merges only once the owner approves its exact head, and a task the train cannot update or verify returns to its worker. Give the evidence you land it on: which checks passed and what the change does. While Away is on, the same call records your decision with that evidence. Keep id stable; repeating the identical call returns the same entry. A wake tells you when it landed, failed or waits.",
             json!({"id":string(),"task_id":string(),"evidence":string()}),
             vec!["id", "task_id", "evidence"],
         ),
