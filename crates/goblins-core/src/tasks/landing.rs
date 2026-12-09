@@ -1,4 +1,6 @@
 use super::{CleanupState, TaskService, TaskState, TaskStepKind, clip};
+
+mod text;
 use crate::{
     away::{self, AwayError, DecisionRequest, Subject},
     checking::CheckingTier,
@@ -55,59 +57,6 @@ const MAX_ENDED_LISTED: i64 = 20;
 const STEP_DEADLINE_MS: i64 = 60 * 60 * 1000;
 const VERIFY_DEADLINE_MS: i64 = 12 * 60 * 60 * 1000;
 const MERGE_QUEUE_DEADLINE_MS: i64 = 24 * 60 * 60 * 1000;
-const REFERENCE_BREAK: char = '\u{200B}';
-const CLOSING_KEYWORDS: [&str; 9] = [
-    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
-];
-const LINE_BREAKS: [char; 5] = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
-
-fn push_word(text: &mut String, word: &mut String) {
-    if CLOSING_KEYWORDS
-        .iter()
-        .any(|keyword| word.eq_ignore_ascii_case(keyword))
-    {
-        let mut letters = word.chars();
-        text.extend(letters.next());
-        text.push(REFERENCE_BREAK);
-        text.extend(letters);
-    } else {
-        text.push_str(word);
-    }
-    word.clear();
-}
-
-fn without_references(value: &str) -> String {
-    let mut text = String::with_capacity(value.len());
-    let mut word = String::new();
-    for character in value.chars() {
-        if character.is_alphanumeric() || character == '_' {
-            word.push(character);
-            continue;
-        }
-        push_word(&mut text, &mut word);
-        text.push(character);
-        if character == '@' {
-            text.push(REFERENCE_BREAK);
-        }
-    }
-    push_word(&mut text, &mut word);
-    text
-}
-
-fn landing_title(title: &str, task_id: &str) -> String {
-    let line: String = title
-        .split(LINE_BREAKS)
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect();
-    match line.trim() {
-        "" => format!("Goblins task {task_id}"),
-        line => without_references(line),
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryState {
@@ -728,12 +677,12 @@ impl TaskService {
             branch: format!("goblins/{task_id}"),
             fingerprint,
             gate: task.spec.gate.clone(),
-            title: landing_title(&record.title, task_id),
-            body: format!(
+            title: text::title(&record.title, task_id),
+            body: text::body(&format!(
                 "Goblins task {task_id}, verified and reviewed on worktree fingerprint {}.\n\n{}\n",
                 record.verified_fingerprint.as_deref().unwrap_or_default(),
-                without_references(&clip(&task.spec.instruction, MAX_BODY_INSTRUCTION_BYTES))
-            ),
+                clip(&task.spec.instruction, MAX_BODY_INSTRUCTION_BYTES)
+            )),
             evidence: request.evidence,
             head: committed,
             gate_id: None,
@@ -1619,53 +1568,6 @@ mod tests {
         assert_eq!(listed.entries.len(), MAX_ENDED_LISTED as usize + 1);
         assert_eq!(listed.entries.first().unwrap().position, 11);
         assert_eq!(listed.entries.last().unwrap().state, EntryState::Queued);
-    }
-
-    #[test]
-    fn a_landing_title_is_its_first_line_without_control_characters_or_references() {
-        let cases = [
-            ("Write the notes", "Write the notes"),
-            (
-                "Write the notes\nCo-authored-by: Someone <someone@example.invalid>",
-                "Write the notes",
-            ),
-            ("Write\rSigned-off-by: Someone", "Write"),
-            ("Write\u{2028}Signed-off-by: Someone", "Write"),
-            ("Tab\tand bell\u{7} gone", "Taband bell gone"),
-            ("Fixes #4 for @owner", "F\u{200B}ixes #4 for @\u{200B}owner"),
-            ("\nSigned-off-by: Someone", "Goblins task task"),
-            ("  \u{7}  ", "Goblins task task"),
-        ];
-        for (title, expected) in cases {
-            let shown = landing_title(title, "task");
-
-            assert_eq!(shown, expected, "{title:?}");
-        }
-    }
-
-    #[test]
-    fn a_landing_body_mentions_nobody_and_closes_no_issue() {
-        let cases = [
-            ("Ping @team about it", "Ping @\u{200B}team about it"),
-            (
-                "Close #3, closes #4 and CLOSED #5",
-                "C\u{200B}lose #3, c\u{200B}loses #4 and C\u{200B}LOSED #5",
-            ),
-            (
-                "fix: #1; Fixed owner/repo#2; resolves https://example.invalid/issues/3",
-                "f\u{200B}ix: #1; F\u{200B}ixed owner/repo#2; r\u{200B}esolves https://example.invalid/issues/3",
-            ),
-            (
-                "prefixes, fixture and resolver stay",
-                "prefixes, fixture and resolver stay",
-            ),
-            ("Resolve", "R\u{200B}esolve"),
-        ];
-        for (body, expected) in cases {
-            let shown = without_references(body);
-
-            assert_eq!(shown, expected, "{body:?}");
-        }
     }
 
     #[test]
