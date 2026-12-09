@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Composer, type ComposerMention, type ComposerSlash } from "../ui/composer";
 import { joinClasses } from "../ui/join-classes";
+import { stepTextZoom } from "../text-zoom";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import type { ChatSession } from "../use-chat-session";
 import type { Chat } from "../workspace-api";
@@ -54,7 +55,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
   const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
   const waiting = waitingLine(decisions.queue);
   return (
-    <section aria-label="CEO" data-feature="ceo" className="grid grid-chat h-full min-h-0 min-w-0">
+    <section aria-label="CEO" data-feature="ceo" className="grid grid-chat h-full min-h-0 min-w-0" onKeyDown={(event) => stepTextZoom(event, localStorage, document.documentElement)}>
       <SessionStream
         chat={chat}
         speaker={CEO_SPEAKER}

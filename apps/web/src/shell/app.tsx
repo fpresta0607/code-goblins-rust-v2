@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createDraftStore } from "../chat-drafts";
 import { createOperationIntents } from "../operation-intents";
 import { createShowsClient } from "../shows-api";
+import { applyTextZoom, readTextZoom } from "../text-zoom";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import type { IdeaId } from "../ui/help/help-content";
 import { joinClasses } from "../ui/join-classes";
@@ -77,6 +78,10 @@ export function ShellApp() {
 
   // The classic workspace and the gallery manage their own look.
   useEffect(() => () => applyTheme("night", document.documentElement), []);
+  useLayoutEffect(() => {
+    applyTextZoom(readTextZoom(localStorage), document.documentElement);
+    return () => applyTextZoom(0, document.documentElement);
+  }, []);
   useEffect(() => persistTour(tour, PREFERENCES), [tour]);
 
   const { openLauncher, focus } = tiles;

@@ -398,6 +398,35 @@ try {
   await askingPage.getByText("Which task should run first?", { exact: true }).waitFor();
   await askingPage.close();
 
+  const reading = fixtureFor("crew");
+  const readingPage = await openPage(reading);
+  await readingPage.goto(origin);
+  await readingPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Login tests/ }).click();
+  const readingCeo = readingPage.getByRole("region", { name: "CEO", exact: true });
+  const readingPip = readingPage.getByRole("region", { name: "Login tests", exact: true });
+  const PIP_WORDS = "The refresh timer starts after the token has expired.";
+  await readingPip.getByText(PIP_WORDS, { exact: true }).waitFor();
+  const textSize = (pane, words) => pane.getByText(words, { exact: true }).evaluate((node) => getComputedStyle(node).fontSize);
+  const conversationSizes = async () => [await textSize(readingCeo, "The workshop is open."), await textSize(readingPip, PIP_WORDS)];
+  assert.deepEqual(await conversationSizes(), ["16px", "14px"]);
+  await readingCeo.getByRole("textbox", { name: "Tell the CEO", exact: true }).press("Control+Equal");
+  assert.deepEqual(await conversationSizes(), ["20px", "16px"], "Ctrl Plus in a conversation makes every conversation's text a step larger");
+  await readingPage.reload();
+  await readingPip.getByText(PIP_WORDS, { exact: true }).waitFor();
+  assert.deepEqual(await conversationSizes(), ["20px", "16px"], "the step is kept in this browser");
+  const readingPipField = readingPip.getByRole("textbox", { name: "Message Pip", exact: true });
+  await readingPipField.press("Control+Minus");
+  await readingPipField.press("Control+Minus");
+  assert.deepEqual(await conversationSizes(), ["14px", "12px"], "Ctrl Minus in a goblin's tile makes the text smaller");
+  await readingPipField.press("Control+Minus");
+  assert.deepEqual(await conversationSizes(), ["14px", "12px"], "the text stops at its smallest step");
+  await readingPipField.press("Control+Digit0");
+  assert.deepEqual(await conversationSizes(), ["16px", "14px"], "Ctrl Zero puts the text back");
+  await readingPip.getByRole("button", { name: "New tile", exact: true }).click();
+  await readingPage.getByRole("region", { name: "New tile", exact: true }).getByRole("textbox", { name: "Search", exact: true }).press("Control+Equal");
+  assert.deepEqual(await conversationSizes(), ["16px", "14px"], "outside a conversation the keys are left to the browser");
+  await readingPage.close();
+
   // A goblin at work appears in the crew. Clicking it opens its session as a tile right of the CEO.
   const pipTurn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
   const pipChat = { id: "pip-chat", name: "Pip", title: "Implement login fix", kind: "codex", cwd: "/projects/atlas", model: null, created_at_ms: 3, updated_at_ms: 4, turns: [pipTurn], takeovers: [] };

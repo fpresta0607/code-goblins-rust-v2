@@ -493,6 +493,32 @@
   padding-bottom: max(var(--space-4), env(safe-area-inset-bottom));
 }
 
+@utility stream-text {
+  font-size: var(--text-md);
+  [data-text-zoom="-1"] & {
+    font-size: var(--text-sm);
+  }
+  [data-text-zoom="1"] & {
+    font-size: var(--text-lg);
+  }
+  [data-text-zoom="2"] & {
+    font-size: var(--text-xl);
+  }
+}
+
+@utility stream-text-dense {
+  font-size: var(--text-sm);
+  [data-text-zoom="-1"] & {
+    font-size: var(--text-xs);
+  }
+  [data-text-zoom="1"] & {
+    font-size: var(--text-md);
+  }
+  [data-text-zoom="2"] & {
+    font-size: var(--text-lg);
+  }
+}
+
 @utility grid-app {
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
 }

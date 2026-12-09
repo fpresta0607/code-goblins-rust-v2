@@ -3,6 +3,7 @@ import { projectOfChat } from "../chat-session";
 import { chatContext } from "../chat-usage";
 import type { DictationPane } from "../dictation";
 import { Icon } from "../Icon";
+import { stepTextZoom } from "../text-zoom";
 import { Composer } from "../ui/composer";
 import { Goblin } from "../ui/goblin";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
@@ -55,6 +56,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
       lead={<Goblin persona={member.persona} state={member.state} size="sm" />}
       name={member.title}
       detail={<CrewDetail member={member} />}
+      onKeyDown={(event) => stepTextZoom(event, localStorage, document.documentElement)}
       meter={context && <ContextGauge context={context} onOpen={() => openUsage(chat.id)} />}
       footer={
         <div className="flex-none">

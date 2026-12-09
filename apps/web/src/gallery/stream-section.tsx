@@ -12,6 +12,7 @@ import { Receipt } from "../ui/stream/receipt";
 import { WorkingLine } from "../ui/stream/working-line";
 import { ShellBlock } from "../ui/stream/shell-block";
 import { StatGroup } from "../ui/stream/stat-group";
+import { Stream } from "../ui/stream/stream";
 import { UserMessage } from "../ui/stream/user-message";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
@@ -21,6 +22,12 @@ import { PageSample } from "./page-sample";
 import { ShowsFixture } from "./shows-fixture";
 
 const FINISHED_AT = Date.UTC(2026, 11, 8, 21, 40);
+const TEXT_STEPS = [
+  { zoom: -1, name: "Smaller" },
+  { zoom: 0, name: "Usual" },
+  { zoom: 1, name: "Larger" },
+  { zoom: 2, name: "Largest" },
+] as const;
 
 export function StreamSection() {
   const [isRunOpen, setIsRunOpen] = useState(true);
@@ -37,6 +44,24 @@ export function StreamSection() {
           <MessageFoot persona="ceo" speaker="CEO" finishedAtMs={FINISHED_AT} onCopy={noop} />
           <p className="max-w-measure">One test still assumed the old order. I fixed it and ran the suite again.</p>
           <MessageFoot persona="builder" speaker="Pip" finishedAtMs={FINISHED_AT + 4 * 60_000} onCopy={noop} />
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Text size: each step of Ctrl Plus and Ctrl Minus, in the CEO's column and in a goblin's tile">
+        <div className="grid gap-4">
+          {TEXT_STEPS.map((step) => (
+            <div key={step.zoom} data-text-zoom={step.zoom === 0 ? undefined : step.zoom} className="grid gap-2">
+              <p className="text-xs text-muted">{step.name}</p>
+              <div className="grid gap-4 rounded-surface ring-1 ring-divider xl:grid-cols-2">
+                <Stream>
+                  <p className="max-w-measure">Pip found the cause: the session token refreshes after it has already expired.</p>
+                </Stream>
+                <Stream isDense>
+                  <p className="max-w-measure">One test still assumed the old order. I fixed it and ran the suite again.</p>
+                </Stream>
+              </div>
+            </div>
+          ))}
         </div>
       </GalleryGroup>
 
