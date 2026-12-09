@@ -4,7 +4,7 @@ use crate::{
     redis_cache::Redis,
     secrets::Scrubber,
     semantic_index,
-    state::StateStore,
+    state::{Schema, StateStore},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -16,6 +16,14 @@ use std::{
     time::Instant,
 };
 use uuid::Uuid;
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "context",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS context_packs_v1(task_id TEXT NOT NULL,stage_id TEXT NOT NULL,chat_id TEXT NOT NULL,pack_json TEXT NOT NULL CHECK(json_valid(pack_json)),compactions INTEGER NOT NULL DEFAULT 0 CHECK(compactions>=0),created_at_ms INTEGER NOT NULL,PRIMARY KEY(task_id,stage_id));
+        CREATE INDEX IF NOT EXISTS context_packs_by_chat_v1 ON context_packs_v1(chat_id,created_at_ms);",
+    ],
+};
 
 pub const DEFAULT_BUDGET: Budget = Budget {
     notes: 4000,
@@ -249,6 +257,37 @@ impl ContextPack {
         }
         self
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagePack {
+    pub stage_id: String,
+    pub chat_id: String,
+    pub compactions: u32,
+    pub created_at_ms: i64,
+    pub pack: ContextPack,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskContext {
+    pub task_id: String,
+    pub packs: Vec<StagePack>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RecordedPack {
+    request: RetrieveRequest,
+    pack: ContextPack,
+}
+
+pub(crate) struct StageAsk<'a> {
+    pub(crate) task_id: &'a str,
+    pub(crate) stage_id: &'a str,
+    pub(crate) chat_id: &'a str,
+    pub(crate) project_id: &'a str,
+    pub(crate) base: &'a str,
+    pub(crate) parts: &'a [&'a str],
+    pub(crate) is_review: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -704,6 +743,129 @@ impl ContextService {
             projects,
             redis: redis.map(Redis::at),
         }
+    }
+
+    pub(crate) fn stage_request(
+        project_id: &str,
+        base: &str,
+        parts: &[&str],
+        is_review: bool,
+    ) -> RetrieveRequest {
+        RetrieveRequest {
+            project_id: project_id.to_owned(),
+            revision: base.to_owned(),
+            query: parts.join("\n"),
+            budget: if is_review {
+                Budget {
+                    notes: DEFAULT_BUDGET.notes,
+                    code: 0,
+                    work: 0,
+                }
+            } else {
+                DEFAULT_BUDGET
+            },
+            exclude: Vec::new(),
+            notes: if is_review {
+                NoteReach::PinnedOnly
+            } else {
+                NoteReach::Relevant
+            },
+        }
+    }
+
+    pub(crate) async fn record(
+        &self,
+        task_id: &str,
+        stage_id: &str,
+        chat_id: &str,
+        request: &RetrieveRequest,
+        pack: &ContextPack,
+    ) -> Result<()> {
+        let recorded = serde_json::to_string(&RecordedPack {
+            request: request.clone(),
+            pack: pack.clone().without_text(),
+        })?;
+        let (task_id, stage_id, chat_id) =
+            (task_id.to_owned(), stage_id.to_owned(), chat_id.to_owned());
+        self.store
+            .call(move |db, clock| {
+                db.execute(
+                    "INSERT INTO context_packs_v1(task_id,stage_id,chat_id,pack_json,compactions,created_at_ms) VALUES(?1,?2,?3,?4,0,?5) ON CONFLICT(task_id,stage_id) DO UPDATE SET chat_id=excluded.chat_id,pack_json=excluded.pack_json,created_at_ms=excluded.created_at_ms",
+                    params![task_id, stage_id, chat_id, recorded, clock.now_ms()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn packs(&self, task_id: &str) -> Result<TaskContext> {
+        let id = task_id.to_owned();
+        let packs = self
+            .store
+            .call(move |db, _| {
+                let mut statement = db.prepare("SELECT stage_id,chat_id,compactions,created_at_ms,pack_json FROM context_packs_v1 WHERE task_id=?1 ORDER BY created_at_ms,stage_id")?;
+                let rows = statement
+                    .query_map([id], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, u32>(2)?,
+                            row.get::<_, i64>(3)?,
+                            row.get::<_, String>(4)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows.into_iter()
+                    .map(|(stage_id, chat_id, compactions, created_at_ms, recorded)| {
+                        let recorded: RecordedPack = serde_json::from_str(&recorded)?;
+                        Ok(StagePack {
+                            stage_id,
+                            chat_id,
+                            compactions,
+                            created_at_ms,
+                            pack: recorded.pack,
+                        })
+                    })
+                    .collect::<crate::state::Result<Vec<_>>>()
+            })
+            .await?;
+        Ok(TaskContext {
+            task_id: task_id.to_owned(),
+            packs,
+        })
+    }
+
+    pub(crate) async fn chat_request(&self, chat_id: &str) -> Result<Option<RetrieveRequest>> {
+        let chat_id = chat_id.to_owned();
+        let recorded: Option<String> = self
+            .store
+            .call(move |db, _| {
+                Ok(db
+                    .query_row(
+                        "SELECT pack_json FROM context_packs_v1 WHERE chat_id=?1 ORDER BY created_at_ms DESC,stage_id DESC LIMIT 1",
+                        [chat_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .await?;
+        Ok(recorded
+            .map(|text| serde_json::from_str::<RecordedPack>(&text))
+            .transpose()?
+            .map(|recorded| recorded.request))
+    }
+
+    pub(crate) async fn stage_pack(
+        &self,
+        ask: StageAsk<'_>,
+        scrubber: &Scrubber,
+    ) -> Result<String> {
+        let request = Self::stage_request(ask.project_id, ask.base, ask.parts, ask.is_review);
+        let pack = self.retrieve(request.clone(), scrubber).await?;
+        self.record(ask.task_id, ask.stage_id, ask.chat_id, &request, &pack)
+            .await?;
+        Ok(render(&pack))
     }
 
     pub async fn retrieve(

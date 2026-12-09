@@ -9,6 +9,7 @@ use goblins_core::{
     session::SessionService,
     tasks::{CreateTask, RepairBudget, TaskRecord, TaskService},
 };
+use rusqlite::Connection;
 use serde_json::Value;
 use std::{
     fs,
@@ -81,7 +82,9 @@ pub struct StageFixture {
     pub root: TempDir,
     pub source: PathBuf,
     pub other: PathBuf,
+    pub database: PathBuf,
     pub projects: Arc<ProjectService>,
+    pub chats: Arc<ChatService>,
     pub bridge: Arc<BridgeService>,
     pub tasks: Arc<TaskService>,
 }
@@ -152,14 +155,22 @@ impl StageFixture {
         let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone())
             .await
             .unwrap();
-        let tasks = TaskService::open(sessions, chats, gates, projects.clone(), bridge.clone())
-            .await
-            .unwrap();
+        let tasks = TaskService::open(
+            sessions,
+            chats.clone(),
+            gates,
+            projects.clone(),
+            bridge.clone(),
+        )
+        .await
+        .unwrap();
         Self {
+            database: state_dir.join("state.sqlite3"),
             root,
             source,
             other,
             projects,
+            chats,
             bridge,
             tasks,
         }
@@ -212,7 +223,29 @@ impl StageFixture {
         self.tasks.tick().await.unwrap();
         let task = self.tasks.get(id).await.unwrap();
         assert_eq!(task.steps.len(), 1, "{:?}", task.last_error);
+        let stage: ChatCreateRequest =
+            serde_json::from_value(self.stored(id)["actions"][0]["request"].clone()).unwrap();
+        self.chats.create(stage).await.unwrap();
         task
+    }
+
+    pub fn stored(&self, id: &str) -> Value {
+        let text: String = Connection::open(&self.database)
+            .unwrap()
+            .query_row(
+                "SELECT stored FROM autonomous_tasks_v1 WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    pub fn prompt(&self, id: &str, stage: usize) -> String {
+        self.stored(id)["actions"][stage]["turn"]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     }
 
     pub fn stage_scope(&self, task: &TaskRecord) -> BridgeScope {

@@ -3,6 +3,9 @@
 
 use crate::{
     away::{Away, DecisionRequest, HoldRequest, ProposalRouting, Requester, RoutedKind},
+    context::{
+        self, Budget, ContextService, DEFAULT_BUDGET, NoteReach, RedisAddress, RetrieveRequest,
+    },
     controller::{private_dir, write_json},
     mcp::{McpCallRequest, McpService},
     portfolio_queue::ProposalStatus,
@@ -92,6 +95,7 @@ pub struct BridgeService {
     root: PathBuf,
     origin: String,
     mutations: Mutex<()>,
+    context: ContextService,
 }
 
 impl BridgeService {
@@ -119,6 +123,7 @@ impl BridgeService {
         let ceo_wake = crate::ceo_wake::CeoWake::open(store.clone()).await?;
         let away = Away::open(store.clone()).await?;
         let shows = crate::shows::ShowsService::new(store.clone(), projects.clone());
+        let projects_for_context = projects.clone();
         let service = Arc::new(Self {
             questions,
             task_messages,
@@ -133,6 +138,7 @@ impl BridgeService {
             root,
             origin,
             mutations: Mutex::new(()),
+            context: ContextService::open(projects_for_context, RedisAddress::from_environment()),
         });
         // A controller restart changes its port and rotates capabilities. Each
         // bridge reads the descriptor again for every request, including resume.
@@ -205,6 +211,24 @@ impl BridgeService {
                 self.projects.committed_head(&scope.project_id).await?,
             ),
         })
+    }
+
+    async fn reading_place(&self, scope: &BridgeScope) -> Result<(String, String)> {
+        let (project, revision) = self.notes_revision(scope).await?;
+        let revision = revision.context("this project has no commit to read context at")?;
+        Ok((project, revision))
+    }
+
+    async fn scrubber(&self, scope: &BridgeScope) -> Result<crate::secrets::Scrubber> {
+        let tasks = self
+            .tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("task service handle is unusable"))?
+            .upgrade();
+        match tasks {
+            Some(tasks) => tasks.chat_scrubber(&scope.chat_id).await,
+            None => Ok(crate::secrets::Scrubber::default()),
+        }
     }
 
     async fn goblin_name(&self, chat_id: &str) -> Result<Option<String>> {
@@ -900,11 +924,93 @@ impl BridgeService {
                     query: String,
                 }
                 let a: Args = serde_json::from_value(args)?;
-                Ok(serde_json::to_value(
-                    self.projects
-                        .hybrid_repository_search(&scope.project_id, &a.query)
-                        .await?,
-                )?)
+                crate::projects::bounded_text(&a.query, 512, false)?;
+                let (project_id, revision) = self.reading_place(scope).await?;
+                let request = RetrieveRequest {
+                    project_id,
+                    revision,
+                    query: a.query,
+                    budget: Budget {
+                        notes: 0,
+                        code: DEFAULT_BUDGET.code,
+                        work: 0,
+                    },
+                    exclude: Vec::new(),
+                    notes: NoteReach::Relevant,
+                };
+                let pack = self
+                    .context
+                    .retrieve(request, &self.scrubber(scope).await?)
+                    .await?;
+                Ok(json!({
+                    "revision": pack.revision,
+                    "served_by": pack.served_by,
+                    "fallback": pack.fallback,
+                    "context": context::render(&pack),
+                    "stowed": pack.stowed,
+                }))
+            }
+            "goblins_context_get" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                crate::projects::bounded_text(&a.id, 4096, false)?;
+                let (project_id, revision) = self.reading_place(scope).await?;
+                let item = self.context.read(&project_id, &revision, &a.id).await?;
+                let text = self.scrubber(scope).await?.scrub(&item.text);
+                Ok(json!({
+                    "id": item.id,
+                    "context": context::render_item(&item.source, None, &text),
+                    "source": item.source,
+                }))
+            }
+            "goblins_context_pack" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    #[serde(default)]
+                    query: Option<String>,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let (project_id, revision) = self.reading_place(scope).await?;
+                let request = match a.query {
+                    Some(query) => {
+                        crate::projects::bounded_text(&query, 4096, false)?;
+                        RetrieveRequest {
+                            project_id,
+                            revision,
+                            query,
+                            budget: DEFAULT_BUDGET,
+                            exclude: Vec::new(),
+                            notes: NoteReach::Relevant,
+                        }
+                    }
+                    None => {
+                        let recorded =
+                            self.context.chat_request(&scope.chat_id).await?.context(
+                                "this session started without a context pack; name a query",
+                            )?;
+                        ensure!(
+                            recorded.project_id == project_id && recorded.revision == revision,
+                            "this session's recorded pack belongs to another project or commit"
+                        );
+                        recorded
+                    }
+                };
+                let pack = self
+                    .context
+                    .retrieve(request, &self.scrubber(scope).await?)
+                    .await?;
+                Ok(json!({
+                    "revision": pack.revision,
+                    "served_by": pack.served_by,
+                    "fallback": pack.fallback,
+                    "context": context::render(&pack),
+                    "stowed": pack.stowed,
+                }))
             }
             "goblins_context_list" => {
                 empty(args)?;
@@ -1263,9 +1369,21 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_repository_search",
-            "Search the owner-enabled committed source index for this project. Combines exact keyword matches with authorized, current local-embedding Redis candidates when available; otherwise uses SQLite FTS. An absent or stale snapshot returns no hits. Uncommitted work is not included.",
+            "Search the committed source index of this project, or for a task stage of the project its task serves, at the stage's base commit. Each excerpt has a header with its path, lines and commit, and says whether keyword or semantic search found it; semantic search joins when local Redis and an embedding model run. An index built at another commit returns no code and says so. Uncommitted work is not included.",
             json!({"query":string()}),
             vec!["query"],
+        ),
+        (
+            "goblins_context_get",
+            "Read one context item whole by its id, such as note:agent-build or code:src/main.rs:10-42, as your context pack names it, including items the pack left out for its budget. A task stage reads the project its task serves at its base commit.",
+            json!({"id":string()}),
+            vec!["id"],
+        ),
+        (
+            "goblins_context_pack",
+            "Read your session's context pack again, for example after your context was compacted, or with query a pack of notes and code for that query. Every item carries a header the engine wrote with its source and author, and the pack ends with what was left out.",
+            json!({"query":string()}),
+            vec![],
         ),
         (
             "goblins_context_list",

@@ -5,6 +5,7 @@ use super::{
 use crate::{
     controller::{executable_path, private_dir, write_json},
     environment::{Delivery, EnvironmentService},
+    secrets::Scrubber,
     session::{SessionActionRequest, SessionError, SessionService, SessionStartRequest},
     state::{Schema, StateError, StateStore, now_ms},
 };
@@ -355,6 +356,26 @@ impl ChatService {
 
     pub async fn create(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
         self.create_inner(request, ChatRole::Goblin).await
+    }
+
+    pub async fn secrets_scrubber(&self, spec: &ChatCreateRequest) -> Result<Scrubber> {
+        match (spec.kind, self.environment.get()) {
+            (HarnessKind::Acp, Some(environment)) => Ok(environment
+                .session_delivery(&spec.executable, &spec.cwd)
+                .await?
+                .resolve()
+                .await?
+                .scrubber()
+                .clone()),
+            _ => Ok(Scrubber::default()),
+        }
+    }
+
+    pub async fn chat_scrubber(&self, chat_id: &str) -> Result<Scrubber> {
+        let chat = load_chat(&self.store, chat_id)
+            .await?
+            .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
+        self.secrets_scrubber(&chat.spec).await
     }
 
     /// Atomically register a new chat and the singleton CEO binding. A failed

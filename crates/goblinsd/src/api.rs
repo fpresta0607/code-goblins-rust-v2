@@ -116,6 +116,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/projects/{id}/task-skills", get(task_skills))
         .route("/v2/tasks/{id}", get(task))
         .route("/v2/tasks/{id}/checks", get(task_checks))
+        .route("/v2/tasks/{id}/context", get(task_context))
         .route("/v2/projects/{id}/rules", get(project_rules))
         .route(
             "/v2/projects/{id}/rules/decisions",
@@ -1612,6 +1613,11 @@ async fn task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Jso
 }
 async fn task_checks(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(c.app.tasks.checks(&id).await?)?))
+}
+async fn task_context(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.tasks.context_packs(&id).await?,
+    )?))
 }
 async fn project_rules(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let project = c.app.projects.get(&id).await?;

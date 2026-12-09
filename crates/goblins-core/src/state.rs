@@ -69,11 +69,12 @@ const SESSIONS: Schema = Schema {
     ],
 };
 
-const SCHEMAS: [&Schema; 30] = [
+const SCHEMAS: [&Schema; 31] = [
     &crate::projects::SCHEMA,
     &crate::repository_index::SCHEMA,
     &crate::semantic_index::SCHEMA,
     &crate::redis_cache::SCHEMA,
+    &crate::context::SCHEMA,
     &crate::integrations::SCHEMA,
     &crate::integrations::ssh::SCHEMA,
     &crate::worker_ledger::SCHEMA,

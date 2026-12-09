@@ -1965,10 +1965,11 @@ async fn what_a_goblin_saves_to_the_project_notes_reaches_the_ceo_and_the_next_s
         .await
         .unwrap();
     fixture.tasks.create(next).await.unwrap();
+    fixture.tasks.tick().await.unwrap();
     let next_context: String = Connection::open(&fixture.database)
         .unwrap()
         .query_row(
-            "SELECT json_extract(stored,'$.context') FROM autonomous_tasks_v1 WHERE id='next-task'",
+            "SELECT json_extract(stored,'$.actions[0].turn.text') FROM autonomous_tasks_v1 WHERE id='next-task'",
             [],
             |row| row.get(0),
         )

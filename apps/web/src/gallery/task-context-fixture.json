@@ -1,0 +1,79 @@
+{
+  "task_id": "quest-cache",
+  "packs": [
+    {
+      "stage_id": "task-5d1e0c3a-000-plan",
+      "chat_id": "task-5d1e0c3a-000-plan",
+      "compactions": 0,
+      "created_at_ms": 1765296000000,
+      "pack": {
+        "pack_id": "8c2f6a1e4b7d40a9a1c35e7f9b2d4c60",
+        "served_by": "keyword",
+        "fallback": "redis_absent",
+        "revision": "0123456789abcdef0123456789abcdef01234567",
+        "used_tokens": 3815,
+        "budget_tokens": 8000,
+        "timings_ms": {
+          "keyword": 4,
+          "embed": 0,
+          "knn": 0,
+          "total": 6
+        },
+        "items": [
+          {
+            "id": "note:rules",
+            "kind": "note",
+            "leg": "pinned",
+            "tokens": 28,
+            "source": {
+              "note_id": "rules",
+              "author": "owner",
+              "task_id": null,
+              "goblin": null,
+              "origin": "local",
+              "updated_at_ms": 1765290000000,
+              "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+            }
+          },
+          {
+            "id": "note:agent-cache",
+            "kind": "note",
+            "leg": "keyword",
+            "tokens": 35,
+            "source": {
+              "note_id": "agent-cache",
+              "author": "agent",
+              "task_id": "quest-build",
+              "goblin": "Pip",
+              "origin": "local",
+              "updated_at_ms": 1765293600000,
+              "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          },
+          {
+            "id": "code:src/cache.rs:451-453",
+            "kind": "code",
+            "leg": "keyword",
+            "tokens": 31,
+            "source": {
+              "path": "src/cache.rs",
+              "commit": "0123456789abcdef0123456789abcdef01234567",
+              "blob": "89abcdef0123456789abcdef0123456789abcdef",
+              "start_line": 451,
+              "end_line": 453,
+              "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+            }
+          }
+        ],
+        "stowed": [
+          {
+            "kind": "note",
+            "id": "note:agent-big-3",
+            "tokens": 622,
+            "reason": "budget"
+          }
+        ]
+      }
+    }
+  ]
+}
