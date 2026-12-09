@@ -15,8 +15,12 @@ fn owners(id: &str, body: &str, expected: Option<i64>, pinned: Option<bool>) -> 
 #[tokio::test]
 async fn a_pinned_note_changes_only_by_the_owner() {
     let f = StageFixture::new(&[("README.md", "fixture\n")], &[("README.md", "other\n")]).await;
-    let first = f.planning("first", "First task", "Do the first thing.").await;
-    let second = f.planning("second", "Second task", "Do the second thing.").await;
+    let first = f
+        .planning("first", "First task", "Do the first thing.")
+        .await;
+    let second = f
+        .planning("second", "Second task", "Do the second thing.")
+        .await;
     let first_stage = f.stage_scope(&first);
     let second_stage = f.stage_scope(&second);
     let ceo = f.ceo().await;
@@ -86,7 +90,10 @@ async fn a_pinned_note_changes_only_by_the_owner() {
     assert!(pinned.pinned);
     for refusal in refusals {
         let refusal = refusal.unwrap_err().to_string();
-        assert!(refusal.contains("the owner must unpin it first"), "{refusal}");
+        assert!(
+            refusal.contains("the owner must unpin it first"),
+            "{refusal}"
+        );
     }
     let refusal = across_tasks.unwrap_err().to_string();
     assert!(

@@ -43,7 +43,8 @@ pub const MAX_NOTES: usize = 64;
 const NAMED_FOR_MERGING: usize = 5;
 const REPOSITORY_NOTES: &str = ".goblins/notes/";
 const MAX_REPOSITORY_NOTE_BYTES: usize = 64 * 1024;
-const NOTE_FIELDS: &str = "project_id,id,title,body,updated_at_ms,author,task_id,goblin,pinned,chat_id";
+const NOTE_FIELDS: &str =
+    "project_id,id,title,body,updated_at_ms,author,task_id,goblin,pinned,chat_id";
 
 const MAX_TEXT: usize = 512 * 1024;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
@@ -1460,4 +1461,3 @@ pub(crate) async fn run_read(
         .await
         .context("local tool timed out")?
 }
-

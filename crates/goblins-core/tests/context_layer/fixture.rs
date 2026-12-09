@@ -1,5 +1,6 @@
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
+    environment::EnvironmentService,
     gates::{GateService, RunGate},
     harness::{ChatCreateRequest, ChatService, HarnessKind},
     integrations::IntegrationService,
@@ -7,6 +8,7 @@ use goblins_core::{
     portfolio::{CeoBinding, Portfolio},
     projects::{ProjectService, RegisterProject},
     resources::{ResourcePolicy, ResourceRequest},
+    secrets::{Keyring, SecretStore, SecretValue, StoreChoice},
     session::SessionService,
     tasks::{CreateTask, RepairBudget, TaskRecord, TaskService},
 };
@@ -85,6 +87,7 @@ pub struct StageFixture {
     pub other: PathBuf,
     pub database: PathBuf,
     pub projects: Arc<ProjectService>,
+    pub environment: Arc<EnvironmentService>,
     pub chats: Arc<ChatService>,
     pub bridge: Arc<BridgeService>,
     pub tasks: Arc<TaskService>,
@@ -92,6 +95,14 @@ pub struct StageFixture {
 
 impl StageFixture {
     pub async fn new(source_files: &[(&str, &str)], other_files: &[(&str, &str)]) -> Self {
+        Self::with_keyring(source_files, other_files, None).await
+    }
+
+    pub async fn with_keyring(
+        source_files: &[(&str, &str)],
+        other_files: &[(&str, &str)],
+        keyring: Option<Arc<dyn Keyring>>,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("source");
         let other = root.path().join("other");
@@ -153,6 +164,20 @@ impl StageFixture {
         )
         .await
         .unwrap();
+        let environment = EnvironmentService::open(
+            sessions.store.clone(),
+            Arc::new(SecretStore::new(match keyring {
+                Some(keyring) => StoreChoice::Supplied(keyring),
+                None => StoreChoice::File {
+                    directory: root.path().join("secrets"),
+                },
+            })),
+            projects.clone(),
+            &state_dir,
+        )
+        .await
+        .unwrap();
+        chats.attach_environment(environment.clone()).unwrap();
         let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone())
             .await
             .unwrap();
@@ -171,10 +196,24 @@ impl StageFixture {
             source,
             other,
             projects,
+            environment,
             chats,
             bridge,
             tasks,
         }
+    }
+
+    pub async fn hold_key(&self) -> String {
+        let key = format!(
+            "gbkey{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        self.environment
+            .save_key("openrouter", &SecretValue::new(key.clone()).unwrap())
+            .await
+            .unwrap();
+        key
     }
 
     pub async fn session(&self, chat_id: &str, project_id: &str) -> BridgeScope {

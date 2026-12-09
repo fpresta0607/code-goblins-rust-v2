@@ -1,6 +1,7 @@
 pub use crate::redis_cache::RedisAddress;
 use crate::{
-    projects::{ContextEntry, NoteAuthor, ProjectService, bounded_text},
+    harness::ChatService,
+    projects::{ContextEntry, NoteAuthor, NoteWriter, ProjectService, WriteContext, bounded_text},
     redis_cache::Redis,
     secrets::Scrubber,
     semantic_index,
@@ -732,17 +733,57 @@ fn elapsed_ms(since: Instant) -> u64 {
 
 pub struct ContextService {
     projects: Arc<ProjectService>,
+    chats: Arc<ChatService>,
     store: StateStore,
     redis: Option<Redis>,
+    held: tokio::sync::Mutex<BTreeMap<String, (i64, Scrubber)>>,
 }
 
 impl ContextService {
-    pub fn open(projects: Arc<ProjectService>, redis: Option<RedisAddress>) -> Self {
+    pub fn open(
+        projects: Arc<ProjectService>,
+        chats: Arc<ChatService>,
+        redis: Option<RedisAddress>,
+    ) -> Self {
         Self {
             store: projects.store.clone(),
             projects,
+            chats,
             redis: redis.map(Redis::at),
+            held: tokio::sync::Mutex::new(BTreeMap::new()),
         }
+    }
+
+    pub(crate) async fn held_scrubber(&self, project_id: &str) -> Result<Scrubber> {
+        let Some(environment) = self.chats.environment() else {
+            return Ok(Scrubber::default());
+        };
+        let change = environment.change_count().await?;
+        let mut held = self.held.lock().await;
+        if let Some((seen, scrubber)) = held.get(project_id)
+            && *seen == change
+        {
+            return Ok(scrubber.clone());
+        }
+        let scrubber = Scrubber::new(&environment.held_secrets(project_id).await?);
+        held.insert(project_id.to_owned(), (change, scrubber.clone()));
+        Ok(scrubber)
+    }
+
+    pub(crate) async fn write_note(
+        &self,
+        project_id: &str,
+        request: WriteContext,
+        writer: NoteWriter,
+    ) -> Result<ContextEntry> {
+        let scrubber = self.held_scrubber(project_id).await?;
+        ensure!(
+            [&request.id, &request.title, &request.body]
+                .into_iter()
+                .all(|text| scrubber.scrub(text) == *text),
+            "the note holds a secret the engine keeps for this project or a provider key; take it out and write the note again"
+        );
+        self.projects.put_context(project_id, request, writer).await
     }
 
     pub(crate) fn stage_request(
@@ -780,11 +821,14 @@ impl ContextService {
         chat_id: &str,
         request: &RetrieveRequest,
         pack: &ContextPack,
+        scrubber: &Scrubber,
     ) -> Result<()> {
-        let recorded = serde_json::to_string(&RecordedPack {
+        let mut recorded = serde_json::to_value(RecordedPack {
             request: request.clone(),
             pack: pack.clone().without_text(),
         })?;
+        scrubber.scrub_json(&mut recorded);
+        let recorded = recorded.to_string();
         let (task_id, stage_id, chat_id) =
             (task_id.to_owned(), stage_id.to_owned(), chat_id.to_owned());
         self.store
@@ -863,9 +907,16 @@ impl ContextService {
     ) -> Result<String> {
         let request = Self::stage_request(ask.project_id, ask.base, ask.parts, ask.is_review);
         let pack = self.retrieve(request.clone(), scrubber).await?;
-        self.record(ask.task_id, ask.stage_id, ask.chat_id, &request, &pack)
-            .await?;
-        Ok(render(&pack))
+        self.record(
+            ask.task_id,
+            ask.stage_id,
+            ask.chat_id,
+            &request,
+            &pack,
+            scrubber,
+        )
+        .await?;
+        Ok(scrubber.scrub(&render(&pack)))
     }
 
     pub async fn retrieve(

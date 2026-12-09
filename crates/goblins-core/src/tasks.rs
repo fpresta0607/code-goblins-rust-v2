@@ -16,10 +16,10 @@ use crate::{
     },
     portfolio_queue::{Observed, Tracked},
     projects::{
-        ManagedWorktree, ProjectService, RegisterProject, bounded_text, git_read, validate_id,
+        ContextEntry, ManagedWorktree, NoteWriter, ProjectService, RegisterProject, WriteContext,
+        bounded_text, git_read, validate_id,
     },
     rules::{self, FEATURE_PREFIX, RULES_PATH, RuleDecisions},
-    secrets::Scrubber,
     session::{SessionError, SessionService},
     state::{Schema, StateError, StateStore, now_ms},
     task_checks::{self, CheckStore, PassedGate, QuestChecks},
@@ -544,9 +544,13 @@ impl TaskService {
         let rule_decisions = RuleDecisions::open(store.clone()).await?;
         let service = Arc::new(Self {
             sessions,
+            context: ContextService::open(
+                projects.clone(),
+                chats.clone(),
+                RedisAddress::from_environment(),
+            ),
             chats,
             gates,
-            context: ContextService::open(projects.clone(), RedisAddress::from_environment()),
             projects,
             bridge,
             store,
@@ -738,8 +742,17 @@ impl TaskService {
         self.context.packs(id).await
     }
 
-    pub(crate) async fn chat_scrubber(&self, chat_id: &str) -> Result<Scrubber> {
-        Ok(self.chats.chat_scrubber(chat_id).await?)
+    pub(crate) fn context(&self) -> &ContextService {
+        &self.context
+    }
+
+    pub async fn write_note(
+        &self,
+        project_id: &str,
+        request: WriteContext,
+        writer: NoteWriter,
+    ) -> Result<ContextEntry> {
+        self.context.write_note(project_id, request, writer).await
     }
 
     pub async fn checks(&self, id: &str) -> Result<QuestChecks> {
@@ -1116,7 +1129,7 @@ impl TaskService {
                     ],
                     is_review: false,
                 },
-                &self.chats.secrets_scrubber(&launch).await?,
+                &self.context.held_scrubber(&task.record.project_id).await?,
             )
             .await?;
         text.push_str("\n\n");
@@ -1811,7 +1824,7 @@ impl TaskService {
                     ],
                     is_review,
                 },
-                &self.chats.secrets_scrubber(&request).await?,
+                &self.context.held_scrubber(&task.record.project_id).await?,
             )
             .await?;
         text.push_str("\n\n");

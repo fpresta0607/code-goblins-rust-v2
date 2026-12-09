@@ -86,7 +86,7 @@ fn assert_only_the_source_project(pack: &ContextPack) {
 #[tokio::test]
 async fn retrieval_is_keyword_only_and_errorless_without_redis() {
     let Indexed { fixture, head } = indexed().await;
-    let context = ContextService::open(fixture.projects.clone(), None);
+    let context = ContextService::open(fixture.projects.clone(), fixture.chats.clone(), None);
 
     let pack = context
         .retrieve(
@@ -127,13 +127,14 @@ async fn retrieval_reports_the_reason_when_redis_refuses() {
         .port();
     let refused = ContextService::open(
         fixture.projects.clone(),
+        fixture.chats.clone(),
         Some(RedisAddress {
             port,
             user: None,
             password_file: None,
         }),
     );
-    let absent = ContextService::open(fixture.projects.clone(), None);
+    let absent = ContextService::open(fixture.projects.clone(), fixture.chats.clone(), None);
 
     let pack = refused
         .retrieve(
@@ -165,7 +166,7 @@ async fn retrieval_reports_the_reason_when_redis_refuses() {
 #[tokio::test]
 async fn every_code_item_reproduces_from_git_show() {
     let Indexed { fixture, head } = indexed().await;
-    let context = ContextService::open(fixture.projects.clone(), None);
+    let context = ContextService::open(fixture.projects.clone(), fixture.chats.clone(), None);
     let mut wide = request(&head, "step rebuild cache index plain");
     wide.budget.code = 16_000;
 

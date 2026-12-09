@@ -995,7 +995,7 @@ async fn write_context(
     Json(r): Json<WriteContext>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"entry":c.app.projects.put_context(&id,r,NoteWriter::Owner).await?}),
+        json!({"entry":c.app.tasks.write_note(&id,r,NoteWriter::Owner).await?}),
     ))
 }
 #[derive(Deserialize)]
