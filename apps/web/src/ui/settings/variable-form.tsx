@@ -2,8 +2,8 @@ import { useRef, useState } from "react";
 import { Icon } from "../../Icon";
 import { AgentMark } from "../agent-mark";
 import { CardFoot } from "../cards/card-foot";
-import { CheckOption } from "../cards/check-option";
 import { FactList } from "../cards/fact-list";
+import { ChoiceRow, OFF_ON } from "../choice-row";
 import { mustBeSecret, variableNameProblem } from "../environment-rules";
 import { Pick } from "../pick";
 import { StateLine } from "../state-line";
@@ -105,7 +105,7 @@ export function VariableForm({ name, plainValue, isSecret, isSecretOnly = false,
         {isSecretRequired ? (
           <FactList facts={[{ icon: "lock", text: "Saved as a secret" }]} />
         ) : (
-          <CheckOption label="Secret" hint="masked, kept in the keychain" isChecked={isSecretChosen} onToggle={() => setIsSecretChosen((current) => !current)} />
+          <ChoiceRow icon="lock" label="Secret" choices={OFF_ON} value={isSecretChosen} onChoose={setIsSecretChosen} />
         )}
         {agents.length > 0 && (
           <div role="group" aria-label="Only for" className="flex flex-wrap items-center gap-1">

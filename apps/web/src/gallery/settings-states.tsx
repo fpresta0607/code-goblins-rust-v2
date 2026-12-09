@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { RadioOption } from "../ui/cards/radio-option";
+import { ChoiceRow } from "../ui/choice-row";
 import { HelpPanel } from "../ui/help/help-panel";
 import { ListGroup } from "../ui/list-group";
 import { noop } from "./fixtures";
@@ -10,14 +10,19 @@ import { StateTile } from "./state-tile";
 import { StorageFixture } from "./storage-fixture";
 
 function AppGroup() {
-  const [theme, setTheme] = useState("Night");
+  const [theme, setTheme] = useState("night");
   return (
-    <ListGroup label="Theme">
-      <div role="radiogroup" aria-label="Theme" className="grid gap-1">
-        {["Night", "Light"].map((label) => (
-          <RadioOption key={label} label={label} isChecked={theme === label} onSelect={() => setTheme(label)} />
-        ))}
-      </div>
+    <ListGroup label="Display">
+      <ChoiceRow
+        icon="moon"
+        label="Theme"
+        choices={[
+          { value: "night", label: "Night" },
+          { value: "light", label: "Light" },
+        ]}
+        value={theme}
+        onChoose={setTheme}
+      />
     </ListGroup>
   );
 }

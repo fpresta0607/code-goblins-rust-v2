@@ -1,4 +1,5 @@
 import { Icon } from "../Icon";
+import { ChoiceRow, OFF_ON, type TwoChoices } from "../ui/choice-row";
 import { HarnessMark } from "../ui/harness-mark";
 import { IconButton } from "../ui/icon-button";
 import { Keycap } from "../ui/keycap";
@@ -10,6 +11,11 @@ import { TextButton } from "../ui/text-button";
 import { ALL_STATES, noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
+
+const THEMES: TwoChoices<string> = [
+  { value: "night", label: "Night" },
+  { value: "light", label: "Light" },
+];
 
 export function ControlsSection() {
   return (
@@ -68,6 +74,15 @@ export function ControlsSection() {
           <Pick lead={<Icon name="shield" />} label="Permissions" value="Ask first" disabled />
           <TextButton onClick={noop}>Skip</TextButton>
           <TextButton onClick={noop}>Send back</TextButton>
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Choice row">
+        <div className="grid max-w-measure gap-1">
+          <ChoiceRow icon="moon" label="Theme" choices={THEMES} value="night" onChoose={noop} />
+          <ChoiceRow icon="moon" label="Theme" choices={THEMES} value="light" onChoose={noop} />
+          <ChoiceRow icon="image" label="Quiet shows" choices={OFF_ON} value={false} onChoose={noop} />
+          <ChoiceRow icon="refresh" label="Auto update" choices={OFF_ON} value onChoose={noop} />
         </div>
       </GalleryGroup>
 

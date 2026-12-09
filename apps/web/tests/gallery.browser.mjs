@@ -143,7 +143,7 @@ async function assertSettingsContent(page, label) {
   assert.equal(await settings.getByRole("button", { name: "Add an account" }).count(), 0, `${label}: an agent signs in as one account in this build, so no second one is offered`);
   await assertNamed(settings, "button", ["Update all", "Update Goblins", "Sign in Gemini CLI", "Replace OpenRouter key", "Remove OpenRouter key", "Add key for ElevenLabs", "Lower limit", "Raise limit", "Clear now"], label);
   await assertNamed(settings, "img", ["limit reached", "signed in"], label);
-  await assertNamed(settings, "checkbox", ["Auto update agents and connectors, when idle"], label);
+  await assertNamed(settings, "radiogroup", ["Auto update"], label);
 
   const help = scene("Settings and Help").getByRole("region", { name: "Help", exact: true });
   await assertNamed(help, "textbox", ["Ask the CEO"], label);
@@ -195,7 +195,7 @@ async function assertSettingsContent(page, label) {
   await assertNamed(state("Settings: several updates"), "button", ["Update Goblins", "Update Codex", "Update GitHub", "Update all"], label);
   assert.deepEqual(
     await state("Settings: several updates").locator("span.font-semibold").allTextContents(),
-    ["Goblins 2.0.0", "Codex 0.147.0", "GitHub 1.3.2"],
+    ["Goblins 2.0.0", "Codex 0.147.0", "GitHub 1.3.2", "Auto update"],
     `${label}: the app first, then agents, then the rest`,
   );
   await assertShown(state("Settings: updates in flight"), ["installing 0.148.0", "0.1.24 waits for a quiet moment", "132.0 rolled back, its check opened no page in 30 seconds"], label);
@@ -299,10 +299,11 @@ async function assertSettingsBehavior(page, consoleLines) {
   await agents.getByRole("button", { name: "Install Lantern" }).waitFor();
 
   const pending = state("Settings: several updates");
-  const autoUpdate = pending.getByRole("checkbox", { name: /Auto update/ });
-  assert.equal(await autoUpdate.getAttribute("aria-checked"), "false");
-  await autoUpdate.click();
-  assert.equal(await autoUpdate.getAttribute("aria-checked"), "true");
+  const autoUpdate = pending.getByRole("radiogroup", { name: "Auto update", exact: true });
+  assert.equal(await autoUpdate.getByRole("radio", { name: "Off", exact: true }).getAttribute("aria-checked"), "true");
+  await autoUpdate.getByRole("radio", { name: "On", exact: true }).click();
+  assert.equal(await autoUpdate.getByRole("radio", { name: "On", exact: true }).getAttribute("aria-checked"), "true");
+  assert.equal(await autoUpdate.getByRole("radio", { name: "Off", exact: true }).getAttribute("aria-checked"), "false");
 
   const variables = state("Settings: plain and secret");
   await variables.getByRole("button", { name: "Scope: All projects" }).click();
@@ -323,7 +324,7 @@ async function assertSettingsBehavior(page, consoleLines) {
   assert.equal(await value.getAttribute("type"), "text");
   await empty.getByLabel("Name").fill("API_KEY");
   assert.equal(await value.getAttribute("type"), "password", "a sensitive name is typed as a secret");
-  assert.equal(await empty.getByRole("checkbox", { name: /Secret/ }).count(), 0, "a sensitive name cannot be saved as plain");
+  assert.equal(await empty.getByRole("radiogroup", { name: "Secret", exact: true }).count(), 0, "a sensitive name cannot be saved as plain");
   await empty.getByText("Saved as a secret").waitFor();
   await empty.getByLabel("Name").fill("DATABASE_URL");
   assert.equal(await value.getAttribute("type"), "text");

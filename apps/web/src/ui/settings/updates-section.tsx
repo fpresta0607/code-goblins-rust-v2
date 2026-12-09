@@ -1,7 +1,7 @@
 import type { PendingUpdate, UpdatesReport } from "../../settings-api";
 import { AccountLine } from "../cards/account-line";
 import { CardFoot } from "../cards/card-foot";
-import { CheckOption } from "../cards/check-option";
+import { ChoiceRow, OFF_ON } from "../choice-row";
 import { Keycap } from "../keycap";
 import { ListGroup } from "../list-group";
 import type { Loadable } from "../loadable";
@@ -43,7 +43,7 @@ export function UpdatesSection({ updates, isAutoUpdate, failure, isBusy = false,
         }}
       </Loaded>
       {isAutoUpdate.status === "ready" && (
-        <CheckOption label="Auto update" hint="agents and connectors, when idle" isChecked={isAutoUpdate.data} onToggle={() => onSetAutoUpdate(!isAutoUpdate.data)} />
+        <ChoiceRow icon="refresh" label="Auto update" choices={OFF_ON} value={isAutoUpdate.data} onChoose={onSetAutoUpdate} />
       )}
       {failure && <StateLine kind="error" text={failure} />}
       {updates.status === "ready" && readyUpdates(updates.data.updates).length > 1 && (

@@ -2,8 +2,7 @@ import { useState } from "react";
 import { Icon } from "../Icon";
 import type { Theme } from "../theme";
 import { AccountLine } from "../ui/cards/account-line";
-import { CheckOption } from "../ui/cards/check-option";
-import { RadioOption } from "../ui/cards/radio-option";
+import { ChoiceRow, OFF_ON, type TwoChoices } from "../ui/choice-row";
 import { ListGroup } from "../ui/list-group";
 import { failureMessage } from "../ui/loadable";
 import { NotificationsRow, type NotificationsState } from "../ui/settings/notifications-row";
@@ -12,9 +11,9 @@ import { StateLine } from "../ui/state-line";
 import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 
-const THEMES: readonly { theme: Theme; label: string }[] = [
-  { theme: "night", label: "Night" },
-  { theme: "light", label: "Light" },
+const THEMES: TwoChoices<Theme> = [
+  { value: "night", label: "Night" },
+  { value: "light", label: "Light" },
 ];
 
 /** Settings on the running engine, then what the shell itself owns: the theme, notifications, shows, What's New, Help and the way to the classic workspace. */
@@ -29,19 +28,15 @@ export function SettingsTile({ tileId }: { tileId: string }) {
   return (
     <TileFrame tileId={tileId} data-feature="settings" lead={<Icon name="settings" />} name="Settings">
       <SettingsLive token={token} onOpenTerminal={(sessionId) => tiles.open({ kind: "terminal", sessionId }, tileId)}>
-        <ListGroup label="Theme">
-          <div role="radiogroup" aria-label="Theme" className="grid gap-1">
-            {THEMES.map((option) => (
-              <RadioOption key={option.theme} label={option.label} isChecked={theme === option.theme} onSelect={() => setTheme(option.theme)} />
-            ))}
-          </div>
+        <ListGroup label="Display">
+          <ChoiceRow icon="moon" label="Theme" choices={THEMES} value={theme} onChoose={setTheme} />
         </ListGroup>
         <ListGroup label="Alerts" data-feature="settings-notifications">
           <NotificationsRow state={notifications} onTurnOn={() => void Notification.requestPermission().then(setNotifications)} />
         </ListGroup>
         {shows && (
           <ListGroup label="Shows">
-            <CheckOption label="Quiet shows" hint="goblin work in the CEO's chat" isChecked={shows.isQuiet} onToggle={() => setQuiet(!shows.isQuiet)} />
+            <ChoiceRow icon="image" label="Quiet shows" choices={OFF_ON} value={shows.isQuiet} onChoose={setQuiet} />
             {showsFailure && <StateLine kind="error" text={showsFailure} />}
           </ListGroup>
         )}

@@ -337,14 +337,16 @@ try {
   if ((await opened.count()) > 0) await opened.getByRole("button", { name: "Close tile", exact: true }).click();
 
   await page.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Settings", exact: true }).click();
-  const quiet = page.getByRole("checkbox", { name: /^Quiet shows/ });
-  await expect(quiet).toHaveAttribute("aria-checked", "false");
-  await quiet.click();
-  await expect(quiet).toHaveAttribute("aria-checked", "true");
+  const quiet = page.getByRole("radiogroup", { name: "Quiet shows", exact: true });
+  const [quietOff, quietOn] = [quiet.getByRole("radio", { name: "Off", exact: true }), quiet.getByRole("radio", { name: "On", exact: true })];
+  await expect(quietOff).toHaveAttribute("aria-checked", "true");
+  await quietOn.click();
+  await expect(quietOn).toHaveAttribute("aria-checked", "true");
   await expect(shows).toHaveCount(0);
-  assert.deepEqual(fixture.requests.filter((request) => request.path === "/v2/shows/quiet").map((request) => request.body), [{ quiet: true }]);
-  await quiet.click();
-  await expect(quiet).toHaveAttribute("aria-checked", "false");
+  await quietOn.click();
+  assert.deepEqual(fixture.requests.filter((request) => request.path === "/v2/shows/quiet").map((request) => request.body), [{ quiet: true }], "choosing what is already chosen sends nothing");
+  await quietOff.click();
+  await expect(quietOff).toHaveAttribute("aria-checked", "true");
   await expect(shows.first()).toBeVisible();
   await page.getByRole("region", { name: "Settings", exact: true }).getByRole("button", { name: "Close tile", exact: true }).click();
 
@@ -358,7 +360,7 @@ try {
   assert.equal(showsReads.length - readsBeforeUnserved, 1, "an engine that does not serve shows is asked once, not on every poll");
   await expect(shows).toHaveCount(0);
   await page.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(page.getByRole("checkbox", { name: /^Quiet shows/ })).toHaveCount(0);
+  await expect(page.getByRole("radiogroup", { name: "Quiet shows", exact: true })).toHaveCount(0);
 
   assert.deepEqual(errors, []);
   console.log(
