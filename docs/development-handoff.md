@@ -502,7 +502,13 @@ Not established: Chromium under Bubblewrap in WSL 2 and on macOS; a screencast f
 
 ## Design for the app update and its rollback
 
-Made from the code at `976c3d3` on December 8 by a read-only design pass for gate H07; none of it is built.
+Made from the code at `976c3d3` on December 8 by a read-only design pass for gate H07.
+Step 4 is built and merged as `1f5a8c9`, compiled for tests only because nothing calls it yet; the other steps are not started.
+As built, `update::transition` in `apps/desktop/src-tauri/src/update.rs` has the seven states and eight events below with three changes: `Pending` says whether the package or the engine is being prepared; `Restart` carries the shell's own version, because on Windows the installer exits the shell and only the new shell can say the package landed; and `Activity` is the engine's stop-when-quiet answer with its counts of running and queued turns.
+The version pair is a type that can hold only a higher target, a bounded exploration reaches all 41 reachable states and checks seven invariants after every step, and the model is its own `specs/tla/AppUpdate.tla` (4,705 distinct states), because the agent model switches in one write while the app has a switching window, a package restart and a state restore.
+The model found one thing for the later steps: an ask must come through a running engine, so a return has to finish before a new ask is read.
+Corrections to the plugin facts below, from its source: `tauri-plugin-updater` 2.14.1 requires Tauri 2.12 or later, not 2.13; it always refuses a package signed for another version, and `requireSignedVersion` only adds refusing a signature that carries no version; where `pkexec` fails on Linux it falls back to `sudo` with a password prompt; on Windows it runs `msiexec /i /passive /promptrestart`; and it brings in reqwest 0.13 beside the shell's 0.12.
+`scripts/update-manifest.py` already writes the manifest the plugin reads.
 It rests on these facts.
 Every package is signed with minisign, bound to its file and version, and listed in `latest.json` or `preview.json` (`.github/workflows/release.yml` 1025 to 1060, `scripts/update-manifest.py`).
 The Tauri updater plugin 2.14.1 needs Tauri 2.13, offers only higher versions, verifies the minisign signature before installing, and with `requireSignedVersion` refuses a package signed for another version; it installs a deb through `pkexec`, runs `msiexec /i /passive` and exits on Windows, and deletes the old macOS bundle after the swap.
