@@ -693,6 +693,24 @@ async fn the_ceo_and_unnamed_chats_make_no_shows() {
 }
 
 #[tokio::test]
+async fn a_read_only_review_scope_makes_no_shows() {
+    let fixture = Fixture::new().await;
+
+    let refused = fixture
+        .tool(PIP, true, "goblins_show", route("reviewed"))
+        .await
+        .unwrap_err();
+
+    assert!(
+        refused
+            .to_string()
+            .contains("a read-only review scope cannot make shows"),
+        "{refused}"
+    );
+    assert!(fixture.shows().await.is_empty());
+}
+
+#[tokio::test]
 async fn shows_survive_a_restart_in_one_order_and_a_reload_repeats_none() {
     let fixture = Fixture::new().await;
     fixture.write("one.png", &png(20, 20));

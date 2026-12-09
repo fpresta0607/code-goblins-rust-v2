@@ -664,15 +664,21 @@ impl BridgeService {
                 let request: HoldRequest = serde_json::from_value(args)?;
                 Ok(serde_json::to_value(self.away.hold(request).await?)?)
             }
-            "goblins_show" => Ok(serde_json::to_value(
-                self.shows
-                    .show(
-                        &scope.chat_id,
-                        &scope.project_id,
-                        serde_json::from_value(args)?,
-                    )
-                    .await?,
-            )?),
+            "goblins_show" => {
+                ensure!(
+                    !scope.read_only,
+                    "a read-only review scope cannot make shows"
+                );
+                Ok(serde_json::to_value(
+                    self.shows
+                        .show(
+                            &scope.chat_id,
+                            &scope.project_id,
+                            serde_json::from_value(args)?,
+                        )
+                        .await?,
+                )?)
+            }
             "goblins_crew" => {
                 self.ensure_overseer(scope).await?;
                 empty(args)?;
