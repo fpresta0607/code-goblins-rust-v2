@@ -81,7 +81,7 @@ pub(crate) const SCHEMA: Schema = Schema {
             CREATE TABLE IF NOT EXISTS repository_index_choice_v1(project_id TEXT PRIMARY KEY REFERENCES projects_v1(id), chosen_at_ms INTEGER NOT NULL);
             INSERT OR IGNORE INTO repository_index_choice_v1(project_id,chosen_at_ms) SELECT project_id,0 FROM repository_snapshots_v1;
             DELETE FROM repository_snapshots_v1;
-            DROP TABLE repository_search_v1;"],
+            DELETE FROM repository_search_v1;"],
 };
 
 fn valid_oid(oid: &str) -> bool {

@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS semantic_chunks_v1(
     PRIMARY KEY(project_id,chunk_id)
 );
 ",
-        "DROP TABLE IF EXISTS semantic_chunks_v1;
+        "DELETE FROM semantic_chunks_v1;
 DELETE FROM semantic_manifest_v1;",
     ],
 };
