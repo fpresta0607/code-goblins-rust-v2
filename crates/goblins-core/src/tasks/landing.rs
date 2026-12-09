@@ -471,13 +471,19 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
         (Shipping, Event::Shipped) => Merging,
         (Merging, Event::MergeRequested) => Requested,
         (Merging | Requested, Event::Merged { onto }) => {
-            if onto.is_none() || *onto != entry.base {
-                next.reason = Some(match (onto, &entry.base) {
-                    (Some(onto), Some(base)) => format!(
-                        "the forge merged it onto {onto}, not the tip {base} it was verified on, so verified work now stands on a base nobody verified; the owner checks the default branch"
-                    ),
-                    _ => "the base the forge merged it onto could not be read, so it may not be the tip it was verified on; the owner checks the default branch".into(),
-                });
+            let unverified = match (onto, &entry.base) {
+                (_, None) => Some(
+                    "the base it was verified on could not be read, so the tip it merged onto may be one nobody verified; the owner checks the default branch".to_owned(),
+                ),
+                (None, Some(_)) => Some(
+                    "the base the forge merged it onto could not be read, so it may not be the tip it was verified on; the owner checks the default branch".to_owned(),
+                ),
+                (Some(onto), Some(base)) => (onto != base).then(|| format!(
+                    "the forge merged it onto {onto}, not the tip {base} it was verified on, so verified work now stands on a base nobody verified; the owner checks the default branch"
+                )),
+            };
+            if unverified.is_some() {
+                next.reason = unverified;
             }
             Landed
         }
@@ -2885,6 +2891,55 @@ mod tests {
             feedback.contains("- and 18 more files in conflict"),
             "{feedback}"
         );
+    }
+
+    #[test]
+    fn a_landing_says_which_base_could_not_be_read_or_differs() {
+        let cases = [
+            (Some(TIP), Some(TIP), None),
+            (Some(TIP), Some(OTHER_HEAD), Some("not the tip 2222")),
+            (
+                None,
+                Some(TIP),
+                Some("the base the forge merged it onto could not be read"),
+            ),
+            (
+                Some(TIP),
+                None,
+                Some("the base it was verified on could not be read"),
+            ),
+            (
+                None,
+                None,
+                Some("the base it was verified on could not be read"),
+            ),
+        ];
+        for (onto, base, reason) in cases {
+            let mut entry = landing("a", "p", 0);
+            entry.state = EntryState::Merging;
+            entry.base = base.map(str::to_owned);
+
+            let landed = next(
+                &entry,
+                &Event::Merged {
+                    onto: onto.map(str::to_owned),
+                },
+            )
+            .unwrap();
+
+            assert_eq!(landed.state, EntryState::Landed);
+            match reason {
+                None => assert_eq!(landed.reason, None, "{onto:?} {base:?}"),
+                Some(text) => assert!(
+                    landed
+                        .reason
+                        .as_deref()
+                        .is_some_and(|reason| reason.contains(text)),
+                    "{onto:?} {base:?}: {:?}",
+                    landed.reason
+                ),
+            }
+        }
     }
 
     #[test]
