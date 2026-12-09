@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { chromium, expect } from "@playwright/test";
+import { chromium, expect, firefox, webkit } from "@playwright/test";
 import { addProjectFiles, fixtureFor, VIEWPORTS } from "./feature-driver.mjs";
 import { isUnservedRoute, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
+const ENGINES = { chromium, firefox, webkit };
+const CLIPBOARD_GRANTS = { chromium: ["clipboard-read", "clipboard-write"], firefox: [], webkit: ["clipboard-read"] };
+const engine = process.env.GOBLINS_TEST_ENGINE ?? "chromium";
+assert.ok(Object.hasOwn(ENGINES, engine), `GOBLINS_TEST_ENGINE is one of ${Object.keys(ENGINES).join(", ")}`);
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
 const SENTINEL = "nothing copied yet";
 const COPIED_NOTE_STAY_MS = 2000;
@@ -14,9 +18,9 @@ const fixture = fixtureFor("crew");
 addProjectFiles(fixture);
 fixture.sessions.push({ ...fixture.sessions[0], id: "terminal-atlas", address: "terminal-terminal-atlas", created_at_ms: 1, updated_at_ms: 1 });
 const errors = [];
-const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
+const browser = await ENGINES[engine].launch({ headless: true, executablePath: engine === "chromium" ? process.env.GOBLINS_TEST_CHROMIUM : undefined });
 const context = await browser.newContext({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
-await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+await context.grantPermissions(CLIPBOARD_GRANTS[engine], { origin });
 const page = await context.newPage();
 page.on("pageerror", (error) => errors.push(error.message));
 page.on("console", (message) => {
@@ -82,7 +86,7 @@ try {
     await expect(notes).toHaveCount(1);
     if (output) {
       await mkdir(output, { recursive: true });
-      await page.screenshot({ path: path.join(output, `copied-line-${theme}.png`) });
+      await page.screenshot({ path: path.join(output, `copied-line-${engine}-${theme}.png`) });
     }
     const found = await page.evaluate(inspectUi);
     for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `copied line ${theme}: ${rule}`);
@@ -99,8 +103,8 @@ try {
   await pipField.fill("A draft that stays in the composer");
   await dragAcross(await pipField.boundingBox(), 0.2, 0.8);
   await expectNothingCopied("a selection inside the composer copies nothing");
-  await pipField.press("Control+a");
-  await pipField.press("Control+c");
+  await pipField.press("ControlOrMeta+a");
+  await pipField.press("ControlOrMeta+c");
   await expect.poll(clipboard, { message: "the keyboard copy keeps working" }).toBe("A draft that stays in the composer");
   await pipField.fill("");
 
@@ -140,11 +144,11 @@ try {
   await expectCopied(/^\$ cargo ch/, "a terminal's selection is copied", rows.nth(1));
 
   assert.deepEqual(errors, []);
-  console.log("Copy browser check passed against the fixture controller: releasing a pointer selection copies it from the stream, a card, a file and a terminal, with one quiet line that leaves on its own in both themes and with reduced motion; a click, a selection in the composer and a dragged title copy nothing, and the keyboard copy still works.");
+  console.log(`Copy browser check passed in ${engine} against the fixture controller: releasing a pointer selection copies it from the stream, a card, a file and a terminal, with one quiet line that leaves on its own in both themes and with reduced motion; a click, a selection in the composer and a dragged title copy nothing, and the keyboard copy still works.`);
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });
-    await page.screenshot({ path: path.join(output, "copy-failure.png") });
+    await page.screenshot({ path: path.join(output, `copy-failure-${engine}.png`) });
   }
   console.error(await page.locator("body").innerText());
   throw error;
