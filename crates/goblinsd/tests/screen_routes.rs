@@ -619,3 +619,45 @@ async fn test_a_noisy_screen_frame_arrives_at_half_size() {
     assert_eq!(frame[16..20], 640_u32.to_be_bytes());
     assert_eq!(frame[20..24], 400_u32.to_be_bytes());
 }
+
+impl Fixture {
+    async fn owner(&self, method: reqwest::Method, path: &str, has_token: bool) -> (u16, Value) {
+        let mut request = self
+            .client
+            .request(method, format!("{}{path}", self.origin()))
+            .header("Origin", self.origin());
+        if has_token {
+            request = request.header("X-Goblins-Token", OWNER_TOKEN);
+        }
+        let reply = request.send().await.unwrap();
+        let status = reply.status().as_u16();
+        (status, reply.json().await.unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_the_actions_list_shows_a_record_that_made_room_as_no_longer_kept() {
+    let f = Fixture::new().await;
+    let mut database =
+        rusqlite::Connection::open(f._root.path().join("state/state.sqlite3")).unwrap();
+    let rows = database.transaction().unwrap();
+    for index in 0..goblins_core::computer::ACTIONS_KEPT_PER_PROJECT {
+        rows.execute(
+            "INSERT INTO computer_actions_v1(project_id,operation_id,chat_id,digest,action,state,created_at_ms,updated_at_ms) VALUES('quest-1',?1,'chat-1','-','{\"action\":\"screenshot\"}','complete',?2,?2)",
+            rusqlite::params![format!("filler-{index}"), 1 + index],
+        )
+        .unwrap();
+    }
+    rows.commit().unwrap();
+    f.goblin_looks("trigger").await;
+
+    let (status, listed) = f
+        .owner(reqwest::Method::GET, "/v2/computer/quest-1/actions", true)
+        .await;
+
+    assert_eq!(status, 200, "{listed}");
+    let gone = &listed["no_longer_kept"][0];
+    assert_eq!(gone["operation_id"], "filler-0", "{listed}");
+    assert_eq!(gone["kind"], "screenshot");
+    assert_eq!(gone["detail"], "detail no longer kept");
+}

@@ -106,8 +106,15 @@ async fn socket(
 }
 
 async fn actions(State(c): State<Control>, Path(project_id): Path<String>) -> ApiResult<Response> {
+    let gone = c
+        .app
+        .computer
+        .no_longer_kept(&project_id, LISTED_ACTIONS)
+        .await?;
     Ok(Json(json!({
         "actions": c.app.computer.actions(&project_id, LISTED_ACTIONS).await?,
+        "no_longer_kept": gone.actions,
+        "dropped": gone.dropped,
     }))
     .into_response())
 }

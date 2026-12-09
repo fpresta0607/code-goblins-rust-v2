@@ -387,7 +387,10 @@ pub async fn serve(socket: WebSocket, source: Arc<dyn FrameSource>, limits: Fram
 #[cfg(test)]
 mod tests {
     use super::*;
-    use goblins_core::{computer::ActionRecord, driving::Driver};
+    use goblins_core::{
+        computer::{ActionRecord, EvictedAction},
+        driving::Driver,
+    };
     use serde_json::Value;
 
     const MESSAGES: &str = include_str!("../../../apps/web/src/gallery/screen-messages.json");
@@ -507,6 +510,11 @@ mod tests {
         let actions: Vec<ActionRecord> =
             serde_json::from_value(messages["actions"]["answer"]["actions"].clone()).unwrap();
         assert_eq!(actions.len(), 1);
+        let gone: Vec<EvictedAction> =
+            serde_json::from_value(messages["actions"]["answer"]["no_longer_kept"].clone())
+                .unwrap();
+        assert_eq!(gone[0].detail, goblins_core::computer::NO_LONGER_KEPT);
+        assert_eq!(messages["actions"]["answer"]["dropped"], 0);
     }
 
     struct StillSource {

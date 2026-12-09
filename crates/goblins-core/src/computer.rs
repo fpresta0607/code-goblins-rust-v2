@@ -24,11 +24,17 @@ pub(crate) const SCHEMA: Schema = Schema {
         CREATE INDEX IF NOT EXISTS computer_actions_pending_v1 ON computer_actions_v1(state) WHERE state='pending';
         CREATE TABLE IF NOT EXISTS agent_tool_pictures_v1(agent_id TEXT NOT NULL,version TEXT NOT NULL,passes INTEGER NOT NULL CHECK(passes IN (0,1)),recorded_at_ms INTEGER NOT NULL,PRIMARY KEY(agent_id,version));",
         "ALTER TABLE computer_actions_v1 ADD COLUMN is_halved INTEGER NOT NULL DEFAULT 0 CHECK(is_halved IN (0,1));",
+        "CREATE TABLE IF NOT EXISTS computer_actions_evicted_v1(project_id TEXT NOT NULL,operation_id TEXT NOT NULL,kind TEXT NOT NULL,digest TEXT NOT NULL,picture_sha256 TEXT,created_at_ms INTEGER NOT NULL,PRIMARY KEY(project_id,operation_id));
+        CREATE INDEX IF NOT EXISTS computer_actions_evicted_by_age_v1 ON computer_actions_evicted_v1(project_id,created_at_ms);
+        CREATE INDEX IF NOT EXISTS computer_actions_evicted_retention_v1 ON computer_actions_evicted_v1(created_at_ms);
+        CREATE TABLE IF NOT EXISTS computer_actions_dropped_v1(project_id TEXT PRIMARY KEY,dropped INTEGER NOT NULL CHECK(dropped>0));",
     ],
 };
 
 pub const ACTIONS_PER_SECOND: i64 = 5;
 pub const ACTIONS_KEPT_PER_PROJECT: i64 = 5_000;
+pub const EVICTED_KEPT_PER_PROJECT: i64 = 20_000;
+pub const NO_LONGER_KEPT: &str = "detail no longer kept";
 pub const HALF_SIZE: &str = "the full-size picture was over 2 MiB, so this one is half size; x and y stay in screen pixels, twice the picture's own";
 pub const ACTION_RETENTION_MS: i64 = PICTURE_RETENTION_MS;
 pub const MAX_TYPED_CHARACTERS: usize = 2048;
@@ -241,6 +247,22 @@ pub struct ActionRecord {
     pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvictedAction {
+    pub operation_id: String,
+    pub kind: String,
+    pub digest: String,
+    pub picture_sha256: Option<String>,
+    pub created_at_ms: i64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoLongerKept {
+    pub actions: Vec<EvictedAction>,
+    pub dropped: i64,
+}
+
 pub struct ComputerService {
     store: StateStore,
     projects: Arc<ProjectService>,
@@ -299,6 +321,9 @@ impl ComputerService {
         if let Some(record) = self.record(project_id, &operation_id).await? {
             return self.replay(record, &digest).await;
         }
+        if let Some(evicted) = self.evicted(project_id, &operation_id).await? {
+            return self.replay_evicted(evicted, &digest).await;
+        }
         let project = self.projects.get(project_id).await?;
         let screen = self.screens.open(project_id, &project.cwd).await?;
         action.check(screen.width, screen.height)?;
@@ -333,6 +358,9 @@ impl ComputerService {
         let operations = self.operations.lock().await;
         if let Some(record) = self.record(project_id, operation_id).await? {
             return self.replay(record, digest).await;
+        }
+        if let Some(evicted) = self.evicted(project_id, operation_id).await? {
+            return self.replay_evicted(evicted, digest).await;
         }
         if !self
             .begin(project_id, chat_id, operation_id, digest, action)
@@ -420,10 +448,38 @@ impl ComputerService {
                     "INSERT INTO computer_actions_v1(project_id,operation_id,chat_id,digest,action,state,created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?4,?5,'pending',?6,?6)",
                     params![project, operation, chat, digest, action, now],
                 )?;
-                db.execute(
-                    "DELETE FROM computer_actions_v1 WHERE rowid IN (SELECT rowid FROM computer_actions_v1 WHERE project_id=?1 AND state='complete' ORDER BY created_at_ms,rowid LIMIT max(0,(SELECT COUNT(*) FROM computer_actions_v1 WHERE project_id=?1)-?2))",
-                    params![project, ACTIONS_KEPT_PER_PROJECT],
+                let leaving = {
+                    let mut statement = db.prepare(
+                        "SELECT rowid FROM computer_actions_v1 WHERE project_id=?1 AND state='complete' ORDER BY created_at_ms,rowid LIMIT max(0,(SELECT COUNT(*) FROM computer_actions_v1 WHERE project_id=?1)-?2)",
+                    )?;
+                    statement
+                        .query_map(params![project, ACTIONS_KEPT_PER_PROJECT], |row| {
+                            row.get::<_, i64>(0)
+                        })?
+                        .collect::<std::result::Result<Vec<_>, _>>()?
+                };
+                for row in leaving {
+                    db.execute(
+                        "INSERT OR REPLACE INTO computer_actions_evicted_v1(project_id,operation_id,kind,digest,picture_sha256,created_at_ms) SELECT project_id,operation_id,COALESCE(json_extract(action,'$.action'),''),digest,json_extract(picture,'$.sha256'),created_at_ms FROM computer_actions_v1 WHERE rowid=?1",
+                        [row],
+                    )?;
+                    db.execute("DELETE FROM computer_actions_v1 WHERE rowid=?1", [row])?;
+                }
+                let over = db.query_row(
+                    "SELECT COUNT(*)-?2 FROM computer_actions_evicted_v1 WHERE project_id=?1",
+                    params![project, EVICTED_KEPT_PER_PROJECT],
+                    |row| row.get::<_, i64>(0),
                 )?;
+                if over > 0 {
+                    db.execute(
+                        "DELETE FROM computer_actions_evicted_v1 WHERE rowid IN (SELECT rowid FROM computer_actions_evicted_v1 WHERE project_id=?1 ORDER BY created_at_ms,rowid LIMIT ?2)",
+                        params![project, over],
+                    )?;
+                    db.execute(
+                        "INSERT INTO computer_actions_dropped_v1(project_id,dropped) VALUES(?1,?2) ON CONFLICT(project_id) DO UPDATE SET dropped=dropped+excluded.dropped",
+                        params![project, over],
+                    )?;
+                }
                 Ok(true)
             })
             .await?)
@@ -497,6 +553,77 @@ impl ComputerService {
         rows.into_iter().collect::<Result<Vec<_>>>()
     }
 
+    pub async fn no_longer_kept(&self, project_id: &str, limit: usize) -> Result<NoLongerKept> {
+        let project = project_id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let mut statement = db.prepare(
+                    "SELECT operation_id,kind,digest,picture_sha256,created_at_ms FROM computer_actions_evicted_v1 WHERE project_id=?1 ORDER BY created_at_ms DESC,rowid DESC LIMIT ?2",
+                )?;
+                let actions = statement
+                    .query_map(params![project, limit as i64], |row| {
+                        Ok(EvictedAction {
+                            operation_id: row.get(0)?,
+                            kind: row.get(1)?,
+                            digest: row.get(2)?,
+                            picture_sha256: row.get(3)?,
+                            created_at_ms: row.get(4)?,
+                            detail: NO_LONGER_KEPT.into(),
+                        })
+                    })?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let dropped = db
+                    .query_row(
+                        "SELECT dropped FROM computer_actions_dropped_v1 WHERE project_id=?1",
+                        [&project],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(0);
+                Ok(NoLongerKept { actions, dropped })
+            })
+            .await?)
+    }
+
+    async fn evicted(&self, project_id: &str, operation_id: &str) -> Result<Option<EvictedAction>> {
+        let (project, operation) = (project_id.to_owned(), operation_id.to_owned());
+        Ok(self
+            .store
+            .call(move |db, _| {
+                Ok(db
+                    .query_row(
+                        "SELECT operation_id,kind,digest,picture_sha256,created_at_ms FROM computer_actions_evicted_v1 WHERE project_id=?1 AND operation_id=?2",
+                        params![project, operation],
+                        |row| {
+                            Ok(EvictedAction {
+                                operation_id: row.get(0)?,
+                                kind: row.get(1)?,
+                                digest: row.get(2)?,
+                                picture_sha256: row.get(3)?,
+                                created_at_ms: row.get(4)?,
+                                detail: NO_LONGER_KEPT.into(),
+                            })
+                        },
+                    )
+                    .optional()?)
+            })
+            .await?)
+    }
+
+    async fn replay_evicted(&self, evicted: EvictedAction, digest: &str) -> Result<Value> {
+        ensure!(
+            evicted.digest == digest,
+            "this operation_id is already bound to another action; use a new operation_id"
+        );
+        Ok(json!({
+            "operation_id": evicted.operation_id,
+            "state": ActionState::Complete,
+            "picture": evicted.picture_sha256.map(|sha256| json!({"sha256": sha256})),
+            "detail": NO_LONGER_KEPT,
+        }))
+    }
+
     async fn replay(&self, record: ActionRecord, digest: &str) -> Result<Value> {
         let stored = self
             .digest(&record.project_id, &record.operation_id)
@@ -554,7 +681,7 @@ impl ComputerService {
             .store
             .call(move |db, _| {
                 Ok(db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM computer_actions_v1 WHERE project_id=?1 AND json_extract(picture,'$.sha256')=?2)",
+                    "SELECT EXISTS(SELECT 1 FROM computer_actions_v1 WHERE project_id=?1 AND json_extract(picture,'$.sha256')=?2) OR EXISTS(SELECT 1 FROM computer_actions_evicted_v1 WHERE project_id=?1 AND picture_sha256=?2)",
                     params![project, sha256],
                     |row| row.get(0),
                 )?)
@@ -627,10 +754,15 @@ impl ComputerService {
             .store
             .call(|db, clock| {
                 let cutoff = clock.now_ms().saturating_sub(ACTION_RETENTION_MS);
-                Ok(db.execute(
+                let records = db.execute(
                     "DELETE FROM computer_actions_v1 WHERE rowid IN (SELECT rowid FROM computer_actions_v1 WHERE created_at_ms<?1 AND state<>'pending' ORDER BY created_at_ms LIMIT ?2)",
                     params![cutoff, SWEPT_PER_PASS as i64],
-                )?)
+                )?;
+                let lines = db.execute(
+                    "DELETE FROM computer_actions_evicted_v1 WHERE rowid IN (SELECT rowid FROM computer_actions_evicted_v1 WHERE created_at_ms<?1 ORDER BY created_at_ms LIMIT ?2)",
+                    params![cutoff, SWEPT_PER_PASS as i64],
+                )?;
+                Ok(records + lines)
             })
             .await?;
         Ok(removed + self.pictures.sweep().await?)

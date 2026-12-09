@@ -74,7 +74,18 @@
           "created_at_ms": 1800000000000,
           "updated_at_ms": 1800000000120
         }
-      ]
+      ],
+      "no_longer_kept": [
+        {
+          "operation_id": "click-0",
+          "kind": "click",
+          "digest": "0f0c5d7e2b1a49c8e3d6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8",
+          "picture_sha256": "8e2f1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e",
+          "created_at_ms": 1799999990000,
+          "detail": "detail no longer kept"
+        }
+      ],
+      "dropped": 0
     },
     "picture_path": "/v2/computer/quest-1/pictures/5a1b9a6e10c3f8f2bcd0fdf3ac4c2d3b7d1d2b6b6f0d0f8e1d8a0d4d6a6b3c2e"
   }

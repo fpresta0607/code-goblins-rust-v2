@@ -523,3 +523,120 @@ async fn a_request_dropped_once_its_turn_is_granted_still_finishes_its_action() 
     let record = record.expect("the dropped request left no record of its action");
     assert_eq!(serde_json::to_value(record.state).unwrap(), "complete");
 }
+
+fn fill_records(f: &Fixture, project_id: &str, count: i64, from_ms: i64) {
+    let mut database = rusqlite::Connection::open(f.root.path().join("state.sqlite3")).unwrap();
+    let rows = database.transaction().unwrap();
+    for index in 0..count {
+        rows.execute(
+            "INSERT INTO computer_actions_v1(project_id,operation_id,chat_id,digest,action,state,created_at_ms,updated_at_ms) VALUES(?1,?2,'chat-1','-','{\"action\":\"screenshot\"}','complete',?3,?3)",
+            rusqlite::params![project_id, format!("filler-{index}"), from_ms + index],
+        )
+        .unwrap();
+    }
+    rows.commit().unwrap();
+}
+
+#[tokio::test]
+async fn a_resent_operation_whose_record_made_room_is_answered_as_done_and_never_runs() {
+    let f = Fixture::new().await;
+    let typed = json!({"action": "type", "text": "only once"});
+    let first = f.act("first", typed.clone()).await;
+    fill_records(
+        &f,
+        "quest-1",
+        goblins_core::computer::ACTIONS_KEPT_PER_PROJECT - 1,
+        1_800_000_000_001,
+    );
+    f.pass(10_000);
+    f.act("trigger", json!({"action": "screenshot"})).await;
+    let seen = f.acts_seen();
+
+    let again = f.act("first", typed).await;
+    let other = f
+        .computer
+        .act(
+            "quest-1",
+            "chat-1",
+            screen_action("first", json!({"action": "type", "text": "twice"})),
+        )
+        .await;
+
+    assert!(
+        f.computer
+            .record("quest-1", "first")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(f.acts_seen(), seen, "an evicted action ran again");
+    assert_eq!(again["state"], "complete", "{again}");
+    assert_eq!(again["detail"], "detail no longer kept", "{again}");
+    assert_eq!(again["picture"]["sha256"], first["picture"]["sha256"]);
+    let other = other.unwrap_err().to_string();
+    assert!(other.contains("already bound"), "{other}");
+}
+
+#[tokio::test]
+async fn compact_lines_are_capped_per_project_and_count_what_they_drop() {
+    let f = Fixture::new().await;
+    let compact_kept = goblins_core::computer::EVICTED_KEPT_PER_PROJECT;
+    let mut database = rusqlite::Connection::open(f.root.path().join("state.sqlite3")).unwrap();
+    let rows = database.transaction().unwrap();
+    for (project, count) in [("quest-1", compact_kept), ("quest-2", 3)] {
+        for index in 0..count {
+            rows.execute(
+                "INSERT INTO computer_actions_evicted_v1(project_id,operation_id,kind,digest,picture_sha256,created_at_ms) VALUES(?1,?2,'screenshot','-',NULL,?3)",
+                rusqlite::params![project, format!("compact-{index}"), 1_000 + index],
+            )
+            .unwrap();
+        }
+    }
+    rows.commit().unwrap();
+    f.act("first", json!({"action": "screenshot"})).await;
+    fill_records(
+        &f,
+        "quest-1",
+        goblins_core::computer::ACTIONS_KEPT_PER_PROJECT - 1,
+        1_800_000_000_001,
+    );
+    f.pass(10_000);
+
+    f.act("trigger", json!({"action": "screenshot"})).await;
+
+    let count = |project: &str| -> i64 {
+        database
+            .query_row(
+                "SELECT COUNT(*) FROM computer_actions_evicted_v1 WHERE project_id=?1",
+                [project],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let dropped: i64 = database
+        .query_row(
+            "SELECT dropped FROM computer_actions_dropped_v1 WHERE project_id='quest-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let oldest_is_kept: bool = database
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM computer_actions_evicted_v1 WHERE project_id='quest-1' AND operation_id='compact-0')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let first_is_kept: bool = database
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM computer_actions_evicted_v1 WHERE project_id='quest-1' AND operation_id='first')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count("quest-1"), compact_kept);
+    assert_eq!(count("quest-2"), 3);
+    assert_eq!(dropped, 1);
+    assert!(!oldest_is_kept);
+    assert!(first_is_kept);
+}
