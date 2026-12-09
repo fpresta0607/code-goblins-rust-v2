@@ -120,6 +120,13 @@ enum Command {
         #[command(subcommand)]
         command: commands::QuestionCommand,
     },
+    #[command(
+        about = "Switch Away, the owner's mode for running the fleet while he is away, and read its return report"
+    )]
+    Away {
+        #[command(subcommand)]
+        command: commands::AwayCommand,
+    },
     /// Export, import, and explain the integration catalog.
     Catalog {
         #[command(subcommand)]
@@ -375,6 +382,7 @@ async fn main() -> Result<()> {
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
         Command::Agent { command } => commands::agent(&state_dir, command).await?,
         Command::Question { command } => commands::question(&state_dir, command).await?,
+        Command::Away { command } => commands::away(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,
         Command::Chat { command } => commands::chat(&state_dir, command).await?,

@@ -57,6 +57,105 @@ fn valid_text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty() && value.len() <= limit
 }
 
+pub(crate) fn validate(question: &Question) -> Result<()> {
+    if !valid_text(&question.id, 96)
+        || !question
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        || !valid_text(&question.project_id, 96)
+        || !valid_text(&question.prompt, 8192)
+        || question.choices.len() > 12
+        || question.choices.iter().any(|c| !valid_text(c, 1024))
+        || question
+            .recommended
+            .is_some_and(|index| index >= question.choices.len())
+    {
+        return Err(invalid(
+            "invalid question ID, prompt, choices or recommendation",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn ask_in(db: &Connection, question: &Question, now: i64) -> Result<bool> {
+    let body = serde_json::to_string(question)?;
+    let inserted = db.execute("INSERT INTO owner_questions(project_id,id,question,created_at_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(project_id,id) DO NOTHING",
+        params![question.project_id, question.id, body, now])?;
+    let stored: String = db.query_row(
+        "SELECT question FROM owner_questions WHERE project_id=?1 AND id=?2",
+        params![question.project_id, question.id],
+        |r| r.get(0),
+    )?;
+    if body != stored {
+        return Err(invalid(
+            "question ID already identifies a different request",
+        ));
+    }
+    Ok(inserted == 1)
+}
+
+pub(crate) fn answer_in(
+    db: &Connection,
+    project: &str,
+    id: &str,
+    answer: &Answer,
+    now: i64,
+) -> Result<bool> {
+    let (question, prior): (String, Option<String>) = db
+        .query_row(
+            "SELECT question,answer FROM owner_questions WHERE project_id=?1 AND id=?2",
+            params![project, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| invalid("unknown project question"))?;
+    let question: Question = serde_json::from_str(&question)?;
+    let decision = match answer {
+        Answer::Annotated {
+            decision,
+            annotations,
+        } => {
+            if matches!(decision.as_ref(), Answer::Annotated { .. })
+                || annotations.is_empty()
+                || annotations.len() > 16
+                || annotations.iter().any(|annotation| {
+                    !valid_text(&annotation.target, 96)
+                        || !annotation
+                            .target
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
+                        || !valid_text(&annotation.label, 1024)
+                        || !valid_text(&annotation.note, 2048)
+                })
+            {
+                return Err(invalid("invalid decision annotations"));
+            }
+            decision.as_ref()
+        }
+        plain => plain,
+    };
+    match decision {
+        Answer::Choice { index } if *index >= question.choices.len() => {
+            return Err(invalid("unknown choice"));
+        }
+        Answer::Custom { text } if !valid_text(text, 8192) => {
+            return Err(invalid("custom answer must contain 1 to 8192 bytes"));
+        }
+        _ => {}
+    }
+    let encoded = serde_json::to_string(answer)?;
+    if let Some(prior) = prior {
+        if prior != encoded {
+            return Err(invalid("another decision was already recorded"));
+        }
+        return Ok(false);
+    }
+    db.execute("UPDATE owner_questions SET answer=?3,answered_at_ms=?4 WHERE project_id=?1 AND id=?2 AND answer IS NULL",
+        params![project,id,encoded,now])?;
+    Ok(true)
+}
+
 impl QuestionInbox {
     pub async fn open(store: StateStore) -> Result<Self> {
         store
@@ -68,92 +167,51 @@ impl QuestionInbox {
                 PRIMARY KEY(project_id,id), CHECK ((answer IS NULL) = (answered_at_ms IS NULL))
             );",
                 )?;
-                Ok(())
+                crate::away::create_schema(db)
             })
             .await?;
         Ok(Self(store))
     }
 
     pub async fn ask(&self, question: Question) -> Result<()> {
-        self.ask_and(question, |_| Ok(())).await
+        self.ask_and(question, |_, _| Ok(())).await
     }
 
     pub(crate) async fn ask_and<F>(&self, question: Question, also: F) -> Result<()>
     where
-        F: FnOnce(&Connection) -> Result<()> + Send + 'static,
+        F: FnOnce(&Connection, bool) -> Result<()> + Send + 'static,
     {
-        if !valid_text(&question.id, 96)
-            || !question
-                .id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-            || !valid_text(&question.project_id, 96)
-            || !valid_text(&question.prompt, 8192)
-            || question.choices.len() > 12
-            || question.choices.iter().any(|c| !valid_text(c, 1024))
-            || question
-                .recommended
-                .is_some_and(|index| index >= question.choices.len())
-        {
-            return Err(invalid(
-                "invalid question ID, prompt, choices or recommendation",
-            ));
-        }
-        self.0.call(move |db, clock| {
-            let tx = db.transaction()?;
-            let body = serde_json::to_string(&question)?;
-            tx.execute("INSERT INTO owner_questions(project_id,id,question,created_at_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(project_id,id) DO NOTHING",
-                params![question.project_id, question.id, body, clock.now_ms()])?;
-            let stored: String = tx.query_row("SELECT question FROM owner_questions WHERE project_id=?1 AND id=?2",
-                params![question.project_id, question.id], |r| r.get(0))?;
-            if body != stored { return Err(invalid("question ID already identifies a different request")); }
-            also(&tx)?;
-            tx.commit()?;
-            Ok(())
-        }).await
+        validate(&question)?;
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let is_new = ask_in(&tx, &question, clock.now_ms())?;
+                also(&tx, is_new)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn answer(&self, project: String, id: String, answer: Answer) -> Result<()> {
-        self.0.call(move |db, clock| {
-            let tx = db.transaction()?;
-            let (question, prior): (String, Option<String>) = tx.query_row(
-                "SELECT question,answer FROM owner_questions WHERE project_id=?1 AND id=?2",
-                params![project,id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
-                .ok_or_else(|| invalid("unknown project question"))?;
-            let question: Question = serde_json::from_str(&question)?;
-            let decision = match &answer {
-                Answer::Annotated { decision, annotations } => {
-                    if matches!(decision.as_ref(), Answer::Annotated { .. })
-                        || annotations.is_empty()
-                        || annotations.len() > 16
-                        || annotations.iter().any(|annotation| {
-                            !valid_text(&annotation.target, 96)
-                                || !annotation.target.bytes().all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
-                                || !valid_text(&annotation.label, 1024)
-                                || !valid_text(&annotation.note, 2048)
-                        })
-                    {
-                        return Err(invalid("invalid decision annotations"));
-                    }
-                    decision.as_ref()
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                crate::away::require_readable(&tx)?;
+                if answer_in(&tx, &project, &id, &answer, clock.now_ms())? {
+                    crate::away::record_act(
+                        &tx,
+                        &crate::away::Act::AnsweredQuestion {
+                            project_id: project,
+                            question_id: id,
+                        },
+                        clock.now_ms(),
+                    )?;
                 }
-                plain => plain,
-            };
-            match decision {
-                Answer::Choice { index } if *index >= question.choices.len() => return Err(invalid("unknown choice")),
-                Answer::Custom { text } if !valid_text(text, 8192) => return Err(invalid("custom answer must contain 1 to 8192 bytes")),
-                _ => {}
-            }
-            let encoded = serde_json::to_string(&answer)?;
-            if let Some(prior) = prior {
-                if prior != encoded { return Err(invalid("another decision was already recorded")); }
-                return Ok(());
-            }
-            tx.execute("UPDATE owner_questions SET answer=?3,answered_at_ms=?4 WHERE project_id=?1 AND id=?2 AND answer IS NULL",
-                params![project,id,encoded,clock.now_ms()])?;
-            tx.commit()?;
-            Ok(())
-        }).await
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn decision(&self, project: String, id: String) -> Result<Option<Answer>> {
@@ -174,13 +232,21 @@ impl QuestionInbox {
 
     pub async fn cards(&self) -> Result<Vec<Card>> {
         self.0.call(|db, _| {
+            let routed_to_ceo = crate::away::silenced_items(
+                db,
+                &[crate::away::RoutedKind::Question, crate::away::RoutedKind::Held],
+            )?;
             let mut stmt = db.prepare("SELECT question,answer,created_at_ms,answered_at_ms FROM owner_questions ORDER BY (answer IS NOT NULL),created_at_ms DESC,project_id,id")?;
             let mut rows = stmt.query([])?;
             let mut cards = Vec::new();
             while let Some(row) = rows.next()? {
                 let body: String = row.get(0)?;
                 let answer: Option<String> = row.get(1)?;
-                cards.push(Card { question: serde_json::from_str(&body)?,
+                let question: Question = serde_json::from_str(&body)?;
+                if routed_to_ceo.contains(&(question.project_id.clone(), question.id.clone())) {
+                    continue;
+                }
+                cards.push(Card { question,
                     answer: answer.as_deref().map(serde_json::from_str).transpose()?,
                     created_at_ms: row.get(2)?, answered_at_ms: row.get(3)? });
             }
