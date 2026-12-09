@@ -10,13 +10,56 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
-use std::{io, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, sync::Semaphore};
+use std::{
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::{TcpListener, TcpStream},
+    sync::{OwnedSemaphorePermit, Semaphore},
+};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const MAX_OPEN_CONNECTIONS: usize = 64;
+
+struct Counted {
+    stream: TcpStream,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AsyncRead for Counted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(context, buffer)
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(context, buffer)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(context)
+    }
+}
 
 pub(crate) async fn serve(
     listener: TcpListener,
@@ -49,11 +92,16 @@ pub(crate) async fn serve(
         let service = TowerToHyperService::new(router.clone());
         let stop = stop.clone();
         tokio::spawn(async move {
-            let _permit = permit;
             let connection = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEADER_READ_TIMEOUT)
-                .serve_connection(TokioIo::new(stream), service)
+                .serve_connection(
+                    TokioIo::new(Counted {
+                        stream,
+                        _permit: permit,
+                    }),
+                    service,
+                )
                 .with_upgrades();
             tokio::select! {
                 () = stop.cancelled() => {}
@@ -104,7 +152,10 @@ async fn bounded_body(request: Request, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::routing::{get, post};
+    use axum::{
+        extract::ws::WebSocketUpgrade,
+        routing::{get, post},
+    };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -115,7 +166,15 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let router = Router::new()
             .route("/", get(|| async { "ok" }))
-            .route("/echo", post(|body: String| async move { body }));
+            .route("/echo", post(|body: String| async move { body }))
+            .route(
+                "/ws",
+                get(|upgrade: WebSocketUpgrade| async move {
+                    upgrade.on_upgrade(|mut socket| async move {
+                        while let Some(Ok(_)) = socket.recv().await {}
+                    })
+                }),
+            );
         tokio::spawn(serve(listener, router, connections, CancellationToken::new()));
         port
     }
@@ -177,5 +236,37 @@ mod tests {
 
         assert!(while_full.is_none());
         assert!(once_one_closed.is_some_and(|answer| answer.starts_with("HTTP/1.1 200")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upgraded_socket_still_counts_against_the_bound() {
+        let port = listening(1).await;
+        let nonce = format!("{}==", &uuid::Uuid::new_v4().simple().to_string()[..22]);
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "GET /ws HTTP/1.1\r\nHost: phone\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                     Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {nonce}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut head = [0_u8; 12];
+        socket.read_exact(&mut head).await.unwrap();
+        let mut waiting = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        waiting
+            .write_all(b"GET / HTTP/1.1\r\nHost: phone\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+
+        let while_upgraded = reply(&mut waiting, Duration::from_secs(1)).await;
+        drop(socket);
+        let once_closed = reply(&mut waiting, Duration::from_secs(1)).await;
+
+        assert_eq!(&head, b"HTTP/1.1 101");
+        assert!(while_upgraded.is_none());
+        assert!(once_closed.is_some_and(|answer| answer.starts_with("HTTP/1.1 200")));
     }
 }
