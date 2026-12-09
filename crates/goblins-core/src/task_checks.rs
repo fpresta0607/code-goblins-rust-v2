@@ -590,8 +590,7 @@ fn latest_review(steps: &[TaskStepRecord]) -> Option<(&TaskStepRecord, TaskRevie
         .rposition(|step| step.kind == TaskStepKind::Verify)?;
     steps[last_verify..]
         .iter()
-        .filter(|step| step.kind == TaskStepKind::Review && step.state == TaskStepState::Completed)
-        .next_back()
+        .rfind(|step| step.kind == TaskStepKind::Review && step.state == TaskStepState::Completed)
         .and_then(|step| Some((step, parse_review(step.summary.as_deref()?).ok()?)))
 }
 
