@@ -231,7 +231,7 @@ for (const { name, decision, expected } of TEXT_CASES) {
 const UNSEEN_PROJECT_NAMES: readonly (readonly [string, string])[] = [
   ["an empty project name", ""],
   ["a project name of spaces", "   "],
-  ["a project name of zero-width spaces", "​​"],
+  ["a project name of zero-width spaces", "\u200b\u200b"],
   ["a project name of tag characters", "\u{e0041}\u{e0042}"],
 ];
 
