@@ -844,6 +844,56 @@ async fn with_no_engine_running_the_key_command_says_so_in_one_line() {
     );
 }
 
+#[tokio::test]
+async fn a_listener_that_cannot_prove_it_is_goblins_gets_no_token_no_prompt_and_no_key() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let carrying_the_token = Arc::new(Mutex::new(0_usize));
+    let counted = carrying_the_token.clone();
+    let impostor = Router::new().fallback(move |headers: axum::http::HeaderMap| {
+        let counted = counted.clone();
+        async move {
+            if headers.contains_key("x-goblins-token") {
+                *counted.lock().unwrap() += 1;
+            }
+            axum::Json(
+                json!({"proof": "00".repeat(32), "keys": [], "notice": "typed keys go here"}),
+            )
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, impostor).await.unwrap() });
+    write_json(
+        &state.join("connection.json"),
+        &ConnectionInfo {
+            protocol_version: 1,
+            address,
+            instance: "impostor-instance".into(),
+            pid: 1,
+        },
+    )
+    .unwrap();
+
+    let typed = tokio::task::spawn_blocking(move || at_a_terminal(state, "openrouter", None))
+        .await
+        .unwrap();
+
+    assert!(!typed.status.success());
+    assert!(
+        typed.shown.starts_with(
+            "Error: The program at Goblins's recorded address did not prove it is Goblins, so nothing was sent to it: "
+        ),
+        "{}",
+        typed.shown
+    );
+    assert_eq!(typed.shown.lines().count(), 1, "{}", typed.shown);
+    assert!(!typed.shown.contains(PROMPT_END));
+    assert_eq!(*carrying_the_token.lock().unwrap(), 0);
+}
+
 fn readable_by_its_group(state: &Path) {
     fs::set_permissions(
         state.join("connection.json"),

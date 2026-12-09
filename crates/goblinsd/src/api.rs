@@ -234,6 +234,10 @@ pub fn routes() -> Router<Control> {
             "/v2/engine-proof",
             post(engine_proof).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
         )
+        .route(
+            crate::engine_challenge::PATH,
+            post(engine_challenge).layer(DefaultBodyLimit::max(LAUNCH_BODY_LIMIT)),
+        )
         .route("/v2/sessions/{id}/terminal/ticket", post(terminal_ticket))
         .route("/v2/sessions/{id}/terminal/ws", get(terminal_ws))
 }
@@ -1467,6 +1471,28 @@ async fn engine_proof(
     .concat();
     let proof = hmac::sign(&key, &signed);
     Ok(Json(json!({"proof":hex::encode(proof.as_ref())})).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChallengeRequest {
+    nonce: String,
+}
+async fn engine_challenge(
+    State(c): State<Control>,
+    Json(r): Json<ChallengeRequest>,
+) -> ApiResult<Json<Value>> {
+    if !crate::engine_challenge::is_nonce(&r.nonce) {
+        return Err(anyhow::anyhow!(
+            "an engine challenge needs a nonce of 64 lowercase hex characters"
+        )
+        .into());
+    }
+    Ok(Json(json!({"proof": crate::engine_challenge::answer(
+        &c.connection.instance,
+        &r.nonce,
+        c.connection.address,
+    )})))
 }
 
 #[derive(Deserialize)]
