@@ -58,6 +58,23 @@ pub struct MergeRecord {
     pub created_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveFile {
+    pub operation_id: String,
+    pub path: String,
+    pub expected_sha256: String,
+    pub content: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedFile {
+    path: String,
+    sha256: String,
+    state: String,
+    error: Option<String>,
+    staged: String,
+}
+
 pub(crate) const SCHEMA: Schema = Schema {
     module: "delivery",
     migrations: &[
@@ -65,19 +82,38 @@ pub(crate) const SCHEMA: Schema = Schema {
     ],
 };
 
-pub(super) async fn initialize(store: &StateStore) -> Result<()> {
-    store.call(|db,_| {
+pub(super) async fn initialize(store: &StateStore, projects: &ProjectService) -> Result<()> {
+    let pending = store.call(|db,_| {
         let mut statement=db.prepare("SELECT kind,project_id,operation_id,data FROM delivery_operations_v1 WHERE json_extract(data,'$.state')='pending'")?;
-        let values=statement.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
-        drop(statement);
-        for (kind,project,id,text) in values {
-            let mut value:Value=serde_json::from_str(&text)?;
-            value["state"]=Value::String("uncertain".into());
-            value["error"]=Value::String("controller restarted during this operation; inspect its outcome before taking another action".into());
-            db.execute("UPDATE delivery_operations_v1 SET data=?4 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",params![kind,project,id,value.to_string()])?;
-        }
-        Ok(())
+        Ok(statement.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?)
     }).await?;
+    for (kind, project, id, text) in pending {
+        let mut value: Value = serde_json::from_str(&text)?;
+        let mut error = "controller restarted during this operation; inspect its outcome before taking another action".to_owned();
+        if kind == "file" {
+            let saved: SavedFile = serde_json::from_value(value.clone())?;
+            if let Err(failure) = projects
+                .remove_staged(&project, &saved.path, &saved.staged)
+                .await
+            {
+                error = format!(
+                    "{error}; its staged copy {} was not removed: {failure:#}",
+                    saved.staged
+                );
+            }
+        }
+        value["state"] = Value::String("uncertain".into());
+        value["error"] = Value::String(error);
+        store
+            .call(move |db, _| {
+                db.execute(
+                    "UPDATE delivery_operations_v1 SET data=?4 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",
+                    params![kind, project, id, value.to_string()],
+                )?;
+                Ok(())
+            })
+            .await?;
+    }
     Ok(())
 }
 
@@ -228,6 +264,149 @@ impl GateService {
         )
         .await?;
         Ok(record)
+    }
+
+    pub async fn save_file(
+        &self,
+        project_id: &str,
+        request: SaveFile,
+    ) -> Result<crate::projects::FileContent> {
+        validate_id(&request.operation_id)?;
+        ensure!(
+            request.expected_sha256.len() == 64
+                && request
+                    .expected_sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "expected_sha256 is a SHA-256 digest in lowercase hexadecimal"
+        );
+        ensure!(
+            request.content.len() <= crate::projects::MAX_TEXT && !request.content.contains('\0'),
+            "a saved file holds at most 512 KiB of text without NUL"
+        );
+        let project = self.projects.get(project_id).await?;
+        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
+        let _guard = self.shipping.lock().await;
+        if let Some((old, data)) = self
+            .delivery_record("file", project_id, &request.operation_id)
+            .await?
+        {
+            ensure!(
+                old == digest,
+                "file save operation id belongs to another request"
+            );
+            let saved: SavedFile = serde_json::from_value(data)?;
+            let current = self.projects.read_file(project_id, &saved.path).await?;
+            if saved.state != "saved" || current.sha256 != saved.sha256 {
+                return Err(StateError::Conflict(
+                    "this save did not finish, or the file changed since; read it again".into(),
+                )
+                .into());
+            }
+            return Ok(current);
+        }
+        let _saving = self.sessions.mark_saving(&project.cwd).await;
+        if self.has_active_writer(&project.cwd, None).await? {
+            return Err(StateError::Conflict(
+                "a session is working in this folder; wait for it to finish or edit in an isolated worktree".into(),
+            )
+            .into());
+        }
+        if self
+            .projects
+            .editable_file_digest(project_id, &request.path)
+            .await?
+            != request.expected_sha256
+        {
+            return Err(StateError::Conflict(
+                "the file changed since it was read; read it again".into(),
+            )
+            .into());
+        }
+        let mut saved = SavedFile {
+            path: request.path.clone(),
+            sha256: hex::encode(Sha256::digest(request.content.as_bytes())),
+            state: "pending".into(),
+            error: None,
+            staged: format!(
+                "{}{}",
+                crate::projects::STAGED_PREFIX,
+                Uuid::new_v4().simple()
+            ),
+        };
+        let (key, intent) = (
+            (
+                project_id.to_owned(),
+                request.operation_id.clone(),
+                digest.clone(),
+            ),
+            serde_json::to_string(&saved)?,
+        );
+        self.store
+            .call(move |db, _| {
+                db.execute(
+                    "INSERT INTO delivery_operations_v1(kind,project_id,operation_id,digest,data) VALUES('file',?1,?2,?3,?4)",
+                    params![key.0, key.1, key.2, intent],
+                )?;
+                Ok(())
+            })
+            .await?;
+        let gates = self.mutations.lock().await;
+        for mut gate in self
+            .select(
+                "SELECT data FROM gates_v1 WHERE project_id=?1 AND json_extract(data,'$.record.status')='passed'",
+                vec![project_id.to_owned()],
+            )
+            .await?
+        {
+            gate.record.status = "stale".into();
+            gate.record.error =
+                Some("a file was saved after this verification; run it again".into());
+            gate.record.updated_at_ms = now_ms();
+            self.save(&gate).await?;
+        }
+        drop(gates);
+        let written = self
+            .projects
+            .replace_file(
+                project_id,
+                &request.path,
+                &saved.staged,
+                &request.expected_sha256,
+                &request.content,
+            )
+            .await;
+        match &written {
+            Ok(()) => saved.state = "saved".into(),
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<StateError>(),
+                    Some(StateError::Conflict(_))
+                ) =>
+            {
+                saved.state = "refused".into();
+                saved.error = Some(error.to_string());
+            }
+            Err(error) => {
+                saved.state = "uncertain".into();
+                saved.error = Some(format!(
+                    "the save stopped part way; read the file before saving again: {error}"
+                ));
+            }
+        }
+        self.save_delivery(
+            "file",
+            project_id,
+            &request.operation_id,
+            serde_json::to_value(&saved)?,
+        )
+        .await?;
+        written?;
+        Ok(crate::projects::FileContent {
+            path: request.path,
+            content: request.content,
+            sha256: saved.sha256,
+        })
     }
 
     pub async fn commit_status(

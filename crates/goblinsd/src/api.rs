@@ -23,12 +23,12 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
     bridge::AgentToolCall,
-    gates::{CommitRequest, MergeRequest, RunGate, ShipRequest},
+    gates::{CommitRequest, MergeRequest, RunGate, SaveFile, ShipRequest},
     harness::{QueueAction, TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
-    portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus},
-    projects::{RegisterProject, WriteContext},
+    portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
+    projects::{AddNote, RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
     worker_ledger::{EnrollmentTicket, WorkerEnrollment},
 };
@@ -88,6 +88,10 @@ pub fn routes() -> Router<Control> {
         .route(
             "/v2/portfolio/proposals/{id}/decline",
             post(decline_portfolio_proposal),
+        )
+        .route(
+            "/v2/portfolio/proposals/{id}/revise",
+            post(revise_portfolio_proposal),
         )
         .route(
             "/v2/portfolio/plans",
@@ -152,9 +156,16 @@ pub fn routes() -> Router<Control> {
             post(revoke_quick_connect_worker),
         )
         .route("/v2/projects/{id}/files", get(files))
-        .route("/v2/projects/{id}/file", get(file))
+        .route("/v2/projects/{id}/file", get(file).post(save_file))
+        .route("/v2/projects/{id}/permissions", get(project_permissions))
         .route("/v2/projects/{id}/image", get(project_image))
         .route("/v2/projects/{id}/changes", get(changes))
+        .route("/v2/projects/{id}/history", get(history))
+        .route("/v2/projects/{id}/history/{commit}", get(commit_diff))
+        .route(
+            "/v2/projects/{id}/notes",
+            get(project_notes).post(add_project_note),
+        )
         .route(
             "/v2/projects/{id}/repository-index",
             get(search_repository_index).post(refresh_repository_index),
@@ -186,6 +197,14 @@ pub fn routes() -> Router<Control> {
         .route("/v2/chats", get(chats).post(create_chat))
         .route("/v2/chats/{id}", get(chat))
         .route("/v2/chats/{id}/full-access", post(grant_full_access))
+        .route(
+            "/v2/chats/{id}/attachments/{key}",
+            get(attachment_picture)
+                .post(upload_attachment)
+                .layer(DefaultBodyLimit::max(
+                    goblins_core::attachments::MAX_FILE_BYTES,
+                )),
+        )
         .route("/v2/chats/{id}/turns", post(turn))
         .route("/v2/chats/{id}/queue", post(queue_message))
         .route("/v2/chats/{id}/queue/{message}", post(queue_action))
@@ -613,10 +632,22 @@ async fn portfolio_proposal(
         json!({"proposal": c.app.portfolio_queue.proposal(id).await?}),
     ))
 }
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ApproveProposal {
+    #[serde(default)]
+    revision: Option<u32>,
+}
 async fn approve_portfolio_proposal(
     State(c): State<Control>,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> ApiResult<Json<Value>> {
+    let request: ApproveProposal = if body.is_empty() {
+        ApproveProposal::default()
+    } else {
+        serde_json::from_slice(&body).context("invalid approval")?
+    };
     let proposal = c.app.portfolio_queue.proposal(id.clone()).await?;
     if proposal.status == ProposalStatus::Pending {
         validate_task_templates(&c, &proposal.spec).await?;
@@ -624,7 +655,7 @@ async fn approve_portfolio_proposal(
     Ok(Json(serde_json::to_value(
         c.app
             .portfolio_queue
-            .resolve(id, ProposalDecision::Approve)
+            .resolve(id, ProposalDecision::Approve, request.revision)
             .await?,
     )?))
 }
@@ -633,6 +664,8 @@ async fn approve_portfolio_proposal(
 struct DeclineProposal {
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    revision: Option<u32>,
 }
 async fn decline_portfolio_proposal(
     State(c): State<Control>,
@@ -642,9 +675,18 @@ async fn decline_portfolio_proposal(
     Ok(Json(serde_json::to_value(
         c.app
             .portfolio_queue
-            .resolve(id, ProposalDecision::Decline { note: r.note })
+            .resolve(id, ProposalDecision::Decline { note: r.note }, r.revision)
             .await?,
     )?))
+}
+async fn revise_portfolio_proposal(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<ReviseRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"proposal": c.app.portfolio_queue.revise(&c.app.chats, id, r).await?}),
+    ))
 }
 async fn portfolio_plans(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"plans": c.app.portfolio_queue.list().await?})))
@@ -973,6 +1015,46 @@ async fn changes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<
         c.app.projects.changes(&id).await?,
     )?))
 }
+async fn save_file(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<SaveFile>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"file": c.app.gates.save_file(&id, r).await?})))
+}
+async fn project_permissions(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"can_edit_files": c.app.gates.can_edit_files(&id).await?}),
+    ))
+}
+async fn history(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.history(&id).await?,
+    )?))
+}
+async fn commit_diff(
+    State(c): State<Control>,
+    Path((id, commit)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.commit_diff(&id, &commit).await?,
+    )?))
+}
+async fn project_notes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"notes": c.app.projects.notes(&id).await?})))
+}
+async fn add_project_note(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<AddNote>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"note": c.app.projects.add_note(&id, r).await?}),
+    ))
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RepositoryQuery {
@@ -1165,6 +1247,53 @@ async fn grant_full_access(
 }
 async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"chat":c.app.chats.status(&id).await?})))
+}
+async fn chat_project(c: &Control, chat_id: &str) -> anyhow::Result<String> {
+    let chat = c.app.chats.status(chat_id).await?;
+    c.app
+        .projects
+        .owner_of(&chat.cwd)
+        .await?
+        .context("this chat's folder belongs to no registered project")
+}
+async fn upload_attachment(
+    State(c): State<Control>,
+    Path((id, operation)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let name = headers
+        .get("x-goblins-file-name")
+        .context("X-Goblins-File-Name names the upload")?;
+    let name = std::str::from_utf8(name.as_bytes())?;
+    let project = chat_project(&c, &id).await?;
+    Ok(Json(json!({
+        "attachment": c.app.attachments.upload(&id, &project, &operation, name, &body).await?
+    })))
+}
+async fn attachment_picture(
+    State(c): State<Control>,
+    Path((id, sha256)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let project = chat_project(&c, &id).await?;
+    let Some(picture) = c.app.attachments.picture(&id, &project, &sha256).await? else {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"this chat has no attachment with that digest"})),
+        )
+            .into_response());
+    };
+    Ok((
+        [
+            ("content-type", picture.media_type.to_owned()),
+            ("x-goblins-sha256", sha256),
+            ("x-goblins-image-width", picture.width.to_string()),
+            ("x-goblins-image-height", picture.height.to_string()),
+            ("content-disposition", "inline".to_owned()),
+        ],
+        picture.bytes,
+    )
+        .into_response())
 }
 async fn turn(
     State(c): State<Control>,

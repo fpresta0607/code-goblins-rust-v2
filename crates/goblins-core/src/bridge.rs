@@ -430,7 +430,11 @@ impl BridgeService {
         let id = scoped_question_id(&scope.chat_id, request_id)?;
         let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
         let mut routes = Vec::new();
-        if !queue.has_proposal(id.clone()).await? {
+        if queue
+            .proposal_status(id.clone())
+            .await?
+            .is_none_or(|status| status == ProposalStatus::Revising)
+        {
             for node in &plan.nodes {
                 let Some(held) = &node.follows else { continue };
                 let project_id = node.task["project_id"]
@@ -458,7 +462,7 @@ impl BridgeService {
         }
         let proposal = queue.propose(id, scope.chat_id.clone(), plan).await?;
         Ok(match proposal.status {
-            ProposalStatus::Pending => {
+            ProposalStatus::Pending | ProposalStatus::Revising => {
                 let status = match self.away.proposal_routing(proposal.id.clone()).await? {
                     ProposalRouting::DecideWhileAway => "decide_while_away",
                     ProposalRouting::HeldWhileUnreadable => "held_until_away_is_reset",
@@ -560,6 +564,7 @@ impl BridgeService {
                     not_before_ms: None,
                     deadline_ms: None,
                     repeat: None,
+                    questions: Vec::new(),
                 };
                 self.propose_plan(scope, &a.id, plan).await
             }

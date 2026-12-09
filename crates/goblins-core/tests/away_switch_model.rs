@@ -392,6 +392,7 @@ impl World {
                             not_before_ms: None,
                             deadline_ms: None,
                             repeat: None,
+                            questions: Vec::new(),
                         },
                     )
                     .await
@@ -430,7 +431,7 @@ impl World {
                 if let Some(proposal) = observed.listed_proposals.into_iter().next() {
                     refused.push(
                         self.proposals
-                            .resolve(proposal, ProposalDecision::Approve)
+                            .resolve(proposal, ProposalDecision::Approve, None)
                             .await
                             .is_err(),
                     );

@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Mutex;
-use types::StoredSession;
+use types::{SavingFolders, StoredSession};
 use uuid::Uuid;
 
 pub struct SessionService {
@@ -40,6 +40,7 @@ pub struct SessionService {
     monitor: Mutex<ResourceMonitor>,
     operations: Mutex<()>,
     scheduler: Mutex<()>,
+    saving: SavingFolders,
 }
 
 impl SessionService {
@@ -92,7 +93,20 @@ impl SessionService {
             monitor: Mutex::new(ResourceMonitor::new()),
             operations: Mutex::new(()),
             scheduler: Mutex::new(()),
+            saving: SavingFolders::default(),
         }))
+    }
+
+    pub async fn mark_saving(&self, folder: &Path) -> SavingMark {
+        let _guard = self.operations.lock().await;
+        self.saving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(folder.to_path_buf());
+        SavingMark {
+            folders: self.saving.clone(),
+            folder: folder.to_path_buf(),
+        }
     }
 
     /// Validate and resolve launch paths once before a higher-level coordinator
@@ -159,6 +173,17 @@ impl SessionService {
             }
             Err(SessionError::NotFound(_)) => {}
             Err(error) => return Err(error),
+        }
+        if self
+            .saving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|folder| request.cwd.starts_with(folder))
+        {
+            return Err(SessionError::Conflict(
+                "a file is being saved in this folder; start the session after the save".into(),
+            ));
         }
         let now = now_ms();
         let record = SessionRecord {

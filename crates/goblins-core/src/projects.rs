@@ -29,12 +29,80 @@ pub(crate) const SCHEMA: Schema = Schema {
               CREATE TRIGGER IF NOT EXISTS context_ad_v1 AFTER DELETE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); END;
               CREATE TRIGGER IF NOT EXISTS context_au_v1 AFTER UPDATE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
               CREATE TABLE IF NOT EXISTS managed_worktrees_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));",
+        "CREATE TABLE IF NOT EXISTS project_notes_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,digest TEXT NOT NULL,path TEXT NOT NULL,line INTEGER NOT NULL CHECK(line>=1),head TEXT,text TEXT NOT NULL,created_at_ms INTEGER NOT NULL,UNIQUE(project_id,id));
+              CREATE INDEX IF NOT EXISTS project_notes_at_head_v1 ON project_notes_v1(project_id,head,seq);",
     ],
 };
 
-const MAX_TEXT: usize = 512 * 1024;
+pub(crate) const MAX_TEXT: usize = 512 * 1024;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
 const MAX_IGNORED_SHOWN: usize = 8;
+const MAX_HISTORY: usize = 200;
+const MAX_NOTES_AT_HEAD: usize = 500;
+const MAX_NOTE_BYTES: usize = 2048;
+const COMMIT_FORMAT: &str = "--format=%H%x00%an%x00%ct%x00%s";
+const COMMIT_FIELDS: usize = 4;
+const MAX_COMMIT_FIELD_BYTES: usize = 1024;
+const MAX_HISTORY_READ: usize = 16 * 1024 * 1024;
+const FILE_CHANGED: &str = "the file changed since it was read; read it again";
+pub(crate) const STAGED_PREFIX: &str = ".goblins-save-";
+const REPOSITORY_FILES: &str =
+    "the path reaches the repository's .git entry or Git folder, which a save never edits";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    device: u64,
+    inode: u64,
+}
+
+fn identity(metadata: &std::fs::Metadata) -> Identity {
+    use std::os::unix::fs::MetadataExt;
+    Identity {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    }
+}
+
+fn repository_identities(root: &Path, git_folders: Option<&[PathBuf]>) -> Result<Vec<Identity>> {
+    let entry = root.join(".git");
+    let mut identities = Vec::new();
+    for seen in [std::fs::symlink_metadata(&entry), std::fs::metadata(&entry)] {
+        match seen {
+            Ok(metadata) => identities.push(identity(&metadata)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("inspect the project's .git entry"),
+        }
+    }
+    let Some(git_folders) = git_folders else {
+        ensure!(
+            identities.is_empty(),
+            "Git cannot read this project's repository, so a save cannot tell its Git files apart"
+        );
+        return Ok(identities);
+    };
+    for folder in git_folders {
+        identities.push(identity(
+            &std::fs::metadata(folder).with_context(|| format!("inspect {}", folder.display()))?,
+        ));
+    }
+    Ok(identities)
+}
+
+fn refuse_repository(entry: &std::fs::File, protected: &[Identity]) -> Result<()> {
+    ensure!(
+        !protected.contains(&identity(&entry.metadata()?)),
+        REPOSITORY_FILES
+    );
+    Ok(())
+}
+
+fn is_plain_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let is_short_git = lower.strip_prefix("git~").is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    lower != ".git" && !is_short_git && !name.contains(':') && !name.ends_with(['.', ' '])
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error(
@@ -100,6 +168,42 @@ pub struct Changes {
     pub summary: String,
     pub diff: String,
     pub truncated: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HistoryCommit {
+    pub id: String,
+    pub subject: String,
+    pub author: String,
+    pub committed_at_ms: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct History {
+    pub commits: Vec<HistoryCommit>,
+    pub truncated: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitDiff {
+    pub commit: HistoryCommit,
+    pub diff: String,
+    pub truncated: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddNote {
+    pub operation_id: String,
+    pub path: String,
+    pub line: u32,
+    pub head: Option<String>,
+    pub text: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectNote {
+    pub id: String,
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+    pub head: Option<String>,
+    pub created_at_ms: i64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManagedWorktree {
@@ -232,8 +336,11 @@ fn open_entry(directory: &cap_std::fs::Dir, name: &Path, is_folder: bool) -> Res
     Ok(file)
 }
 
-fn read_inside_without_links(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>> {
-    use std::io::Read;
+fn parent_without_links<'a>(
+    root: &Path,
+    relative: &'a str,
+    protected: &[Identity],
+) -> Result<(cap_std::fs::Dir, &'a Path)> {
     let mut root_options = std::fs::OpenOptions::new();
     root_options.read(true);
     #[cfg(unix)]
@@ -242,6 +349,7 @@ fn read_inside_without_links(root: &Path, relative: &str, limit: usize) -> Resul
         root_options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     let root = root_options.open(root).context("open the worktree")?;
+    refuse_repository(&root, protected)?;
     let mut directory = cap_std::fs::Dir::from_std_file(root);
     let parts: Vec<&Path> = Path::new(relative)
         .components()
@@ -249,9 +357,182 @@ fn read_inside_without_links(root: &Path, relative: &str, limit: usize) -> Resul
         .collect();
     let (name, folders) = parts.split_last().context("the path names no file")?;
     for folder in folders {
-        directory = cap_std::fs::Dir::from_std_file(open_entry(&directory, folder, true)?);
+        let opened = open_entry(&directory, folder, true)?;
+        refuse_repository(&opened, protected)?;
+        directory = cap_std::fs::Dir::from_std_file(opened);
     }
-    let file = open_entry(&directory, name, false)?;
+    Ok((directory, name))
+}
+
+fn read_inside_without_links(root: &Path, relative: &str, limit: usize) -> Result<Vec<u8>> {
+    let (directory, name) = parent_without_links(root, relative, &[])?;
+    read_entry(&directory, name, relative, limit)
+}
+
+fn editable_digest(directory: &cap_std::fs::Dir, name: &Path, relative: &str) -> Result<String> {
+    let content = read_entry(directory, name, relative, MAX_TEXT)?;
+    ensure!(!content.contains(&0), "file is binary");
+    Ok(hex::encode(Sha256::digest(&content)))
+}
+
+fn replace_inside_without_links(
+    root: &Path,
+    relative: &str,
+    protected: &[Identity],
+    staged: &str,
+    expected_sha256: &str,
+    content: &[u8],
+) -> Result<()> {
+    use std::io::Write;
+    let (directory, name) = parent_without_links(root, relative, protected)?;
+    let target = open_entry(&directory, name, false)?;
+    refuse_repository(&target, protected)?;
+    if editable_digest(&directory, name, relative)? != expected_sha256 {
+        return Err(StateError::Conflict(FILE_CHANGED.into()).into());
+    }
+    let permissions = target.metadata()?.permissions();
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = directory.open_with(staged, &options)?.into_std();
+    let replaced = (|| -> Result<()> {
+        file.write_all(content)?;
+        file.set_permissions(permissions)?;
+        file.sync_all()?;
+        if editable_digest(&directory, name, relative)? != expected_sha256 {
+            return Err(StateError::Conflict(FILE_CHANGED.into()).into());
+        }
+        directory.rename(staged, &directory, name)?;
+        Ok(())
+    })();
+    if replaced.is_err() {
+        let _ = directory.remove_file(staged);
+    }
+    replaced?;
+    directory.try_clone()?.into_std_file().sync_all()?;
+    Ok(())
+}
+
+fn validate_editable(relative: &str) -> Result<()> {
+    validate_relative(relative, false)?;
+    ensure!(
+        Path::new(relative)
+            .components()
+            .all(|part| is_plain_name(&part.as_os_str().to_string_lossy())),
+        "files inside .git are never edited, and no part of an edited path holds a colon, ends in a dot or a space, or reads git~ and digits"
+    );
+    Ok(())
+}
+
+fn history_commit(fields: &[Vec<u8>]) -> Option<HistoryCommit> {
+    let [id, author, seconds, subject] = fields else {
+        return None;
+    };
+    let id = std::str::from_utf8(id)
+        .ok()
+        .filter(|id| matches!(id.len(), 40 | 64) && is_commit_id(id))?;
+    let seconds = std::str::from_utf8(seconds).ok()?.parse::<i64>().ok()?;
+    Some(HistoryCommit {
+        id: id.to_owned(),
+        author: String::from_utf8_lossy(author).into_owned(),
+        committed_at_ms: seconds.saturating_mul(1000),
+        subject: String::from_utf8_lossy(subject).into_owned(),
+    })
+}
+
+async fn history_commits(
+    output: impl tokio::io::AsyncRead + Unpin,
+) -> Result<(Vec<HistoryCommit>, bool)> {
+    use tokio::io::AsyncBufReadExt;
+    let mut reader = tokio::io::BufReader::new(output);
+    let (mut commits, mut fields, mut field, mut read) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    let is_cut = loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            break false;
+        }
+        let length = chunk.len();
+        for byte in chunk {
+            if *byte != 0 {
+                if field.len() < MAX_COMMIT_FIELD_BYTES {
+                    field.push(*byte);
+                }
+                continue;
+            }
+            fields.push(std::mem::take(&mut field));
+            if fields.len() == COMMIT_FIELDS {
+                commits.extend(history_commit(&fields));
+                fields.clear();
+            }
+        }
+        reader.consume(length);
+        read += length;
+        if read > MAX_HISTORY_READ {
+            break true;
+        }
+    };
+    if fields.len() == COMMIT_FIELDS - 1 {
+        fields.push(field);
+        commits.extend(history_commit(&fields));
+    }
+    Ok((commits, is_cut))
+}
+
+async fn read_commits(repo: &Repo, revisions: &[&str]) -> Result<(Vec<HistoryCommit>, bool)> {
+    let mut command = Command::from(repo.git_command());
+    command
+        .args(["log", "--no-show-signature", "-z", COMMIT_FORMAT])
+        .args(revisions)
+        .arg("--")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = command.spawn().context("start git")?;
+    let stdout = child.stdout.take().context("git stdout")?;
+    let (commits, is_cut) = tokio::time::timeout(Duration::from_secs(30), history_commits(stdout))
+        .await
+        .context("git timed out")??;
+    if is_cut {
+        child.start_kill()?;
+    }
+    let status = child.wait().await?;
+    ensure!(is_cut || status.success(), "git could not read the history");
+    Ok((commits, is_cut))
+}
+
+fn note_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectNote> {
+    Ok(ProjectNote {
+        id: row.get(0)?,
+        path: row.get(1)?,
+        line: row.get(2)?,
+        text: row.get(3)?,
+        head: row.get(4)?,
+        created_at_ms: row.get(5)?,
+    })
+}
+
+fn is_commit_id(value: &str) -> bool {
+    (7..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn read_entry(
+    directory: &cap_std::fs::Dir,
+    name: &Path,
+    relative: &str,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let file = open_entry(directory, name, false)?;
     let metadata = file.metadata()?;
     ensure!(metadata.is_file(), "{relative} is not a regular file");
     ensure!(
@@ -652,6 +933,322 @@ impl ProjectService {
             width,
             height,
         })
+    }
+
+    async fn git_folders(&self, cwd: &Path) -> Result<Option<Vec<PathBuf>>> {
+        use std::os::unix::ffi::OsStrExt;
+        let output = git_read(
+            &self.repo(cwd).await?,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-dir",
+                "--git-common-dir",
+            ],
+            64 * 1024,
+        )
+        .await?;
+        if output.status != 0 {
+            return Ok(None);
+        }
+        Ok(Some(
+            output
+                .stdout
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+                .collect(),
+        ))
+    }
+
+    pub(crate) async fn editable_file_digest(&self, id: &str, relative: &str) -> Result<String> {
+        let project = self.get(id).await?;
+        validate_editable(relative)?;
+        let git_folders = self.git_folders(&project.cwd).await?;
+        let relative = relative.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let protected = repository_identities(&project.cwd, git_folders.as_deref())?;
+            let (directory, name) = parent_without_links(&project.cwd, &relative, &protected)?;
+            refuse_repository(&open_entry(&directory, name, false)?, &protected)?;
+            editable_digest(&directory, name, &relative)
+        })
+        .await?
+    }
+
+    pub(crate) async fn replace_file(
+        &self,
+        id: &str,
+        relative: &str,
+        staged: &str,
+        expected_sha256: &str,
+        content: &str,
+    ) -> Result<()> {
+        let project = self.get(id).await?;
+        validate_editable(relative)?;
+        let git_folders = self.git_folders(&project.cwd).await?;
+        let (relative, staged, expected_sha256, content) = (
+            relative.to_owned(),
+            staged.to_owned(),
+            expected_sha256.to_owned(),
+            content.to_owned(),
+        );
+        tokio::task::spawn_blocking(move || {
+            let protected = repository_identities(&project.cwd, git_folders.as_deref())?;
+            replace_inside_without_links(
+                &project.cwd,
+                &relative,
+                &protected,
+                &staged,
+                &expected_sha256,
+                content.as_bytes(),
+            )
+        })
+        .await?
+    }
+
+    pub(crate) async fn remove_staged(&self, id: &str, relative: &str, staged: &str) -> Result<()> {
+        ensure!(
+            staged.strip_prefix(STAGED_PREFIX).is_some_and(|name| {
+                name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+            "{staged} is not the name of a staged save"
+        );
+        let project = self.get(id).await?;
+        validate_editable(relative)?;
+        let (relative, staged) = (relative.to_owned(), staged.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let (directory, _) = parent_without_links(&project.cwd, &relative, &[])?;
+            match directory.symlink_metadata(&staged) {
+                Ok(seen) if seen.is_file() => Ok(directory.remove_file(&staged)?),
+                Ok(_) => bail!("{staged} is not a file a save left"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await?
+    }
+
+    async fn head(&self, cwd: &Path) -> Result<Option<String>> {
+        let repo = self.repo(cwd).await?;
+        Ok(
+            tokio::task::spawn_blocking(move || workspace::inspect(&repo))
+                .await??
+                .head,
+        )
+    }
+
+    pub async fn history(&self, id: &str) -> Result<History> {
+        let project = self.get(id).await?;
+        if self.head(&project.cwd).await?.is_none() {
+            return Ok(History {
+                commits: Vec::new(),
+                truncated: false,
+            });
+        }
+        let (mut commits, is_cut) = read_commits(
+            &self.repo(&project.cwd).await?,
+            &[&format!("--max-count={}", MAX_HISTORY + 1), "HEAD"],
+        )
+        .await?;
+        let truncated = is_cut || commits.len() > MAX_HISTORY;
+        commits.truncate(MAX_HISTORY);
+        Ok(History { commits, truncated })
+    }
+
+    pub async fn commit_diff(&self, id: &str, commit: &str) -> Result<CommitDiff> {
+        ensure!(
+            is_commit_id(commit),
+            "a commit is named by 7 to 64 lowercase hexadecimal digits"
+        );
+        let project = self.get(id).await?;
+        let repo = self.repo(&project.cwd).await?;
+        let resolved = git_read(
+            &repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &format!("{commit}^{{commit}}"),
+            ],
+            4096,
+        )
+        .await?;
+        ensure!(
+            resolved.status == 0,
+            "this project has no commit with that id"
+        );
+        let full = String::from_utf8(resolved.stdout)?.trim().to_owned();
+        let is_ancestor = git_read(&repo, &["merge-base", "--is-ancestor", &full, "HEAD"], 4096)
+            .await?
+            .status
+            == 0;
+        ensure!(is_ancestor, "that commit is not in the project's history");
+        let commit = read_commits(&repo, &["-1", &full])
+            .await?
+            .0
+            .into_iter()
+            .find(|described| described.id == full)
+            .context("git did not describe that commit")?;
+        let mut command = Command::from(repo.git_command());
+        command
+            .args([
+                "show",
+                "--no-show-signature",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--format=",
+                "--patch",
+                "--end-of-options",
+                full.as_str(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = command.spawn().context("start git")?;
+        let mut stdout = child.stdout.take().context("git stdout")?;
+        let mut diff = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            (&mut stdout)
+                .take(MAX_OUTPUT as u64 + 1)
+                .read_to_end(&mut diff),
+        )
+        .await
+        .context("git timed out")??;
+        let truncated = diff.len() > MAX_OUTPUT;
+        if truncated {
+            let kept = diff[..MAX_OUTPUT]
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |end| end + 1);
+            diff.truncate(kept);
+            child.start_kill()?;
+        }
+        drop(stdout);
+        let status = child.wait().await?;
+        ensure!(
+            truncated || status.success(),
+            "git could not show that commit"
+        );
+        Ok(CommitDiff {
+            commit,
+            diff: String::from_utf8_lossy(&diff).into_owned(),
+            truncated,
+        })
+    }
+
+    pub async fn notes(&self, id: &str) -> Result<Vec<ProjectNote>> {
+        let project = self.get(id).await?;
+        let head = self.head(&project.cwd).await?;
+        let project_id = id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                let mut statement = db.prepare(
+                    "SELECT id,path,line,text,head,created_at_ms FROM project_notes_v1 WHERE project_id=?1 AND head IS ?2 ORDER BY seq LIMIT ?3",
+                )?;
+                Ok(statement
+                    .query_map(
+                        params![project_id, head, MAX_NOTES_AT_HEAD as i64],
+                        note_row,
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await?)
+    }
+
+    pub async fn add_note(&self, id: &str, request: AddNote) -> Result<ProjectNote> {
+        validate_id(&request.operation_id)?;
+        validate_relative(&request.path, false)?;
+        ensure!(
+            !request.path.chars().any(char::is_control),
+            "a note's path is a relative path inside the project without control characters"
+        );
+        bounded_text(&request.text, MAX_NOTE_BYTES, false)?;
+        ensure!(request.line >= 1, "a note's line counts from 1");
+        ensure!(
+            request.head.as_deref().is_none_or(is_commit_id),
+            "a note's head is a commit id"
+        );
+        let project = self.get(id).await?;
+        let head = self.head(&project.cwd).await?;
+        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
+        let project_id = id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let recorded = tx
+                    .query_row(
+                        "SELECT digest,id,path,line,text,head,created_at_ms FROM project_notes_v1 WHERE project_id=?1 AND id=?2",
+                        params![project_id, request.operation_id],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                ProjectNote {
+                                    id: row.get(1)?,
+                                    path: row.get(2)?,
+                                    line: row.get(3)?,
+                                    text: row.get(4)?,
+                                    head: row.get(5)?,
+                                    created_at_ms: row.get(6)?,
+                                },
+                            ))
+                        },
+                    )
+                    .optional()?;
+                if let Some((recorded_digest, note)) = recorded {
+                    if recorded_digest != digest {
+                        return Err(StateError::InvalidInput(
+                            "note id already describes another note".into(),
+                        ));
+                    }
+                    return Ok(note);
+                }
+                if request.head != head {
+                    return Err(StateError::Conflict(
+                        "the project moved to another commit since the change was shown; read it again"
+                            .into(),
+                    ));
+                }
+                let held: i64 = tx.query_row(
+                    "SELECT count(*) FROM project_notes_v1 WHERE project_id=?1 AND head IS ?2",
+                    params![project_id, head],
+                    |row| row.get(0),
+                )?;
+                if held >= MAX_NOTES_AT_HEAD as i64 {
+                    return Err(StateError::InvalidInput(
+                        "this commit already holds 500 notes".into(),
+                    ));
+                }
+                let note = ProjectNote {
+                    id: request.operation_id,
+                    path: request.path,
+                    line: request.line,
+                    text: request.text,
+                    head,
+                    created_at_ms: clock.now_ms(),
+                };
+                tx.execute(
+                    "INSERT INTO project_notes_v1(project_id,id,digest,path,line,head,text,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![
+                        project_id,
+                        note.id,
+                        digest,
+                        note.path,
+                        note.line,
+                        note.head,
+                        note.text,
+                        note.created_at_ms
+                    ],
+                )?;
+                tx.commit()?;
+                Ok(note)
+            })
+            .await?)
     }
 
     pub(crate) async fn file_change(&self, id: &str, relative: &str) -> Result<FileChange> {

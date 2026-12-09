@@ -791,7 +791,7 @@ fn decide_proposal(
     } else {
         ProposalDecision::Decline { note: None }
     };
-    crate::portfolio_queue::resolve_in(db, proposal_id, &decision, now)?;
+    crate::portfolio_queue::resolve_in(db, proposal_id, &decision, None, now)?;
     Ok(())
 }
 

@@ -395,6 +395,7 @@ fn plan() -> PlanSpec {
         not_before_ms: None,
         deadline_ms: None,
         repeat: None,
+        questions: Vec::new(),
         nodes: vec![NodeSpec {
             id: "work".into(),
             priority: 0,
@@ -803,7 +804,7 @@ async fn an_owner_answer_to_a_proposal_wakes_the_ceo() {
         f.tick().await;
         let before_answer = f.wakes().await.len();
         f.proposals
-            .resolve("proposal-1".into(), decision)
+            .resolve("proposal-1".into(), decision, None)
             .await
             .unwrap();
 
@@ -1038,7 +1039,7 @@ async fn answers_to_what_a_predecessor_asked_and_proposed_reach_the_successor() 
     };
 
     f.proposals
-        .resolve("proposal-1".into(), ProposalDecision::Approve)
+        .resolve("proposal-1".into(), ProposalDecision::Approve, None)
         .await
         .unwrap();
     f.answer_question().await;

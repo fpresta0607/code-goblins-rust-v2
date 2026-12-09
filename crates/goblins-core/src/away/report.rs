@@ -42,6 +42,10 @@ pub enum Act {
         proposal_id: String,
         decision: String,
     },
+    RevisedProposal {
+        proposal_id: String,
+        revision: u32,
+    },
     Delivery {
         operation: String,
         project_id: String,
