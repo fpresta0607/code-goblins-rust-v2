@@ -186,8 +186,7 @@ pub(super) fn pending(directory: &Path, turn_id: &str) -> Result<Vec<PermissionR
     Ok(requests)
 }
 
-/// Called under the controller's serialized ChatService operation lock.
-/// An identical retry is harmless; a competing choice never replaces it.
+#[cfg(test)]
 pub(super) fn answer(
     directory: &Path,
     turn_id: &str,
@@ -195,10 +194,25 @@ pub(super) fn answer(
     choice: PermissionDecision,
     active: bool,
 ) -> Result<PermissionDecision> {
+    match check(directory, turn_id, id, &choice, active)? {
+        Some(existing) => Ok(existing),
+        None => write(directory, id, choice),
+    }
+}
+
+/// Called under the controller's serialized ChatService operation lock.
+/// An identical retry is harmless; a competing choice never replaces it.
+pub(super) fn check(
+    directory: &Path,
+    turn_id: &str,
+    id: &str,
+    choice: &PermissionDecision,
+    active: bool,
+) -> Result<Option<PermissionDecision>> {
     let request = request(directory, turn_id, id)?;
     if let Some(existing) = decision(directory, id)? {
-        if existing == choice {
-            return Ok(existing);
+        if existing == *choice {
+            return Ok(Some(existing));
         }
         return Err(HarnessError::Conflict(
             "a different permission decision was recorded".into(),
@@ -221,6 +235,14 @@ pub(super) fn answer(
             "permission choice is not an offered single-use option",
         ));
     }
+    Ok(None)
+}
+
+pub(super) fn write(
+    directory: &Path,
+    id: &str,
+    choice: PermissionDecision,
+) -> Result<PermissionDecision> {
     write_json(&path(directory, id, "decision")?, &choice)?;
     Ok(choice)
 }

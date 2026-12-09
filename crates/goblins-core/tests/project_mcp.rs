@@ -31,6 +31,7 @@ for line in sys.stdin:
     elif method=='tools/list': result={'tools':[{'name':'echo','description':'Fixture echo','inputSchema':{'type':'object'}},{'name':'forbidden','inputSchema':{'type':'object'}}]}
     elif method=='tools/call':
         with (root/'effects.jsonl').open('a') as file: file.write(json.dumps(p)+'\n')
+        if p.get('arguments',{}).get('hold'): open(p['arguments']['hold']).read()
         if p.get('arguments',{}).get('lose_response'): sys.exit(7)
         result={'content':[{'type':'text','text':json.dumps({'received':p['arguments'],'secret':os.getenv('FIXTURE_TOKEN','')})}],'isError':False}
     else:
@@ -731,4 +732,54 @@ async fn an_approval_records_which_client_decided_it_once() {
     assert_eq!(decided.state, "complete");
     assert!(again.is_err());
     assert_eq!(recorded, Some(phone));
+}
+
+#[tokio::test]
+async fn an_approval_names_its_decider_before_the_tool_runs() {
+    let f = Fixture::new().await;
+    let hold = f.root.path().join("hold");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&hold)
+            .status()
+            .unwrap()
+            .success()
+    );
+    f.mcp
+        .call(
+            "fixture",
+            "echo",
+            f.call("held", false, json!({"hold": hold.to_str().unwrap()})),
+        )
+        .await
+        .unwrap();
+    let phone = goblins_core::decided_by::Client::Phone {
+        device_id: "phone-1".into(),
+    };
+
+    let mcp = f.mcp.clone();
+    let deciding = {
+        let phone = phone.clone();
+        tokio::spawn(async move { mcp.decide("project", "fixture", "held", true, phone).await })
+    };
+    let release = tokio::task::spawn_blocking({
+        let hold = hold.clone();
+        move || fs::OpenOptions::new().write(true).open(hold)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let while_the_tool_runs = goblins_core::decided_by::recorded(
+        &f.state,
+        goblins_core::decided_by::Decision::Approval,
+        &["project", "fixture", "held"],
+    )
+    .await
+    .unwrap();
+    drop(release);
+    let decided = deciding.await.unwrap().unwrap();
+
+    assert_eq!(f.effects(), 1);
+    assert_eq!(while_the_tool_runs, Some(phone));
+    assert_eq!(decided.state, "complete");
 }

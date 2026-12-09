@@ -87,7 +87,7 @@ pub async fn recorded(
         .await
 }
 
-pub(crate) async fn record_once(
+pub(crate) async fn record_before_effect(
     store: &StateStore,
     decision: Decision,
     keys: &[&str],
@@ -97,7 +97,17 @@ pub(crate) async fn record_once(
     store
         .call(move |db, clock| {
             let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-            record(db, decision, &keys, &client, clock.now_ms())
+            db.execute(
+                "INSERT INTO decided_by_v1(kind,subject,client,decided_at_ms) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(kind,subject) DO UPDATE SET client=excluded.client,decided_at_ms=excluded.decided_at_ms",
+                params![
+                    decision.kind(),
+                    subject(&keys),
+                    serde_json::to_string(&client)?,
+                    clock.now_ms()
+                ],
+            )?;
+            Ok(())
         })
         .await
 }

@@ -139,6 +139,15 @@ impl McpService {
         tool: &str,
         request: McpCallRequest,
     ) -> Result<McpCallRecord> {
+        self.run(server_id, tool, request, None).await
+    }
+    async fn run(
+        &self,
+        server_id: &str,
+        tool: &str,
+        request: McpCallRequest,
+        decider: Option<crate::decided_by::Client>,
+    ) -> Result<McpCallRecord> {
         validate_id(&request.operation_id)?;
         bounded_text(tool, 256, false)?;
         ensure!(
@@ -189,14 +198,14 @@ impl McpService {
             arguments: request.arguments.clone(),
         });
         if server.approval_required && !request.approved {
-            self.save(&stored).await?;
+            self.save(&stored, None).await?;
             return Ok(stored.record);
         }
         // Connection/handshake failures have no tool effect, so happen before
         // the mutation intent. Once tools/call begins, failure stays uncertain.
         let connection = self.connect(&document, &server, &cwd, revision).await?;
         stored.record.state = "pending".into();
-        self.save(&stored).await?;
+        self.save(&stored, decider).await?;
         drop(_guard);
         let result = tokio::time::timeout(
             Duration::from_secs(120),
@@ -223,7 +232,7 @@ impl McpService {
                 stored.record.error=Some("MCP response was lost or timed out; the operation will not be repeated automatically".into());
             }
         }
-        self.save(&stored).await?;
+        self.save(&stored, None).await?;
         Ok(stored.record)
     }
     pub async fn approvals(&self) -> Result<Vec<ApprovalRecord>> {
@@ -292,36 +301,21 @@ impl McpService {
             );
             stored.record.state = "denied".into();
             stored.arguments.clear();
-            self.save(&stored).await?;
-            crate::decided_by::record_once(
-                &self.store,
-                crate::decided_by::Decision::Approval,
-                &[project_id, server_id, operation_id],
-                client,
-            )
-            .await?;
+            self.save(&stored, Some(client)).await?;
             return Ok(stored.record);
         }
-        let record = self
-            .call(
-                server_id,
-                &stored.record.tool,
-                McpCallRequest {
-                    project_id: project_id.into(),
-                    operation_id: operation_id.into(),
-                    arguments: stored.arguments,
-                    approved: true,
-                },
-            )
-            .await?;
-        crate::decided_by::record_once(
-            &self.store,
-            crate::decided_by::Decision::Approval,
-            &[project_id, server_id, operation_id],
-            client,
+        self.run(
+            server_id,
+            &stored.record.tool,
+            McpCallRequest {
+                project_id: project_id.into(),
+                operation_id: operation_id.into(),
+                arguments: stored.arguments,
+                approved: true,
+            },
+            Some(client),
         )
-        .await?;
-        Ok(record)
+        .await
     }
     pub async fn has_unresolved_effects(&self, project_id: &str) -> Result<bool> {
         let project = project_id.to_owned();
@@ -647,9 +641,30 @@ impl McpService {
         let o = operation_id.to_owned();
         Ok(self.store.call(move|db,_|{let value=db.query_row("SELECT data FROM mcp_operations_v1 WHERE project_id=?1 AND server_id=?2 AND operation_id=?3",params![p,s,o],|r|r.get::<_,String>(0)).optional()?;value.map(|v|serde_json::from_str(&v).map_err(StateError::from)).transpose()}).await?)
     }
-    async fn save(&self, call: &StoredCall) -> Result<()> {
+    async fn save(
+        &self,
+        call: &StoredCall,
+        decider: Option<crate::decided_by::Client>,
+    ) -> Result<()> {
         let call = call.clone();
-        self.store.call(move|db,_|{db.execute("INSERT INTO mcp_operations_v1 VALUES(?1,?2,?3,?4) ON CONFLICT(project_id,server_id,operation_id) DO UPDATE SET data=excluded.data",params![call.record.project_id,call.record.server_id,call.record.operation_id,serde_json::to_string(&call)?])?;Ok(())}).await?;
+        self.store
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let record = &call.record;
+                tx.execute("INSERT INTO mcp_operations_v1 VALUES(?1,?2,?3,?4) ON CONFLICT(project_id,server_id,operation_id) DO UPDATE SET data=excluded.data",params![record.project_id,record.server_id,record.operation_id,serde_json::to_string(&call)?])?;
+                if let Some(client) = &decider {
+                    crate::decided_by::record(
+                        &tx,
+                        crate::decided_by::Decision::Approval,
+                        &[&record.project_id, &record.server_id, &record.operation_id],
+                        client,
+                        clock.now_ms(),
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
         Ok(())
     }
 }

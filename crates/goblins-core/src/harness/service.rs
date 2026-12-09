@@ -1123,27 +1123,28 @@ impl ChatService {
         let active = turn.record.state == TurnState::Running
             && turn.cancel_operation.is_none()
             && !turn.interactive;
-        let is_new = super::permission::decision(&turn.directory, request_id)?.is_none();
-        let answered =
-            super::permission::answer(&turn.directory, turn_id, request_id, decision, active)?;
-        if is_new {
-            crate::decided_by::record_once(
-                &self.store,
-                crate::decided_by::Decision::Permission,
-                &[chat_id, turn_id, request_id],
-                client,
-            )
-            .await?;
-            let act = crate::away::Act::AnsweredPermission {
-                chat_id: chat_id.to_owned(),
-                turn_id: turn_id.to_owned(),
-                request_id: request_id.to_owned(),
-                option_index: answered.option_index,
-            };
-            self.store
-                .call(move |db, clock| crate::away::record_act(db, &act, clock.now_ms()))
-                .await?;
+        if let Some(existing) =
+            super::permission::check(&turn.directory, turn_id, request_id, &decision, active)?
+        {
+            return Ok(existing);
         }
+        crate::decided_by::record_before_effect(
+            &self.store,
+            crate::decided_by::Decision::Permission,
+            &[chat_id, turn_id, request_id],
+            client,
+        )
+        .await?;
+        let answered = super::permission::write(&turn.directory, request_id, decision)?;
+        let act = crate::away::Act::AnsweredPermission {
+            chat_id: chat_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            request_id: request_id.to_owned(),
+            option_index: answered.option_index,
+        };
+        self.store
+            .call(move |db, clock| crate::away::record_act(db, &act, clock.now_ms()))
+            .await?;
         Ok(answered)
     }
 

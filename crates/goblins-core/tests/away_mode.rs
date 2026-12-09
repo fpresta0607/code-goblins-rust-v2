@@ -1800,3 +1800,74 @@ async fn a_permission_records_which_client_decided_it_once() {
     assert!(repeated.is_ok(), "{repeated:?}");
     assert_eq!(recorded, Some(phone));
 }
+
+#[tokio::test]
+async fn a_permission_decider_is_recorded_before_the_decision_is_written() {
+    let f = Fixture::new().await;
+    let (directory, turn_id) = f.running_acp_turn().await;
+    let permissions = directory.join("permissions");
+    private_dir(&permissions).unwrap();
+    let request = PermissionRequest {
+        id: uuid::Uuid::new_v4().to_string(),
+        turn_id: turn_id.clone(),
+        title: "Run the migration".into(),
+        tool_kind: "execute".into(),
+        options: vec![PermissionOption {
+            index: 0,
+            kind: PermissionKind::AllowOnce,
+            label: "Allow once".into(),
+        }],
+        created_at_ms: now_ms(),
+        expires_at_ms: now_ms() + 60_000,
+    };
+    write_json(
+        &permissions.join(format!("{}.request.json", request.id)),
+        &request,
+    )
+    .unwrap();
+    let phone = goblins_core::decided_by::Client::Phone {
+        device_id: "phone-1".into(),
+    };
+    let allow = PermissionDecision {
+        option_index: Some(0),
+    };
+    std::fs::set_permissions(&permissions, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let failed = f
+        .chats
+        .decide_permission("acp-goblin", &turn_id, &request.id, allow.clone(), phone.clone())
+        .await;
+    std::fs::set_permissions(&permissions, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let recorded_after_the_failure = goblins_core::decided_by::recorded(
+        &f.sessions.store,
+        goblins_core::decided_by::Decision::Permission,
+        &["acp-goblin", &turn_id, &request.id],
+    )
+    .await
+    .unwrap();
+    let retried = f
+        .chats
+        .decide_permission(
+            "acp-goblin",
+            &turn_id,
+            &request.id,
+            allow,
+            goblins_core::decided_by::Client::Desktop,
+        )
+        .await;
+    let recorded_after_the_retry = goblins_core::decided_by::recorded(
+        &f.sessions.store,
+        goblins_core::decided_by::Decision::Permission,
+        &["acp-goblin", &turn_id, &request.id],
+    )
+    .await
+    .unwrap();
+
+    assert!(failed.is_err());
+    assert_eq!(recorded_after_the_failure, Some(phone.clone()));
+    assert!(retried.is_ok(), "{retried:?}");
+    assert_eq!(
+        recorded_after_the_retry,
+        Some(goblins_core::decided_by::Client::Desktop)
+    );
+}
