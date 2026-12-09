@@ -20,7 +20,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     os::{
-        fd::{FromRawFd, OwnedFd},
+        fd::OwnedFd,
         unix::fs::{MetadataExt, PermissionsExt},
     },
     path::{Component, Path, PathBuf},
@@ -239,6 +239,7 @@ pub fn display_variable(number: u16) -> String {
     format!(":{number}")
 }
 
+#[cfg(target_os = "linux")]
 pub fn display_abstract_name(number: u16) -> String {
     format!("{SCREEN_SOCKETS}/X{number}")
 }
@@ -260,14 +261,7 @@ impl DisplayName {
             .or_insert_with(|| {
                 Arc::new(Self {
                     number,
-                    held: bind_without_listening(&display_abstract_name(number)).map_err(
-                        |error| {
-                            format!(
-                                "the abstract socket name @{} of the goblin display is taken ({error}), so a program other than Goblins could stand in for a quest's screen; no goblin screen starts until that program has stopped and Goblins has restarted",
-                                display_abstract_name(number)
-                            )
-                        },
-                    ),
+                    held: hold_name(number),
                 })
             })
             .clone()
@@ -286,7 +280,27 @@ pub fn display_is_held(number: u16) -> bool {
         .is_some_and(|name| name.held.is_ok())
 }
 
+#[cfg(target_os = "linux")]
+fn hold_name(number: u16) -> std::result::Result<OwnedFd, String> {
+    bind_without_listening(&display_abstract_name(number)).map_err(|error| {
+        format!(
+            "the abstract socket name @{} of the goblin display is taken ({error}), so a program other than Goblins could stand in for a quest's screen; no goblin screen starts until that program has stopped and Goblins has restarted",
+            display_abstract_name(number)
+        )
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn hold_name(_: u16) -> std::result::Result<OwnedFd, String> {
+    Err(
+        "a goblin screen needs an abstract socket name for its display, which only Linux has"
+            .into(),
+    )
+}
+
+#[cfg(target_os = "linux")]
 pub fn bind_without_listening(name: &str) -> std::io::Result<OwnedFd> {
+    use std::os::fd::FromRawFd;
     let descriptor =
         unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     if descriptor < 0 {
@@ -564,7 +578,7 @@ impl ScreenService {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

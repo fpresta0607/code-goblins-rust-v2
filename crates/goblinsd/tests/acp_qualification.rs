@@ -57,6 +57,7 @@ fn qualification_requires_explicit_provider_call_authorization() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--allow-provider-call"));
 }
 
+#[cfg(target_os = "linux")]
 const PICTURE_AGENT: &str = r#"import base64,json,os,struct,subprocess,sys,zlib
 read=lambda: json.loads(sys.stdin.readline())
 send=lambda obj: print(json.dumps(dict(jsonrpc='2.0',**obj)),flush=True)
@@ -116,6 +117,7 @@ tool.stdin.close(); tool.wait()
 reply(q,{'stopReason':'end_turn'})
 "#;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_qualification_allows_only_its_own_picture_tool_once_in_an_empty_folder() {
     for (mode, passes, denied, is_served) in [

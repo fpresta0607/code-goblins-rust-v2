@@ -550,7 +550,7 @@ pub async fn serve(number: u16, width: u16, height: u16) -> Result<()> {
     Err(anyhow!(reason))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
