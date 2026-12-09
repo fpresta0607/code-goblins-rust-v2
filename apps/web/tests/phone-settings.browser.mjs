@@ -85,6 +85,19 @@ const typeWithKeyboard = async (locator, text) => {
   await page.keyboard.press("Backspace");
   await page.keyboard.type(text);
 };
+const selectWithPointer = async (locator) => {
+  await locator.scrollIntoViewIfNeeded();
+  const lines = await locator.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return [...range.getClientRects()].filter((rect) => rect.width > 0).map(({ x, y, width, height }) => ({ x, y, width, height }));
+  });
+  const [first, last] = [lines[0], lines.at(-1)];
+  await page.mouse.move(first.x + 1, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(last.x + last.width - 1, last.y + last.height / 2, { steps: 8 });
+  await page.mouse.up();
+};
 const focusedName = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? "");
 const pictureDocument = async () => decodeURIComponent((await picture.getAttribute("src")).slice(PICTURE_PREFIX.length));
 const pictureLoaded = () => picture.evaluate(async (image) => {
@@ -177,7 +190,7 @@ try {
 
   await tile.getByText("The phone is not reported yet", { exact: true }).waitFor();
   await expect(tile.getByRole("textbox"), "a phone the engine does not report offers no control").toHaveCount(0);
-  await expect(tile.getByRole("button", { name: /^(Set address|Change|Pair phone|Copy command|Revoke|Hide code|Retry)/ })).toHaveCount(0);
+  await expect(tile.getByRole("button", { name: /^(Set address|Change|Pair phone|Revoke|Hide code|Retry)/ })).toHaveCount(0);
   await review("phone-unserved");
 
   servePhone(fixture, { origin: null, devices: [phoneDevice("phone-0", HOSTILE_LABEL, { status: "expired", push: false })] });
@@ -191,10 +204,11 @@ try {
   await expect(tile.locator("img"), "a label never becomes markup").toHaveCount(0);
   await review("phone-not-set-up");
 
-  await pressWithKeyboard(button("Copy command"));
-  await expect.poll(clipboard, { message: "the tailscale command is copied for the owner to run himself" }).toBe(COMMAND);
+  await selectWithPointer(group("Tailnet").locator("code"));
   await expect(copiedNotes).toHaveCount(1);
+  await expect.poll(clipboard, { message: "the tailscale command is copied for the owner to run himself" }).toBe(COMMAND);
   await expect(copiedNotes).toHaveCount(0);
+  await page.evaluate(() => document.getSelection()?.removeAllRanges());
 
   const openAddressForm = async () => {
     await pressWithKeyboard(button("Set address"));
@@ -246,16 +260,10 @@ try {
   await expect(deviceRow("Pocket phone")).toContainText("waiting for its code", { timeout: 10_000 });
   await expectCodeOnlyInTile(GROUPED_CODE, PAIRING_CODE);
 
-  const code = pairingView.getByText(GROUPED_CODE, { exact: true });
-  await code.scrollIntoViewIfNeeded();
-  const box = await code.boundingBox();
-  await page.mouse.move(box.x + 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 8 });
-  await page.mouse.up();
-  await expect.poll(clipboard, { message: "selecting the code copies it" }).toBe(GROUPED_CODE);
+  await selectWithPointer(pairingView.getByText(GROUPED_CODE, { exact: true }));
   await expect(copiedNotes, "copying says Copied and never the code").toHaveCount(1);
   await expectCodeOnlyInTile(GROUPED_CODE, PAIRING_CODE);
+  await expect.poll(clipboard, { message: "selecting the code copies it" }).toBe(GROUPED_CODE);
   await expect(copiedNotes).toHaveCount(0);
   await page.evaluate(() => document.getSelection()?.removeAllRanges());
 
@@ -351,7 +359,7 @@ try {
   assert.equal(await page.evaluate(() => "phoneOwned" in window), false);
   assert.deepEqual(errors, []);
   console.log(
-    `Phone settings browser check passed in ${engine} against the fixture controller: not reported yet with no control, not set up, an address refused in the page and by the engine, running, the tailscale command copied, a code shown in groups with its address, picture and expiry and kept only in the tile, copied on select without announcing it, cleared when used, when it expires, when hidden and when the tile closes, a picture carrying a script drawn inert under the engine's content security policy, a refused pairing, a label drawn as text, a refused and a done revoke, not running, a failed read, keyboard, reduced motion, both themes at desktop and phone width.`,
+    `Phone settings browser check passed in ${engine} against the fixture controller: not reported yet with no control, not set up, an address refused in the page and by the engine, running, the tailscale command copied on select, a code shown in groups with its address, picture and expiry and kept only in the tile, copied on select without announcing it, cleared when used, when it expires, when hidden and when the tile closes, a picture carrying a script drawn inert under the engine's content security policy, a refused pairing, a label drawn as text, a refused and a done revoke, not running, a failed read, keyboard, reduced motion, both themes at desktop and phone width.`,
   );
 } catch (error) {
   if (output) {
