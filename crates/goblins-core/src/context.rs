@@ -1,7 +1,10 @@
 pub use crate::redis_cache::RedisAddress;
 use crate::{
     harness::ChatService,
-    projects::{ContextEntry, NoteAuthor, NoteWriter, ProjectService, WriteContext, bounded_text},
+    projects::{
+        ContextEntry, NoteAuthor, NoteWriter, NotesSkipped, ProjectService, RepositoryNotes,
+        WriteContext, bounded_text,
+    },
     redis_cache::Redis,
     secrets::Scrubber,
     semantic_index,
@@ -250,6 +253,7 @@ pub struct ContextPack {
     pub timings_ms: Timings,
     pub items: Vec<Item>,
     pub stowed: Vec<Stowed>,
+    pub repository_notes_skipped: Option<NotesSkipped>,
 }
 impl ContextPack {
     pub fn without_text(mut self) -> Self {
@@ -593,6 +597,15 @@ pub fn render(pack: &ContextPack) -> String {
         pack.used_tokens,
         pack.budget_tokens
     );
+    match pack.repository_notes_skipped {
+        Some(NotesSkipped::TooMany) => text.push_str(
+            "The repository's notes were left out: its notes folder holds too many entries.\n",
+        ),
+        Some(NotesSkipped::Unreadable) => text.push_str(
+            "The repository's notes were left out: they could not be read at this commit.\n",
+        ),
+        None => {}
+    }
     for item in &pack.items {
         text.push('\n');
         text.push_str(&render_item(&item.source, Some(item.leg), &item.text));
@@ -938,9 +951,13 @@ impl ContextService {
         let repository = if is_relevant && wants_notes {
             self.projects
                 .repository_notes(&request.project_id, &request.revision)
-                .await?
+                .await
+                .unwrap_or(RepositoryNotes {
+                    notes: Vec::new(),
+                    skipped: Some(NotesSkipped::Unreadable),
+                })
         } else {
-            Vec::new()
+            RepositoryNotes::default()
         };
         let (code_keyword, mut fallback) = if request.budget.code > 0 && is_relevant {
             self.code_keyword(&request.project_id, &request.revision, &terms, CODE_PAGE)
@@ -949,7 +966,7 @@ impl ContextService {
             (Vec::new(), None)
         };
         let keyword_ms = elapsed_ms(started);
-        let notes: Vec<&ContextEntry> = local.iter().chain(repository.iter()).collect();
+        let notes: Vec<&ContextEntry> = local.iter().chain(repository.notes.iter()).collect();
         let note_keys: Vec<(String, String)> = notes
             .iter()
             .map(|note| (note_vector_id(&request.project_id, note), note.id.clone()))
@@ -1059,6 +1076,7 @@ impl ContextService {
             },
             items,
             stowed,
+            repository_notes_skipped: repository.skipped,
         })
     }
 
@@ -1066,7 +1084,12 @@ impl ContextService {
         self.projects.get(project_id).await?;
         if let Some(note_id) = id.strip_prefix("note:") {
             let mut notes = self.projects.context(project_id).await?;
-            notes.extend(self.projects.repository_notes(project_id, revision).await?);
+            notes.extend(
+                self.projects
+                    .repository_notes(project_id, revision)
+                    .await?
+                    .notes,
+            );
             let note = notes
                 .iter()
                 .find(|note| note.id == note_id)

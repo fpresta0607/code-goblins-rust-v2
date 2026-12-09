@@ -1,7 +1,7 @@
 use super::{BridgeScope, BridgeService, empty};
 use crate::{
     context::{self, Budget, DEFAULT_BUDGET, NoteReach, RetrieveRequest},
-    projects::{NoteWriter, WriteContext},
+    projects::{NoteWriter, NotesSkipped, RepositoryNotes, WriteContext},
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::OptionalExtension;
@@ -149,12 +149,21 @@ impl BridgeService {
                 empty(args)?;
                 let (project, revision) = self.notes_revision(scope).await?;
                 let repository = match revision {
-                    Some(revision) => self.projects.repository_notes(&project, &revision).await?,
-                    None => Vec::new(),
+                    Some(revision) => self
+                        .projects
+                        .repository_notes(&project, &revision)
+                        .await
+                        .unwrap_or(RepositoryNotes {
+                            notes: Vec::new(),
+                            skipped: Some(NotesSkipped::Unreadable),
+                        }),
+                    None => RepositoryNotes::default(),
                 };
-                Ok(
-                    json!({"entries":self.projects.context(&project).await?,"repository":repository}),
-                )
+                Ok(json!({
+                    "entries": self.projects.context(&project).await?,
+                    "repository": repository.notes,
+                    "repository_notes_skipped": repository.skipped,
+                }))
             }
             "goblins_context_write" => {
                 ensure!(!scope.read_only, "review context is read-only");

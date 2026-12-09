@@ -42,7 +42,10 @@ pub(crate) const SCHEMA: Schema = Schema {
 pub const MAX_NOTES: usize = 64;
 const NAMED_FOR_MERGING: usize = 5;
 const REPOSITORY_NOTES: &str = ".goblins/notes/";
+const REPOSITORY_NOTES_TREE: &str = ".goblins/notes";
 const MAX_REPOSITORY_NOTE_BYTES: usize = 64 * 1024;
+const MAX_REPOSITORY_NOTES_TREE_BYTES: usize = 64 * 1024;
+const MAX_REPOSITORY_NOTES_LISTING: usize = 1024 * 1024;
 const NOTE_FIELDS: &str =
     "project_id,id,title,body,updated_at_ms,author,task_id,goblin,pinned,chat_id";
 
@@ -183,6 +186,19 @@ impl NoteWriter {
             Self::Owner => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotesSkipped {
+    TooMany,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RepositoryNotes {
+    pub notes: Vec<ContextEntry>,
+    pub skipped: Option<NotesSkipped>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -659,13 +675,25 @@ impl ProjectService {
         &self,
         project_id: &str,
         revision: &str,
-    ) -> Result<Vec<ContextEntry>> {
+    ) -> Result<RepositoryNotes> {
         let project = self.get(project_id).await?;
         ensure!(
             matches!(revision.len(), 40 | 64) && revision.bytes().all(|b| b.is_ascii_hexdigit()),
             "repository notes are read at a full commit"
         );
         let repo = self.repo(&project.cwd).await?;
+        let tree = format!("{revision}:{REPOSITORY_NOTES_TREE}");
+        let size = git_read(&repo, &["--no-replace-objects", "cat-file", "-s", &tree], 64).await?;
+        if size.status != 0 {
+            return Ok(RepositoryNotes::default());
+        }
+        let size: usize = String::from_utf8(size.stdout)?.trim().parse()?;
+        if size > MAX_REPOSITORY_NOTES_TREE_BYTES {
+            return Ok(RepositoryNotes {
+                notes: Vec::new(),
+                skipped: Some(NotesSkipped::TooMany),
+            });
+        }
         let listing = git_read(
             &repo,
             &[
@@ -677,19 +705,50 @@ impl ProjectService {
                 "--",
                 REPOSITORY_NOTES,
             ],
-            256 * 1024,
+            MAX_REPOSITORY_NOTES_LISTING,
         )
         .await?
         .checked()?;
+        let mut chosen = Vec::new();
+        for entry in listing.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+            let Ok(entry) = std::str::from_utf8(entry) else {
+                continue;
+            };
+            let Some((header, path)) = entry.split_once('\t') else {
+                continue;
+            };
+            let fields: Vec<_> = header.split_whitespace().collect();
+            let [mode, kind, oid, size] = fields.as_slice() else {
+                continue;
+            };
+            let Some(name) = path
+                .strip_prefix(REPOSITORY_NOTES)
+                .and_then(|name| name.strip_suffix(".md"))
+            else {
+                continue;
+            };
+            let Ok(size) = size.parse::<usize>() else {
+                continue;
+            };
+            if !matches!(*mode, "100644" | "100755")
+                || *kind != "blob"
+                || size > MAX_REPOSITORY_NOTE_BYTES
+                || name.is_empty()
+                || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            chosen.push((path.to_owned(), name.to_owned(), size));
+            if chosen.len() == MAX_NOTES {
+                break;
+            }
+        }
+        if chosen.is_empty() {
+            return Ok(RepositoryNotes::default());
+        }
         let committed = git_read(
             &repo,
-            &[
-                "--no-replace-objects",
-                "show",
-                "-s",
-                "--format=%ct",
-                revision,
-            ],
+            &["--no-replace-objects", "show", "-s", "--format=%ct", revision],
             64,
         )
         .await?
@@ -698,34 +757,24 @@ impl ProjectService {
             .trim()
             .parse::<i64>()?
             .saturating_mul(1000);
+        let specs: Vec<String> = chosen
+            .iter()
+            .map(|(path, _, _)| format!("{revision}:{path}"))
+            .collect();
+        let mut arguments = vec!["--no-replace-objects", "show", "--no-textconv"];
+        arguments.extend(specs.iter().map(String::as_str));
+        let total: usize = chosen.iter().map(|(_, _, size)| size).sum();
+        let bodies = git_read(&repo, &arguments, total).await?.checked()?;
+        ensure!(
+            bodies.len() == total,
+            "the repository notes did not read back at the sizes Git listed"
+        );
         let mut notes = Vec::new();
-        for entry in listing.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
-            let entry = std::str::from_utf8(entry).context("a note path is not UTF-8")?;
-            let (header, path) = entry.split_once('\t').context("invalid Git tree entry")?;
-            let fields: Vec<_> = header.split_whitespace().collect();
-            ensure!(fields.len() == 4, "invalid Git tree metadata");
-            let Some(name) = path
-                .strip_prefix(REPOSITORY_NOTES)
-                .and_then(|name| name.strip_suffix(".md"))
-            else {
-                continue;
-            };
-            let is_small_file = matches!(fields[0], "100644" | "100755")
-                && fields[1] == "blob"
-                && fields[3]
-                    .parse::<usize>()
-                    .is_ok_and(|size| size <= MAX_REPOSITORY_NOTE_BYTES);
-            if !is_small_file || name.is_empty() || notes.len() == MAX_NOTES {
-                continue;
-            }
-            let body = git_read(
-                &repo,
-                &["--no-replace-objects", "cat-file", "blob", fields[2]],
-                MAX_REPOSITORY_NOTE_BYTES,
-            )
-            .await?
-            .checked()?;
-            let Ok(body) = String::from_utf8(body) else {
+        let mut offset = 0;
+        for (path, name, size) in chosen {
+            let bytes = &bodies[offset..offset + size];
+            offset += size;
+            let Ok(body) = std::str::from_utf8(bytes) else {
                 continue;
             };
             if body.contains('\0') {
@@ -733,10 +782,10 @@ impl ProjectService {
             }
             notes.push(ContextEntry {
                 project_id: project.id.clone(),
-                id: path.to_owned(),
-                title: name.to_owned(),
-                sha256: note_digest(name, &body),
-                body,
+                id: path.clone(),
+                sha256: note_digest(&name, body),
+                title: name,
+                body: body.to_owned(),
                 updated_at_ms: committed_at_ms,
                 author: NoteAuthor::Repository,
                 task_id: None,
@@ -746,7 +795,10 @@ impl ProjectService {
                 chat_id: None,
             });
         }
-        Ok(notes)
+        Ok(RepositoryNotes {
+            notes,
+            skipped: None,
+        })
     }
     pub async fn search_context(
         &self,

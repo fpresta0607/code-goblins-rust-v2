@@ -467,7 +467,7 @@ impl ProjectService {
         let chunks = round_robin(chunks);
         ensure!(!chunks.is_empty(), "no indexed text to embed");
         let mut notes: Vec<ContextEntry> = self.context(id).await?;
-        notes.extend(self.repository_notes(id, &revision).await?);
+        notes.extend(self.repository_notes(id, &revision).await?.notes);
         let identity = embedder.identity();
         let generation =
             hash(format!("{namespace}:{id}:{revision}:{identity}:{}", Uuid::new_v4()).as_bytes());

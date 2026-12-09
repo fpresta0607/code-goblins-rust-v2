@@ -268,8 +268,18 @@ async fn repository_notes_are_read_at_the_base_commit() {
         ],
     );
 
-    let at_base = f.projects.repository_notes("source", &base).await.unwrap();
-    let at_later = f.projects.repository_notes("source", &later).await.unwrap();
+    let at_base = f
+        .projects
+        .repository_notes("source", &base)
+        .await
+        .unwrap()
+        .notes;
+    let at_later = f
+        .projects
+        .repository_notes("source", &later)
+        .await
+        .unwrap()
+        .notes;
     let listed = f
         .tool(&stage, "goblins_context_list", json!({}))
         .await
@@ -307,5 +317,12 @@ async fn repository_notes_are_read_at_the_base_commit() {
     assert_eq!(repository[0]["author"], "repository");
     assert!(written_over.is_err());
     assert!(owner_over.is_err());
-    assert!(f.projects.repository_notes("other", &base).await.is_err());
+    assert!(
+        f.projects
+            .repository_notes("other", &base)
+            .await
+            .unwrap()
+            .notes
+            .is_empty()
+    );
 }

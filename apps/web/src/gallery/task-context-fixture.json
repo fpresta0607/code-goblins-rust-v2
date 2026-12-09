@@ -72,7 +72,8 @@
             "tokens": 622,
             "reason": "budget"
           }
-        ]
+        ],
+        "repository_notes_skipped": null
       }
     }
   ]
