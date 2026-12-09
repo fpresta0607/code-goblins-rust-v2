@@ -317,7 +317,7 @@ export const questChecksSchema = z
     stages: z.array(
       z.object({
         step_id: id,
-        kind: z.enum(["plan", "implement", "verify", "repair", "review"]),
+        kind: z.enum(["plan", "implement", "verify", "repair", "review", "product_test", "security_review", "adversarial_test"]),
         depends_on: z.array(id),
         checks: z.array(questCheckSchema),
       }),

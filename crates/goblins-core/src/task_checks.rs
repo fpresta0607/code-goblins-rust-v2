@@ -14,21 +14,16 @@ use crate::{
 use anyhow::Result;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const GATE_CHECK_NAME: &str = "Project checks";
 const MAX_STATUS_BYTES: usize = 8 * 1024 * 1024;
-const TIER_CHECKS: [(CheckStage, &str, &str); 5] = [
+const TIER_CHECKS: [(CheckStage, &str, &str); 3] = [
     (
         CheckStage::AcceptanceFirst,
         "acceptance-first",
         "Acceptance checks written first",
-    ),
-    (CheckStage::ProductTest, "product-test", "Product test"),
-    (
-        CheckStage::SecurityReview,
-        "security-review",
-        "Security review",
     ),
     (CheckStage::MergeTrain, "merge-train", "Merge train"),
     (
@@ -57,7 +52,7 @@ enum CheckSource<'a> {
     Rule(&'a str),
     Engine(&'a str),
     Tier(&'a str),
-    Review,
+    Review(TaskStepKind),
 }
 
 impl CheckSource<'_> {
@@ -67,7 +62,10 @@ impl CheckSource<'_> {
             Self::Rule(id) => format!("rule:{id}"),
             Self::Engine(id) => format!("engine:{id}"),
             Self::Tier(id) => format!("tier:{id}"),
-            Self::Review => "review:independent-review".into(),
+            Self::Review(kind) => format!(
+                "review:{}",
+                kind.name().to_ascii_lowercase().replace(' ', "-")
+            ),
         }
     }
 }
@@ -89,6 +87,14 @@ pub struct Evidence {
     pub findings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions_needed: Vec<DecisionNeeded>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentDigest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentDigest {
+    pub name: String,
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +263,7 @@ impl Recorder<'_> {
                 output: None,
                 findings,
                 decisions_needed,
+                attachments: Vec::new(),
             },
         }
     }
@@ -445,6 +452,7 @@ fn derived_gate_check(step: &TaskStepRecord, gates: &BTreeMap<String, GateRecord
             output: gate.error.clone(),
             findings: Vec::new(),
             decisions_needed: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     let outcome = match gate.status.as_str() {
@@ -490,8 +498,8 @@ fn review_check(
         .filter(|_| is_finished)
         .and_then(|summary| parse_review(summary).ok());
     let check = |summary: String, outcome: CheckOutcome| QuestCheck {
-        id: CheckSource::Review.id(),
-        name: "Independent review".into(),
+        id: CheckSource::Review(step.kind).id(),
+        name: step.kind.name().into(),
         summary: Some(summary),
         ran_by: RanBy::Goblin {
             step_id: step.id.clone(),
@@ -499,6 +507,16 @@ fn review_check(
         outcome,
     };
     match (review, receipt) {
+        (Some(review), Some(_))
+            if step.kind == TaskStepKind::ProductTest
+                && review.verdict == ReviewVerdict::Approved
+                && review.attachments.is_empty() =>
+        {
+            check(
+                "The product test passed without attachments, so it counts as not run".into(),
+                CheckOutcome::NotRun,
+            )
+        }
         (Some(review), Some(receipt_id)) => {
             let ran = Ran {
                 commit,
@@ -508,6 +526,14 @@ fn review_check(
                     output: None,
                     findings: review.findings,
                     decisions_needed: Vec::new(),
+                    attachments: review
+                        .attachments
+                        .into_iter()
+                        .map(|attachment| AttachmentDigest {
+                            sha256: hex::encode(Sha256::digest(attachment.text.as_bytes())),
+                            name: attachment.name,
+                        })
+                        .collect(),
                 },
             };
             check(
@@ -545,8 +571,8 @@ pub(crate) fn report(
                     .get(&step.id)
                     .cloned()
                     .unwrap_or_else(|| vec![derived_gate_check(step, gates)]),
-                TaskStepKind::Review => vec![review_check(&steps[..index], step, written)],
-                TaskStepKind::Plan | TaskStepKind::Implement | TaskStepKind::Repair => Vec::new(),
+                kind if kind.is_review() => vec![review_check(&steps[..index], step, written)],
+                _ => Vec::new(),
             },
         })
         .collect();
@@ -584,7 +610,11 @@ mod tests {
                 .filter(|stage| {
                     !matches!(
                         stage,
-                        CheckStage::ProjectChecks | CheckStage::IndependentReview
+                        CheckStage::ProjectChecks
+                            | CheckStage::IndependentReview
+                            | CheckStage::ProductTest
+                            | CheckStage::SecurityReview
+                            | CheckStage::AdversarialTest
                     )
                 })
                 .count();
@@ -604,8 +634,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "tier:acceptance-first",
-                "tier:product-test",
-                "tier:security-review",
                 "tier:merge-train",
                 "tier:owner-approval"
             ]
@@ -619,9 +647,13 @@ mod tests {
             CheckSource::Rule("same").id(),
             CheckSource::Engine("same").id(),
             CheckSource::Tier("same").id(),
-            CheckSource::Review.id(),
+            CheckSource::Review(TaskStepKind::Review).id(),
+            CheckSource::Review(TaskStepKind::ProductTest).id(),
+            CheckSource::Review(TaskStepKind::SecurityReview).id(),
+            CheckSource::Review(TaskStepKind::AdversarialTest).id(),
         ];
         assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
+        assert_eq!(ids[4], "review:independent-review");
     }
 
     #[test]
@@ -641,6 +673,7 @@ mod tests {
                     output: None,
                     findings: vec!["note".into()],
                     decisions_needed: Vec::new(),
+                    attachments: Vec::new(),
                 },
             }),
         };

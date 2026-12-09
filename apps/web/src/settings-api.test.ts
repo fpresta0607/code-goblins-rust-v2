@@ -219,6 +219,15 @@ for (const { name, report } of REFUSED_QUEST_CHECKS) {
   });
 }
 
+test("the product test, security review and adversarial test stages of a deep or critical quest are read", () => {
+  const kinds = ["product_test", "security_review", "adversarial_test"];
+  const stages = kinds.map((kind, index) => ({ ...PLAN_STAGE, step_id: kind, kind, depends_on: kinds.slice(0, index).slice(-1) }));
+  assert.deepEqual(
+    questChecksSchema.parse(stagesOf(stages)).stages.map((stage) => stage.kind),
+    kinds,
+  );
+});
+
 test("a check that has not run carries no commit and no evidence to the screen", () => {
   const notRun = { id: "product-test", name: "Product test", result: "not_run", ran_by: { kind: "engine" }, commit: questFixtures.QUEST_COMMIT, evidence: { receipt_id: "stale", findings: [] } };
   assert.deepEqual(questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [notRun] }])).stages[0].checks, [

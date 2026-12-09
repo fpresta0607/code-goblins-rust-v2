@@ -72,7 +72,7 @@ const QUEST_CHECKS_SHAPE: &str = r#"{
     "tier": {"enum": ["mechanical", "standard", "deep", "critical"]},
     "stages": {"array": {"object": {
       "step_id": "id",
-      "kind": {"enum": ["plan", "implement", "verify", "repair", "review"]},
+      "kind": {"enum": ["plan", "implement", "verify", "repair", "review", "product_test", "security_review", "adversarial_test"]},
       "depends_on": {"array": "id"},
       "checks": {"array": {"union": "result", "variants": {
         "passed|failed": {"object": {
@@ -667,6 +667,47 @@ async fn a_quests_checks_parse_against_the_web_contract_and_name_the_commit_only
         rule["evidence"]["findings"],
         json!(["\"notes.txt\": 1 found where 0 are allowed, matching \"BANNED\" byte for byte"])
     );
+}
+
+#[tokio::test]
+async fn a_deep_quests_product_test_parses_against_the_web_contract() {
+    let f = Fixture::new().await;
+    f.ok(
+        "POST",
+        "/v2/tasks",
+        json!({"id":"deep","project_id":"project","title":"Check the notes","instruction":"Check the notes and change nothing.",
+            "worker":agent(),"reviewer":agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},"tier_floor":"deep"}),
+    )
+    .await;
+    f.settle_stage("deep", TaskStepKind::Plan, "Read the notes.")
+        .await;
+    f.settle_stage("deep", TaskStepKind::Implement, "Nothing to change.")
+        .await;
+    f.pass_gate("deep").await;
+    f.settle_stage("deep", TaskStepKind::Review, APPROVED_REVIEW)
+        .await;
+    f.settle_stage(
+        "deep",
+        TaskStepKind::ProductTest,
+        r#"{"verdict":"approved","summary":"The notes read as asked.","findings":[],"attachments":[{"name":"notes","text":"TODO\n"}]}"#,
+    )
+    .await;
+    f.tick().await;
+
+    let (status, report) = f.call("GET", "/v2/tasks/deep/checks", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(
+        f.application.tasks.get("deep").await.unwrap().state,
+        TaskState::Ready
+    );
+    assert_eq!(
+        problems_against(QUEST_CHECKS_SHAPE, &report),
+        Vec::<String>::new(),
+        "{report}"
+    );
+    assert_eq!(report["stages"][4]["kind"], "product_test");
+    assert_eq!(report["stages"][4]["checks"][0]["result"], "passed");
 }
 
 #[tokio::test]
