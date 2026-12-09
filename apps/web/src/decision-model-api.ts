@@ -43,6 +43,7 @@ export const REASON_CODES = [
   "ask_empty_or_long",
   "address_changed",
   "over_ceiling",
+  "settings_changed",
 ] as const;
 export const MODEL_STATES = ["off", "on", "needs_key", "needs_model", "needs_projects", "over_cap", "address_changed", "failing"] as const;
 export const OUTCOMES = ["answered", "abstained", "failed", "uncertain", "not_asked"] as const;

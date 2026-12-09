@@ -21,6 +21,7 @@ export const REASON_WORDS: Readonly<Record<ReasonCode, string>> = {
   ask_empty_or_long: "brief empty or too long",
   address_changed: "provider address changed",
   over_ceiling: "model over the price ceiling",
+  settings_changed: "settings changed first",
 };
 
 export const CLASS_WORDS: Readonly<Record<TaskClass, string>> = {
