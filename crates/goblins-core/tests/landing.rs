@@ -2286,13 +2286,17 @@ async fn removing_a_landed_worktree_while_away_is_on_is_refused_and_changes_noth
     let away = Away::open(fixture.sessions.store.clone()).await.unwrap();
     away.turn_on(Requester::OwnerApi).await.unwrap();
 
-    let refused = fixture.tasks.cleanup("task", None).await.unwrap_err();
+    let worktree = task.worktree.unwrap();
+    let refused = fixture
+        .projects
+        .remove_worktree(&worktree.project_id, &worktree.id, None)
+        .await
+        .unwrap_err();
 
     assert!(
         refused.to_string().contains("the owner's alone"),
         "{refused:#}"
     );
-    let worktree = task.worktree.unwrap();
     assert!(worktree.path.exists());
     let stored = fixture
         .projects
@@ -2304,6 +2308,101 @@ async fn removing_a_landed_worktree_while_away_is_on_is_refused_and_changes_noth
         .unwrap();
     assert_ne!(stored.state, "removed");
     assert_ne!(stored.state, "cleanup_pending");
+}
+
+async fn a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing(fixture: Fixture) {
+    let task = fixture.ready(PLANNED).await;
+    let source = fixture.source.clone();
+    fs::write(source.join("README.md"), "upstream\n").unwrap();
+    git(&source, &["commit", "--quiet", "-am", "Upstream change"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    let worktree = task.worktree.unwrap().path;
+    fixture.land("task", "land-notes").await;
+    let updating = fixture
+        .ticked_until("land-notes", EntryState::Updating)
+        .await;
+    let git_dir = PathBuf::from(git(&worktree, &["rev-parse", "--absolute-git-dir"]));
+    let base = git(&worktree, &["rev-parse", "HEAD^"]);
+    fs::write(git_dir.join("MERGE_HEAD"), format!("{base}\n")).unwrap();
+
+    let state = fixture.settle("land-notes").await;
+
+    assert_eq!(state, EntryState::Failed);
+    let failed = fixture.tasks.landing("land-notes").await.unwrap();
+    assert!(
+        failed
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("for a reason that is not the task's")),
+        "{failed:?}"
+    );
+    assert!(!failed.returned && failed.repair.is_none(), "{failed:?}");
+    assert_eq!(fixture.task().await.state, TaskState::Ready);
+    assert_eq!(
+        git(&worktree, &["rev-parse", "HEAD"]),
+        updating.head.unwrap()
+    );
+    assert_eq!(fixture.gh_calls("merge"), 0);
+}
+
+async fn a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean(
+    fixture: Fixture,
+) {
+    let source = fixture.source.clone();
+    fs::write(source.join("old.txt"), "one\ntwo\nthree\n").unwrap();
+    git(&source, &["add", "old.txt"]);
+    git(&source, &["commit", "--quiet", "-m", "Add the old file"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    let renamed = "new\u{e0041}\u{202e}name.txt";
+    let task = fixture
+        .ready_writing(
+            "task",
+            "source",
+            &source,
+            PLANNED,
+            &[("old.txt", ""), ("notes.txt", "the line\n")],
+        )
+        .await;
+    git(&source, &["mv", "old.txt", renamed]);
+    git(&source, &["commit", "--quiet", "-m", "Rename the old file"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    fixture.land("task", "land-notes").await;
+
+    let state = fixture.settle("land-notes").await;
+
+    let failed = fixture.tasks.landing("land-notes").await.unwrap();
+    assert_eq!(state, EntryState::Failed, "{failed:?}");
+    let woken: String = fixture
+        .database()
+        .query_row(
+            "SELECT reason FROM merge_train_ends_v1 WHERE entry_id='land-notes'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let feedback: String = fixture
+        .database()
+        .query_row(
+            "SELECT json_extract(stored,'$.actions[#-1].turn.text') FROM autonomous_tasks_v1 WHERE id='task'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let is_hidden = |character: char| {
+        character.is_control() && character != '\n'
+            || ('\u{200b}'..='\u{200f}').contains(&character)
+            || ('\u{202a}'..='\u{202e}').contains(&character)
+            || ('\u{e0000}'..='\u{e007f}').contains(&character)
+    };
+    for text in [
+        failed.reason.clone().unwrap_or_default(),
+        woken,
+        feedback.clone(),
+    ] {
+        assert!(!text.chars().any(is_hidden), "{text:?}");
+    }
+    assert!(feedback.contains("newname.txt"), "{feedback}");
+    assert!(task.worktree.unwrap().path.join(renamed).exists());
 }
 
 async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {

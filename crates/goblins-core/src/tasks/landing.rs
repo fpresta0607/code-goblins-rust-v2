@@ -450,7 +450,7 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
         (Shipping, Event::Shipped) => Merging,
         (Merging, Event::MergeRequested) => Requested,
         (Merging | Requested, Event::Merged { onto }) => {
-            if onto.is_none() || onto != entry.base {
+            if onto.is_none() || *onto != entry.base {
                 next.reason = Some(match (onto, &entry.base) {
                     (Some(onto), Some(base)) => format!(
                         "the forge merged it onto {onto}, not the tip {base} it was verified on, so verified work now stands on a base nobody verified; the owner checks the default branch"
@@ -896,6 +896,24 @@ impl TaskService {
         if self.gates.has_merged(&record.worktree_project_id).await? {
             bail!(refuse(task_id, "it has already landed"));
         }
+        if let Some(merging_worktree) = record.worktree.as_ref() {
+            let marked = self.unresolved_markers(merging_worktree).await?;
+            if !marked.is_empty() {
+                bail!(refuse(
+                    task_id,
+                    format!(
+                        "its merge of the default branch is not resolved: conflict marker lines remain in {} file(s), {}",
+                        marked.len(),
+                        marked
+                            .iter()
+                            .take(MAX_GATE_INPUTS_SHOWN)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                ));
+            }
+        }
         let unpassed = unpassed_checks(&self.checks(task_id).await?);
         if !unpassed.is_empty() {
             bail!(refuse(
@@ -918,22 +936,6 @@ impl TaskService {
             .worktree
             .as_ref()
             .ok_or_else(|| refuse(task_id, "its worktree is no longer retained"))?;
-        let marked = self.unresolved_markers(worktree).await?;
-        if !marked.is_empty() {
-            bail!(refuse(
-                task_id,
-                format!(
-                    "its merge of the default branch is not resolved: conflict marker lines remain in {} file(s), {}",
-                    marked.len(),
-                    marked
-                        .iter()
-                        .take(MAX_GATE_INPUTS_SHOWN)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            ));
-        }
         let (committed, receipt_head): (Option<(String, String)>, Option<String>) = match self
             .gates
             .assert_fresh(&record.worktree_project_id, &gate_id)
