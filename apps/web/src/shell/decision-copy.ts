@@ -40,6 +40,8 @@ export function askedLine(decision: Decision): string {
       return decision.card.state === "waiting" ? "Run a command" : RUN_WORDS[decision.card.state];
     case "sign-in":
       return `Sign in ${decision.card.agent_name}`;
+    case "key":
+      return "Add a key";
   }
 }
 
@@ -80,5 +82,11 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
     }
     case "sign-in":
       return { persona: "general", title: decision.card.agent_name, detail: "Needs a sign-in" };
+    case "key": {
+      const { card } = decision;
+      if (card.asked_by.role === "ceo") return { persona: "ceo", title: "CEO", detail: "Needs a key" };
+      const member = memberForChat(card.asked_by.chat_id, sources);
+      return { persona: member?.persona ?? "general", title: member?.title ?? projectTitle(card.project_id, sources), detail: "Needs a key" };
+    }
   }
 }

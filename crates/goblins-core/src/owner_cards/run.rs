@@ -62,7 +62,7 @@ pub enum Asker {
 }
 
 impl Asker {
-    fn chat_id(&self) -> &str {
+    pub(super) fn chat_id(&self) -> &str {
         match self {
             Self::Ceo { chat_id } | Self::Goblin { chat_id, .. } => chat_id,
         }

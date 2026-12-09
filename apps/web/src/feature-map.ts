@@ -42,7 +42,8 @@ export type FixtureState =
   | "decision-model"
   | "decision-model-unpriced"
   | "waiting-run"
-  | "waiting-sign-in";
+  | "waiting-sign-in"
+  | "waiting-key";
 
 export type FeatureId =
   | "home"
@@ -454,6 +455,7 @@ export const FEATURES = {
   "decision-model-card": { name: "Decision model card", mark: "decision-model-card", state: "decision-model", reach: WAITING_CARD },
   "run-card": { name: "Command to run", mark: "run-card", state: "waiting-run", reach: WAITING_CARD },
   "sign-in-card": { name: "Sign-in card", mark: "sign-in-card", state: "waiting-sign-in", reach: WAITING_CARD },
+  "key-card": { name: "Key card", mark: "key-card", state: "waiting-key", reach: WAITING_CARD },
   "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },
   "plan-notes": { name: "Note on a stage", mark: "plan-notes", state: "reviewing-plan", reach: inWaitingCard(press("Retry failed charges", { isNamePrefix: true, within: "plan-card" })) },
   "plan-numbers": { name: "Numbered notes", mark: "plan-notes", state: "reviewing-plan", reach: { desktop: [OPEN_CARD_ON_DESKTOP, ...NOTE_ON_A_STAGE], phone: [OPEN_CARD_ON_PHONE, ...NOTE_ON_A_STAGE] } },

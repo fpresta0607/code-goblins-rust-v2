@@ -193,8 +193,12 @@ export function signInCard(agentId, agentName, parts = {}) {
   return { kind: "sign_in", id: `sign-in-${agentId}-default`, agent_id: agentId, agent_name: agentName, account: "default", version: "1.0.0", created_at_ms: Date.now() - 120_000, ...parts };
 }
 
+export function keyCard(id, need, parts = {}) {
+  return { kind: "key", id, project_id: "atlas", asked_by: { role: "ceo", chat_id: "ceo-chat" }, need, why: "Make the hero image", created_at_ms: Date.now() - 90_000, ...parts };
+}
+
 export function serveOwnerCards(fixture, cards = []) {
-  fixture.ownerCards = { cards, presses: [], afterRun: (card) => ({ ...card, state: "running", ...(card.needs_typing ? { session_id: RUN_SESSION } : { lines: ["> build", "compiling 12 files"] }) }) };
+  fixture.ownerCards = { cards, presses: [], savedSecrets: [], afterRun: (card) => ({ ...card, state: "running", ...(card.needs_typing ? { session_id: RUN_SESSION } : { lines: ["> build", "compiling 12 files"] }) }) };
   return fixture.ownerCards;
 }
 
@@ -1043,6 +1047,19 @@ export function createFixtureController() {
             return;
           }
           value = reply.value;
+        }
+        else if (parts[2] === "keys" && parts.length === 4 && method === "POST" && fixture.ownerCards) {
+          assert.deepEqual(Object.keys(body), ["secret"]);
+          fixture.ownerCards.savedSecrets.push({ provider: parts[3], secret: body.secret });
+          fixture.ownerCards.cards = fixture.ownerCards.cards.filter((card) => !(card.kind === "key" && card.need.provider === parts[3]));
+          value = { key: { provider: parts[3], provider_name: parts[3], is_set: true, used_for: [], updated_at_ms: Date.now() } };
+        }
+        else if (parts[2] === "projects" && parts[4] === "environment" && parts.length === 6 && method === "POST" && fixture.ownerCards) {
+          assert.deepEqual(Object.keys(body).sort(), ["agent_ids", "is_secret", "value"]);
+          assert.equal(body.is_secret, true);
+          fixture.ownerCards.savedSecrets.push({ project: parts[3], variable: parts[5], secret: body.value });
+          fixture.ownerCards.cards = fixture.ownerCards.cards.filter((card) => !(card.kind === "key" && card.need.variable === parts[5]));
+          value = { variable: { name: parts[5], updated_at_ms: Date.now(), agent_ids: [], is_secret: true } };
         }
         else if (parts[2] === "cards" && fixture.ownerCards) {
           const reply = answerOwnerCards(fixture.ownerCards, method, parts, body);

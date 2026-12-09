@@ -32,6 +32,10 @@ This describes the implemented standalone workspace, not every possible feature 
 - Sign-in cards: an installed agent whose version is not signed in, or whose session was refused for want of sign-in, is listed on `GET /v2/cards` as one sign-in card for that agent and its one account, with the reason the agent gave, cleaned and clipped.
   One press starts the method the agent advertises over ACP through `POST /v2/agents/{id}/sign-in`; a link the agent hands out is shown for the owner's own device to open while the sign-in runs, a terminal method opens its login terminal beside the conversation, and the card closes itself once a probe finds the agent signed in.
   The engine has no field for a code an agent asks for: a code is typed in the agent's own login terminal.
+- Key cards: the CEO or a goblin asks through the bridge tool `goblins_ask_for_key` for a provider key from the provider catalog or a project secret by its variable name, with why; a goblin asks only for its own project.
+  The card on `GET /v2/cards` names what needs the key and why, and its masked field sends the value straight to `POST /v2/keys/{provider}` or `POST /v2/projects/{id}/environment/{name}` as a secret.
+  The value never enters a card, a tool reply, a chat or a log; the card closes once the engine finds the key saved, and the tool then answers saved.
+  No bridge tool reads or answers a key request.
 
 ## Execution ownership
 

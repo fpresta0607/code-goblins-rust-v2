@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isCleanEnd, isRunWaiting, readCard, readCards, type RunCard, type SignInCard } from "./owner-cards-api.ts";
+import { isCleanEnd, isRunWaiting, readCard, readCards, type KeyCard, type RunCard, type SignInCard } from "./owner-cards-api.ts";
 
 const character = (code: number) => String.fromCharCode(code);
 
@@ -112,6 +112,35 @@ const SIGN_IN_REFUSED: readonly (readonly [string, unknown])[] = [
 
 for (const [name, card] of SIGN_IN_REFUSED) {
   test(`a sign-in card with ${name} is refused`, () => {
+    assert.throws(() => readCards({ cards: [card] }), /does not understand/);
+  });
+}
+
+const KEY: KeyCard = {
+  kind: "key",
+  id: "key-hero",
+  project_id: "atlas",
+  asked_by: { role: "goblin", chat_id: "pip", task_id: "hero" },
+  need: { kind: "provider_key", provider: "openrouter", provider_name: "OpenRouter" },
+  why: "Make the hero image",
+  created_at_ms: 9,
+};
+
+test("a key card is read for a provider key and for a project secret", () => {
+  const secret: KeyCard = { ...KEY, id: "key-payments", need: { kind: "project_secret", variable: "PAYMENTS_SECRET" } };
+  assert.deepEqual(readCards({ cards: [KEY, secret] }), [KEY, secret]);
+});
+
+const KEY_REFUSED: readonly (readonly [string, unknown])[] = [
+  ["a value", { ...KEY, value: "typed by the goblin" }],
+  ["a value inside what it needs", { ...KEY, need: { ...KEY.need, value: "typed by the goblin" } }],
+  ["a variable name with a space", { ...KEY, need: { kind: "project_secret", variable: "MY KEY" } }],
+  ["a right-to-left override in why", { ...KEY, why: `Make${character(0x202e)} it` }],
+  ["both a provider and a variable", { ...KEY, need: { kind: "provider_key", provider: "openrouter", provider_name: "OpenRouter", variable: "X" } }],
+];
+
+for (const [name, card] of KEY_REFUSED) {
+  test(`a key card with ${name} is refused`, () => {
     assert.throws(() => readCards({ cards: [card] }), /does not understand/);
   });
 }

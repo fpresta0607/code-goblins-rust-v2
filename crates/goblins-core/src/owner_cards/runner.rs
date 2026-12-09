@@ -1,5 +1,6 @@
 use super::{
     CardError,
+    key::KeyRequests,
     run::{
         COLUMNS, MAX_LISTED, MAX_NOTE_BYTES, Press, Row, RunCard, RunEnd, RunLimits, RunRequests,
         RunState, SHOWN_AFTER_IT_ENDS_MS, load, read_row, record_end,
@@ -47,6 +48,7 @@ enum Stop {
 
 pub struct OwnerCards {
     requests: RunRequests,
+    keys: KeyRequests,
     sessions: Arc<SessionService>,
     limits: RunLimits,
     live: Live,
@@ -104,6 +106,7 @@ impl OwnerCards {
             })
             .await?;
         Ok(Arc::new(Self {
+            keys: KeyRequests::new(store.clone(), projects.clone()),
             requests: RunRequests::new(store, projects),
             sessions,
             limits,
@@ -114,6 +117,10 @@ impl OwnerCards {
 
     pub fn requests(&self) -> &RunRequests {
         &self.requests
+    }
+
+    pub fn keys(&self) -> &KeyRequests {
+        &self.keys
     }
 
     fn store(&self) -> &StateStore {

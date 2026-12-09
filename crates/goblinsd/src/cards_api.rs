@@ -63,6 +63,15 @@ async fn cards(State(c): State<Control>) -> ApiResult<Json<Value>> {
             .into_iter()
             .map(Card::SignIn),
     );
+    cards.extend(
+        c.app
+            .cards
+            .keys()
+            .cards(&c.app.environment)
+            .await?
+            .into_iter()
+            .map(Card::Key),
+    );
     Ok(Json(json!({ "cards": cards })))
 }
 

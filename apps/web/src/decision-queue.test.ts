@@ -54,7 +54,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], runs: [], signIns: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], runs: [], signIns: [], keys: [], ...parts });
 const runCard = (id: string, parts: Partial<RunCard> = {}): RunCard => ({
   kind: "run",
   id,
@@ -270,4 +270,9 @@ test("a permission request maps its one-time options by what they do", () => {
 test("an agent that needs a sign-in waits as one card by the age of its sign-out", () => {
   const signIn = { kind: "sign_in" as const, id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", created_at_ms: NOW - 6000 };
   assert.deepEqual(ids({ signIns: [signIn], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["sign-in:sign-in-codex-default", "question:atlas:q"]);
+});
+
+test("a key the work needs waits by its age beside the other cards", () => {
+  const key = { kind: "key" as const, id: "key-hero", project_id: "atlas", asked_by: { role: "ceo" as const, chat_id: "ceo" }, need: { kind: "provider_key" as const, provider: "openrouter", provider_name: "OpenRouter" }, why: "Make the hero image", created_at_ms: NOW - 1000 };
+  assert.deepEqual(ids({ keys: [key], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["question:atlas:q", "key:key-hero"]);
 });

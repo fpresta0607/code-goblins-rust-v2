@@ -551,6 +551,15 @@ impl Application {
                 "owner cards",
                 self.cards.tick().await.map_err(anyhow::Error::from),
             ),
+            (
+                "owner keys",
+                self.cards
+                    .keys()
+                    .cards(&self.environment)
+                    .await
+                    .map(drop)
+                    .map_err(anyhow::Error::from),
+            ),
             ("tasks", self.tasks.tick().await),
             ("landing", self.tasks.tick_landing().await),
             ("portfolio", self.dispatch_portfolio().await),

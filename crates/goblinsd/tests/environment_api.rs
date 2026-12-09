@@ -140,6 +140,7 @@ impl Keyring for MemoryKeyring {
 struct Fixture {
     root: TempDir,
     app: Router,
+    application: Arc<goblinsd::application::Application>,
     address: SocketAddr,
     answers: Mutex<Vec<String>>,
 }
@@ -250,7 +251,7 @@ impl Fixture {
         };
         write_json(&path("state").join("connection.json"), &connection).unwrap();
         let app = router(Control {
-            app: application,
+            app: application.clone(),
             sessions: service,
             workflows,
             connection,
@@ -262,6 +263,7 @@ impl Fixture {
         Self {
             root,
             app,
+            application,
             address,
             answers: Mutex::new(Vec::new()),
         }
@@ -988,4 +990,149 @@ async fn the_key_command_refuses_input_that_is_not_a_terminal_and_reads_no_envir
     );
     assert_eq!(key_row(&listed, "openrouter")["is_set"], false);
     f.assert_never_shown(TYPED_VALUE);
+}
+
+impl Fixture {
+    async fn ask_for_key(&self, read_only: bool, arguments: Value) -> anyhow::Result<Value> {
+        let scope = goblins_core::bridge::BridgeScope {
+            chat_id: "goblin-chat".into(),
+            project_id: "project".into(),
+            server_ids: Default::default(),
+            browser_ids: Default::default(),
+            read_only,
+        };
+        self.application.bridge.prepare(scope.clone()).await?;
+        let reply = self
+            .application
+            .bridge
+            .call(
+                &scope,
+                goblins_core::bridge::AgentToolCall {
+                    name: "goblins_ask_for_key".into(),
+                    arguments: arguments.as_object().unwrap().clone(),
+                },
+            )
+            .await;
+        if let Ok(reply) = &reply {
+            self.answers.lock().unwrap().push(reply.to_string());
+        }
+        reply
+    }
+
+    async fn register_project(&self) {
+        let (status, body) = self
+            .call(
+                "POST",
+                "/v2/projects",
+                Some(
+                    json!({"id":"project","name":"Project","cwd":self.root.path().join("project")}),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    async fn key_cards(&self) -> Vec<Value> {
+        let (status, listed) = self.call("GET", "/v2/cards", None).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        listed["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|card| card["kind"] == "key")
+            .cloned()
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_key_the_work_needs_waits_as_a_card_until_the_owner_saves_it_and_no_one_else_sees_it() {
+    let f = Fixture::new(None).await;
+    f.register_project().await;
+    let provider = json!({"id":"hero-image","provider":"openrouter","why":"Make the hero image"});
+    let secret = json!({"id":"payments","variable":"PAYMENTS_SECRET","why":"Charge the test card"});
+
+    let asked = f.ask_for_key(false, provider.clone()).await.unwrap();
+    f.ask_for_key(false, secret.clone()).await.unwrap();
+    let waiting = f.key_cards().await;
+    let (saved_key, _) = f
+        .call(
+            "POST",
+            "/v2/keys/openrouter",
+            Some(json!({"secret": ACCEPTED_VALUE})),
+        )
+        .await;
+    let (saved_secret, _) = f
+        .call(
+            "POST",
+            "/v2/projects/project/environment/PAYMENTS_SECRET",
+            Some(json!({"is_secret": true, "value": ACCEPTED_VALUE, "agent_ids": []})),
+        )
+        .await;
+    let closed = f.key_cards().await;
+    let told = f.ask_for_key(false, provider).await.unwrap();
+    let told_secret = f.ask_for_key(false, secret).await.unwrap();
+
+    assert_eq!(asked, json!({"id":"hero-image","state":"waiting"}));
+    assert_eq!(waiting.len(), 2);
+    let key = waiting
+        .iter()
+        .find(|card| card["need"]["kind"] == "provider_key")
+        .unwrap();
+    assert_eq!(
+        key["need"],
+        json!({"kind":"provider_key","provider":"openrouter","provider_name":"OpenRouter"})
+    );
+    assert_eq!(key["project_id"], "project");
+    assert_eq!(key["why"], "Make the hero image");
+    assert_eq!(
+        key["asked_by"],
+        json!({"role":"goblin","chat_id":"goblin-chat"})
+    );
+    assert!(
+        waiting
+            .iter()
+            .any(|card| card["need"]
+                == json!({"kind":"project_secret","variable":"PAYMENTS_SECRET"}))
+    );
+    assert_eq!(saved_key, StatusCode::OK);
+    assert_eq!(saved_secret, StatusCode::OK);
+    assert!(closed.is_empty(), "{closed:?}");
+    assert_eq!(told, json!({"id":"hero-image","state":"saved"}));
+    assert_eq!(told_secret, json!({"id":"payments","state":"saved"}));
+    f.assert_never_shown(ACCEPTED_VALUE);
+}
+
+#[tokio::test]
+async fn a_key_request_that_is_unclear_or_carries_a_value_is_refused() {
+    let f = Fixture::new(None).await;
+    f.register_project().await;
+    let right_to_left = String::from_utf16(&[0x202e]).unwrap();
+    let cases = [
+        json!({"id":"both","provider":"openrouter","variable":"API_TOKEN","why":"Both"}),
+        json!({"id":"neither","why":"Nothing named"}),
+        json!({"id":"unknown","provider":"made-up-provider","why":"Unknown"}),
+        json!({"id":"reserved","variable":"GOBLINS_TOKEN","why":"Reserved"}),
+        json!({"id":"spaced","variable":"MY KEY","why":"Spaced"}),
+        json!({"id":"hidden","provider":"openrouter","why":format!("Make{right_to_left} it")}),
+        json!({"id":"answer","provider":"openrouter","why":"Answered","value":"typed by the goblin"}),
+        json!({"id":"elsewhere","provider":"openrouter","why":"Another project","project_id":"other"}),
+    ];
+
+    let mut refusals = Vec::new();
+    for case in cases {
+        refusals.push(f.ask_for_key(false, case).await);
+    }
+    let read_only = f
+        .ask_for_key(
+            true,
+            json!({"id":"review","provider":"openrouter","why":"Review"}),
+        )
+        .await;
+
+    for refusal in refusals {
+        assert!(refusal.is_err(), "{refusal:?}");
+    }
+    assert!(read_only.is_err());
+    assert!(f.key_cards().await.is_empty());
 }

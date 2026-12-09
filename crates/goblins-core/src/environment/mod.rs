@@ -5,7 +5,7 @@ mod variables;
 
 pub use delivery::{Delivery, ResolvedEnvironment};
 pub use keys::KeyStatus;
-pub use providers::Provider;
+pub use providers::{Provider, known_provider};
 pub use variables::{Scope, Variable, VariableKind, VariableWrite, WrittenValue};
 
 use crate::{

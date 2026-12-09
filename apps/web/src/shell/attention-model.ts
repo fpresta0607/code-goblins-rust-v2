@@ -57,6 +57,7 @@ export function notificationText(decision: Decision, sources: CrewSources): Noti
       return { title: projectTitle(projectId, sources), body: NEED_WORDS[need] };
     }
     case "run":
+    case "key":
       return { title: projectTitle(decision.card.project_id, sources), body: summary.detail };
   }
 }

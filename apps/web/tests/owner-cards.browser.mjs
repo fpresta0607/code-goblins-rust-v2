@@ -4,7 +4,7 @@ import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { fixtureFor, VIEWPORTS } from "./feature-driver.mjs";
 import { SIGN_IN_LINK, SIGN_IN_REASON } from "./feature-driver.mjs";
-import { isUnservedRoute, origin, RUN_SESSION, runCard, signInCard } from "./fixture-controller.mjs";
+import { isUnservedRoute, keyCard, origin, RUN_SESSION, runCard, signInCard } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -295,6 +295,71 @@ try {
   await signPage.close();
   shownPage = page;
 
+  const keyed = fixtureFor("waiting-key");
+  keyed.ownerCards.cards.push(keyCard("key-payments", { kind: "project_secret", variable: "PAYMENTS_SECRET" }, { asked_by: { role: "goblin", chat_id: "pip-chat" }, why: "Charge the test card", created_at_ms: Date.now() - 30_000 }));
+  const typed = ["hidden", "value", String(Date.now())].join("-");
+  const consoleText = [];
+  const keyPage = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block", timezoneId: "UTC" });
+  keyPage.on("pageerror", (error) => errors.push(error.message));
+  keyPage.on("console", (message) => {
+    consoleText.push(message.text());
+    if (message.type() !== "error") return;
+    const { url } = message.location();
+    if (isUnservedRoute(url) || keyed.failedOnPurpose.has(url)) return;
+    errors.push(message.text());
+  });
+  await keyPage.addInitScript(stubNotifications);
+  await keyed.install(keyPage);
+  shownPage = keyPage;
+  const keyCenter = keyPage.locator('[data-feature="command-center"]');
+  const keyCardShown = keyCenter.locator('[data-feature="key-card"]');
+  await keyPage.goto(origin);
+  await expect(keyPage).toHaveTitle("(2) Goblins");
+  await expect
+    .poll(() => keyPage.evaluate(() => window.testNotifications), { message: "each key card raises one notification titled by its project" })
+    .toEqual([
+      { title: "Atlas", body: "Needs a key" },
+      { title: "Atlas", body: "Needs a key" },
+    ]);
+  await keyPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Command Center/ }).click();
+  await keyCardShown.waitFor();
+  await expect(keyCardShown).toContainText("OpenRouter");
+  await expect(keyCardShown).toContainText("Make the hero image");
+  for (const theme of ["night", "light"]) {
+    await keyPage.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
+    for (const width of ["desktop", "phone"]) {
+      await keyPage.setViewportSize(VIEWPORTS[width]);
+      if (width === "phone") await keyPage.getByRole("button", { name: /^Command Center/ }).first().click();
+      await keyCardShown.waitFor();
+      const found = await keyPage.evaluate(inspectUi);
+      for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `key card ${theme} ${width}: ${rule}`);
+      if (output) await keyPage.screenshot({ path: path.join(output, `key-card-${theme}-${width}.png`), fullPage: true });
+    }
+  }
+  await keyPage.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+  await keyPage.setViewportSize(VIEWPORTS.desktop);
+  const field = keyCardShown.getByLabel("Key", { exact: true });
+  await expect(field).toHaveAttribute("type", "password");
+  await field.fill(typed);
+  await keyCardShown.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(keyPage).toHaveTitle("(1) Goblins");
+  await expect(keyCardShown).toContainText("PAYMENTS_SECRET");
+  await keyCardShown.getByLabel("Key", { exact: true }).fill(typed);
+  await keyCardShown.getByLabel("Key", { exact: true }).press("Enter");
+  await expect(keyPage).toHaveTitle("Goblins");
+  await expect(keyCenter).toContainText("Nothing needs you");
+  assert.deepEqual(keyed.ownerCards.savedSecrets, [
+    { provider: "openrouter", secret: typed },
+    { project: "atlas", variable: "PAYMENTS_SECRET", secret: typed },
+  ]);
+  const carrying = keyed.requests.filter((request) => JSON.stringify(request.body ?? "").includes(typed)).map((request) => request.path);
+  assert.deepEqual(carrying, ["/v2/keys/openrouter", "/v2/projects/atlas/environment/PAYMENTS_SECRET"]);
+  assert.equal((await keyPage.content()).includes(typed), false);
+  assert.equal(await keyPage.evaluate((value) => JSON.stringify({ ...localStorage }).includes(value) || JSON.stringify({ ...sessionStorage }).includes(value), typed), false);
+  assert.equal(consoleText.some((text) => text.includes(typed)), false);
+  await keyPage.close();
+  shownPage = page;
+
   const plain = fixtureFor("ready");
   const before = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block", timezoneId: "UTC" });
   const beforeErrors = [];
@@ -311,7 +376,7 @@ try {
   await before.close();
 
   assert.deepEqual(errors, []);
-  console.log("Owner cards browser check passed: a command waits, runs once on the owner's press, streams its lines, closes its terminal on a clean end, keeps it on a failure, and is declined with a note; an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in.");
+  console.log("Owner cards browser check passed: a command waits, runs once on the owner's press, streams its lines, closes its terminal on a clean end, keeps it on a failure, and is declined with a note; an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in; a key the work needs goes from a masked field straight to the key routes and nowhere else.");
 } catch (error) {
   if (output) await shownPage.screenshot({ path: path.join(output, "owner-cards-failure.png"), fullPage: true }).catch(() => {});
   console.error(await shownPage.locator("body").innerText().catch(() => ""));

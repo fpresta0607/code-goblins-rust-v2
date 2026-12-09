@@ -1,7 +1,9 @@
+mod key;
 mod run;
 mod runner;
 mod text;
 
+pub use key::{KeyAsk, KeyCard, KeyNeedView, KeyReply, KeyRequests, KeyState};
 pub(crate) use run::wake_lines;
 pub use run::{
     Asker, LimitsView, MAX_ARGUMENT_BYTES, MAX_ARGUMENTS, MAX_FOLDER_BYTES, MAX_NOTE_BYTES,
@@ -38,7 +40,19 @@ pub(crate) const SCHEMA: Schema = Schema {
         CREATE TABLE IF NOT EXISTS owner_run_ends_v1(
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             card_id TEXT NOT NULL UNIQUE REFERENCES owner_run_requests_v1(id),
-            at_ms INTEGER NOT NULL);"],
+            at_ms INTEGER NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS owner_key_requests_v1(
+            id TEXT PRIMARY KEY NOT NULL,
+            chat_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            asker TEXT NOT NULL CHECK(json_valid(asker)),
+            need TEXT NOT NULL CHECK(json_valid(need)),
+            why TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            saved_at_ms INTEGER,
+            created_at_ms INTEGER NOT NULL,
+            UNIQUE(chat_id,request_id));",
+    ],
 };
 
 #[derive(Debug, Error)]
@@ -64,4 +78,5 @@ pub enum CardError {
 pub enum Card {
     Run(Box<RunCard>),
     SignIn(crate::agents::SignInCard),
+    Key(KeyCard),
 }
