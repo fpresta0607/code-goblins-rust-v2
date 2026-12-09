@@ -765,7 +765,6 @@ impl TaskService {
         let Ok(_scheduler) = self.scheduler.try_lock() else {
             return Ok(());
         };
-        crate::overlap::pass(&self.store).await?;
         let active = sql_states(&TaskState::ACTIVE)?;
         let ids: Vec<String> = self
             .store
@@ -813,6 +812,7 @@ impl TaskService {
                 self.save(&task, "task.progress").await?;
             }
         }
+        crate::overlap::pass(&self.store).await?;
         Ok(())
     }
 

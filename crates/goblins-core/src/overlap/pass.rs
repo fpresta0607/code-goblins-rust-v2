@@ -217,7 +217,10 @@ fn read_record(row: &rusqlite::Row<'_>) -> StateResult<OverlapRecord> {
         id: row.get(0)?,
         project_id: row.get(1)?,
         path: row.get(2)?,
-        quests: [quest(row.get(3)?, row.get(4)?)?, quest(row.get(5)?, row.get(6)?)?],
+        quests: [
+            quest(row.get(3)?, row.get(4)?)?,
+            quest(row.get(5)?, row.get(6)?)?,
+        ],
         margin_lines: MARGIN_LINES,
         detected_at_ms: row.get(7)?,
         decision,
@@ -253,7 +256,9 @@ pub(crate) async fn hold(store: &StateStore, task_id: &str) -> StateResult<Optio
                     .iter()
                     .find(|quest| quest.task_id != task_id)
                     .map(|quest| quest.task_id.clone())
-                    .ok_or_else(|| StateError::InvalidInput("an overlap pairs a quest with itself".into()))?;
+                    .ok_or_else(|| {
+                        StateError::InvalidInput("an overlap pairs a quest with itself".into())
+                    })?;
                 views.push(OverlapView {
                     id: overlap.id,
                     is_other_running: is_running(db, &other)?,

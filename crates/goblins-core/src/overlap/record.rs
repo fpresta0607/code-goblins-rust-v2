@@ -53,7 +53,11 @@ pub(crate) async fn bind_session(
     task_id: &str,
     project_id: &str,
 ) -> StateResult<()> {
-    let (chat_id, task_id, project_id) = (chat_id.to_owned(), task_id.to_owned(), project_id.to_owned());
+    let (chat_id, task_id, project_id) = (
+        chat_id.to_owned(),
+        task_id.to_owned(),
+        project_id.to_owned(),
+    );
     store
         .call(move |db, clock| {
             db.execute(
@@ -187,7 +191,11 @@ pub(crate) async fn observe_boundary(
     chat_id: &str,
 ) -> StateResult<()> {
     let observation = observe(repo, base).await;
-    let (task_id, project_id, chat_id) = (task_id.to_owned(), project_id.to_owned(), chat_id.to_owned());
+    let (task_id, project_id, chat_id) = (
+        task_id.to_owned(),
+        project_id.to_owned(),
+        chat_id.to_owned(),
+    );
     store
         .call(move |db, clock| {
             let tx = db.transaction()?;

@@ -13,13 +13,13 @@ mod reported;
 pub(crate) use admission::Admission;
 pub use assignment::{Assignment, AssignmentChoice, MAX_REASON_BYTES, validate_assignment};
 pub use claims::{Claim, MAX_CLAIMS, claims_overlap, parse_claims};
-pub(crate) use context::{digest, pending_changes};
 pub use context::{PendingChange, PendingChanges};
+pub(crate) use context::{digest, pending_changes};
 pub use hold::{Hold, OverlapView, overlap_hold};
-pub(crate) use pass::{hold, mark_woken, pass, wake_news};
 pub use pass::{
     DecidedBy, OverlapDecisionRecord, OverlapDecisionRequest, OverlapRecord, QuestRegions, decide,
 };
+pub(crate) use pass::{hold, mark_woken, pass, wake_news};
 pub use record::{FileEdits, QuestEdits, ReportedFile, quest_edits};
 pub(crate) use record::{bind_session, observe_boundary, record_reported};
 pub use regions::{LineRange, MARGIN_LINES, Region, Touched, parse_hunks, regions_close};
@@ -27,7 +27,8 @@ pub use reported::{EDITS_FILE, EditsReport, MAX_REPORT_BYTES, ReportedEdits};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "overlap",
-    migrations: &["CREATE TABLE IF NOT EXISTS task_sessions_v1(
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS task_sessions_v1(
             chat_id TEXT PRIMARY KEY,
             task_id TEXT NOT NULL,
             project_id TEXT NOT NULL,

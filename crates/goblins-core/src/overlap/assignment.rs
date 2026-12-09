@@ -85,9 +85,7 @@ mod tests {
                             reason: reason.clone(),
                         };
                         let is_shape_right = match choice {
-                            AssignmentChoice::Join => {
-                                follows.is_some() && behind == follows
-                            }
+                            AssignmentChoice::Join => follows.is_some() && behind == follows,
                             AssignmentChoice::Queue => {
                                 follows.is_none() && behind.is_some_and(|id| id != "not an id")
                             }

@@ -48,13 +48,10 @@ impl Region {
     }
 
     fn unchanged_lines_between(self, other: Self) -> u32 {
-        if self.to <= other.from {
-            other.from - self.to
-        } else if other.to <= self.from {
-            self.from - other.to
-        } else {
-            0
-        }
+        other
+            .from
+            .saturating_sub(self.to)
+            .max(self.from.saturating_sub(other.to))
     }
 }
 
@@ -246,13 +243,13 @@ mod tests {
     }
 
     #[test]
-    fn two_regions_are_close_exactly_when_fewer_than_the_margin_of_unchanged_lines_separate_them()
-    {
+    fn two_regions_are_close_exactly_when_fewer_than_the_margin_of_unchanged_lines_separate_them() {
         for left in every_region() {
             for right in every_region() {
                 let expected = unchanged_lines_counted_one_by_one(left, right) < MARGIN_LINES;
 
-                let close = regions_close(&Touched::Lines(vec![left]), &Touched::Lines(vec![right]));
+                let close =
+                    regions_close(&Touched::Lines(vec![left]), &Touched::Lines(vec![right]));
 
                 assert_eq!(close, expected, "{left:?} {right:?}");
                 assert_eq!(
@@ -269,7 +266,8 @@ mod tests {
             for right in every_region() {
                 let shares_a_line = left.from.max(right.from) <= left.to.min(right.to);
 
-                let close = regions_close(&Touched::Lines(vec![left]), &Touched::Lines(vec![right]));
+                let close =
+                    regions_close(&Touched::Lines(vec![left]), &Touched::Lines(vec![right]));
 
                 assert!(!shares_a_line || close, "{left:?} {right:?}");
             }
@@ -292,8 +290,14 @@ mod tests {
                     );
 
                     assert_eq!(close, expected);
-                    assert!(regions_close(&Touched::WholeFile, &Touched::Lines(vec![*right])));
-                    assert!(regions_close(&Touched::Lines(vec![*right]), &Touched::WholeFile));
+                    assert!(regions_close(
+                        &Touched::WholeFile,
+                        &Touched::Lines(vec![*right])
+                    ));
+                    assert!(regions_close(
+                        &Touched::Lines(vec![*right]),
+                        &Touched::WholeFile
+                    ));
                 }
             }
         }
@@ -375,7 +379,10 @@ Binary files a/picture.png and b/picture.png differ\n";
 
     #[test]
     fn stored_regions_round_trip_and_a_region_that_ends_before_it_starts_is_refused() {
-        let touched = Touched::Lines(vec![Region::new(4, 9).unwrap(), Region::new(12, 12).unwrap()]);
+        let touched = Touched::Lines(vec![
+            Region::new(4, 9).unwrap(),
+            Region::new(12, 12).unwrap(),
+        ]);
 
         let stored = touched.to_stored().unwrap();
 

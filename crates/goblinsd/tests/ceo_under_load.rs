@@ -580,7 +580,6 @@ fn reported_changes(wake: &str) -> usize {
 struct PassesBehindHistory {
     quiet: Work,
     finishing_a_turn: Work,
-    pairing_its_changes: Work,
 }
 
 async fn passes_behind_history(history: usize) -> PassesBehindHistory {
@@ -617,7 +616,10 @@ async fn passes_behind_history(history: usize) -> PassesBehindHistory {
     assert_eq!(f.live_terminals(), 2);
     f.agents_act(|_, step| matches!(step, Step::Turn(_)));
     let finishing_a_turn = f.work_of_one_pass().await;
-    let pairing_its_changes = f.work_of_one_pass().await;
+    assert_eq!(
+        f.sql("SELECT seq FROM edit_overlap_cursors_v1 WHERE name='pass'"),
+        f.sql("SELECT MAX(seq) FROM task_edits_v1")
+    );
     let held = f
         .application
         .tasks
@@ -638,7 +640,6 @@ async fn passes_behind_history(history: usize) -> PassesBehindHistory {
     PassesBehindHistory {
         quiet,
         finishing_a_turn,
-        pairing_its_changes,
     }
 }
 
@@ -658,11 +659,6 @@ async fn a_pass_does_the_same_work_behind_a_hundred_or_five_thousand_finished_it
             "finishing a turn",
             &short_history.finishing_a_turn,
             &long_history.finishing_a_turn,
-        ),
-        (
-            "pairing the changes a boundary recorded",
-            &short_history.pairing_its_changes,
-            &long_history.pairing_its_changes,
         ),
     ] {
         println!(
@@ -782,9 +778,8 @@ async fn a_quiet_pass_with_work_waiting_on_claims(
             })
             .collect()
     };
-    let mut held = vec![
-        json!({"id":"held-alpha","priority":100,"task":task("alpha", HELD_OPEN, HELD_OPEN)}),
-    ];
+    let mut held =
+        vec![json!({"id":"held-alpha","priority":100,"task":task("alpha", HELD_OPEN, HELD_OPEN)})];
     held.extend(waiting_work(0));
     f.approved_plan("live-0", 32, json!(held)).await;
     for plan in 1..plans {

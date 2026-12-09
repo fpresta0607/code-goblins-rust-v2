@@ -764,13 +764,17 @@ impl BridgeService {
                 let (project_id, caller) = match self.stage_owner(scope).await? {
                     Some(owner) => (owner.project_id, Some(owner.task_id)),
                     None if self.is_assigned_ceo(scope).await? && !scope.read_only => (
-                        a.project_id.clone().unwrap_or_else(|| scope.project_id.clone()),
+                        a.project_id
+                            .clone()
+                            .unwrap_or_else(|| scope.project_id.clone()),
                         None,
                     ),
                     None => (scope.project_id.clone(), None),
                 };
                 ensure!(
-                    a.project_id.as_ref().is_none_or(|named| *named == project_id),
+                    a.project_id
+                        .as_ref()
+                        .is_none_or(|named| *named == project_id),
                     "only the assigned CEO names another project; a goblin reads its own quest's project"
                 );
                 self.projects.get(&project_id).await?;

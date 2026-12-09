@@ -191,9 +191,11 @@ pub(crate) async fn pending_changes(
                 .collect::<rusqlite::Result<_>>()?;
             for (task_id, reported_at_ms, observed_at_ms) in reported {
                 if observed_at_ms.is_none_or(|observed| observed < reported_at_ms) {
-                    found
-                        .entry(task_id)
-                        .or_insert(("reported", Touched::WholeFile, reported_at_ms));
+                    found.entry(task_id).or_insert((
+                        "reported",
+                        Touched::WholeFile,
+                        reported_at_ms,
+                    ));
                 }
             }
             let mut changes = Vec::new();

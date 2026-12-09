@@ -121,8 +121,8 @@ mod tests {
         let claims = every_claim();
         for left in &claims {
             for right in &claims {
-                let expected = !files_under(left, &universe)
-                    .is_disjoint(&files_under(right, &universe));
+                let expected =
+                    !files_under(left, &universe).is_disjoint(&files_under(right, &universe));
 
                 let found = claims_overlap(std::slice::from_ref(left), std::slice::from_ref(right));
 

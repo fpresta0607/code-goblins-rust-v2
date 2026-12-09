@@ -94,7 +94,8 @@ impl ReportedEdits {
             return;
         }
         if let Some(kind) = update["kind"].as_str() {
-            self.kinds.insert(id.to_owned(), kind.chars().take(32).collect());
+            self.kinds
+                .insert(id.to_owned(), kind.chars().take(32).collect());
         }
         let is_editing = self
             .kinds
@@ -282,7 +283,13 @@ mod tests {
             worktree_relative(cwd, "src/lib.rs").as_deref(),
             Some("src/lib.rs")
         );
-        for raw in ["/work/tree", "/work", "./x", "src/../x", "/work/tree/.git/HEAD"] {
+        for raw in [
+            "/work/tree",
+            "/work",
+            "./x",
+            "src/../x",
+            "/work/tree/.git/HEAD",
+        ] {
             assert_eq!(worktree_relative(cwd, raw), None, "{raw}");
         }
     }

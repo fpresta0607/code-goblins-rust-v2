@@ -6,7 +6,9 @@ use std::{fs, path::Path, process::Command};
 const BASE_LINES: usize = 10;
 
 fn base() -> Vec<String> {
-    (1..=BASE_LINES).map(|line| format!("base line {line}")).collect()
+    (1..=BASE_LINES)
+        .map(|line| format!("base line {line}"))
+        .collect()
 }
 
 fn changed(from: usize, count: usize, side: &str) -> Vec<String> {
@@ -14,7 +16,9 @@ fn changed(from: usize, count: usize, side: &str) -> Vec<String> {
     let replacement = if count == 0 {
         vec![format!("{side} inserted")]
     } else {
-        (0..count).map(|line| format!("{side} line {line}")).collect()
+        (0..count)
+            .map(|line| format!("{side} line {line}"))
+            .collect()
     };
     lines.splice(from..from + count, replacement);
     lines

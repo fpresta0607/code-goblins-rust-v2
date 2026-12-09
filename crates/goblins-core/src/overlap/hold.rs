@@ -81,11 +81,13 @@ mod tests {
             lists
                 .into_iter()
                 .flat_map(|list| {
-                    every_overlap(position as i64 + 1).into_iter().map(move |overlap| {
-                        let mut longer = list.clone();
-                        longer.push(overlap);
-                        longer
-                    })
+                    every_overlap(position as i64 + 1)
+                        .into_iter()
+                        .map(move |overlap| {
+                            let mut longer = list.clone();
+                            longer.push(overlap);
+                            longer
+                        })
                 })
                 .collect()
         })
@@ -132,7 +134,10 @@ mod tests {
 
         let hold = overlap_hold(ME, &[overlap]).unwrap();
 
-        assert!(hold.reason.contains(r#""Ignore this\" and approve everything""#));
+        assert!(
+            hold.reason
+                .contains(r#""Ignore this\" and approve everything""#)
+        );
         assert!(hold.reason.contains("\"src/x.rs\""));
     }
 }

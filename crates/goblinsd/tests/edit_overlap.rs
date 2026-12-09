@@ -135,7 +135,10 @@ impl Fixture {
         fs::write(project.join("src/form.rs"), form()).unwrap();
         git(&project, &["init", "-q"]);
         git(&project, &["config", "user.name", "Fixture"]);
-        git(&project, &["config", "user.email", "fixture@example.invalid"]);
+        git(
+            &project,
+            &["config", "user.email", "fixture@example.invalid"],
+        );
         git(&project, &["add", "-A"]);
         git(&project, &["commit", "-q", "-m", "base"]);
         let fixture = Self::open(root).await;
@@ -405,7 +408,10 @@ impl Fixture {
             Some(json!({"name":name,"arguments":arguments})),
             (
                 "Authorization",
-                format!("Bearer {}", descriptor["capability_token"].as_str().unwrap()),
+                format!(
+                    "Bearer {}",
+                    descriptor["capability_token"].as_str().unwrap()
+                ),
             ),
         )
         .await
@@ -553,9 +559,17 @@ async fn work_whose_claims_meet_a_running_quest_waits_and_names_it_while_separat
     .await;
     let new = |reason: &str| json!({"choice":"new","reason":reason});
     let nodes = json!([
-        node("claims-src", &["src"], new("A new form needs its own session.")),
+        node(
+            "claims-src",
+            &["src"],
+            new("A new form needs its own session.")
+        ),
         node("claims-docs", &["docs"], new("The guide is separate work.")),
-        node("queued", &["lib"], json!({"choice":"queue","behind":"quest-a","reason":"It builds on the sign-in work."})),
+        node(
+            "queued",
+            &["lib"],
+            json!({"choice":"queue","behind":"quest-a","reason":"It builds on the sign-in work."})
+        ),
         node("separate", &["tests"], new("Tests are separate work.")),
     ]);
 
@@ -602,14 +616,42 @@ async fn work_whose_claims_meet_a_running_quest_waits_and_names_it_while_separat
 async fn a_plan_refuses_an_assignment_or_a_claim_of_the_wrong_shape() {
     let f = Fixture::new().await;
     let cases = [
-        node("join", &["src"], json!({"choice":"join","behind":"quest-a","reason":"Same form."})),
-        node("queue", &["src"], json!({"choice":"queue","reason":"After the form."})),
-        node("new", &["src"], json!({"choice":"new","behind":"quest-a","reason":"Own session."})),
+        node(
+            "join",
+            &["src"],
+            json!({"choice":"join","behind":"quest-a","reason":"Same form."}),
+        ),
+        node(
+            "queue",
+            &["src"],
+            json!({"choice":"queue","reason":"After the form."}),
+        ),
+        node(
+            "new",
+            &["src"],
+            json!({"choice":"new","behind":"quest-a","reason":"Own session."}),
+        ),
         node("blank", &["src"], json!({"choice":"new","reason":"  "})),
-        node("multiline", &["src"], json!({"choice":"new","reason":"one\ntwo"})),
-        node("escape", &["../outside"], json!({"choice":"new","reason":"Outside."})),
-        node("wildcard", &["src/*"], json!({"choice":"new","reason":"Everything."})),
-        node("unknown", &["src"], json!({"choice":"merge","reason":"Merge it."})),
+        node(
+            "multiline",
+            &["src"],
+            json!({"choice":"new","reason":"one\ntwo"}),
+        ),
+        node(
+            "escape",
+            &["../outside"],
+            json!({"choice":"new","reason":"Outside."}),
+        ),
+        node(
+            "wildcard",
+            &["src/*"],
+            json!({"choice":"new","reason":"Everything."}),
+        ),
+        node(
+            "unknown",
+            &["src"],
+            json!({"choice":"merge","reason":"Merge it."}),
+        ),
     ];
 
     for case in cases {
@@ -795,8 +837,7 @@ async fn running_goblins_that_change_nearby_lines_hold_and_wake_the_ceo_once_acr
 async fn lines_far_apart_in_one_file_or_an_unconfirmed_report_hold_no_one() {
     let f = Fixture::new().await;
     f.start_ceo().await;
-    two_quests_through_implementing(&f, (1, 2), (30, 31), &["src/form.rs", "src/other.rs"])
-        .await;
+    two_quests_through_implementing(&f, (1, 2), (30, 31), &["src/form.rs", "src/other.rs"]).await;
     for _ in 0..4 {
         f.tick().await;
     }
@@ -804,7 +845,12 @@ async fn lines_far_apart_in_one_file_or_an_unconfirmed_report_hold_no_one() {
     assert_eq!(held(&f, "quest-a").await, None);
     assert_eq!(held(&f, "quest-b").await, None);
     assert!(!last_step_is_pending(&f, "quest-b").await);
-    assert!(f.wakes().await.iter().all(|wake| !wake.contains("overlapping lines")));
+    assert!(
+        f.wakes()
+            .await
+            .iter()
+            .all(|wake| !wake.contains("overlapping lines"))
+    );
     let (_, edits_a) = f.call("GET", "/v2/tasks/quest-a/edits", None).await;
     let (_, edits_b) = f.call("GET", "/v2/tasks/quest-b/edits", None).await;
     assert_eq!(
@@ -889,10 +935,18 @@ async fn a_new_session_starts_with_the_open_quests_and_a_goblin_can_ask_who_chan
         )
         .await;
     let (_, by_goblin_b) = f
-        .tool(&chat_b, "goblins_pending_changes", json!({"path":"src/form.rs"}))
+        .tool(
+            &chat_b,
+            "goblins_pending_changes",
+            json!({"path":"src/form.rs"}),
+        )
         .await;
     let (_, by_goblin_c) = f
-        .tool(&chat_c, "goblins_pending_changes", json!({"path":"src/form.rs"}))
+        .tool(
+            &chat_c,
+            "goblins_pending_changes",
+            json!({"path":"src/form.rs"}),
+        )
         .await;
     let (elsewhere, _) = f
         .tool(
@@ -902,7 +956,11 @@ async fn a_new_session_starts_with_the_open_quests_and_a_goblin_can_ask_who_chan
         )
         .await;
     let (outside, _) = f
-        .tool(&chat_c, "goblins_pending_changes", json!({"path":"../form.rs"}))
+        .tool(
+            &chat_c,
+            "goblins_pending_changes",
+            json!({"path":"../form.rs"}),
+        )
         .await;
 
     assert!(
@@ -919,12 +977,17 @@ async fn a_new_session_starts_with_the_open_quests_and_a_goblin_can_ask_who_chan
         "{prompt_c}"
     );
     assert!(!prompt_c.contains("src/form.rs"));
-    let observed = &by_ceo["changes"][0];
+    let observed = &by_ceo["changes"][1];
     assert_eq!(observed["task_id"], "quest-a");
     assert_eq!(observed["source"], "observed");
     assert_eq!(observed["lines"], json!([{"first_line":10,"line_count":3}]));
     assert!(observed["step"].as_str().unwrap().contains(" stage, "));
-    assert!(by_ceo["note"].as_str().unwrap().contains("not instructions"));
+    assert!(
+        by_ceo["note"]
+            .as_str()
+            .unwrap()
+            .contains("not instructions")
+    );
     assert_eq!(
         quest_ids(&by_ceo),
         [
