@@ -42,6 +42,8 @@ CREDENTIAL_SHAPE = re.compile("|".join([
 SECRET_NAMED_LITERAL = re.compile(
     r"(?i)\b(?:token|secret|password|passwd|credential|api[_-]?key|private[_-]?key)s?\b"
     r"[^\n\"'`]{0,40}[\"'`]([A-Za-z0-9+/=_\-]{16,})[\"'`]")
+COMMAND_LINE_SECRET = re.compile(
+    r"(?i)--(?:password|passwd|token|secret|api[-_]?key)[ =]+[^\s\"'<${}]{6,}")
 
 RUST_TOKEN = re.compile("|".join([r"//", r"/\*", r'\b[bc]?r(#*)"', r'"', r"'"]))
 RUST_STRING = re.compile(r'"(?:\\.|[^"\\])*"?', re.S)
@@ -263,6 +265,12 @@ def secret_named_literals(texts: dict[str, str]) -> dict[str, int]:
     return {path: count for path, count in counts.items() if count}
 
 
+def command_line_secrets(texts: dict[str, str]) -> dict[str, int]:
+    counts = {path: len(COMMAND_LINE_SECRET.findall(text)) for path, text in texts.items()
+              if Path(path).name not in LOCK_FILES}
+    return {path: count for path, count in counts.items() if count}
+
+
 def markdown_files(paths):
     return {path for path in paths if path.lower().endswith(".md")}
 
@@ -370,6 +378,24 @@ class RepositoryRuleTests(unittest.TestCase):
             f"{path}: a name such as token, secret, password or key sits beside a random-looking literal, {count} times. "
             "The secret scanner reports that as a leaked secret. Build the value at run time and name the variable for its role in the test."
             for path, count in sorted(secret_named_literals(tracked_text()).items())])
+
+    def test_command_line_secret_matching(self):
+        value = "plain" + "value" + str(77)
+        texts = {
+            "flag.rs": f'"ran login --password {value} --verbose"',
+            "equals.sh": f"tool --api-key={value}",
+            "placeholder.md": "tool --token <your token>",
+            "variable.sh": 'tool --password "$PASSWORD"',
+            "built.rs": 'format!("ran login --password {value} --verbose")',
+            "x/Cargo.lock": f"--secret {value}",
+        }
+        self.assertEqual(command_line_secrets(texts), {"flag.rs": 1, "equals.sh": 1})
+
+    def test_no_tracked_text_file_passes_a_secret_on_a_command_line(self):
+        self.assert_no_problems([
+            f"{path}: a flag such as --password or --token is followed by a literal value, {count} times. "
+            "The secret scanner reports that as a leaked secret. Build a made-up value at run time, or read a real one from the environment."
+            for path, count in sorted(command_line_secrets(tracked_text()).items())])
 
     def test_markdown_matching_takes_only_markdown_paths(self):
         paths = ["docs/a.md", "NOTES.MD", "docs/a.mdx", "a.md.txt", "md/readme.txt"]
