@@ -125,14 +125,18 @@ export function ShellApp() {
   });
   const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));
 
+  const showCeoColumn = (next: "home" | "ceo") => {
+    setView(next);
+    if (tiles.layout.maximizedId !== null) tiles.toggleMaximized(tiles.layout.maximizedId);
+  };
   const newQuest = () => {
-    setView("home");
+    showCeoColumn("home");
     setFocusRevision((revision) => revision + 1);
   };
   const openCommandCenter = () => tiles.open({ kind: "command-center" });
   const openIdea = (id: IdeaId) => {
     const target = IDEA_TARGETS[id];
-    if (target.kind === "ceo") setView("ceo");
+    if (target.kind === "ceo") showCeoColumn("ceo");
     if (target.kind === "tile") tiles.open(target.content);
     if (target.kind === "away") away.turnOn();
   };
@@ -169,7 +173,7 @@ export function ShellApp() {
     openCommandCenter,
     openUsage: (chatId) => tiles.open({ kind: "usage", chatId }),
     showHome: () => setView("home"),
-    showCeo: () => setView("ceo"),
+    showCeo: () => showCeoColumn("ceo"),
     newQuest,
   };
 
@@ -220,7 +224,7 @@ export function ShellApp() {
           crewStatus={!data.isLoaded ? (data.error ? null : "Loading the crew") : crew.length === 0 ? "No goblins at work" : null}
           onToggleCollapsed={toggleSidebar}
           onNewQuest={newQuest}
-          onOpenCeo={() => setView("ceo")}
+          onOpenCeo={() => showCeoColumn("ceo")}
         />
         <main className="min-h-0 min-w-0">{ceoArea(view === "home" && tiles.tiles.length === 0 ? "home" : "chat")}</main>
         {copiedNote}

@@ -205,7 +205,7 @@ try {
 
   await usageMaximize.click();
   await expect(center).toBeHidden();
-  await expect(usage).not.toHaveAttribute("aria-keyshortcuts");
+  await expect(usage, "a maximized tile offers Escape back, and no swap keys").toHaveAttribute("aria-keyshortcuts", "Escape");
   await expect(usage.locator("header")).not.toHaveClass(/cursor-grab/);
   const usageBox = await usage.boundingBox();
   await usage.getByRole("button", { name: "Restore", exact: true }).focus();
@@ -213,6 +213,17 @@ try {
   assert.deepEqual(await usage.boundingBox(), usageBox, "a maximized tile has nothing beside it to swap with");
   await usage.getByRole("button", { name: "Restore", exact: true }).click();
   await center.waitFor();
+  await expect(ceo).toBeVisible();
+
+  await usageMaximize.click();
+  await expect(ceo, "a maximized tile takes the CEO's column as well").toBeHidden();
+  const crewRight = (await crew.boundingBox()).x + (await crew.boundingBox()).width;
+  const fullBox = await usage.boundingBox();
+  assert.ok(Math.abs(fullBox.x - crewRight) <= 2 && Math.abs(fullBox.x + fullBox.width - VIEWPORTS.desktop.width) <= 2, "a maximized tile spans from the sidebar to the window edge");
+  await usage.getByRole("button", { name: "Restore", exact: true }).focus();
+  await page.keyboard.press("Escape");
+  await center.waitFor();
+  await expect(ceo, "Escape returns the tile to its place beside the CEO").toBeVisible();
 
   const before = { pip: await pip.boundingBox(), center: await center.boundingBox(), usage: await usage.boundingBox() };
   await page.reload();

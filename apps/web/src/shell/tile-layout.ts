@@ -10,6 +10,7 @@ export type TileContent =
   | { kind: "quests"; questId: string | null }
   | { kind: "terminal"; sessionId: string | null }
   | { kind: "connections"; connectorId: string | null }
+  | { kind: "browser"; projectId: string | null }
   | { kind: "files"; projectId: null; path: null }
   | { kind: "files"; projectId: string; path: string | null }
   | { kind: "git"; projectId: null; selection: null }
@@ -148,6 +149,7 @@ function readContent(value: unknown): TileContent | null {
   if (value.kind === "quests" && (value.questId === null || typeof value.questId === "string")) return { kind: "quests", questId: value.questId };
   if (value.kind === "terminal" && (value.sessionId === null || typeof value.sessionId === "string")) return { kind: "terminal", sessionId: value.sessionId };
   if (value.kind === "connections" && (value.connectorId === null || typeof value.connectorId === "string")) return { kind: "connections", connectorId: value.connectorId };
+  if (value.kind === "browser" && (value.projectId === null || typeof value.projectId === "string")) return { kind: "browser", projectId: value.projectId };
   if (value.kind === "files" && value.projectId === null && value.path === null) return { kind: "files", projectId: null, path: null };
   if (value.kind === "files" && typeof value.projectId === "string" && (value.path === null || typeof value.path === "string")) return { kind: "files", projectId: value.projectId, path: value.path };
   if (value.kind === "git" && value.projectId === null && value.selection === null) return { kind: "git", projectId: null, selection: null };

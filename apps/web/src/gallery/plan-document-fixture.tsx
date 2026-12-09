@@ -1,14 +1,17 @@
-import { phraseAnchor, pointAt, pointWords, STAGES_COMPONENT, type NoteAnchor } from "../plan-notes";
+import { phraseAnchor, pointAt, pointWords, STAGES_COMPONENT, type NoteAnchor, type QuestionOption } from "../plan-notes";
 import { MarkedPicture } from "../ui/cards/marked-picture";
+import { PlanQuestion } from "../ui/cards/plan-question";
 import { PlanStage } from "../ui/cards/plan-stage";
 import { PlanText } from "../ui/cards/plan-text";
 import { StageGraph } from "../ui/stage-graph";
-import { BANNER_TEXT, CHARGE_TEXT, PICTURE_TITLE, PLAN_STAGE_ROWS } from "./card-fixtures";
+import { BANNER_TEXT, CHARGE_TEXT, PICTURE_TITLE, PLAN_QUESTION, PLAN_STAGE_ROWS } from "./card-fixtures";
 import { PageSample } from "./page-sample";
 
 type PlanDocumentFixtureProps = {
   marked: NoteAnchor | null;
+  answerId: string | null;
   onPick?: (anchor: NoteAnchor, target: string) => void;
+  onAnswer?: (option: QuestionOption) => void;
 };
 
 const TEXTS = [
@@ -16,7 +19,7 @@ const TEXTS = [
   { stage: "Show the retry banner", id: "banner:0", text: BANNER_TEXT },
 ];
 
-export function PlanDocumentFixture({ marked, onPick }: PlanDocumentFixtureProps) {
+export function PlanDocumentFixture({ marked, answerId, onPick, onAnswer }: PlanDocumentFixtureProps) {
   const pickPhrase = (id: string, text: string, start: number, end: number) => {
     const anchor = phraseAnchor(id, text, start, end);
     if (anchor) onPick?.(anchor, `“${anchor.quote}”`);
@@ -44,6 +47,7 @@ export function PlanDocumentFixture({ marked, onPick }: PlanDocumentFixtureProps
             mark={marked?.kind === "phrase" && marked.component_id === id ? marked : null}
             onPick={onPick && ((start, end) => pickPhrase(id, text, start, end))}
           />
+          {id === "charge:0" && <PlanQuestion question={PLAN_QUESTION} answerId={answerId} isMarked={marked?.kind === "question"} onAnswer={onAnswer} />}
           {id === "banner:0" && (
             <MarkedPicture
               title={PICTURE_TITLE}

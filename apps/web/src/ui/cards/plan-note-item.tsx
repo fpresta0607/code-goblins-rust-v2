@@ -14,9 +14,10 @@ type PlanNoteItemProps = {
   onFocusChange: (isFocused: boolean) => void;
   onEdit?: (text: string) => void;
   onRemove?: () => void;
+  onDictate?: () => void;
 };
 
-export function PlanNoteItem({ number, target, text, onShow, onFocusChange, onEdit, onRemove }: PlanNoteItemProps) {
+export function PlanNoteItem({ number, target, text, onShow, onFocusChange, onEdit, onRemove, onDictate }: PlanNoteItemProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const showRef = useRef<HTMLButtonElement>(null);
   const finishEditing = () => {
@@ -57,6 +58,7 @@ export function PlanNoteItem({ number, target, text, onShow, onFocusChange, onEd
               finishEditing();
             }}
             onCancel={finishEditing}
+            onDictate={onDictate}
           />
         </div>
       )}

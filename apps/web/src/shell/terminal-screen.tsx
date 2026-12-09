@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { inputFrame, readNotice, TERMINAL_PROTOCOL, terminalSocketUrl, type TerminalClient, type TerminalFrame } from "../terminal-api";
+import { socketUrl } from "../client";
+import { inputFrame, readNotice, TERMINAL_PROTOCOL, type TerminalClient, type TerminalFrame } from "../terminal-api";
 import { errorMessage } from "../use-polled";
 import { useShell } from "./shell-context";
 import { terminalSize, terminalTheme, type Attachment } from "./terminal-model";
@@ -119,7 +120,7 @@ export function TerminalScreen({ client, sessionId, attempt, isObserving, onAtta
       try {
         const ticket = await client.ticket(sessionId, size.cols, size.rows, isObserving);
         if (isDisposed) return;
-        const opened = new WebSocket(terminalSocketUrl(ticket.path, window.location.href), [TERMINAL_PROTOCOL, `ticket.${ticket.ticket}`]);
+        const opened = new WebSocket(socketUrl(ticket.path, window.location.href), [TERMINAL_PROTOCOL, `ticket.${ticket.ticket}`]);
         socket = opened;
         opened.binaryType = "arraybuffer";
         opened.onmessage = (event: MessageEvent<unknown>) => {

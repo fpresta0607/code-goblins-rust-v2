@@ -3,22 +3,27 @@ import { projectOfChat } from "../chat-session";
 import type { Decision } from "../decision-queue";
 import { FIELD_PANE } from "../dictation";
 import {
+  isAnsweredOnly,
   isTooLong,
   NOTES_BOUNDARY_LINES,
   notesBoundary,
   phraseAnchor,
   planComponents,
+  planQuestions,
   pointAt,
   pointWords,
   QUOTE_MAX_BYTES,
   STAGES_COMPONENT,
   type NoteAnchor,
   type PlanNote,
+  type PlanQuestion as Question,
   type PlanReviewDraft,
   type Point,
+  withAnswer,
 } from "../plan-notes";
 import { CardPager } from "../ui/cards/card-pager";
 import type { PlanAnswer } from "../ui/cards/plan-answer-line";
+import { PlanQuestion } from "../ui/cards/plan-question";
 import { PlanReview } from "../ui/cards/plan-review";
 import { PlanStage } from "../ui/cards/plan-stage";
 import { PlanText } from "../ui/cards/plan-text";
@@ -41,12 +46,15 @@ type PlanDecisionCardProps = {
   failure: string;
 };
 
-const anchorKey = (anchor: NoteAnchor) => (anchor.kind === "part" ? `${anchor.component_id}/${anchor.part_id}` : anchor.component_id);
+const anchorKey = (anchor: NoteAnchor) => {
+  if (anchor.kind === "part") return `${anchor.component_id}/${anchor.part_id}`;
+  return anchor.kind === "question" ? `question:${anchor.question_id}` : anchor.component_id;
+};
 
 export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardProps) {
   const { api, decisions, crewSources, ceoChat, projects, dictation } = useShell();
   const { proposal: summaryRow } = decision;
-  const [proposal, setProposal] = useState<PortfolioProposal | null>(null);
+  const [plan, setPlan] = useState<{ proposal: PortfolioProposal; questions: readonly Question[] } | null>(null);
   const [loadError, setLoadError] = useState("");
   const { reviewDrafts } = decisions;
   const [draftKey] = useState(() => `${decision.id}:${summaryRow.revision}`);
@@ -69,14 +77,17 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
 
   useEffect(() => {
     let isCurrent = true;
-    api.portfolioProposal(summaryRow.id).then(
-      (loaded) => {
-        if (isCurrent) setProposal(loaded);
-      },
-      (error: unknown) => {
-        if (isCurrent) setLoadError(errorMessage(error));
-      },
-    );
+    api
+      .portfolioProposal(summaryRow.id)
+      .then((loaded) => ({ proposal: loaded, questions: planQuestions(loaded.spec.questions, loaded.spec.nodes.map((node) => node.id)) }))
+      .then(
+        (loaded) => {
+          if (isCurrent) setPlan(loaded);
+        },
+        (error: unknown) => {
+          if (isCurrent) setLoadError(errorMessage(error));
+        },
+      );
     return () => {
       isCurrent = false;
     };
@@ -90,25 +101,24 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
     reviewDrafts.set(draftKey, review);
   }, [reviewDrafts, draftKey, review]);
 
+  const proposal = plan?.proposal ?? null;
+  const questions = plan?.questions ?? [];
   const stages = useMemo(
     () =>
-      proposal?.spec.nodes.map((node) => ({
+      plan?.proposal.spec.nodes.map((node) => ({
         id: node.id,
         dependsOn: node.depends_on ?? [],
         title: node.task.title,
         projectId: node.task.project_id,
         components: planComponents(node.id, node.task.instruction),
       })) ?? [],
-    [proposal],
+    [plan],
   );
   const projectName = (projectId: string) => crewSources.projects.find((project) => project.id === projectId)?.name ?? projectId;
   const summary = summarizeDecision(decision, crewSources);
+  const proposer = summary.persona === "ceo" ? "CEO" : "goblin";
   const answer: PlanAnswer | undefined =
-    summaryRow.state === "pending"
-      ? undefined
-      : summaryRow.state === "revising"
-        ? { state: "revising", proposer: summary.persona === "ceo" ? "CEO" : "goblin" }
-        : { state: summaryRow.state, note: summaryRow.note };
+    summaryRow.state === "pending" ? undefined : summaryRow.state === "revising" ? { state: "revising", proposer } : { state: summaryRow.state, note: summaryRow.note };
   const boundary = notesBoundary(shownRevision, summaryRow.revision, refusal);
   const canPick = !answer && boundary === null && proposal !== null;
   const marked = notes.find((note) => note.id === focusedId)?.anchor ?? (canPick ? pending?.anchor : null) ?? null;
@@ -131,6 +141,7 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
     const anchor = pointAt(componentId, point.x, point.y);
     pick(anchor, `${title}, ${pointWords(anchor.x, anchor.y)}`);
   };
+  const answerOf = (questionId: string) => notes.find((note) => note.anchor.kind === "question" && note.anchor.question_id === questionId)?.anchor;
   const show = (id: number) => {
     const note = notes.find((candidate) => candidate.id === id);
     if (note) documentRef.current?.querySelector(`[data-anchor="${CSS.escape(anchorKey(note.anchor))}"]`)?.scrollIntoView({ block: "nearest" });
@@ -154,6 +165,7 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
           persona={summary.persona}
           asker={summary.persona === "ceo" ? "The CEO proposes this plan" : "A goblin proposes this plan"}
           title={summaryRow.title}
+          proposer={proposer}
           document={
             <div ref={documentRef} className="grid gap-4">
               {!proposal && <StatusLine text={loadError || "Opening the plan"} tone={loadError ? "danger" : "muted"} />}
@@ -206,6 +218,21 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
                       {component.kind === "widget" && <Artifact widget={component.widget} />}
                     </div>
                   ))}
+                  {questions
+                    .filter((question) => question.node_id === stage.id)
+                    .map((question) => {
+                      const chosen = answerOf(question.id);
+                      return (
+                        <div key={question.id} data-anchor={`question:${question.id}`}>
+                          <PlanQuestion
+                            question={question}
+                            answerId={chosen?.kind === "question" ? chosen.option_id : null}
+                            isMarked={marked?.kind === "question" && marked.question_id === question.id}
+                            onAnswer={canPick ? (option) => changeNotes((current) => withAnswer(current, question, option)) : undefined}
+                          />
+                        </div>
+                      );
+                    })}
                 </section>
               ))}
             </div>
@@ -215,7 +242,10 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
             items: notes,
             target: pending?.target ?? null,
             draft,
+            hasPictures: stages.some((stage) => stage.components.some((component) => component.kind === "picture")),
+            isAnsweredOnly: isAnsweredOnly(questions, notes),
             fieldRef,
+            onDictate: voice.onDictate ?? null,
             onDraftChange: (next) => setReview((current) => ({ ...current, draft: next })),
             onAdd: () =>
               setReview((current) =>
@@ -227,10 +257,12 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
                     }
                   : current,
               ),
-            onDictate: voice.onDictate,
             dictationPhase: voice.phase,
             dictationLine: <DictationLine voice={voice} />,
-            onFocus: setFocusedId,
+            onFocus: (id) => {
+              setFocusedId(id);
+              if (id !== null) show(id);
+            },
             onShow: show,
             onEdit: (id, text) => changeNotes((current) => current.map((note) => (note.id === id ? { ...note, text } : note))),
             onRemove: (id) => {

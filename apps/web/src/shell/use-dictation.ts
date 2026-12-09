@@ -18,7 +18,7 @@ function focusedTileId(): string | null {
   return document.activeElement?.closest<HTMLElement>("[data-tile-id]")?.dataset.tileId ?? null;
 }
 
-const isInTerminal = () => document.activeElement?.closest(".xterm") != null;
+const isInKeySurface = () => document.activeElement?.closest('.xterm, [role="application"]') != null;
 
 export function useDictation(api: WorkspaceClient) {
   const composers = useRef(new Map<string, DictationComposer>());
@@ -115,7 +115,7 @@ export function useDictation(api: WorkspaceClient) {
         stop();
         return;
       }
-      if (isInTerminal()) return;
+      if (isInKeySurface()) return;
       event.preventDefault();
       event.stopPropagation();
       if (meaning.action !== "start") return;

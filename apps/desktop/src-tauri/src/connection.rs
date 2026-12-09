@@ -1,4 +1,4 @@
-//! Native shell trust boundary. No credentials in URLs, logs or WebView IPC.
+//! Native shell trust boundary. No lasting credential in URLs, logs or WebView IPC.
 use std::{
     io::Read,
     sync::atomic::{AtomicU64, Ordering},
@@ -93,6 +93,14 @@ fn is_packaged_origin(url: &Url) -> bool {
     url.scheme() == "http" && url.host_str() == Some("goblins.localhost") && url.port().is_none()
 }
 
+pub fn launched(mut home: Url, code: &str) -> Option<Url> {
+    if code.len() != 64 || !code.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    home.set_fragment(Some(&format!("launch={code}")));
+    Some(home)
+}
+
 pub fn allowed_navigation(url: &Url, connected: Option<&Url>) -> bool {
     if !url.username().is_empty() || url.password().is_some() {
         return false;
@@ -145,6 +153,53 @@ mod tests {
         }
         assert!(!allowed_navigation(&home, None));
         assert!(allowed_navigation(&offline(), None));
+    }
+
+    fn code() -> String {
+        "0123456789abcdef".repeat(4)
+    }
+
+    #[test]
+    fn the_home_address_carries_a_well_formed_launch_code() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+
+        let address = launched(home.clone(), &code()).unwrap();
+
+        assert_eq!(
+            address.as_str(),
+            format!("http://127.0.0.1:4729/#launch={}", code())
+        );
+        assert_eq!(address.origin(), home.origin());
+        assert_eq!(address.query(), None);
+    }
+
+    #[test]
+    fn a_launch_code_does_not_widen_the_navigation_allow_list() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        let address = launched(home.clone(), &code()).unwrap();
+        let elsewhere = launched(Url::parse("http://127.0.0.1:4730/").unwrap(), &code()).unwrap();
+
+        for url in [
+            home.clone(),
+            home.join("v2/health").unwrap(),
+            address.clone(),
+            elsewhere,
+            Url::parse("http://127.0.0.1:4730/").unwrap(),
+            Url::parse("http://localhost:4729/").unwrap(),
+            Url::parse("https://127.0.0.1:4729/").unwrap(),
+            Url::parse("https://example.com/").unwrap(),
+            Url::parse("http://name@127.0.0.1:4729/").unwrap(),
+            Url::parse("http://127.0.0.1.example.com:4729/").unwrap(),
+            offline(),
+        ] {
+            assert_eq!(
+                allowed_navigation(&url, Some(&address)),
+                allowed_navigation(&url, Some(&home)),
+                "{url}"
+            );
+        }
+        assert!(allowed_navigation(&address, Some(&home)));
+        assert!(!allowed_navigation(&address, None));
     }
 
     #[test]

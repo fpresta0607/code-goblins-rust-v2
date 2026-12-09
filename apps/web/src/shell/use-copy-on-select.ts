@@ -4,7 +4,7 @@ import { textToCopy, type SelectionPress } from "../copy-selection";
 export type CopiedPoint = { x: number; y: number };
 export type CopiedNotice = CopiedPoint & { id: number };
 
-const NOT_COPIED_FROM = "input, textarea, select, [contenteditable], .xterm, [data-tile-id] > header";
+const NOT_COPIED_FROM = 'input, textarea, select, [contenteditable], canvas, [role="application"], .xterm, [data-tile-id] > header';
 
 const isCopiedFrom = (target: EventTarget | null) => target instanceof Element && target.closest(NOT_COPIED_FROM) === null;
 

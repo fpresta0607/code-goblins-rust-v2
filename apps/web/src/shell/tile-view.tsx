@@ -1,3 +1,4 @@
+import { BrowserTile } from "./browser-tile";
 import { CommandCenterTile } from "./command-center-tile";
 import { ConnectionsTile } from "./connections-tile";
 import { FilesTile } from "./files-tile";
@@ -31,6 +32,8 @@ export function TileView({ tile }: { tile: Tile }) {
       return <TerminalTile key={content.sessionId} tileId={tile.id} sessionId={content.sessionId} />;
     case "connections":
       return <ConnectionsTile tileId={tile.id} connectorId={content.connectorId} />;
+    case "browser":
+      return <BrowserTile key={content.projectId} tileId={tile.id} projectId={content.projectId} />;
     case "files":
       return <FilesTile key={content.projectId} tileId={tile.id} projectId={content.projectId} path={content.path} />;
     case "git":

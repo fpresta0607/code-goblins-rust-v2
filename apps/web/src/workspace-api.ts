@@ -133,6 +133,7 @@ export interface PortfolioSpec {
   deadline_ms?: number;
   repeat?: { runs: number; interval_seconds: number };
   nodes: { id: string; priority?: number; depends_on?: string[]; task: Omit<TaskRequest, "id"> }[];
+  questions?: unknown;
 }
 const proposalAnswerFields = {
   state: z.enum(["pending", "approved", "declined", "revising"]),

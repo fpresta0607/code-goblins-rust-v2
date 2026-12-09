@@ -55,3 +55,9 @@ The 36 local SVGs under `src/design-system/art/providers/` were restored unmodif
 Most originate from Simple Icons 16.32.0 (CC0 1.0). The OpenRouter mark is the glyph OpenRouter publishes on openrouter.ai, taken on December 8, 2026, replacing the Simple Icons drawing; it is OpenRouter's trademark and is used only to identify the service. Context7: derived from Upstash's MIT-licensed icon, copyright (c) 2021 Upstash, Inc. (see accompanying license). PrecisionDocs: original project-drawn mark. Runpod: official brand kit (https://www.runpod.io/brandkit). All remain their owners' trademarks, used only for identification, not endorsement, authentication, availability or a claim that an integration is enabled. Local selection uses known provider identifiers; unknown integrations get a neutral initial. The art catalog records source, fonts, roles and pack selection.
 
 Original Goblins is the default pack. Pixel Workshop is an optional built-in presentation pack selected in Settings. Neither art pack changes agent identity, authorization or execution.
+
+## Browser tile fixture
+
+`src/gallery/sample-page.jpg` is an 800x500 JPEG of a made-up Atlas sign-in page, rendered for this repository from inline HTML with the Playwright Chromium the tests already use.
+The gallery paints it as the page in the Browser tile's states, and `tests/fixture-controller.mjs` sends it as the fixture's frames.
+It is covered by the repository's license and holds no third-party artwork.

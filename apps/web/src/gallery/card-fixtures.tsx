@@ -1,6 +1,6 @@
 import type { DecisionLine } from "../ui/cards/decision-row";
 import type { CardFact } from "../ui/cards/fact-list";
-import type { PlanNote } from "../plan-notes";
+import type { PlanNote, PlanQuestion } from "../plan-notes";
 import type { ReportLine } from "../ui/cards/report-row";
 import type { ProposalStage } from "../ui/cards/plan-proposal";
 import type { QuestionNote, QuestionOption } from "../ui/cards/question-card";
@@ -116,7 +116,19 @@ export const PLAN_NOTES: readonly PlanNote[] = [
   },
   { id: 2, anchor: { kind: "part", component_id: "stages", part_id: "banner" }, target: "Show the retry banner", text: "Hold this until the retries pass review." },
   { id: 3, anchor: { kind: "point", component_id: "banner:1", x: 0.8, y: 0.25 }, target: `${PICTURE_TITLE}, top right`, text: "Put the banner here, beside the greeting." },
+  { id: 4, anchor: { kind: "question", question_id: "attempts", option_id: "two" }, target: "How many retries?", text: "Two" },
 ];
+
+export const PLAN_QUESTION: PlanQuestion = {
+  id: "attempts",
+  question: "How many retries?",
+  options: [
+    { id: "two", label: "Two" },
+    { id: "three", label: "Three" },
+  ],
+  recommended: "three",
+  node_id: "charge",
+};
 
 export const PROPOSAL_STAGE_ROWS: readonly (readonly ProposalStage[])[] = [
   [{ id: "research", persona: "researcher", title: "Research", goblinName: "Wren", harness: "gemini", model: "Gemini 3 Pro", skillCount: 0, connectorCount: 2 }],

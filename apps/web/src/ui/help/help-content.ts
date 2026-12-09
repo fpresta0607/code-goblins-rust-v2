@@ -81,4 +81,15 @@ export const HELP_KEYS: readonly HelpKey[] = [
   { keys: ["Up"], label: "Earlier messages" },
   { keys: ["@"], label: "Mention goblins or files" },
   { keys: ["Ctrl", "Shift", "Space"], label: "Hold to dictate" },
+  { keys: ["F8"], label: "Leave a page you drive" },
 ];
+
+export const PLAN_REVIEW = {
+  intro: (proposer: string) => `The ${proposer} gets them all at once when you send`,
+  howToMark: "Select words, a stage or a spot on a picture",
+  howToMarkWithoutPictures: "Select words or a stage",
+  approve: (proposer: string) => `The ${proposer} starts the plan as written`,
+  decline: (proposer: string) => `The ${proposer} drops the plan`,
+  send: (proposer: string) => `The ${proposer} revises the plan and proposes it again`,
+  answeredOnly: (proposer: string) => `Every question has an answer. Send them so the ${proposer} can revise the plan with them`,
+} as const;

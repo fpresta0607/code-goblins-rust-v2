@@ -83,6 +83,17 @@ print(int(value["active_jobs"]), int(value["queued_jobs"]))' 2>/dev/null); then
   fi
 }
 
+open_home() {
+  locate
+  [ "$engine" = found ] || fail "the engine is not running"
+  home=$(timeout 10 "$binary" --state-dir "$state" open --print 2>/dev/null </dev/null) ||
+    fail "the engine gave no launch code"
+  case "$home" in
+    "http://$address/#launch="*) echo "code=${home#*#launch=}" ;;
+    *) fail "the engine gave no launch code" ;;
+  esac
+}
+
 # The installer scripts come from the signed Windows installer, never from the
 # archive they verify. A version folder is never overwritten.
 install_engine() {
@@ -179,6 +190,7 @@ main() {
   case "$ACTION" in
     probe) probe ;;
     status) status ;;
+    open) open_home ;;
     install) install_engine ;;
     herdr) place_herdr ;;
     rollback) rollback ;;
