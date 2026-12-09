@@ -1094,6 +1094,71 @@ Steps for the web, one each after engine step 2: the schemas, client and fixture
 Only a live call proves: that the default model honours a strict JSON schema, that the System One endpoint still answers in its shape, real latency and cost and whether replies report usage, whether the public catalog lists the owner's model with a price, how refusals for a bad key, no credit and a rate limit map to reason codes, and agreement on the eleven classes against his own work.
 For the owner, with the recommendation that is being built as the default: his own model if `score` shows it within the ceiling, else the cheapest open-weight model under it; the lane may go down as in V1, within the guard above; briefs are sent for no project until he grants it; 200 calls in any 24 hours; and the CEO switches it on or off only by quoting him.
 
+## Design for the phone
+
+Made from the code at `4d46f70` on December 9 by a read-only audit and design pass for gates H01 to H04, which the owner moved into 2.0 that day; none of it is built, and the choices at the end are his.
+It rests on these facts.
+The phone does not get the shell: `crates/goblinsd/src/mobile.rs` 57 to 128 serves its own small page (`mobile_assets`, a 269 line script) and eleven `/api/*` routes, never `ui_dist` and never a `/v2` route.
+The listener starts only from the flags `serve --mobile-listen --mobile-origin` (`main.rs` 66 to 71, `control.rs` 542 to 560), and the desktop app passes neither (`engine_unix.rs` 150 to 163), so under the app pairing answers "mobile gateway is not configured" (`api.rs` 717 to 721).
+A pairing code and a device token are each 64 hex characters, a code lasts ten minutes and works once, a token thirty days, and only hashes are stored (`goblins-core/src/mobile.rs` 29 to 31, 69 to 80, 167 to 196).
+The cookie is `__Host-goblins-mobile` with Secure, HttpOnly and SameSite Strict, every request reads the device row again so a revoked device fails its next request, and there is no rate limit and no last-seen time.
+The owner session and the phone are separate: the phone never sees the owner token and the owner listener never accepts the phone's cookie; issuing a code needs the owner token and is refused while Away.
+The pairing screen exists only in the old workspace, and the shell's Settings has no phone row.
+Notifications are the browser's, only while the page is open; there is no push, no VAPID key and no subscription anywhere.
+The Browser tile has no engine side yet, which gate E07 covers.
+A repeated answer already does nothing and a different one is refused (`questions.rs` 156 to 163, `harness/service.rs` 1121 to 1134), and nothing records which client decided.
+The three remote mobile branches are ancestors of the integration branch, so nothing of theirs is outstanding.
+The phone workflow's path filter leaves out `apps/web/src`, and `docs/portfolio-and-mobile.md` lines 141, 153 and 155 are stale.
+Today a phone can see questions and task titles for granted projects, answer questions and, if granted, hold a text conversation with the CEO; it cannot see a goblin's stream, a terminal, the browser, files or diffs, answer a permission or a plan, or be notified.
+
+Decisions, each for the owner to overrule.
+The phone listener serves the same built shell and the same `/v2` handlers behind device authentication, and the old page and `/api/*` are deleted, so there is one client to test and the gates' features are the shell's.
+A device is the owner's phone with the owner's reach minus a deny list, classified route by route, and the per-project and CEO grants retire, because the shell has no per-project filtering.
+The listener's settings live in state and the engine starts it on a fixed loopback port, because the app passes no flags and Tailscale Serve needs a stable port.
+Private Tailscale access means: both listeners bind only to 127.0.0.1; the phone reaches the engine only through Tailscale Serve inside the tailnet and never Funnel; the certificate is Tailscale's for the machine's tailnet name; the engine runs no Tailscale command and the desktop shell runs only the two status commands, which read; and Settings shows the `tailscale serve` command for the owner to run himself.
+The credential is split: an HttpOnly cookie `__Host-goblins-device` and a key in the header `X-Goblins-Device` kept in IndexedDB, both hashed by the engine, because a cookie ignores the port and an agent's preview server on another port would receive it.
+A pairing code is 12 Crockford base32 characters shown as text and as a QR picture of the address with the code in its fragment, lasts ten minutes and is void after five wrong tries, because on iOS a camera scan opens Safari and not the installed app, so the code must be typeable.
+Push goes from the engine straight to the browser vendor's push service with VAPID and the standard payload encryption built on `aws-lc-rs`, already a dependency; the payload holds a card id, its kind and a count and never text, endpoints are limited to an allowlist of push hosts, and where push is unavailable the count shows when the app opens.
+Each card is pushed once after a 30 second grace and never while Away is on or unreadable.
+Revoking a device ends its sockets, streams, terminal tickets and push subscription in the same call, and every decision records `decided_by`.
+
+Steps, each mergeable alone, tests first.
+
+1. Engine, phone settings and a self-started listener that still serves the old page: `goblins-core/src/phone.rs`, `control.rs`, `api.rs`, `main.rs` with the flags kept as an override.
+   Tests in `goblinsd/tests/phone_api.rs`: `the_phone_listener_starts_from_saved_settings_after_a_restart`, `setup_refuses_a_non_https_origin_or_a_non_loopback_address`, `an_unpaired_phone_reaches_only_health_pairing_and_assets`.
+2. Engine, pairing version 2: a second migration in `goblins-core/src/mobile.rs` (kind, failures, last seen, key hash, push columns), the QR picture, the new routes.
+   Tests: `a_code_works_once_within_ten_minutes`, `five_wrong_codes_void_the_code_and_a_new_one_works`, `a_paired_device_never_counts_against_the_unpaired_limit`, `the_cookie_alone_or_the_key_alone_is_refused`, `pairing_codes_are_sixty_bits_of_crockford_base32`.
+3. Engine, what the phone may reach: `goblinsd/src/phone.rs` mounts the shared handlers through one table of allowed and denied routes, the terminal socket checks the phone origin, one cancellation handle per device, and `decided_by` on questions, permissions, approvals and proposals.
+   Tests: `every_owner_route_is_classified_for_the_phone`, `the_phone_cannot_reach_keys_environment_secret_store_agents_setup_workers_or_pairing`, `revoking_a_device_closes_its_terminal_and_stream_within_a_second`, `a_phone_answer_and_a_different_desktop_answer_record_once`, `a_repeated_answer_after_a_lost_reply_wakes_the_ceo_once`, `no_phone_response_carries_the_owner_token`.
+4. Web, desktop side: a Phone row in Settings opening `shell/phone-tile.tsx` with the address, the QR and code, the devices with last seen, and Revoke.
+   Tests: `shell/phone-model.test.ts` and `tests/phone-settings.browser.mjs`.
+5. Web, phone side: `owner-session.ts` returns a device session when `GET /v2/device` answers, `client.ts` sends the device key, a pairing screen, Settings hides denied rows, the listener serves `ui_dist`, and the old page, `/api/*` and the old pairing pane are deleted.
+   Tests: device cases in `owner-session.test.ts` and `tests/phone.browser.mjs` in place of the old phone suite, with the real engine behind a TLS proxy and WebKit phone emulation: pairing by fragment, the Command Center pager and advance after an answer, a different answer from a desktop context refused, terminal echo, a goblin's stream, a revoke ending the session within a second, and reconnect after the proxy restarts; the workflow's path filter gains `apps/web/**`.
+6. Push: `goblins-core/src/push.rs`, an engine-side card list with the web's ids and a `push_sent_v1` table, `/v2/device/push`, and push handlers in the service worker.
+   Tests: `the_payload_matches_the_rfc_8291_vector`, `the_vapid_token_verifies`, `an_endpoint_outside_the_push_services_is_refused`, `a_card_is_pushed_once_after_the_grace_and_never_while_away`, and a browser suite in Chromium that delivers through the developer tools' push call.
+7. Desktop shell: a read-only Tailscale status reader in `apps/desktop/src-tauri/src/tailscale.rs`.
+   Tests: `only_status_subcommands_are_run`, `a_funnel_on_the_phone_port_reads_refused`, `a_missing_cli_reads_not_installed`.
+8. Documents: `docs/portfolio-and-mobile.md` lines 128 to 159, the README where it describes the phone, and `docs/capabilities.md`.
+
+Shapes.
+On the owner listener with the owner token: `GET /v2/phone` answering `{listener: {port, origin | null, running}, devices: [Device], push: {enabled}}`; `POST /v2/phone/setup {origin, port}`; `POST /v2/phone/pairing {label}` answering `{pairing: {id, code, expires_at_ms, address, qr_svg}}`; `POST /v2/phone/devices/{id}/revoke`; and `Device` is `{id, label, kind: "owner_phone", created_at_ms, expires_at_ms, idle_expires_at_ms, last_seen_at_ms, status: pending | paired | revoked | expired, push}`.
+On the phone listener, with Host and Origin pinned and no forwarded header trusted: `GET /v2/health`, the shell's files, `POST /v2/device/pair {code}` setting the cookie and answering `{device, key}`, `GET /v2/device`, `POST /v2/device/forget`, `GET /v2/device/push-key`, `POST /v2/device/push {endpoint, keys}`, `POST /v2/device/push/remove`, `GET /v2/device/notice/{card_id}` answering `{title, kind}`, and every other `/v2` route allowed or denied by the table.
+Denied to a phone: keys, environment writes, the secret store, tool stores, agent install, update and sign-in, setup, the launch code, pairing itself, workers, task cleanup, worktree removal, clearing an index and applying updates.
+The push payload, encrypted, is `{card, kind, count}`, and `decided_by` is `{client: "desktop"}` or `{client: "phone", device_id}`.
+
+Security.
+The phone listener can be reached by any node on the tailnet, by agents on the same machine and by whoever holds the phone.
+Behind Tailscale every request arrives from 127.0.0.1, so limits are global and not per address: five wrong tries void a code, twenty failed pairings in ten minutes void every pending code until the desktop issues a new one, unauthenticated requests are limited to sixty a minute, and a valid device and the desktop's own issuing are never limited, so the owner cannot be locked out.
+A stolen phone, until revoked, can do what the table allows, which with terminal typing is a shell as the owner; it is bounded by a seven day idle and thirty day absolute expiry, a desktop notice on every pairing, last seen, `decided_by`, immediate revocation and lock-screen notices without text.
+Turning on Tailscale's certificates puts the machine's and the tailnet's names into public certificate logs.
+Not established: how Tailscale marks a Funnel request to the backend, whether a sandboxed agent can reach the Tailscale socket (the sandbox must not bind it), and whether a cookie set in Safari carries into the installed app on iOS.
+
+Only a real phone proves: Safari trusting the certificate on a cellular connection, storage in the installed app, the push prompt, delivery and tap, reconnect after the app was suspended, and typing in a terminal with the on-screen keyboard.
+The owner's script, after he has installed and signed in to Tailscale on both devices himself: run the shown `tailscale serve` command; on cellular open the address, add it to the home screen and type the code; send the CEO a message, open a goblin's stream and type in a terminal; page through cards, open a diff and approve; turn on notifications, lock the phone and raise a card, then again while Away; answer on the phone and try a different answer at the desk, then two minutes of airplane mode; and revoke the phone while its terminal is open.
+Each step leaves a picture or a recording and a record in the engine, and each gate's evidence line names the phone, its system version and the Tailscale versions.
+
+For the owner, with the recommendation: Tailscale required for the gates, with his own proxy left as a documented unassisted way; the phone as the owner's phone and not per-project grants; no text in a push; terminal typing and approvals allowed from the phone, with a biometric check left for 2.1; seven days idle and thirty absolute; the `tailscale serve` command shown and never run for him; the QR crate in the lock file; a thirty second grace before a card buzzes the phone; recordings kept out of the public repository; and renaming the machine before certificates are turned on.
+
 ## How to work here without losing time
 
 - On December 8 the scan before a push found a made-up signed token and a cloud access key id in a redaction test, in commit `817adb6` of the agent install branch, before anything was published.
