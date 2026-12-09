@@ -442,7 +442,6 @@ async function assertToolsContent(page, label) {
   assert.equal(await gitState("commit").getByRole("button", { name: "Commit", exact: true }).isDisabled(), true, `${label}: nothing commits before a message is written`);
 }
 
-/** The CEO's choice, what a quest changed and the overlaps the owner decides, in every state. */
 async function assertOverlapContent(page, label) {
   const quests = page.locator(QUESTS_SECTION);
   const state = (name) => quests.getByRole("group", { name: `Quests: ${name}`, exact: true });
