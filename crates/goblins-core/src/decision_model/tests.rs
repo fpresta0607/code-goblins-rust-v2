@@ -525,3 +525,342 @@ async fn the_settings_reply_parses_against_the_web_fixture() {
     shape::assert_fits(&settings, &shape::fixture("decision-model.json"));
     shape::assert_fits(&decisions, &shape::fixture("decision-model-decisions.json"));
 }
+
+async fn insert_unfinished(store: &StateStore, item: &str, brief: &str) {
+    let (item, sent) = (item.to_owned(), digest(&task_ask(brief)));
+    store
+        .call(move |db, clock| {
+            db.execute(
+                "INSERT INTO decision_calls_v1(use,item,project_id,input_sha256,provider_id,model_id,started_at_ms,outcome,reason_code)
+                 VALUES('kind',?1,'atlas',?2,'p','cheap',?3,'uncertain','previous_call_uncertain')",
+                params![item, sent, clock.now_ms()],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+async fn with_cap(fixture: &Fixture, cap: u32) {
+    let settings = fixture.service.settings().await.unwrap();
+    fixture
+        .service
+        .change(
+            SettingsChange {
+                revision: settings.revision,
+                enabled: true,
+                provider_id: settings.provider_id,
+                model_id: settings.model_id,
+                daily_cap: cap,
+                confidence_floor: settings.confidence_floor,
+                uses: settings.uses,
+                lane_may_go_down: settings.lane_may_go_down,
+            },
+            ChangedBy::Owner,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn reservations_survive_reopen_and_do_not_repeat_uncertain_calls() {
+    let server = StandIn::start(vec![chat_answer("build", 0.9), chat_answer("build", 0.9)]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(1)).await;
+    fixture.turn_on(None).await;
+    with_cap(&fixture, 2).await;
+    let brief = "Add a settings page.";
+    insert_unfinished(&fixture.store, "first", brief).await;
+
+    let restarted = fixture.reopen(&server.address).await;
+    let again = restarted.ask_kind("first", "atlas", brief).await.unwrap();
+    let second = restarted.ask_kind("second", "atlas", brief).await.unwrap();
+    let third = restarted.ask_kind("third", "atlas", brief).await.unwrap();
+    let rebound = restarted.ask_kind("first", "atlas", "Other words.").await;
+
+    assert_eq!(again.class, None);
+    assert_eq!(
+        fixture.reason_of(&restarted, "first").await,
+        ReasonCode::PreviousCallUncertain
+    );
+    assert_eq!(second.class, Some(TaskClass::Build));
+    assert_eq!(third.class, None);
+    assert_eq!(
+        fixture.reason_of(&restarted, "third").await,
+        ReasonCode::OverCap
+    );
+    assert!(rebound.is_err());
+    assert_eq!(server.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn an_unfinished_call_is_uncertain_at_open_and_counted() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    fixture.turn_on(None).await;
+    insert_unfinished(&fixture.store, "crashed", "Add a page.").await;
+
+    let reopened = fixture.reopen("https://p.example.test/v1").await;
+    let window = reopened.view().await.unwrap().window;
+    let decision = reopened
+        .decision(Use::Kind, "crashed")
+        .await
+        .unwrap()
+        .unwrap();
+    let finished: Option<i64> = fixture
+        .store
+        .call(|db, _| {
+            Ok(db.query_row(
+                "SELECT finished_at_ms FROM decision_calls_v1 WHERE item='crashed'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+
+    assert!(finished.is_some());
+    assert_eq!((window.calls, window.uncertain), (1, 1));
+    assert_eq!(decision.outcome, Outcome::Uncertain);
+    assert_eq!(decision.reason, ReasonCode::PreviousCallUncertain);
+}
+
+#[tokio::test]
+async fn a_reply_without_usage_counts_its_worst_case() {
+    let without_usage = Answer::json(json!({
+        "choices": [{"message": {"content": json!({"value": "build", "certainty": 0.9}).to_string()}}]
+    }));
+    let server = StandIn::start(vec![chat_answer("build", 0.9), without_usage]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(1)).await;
+    fixture.turn_on(None).await;
+
+    fixture
+        .service
+        .ask_kind("reported", "atlas", "Add a page.")
+        .await
+        .unwrap();
+    fixture
+        .service
+        .ask_kind("unreported", "atlas", "Add a page.")
+        .await
+        .unwrap();
+    let reported = fixture
+        .service
+        .decision(Use::Kind, "reported")
+        .await
+        .unwrap()
+        .unwrap();
+    let unreported = fixture
+        .service
+        .decision(Use::Kind, "unreported")
+        .await
+        .unwrap()
+        .unwrap();
+    let window = fixture.service.view().await.unwrap().window;
+
+    let body_bytes = server.seen()[1].body.to_string().len() as f64;
+    let worst_micros = (body_bytes * 0.1 + wire::MAX_OUTPUT_TOKENS as f64 * 0.3).ceil();
+    assert_eq!(reported.cost_source, Some(CostSource::ReportedTokens));
+    assert_eq!(reported.cost, Some(13.0 / 1_000_000.0));
+    assert_eq!(unreported.cost_source, Some(CostSource::WorstCase));
+    assert_eq!(unreported.cost, Some(worst_micros / 1_000_000.0));
+    assert_eq!(window.spent, Some((13.0 + worst_micros) / 1_000_000.0));
+}
+
+#[tokio::test]
+async fn an_ask_holding_a_stored_secret_is_not_sent() {
+    let server = StandIn::start(vec![chat_answer("build", 0.9)]).await;
+    let fixture = fixture(&server.address).await;
+    let key = test_key(1);
+    let variable = test_key(9);
+    fixture.save_key("p", &key).await;
+    fixture
+        .secrets
+        .write(
+            &SecretAddress::variable("all", "SERVICE_PASSWORD"),
+            &SecretValue::new(variable.clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+    fixture
+        .store
+        .call(|db, _| {
+            db.execute(
+                "INSERT INTO environment_variables(scope,name,is_secret,value,agent_ids,updated_at_ms) VALUES('all','SERVICE_PASSWORD',1,NULL,'[]',0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    fixture.turn_on(None).await;
+
+    fixture
+        .service
+        .ask_kind(
+            "key",
+            "atlas",
+            &format!("Fix the client; it sends {key} twice."),
+        )
+        .await
+        .unwrap();
+    fixture
+        .service
+        .ask_kind(
+            "variable",
+            "atlas",
+            &format!("Fix sign in with {variable}."),
+        )
+        .await
+        .unwrap();
+    fixture
+        .service
+        .ask_kind("clean", "atlas", "Fix sign in.")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.reason_of(&fixture.service, "key").await,
+        ReasonCode::AskHeldSecret
+    );
+    assert_eq!(
+        fixture.reason_of(&fixture.service, "variable").await,
+        ReasonCode::AskHeldSecret
+    );
+    assert_eq!(server.seen().len(), 1);
+    assert!(!server.seen()[0].raw.contains(&variable));
+}
+
+#[tokio::test]
+async fn one_notice_per_failure_run() {
+    let server = StandIn::start(vec![
+        Answer::status(500),
+        Answer::status(502),
+        chat_answer("build", 0.9),
+        Answer::status(429),
+        Answer::status(402),
+    ])
+    .await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(1)).await;
+    fixture.turn_on(None).await;
+
+    for task in ["one", "two", "three", "four", "five"] {
+        fixture
+            .service
+            .ask_kind(task, "atlas", "Add a page.")
+            .await
+            .unwrap();
+    }
+    let notices: Vec<String> = fixture
+        .store
+        .call(|db, _| {
+            Ok(db
+                .prepare("SELECT reason_code FROM decision_notices_v1 ORDER BY seq")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap();
+    let view = fixture.service.view().await.unwrap();
+
+    assert_eq!(notices, ["http_error", "rate_limited"]);
+    assert_eq!(view.state, ModelState::Failing);
+    assert_eq!(view.last_failure.unwrap().reason, ReasonCode::RateLimited);
+    assert_eq!(
+        fixture.reason_of(&fixture.service, "five").await,
+        ReasonCode::NoCredit
+    );
+}
+
+#[tokio::test]
+async fn the_key_is_absent_from_record_and_body() {
+    let server = StandIn::start(vec![chat_answer("debug", 0.9), Answer::status(401)]).await;
+    let fixture = fixture(&server.address).await;
+    let key = test_key(6);
+    fixture.save_key("p", &key).await;
+    fixture.turn_on(None).await;
+
+    fixture
+        .service
+        .ask_kind("one", "atlas", "Fix the crash.")
+        .await
+        .unwrap();
+    fixture
+        .service
+        .ask_kind("two", "atlas", "Fix the other crash.")
+        .await
+        .unwrap();
+    let stored: Vec<String> = fixture
+        .store
+        .call(|db, _| {
+            let mut text = Vec::new();
+            for table in [
+                "decision_settings_v1",
+                "decision_disclosure_v1",
+                "decision_calls_v1",
+                "decision_notices_v1",
+            ] {
+                let mut statement = db.prepare(&format!("SELECT * FROM {table}"))?;
+                let columns = statement.column_count();
+                let mut rows = statement.query([])?;
+                while let Some(row) = rows.next()? {
+                    for column in 0..columns {
+                        text.push(match row.get_ref(column)? {
+                            rusqlite::types::ValueRef::Text(bytes)
+                            | rusqlite::types::ValueRef::Blob(bytes) => {
+                                String::from_utf8_lossy(bytes).into_owned()
+                            }
+                            other => format!("{other:?}"),
+                        });
+                    }
+                }
+            }
+            Ok(text)
+        })
+        .await
+        .unwrap();
+    let replies = json!({
+        "view": fixture.service.view().await.unwrap(),
+        "decisions": fixture.service.decisions(20).await.unwrap(),
+    })
+    .to_string();
+
+    assert_eq!(
+        fixture.reason_of(&fixture.service, "two").await,
+        ReasonCode::KeyRejected
+    );
+    assert!(stored.iter().all(|value| !value.contains(&key)));
+    assert!(!replies.contains(&key));
+    for seen in server.seen() {
+        assert!(!seen.body.to_string().contains(&key));
+        assert_eq!(seen.raw.matches(key.as_str()).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_redirect_is_not_followed() {
+    let target = StandIn::start(vec![chat_answer("build", 0.9)]).await;
+    let mut redirect = Answer::status(307);
+    redirect
+        .headers
+        .push(("Location", format!("{}/chat/completions", target.address)));
+    let server = StandIn::start(vec![redirect]).await;
+    let fixture = fixture(&server.address).await;
+    fixture.save_key("p", &test_key(1)).await;
+    fixture.turn_on(None).await;
+
+    let answer = fixture
+        .service
+        .ask_kind("moved", "atlas", "Add a page.")
+        .await
+        .unwrap();
+
+    assert_eq!(answer.class, None);
+    assert_eq!(
+        fixture.reason_of(&fixture.service, "moved").await,
+        ReasonCode::HttpError
+    );
+    assert_eq!(server.seen().len(), 1);
+    assert!(target.seen().is_empty());
+}
