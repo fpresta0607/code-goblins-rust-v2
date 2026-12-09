@@ -45,6 +45,7 @@ const COMMIT_FIELDS: usize = 4;
 const MAX_COMMIT_FIELD_BYTES: usize = 1024;
 const MAX_HISTORY_READ: usize = 16 * 1024 * 1024;
 const FILE_CHANGED: &str = "the file changed since it was read; read it again";
+pub(crate) const STAGED_PREFIX: &str = ".goblins-save-";
 const REPOSITORY_FILES: &str =
     "the path reaches the repository's .git entry or Git folder, which a save never edits";
 
@@ -378,6 +379,7 @@ fn replace_inside_without_links(
     root: &Path,
     relative: &str,
     protected: &[Identity],
+    staged: &str,
     expected_sha256: &str,
     content: &[u8],
 ) -> Result<()> {
@@ -389,7 +391,6 @@ fn replace_inside_without_links(
         return Err(StateError::Conflict(FILE_CHANGED.into()).into());
     }
     let permissions = target.metadata()?.permissions();
-    let staged = format!(".goblins-save-{}", uuid::Uuid::new_v4().simple());
     let mut options = cap_std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -399,7 +400,7 @@ fn replace_inside_without_links(
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    let mut file = directory.open_with(&staged, &options)?.into_std();
+    let mut file = directory.open_with(staged, &options)?.into_std();
     let replaced = (|| -> Result<()> {
         file.write_all(content)?;
         file.set_permissions(permissions)?;
@@ -407,11 +408,11 @@ fn replace_inside_without_links(
         if editable_digest(&directory, name, relative)? != expected_sha256 {
             return Err(StateError::Conflict(FILE_CHANGED.into()).into());
         }
-        directory.rename(&staged, &directory, name)?;
+        directory.rename(staged, &directory, name)?;
         Ok(())
     })();
     if replaced.is_err() {
-        let _ = directory.remove_file(&staged);
+        let _ = directory.remove_file(staged);
     }
     replaced?;
     directory.try_clone()?.into_std_file().sync_all()?;
@@ -978,14 +979,16 @@ impl ProjectService {
         &self,
         id: &str,
         relative: &str,
+        staged: &str,
         expected_sha256: &str,
         content: &str,
     ) -> Result<()> {
         let project = self.get(id).await?;
         validate_editable(relative)?;
         let git_folders = self.git_folders(&project.cwd).await?;
-        let (relative, expected_sha256, content) = (
+        let (relative, staged, expected_sha256, content) = (
             relative.to_owned(),
+            staged.to_owned(),
             expected_sha256.to_owned(),
             content.to_owned(),
         );
@@ -995,9 +998,32 @@ impl ProjectService {
                 &project.cwd,
                 &relative,
                 &protected,
+                &staged,
                 &expected_sha256,
                 content.as_bytes(),
             )
+        })
+        .await?
+    }
+
+    pub(crate) async fn remove_staged(&self, id: &str, relative: &str, staged: &str) -> Result<()> {
+        ensure!(
+            staged.strip_prefix(STAGED_PREFIX).is_some_and(|name| {
+                name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+            "{staged} is not the name of a staged save"
+        );
+        let project = self.get(id).await?;
+        validate_editable(relative)?;
+        let (relative, staged) = (relative.to_owned(), staged.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let (directory, _) = parent_without_links(&project.cwd, &relative, &[])?;
+            match directory.symlink_metadata(&staged) {
+                Ok(seen) if seen.is_file() => Ok(directory.remove_file(&staged)?),
+                Ok(_) => bail!("{staged} is not a file a save left"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            }
         })
         .await?
     }

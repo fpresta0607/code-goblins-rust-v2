@@ -72,6 +72,7 @@ struct SavedFile {
     sha256: String,
     state: String,
     error: Option<String>,
+    staged: String,
 }
 
 pub(crate) const SCHEMA: Schema = Schema {
@@ -81,19 +82,38 @@ pub(crate) const SCHEMA: Schema = Schema {
     ],
 };
 
-pub(super) async fn initialize(store: &StateStore) -> Result<()> {
-    store.call(|db,_| {
+pub(super) async fn initialize(store: &StateStore, projects: &ProjectService) -> Result<()> {
+    let pending = store.call(|db,_| {
         let mut statement=db.prepare("SELECT kind,project_id,operation_id,data FROM delivery_operations_v1 WHERE json_extract(data,'$.state')='pending'")?;
-        let values=statement.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
-        drop(statement);
-        for (kind,project,id,text) in values {
-            let mut value:Value=serde_json::from_str(&text)?;
-            value["state"]=Value::String("uncertain".into());
-            value["error"]=Value::String("controller restarted during this operation; inspect its outcome before taking another action".into());
-            db.execute("UPDATE delivery_operations_v1 SET data=?4 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",params![kind,project,id,value.to_string()])?;
-        }
-        Ok(())
+        Ok(statement.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?)
     }).await?;
+    for (kind, project, id, text) in pending {
+        let mut value: Value = serde_json::from_str(&text)?;
+        let mut error = "controller restarted during this operation; inspect its outcome before taking another action".to_owned();
+        if kind == "file" {
+            let saved: SavedFile = serde_json::from_value(value.clone())?;
+            if let Err(failure) = projects
+                .remove_staged(&project, &saved.path, &saved.staged)
+                .await
+            {
+                error = format!(
+                    "{error}; its staged copy {} was not removed: {failure:#}",
+                    saved.staged
+                );
+            }
+        }
+        value["state"] = Value::String("uncertain".into());
+        value["error"] = Value::String(error);
+        store
+            .call(move |db, _| {
+                db.execute(
+                    "UPDATE delivery_operations_v1 SET data=?4 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",
+                    params![kind, project, id, value.to_string()],
+                )?;
+                Ok(())
+            })
+            .await?;
+    }
     Ok(())
 }
 
@@ -308,6 +328,11 @@ impl GateService {
             sha256: hex::encode(Sha256::digest(request.content.as_bytes())),
             state: "pending".into(),
             error: None,
+            staged: format!(
+                "{}{}",
+                crate::projects::STAGED_PREFIX,
+                Uuid::new_v4().simple()
+            ),
         };
         let (key, intent) = (
             (
@@ -346,6 +371,7 @@ impl GateService {
             .replace_file(
                 project_id,
                 &request.path,
+                &saved.staged,
                 &request.expected_sha256,
                 &request.content,
             )

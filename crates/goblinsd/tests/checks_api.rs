@@ -296,6 +296,27 @@ impl Fixture {
             r#"{"rules":[{"id":"todo","name":"TODO lines","kind":"count_down","text":"TODO","counts":{"notes.txt":2}},{"id":"no-banned","name":"No banned text","kind":"forbidden_text","text":"BANNED"}]}"#,
             "lower the TODO count",
         );
+        let fixture = Self::open(root).await;
+        fixture
+            .ok(
+                "POST",
+                "/v2/projects",
+                json!({"id":"project","name":"Project","cwd":project}),
+            )
+            .await;
+        let catalog = fixture.call("GET", "/v2/catalog", None).await.1;
+        let profile = json!({"id":"fixture","label":"Fixture","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","review","mcp_tools"]});
+        fixture
+            .ok(
+                "POST",
+                "/v2/catalog",
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+            )
+            .await;
+        fixture
+    }
+
+    async fn open(root: TempDir) -> Self {
         let service = SessionService::open(
             &root.path().join("state"),
             &peer_executable(),
@@ -332,29 +353,23 @@ impl Fixture {
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
         };
-        let fixture = Self {
+        Self {
             root,
             service,
             application,
             app: router(control),
-        };
-        fixture
-            .ok(
-                "POST",
-                "/v2/projects",
-                json!({"id":"project","name":"Project","cwd":project}),
-            )
-            .await;
-        let catalog = fixture.call("GET", "/v2/catalog", None).await.1;
-        let profile = json!({"id":"fixture","label":"Fixture","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","review","mcp_tools"]});
-        fixture
-            .ok(
-                "POST",
-                "/v2/catalog",
-                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
-            )
-            .await;
-        fixture
+        }
+    }
+
+    async fn restart(self) -> Self {
+        let Self {
+            root,
+            service,
+            application,
+            app,
+        } = self;
+        drop((app, application, service));
+        Self::open(root).await
     }
 
     async fn tick(&self) {
@@ -1290,6 +1305,46 @@ async fn test_file_save_that_stops_part_way_makes_gate_stale() {
         "TODO first\n"
     );
     assert_eq!(f.gate("before-save").await["status"], "stale");
+}
+
+#[tokio::test]
+async fn test_engine_start_removes_the_staged_copy_a_stopped_save_left() {
+    let f = Fixture::new().await;
+    let staged = format!(".goblins-save-{}", "a".repeat(32));
+    let folder = f.project().join("src");
+    let elsewhere = f.root.path().join("elsewhere");
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(folder.join(&staged), "half a save\n").unwrap();
+    fs::write(elsewhere.join(&staged), "not a save\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, f.project().join("linked")).unwrap();
+    let db = rusqlite::Connection::open(f.root.path().join("state/state.sqlite3")).unwrap();
+    for (operation, path) in [("save-1", "src/notes.txt"), ("save-2", "linked/notes.txt")] {
+        db.execute(
+            "INSERT INTO delivery_operations_v1(kind,project_id,operation_id,digest,data) VALUES('file','project',?1,'digest',?2)",
+            rusqlite::params![
+                operation,
+                json!({"path":path,"sha256":"0".repeat(64),"state":"pending","error":null,"staged":staged}).to_string()
+            ],
+        )
+        .unwrap();
+    }
+
+    let _restarted = f.restart().await;
+
+    assert!(!folder.join(&staged).exists());
+    assert_eq!(
+        fs::read_to_string(elsewhere.join(&staged)).unwrap(),
+        "not a save\n"
+    );
+    let states: Vec<String> = db
+        .prepare("SELECT json_extract(data,'$.state') FROM delivery_operations_v1 WHERE kind='file' ORDER BY operation_id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(states, ["uncertain", "uncertain"]);
 }
 
 #[tokio::test]

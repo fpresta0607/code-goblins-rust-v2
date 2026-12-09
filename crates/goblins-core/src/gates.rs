@@ -154,7 +154,7 @@ impl GateService {
             }
             Ok(())
         }).await?;
-        delivery::initialize(&store).await?;
+        delivery::initialize(&store, &projects).await?;
         Ok(Arc::new(Self {
             store,
             sessions,
