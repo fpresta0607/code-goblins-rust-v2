@@ -45,6 +45,26 @@ pub struct Sandbox {
     status: SandboxStatus,
     bwrap: Option<PathBuf>,
     owner_home: PathBuf,
+    session_bus: Option<String>,
+    display: Option<String>,
+    look: fn() -> Seen,
+}
+
+pub(crate) struct Seen {
+    sockets: Option<String>,
+    listeners: String,
+}
+
+const DISPLAY_FILES: &str = "/tmp";
+
+fn look_now() -> Seen {
+    Seen {
+        sockets: std::fs::read_to_string("/proc/net/unix").ok(),
+        listeners: ["/proc/net/tcp", "/proc/net/tcp6"]
+            .into_iter()
+            .filter_map(|table| std::fs::read_to_string(table).ok())
+            .collect(),
+    }
 }
 
 fn platform_refusal(target: &str) -> Option<SandboxStatus> {
@@ -67,22 +87,28 @@ impl Sandbox {
     }
 
     pub async fn start_on(target: &str, bwrap: &Path, owner_home: PathBuf) -> Arc<Self> {
+        Self::start_looking(target, bwrap, owner_home, look_now).await
+    }
+
+    async fn start_looking(
+        target: &str,
+        bwrap: &Path,
+        owner_home: PathBuf,
+        look: fn() -> Seen,
+    ) -> Arc<Self> {
+        let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+        let display = std::env::var("DISPLAY").ok();
         let (status, bwrap) = match platform_refusal(target) {
             Some(refused) => (refused, None),
             None => {
-                let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
-                let display = std::env::var("DISPLAY").ok();
-                let sockets = std::fs::read_to_string("/proc/net/unix");
-                let listeners = ["/proc/net/tcp", "/proc/net/tcp6"]
-                    .into_iter()
-                    .filter_map(|table| std::fs::read_to_string(table).ok())
-                    .collect::<String>();
+                let seen = look();
                 match check(
                     bwrap,
                     session_bus.as_deref(),
                     display.as_deref(),
-                    sockets.as_deref().ok(),
-                    &listeners,
+                    seen.sockets.as_deref(),
+                    &seen.listeners,
+                    Path::new(DISPLAY_FILES),
                 )
                 .await
                 {
@@ -95,6 +121,9 @@ impl Sandbox {
             status,
             bwrap,
             owner_home,
+            session_bus,
+            display,
+            look,
         })
     }
 
@@ -108,7 +137,19 @@ impl Sandbox {
 
     pub(super) fn program(&self) -> Result<PathBuf> {
         match (&self.bwrap, &self.status) {
-            (Some(program), SandboxStatus::Ready) => Ok(program.clone()),
+            (Some(program), SandboxStatus::Ready) => {
+                let seen = (self.look)();
+                if let Err(SandboxStatus::Unavailable { reason, step }) = exposure(
+                    self.session_bus.as_deref(),
+                    self.display.as_deref(),
+                    seen.sockets.as_deref(),
+                    &seen.listeners,
+                    Path::new(DISPLAY_FILES),
+                ) {
+                    return Err(HarnessError::Invalid(format!("{reason}. {step}")));
+                }
+                Ok(program.clone())
+            }
             (_, SandboxStatus::Unavailable { reason, step }) => {
                 Err(HarnessError::Invalid(format!("{reason}. {step}")))
             }
@@ -148,7 +189,17 @@ const X_DISPLAY_PORTS: std::ops::RangeInclusive<u16> = 6000..=6063;
 const LISTENING: &str = "0A";
 const ACCEPTS_CONNECTIONS: u32 = 0x10000;
 
-fn display_is_reachable(display: Option<&str>, sockets: &str, listeners: &str) -> bool {
+fn has_display_files(files: &Path, number: u16) -> bool {
+    files.join(format!(".X{number}-lock")).exists()
+        || files.join(".X11-unix").join(format!("X{number}")).exists()
+}
+
+fn display_is_reachable(
+    display: Option<&str>,
+    sockets: &str,
+    listeners: &str,
+    files: &Path,
+) -> bool {
     display.is_some_and(|display| {
         display
             .rsplit_once(':')
@@ -169,7 +220,11 @@ fn display_is_reachable(display: Option<&str>, sockets: &str, listeners: &str) -
             .next()
             .and_then(|local| local.rsplit_once(':'))
             .and_then(|(_, port)| u16::from_str_radix(port, 16).ok());
-        fields.nth(1) == Some(LISTENING) && port.is_some_and(|port| X_DISPLAY_PORTS.contains(&port))
+        fields.nth(1) == Some(LISTENING)
+            && port.is_some_and(|port| {
+                X_DISPLAY_PORTS.contains(&port)
+                    && has_display_files(files, port - X_DISPLAY_PORTS.start())
+            })
     })
 }
 
@@ -180,13 +235,13 @@ fn only_root_can_replace(program: &Path) -> bool {
     })
 }
 
-async fn check(
-    bwrap: &Path,
+fn exposure(
     session_bus: Option<&str>,
     display: Option<&str>,
     sockets: Option<&str>,
     listeners: &str,
-) -> std::result::Result<PathBuf, SandboxStatus> {
+    files: &Path,
+) -> std::result::Result<(), SandboxStatus> {
     let Some(sockets) = sockets else {
         return Err(unavailable(
             "The engine could not read /proc/net/unix to look for a session bus a sandboxed agent could reach",
@@ -199,12 +254,24 @@ async fn check(
             "Run the session bus on a socket file, as a systemd user session does, then restart Goblins",
         ));
     }
-    if display_is_reachable(display, sockets, listeners) {
+    if display_is_reachable(display, sockets, listeners, files) {
         return Err(unavailable(
             "An X display listens on an abstract socket or a TCP port, where a sandboxed agent could reach it and see or drive your screen",
             "Agents start on a desktop like this one once each sandbox has a network of its own, which Goblins is building; until then they start only where no display listens there, such as WSL on Windows or a machine without a desktop session",
         ));
     }
+    Ok(())
+}
+
+async fn check(
+    bwrap: &Path,
+    session_bus: Option<&str>,
+    display: Option<&str>,
+    sockets: Option<&str>,
+    listeners: &str,
+    files: &Path,
+) -> std::result::Result<PathBuf, SandboxStatus> {
+    exposure(session_bus, display, sockets, listeners, files)?;
     let Ok(program) = executable_path(bwrap, Path::new("/")) else {
         return Err(unavailable(
             "Bubblewrap is not installed, so no agent can run in its sandbox",
@@ -944,7 +1011,15 @@ mod tests {
     #[tokio::test]
     async fn the_start_check_passes_where_the_profile_runs() {
         for session_bus in [None, Some("unix:path=/run/user/1000/bus")] {
-            let found = check(Path::new("bwrap"), session_bus, Some(":0"), Some(""), "").await;
+            let found = check(
+                Path::new("bwrap"),
+                session_bus,
+                Some(":0"),
+                Some(""),
+                "",
+                Path::new(NO_DISPLAY_FILES),
+            )
+            .await;
 
             assert!(found.is_ok(), "{session_bus:?}: {found:?}");
         }
@@ -1013,7 +1088,15 @@ mod tests {
             ),
             (Path::new("bwrap"), None, None, "/proc/net/unix", "/proc"),
         ] {
-            let found = check(program, session_bus, None, sockets, "").await;
+            let found = check(
+                program,
+                session_bus,
+                None,
+                sockets,
+                "",
+                Path::new(NO_DISPLAY_FILES),
+            )
+            .await;
 
             let Err(SandboxStatus::Unavailable {
                 reason: said,
@@ -1030,7 +1113,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn test_sandboxed_goblin_cannot_reach_an_abstract_display() {
+        let files = tempfile::tempdir().unwrap();
         let mut arguments = base_arguments(SandboxNetwork::Disabled, true);
+        arguments.push("--bind".into());
+        arguments.push(files.path().to_string_lossy().into_owned());
+        arguments.push("/tmp".into());
         arguments.extend([
             "--".into(),
             "/bin/sh".into(),
@@ -1061,16 +1148,31 @@ mod tests {
         let database =
             "  sl  local_address rem_address   st\n   0: 0100007F:1538 00000000:0000 0A\n";
 
-        let reached_through_the_socket =
-            check(Path::new("bwrap"), None, Some(":7"), Some(sockets), "").await;
-        let reached_through_a_port =
-            check(Path::new("bwrap"), None, Some(":7"), Some(""), listeners).await;
+        let reached_through_the_socket = check(
+            Path::new("bwrap"),
+            None,
+            Some(":7"),
+            Some(sockets),
+            "",
+            files.path(),
+        )
+        .await;
+        let reached_through_a_port = check(
+            Path::new("bwrap"),
+            None,
+            Some(":7"),
+            Some(""),
+            listeners,
+            files.path(),
+        )
+        .await;
         let reached_through_the_network = check(
             Path::new("bwrap"),
             None,
             Some("localhost:10.0"),
             Some(""),
             "",
+            files.path(),
         )
         .await;
 
@@ -1093,11 +1195,79 @@ mod tests {
                 None,
                 Some(":7"),
                 Some(held_without_listening),
-                database
+                database,
+                files.path(),
             )
             .await
             .is_ok()
         );
+    }
+
+    const NO_DISPLAY_FILES: &str = "/nonexistent/goblins-display-files";
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_listener_on_an_x_port_is_a_display_only_with_its_display_files() {
+        let files = tempfile::tempdir().unwrap();
+        let development_server =
+            "  sl  local_address rem_address   st\n   0: 0100007F:1776 00000000:0000 0A\n";
+
+        let without_files = check(
+            Path::new("bwrap"),
+            None,
+            None,
+            Some(""),
+            development_server,
+            files.path(),
+        )
+        .await;
+        std::fs::write(files.path().join(".X6-lock"), "4242\n").unwrap();
+        let with_files = check(
+            Path::new("bwrap"),
+            None,
+            None,
+            Some(""),
+            development_server,
+            files.path(),
+        )
+        .await;
+
+        assert!(without_files.is_ok(), "{without_files:?}");
+        assert!(with_files.is_err());
+    }
+
+    static IS_DISPLAY_LISTENING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    fn looking() -> Seen {
+        let sockets = if IS_DISPLAY_LISTENING.load(std::sync::atomic::Ordering::SeqCst) {
+            "Num RefCount Protocol Flags Type St Inode Path\n0000000000000000: 00000002 00000000 00010000 0001 01 4242 @/tmp/.X11-unix/X0\n"
+        } else {
+            ""
+        };
+        Seen {
+            sockets: Some(sockets.into()),
+            listeners: String::new(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_display_that_starts_listening_after_the_engine_refuses_the_next_launch() {
+        let home = tempfile::tempdir().unwrap();
+        let sandbox =
+            Sandbox::start_looking("linux", Path::new("bwrap"), home.path().into(), looking).await;
+        let before = sandbox.program();
+
+        IS_DISPLAY_LISTENING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let after = sandbox.program();
+
+        assert_eq!(sandbox.status(), &SandboxStatus::Ready);
+        assert!(before.is_ok(), "{before:?}");
+        let Err(refused) = after else {
+            panic!("a sandbox launched beside a display that started listening");
+        };
+        assert!(refused.to_string().contains("X display"), "{refused}");
     }
 
     #[cfg(target_os = "linux")]
