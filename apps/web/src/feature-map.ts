@@ -17,17 +17,26 @@ export type FixtureState =
   | "waiting-permission"
   | "waiting-approval"
   | "waiting-plan"
+  | "reviewing-plan"
   | "quests"
   | "terminals"
   | "connectors"
   | "files"
   | "git"
+  | "away-saving"
+  | "away-unreadable"
+  | "away-report"
   | "browsers";
 
 export type FeatureId =
   | "home"
   | "composer"
   | "away"
+  | "away-saving"
+  | "away-unreadable"
+  | "away-report"
+  | "away-report-again"
+  | "away-change"
   | "ceo"
   | "slash-menu"
   | "mention-menu"
@@ -73,6 +82,8 @@ export type FeatureId =
   | "browser-unserved"
   | `launcher-${LauncherToolId}`
   | `${Decision["kind"]}-card`
+  | "plan-notes"
+  | "plan-picture"
   | "first-run"
   | `first-run-${FirstRunStep}`
   | "tour-offer"
@@ -104,7 +115,10 @@ const CONTINUE = press("Continue");
 const searchFor = (text: string, result: Press): readonly Step[] => [NEW_TILE, { kind: "type", field: "Search", text }, result];
 const ON_HOME = everywhere([]);
 const ON_DESKTOP: Reach = { desktop: [] };
-const WAITING_CARD: Reach = { desktop: [press("Command Center, 1 waiting", { within: "crew-sidebar" })], phone: [press("Command Center, 1 waiting")] };
+const OPEN_CARD_ON_DESKTOP = press("Command Center, 1 waiting", { within: "crew-sidebar" });
+const OPEN_CARD_ON_PHONE = press("Command Center, 1 waiting");
+const WAITING_CARD: Reach = { desktop: [OPEN_CARD_ON_DESKTOP], phone: [OPEN_CARD_ON_PHONE] };
+const inWaitingCard = (step: Step): Reach => ({ desktop: [OPEN_CARD_ON_DESKTOP, step], phone: [OPEN_CARD_ON_PHONE, step] });
 const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: "launcher" }));
 const IN_HELP = everywhere(OPEN_HELP);
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
@@ -128,6 +142,16 @@ export const FEATURES = {
   home: { name: "Home", mark: "home", state: "ready", reach: ON_HOME },
   composer: { name: "Composer", mark: "composer", state: "ready", reach: ON_HOME },
   away: { name: "Away", mark: "home", state: "ready", reach: everywhere([press("Mode: Ask first. Shift Tab switches")]) },
+  "away-saving": { name: "Away saving its report", mark: "home", state: "away-saving", reach: ON_HOME },
+  "away-unreadable": { name: "Away unreadable", mark: "home", state: "away-unreadable", reach: ON_HOME },
+  "away-report": { name: "Return report", mark: "away-report", state: "away-report", reach: ON_HOME },
+  "away-change": { name: "Decision change", mark: "away-report", state: "away-report", reach: everywhere([press("Change: Which schema?", { within: "away-report" })]) },
+  "away-report-again": {
+    name: "Return report again",
+    mark: "away-report",
+    state: "away-report",
+    reach: everywhere([press("Close", { within: "away-report" }), ...searchFor("away", press("Away report", { isNamePrefix: true, within: "launcher" }))]),
+  },
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
@@ -240,6 +264,8 @@ export const FEATURES = {
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },
   "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },
+  "plan-notes": { name: "Note on a stage", mark: "plan-notes", state: "reviewing-plan", reach: inWaitingCard(press("Retry failed charges", { isNamePrefix: true, within: "plan-card" })) },
+  "plan-picture": { name: "Point on a picture", mark: "plan-picture", state: "reviewing-plan", reach: inWaitingCard(press("Point on App icon", { within: "plan-card" })) },
   "first-run": { name: "First run", mark: "home", state: "first-run", reach: ON_HOME },
   "first-run-agents": { name: "Your agents", mark: "first-run-agents", state: "first-run", reach: ON_HOME },
   "first-run-projects": { name: "Your projects", mark: "first-run-projects", state: "first-run", reach: everywhere([CONTINUE]) },

@@ -77,6 +77,12 @@ const NOTICE_CASES: readonly (readonly [string, unknown])[] = [
   ['{"type":"driver","who":"owner","chat_id":"pip-chat","tool":null,"refused":2}', { type: "driver", who: "owner", chat_id: "pip-chat", tool: null, refused: 2 }],
   ['{"type":"driver","who":"nobody","chat_id":null,"tool":null,"refused":0}', { type: "driver", who: "nobody", chat_id: null, tool: null, refused: 0 }],
   ['{"type":"closed","reason":"the session ended"}', { type: "closed", reason: "the session ended" }],
+  [
+    '{"type":"refused","address":"http://127.0.0.1:49000/","reason":"The engine\'s own address does not open here"}',
+    { type: "refused", address: "http://127.0.0.1:49000/", reason: "The engine's own address does not open here" },
+  ],
+  ['{"type":"refused","address":"http://127.0.0.1:9222/","reason":""}', null],
+  ['{"type":"refused","reason":"no"}', null],
   ['{"type":"ready","width":0,"height":800}', null],
   ['{"type":"ready","width":1.5,"height":800}', null],
   ['{"type":"ready","width":20000,"height":800}', null],

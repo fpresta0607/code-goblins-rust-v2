@@ -24,6 +24,7 @@ const noticeSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("page"), address: z.string() }),
   driverSchema,
   z.object({ type: z.literal("closed"), reason: z.string() }),
+  z.object({ type: z.literal("refused"), address: z.string(), reason: z.string().min(1) }),
 ]);
 export type BrowserNotice = z.infer<typeof noticeSchema>;
 

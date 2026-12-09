@@ -93,6 +93,10 @@ export function BrowserScreen({ client, projectId, address, onStatus, onAddress 
             setDriver(notice);
             setControl(link.control);
           }
+          if (notice.type === "refused" && link.control === "driving") {
+            setDraft(notice.address);
+            setRefusal(notice.reason);
+          }
           if (notice.type === "closed") {
             opened.onclose = null;
             opened.close();

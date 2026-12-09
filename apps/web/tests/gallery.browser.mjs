@@ -345,6 +345,7 @@ async function assertToolsContent(page, label) {
   await assertNamed(browserState("in control"), "textbox", ["Address"], label);
   await assertShown(browserState("calls refused"), ["2 calls from Pip refused"], label);
   await assertShown(browserState("file refused"), ["Files do not open here"], label);
+  await assertShown(browserState("engine refused"), ["The engine's own address does not open here"], label);
   await assertShown(browserState("phone width"), ["Control needs a wider screen"], label);
   assert.equal(await browserState("phone width").getByRole("button", { name: /control/i }).count(), 0, `${label}: control is not offered at phone width`);
   await assertShown(browserState("not served"), ["The browser is not reported yet"], label);

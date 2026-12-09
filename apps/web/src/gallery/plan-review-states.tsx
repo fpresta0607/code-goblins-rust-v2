@@ -1,36 +1,21 @@
-import { useState } from "react";
-import { PlanReview, type PlanAnswer } from "../ui/cards/plan-review";
+import { NOTES_BOUNDARY_LINES } from "../plan-notes";
 import { PLAN_NOTES } from "./card-fixtures";
-import { noop } from "./fixtures";
+import { PlanReviewState } from "./plan-review-state";
 import { StateGrid } from "./state-grid";
-import { StateTile } from "./state-tile";
 
-function PlanReviewState({ detail, answer, isDeclining = false }: { detail: string; answer?: PlanAnswer; isDeclining?: boolean }) {
-  const [declineNote, setDeclineNote] = useState<string | null>(isDeclining ? "Two retries are enough" : null);
-  return (
-    <StateTile isBare icon="inbox" name="Command Center" detail={detail}>
-      <PlanReview
-        persona="planner"
-        asker="Sage asks you to review this plan"
-        title="Checkout retry"
-        document={<p>Retry a failed charge up to three times with a growing delay, then hand the order to support.</p>}
-        notes={PLAN_NOTES.slice(0, 1)}
-        draft=""
-        answer={answer}
-        decline={{ note: declineNote, onNoteChange: setDeclineNote, onConfirm: noop }}
-        onDraftChange={noop}
-        onAddNote={noop}
-        onApprove={noop}
-        onSendNotes={noop}
-      />
-    </StateTile>
-  );
-}
+const [PHRASE_NOTE, STAGE_NOTE, POINT_NOTE] = PLAN_NOTES;
 
 export function PlanReviewStates() {
   return (
-    <StateGrid title="Plan review: waiting, declining and answered">
-      <PlanReviewState detail="waiting" />
+    <StateGrid title="Plan review: notes of each kind, changed, not served and answered">
+      <PlanReviewState detail="a phrase noted" notes={PLAN_NOTES} marked={PHRASE_NOTE.anchor} />
+      <PlanReviewState detail="a stage noted" notes={PLAN_NOTES} marked={STAGE_NOTE.anchor} />
+      <PlanReviewState detail="a point noted" notes={PLAN_NOTES} marked={POINT_NOTE.anchor} />
+      <PlanReviewState detail="marking a stage" marked={{ kind: "part", component_id: "stages", part_id: "charge" }} target="Retry failed charges" />
+      <PlanReviewState detail="plan changed" notes={PLAN_NOTES} boundary={NOTES_BOUNDARY_LINES.changed} />
+      <PlanReviewState detail="notes not served" isServed={false} boundary={NOTES_BOUNDARY_LINES.unserved} />
+      <PlanReviewState detail="notes refused" isServed={false} notes={PLAN_NOTES} boundary={NOTES_BOUNDARY_LINES.unserved} />
+      <PlanReviewState detail="notes sent" notes={PLAN_NOTES} answer={{ state: "revising", proposer: "CEO" }} />
       <PlanReviewState detail="declining" isDeclining />
       <PlanReviewState detail="approved" answer={{ state: "approved" }} />
       <PlanReviewState detail="declined" answer={{ state: "declined", note: "Two retries are enough. The bank blocks the third." }} />

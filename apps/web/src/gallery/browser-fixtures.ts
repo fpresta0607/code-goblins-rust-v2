@@ -25,6 +25,8 @@ export const NOBODY = acting(driver("nobody", null));
 export const YOU = acting(driver("owner", null));
 export const YOU_REFUSING = acting(driver("owner", "browser_click", 2));
 export const FILE_REFUSAL = refusalOf(FILE_ADDRESS);
+export const ENGINE_ADDRESS = "http://127.0.0.1:49000/";
+export const ENGINE_REFUSAL = "The engine's own address does not open here";
 
 export const LINES = {
   opening: lineOf({ kind: "opening" }),

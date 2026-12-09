@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { awayStretch, createFixtureController, isUnservedRoute, origin, sampleAwayReport } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -52,6 +52,8 @@ const QUEST_DIFF = [
   "-pub fn old_expiry() {}",
   "",
 ].join("\n");
+
+const AWAY_FOR_MS = (3 * 60 + 12) * 60_000;
 
 const row = (turn, seq, kind, text = null, data = {}, at = 0) => ({ seq, turn_id: turn.id, kind, text, data, created_at_ms: at });
 
@@ -116,6 +118,17 @@ function proposePlan(fixture, chatId) {
     ],
   });
   fixture.proposals.push({ id: "retry", chat_id: chatId, created_at_ms: Date.now(), plan_id: "plan-retry", title: "Checkout retry", node_count: 2, project_ids: ["atlas", "studio"], state: "pending" });
+}
+
+export const PLAN_PICTURE = { version: 1, kind: "image", title: "App icon", path: "docs/app-icon.png", sha256: createHash("sha256").update(PICTURE).digest("hex") };
+
+export function addRevisablePlan(fixture) {
+  proposePlan(fixture, addCeo(fixture).id);
+  fixture.proposals.at(-1).revision = 1;
+  const banner = fixture.proposalSpecs.get("retry").nodes.find((node) => node.id === "banner").task;
+  banner.instruction = `Show the banner on the account page, using the app icon.\n\n\`\`\`goblin-ui\n${JSON.stringify(PLAN_PICTURE)}\n\`\`\``;
+  fixture.pictures.set(PLAN_PICTURE.path, PICTURE);
+  fixture.isServingRevisions = true;
 }
 
 function addQuest(fixture) {
@@ -342,6 +355,7 @@ const FIXTURE_STATES = {
   "waiting-plan": (fixture) => {
     proposePlan(fixture, addCeo(fixture).id);
   },
+  "reviewing-plan": addRevisablePlan,
   quests: (fixture) => {
     addCeo(fixture);
     addQuest(fixture);
@@ -353,6 +367,23 @@ const FIXTURE_STATES = {
   connectors: (fixture) => {
     addCeo(fixture);
     addConnectors(fixture);
+  },
+  "away-saving": (fixture) => {
+    addCeo(fixture);
+    const stretch = awayStretch("away-1", Date.now() - AWAY_FOR_MS);
+    fixture.away.switch = { state: "turning_off", stretch, ending: { ended_at_ms: Date.now(), turned_off_by: { by: "owner_api" } } };
+  },
+  "away-unreadable": (fixture) => {
+    addCeo(fixture);
+    fixture.away.openStretch = awayStretch("away-1", Date.now() - AWAY_FOR_MS);
+    fixture.away.switch = { state: "unreadable", reason: "its stored record is not a known switch state" };
+  },
+  "away-report": (fixture) => {
+    addCeo(fixture);
+    addGoblin(fixture);
+    fixture.away.nextReport = sampleAwayReport();
+    fixture.away.awayForMs = AWAY_FOR_MS;
+    fixture.away.save(awayStretch("away-1", Date.now() - AWAY_FOR_MS), false);
   },
   files: (fixture) => {
     const ceo = addCeo(fixture);

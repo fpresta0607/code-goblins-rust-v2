@@ -45,11 +45,15 @@ const lastSocket = () => fixture.browserSockets.at(-1);
 const tell = (message) => lastSocket().ws.send(typeof message === "string" ? message : JSON.stringify(message));
 const isPainted = () => canvas.evaluate((element) => element.getContext("2d").getImageData(element.width / 2, element.height / 2, 1, 1).data[3] === 255);
 const setTheme = (theme) => page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
-const settle = () =>
-  page.evaluate(async () => {
+const settle = async () => {
+  await page.waitForFunction(() => ![...document.querySelectorAll(".ui [role='status']")].some((line) => /^Loading/.test(line.textContent.trim())));
+  await page.evaluate(async () => {
     await document.fonts.ready;
+    await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
     await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
   });
+  await page.waitForFunction(() => [...document.images].every((image) => image.complete));
+};
 
 function outsideViewport() {
   return [...document.querySelectorAll(".ui button, .ui textarea, .ui input, .ui h1, .ui h2, .ui canvas")]
@@ -223,6 +227,15 @@ try {
   await expect.poll(() => sent("open").map((message) => message.address)).toEqual(["http://localhost:3000/dashboard"]);
   await expect(title.getByText("http://localhost:3000/dashboard", { exact: true })).toBeVisible();
   await expect(addressField).toHaveValue("");
+  await addressField.fill(`${origin}/`);
+  await addressField.press("Enter");
+  await expect.poll(() => sent("open").length, { message: "an address the tile allows goes to the engine" }).toBe(2);
+  await expect(tile.getByText("The engine's own address does not open here", { exact: true }), "the engine's refusal reads like the tile's own").toBeVisible();
+  await expect(addressField, "the refused address stays in the field").toHaveValue(`${origin}/`);
+  await expect(title.getByText("http://localhost:3000/dashboard", { exact: true }), "a refused address leaves the page where it was").toBeVisible();
+  await review("browser-engine-refused", tile.getByText("The engine's own address does not open here", { exact: true }), ["desktop"]);
+  await addressField.fill("");
+  await expect(tile.getByText("The engine's own address does not open here", { exact: true })).toHaveCount(0);
 
   await canvas.focus();
   const keysBeforeLeaving = sent("key").length;
@@ -301,7 +314,7 @@ try {
   assert.ok(fixture.browserSockets.every((socket) => new URL(socket.url).search === ""), "no socket address carries a credential");
   assert.deepEqual(errors, []);
   console.log(
-    "Browser tile check passed against the fixture controller: project choice, not served, live frames paced by acknowledgement, address and acting line following messages, no input or swallowed Escape while watching, input only after the grant in page pixels, the leave key, refused and opened addresses, release on button, phone width and close, disconnect and reconnect, unexpected message, oversized frame, closed, no browser running, no credential in an address or storage, both themes at desktop and phone width.",
+    "Browser tile check passed against the fixture controller: project choice, not served, live frames paced by acknowledgement, address and acting line following messages, no input or swallowed Escape while watching, input only after the grant in page pixels, the leave key, addresses refused by the tile and by the engine, an opened address, release on button, phone width and close, disconnect and reconnect, unexpected message, oversized frame, closed, no browser running, no credential in an address or storage, both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {

@@ -26,6 +26,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/projects\/[^/]+\/history(\/|$)/,
   /^\/v2\/projects\/[^/]+\/permissions$/,
   /^\/v2\/projects\/[^/]+\/notes$/,
+  /^\/v2\/portfolio\/proposals\/[^/]+\/revise$/,
   /^\/v2\/browsers(\/|$)/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
@@ -33,6 +34,94 @@ const SAMPLE_PAGE = readFileSync(new URL("../src/gallery/sample-page.jpg", impor
 const PAGE_SIZE = { width: 800, height: 500 };
 const PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=";
 const digestOf = (content) => createHash("sha256").update(content).digest("hex");
+
+const AWAY_SPENT = "Goblins has no figure for what this stretch spent. Goblins never estimates one.";
+const AWAY_REFUSED_WHILE_SAVING = "Away is turning off and its return report is being saved; try again once it reads off";
+const awayUnreadable = (reason) => `Away's switch cannot be read (${reason}); nothing is decided or landed until the owner resets it by turning Away off through his own app or terminal`;
+
+export function awayStretch(id, sinceMs = Date.now()) {
+  return { id, since_ms: sinceMs, turned_on_by: { by: "owner_api" } };
+}
+
+export function sampleAwayReport() {
+  const decision = (seq, question, decided, options, evidence, subject, taskId) => ({
+    seq,
+    stretch_id: "away-sample",
+    request_id: `decision-${seq}`,
+    recorded_at_ms: Date.now(),
+    record: { outcome: "decided", question, options, decided, evidence, subject, task_id: taskId },
+    change: `/v2/away/decisions/${seq}/change`,
+  });
+  return {
+    finished: [{ task_id: "login-quest", title: "Login tests", project_id: "atlas", state: "ready" }],
+    decided_for_owner: [decision(4, "Which schema?", "v2", ["v1", "v2"], "v2 keeps the old readers working.", { kind: "choice" }, null)],
+    decided_for_goblins: [
+      decision(5, "Retry the flaky checkout test?", "retry twice", ["retry twice", "quarantine"], "It failed 1 run in 12.", { kind: "goblin_question", project_id: "atlas", question_id: "retry" }, "login-quest"),
+    ],
+    done_through_owner_api: [{ kind: "delivery", operation: "merge", project_id: "atlas", operation_id: "merge-1" }],
+    needs_owner: [
+      { kind: "step", seq: 6, what: "Sign in to the registry", why: "sign_in", card: { project_id: "atlas", question_id: "away-6" } },
+      { kind: "landing", task_id: "login-quest", title: "Login tests", project_id: "atlas" },
+    ],
+    under_way: [{ task_id: "docs-update", title: "Docs update", project_id: "studio", state: "implementing" }],
+  };
+}
+
+function createAway() {
+  const away = {
+    switch: { state: "off" },
+    staleSwitch: null,
+    openStretch: null,
+    lastReport: null,
+    reports: new Map(),
+    changes: new Map(),
+    nextReport: {},
+    awayForMs: null,
+    stretches: 0,
+    save(stretch, isReset) {
+      const endedAt = away.awayForMs === null ? Date.now() : stretch.since_ms + away.awayForMs;
+      const report = {
+        stretch,
+        ending: { ended_at_ms: endedAt, turned_off_by: { by: "owner_api" } },
+        is_reset: isReset,
+        finished: [],
+        decided_for_owner: [],
+        decided_for_goblins: [],
+        done_through_owner_api: [],
+        spent: AWAY_SPENT,
+        needs_owner: [],
+        under_way: [],
+        notes: [],
+        saved_at_ms: endedAt,
+        ...away.nextReport,
+      };
+      away.reports.set(stretch.id, report);
+      away.lastReport = stretch.id;
+    },
+    turnOn() {
+      const current = away.switch;
+      if (current.state === "turning_off") return AWAY_REFUSED_WHILE_SAVING;
+      if (current.state === "unreadable") return awayUnreadable(current.reason);
+      if (current.state === "off") {
+        away.stretches += 1;
+        away.openStretch = awayStretch(`away-${away.stretches}`);
+        away.switch = { state: "on", stretch: away.openStretch };
+      }
+      return null;
+    },
+    turnOff() {
+      const current = away.switch;
+      if (current.state === "on" || current.state === "turning_off") away.save(current.stretch, false);
+      else if (current.state === "unreadable" && away.openStretch) away.save(away.openStretch, true);
+      away.switch = { state: "off" };
+      away.openStretch = null;
+    },
+    decision(seq) {
+      return [...away.reports.values()].flatMap((report) => [...report.decided_for_owner, ...report.decided_for_goblins]).find((decided) => decided.seq === seq);
+    },
+  };
+  return away;
+}
 
 export function isUnservedRoute(address) {
   if (!URL.canParse(address)) return false;
@@ -326,6 +415,7 @@ export function createFixtureController() {
     isScriptingTurns: false,
     proposals: [],
     proposalSpecs: new Map(),
+    isServingRevisions: false,
     plans: [],
     wake: { pending_id: null, is_enqueued: false, last_error: null },
     registry: [],
@@ -336,6 +426,7 @@ export function createFixtureController() {
     questChecks: new Map(),
     rules: new Map(),
     isServingFiles: true,
+    away: createAway(),
     projectFiles: new Map(),
     fileContents: new Map(),
     fileRefusals: new Map(),
@@ -396,7 +487,9 @@ export function createFixtureController() {
           socket.isOwner = false;
           ws.send(JSON.stringify({ type: "driver", who: "nobody", chat_id: null, tool: null, refused: 0 }));
         }
-        if (message.type === "open") {
+        if (message.type === "open" && new URL(message.address).origin === origin) {
+          ws.send(JSON.stringify({ type: "refused", address: message.address, reason: "The engine's own address does not open here" }));
+        } else if (message.type === "open") {
           ws.send(JSON.stringify({ type: "page", address: message.address }));
           sendBrowserFrame(socket);
         }
@@ -479,7 +572,20 @@ export function createFixtureController() {
           fixture.permissionChoice = body;
           value = {decision: body, provider_execution_confirmed: false};
         }
-        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 6 && method === "POST") {
+        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts[5] === "revise" && method === "POST" && fixture.isServingRevisions) {
+          const summary = fixture.proposals.find(p => p.id === parts[4]);
+          assert.ok(summary, "only a listed proposal can be sent back");
+          assert.deepEqual(Object.keys(body).sort(), ["notes", "operation_id", "revision"], "notes travel with the revision they were made on");
+          if (summary.state !== "pending" || body.revision !== summary.revision) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: "the proposal changed since it was shown" } });
+            return;
+          }
+          summary.state = "revising";
+          summary.resolved_at_ms = Date.now();
+          value = { proposal: { id: summary.id, state: summary.state, revision: summary.revision } };
+        }
+        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 6 && method === "POST" && !isUnservedRoute(url.href)) {
           const summary = fixture.proposals.find(p => p.id === parts[4]);
           assert.ok(summary, "only a listed proposal can be answered");
           assert.ok(["approve", "decline"].includes(parts[5]));
@@ -1104,6 +1210,48 @@ export function createFixtureController() {
               created_at_ms: Date.now(),
             });
           value = result;
+        } else if (url.pathname === "/v2/away" && method === "GET") {
+          value = { switch: fixture.away.staleSwitch ?? fixture.away.switch, records: [], raised_to_ceo: [], last_report: fixture.away.lastReport };
+        } else if ((url.pathname === "/v2/away/on" || url.pathname === "/v2/away/off") && method === "POST") {
+          fixture.away.staleSwitch = null;
+          const refusal = url.pathname.endsWith("/on") ? fixture.away.turnOn() : fixture.away.turnOff();
+          if (refusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: refusal } });
+            return;
+          }
+          value = { away: fixture.away.switch };
+        } else if (url.pathname === "/v2/away/report" && method === "GET") {
+          const report = fixture.away.reports.get(url.searchParams.get("stretch_id") ?? fixture.away.lastReport);
+          if (!report) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 404, json: { error: "no return report is saved" } });
+            return;
+          }
+          const withChange = (decided) => ({ ...decided, changed_to: fixture.away.changes.get(decided.seq)?.text ?? null });
+          value = { report: { ...report, decided_for_owner: report.decided_for_owner.map(withChange), decided_for_goblins: report.decided_for_goblins.map(withChange) } };
+        } else if (parts[2] === "away" && parts[3] === "decisions" && parts[5] === "change" && parts.length === 6 && method === "POST") {
+          assert.deepEqual(Object.keys(body), ["text"], "a change carries its text alone");
+          const seq = Number(parts[4]);
+          const existing = fixture.away.changes.get(seq);
+          const refusal =
+            fixture.away.switch.state === "unreadable"
+              ? [409, awayUnreadable(fixture.away.switch.reason)]
+              : !fixture.away.decision(seq)
+                ? [404, "no Away decision has that number"]
+                : !body.text.trim()
+                  ? [400, "a change is 1 to 2000 bytes of text"]
+                  : existing && existing.text !== body.text
+                    ? [400, "this decision was already changed with other words"]
+                    : null;
+          if (refusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: refusal[0], json: { error: refusal[1] } });
+            return;
+          }
+          const change = existing ?? { seq: fixture.away.changes.size + 1, decision_seq: seq, text: body.text, changed_at_ms: Date.now() };
+          fixture.away.changes.set(seq, change);
+          value = { change };
         } else if (isUnservedRoute(url.href)) {
           await route.fulfill({ status: 404, body: "" });
           return;

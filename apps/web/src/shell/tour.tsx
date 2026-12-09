@@ -18,7 +18,7 @@ function firstClickOnly(action: () => void) {
 }
 
 export function Tour({ onClose }: { onClose: () => void }) {
-  const { tour, moveTour, openIdea, mode } = useShell();
+  const { tour, moveTour, openIdea, away } = useShell();
   const frameRef = useRef<HTMLDivElement>(null);
   const wayOnRef = useRef<HTMLButtonElement>(null);
   const shown = tour.kind === "card" ? tour.idea : tour.kind;
@@ -31,7 +31,8 @@ export function Tour({ onClose }: { onClose: () => void }) {
   const index = idea ? IDEAS.indexOf(idea) : -1;
   const isLast = index === IDEAS.length - 1;
   const target = idea ? IDEA_TARGETS[idea.id] : undefined;
-  const isPressDone = target?.kind === "mode" && target.mode === mode;
+  const isPressDone = target?.kind === "away" && away.mode === "away";
+  const canPress = target?.kind !== "away" || away.mode === "ask";
 
   const leave = () => {
     moveTour("leave");
@@ -44,7 +45,7 @@ export function Tour({ onClose }: { onClose: () => void }) {
   };
   const press = (id: IdeaId) => {
     openIdea(id);
-    if (IDEA_TARGETS[id].kind === "mode") wayOnRef.current?.focus();
+    if (IDEA_TARGETS[id].kind === "away") wayOnRef.current?.focus();
   };
 
   return (
@@ -69,7 +70,9 @@ export function Tour({ onClose }: { onClose: () => void }) {
               {TOUR.awayOn}
             </span>
           ) : (
-            <TextButton onClick={firstClickOnly(() => press(idea.id))}>{idea.press}</TextButton>
+            <TextButton disabled={!canPress} onClick={firstClickOnly(() => press(idea.id))}>
+              {idea.press}
+            </TextButton>
           ))}
         <span className="flex-1" />
         <TextButton ref={wayOnRef} onClick={firstClickOnly(goOn)}>
