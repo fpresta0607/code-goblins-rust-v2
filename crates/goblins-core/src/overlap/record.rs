@@ -21,6 +21,7 @@ const MAX_DIFF_BYTES: usize = 4 * 1024 * 1024;
 const MAX_REPORTED_LISTED: usize = 256;
 const MAX_REPORTED_PER_CHAT: i64 = 1024;
 const OBSERVATION_DEADLINE: Duration = Duration::from_secs(30);
+const MAX_INCOMPLETE_REASON_BYTES: usize = 512;
 
 pub(crate) struct Observation {
     files: BTreeMap<String, Touched>,
@@ -55,12 +56,27 @@ impl Observation {
             ));
         }
         (!reasons.is_empty()).then(|| {
-            format!(
+            one_line_reason(&format!(
                 "{}; those changes are checked when the quest lands, not here",
                 reasons.join("; ")
-            )
+            ))
         })
     }
+}
+
+fn one_line_reason(text: &str) -> String {
+    let shown = crate::shows::visible(text);
+    let mut end = shown.len().min(MAX_INCOMPLETE_REASON_BYTES);
+    while !shown.is_char_boundary(end) {
+        end -= 1;
+    }
+    shown[..end].to_owned()
+}
+
+fn unreadable_boundary_reason(cause: &str) -> String {
+    one_line_reason(&format!(
+        "the changes at this boundary could not be read ({cause}); the files listed are from the last boundary that could be read"
+    ))
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -295,9 +311,7 @@ pub(crate) async fn observe_boundary(
             let observation = match observation {
                 Ok(observation) => observation,
                 Err(cause) => {
-                    let reason = format!(
-                        "the changes at this boundary could not be read ({cause}); the files listed are from the last boundary that could be read"
-                    );
+                    let reason = unreadable_boundary_reason(&cause);
                     tx.execute(
                         "INSERT INTO task_observations_v1(task_id,project_id,chat_id,observed_at_ms,files,is_incomplete,incomplete_reason)
                          VALUES(?1,?2,?3,?4,0,1,?5)
@@ -407,4 +421,46 @@ pub async fn quest_edits(store: &StateStore, task_id: &str) -> StateResult<Quest
             })
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reason_from_an_error_is_one_visible_line_clipped_at_a_character() {
+        let cause = format!(
+            "git exited: fatal: bad object\nnext line \u{202e}desrever\u{200b} {}",
+            "é".repeat(400)
+        );
+
+        let reason = unreadable_boundary_reason(&cause);
+
+        assert!(reason.starts_with(
+            "the changes at this boundary could not be read (git exited: fatal: bad object next line desrever é"
+        ));
+        assert!(!reason.chars().any(crate::shows::is_hidden), "{reason:?}");
+        assert!(
+            (MAX_INCOMPLETE_REASON_BYTES - 1..=MAX_INCOMPLETE_REASON_BYTES).contains(&reason.len())
+        );
+        assert!(reason.ends_with('é'));
+    }
+
+    #[test]
+    fn a_short_reason_keeps_every_visible_character() {
+        let observation = Observation {
+            files: BTreeMap::new(),
+            unrecordable_names: 2,
+            files_past_the_cap: 1,
+        };
+
+        let reason = observation.left_for_landing();
+
+        assert_eq!(
+            reason.as_deref(),
+            Some(
+                "2 changed file names could not be recorded because it holds a quote, a backslash, a control or invisible character, or bytes that are not UTF-8; 1 changed file past the first 512 was not recorded; those changes are checked when the quest lands, not here"
+            )
+        );
+    }
 }
