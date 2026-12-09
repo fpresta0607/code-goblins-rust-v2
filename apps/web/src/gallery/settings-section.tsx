@@ -2,6 +2,7 @@ import { AccountsStates } from "./accounts-states";
 import { EnvironmentStates } from "./environment-states";
 import { GallerySection } from "./gallery-section";
 import { LiveStates } from "./live-states";
+import { NotificationsStates } from "./notifications-states";
 import { SettingsScene } from "./settings-scene";
 import { SettingsStates } from "./settings-states";
 import { UpdatesStates } from "./updates-states";
@@ -15,6 +16,7 @@ export function SettingsSection() {
       <UsageScene />
       <SettingsStates />
       <UpdatesStates />
+      <NotificationsStates />
       <AccountsStates />
       <EnvironmentStates />
       <UsageStates />

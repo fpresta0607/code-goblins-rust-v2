@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { windowTitle } from "./attention-model.ts";
+import type { Decision } from "../decision-queue.ts";
+import type { Chat } from "../workspace-api";
+import { ANNOUNCED_STORAGE_KEY, announcement, notificationText, persistAnnounced, readAnnounced, windowTitle, type AnnounceMoment } from "./attention-model.ts";
+import type { CrewSources } from "./crew-model.ts";
 
 const TITLE_CASES: readonly (readonly [number, string])[] = [
   [0, "Goblins"],
@@ -12,5 +15,187 @@ const TITLE_CASES: readonly (readonly [number, string])[] = [
 for (const [count, expected] of TITLE_CASES) {
   test(`the window title with ${count} waiting reads ${JSON.stringify(expected)}`, () => {
     assert.equal(windowTitle(count), expected);
+  });
+}
+
+function storageHolding(value: string | null = null) {
+  const stored = new Map<string, string>(value === null ? [] : [[ANNOUNCED_STORAGE_KEY, value]]);
+  return { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, written: string) => void stored.set(key, written) };
+}
+
+type Storage = ReturnType<typeof storageHolding>;
+type Card = { id: string };
+
+const BACKGROUND: AnnounceMoment = { isQuiet: false, isWindowFocused: false };
+const FOCUSED: AnnounceMoment = { isQuiet: false, isWindowFocused: true };
+const QUIET: AnnounceMoment = { isQuiet: true, isWindowFocused: false };
+const cards = (...ids: readonly string[]): Card[] => ids.map((id) => ({ id }));
+
+function poll(storage: Storage, shown: readonly Card[], moment: AnnounceMoment): string[] {
+  const { announce, remembered } = announcement(shown, readAnnounced(storage), moment);
+  persistAnnounced(remembered, storage);
+  return announce.map((card) => card.id);
+}
+
+test("a new card announces itself once while the window is in the background", () => {
+  const storage = storageHolding();
+  assert.deepEqual(poll(storage, cards("question:atlas:q1"), BACKGROUND), ["question:atlas:q1"]);
+  assert.deepEqual(poll(storage, cards("question:atlas:q1"), BACKGROUND), []);
+});
+
+test("each new card is announced, and a card already announced is not", () => {
+  const storage = storageHolding();
+  poll(storage, cards("a"), BACKGROUND);
+  assert.deepEqual(poll(storage, cards("a", "b", "c"), BACKGROUND), ["b", "c"]);
+});
+
+test("a reload reads what was announced and announces none of it again", () => {
+  const storage = storageHolding();
+  poll(storage, cards("a", "b"), BACKGROUND);
+  const reloaded = storageHolding(storage.getItem(ANNOUNCED_STORAGE_KEY));
+  assert.deepEqual(poll(reloaded, cards("a", "b"), BACKGROUND), []);
+});
+
+test("nothing is announced or remembered while Away is on or cannot be read", () => {
+  const storage = storageHolding("a");
+  assert.deepEqual(poll(storage, cards("a", "b"), QUIET), []);
+  assert.deepEqual(readAnnounced(storage), ["a"]);
+});
+
+test("a card that arrives while the window has focus is seen there and never announced later", () => {
+  const storage = storageHolding();
+  assert.deepEqual(poll(storage, cards("a"), FOCUSED), []);
+  assert.deepEqual(poll(storage, cards("a"), BACKGROUND), []);
+});
+
+test("a card that is answered is forgotten, so the record holds only what still waits", () => {
+  const storage = storageHolding();
+  poll(storage, cards("a", "b"), BACKGROUND);
+  poll(storage, cards("b"), BACKGROUND);
+  assert.deepEqual(readAnnounced(storage), ["b"]);
+});
+
+const READ_CASES: readonly (readonly [string | null, readonly string[]])[] = [
+  [null, []],
+  ["", []],
+  ["a", ["a"]],
+  ["permission:pip:turn:1\nquestion:atlas:q1", ["permission:pip:turn:1", "question:atlas:q1"]],
+];
+
+for (const [stored, expected] of READ_CASES) {
+  test(`a stored record ${JSON.stringify(stored)} reads as ${JSON.stringify(expected)}`, () => {
+    assert.deepEqual(readAnnounced(storageHolding(stored)), expected);
+  });
+}
+
+type Event = "arrive" | "answer" | "focus" | "blur" | "quiet" | "loud" | "reload";
+const EVENTS: readonly Event[] = ["arrive", "answer", "focus", "blur", "quiet", "loud", "reload"];
+type World = { waiting: readonly string[]; made: number; moment: AnnounceMoment; storage: Storage; announced: readonly string[] };
+
+function happen(world: World, event: Event): World {
+  switch (event) {
+    case "arrive":
+      return { ...world, waiting: [...world.waiting, `card-${world.made}`], made: world.made + 1 };
+    case "answer":
+      return { ...world, waiting: world.waiting.slice(1) };
+    case "focus":
+    case "blur":
+      return { ...world, moment: { ...world.moment, isWindowFocused: event === "focus" } };
+    case "quiet":
+    case "loud":
+      return { ...world, moment: { ...world.moment, isQuiet: event === "quiet" } };
+    case "reload":
+      return { ...world, storage: storageHolding(world.storage.getItem(ANNOUNCED_STORAGE_KEY)) };
+  }
+}
+
+function walk(world: World, path: readonly Event[], depth: number, counted: { paths: number; announced: number }): void {
+  counted.paths += 1;
+  if (path.length === depth) return;
+  for (const event of EVENTS) {
+    const taken = [...path, event];
+    const next = happen(world, event);
+    const announced = poll(next.storage, cards(...next.waiting), next.moment);
+    const where = taken.join(" ");
+    assert.ok(announced.every((id) => !next.announced.includes(id)), `a card was announced twice after: ${where}`);
+    if (next.moment.isQuiet || next.moment.isWindowFocused) assert.deepEqual(announced, [], `announced while quiet or focused after: ${where}`);
+    if (event === "arrive" && !next.moment.isQuiet && !next.moment.isWindowFocused) assert.ok(announced.includes(next.waiting.at(-1) ?? ""), `a new card went unannounced after: ${where}`);
+    counted.announced += announced.length;
+    walk({ ...next, announced: [...next.announced, ...announced] }, taken, depth, counted);
+  }
+}
+
+test("every sequence of six arrivals, answers, focus changes, Away switches and reloads announces each card at most once and only in the background", () => {
+  const counted = { paths: 0, announced: 0 };
+  const depth = 6;
+  walk({ waiting: [], made: 0, moment: BACKGROUND, storage: storageHolding(), announced: [] }, [], depth, counted);
+  assert.equal(counted.paths, (EVENTS.length ** (depth + 1) - 1) / (EVENTS.length - 1));
+  assert.ok(counted.announced > 0, "the walk reaches announcements");
+});
+
+const chat = (id: string, title: string): Chat => ({ id, title, kind: "codex", cwd: "/projects/atlas", created_at_ms: 0, updated_at_ms: 0, turns: [] });
+const SOURCES: CrewSources = {
+  chats: [chat("ceo-chat", "Goblin CEO"), chat("pip", "Login tests")],
+  tasks: [],
+  projects: [{ id: "atlas", name: "Atlas", cwd: "/projects/atlas", created_at_ms: 0 }],
+  ceo: { project_id: "atlas", chat_id: "ceo-chat" },
+  waitingChatIds: [],
+  isFresh: true,
+  nowMs: 0,
+};
+
+const QUESTION_PROMPT = ["**Which task should run first?**", "", "- The build is red on main", "", "```goblin-ui", '{"version":1,"kind":"bar","title":"Evidence","unit":"m","items":[]}', "```"].join("\n");
+
+const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnType<typeof notificationText> }[] = [
+  {
+    name: "a goblin's run request names the goblin and never the command it would run",
+    decision: {
+      kind: "permission",
+      id: "permission:pip:turn:p",
+      createdAtMs: 0,
+      permission: { id: "p", chat_id: "pip", turn_id: "turn", title: "cargo publish --allow-dirty", tool_kind: "execute", options: [], created_at_ms: 0, expires_at_ms: 1 },
+    },
+    expected: { title: "Login tests", body: "Asks to run a tool" },
+  },
+  {
+    name: "a question names its project and gives only its first line",
+    decision: { kind: "question", id: "question:atlas:q", createdAtMs: 0, question: { id: "q", project_id: "atlas", prompt: QUESTION_PROMPT, choices: ["Build", "Review"], recommended: 0, answer: null, created_at_ms: 0 } },
+    expected: { title: "Atlas", body: "Which task should run first?" },
+  },
+  {
+    name: "a connector call names its project and never its arguments",
+    decision: {
+      kind: "approval",
+      id: "approval:op",
+      createdAtMs: 0,
+      approval: { operation_id: "op", project_id: "atlas", server_id: "github", tool: "search_issues", state: "awaiting_approval", arguments: { query: "login" }, created_at_ms: 0 },
+    },
+    expected: { title: "Atlas", body: "Asks to run a tool" },
+  },
+  {
+    name: "a plan from the CEO names the CEO and the plan's title",
+    decision: {
+      kind: "plan",
+      id: "plan:p",
+      createdAtMs: 0,
+      proposal: { id: "p", chat_id: "ceo-chat", created_at_ms: 0, plan_id: "plan", title: "Checkout hardening", node_count: 2, project_ids: ["atlas"], state: "pending" },
+    },
+    expected: { title: "CEO", body: "Checkout hardening" },
+  },
+  {
+    name: "a plan from a goblin names a goblin",
+    decision: {
+      kind: "plan",
+      id: "plan:p",
+      createdAtMs: 0,
+      proposal: { id: "p", chat_id: "pip", created_at_ms: 0, plan_id: "plan", title: "Retry login", node_count: 1, project_ids: ["atlas"], state: "pending" },
+    },
+    expected: { title: "Goblin", body: "Retry login" },
+  },
+];
+
+for (const { name, decision, expected } of TEXT_CASES) {
+  test(name, () => {
+    assert.deepEqual(notificationText(decision, SOURCES), expected);
   });
 }

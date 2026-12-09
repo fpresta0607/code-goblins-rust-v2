@@ -58,6 +58,7 @@ export type FeatureId =
   | "sidebar-goblin"
   | "sidebar-away"
   | "sidebar-settings"
+  | "settings-notifications"
   | TileContent["kind"]
   | "tile-swap"
   | "quest-project"
@@ -124,6 +125,10 @@ const OPEN_CARD_ON_PHONE = press("Command Center, 1 waiting");
 const WAITING_CARD: Reach = { desktop: [OPEN_CARD_ON_DESKTOP], phone: [OPEN_CARD_ON_PHONE] };
 const inWaitingCard = (step: Step): Reach => ({ desktop: [OPEN_CARD_ON_DESKTOP, step], phone: [OPEN_CARD_ON_PHONE, step] });
 const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: "launcher" }));
+const inSettings = (...steps: readonly Step[]): Reach => ({
+  desktop: [press("Settings", { within: "crew-sidebar" }), ...steps],
+  phone: [...searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })), ...steps],
+});
 const IN_HELP = everywhere(OPEN_HELP);
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
 const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
@@ -215,12 +220,8 @@ export const FEATURES = {
     },
   },
   "command-center": { name: "Command Center", mark: "command-center", state: "ready", reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] } },
-  settings: {
-    name: "Settings",
-    mark: "settings",
-    state: "ready",
-    reach: { desktop: [press("Settings", { within: "crew-sidebar" })], phone: searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })) },
-  },
+  settings: { name: "Settings", mark: "settings", state: "ready", reach: inSettings() },
+  "settings-notifications": { name: "Notifications row", mark: "settings-notifications", state: "ready", reach: inSettings() },
   help: { name: "Help", mark: "help", state: "ready", reach: IN_HELP },
   usage: { name: "Usage", mark: "usage", state: "ready", reach: everywhere(searchFor("context", press("Usage This month, context", { within: "launcher" }))) },
   quests: { name: "Quests", mark: "quests", state: "quests", reach: everywhere(searchFor("quests", press("Quests Stages, checks, rules", { within: "launcher" }))) },

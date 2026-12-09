@@ -26,6 +26,7 @@ import { useCopyOnSelect } from "./use-copy-on-select";
 import { useDictation } from "./use-dictation";
 import { useFirstRun } from "./use-first-run";
 import { useAway } from "./use-away";
+import { useCardNotifications } from "./use-card-notifications";
 import { useTileArea } from "./use-tile-area";
 import { useUpdateNotice } from "./use-update-notice";
 
@@ -143,6 +144,16 @@ export function ShellApp() {
     setFocusRevision((revision) => revision + 1);
   };
   const openCommandCenter = () => tiles.open({ kind: "command-center" });
+  useCardNotifications({
+    queue,
+    isRead: data.isLoaded && !decisions.isLoading && !decisions.error,
+    isQuiet: away.mode !== "ask",
+    crewSources,
+    onOpen: (decisionId) => {
+      decisions.pinCard(decisionId);
+      openCommandCenter();
+    },
+  });
   const openIdea = (id: IdeaId) => {
     const target = IDEA_TARGETS[id];
     if (target.kind === "ceo") showCeoColumn("ceo");
