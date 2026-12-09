@@ -478,3 +478,26 @@ async fn test_a_stalled_screen_refuses_calls_past_its_bound_at_once() {
         .count();
     assert_eq!(busy, 4, "{answered:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_restarted_screen_keeps_its_folder_for_sandboxes_bound_to_it() {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new().await;
+    f.screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+    let sockets = f.socket("quest-1").parent().unwrap().to_owned();
+    let folder = fs::metadata(&sockets).unwrap().ino();
+
+    assert!(f.screens.stop("quest-1").await.unwrap());
+    let kept = fs::metadata(&sockets).map(|found| found.ino()).ok();
+    f.screens
+        .open("quest-1", &f.quest("quest-1"))
+        .await
+        .unwrap();
+
+    assert_eq!(kept, Some(folder), "the ended screen's folder was removed");
+    assert_eq!(fs::metadata(&sockets).unwrap().ino(), folder);
+    assert!(f.socket("quest-1").exists());
+}

@@ -214,7 +214,7 @@ impl Screen {
         if let Some(watching) = self.watching.lock().await.take() {
             watching.await?;
         }
-        remove_folder(&self.folder)
+        empty_sockets(&self.folder.join(SOCKETS_FOLDER))
     }
 
     fn close(&self) {
@@ -411,7 +411,6 @@ impl ScreenService {
         display: Arc<DisplayName>,
     ) -> Result<Arc<Self>> {
         let screens = state_dir.join(SCREENS_FOLDER);
-        remove_folder(&screens)?;
         private_dir(&screens)?;
         Ok(Arc::new(Self {
             store,
@@ -562,14 +561,6 @@ impl ScreenService {
             }
         }
         Ok(ended)
-    }
-}
-
-fn remove_folder(folder: &Path) -> Result<()> {
-    match std::fs::remove_dir_all(folder) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
     }
 }
 
