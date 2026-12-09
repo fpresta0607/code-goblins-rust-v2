@@ -1623,3 +1623,55 @@ async fn a_port_held_by_another_program_is_reported_and_retried_only_by_setup() 
     );
     f.application.phone.stop().await;
 }
+
+#[tokio::test]
+async fn the_unpaired_limit_runs_before_any_store_lookup() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let listener = goblinsd::phone::router(f.control.clone());
+    for _ in 0..60 {
+        through(&listener, "GET", "/v2/health", &[], None).await;
+    }
+    let malformed = [
+        ("Cookie", "__Host-goblins-device=not-a-device-cookie"),
+        ("X-Goblins-Device", "not-a-device-key"),
+    ];
+
+    let before = f.service.store.steps();
+    let mut refused = Vec::new();
+    for _ in 0..50 {
+        refused.push(through(&listener, "GET", "/v2/health", &malformed, None).await.0);
+        refused.push(through(&listener, "GET", "/v2/questions", &[], None).await.0);
+    }
+    let after = f.service.store.steps();
+
+    assert!(
+        refused
+            .iter()
+            .all(|status| *status == StatusCode::TOO_MANY_REQUESTS)
+    );
+    assert_eq!(before, after);
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
+async fn a_pairing_attempt_is_held_to_its_budget_before_any_device_lookup() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let listener = goblinsd::phone::router(f.control.clone());
+    let junk = json!({"code": "0".repeat(12)});
+    for _ in 0..10 {
+        through(&listener, "POST", "/v2/device/pair", &[], Some(junk.clone())).await;
+    }
+    let cookie = format!("__Host-goblins-device={}", "a".repeat(64));
+    let key = "b".repeat(64);
+    let stale = [("Cookie", cookie.as_str()), ("X-Goblins-Device", key.as_str())];
+
+    let before = f.service.store.steps();
+    let (status, _, _) = through(&listener, "POST", "/v2/device/pair", &stale, Some(junk)).await;
+    let after = f.service.store.steps();
+
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(before, after);
+    f.application.phone.stop().await;
+}

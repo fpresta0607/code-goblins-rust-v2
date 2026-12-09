@@ -94,7 +94,7 @@ fn secret() -> Result<String> {
     Ok(hex::encode(random::<SECRET_BYTES>()?))
 }
 
-fn is_secret(value: &str) -> bool {
+pub fn is_secret(value: &str) -> bool {
     value.len() == 2 * SECRET_BYTES
         && value
             .bytes()

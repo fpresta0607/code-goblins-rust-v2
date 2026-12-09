@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use goblins_core::{
     decided_by::Client,
     phone::PhoneSettings,
-    phone_devices::{Pairing, PhoneDevice},
+    phone_devices::{Pairing, PhoneDevice, is_secret},
     state::SystemClock,
 };
 use serde::Deserialize;
@@ -387,11 +387,24 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
         Some(settings) if is_pinned(&settings, &request) => {}
         _ => return refused(StatusCode::FORBIDDEN, "unexpected phone Host or Origin"),
     }
-    let cookie = device_cookie(request.headers());
+    let is_pairing = request.uri().path() == PAIRING_PATH;
+    let cookie = device_cookie(request.headers()).filter(|cookie| is_secret(cookie));
     let key = request
         .headers()
         .get(DEVICE_KEY_HEADER)
-        .and_then(|value| value.to_str().ok());
+        .and_then(|value| value.to_str().ok())
+        .filter(|key| is_secret(key));
+    let early = if is_pairing {
+        Some(&gate.pairing)
+    } else if cookie.is_none() {
+        Some(&gate.unpaired)
+    } else {
+        None
+    };
+    if let Some(Err(wait)) = early.map(|budget| budget.admit()) {
+        return slowed(wait);
+    }
+    let cookie = cookie.filter(|_| !is_pairing);
     let caller = match (&cookie, key) {
         (Some(cookie), Some(key)) => match app.phone_devices.authenticate(cookie, key).await {
             Ok(caller) => caller,
@@ -417,14 +430,10 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
         },
         (None, None) => false,
     };
-    let budget = if request.uri().path() == PAIRING_PATH {
-        Some(&gate.pairing)
-    } else if is_a_paired_phone {
-        None
-    } else {
-        Some(&gate.unpaired)
-    };
-    if let Some(Err(wait)) = budget.map(|budget| budget.admit()) {
+    if cookie.is_some()
+        && !is_a_paired_phone
+        && let Err(wait) = gate.unpaired.admit()
+    {
         return slowed(wait);
     }
     request.extensions_mut().insert(ArrivedOnPhone);
