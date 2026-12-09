@@ -614,7 +614,7 @@ impl AgentService {
         let cwd = crate::harness::agent_home(&self.directory, &record.agent_id, account);
         let owner = self
             .environment
-            .agent_environment(&record.agent_id, candidate_key)
+            .agent_environment(&record.agent_id, candidate_key, account == FIRST_ACCOUNT)
             .await?;
         let mut negotiation = probe::negotiate(
             &probe::Launch {

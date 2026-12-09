@@ -2,7 +2,7 @@
 
 use super::*;
 use goblins_core::{
-    agents::AgentState,
+    agents::{AccountState, AgentState},
     integrations::{RouteDecision, RouteReasonCode},
 };
 
@@ -221,6 +221,52 @@ impl Fixture {
 fn mounted_home(launch: &Path) -> Value {
     let descriptor: Value = serde_json::from_slice(&fs::read(launch).unwrap()).unwrap();
     descriptor["containment"]["bubblewrap"]["home"].clone()
+}
+
+fn keys_launched(fixture: &Fixture, account: &str) -> Vec<String> {
+    fs::read_to_string(fixture.account_state(account, "launches.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["key"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_saved_key_signs_in_only_the_first_account_and_reaches_no_named_home() {
+    let key = ["or", "good", "first", "account"].join("-");
+    let fixture = Fixture::homed("agent-key").await;
+    fixture.save_key(&key).await;
+    fixture.sign_in_as("pending", "terminal-login").await;
+    fixture.sign_in_as("work", "login").await;
+    fixture.at_limit("default");
+    let limited = fixture.start_turn("chat-1").await;
+    fixture.finish_turn("chat-1", &limited).await;
+    fixture.service.tick().await.unwrap();
+
+    let moved = fixture.start_turn("chat-2").await;
+    let finished = fixture.finish_turn("chat-2", &moved).await;
+
+    let pending = fixture
+        .service
+        .account("fixture-agent", "pending")
+        .await
+        .unwrap();
+    assert_eq!(pending.state, Some(AccountState::SignedOut));
+    assert_eq!(mounted_home(&moved), json!(fixture.account_home("work")));
+    assert_eq!(finished.state, goblins_core::harness::TurnState::Completed);
+    assert!(keys_launched(&fixture, "default").contains(&key));
+    for account in ["pending", "work"] {
+        let keys = keys_launched(&fixture, account);
+        assert!(
+            !keys.is_empty() && keys.iter().all(String::is_empty),
+            "{account}: {keys:?}"
+        );
+    }
 }
 
 #[tokio::test]

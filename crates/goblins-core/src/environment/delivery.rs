@@ -114,6 +114,7 @@ impl EnvironmentService {
         agent: Option<&str>,
         project: Option<&str>,
         candidate: Option<&str>,
+        should_deliver_keys: bool,
     ) -> Result<Delivery> {
         let mut scopes = vec![Scope::AllProjects.key()];
         scopes.extend(project.map(|id| Scope::Project(id.to_owned()).key()));
@@ -122,7 +123,7 @@ impl EnvironmentService {
             chosen.insert(variable.name.clone(), variable);
         }
         let mut delivery = Delivery::default();
-        if let Some(agent) = agent {
+        if let Some(agent) = agent.filter(|_| should_deliver_keys) {
             let mut providers = self.providers_signing_in(agent).await?;
             providers.extend(candidate.map(str::to_owned));
             for provider in providers {
@@ -167,17 +168,29 @@ impl EnvironmentService {
         Ok(delivery)
     }
 
-    pub async fn session_delivery(&self, executable: &Path, cwd: &Path) -> Result<Delivery> {
+    pub async fn session_delivery(
+        &self,
+        executable: &Path,
+        cwd: &Path,
+        should_deliver_keys: bool,
+    ) -> Result<Delivery> {
         let agent = self.agent_of(executable);
         let project = self.projects.owner_of(cwd).await?;
         let delivery = self
-            .delivery(agent.as_deref(), project.as_deref(), None)
+            .delivery(
+                agent.as_deref(),
+                project.as_deref(),
+                None,
+                should_deliver_keys,
+            )
             .await?;
         self.located(delivery).await
     }
 
-    pub async fn login_delivery(&self, agent: &str) -> Result<Delivery> {
-        let delivery = self.delivery(Some(agent), None, None).await?;
+    pub async fn login_delivery(&self, agent: &str, should_deliver_keys: bool) -> Result<Delivery> {
+        let delivery = self
+            .delivery(Some(agent), None, None, should_deliver_keys)
+            .await?;
         self.located(delivery).await
     }
 
@@ -185,8 +198,11 @@ impl EnvironmentService {
         &self,
         agent: &str,
         candidate: Option<&str>,
+        should_deliver_keys: bool,
     ) -> Result<ResolvedEnvironment> {
-        let delivery = self.delivery(Some(agent), None, candidate).await?;
+        let delivery = self
+            .delivery(Some(agent), None, candidate, should_deliver_keys)
+            .await?;
         let mut secrets = Vec::new();
         if delivery.names_secrets() {
             if self.secrets.state().await? == KeyringState::Locked {

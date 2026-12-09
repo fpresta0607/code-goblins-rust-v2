@@ -362,7 +362,10 @@ impl AgentService {
             ));
         };
         let session_id = format!("agent-sign-in-{}", Uuid::new_v4());
-        let delivered = self.environment.login_delivery(&agent_id).await?;
+        let delivered = self
+            .environment
+            .login_delivery(&agent_id, account_id == FIRST_ACCOUNT)
+            .await?;
         let logins = self.directory.join(&agent_id).join("logins");
         private_dir(&logins)?;
         let descriptor = logins.join(format!("{session_id}.json"));

@@ -157,7 +157,7 @@ if mode.startswith('agent-'):
         elif method == 'session/new':
             if mode.startswith('agent-auth') and not (state / 'signed-in').exists():
                 fail(request, -32000, 'Authentication required', 'Run the fixture login first')
-            elif mode == 'agent-key' and not key.startswith('or-good'):
+            elif mode == 'agent-key' and not key.startswith('or-good') and not (state / 'signed-in').exists():
                 fail(request, -32000, 'Authentication required', 'the key ' + (key or 'none') + ' was refused')
             elif (state / 'session-limit').exists():
                 fail(request, -32603, 'Internal error', (state / 'session-limit').read_text())

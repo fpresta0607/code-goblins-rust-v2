@@ -657,8 +657,11 @@ impl ChatService {
         .await?;
         let delivered = match (chat.spec.kind, self.environment.get()) {
             (HarnessKind::Acp, Some(delivery)) => {
+                let should_deliver_keys = account
+                    .as_deref()
+                    .is_none_or(|account| account == crate::agents::FIRST_ACCOUNT);
                 delivery
-                    .session_delivery(&executable, &chat.spec.cwd)
+                    .session_delivery(&executable, &chat.spec.cwd, should_deliver_keys)
                     .await?
             }
             _ => Delivery::default(),
