@@ -14,6 +14,7 @@ import type { CopiedPoint } from "./use-copy-on-select";
 import type { Dictation } from "./use-dictation";
 import type { FirstRun } from "./use-first-run";
 import type { TileArea } from "./use-tile-area";
+import type { WhatsNew } from "./use-whats-new";
 
 export type Shell = {
   token: string;
@@ -32,6 +33,7 @@ export type Shell = {
   decisions: Decisions;
   waitingCount: number;
   away: Away;
+  whatsNew: WhatsNew;
   theme: Theme;
   setTheme: (theme: Theme) => void;
   isPhone: boolean;
