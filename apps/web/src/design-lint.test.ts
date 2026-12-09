@@ -39,6 +39,7 @@ const GOOD_SAMPLES: readonly string[] = [
   'export const a = <StateLine kind="note" text="No projects yet" />;',
   'export const a = <TextButton>Add a folder</TextButton>;',
   'throw new Error("The engine restarted. Reload to reconnect.");',
+  'throw new Error("The engine did not answer the request in time.");',
 ];
 
 for (const source of GOOD_SAMPLES) {
