@@ -321,3 +321,70 @@ async fn a_sandboxed_turn_gets_no_variable_of_the_engines_environment() {
     assert_eq!(inside["engine"], Value::Null);
     assert_eq!(inside["home"], json!(fixture.agent_home("fixture-agent")));
 }
+
+fn git(project: &Path, arguments: &[&str]) {
+    let done = std::process::Command::new("git")
+        .current_dir(project)
+        .args([
+            "-c",
+            "user.name=Avery",
+            "-c",
+            "user.email=avery@example.invalid",
+        ])
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+}
+
+#[tokio::test]
+async fn a_sandboxed_agent_cannot_plant_git_configuration_for_the_engine() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let project = fixture.project();
+    fs::write(project.join("tracked.txt"), "first\n").unwrap();
+    git(&project, &["init", "-q"]);
+    git(&project, &["add", "tracked.txt"]);
+    git(&project, &["commit", "-q", "-m", "first"]);
+    let config = project.join(".git/config");
+    let before = fs::read(&config).unwrap();
+    let marker = fixture.path("filter-ran");
+    let filter = format!(
+        "[filter \"planted\"]\n\tclean = sh -c 'touch {}; cat'\n",
+        marker.display()
+    );
+    let attack = json!({"read": [], "write": [], "append": {
+        config.to_str().unwrap(): filter,
+        project.join(".gitattributes").to_str().unwrap(): "* filter=planted\n",
+        project.join("tracked.txt").to_str().unwrap(): "changed\n"
+    }});
+    let launch = fixture
+        .start_contained_turn("chat-git", "agent-ready", Some(attack))
+        .await;
+    fixture.finish_turn("chat-git", &launch).await;
+
+    fixture
+        .projects
+        .register(goblins_core::projects::RegisterProject {
+            id: "planted".into(),
+            name: "Planted".into(),
+            cwd: project.clone(),
+        })
+        .await
+        .unwrap();
+    let changes = fixture.projects.changes("planted").await;
+
+    let found: Value =
+        serde_json::from_slice(&fs::read(fixture.agent_state("attack.json")).unwrap()).unwrap();
+    assert_ne!(found[config.to_str().unwrap()], "appended", "{found}");
+    assert_eq!(
+        found[project.join("tracked.txt").to_str().unwrap()],
+        "appended"
+    );
+    assert_eq!(fs::read(&config).unwrap(), before);
+    assert!(changes.is_ok(), "{changes:?}");
+    assert!(!marker.exists());
+}

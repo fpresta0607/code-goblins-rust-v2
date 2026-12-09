@@ -61,6 +61,13 @@ if mode.startswith('agent-'):
                 found[path] = 'written'
             except OSError as error:
                 found[path] = error.strerror
+        for path, text in targets.get('append', {}).items():
+            try:
+                with open(path, 'a') as target:
+                    target.write(text)
+                found[path] = 'appended'
+            except OSError as error:
+                found[path] = error.strerror
         (state / 'attack.json').write_text(json.dumps(found))
     if '--login' in sys.argv:
         # The terminal sign-in method: the agent's own interactive login.

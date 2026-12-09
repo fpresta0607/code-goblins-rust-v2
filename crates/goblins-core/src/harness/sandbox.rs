@@ -511,9 +511,16 @@ pub(super) fn prepare(
         &d.cwd,
         policy.mode == SandboxMode::ProjectWrite,
     );
-    let worktree_pointer = d.cwd.join(".git");
-    if std::fs::symlink_metadata(&worktree_pointer).is_ok_and(|metadata| metadata.is_file()) {
-        bind(&mut args, &worktree_pointer, &worktree_pointer, false);
+    let git = d.cwd.join(".git");
+    match std::fs::symlink_metadata(&git) {
+        Ok(found) if found.is_symlink() => {
+            return Err(HarnessError::Invalid(
+                "a project whose .git is a link cannot run in the sandbox".into(),
+            ));
+        }
+        Ok(_) => bind(&mut args, &git, &git, false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
     // Binary/config files are individual mounts; never bind the descriptor's
     // parent or the controller state just to make a program accessible.

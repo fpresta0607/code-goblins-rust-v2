@@ -329,6 +329,7 @@ A request cannot name mounts.
 The engine mounts only what its own records give for the agent: the project or worktree in the chosen mode, an installed agent's writable home under `agents/<id>/home/default` in the state folder, and read-only the agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder.
 A project inside or around the Goblins state folder is refused, apart from the engine's own worktrees, and so is any other path inside the state folder, `secrets` included.
 Whole-root and whole-home mounts are refused.
+The project's `.git` is read-only inside the sandbox, so a goblin cannot commit in a registered project directly; the engine commits for it in a managed worktree.
 Inside the sandbox `HOME` is the agent's own home, and the owner's `XDG_*` folders and session bus address are not passed on.
 An interactive takeover of a sandboxed chat runs the agent in its own terminal session: a full-screen agent reads Ctrl+C itself, but a line-mode Ctrl+C stops the sandbox and a window resize does not reach the agent.
 Verification gates are not run in the profile yet: a gate starts its command in the worktree with the owner's account.

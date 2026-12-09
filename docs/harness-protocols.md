@@ -62,6 +62,7 @@ Every turn runs in the Bubblewrap profile: `project_readonly` for Plan, `project
 The profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables and generated configs, and what the engine's own records give for the agent.
 No request can name a mount: the installed agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder are mounted read-only, and the agent's own home under `agents/<id>/home/default` writable, because the engine recorded them.
 Inside, `HOME` is that home and the owner's `XDG_*` folders and session bus address are unset.
+The project's `.git`, a folder or a worktree's pointer file, is mounted read-only in every mode, so an agent cannot plant a filter, pager or SSH command that the engine's own Git would run with the owner's account; a project whose `.git` is a link is refused.
 Whole-root and whole-home mounts are rejected, a project inside or around the state folder is refused apart from the engine's own worktrees, and nothing else of the state folder is mounted, its `secrets` folder included.
 Pi gets only its dedicated session storage directory.
 
