@@ -52,6 +52,7 @@ pub struct Application {
     pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
     pub ceo_wake: goblins_core::ceo_wake::CeoWake,
     pub away: goblins_core::away::Away,
+    pub scheduled_asks: goblins_core::scheduled_asks::ScheduledAsks,
     pub questions: goblins_core::questions::QuestionInbox,
     pub mobile: goblins_core::mobile::MobileService,
     pub mobile_origin: std::sync::OnceLock<String>,
@@ -407,6 +408,8 @@ impl Application {
         bridge.attach_orchestration(orchestration.clone())?;
         let ceo_wake = goblins_core::ceo_wake::CeoWake::open(sessions.store.clone()).await?;
         let away = goblins_core::away::Away::open(sessions.store.clone()).await?;
+        let scheduled_asks =
+            goblins_core::scheduled_asks::ScheduledAsks::open(sessions.store.clone()).await?;
         let speech =
             goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir)
                 .await?;
@@ -418,6 +421,7 @@ impl Application {
             portfolio_queue,
             ceo_wake,
             away,
+            scheduled_asks,
             questions,
             mobile,
             mobile_origin: std::sync::OnceLock::new(),
@@ -542,6 +546,13 @@ impl Application {
             ("landing", self.tasks.tick_landing().await),
             ("portfolio", self.dispatch_portfolio().await),
             ("away", self.away.tick().await.map_err(anyhow::Error::from)),
+            (
+                "scheduled asks",
+                self.scheduled_asks
+                    .tick()
+                    .await
+                    .map_err(anyhow::Error::from),
+            ),
             (
                 "ceo wake",
                 match self.portfolio.ceo().await {

@@ -85,6 +85,7 @@ pub fn router(control: Control) -> Router {
         .merge(crate::api::routes())
         .merge(crate::away_api::routes())
         .merge(crate::environment_api::routes())
+        .merge(crate::schedules_api::routes())
         .fallback(static_file)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
         .layer(middleware::from_fn_with_state(control.clone(), guard))
@@ -679,6 +680,19 @@ impl IntoResponse for ApiError {
                 }
                 AwayError::NotFound(_) => StatusCode::NOT_FOUND,
                 AwayError::State(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        } else if let Some(error) = self
+            .0
+            .downcast_ref::<goblins_core::scheduled_asks::ScheduleError>()
+        {
+            use goblins_core::{scheduled_asks::ScheduleError, state::StateError};
+            match error {
+                ScheduleError::Invalid(_) | ScheduleError::State(StateError::InvalidInput(_)) => {
+                    StatusCode::BAD_REQUEST
+                }
+                ScheduleError::NotFound(_) => StatusCode::NOT_FOUND,
+                ScheduleError::Conflict(_) => StatusCode::CONFLICT,
+                ScheduleError::State(_) => StatusCode::INTERNAL_SERVER_ERROR,
             }
         } else if let Some(error) = self.0.downcast_ref::<WorkflowError>() {
             match error {

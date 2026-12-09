@@ -5,6 +5,7 @@ pub mod application;
 pub mod away_api;
 pub mod engine_challenge;
 pub mod environment_api;
+pub mod schedules_api;
 
 pub mod acp_registry;
 pub mod setup;
