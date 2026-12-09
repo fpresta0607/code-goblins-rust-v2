@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { AttachmentNotice, DraftAttachment } from "../chat-attachments";
 import type { AgentCommand } from "../stream-items";
 import { Composer } from "../ui/composer";
 import type { ComposerMode } from "../ui/composer-mode";
@@ -17,12 +18,31 @@ type ComposerFixtureProps = {
   commands?: readonly AgentCommand[];
   files?: Loadable<readonly string[]>;
   goblins?: readonly MentionGoblin[];
+  attached?: readonly DraftAttachment[];
+  attachmentNotice?: AttachmentNotice;
+  canAttach?: boolean;
   isTurnRunning?: boolean;
   canSendNow?: boolean;
 };
 
-export function ComposerFixture({ variant, initialMode, placeholder, initialDraft = "", commands, files, goblins = [], isTurnRunning = false, canSendNow = false }: ComposerFixtureProps) {
+const NOTHING_ATTACHED: readonly DraftAttachment[] = [];
+
+export function ComposerFixture({
+  variant,
+  initialMode,
+  placeholder,
+  initialDraft = "",
+  commands,
+  files,
+  goblins = [],
+  attached = NOTHING_ATTACHED,
+  attachmentNotice,
+  canAttach = true,
+  isTurnRunning = false,
+  canSendNow = false,
+}: ComposerFixtureProps) {
   const [mode, setMode] = useState(initialMode);
+  const [rows, setRows] = useState(attached);
   const [draft, setDraft] = useState(initialDraft);
   const switched = SWITCHED[mode];
   const query = slashQuery(draft);
@@ -37,7 +57,7 @@ export function ComposerFixture({ variant, initialMode, placeholder, initialDraf
       mention={files && { files, goblins, onRetry: noop }}
       onDraftChange={setDraft}
       onModeSwitch={switched && (() => setMode(switched))}
-      onAttach={noop}
+      attachments={{ rows, notice: attachmentNotice ?? null, canAdd: canAttach, onAdd: noop, onPasteText: noop, onRemove: (key) => setRows(rows.filter((row) => row.key !== key)) }}
       onDictate={noop}
       onSend={noop}
       onSendNow={canSendNow ? noop : undefined}

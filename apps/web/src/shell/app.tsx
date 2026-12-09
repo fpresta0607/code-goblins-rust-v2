@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { createAttachmentStore } from "../chat-attachments";
 import { createDraftStore } from "../chat-drafts";
 import { createOperationIntents } from "../operation-intents";
 import { ownerToken } from "../owner-session";
@@ -51,6 +52,7 @@ export function ShellApp() {
   const [token] = useState(() => ownerToken());
   const [api] = useState(() => createWorkspaceClient(token));
   const [drafts] = useState(() => createDraftStore(PREFERENCES));
+  const [attachments] = useState(() => createAttachmentStore(PREFERENCES));
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
   const [showsClient] = useState(() => createShowsClient(token));
   const data = useShellData(api, showsClient);
@@ -173,6 +175,7 @@ export function ShellApp() {
     token,
     api,
     drafts,
+    attachments,
     intents,
     isFresh,
     refresh: data.refresh,

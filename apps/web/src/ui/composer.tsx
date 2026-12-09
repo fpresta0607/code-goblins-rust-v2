@@ -1,5 +1,7 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { pasteAction, type AttachmentNotice, type DraftAttachment } from "../chat-attachments";
 import type { DictationPhase } from "../dictation";
+import { AttachmentList } from "./attachment-list";
 import { escapeAction, isInterruptKey, isSendNowKey } from "./composer-keys";
 import { isModeShortcut, type ComposerMode } from "./composer-mode";
 import { insertMention, mentionAt, mentionItems, type MentionToken } from "./file-mentions";
@@ -17,6 +19,14 @@ import { SlashMenu, type SlashItem } from "./slash-menu";
 
 export type ComposerSlash = { items: readonly SlashItem[]; onPick: (id: string) => void };
 export type ComposerMention = { files: Loadable<readonly string[]>; goblins: readonly MentionGoblin[]; onRetry: () => void };
+export type ComposerAttachments = {
+  rows: readonly DraftAttachment[];
+  notice: AttachmentNotice | null;
+  canAdd: boolean;
+  onAdd: (files: readonly File[]) => void;
+  onPasteText: (text: string) => void;
+  onRemove: (key: string) => void;
+};
 
 type OpenMenu =
   | { kind: "slash"; items: readonly SlashItem[] }
@@ -39,7 +49,7 @@ type ComposerProps = {
   history?: readonly string[];
   onDraftChange: (draft: string) => void;
   onModeSwitch?: () => void;
-  onAttach?: () => void;
+  attachments?: ComposerAttachments;
   onDictate?: () => void;
   dictationPhase?: DictationPhase;
   onSend: () => void;
@@ -81,7 +91,7 @@ export function Composer({
   history = NO_HISTORY,
   onDraftChange,
   onModeSwitch,
-  onAttach,
+  attachments,
   onDictate,
   dictationPhase = "idle",
   onSend,
@@ -91,6 +101,8 @@ export function Composer({
 }: ComposerProps) {
   const menuId = useId();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const pickerRef = useRef<HTMLInputElement>(null);
+  const [isDropTarget, setIsDropTarget] = useState(false);
   const caretAfterDraft = useRef<number | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [caret, setCaret] = useState(draft.length);
@@ -210,11 +222,55 @@ export function Composer({
       }}
       onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
       onKeyDown={handleKeyDown}
+      onPaste={(event) => {
+        if (!attachments?.canAdd) return;
+        const clip = event.clipboardData;
+        const text = clip.getData("text/plain");
+        const action = pasteAction({ fileCount: clip.files.length, text, hasMarkup: clip.types.includes("text/html") });
+        if (action === "leave") return;
+        event.preventDefault();
+        if (action === "attach") attachments.onAdd(Array.from(clip.files));
+        else attachments.onPasteText(text);
+      }}
       className={joinClasses(
         "block field-sizing-content max-h-portrait-hero w-full resize-none bg-transparent p-1 text-text outline-none placeholder:text-muted",
         isHero ? "min-h-composer-input text-lg" : "flex-1 text-md",
       )}
     />
+  );
+  const carriesFiles = (event: DragEvent) => attachments?.canAdd === true && event.dataTransfer.types.includes("Files");
+  const dropHandlers = {
+    onDragOver: (event: DragEvent<HTMLDivElement>) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      setIsDropTarget(true);
+    },
+    onDragLeave: (event: DragEvent<HTMLDivElement>) => {
+      if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setIsDropTarget(false);
+    },
+    onDrop: (event: DragEvent<HTMLDivElement>) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      setIsDropTarget(false);
+      attachments?.onAdd(Array.from(event.dataTransfer.files));
+    },
+  };
+  const attachButton = (isLarge: boolean) => <IconButton isLarge={isLarge} isStrong icon="attach" label="Attach" disabled={!attachments?.canAdd} onClick={() => pickerRef.current?.click()} />;
+  const attached = attachments && (
+    <>
+      <input
+        ref={pickerRef}
+        type="file"
+        multiple
+        hidden
+        onChange={(event) => {
+          attachments.onAdd(Array.from(event.target.files ?? []));
+          event.target.value = "";
+        }}
+      />
+      <AttachmentList rows={attachments.rows} notice={attachments.notice} onRemove={attachments.onRemove} />
+      {isDropTarget && <span aria-hidden="true" className="tile-drop pointer-events-none absolute inset-0 rounded-surface" />}
+    </>
   );
   const menuPanel = menu && (
     <div className="absolute inset-x-0 bottom-full z-10 mb-2">
@@ -237,21 +293,21 @@ export function Composer({
 
   if (!isHero) {
     return (
-      <div
-        data-mode={mode}
-        className={joinClasses("relative flex items-center gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}
-      >
+      <div data-mode={mode} {...dropHandlers} className={joinClasses("relative grid gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}>
         {menuPanel}
-        <IconButton isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
-        {field}
-        {dictate(false)}
-        {keyKind === "now" ? (
-          <GlyphKey data-feature="send-now" glyph="now" label={SEND_KEY_LABELS.now} onClick={onSendNow} />
-        ) : keyKind === "run" ? (
-          <GlyphKey data-feature="shell-mode" glyph="run" label={SEND_KEY_LABELS.run} disabled={!canSend} onClick={onSend} />
-        ) : (
-          <GlyphKey glyph={keyKind} label={SEND_KEY_LABELS[keyKind]} disabled={keyKind === "send" && !canSend} onClick={keyKind === "stop" ? onStop : onSend} />
-        )}
+        {attached}
+        <div className="flex min-w-0 items-center gap-1">
+          {attachButton(false)}
+          {field}
+          {dictate(false)}
+          {keyKind === "now" ? (
+            <GlyphKey data-feature="send-now" glyph="now" label={SEND_KEY_LABELS.now} onClick={onSendNow} />
+          ) : keyKind === "run" ? (
+            <GlyphKey data-feature="shell-mode" glyph="run" label={SEND_KEY_LABELS.run} disabled={!canSend} onClick={onSend} />
+          ) : (
+            <GlyphKey glyph={keyKind} label={SEND_KEY_LABELS[keyKind]} disabled={keyKind === "send" && !canSend} onClick={keyKind === "stop" ? onStop : onSend} />
+          )}
+        </div>
       </div>
     );
   }
@@ -260,16 +316,18 @@ export function Composer({
   return (
     <div
       data-mode={mode}
+      {...dropHandlers}
       className={joinClasses(
         "relative grid w-composer max-w-full gap-2 rounded-surface border-2 px-4 pt-4 pb-3",
         HERO_EDGES[mode],
       )}
     >
       {menuPanel}
+      {attached}
       {field}
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-2">
-          <IconButton isLarge isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
+          {attachButton(true)}
           <ModeButton isLarge mode={mode} onClick={onModeSwitch} />
         </span>
         <span className="flex flex-none items-center gap-2">

@@ -1115,6 +1115,11 @@ async function perform(page, step) {
     if (step.isSent) await field.press("Enter");
     return;
   }
+  if (step.kind === "attach") {
+    const composer = page.getByRole("textbox", { name: step.field, exact: true }).locator("xpath=ancestor::*[@data-mode][1]");
+    await composer.locator("input[type=file]").setInputFiles({ name: step.file, mimeType: "text/plain", buffer: Buffer.from(step.file) });
+    return;
+  }
   if (step.kind === "select") {
     const words = await page.getByText(step.text, { exact: true }).boundingBox();
     await page.mouse.move(words.x + 2, words.y + words.height / 2);
@@ -1139,6 +1144,7 @@ async function perform(page, step) {
 function describe(step) {
   if (step.kind === "open") return `opening ${step.address}`;
   if (step.kind === "type") return `typing ${step.text} into ${step.field}${step.isSent ? " and sending it" : ""}`;
+  if (step.kind === "attach") return `attaching ${step.file} beside ${step.field}`;
   if (step.kind === "drag") return `dragging ${step.tile} over ${step.over}`;
   if (step.kind === "select") return `selecting ${step.text}`;
   return `pressing the ${step.role} ${step.name}${step.within ? ` in ${step.within}` : ""}`;

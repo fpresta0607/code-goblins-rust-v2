@@ -585,6 +585,9 @@ export function createFixtureController() {
     ceoStartError: null,
     projectRegisterError: null,
     sessionStartRefusal: null,
+    isServingAttachments: true,
+    attachmentRefusal: null,
+    attachmentUploads: [],
     failedOnPurpose: new Set(),
     head: "abc123def456",
     // ACP permission requests still waiting, and the last decision posted for one.
@@ -810,7 +813,8 @@ export function createFixtureController() {
         assert.equal(request.headers()["x-goblins-token"], OWNER_TOKEN);
         assert.ok(!url.search.includes("token"));
         const isSpeechUpload = method === "POST" && url.pathname.endsWith("/speech");
-        const body = (method === "POST" && !isSpeechUpload) || method === "PUT" ? request.postDataJSON() : undefined;
+        const isAttachmentUpload = method === "POST" && /^\/v2\/chats\/[^/]+\/attachments\/[^/]+$/.test(url.pathname);
+        const body = (method === "POST" && !isSpeechUpload && !isAttachmentUpload) || method === "PUT" ? request.postDataJSON() : undefined;
         if (body) requests.push({ path: url.pathname, body });
         let value;
         const parts = url.pathname.split("/");
@@ -1064,10 +1068,25 @@ export function createFixtureController() {
           };
           chats.push(chat);
           value = { chat };
+        } else if (isAttachmentUpload) {
+          const refusal = fixture.isServingAttachments ? fixture.attachmentRefusal : "";
+          if (refusal !== null) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill(refusal ? { status: 409, json: { error: refusal } } : { status: 405, body: "" });
+            return;
+          }
+          const bytes = request.postDataBuffer() ?? Buffer.alloc(0);
+          const id = createHash("sha256").update(bytes).digest("hex");
+          const isPicture = bytes.subarray(1, 4).toString("latin1") === "PNG" || (bytes[0] === 0xff && bytes[1] === 0xd8);
+          const kind = isPicture ? "image" : bytes.includes(0) ? "file" : "text";
+          const name = decodeURIComponent(request.headers()["x-goblins-file-name"]);
+          fixture.attachmentUploads.push({ chat: parts[3], operation: parts[5], id, name, text: kind === "text" ? bytes.toString("utf8") : null });
+          value = { attachment: { id, name, kind, bytes: bytes.byteLength, created_at_ms: 0 } };
         } else if (parts[2] === "chats" && parts[4] === "queue" && method === "POST") {
           const chat = chats.find(c => c.id === parts[3]);
           chat.message_queue ||= [];
           if (parts.length === 5) {
+            for (const id of body.attachments ?? []) assert.ok(fixture.attachmentUploads.some((upload) => upload.id === id && upload.chat === chat.id), "a message names only files uploaded to its own conversation");
             const message = {id:body.id,text:body.text,state:"pending",revision:1,priority:0,created_at_ms:0,updated_at_ms:0};
             if (chat.turns.some(t => ["running","queued","cancelling","uncertain"].includes(t.state)) ||
                 chat.takeovers.some(t => ["running","queued","cancelling","uncertain"].includes(t.state))) {

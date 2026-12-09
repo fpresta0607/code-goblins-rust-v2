@@ -1,3 +1,4 @@
+import type { DraftAttachment } from "../chat-attachments";
 import { Composer } from "../ui/composer";
 import type { ComposerMode } from "../ui/composer-mode";
 import type { MentionGoblin } from "../ui/goblin-mentions";
@@ -14,6 +15,12 @@ const PROJECT_FILES: readonly string[] = ["README.md", "Cargo.toml", "src/main.r
 const GOBLINS_IN_PLAY: readonly MentionGoblin[] = [
   { chatId: "pip-chat", name: "Pip", quest: "Login tests", persona: "builder" },
   { chatId: "moss-chat", name: "Moss", quest: "Review the login fix", persona: "reviewer" },
+];
+
+const ATTACHED: readonly DraftAttachment[] = [
+  { key: "notes", id: "notes", name: "release-notes-for-the-december-build-with-a-long-name.md", kind: "text", bytes: 4_812 },
+  { key: "diagram", id: "diagram", name: "diagram.png", kind: "image", bytes: 182_400 },
+  { key: "pasted", id: null, name: "pasted.txt", kind: null, bytes: 10_500 },
 ];
 
 const FILE_LIST_STATES: readonly { draft: string; files: Loadable<readonly string[]> }[] = [
@@ -61,7 +68,16 @@ export function ComposerSection() {
         </div>
         <div className="grid max-w-composer gap-4">
           <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="!cargo test login" isTurnRunning canSendNow />
-          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="!" />
+        </div>
+      </GalleryGroup>
+      <GalleryGroup title="Attached files sit above the field with their size, one still being added says so, and each can be removed. An engine with no upload route says so once and attach is off">
+        <div className="flex flex-wrap gap-6">
+          <ComposerFixture variant="hero" initialMode="ask" placeholder="Tell the CEO what to build" initialDraft="Read these first" attached={ATTACHED} />
+        </div>
+        <div className="grid max-w-composer gap-4">
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="Read these first" attached={ATTACHED} />
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" attachmentNotice={{ text: "Attachments are not reported yet", tone: "muted" }} canAttach={false} />
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" attached={ATTACHED.slice(0, 1)} attachmentNotice={{ text: "Not added: the file is larger than 20 MiB", tone: "danger" }} />
         </div>
       </GalleryGroup>
       <GalleryGroup title="Typing a slash lists the skills and commands the agent reported">

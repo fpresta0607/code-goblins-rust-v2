@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { AttachmentStore } from "../chat-attachments";
 import type { DraftStore } from "../chat-drafts";
 import type { OperationIntents } from "../operation-intents";
 import type { ShowsClient } from "../shows-api";
@@ -20,6 +21,7 @@ export type Shell = {
   token: string;
   api: WorkspaceClient;
   drafts: DraftStore;
+  attachments: AttachmentStore;
   intents: OperationIntents;
   isFresh: boolean;
   refresh: () => void;

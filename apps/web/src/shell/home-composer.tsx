@@ -49,6 +49,7 @@ export function HomeComposer({ session, slash, mention, voice, blocker, connecti
           history={session.history}
           onDraftChange={session.setDraft}
           onModeSwitch={away.switchMode}
+          attachments={session.attached}
           onSend={session.send}
           onSendNow={session.canSendNow ? session.sendNow : undefined}
           onStop={session.canStop ? session.stop : undefined}

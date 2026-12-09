@@ -101,6 +101,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
           history={session.history}
           onDraftChange={session.setDraft}
           onModeSwitch={away.switchMode}
+          attachments={session.attached}
           onSend={session.send}
           onSendNow={session.canSendNow ? session.sendNow : undefined}
           onStop={session.canStop ? session.stop : undefined}

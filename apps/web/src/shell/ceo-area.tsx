@@ -32,9 +32,9 @@ type CeoAreaProps = {
 
 /** The CEO's one conversation in whichever view shows it: Home, the column beside the tiles, or the phone. */
 export function CeoArea({ chat, view, ceoState, blocker, connectionError, focusRevision, alert, onSent, onOpenConversation }: CeoAreaProps) {
-  const { api, token, projects, crew, drafts, intents, isFresh, refresh, isPhone, showHome, dictation } = useShell();
+  const { api, token, projects, crew, drafts, attachments, intents, isFresh, refresh, isPhone, showHome, dictation } = useShell();
   const runCommand = useShellRun(chat, null);
-  const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, runCommand, onChanged: refresh });
+  const session = useChatSession({ api, chat, isConnected: isFresh, drafts, attachments, intents, runCommand, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
   const projectId = projectOfChat(chat, projects);
   const mention = { ...useMentionFiles(token, projectId, session.draft), goblins: mentionGoblins(crew) };

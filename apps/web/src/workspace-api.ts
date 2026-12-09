@@ -1,11 +1,13 @@
 import { z } from "zod";
 import {
+  ApiError,
   createClient,
   createRequester,
   object,
   type ResourceRequest,
   type Session,
 } from "./client";
+import type { StoredAttachment } from "./chat-attachments";
 import { consumeJournalSse } from "./agui-observation";
 import { reviseInputSchema, reviseReplySchema, type ReviseInput } from "./plan-notes";
 
@@ -458,6 +460,12 @@ function checked<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value
   return result.data;
 }
 const segment = encodeURIComponent;
+const attachmentSchema = z.object({
+  id: z.string().regex(/^[0-9a-f]{64}$/),
+  name: z.string().min(1),
+  kind: z.enum(["image", "text", "file"]),
+  bytes: z.number().int().nonnegative(),
+});
 
 /** Every pane uses this authenticated controller client; layout storage never owns runtime work. */
 export interface SpeechEntry { id: string; text: string; created_at_ms: number }
@@ -749,8 +757,27 @@ export function createWorkspaceClient(token: string) {
       ),
     steerTurn: async (chat: string, turn: string, input: {id: string; text: string}) =>
       record<SteeringOperation>(await request(`/chats/${segment(chat)}/turns/${segment(turn)}/steer`, input), "steer"),
-    enqueueMessage: async (chat: string, input: {id: string; text: string}) =>
+    enqueueMessage: async (chat: string, input: {id: string; text: string; attachments?: readonly string[]}) =>
       record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue`, input), "message"),
+    uploadAttachment: async (chat: string, operation: string, file: Blob, name: string): Promise<StoredAttachment> => {
+      if (!token) throw new Error("Open Home from the running Goblins controller.");
+      const response = await fetch(`/v2/chats/${segment(chat)}/attachments/${segment(operation)}`, {
+        method: "POST", body: file, cache: "no-store", redirect: "error",
+        headers: {"X-Goblins-Token":token,"Content-Type":"application/octet-stream","X-Goblins-File-Name":encodeURIComponent(name)},
+      });
+      const answer = await response.text();
+      let value: unknown;
+      try {
+        value = JSON.parse(answer);
+      } catch {
+        throw new ApiError(response.ok ? "The controller returned an invalid response." : answer || `Request failed (${response.status}).`, response.status);
+      }
+      if (!response.ok) {
+        const message = object(value).error;
+        throw new ApiError(typeof message === "string" ? message : `Request failed (${response.status}).`, response.status);
+      }
+      return checked(attachmentSchema, object(value).attachment);
+    },
     queueAction: async (chat: string, id: string, action: QueueAction) =>
       record<QueuedMessage>(await request(`/chats/${segment(chat)}/queue/${segment(id)}`, action), "message"),
     observeTurn: async (chat: string, turn: string, after: number, signal: AbortSignal,

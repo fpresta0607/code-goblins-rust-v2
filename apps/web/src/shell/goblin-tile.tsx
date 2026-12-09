@@ -26,11 +26,11 @@ import { useShellRun } from "./use-shell-run";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
 export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string }) {
-  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, away, openUsage, dictation, shows } = useShell();
+  const { api, token, projects, chats, crew, crewSources, drafts, attachments, intents, isFresh, refresh, isPhone, away, openUsage, dictation, shows } = useShell();
   const chat = chats.find((candidate) => candidate.id === chatId);
   const member = memberForChat(chatId, crewSources);
   const runCommand = useShellRun(chat, tileId);
-  const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, runCommand, onChanged: refresh });
+  const session = useChatSession({ api, chat, isConnected: isFresh, drafts, attachments, intents, runCommand, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
   const projectId = projectOfChat(chat, projects);
   const mention = { ...useMentionFiles(token, projectId, session.draft), goblins: mentionGoblins(crew) };
@@ -78,6 +78,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
               history={session.history}
               onDraftChange={session.setDraft}
               onModeSwitch={away.switchMode}
+              attachments={session.attached}
               onSend={session.send}
               onSendNow={session.canSendNow ? session.sendNow : undefined}
               onStop={onStop}

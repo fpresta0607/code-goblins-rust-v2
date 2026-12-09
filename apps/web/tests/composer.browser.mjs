@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
+import { ATTACHMENT_STORAGE_KEY, LONG_PASTE_BYTES, MAX_ATTACHMENTS } from "../src/chat-attachments.ts";
 import { DRAFT_STORAGE_KEY } from "../src/chat-drafts.ts";
 import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
@@ -41,10 +42,10 @@ const pipChat = {
   takeovers: [],
   live_steering: { turn_id: pipTurn.id, available: true, operations: [] },
 };
-fixture.chats.push(ceoChat, pipChat);
 fixture.turnEvents.set(pipTurn.id, [
   { seq: 1, turn_id: pipTurn.id, kind: "message", text: ["Which first?", "```goblin-ui", JSON.stringify({ version: 1, kind: "choice", title: "Next step", options: ["Rerun the suite", "!rm -rf build"] }), "```"].join("\n"), data: {}, created_at_ms: 1 },
 ]);
+fixture.chats.push(ceoChat, pipChat);
 fixture.ceoFixture = { project_id: "atlas", chat_id: ceoChat.id };
 fixture.tasks.push({
   id: "login-quest",
@@ -287,12 +288,12 @@ try {
   assert.deepEqual(started.argv, ["bash", "-lc", "cargo test login"]);
   assert.equal(posts("/queue").length + posts("/steer").length, messagesBeforeShell, "a command never reaches the goblin");
   await terminal.getByRole("button", { name: "Close tile", exact: true }).click();
-  await dockField.fill("!git status");
   await pipTile.getByRole("group", { name: "Next step", exact: true }).getByRole("button", { name: "!rm -rf build", exact: true }).click();
   await expect(pipField).toHaveValue(/!rm -rf build$/);
   await expect(pipTile.getByRole("button", { name: "Send now", exact: true }), "words a goblin offered are a message, never a command").toBeVisible();
   await expect(run).toHaveCount(0);
   await pipField.fill("");
+  await dockField.fill("!git status");
   await expect(ceo.getByRole("button", { name: "Run", exact: true })).toBeEnabled();
   await dockField.press("Enter");
   await terminal.getByText("Starting", { exact: true }).waitFor();
@@ -301,6 +302,105 @@ try {
   await expect(dockField).toHaveValue("");
   await terminal.getByRole("button", { name: "Close tile", exact: true }).click();
   pipChat.live_steering.available = false;
+
+  const PICTURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const LONG_PASTE = "one row of the log\n".repeat(500);
+  assert.ok(Buffer.byteLength(LONG_PASTE) > LONG_PASTE_BYTES);
+  const attach = pipTile.getByRole("button", { name: "Attach", exact: true });
+  const attached = pipTile.getByRole("list", { name: "Attachments", exact: true }).getByRole("listitem");
+  const storedAttachments = () => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "[]"), ATTACHMENT_STORAGE_KEY);
+  const choose = async (files) => {
+    const choosing = page.waitForEvent("filechooser");
+    await attach.click();
+    const chooser = await choosing;
+    assert.ok(chooser.isMultiple(), "the picker takes several files at once");
+    await chooser.setFiles(files);
+  };
+  const paste = (clip) =>
+    pipField.evaluate(
+      (field, { text, files }) => {
+        const data = new DataTransfer();
+        if (text) data.setData("text/plain", text);
+        for (const file of files) data.items.add(new File([Uint8Array.from(file.bytes)], file.name, { type: file.type }));
+        return field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      },
+      { text: "", files: [], ...clip },
+    );
+  const queuedBefore = posts("/chats/pip-chat/queue");
+  assert.ok(queuedBefore.every((request) => !("attachments" in request.body)), "a message with nothing attached names no attachments");
+  await choose([
+    { name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Notes\n") },
+    { name: "diagram.png", mimeType: "image/png", buffer: Buffer.from(PICTURE) },
+  ]);
+  await expect(attached).toHaveText([/^notes\.md\s*8 B$/, /^diagram\.png\s*8 B$/]);
+  assert.equal(await paste({ files: [{ name: "shot.png", type: "image/png", bytes: [...PICTURE, 1] }] }), false, "a pasted picture is attached, not typed");
+  await expect(attached).toHaveCount(3);
+  assert.equal(await paste({ text: "a short line" }), true, "a short paste is left to the field");
+  assert.equal(await paste({ text: LONG_PASTE }), false, "a long paste is kept as a file");
+  await expect(attached.last()).toHaveText(/^pasted\.txt\s*10 KB$/);
+  await expect(pipField, "the words of a long paste stay out of the field").toHaveValue("");
+  assert.equal(fixture.attachmentUploads.at(-1).text, LONG_PASTE, "the file holds exactly what was pasted");
+  const dropped = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(["a,b\n1,2\n"], "table.csv", { type: "text/csv" }));
+    return data;
+  });
+  await pipField.dispatchEvent("dragover", { dataTransfer: dropped });
+  await pipField.dispatchEvent("drop", { dataTransfer: dropped });
+  await expect(attached).toHaveCount(5);
+  assert.deepEqual(fixture.attachmentUploads.map((upload) => upload.name), ["notes.md", "diagram.png", "shot.png", "pasted.txt", "table.csv"]);
+  assert.ok(fixture.attachmentUploads.every((upload) => upload.chat === "pip-chat"), "a file goes to the conversation it was added in");
+  assert.equal(new Set(fixture.attachmentUploads.map((upload) => upload.operation)).size, 5, "each file is one upload with its own operation ID");
+  await pipTile.getByRole("button", { name: "Remove shot.png", exact: true }).click();
+  await expect(attached).toHaveText([/^notes\.md/, /^diagram\.png/, /^pasted\.txt/, /^table\.csv/]);
+  await expect(ceo.getByRole("list", { name: "Attachments", exact: true })).toHaveCount(0);
+  pipChat.live_steering.available = true;
+  await pipField.fill("Read these before the next run");
+  await expect(pipTile.getByRole("button", { name: "Send", exact: true }), "a message with files takes the queue, which carries them").toBeEnabled();
+  await expect(sendNow).toHaveCount(0);
+  await page.mouse.move(0, 0);
+  await review("attachments");
+  await page.reload();
+  await expect(attached, "files the engine holds survive a reload with the draft").toHaveText([/^notes\.md/, /^diagram\.png/, /^pasted\.txt/, /^table\.csv/]);
+  await expect(pipField).toHaveValue("Read these before the next run");
+  await pipField.press("Control+Enter");
+  await expect(attached).toHaveCount(0);
+  await expect(pipField).toHaveValue("");
+  const withFiles = posts("/chats/pip-chat/queue").at(-1).body;
+  assert.equal(withFiles.text, "Read these before the next run");
+  assert.deepEqual(withFiles.attachments, ["notes.md", "diagram.png", "pasted.txt", "table.csv"].map((name) => fixture.attachmentUploads.find((upload) => upload.name === name).id));
+  assert.equal(posts("/steer").length, 1, "files never go through send now");
+  assert.deepEqual(await storedAttachments(), [], "sent files leave the device");
+  pipChat.live_steering.available = false;
+
+  await choose(Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, index) => ({ name: `page-${index + 1}.txt`, mimeType: "text/plain", buffer: Buffer.from(`page ${index + 1}`) })));
+  await expect(attached).toHaveCount(MAX_ATTACHMENTS);
+  await pipTile.getByText("8 files at most", { exact: true }).waitFor();
+  await expect(attached.last()).toHaveText(/^page-8\.txt/);
+  for (let index = 1; index <= MAX_ATTACHMENTS; index++) await pipTile.getByRole("button", { name: `Remove page-${index}.txt`, exact: true }).click();
+  await expect(attached).toHaveCount(0);
+  assert.deepEqual(await storedAttachments(), []);
+
+  fixture.attachmentRefusal = "the file is larger than 20 MiB";
+  await choose([{ name: "video.mov", mimeType: "video/quicktime", buffer: Buffer.from([0, 1, 2]) }]);
+  await pipTile.getByText("Not added: the file is larger than 20 MiB", { exact: true }).waitFor();
+  await expect(attached).toHaveCount(0);
+  fixture.attachmentRefusal = null;
+  fixture.isServingAttachments = false;
+  await pipField.fill("Before the log: ");
+  assert.equal(await paste({ text: LONG_PASTE }), false);
+  await pipTile.getByText("Attachments are not reported yet", { exact: true }).waitFor();
+  await expect(pipField, "a paste the engine cannot keep as a file stays as words").toHaveValue(`Before the log: ${LONG_PASTE}`);
+  await expect(attached).toHaveCount(0);
+  await expect(attach, "attach is off once the engine has said it keeps no files").toBeDisabled();
+  await expect(ceo.getByRole("button", { name: "Attach", exact: true })).toBeDisabled();
+  const uploadsTried = fixture.failedOnPurpose.size;
+  assert.equal(await paste({ text: LONG_PASTE }), true, "a later long paste is left to the field");
+  assert.equal(fixture.failedOnPurpose.size, uploadsTried, "nothing is sent to a route the engine does not have");
+  await page.mouse.move(0, 0);
+  await review("attachments-unserved");
+  fixture.isServingAttachments = true;
+  await pipField.fill("");
 
   assert.equal(pipTurn.state, "running");
   await pipField.fill("keep these words");
@@ -353,7 +453,7 @@ try {
   assert.equal(posts("/chats/ceo-chat/queue").at(-1).body.text, "Ask @Pip to rerun the suite", "a goblin mention reaches the CEO as the goblin's name in the text");
 
   assert.deepEqual(errors, []);
-  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, the interrupt key, a command run in a terminal, send now through live steering, and file and goblin mentions, in both themes at desktop and phone width.");
+  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, the interrupt key, a command run in a terminal, files attached by the picker, a paste and a drop, a long paste kept as a file, send now through live steering, and file and goblin mentions, in both themes at desktop and phone width.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });
