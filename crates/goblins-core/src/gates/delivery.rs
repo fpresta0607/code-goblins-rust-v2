@@ -77,8 +77,9 @@ impl GateService {
             .call(|db, _| crate::away::require_readable(db))
             .await?;
         let project = self.projects.get(project_id).await?;
+        let repo = self.projects.repo(&project.cwd).await?;
         ensure!(
-            !is_default_branch(&project.cwd, &request.branch).await?,
+            !is_default_branch(&repo, &request.branch).await?,
             "use a task branch for the commit"
         );
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
@@ -94,21 +95,21 @@ impl GateService {
             return Ok(serde_json::from_value(data)?);
         }
         self.ensure_writers_idle(&project.cwd, None).await?;
-        self.assert_content(&project.cwd, &request.expected_fingerprint)
+        self.assert_content(&repo, &request.expected_fingerprint)
             .await?;
         git_read(
-            &project.cwd,
+            &repo,
             &["check-ref-format", "--branch", &request.branch],
             4096,
         )
         .await?
         .checked()?;
-        let cwd = project.cwd.clone();
-        let info = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+        let inspected = repo.clone();
+        let info = tokio::task::spawn_blocking(move || workspace::inspect(&inspected)).await??;
         if info.branch.as_deref() != Some(&request.branch) {
             let reference = format!("refs/heads/{}", request.branch);
             let existing = git_read(
-                &project.cwd,
+                &repo,
                 &["show-ref", "--verify", "--quiet", &reference],
                 4096,
             )
@@ -140,45 +141,46 @@ impl GateService {
             .await?;
         let result = async {
             self.assert_delivery_fence(record.fence).await?;
-            self.assert_content(&project.cwd, &request.expected_fingerprint)
+            self.assert_content(&repo, &request.expected_fingerprint)
                 .await?;
             if info.branch.as_deref() != Some(&request.branch) {
-                git_read(&project.cwd, &["switch", "-c", &request.branch], 64 * 1024)
+                git_read(&repo, &["switch", "-c", &request.branch], 64 * 1024)
                     .await?
                     .checked()?;
             }
-            git_read(&project.cwd, &["add", "--all", "--"], 64 * 1024)
+            git_read(&repo, &["add", "--all", "--"], 64 * 1024)
                 .await?
                 .checked()?;
-            self.assert_content(&project.cwd, &request.expected_fingerprint)
+            self.assert_content(&repo, &request.expected_fingerprint)
                 .await?;
             self.assert_delivery_fence(record.fence).await?;
             let directory = self.sessions.state_dir.join("shipping");
             crate::controller::private_dir(&directory)?;
             let file = private_text(&directory, &request.message)?;
-            let result = git_read(
-                &project.cwd,
-                &[
-                    "commit",
-                    "--file",
-                    file.to_str().context("non-UTF-8 commit message path")?,
-                ],
-                128 * 1024,
-            )
-            .await;
+            let mut arguments = committer(repo.source_checkout()).await?;
+            arguments.extend([
+                "commit".to_owned(),
+                "--file".to_owned(),
+                file.to_str()
+                    .context("non-UTF-8 commit message path")?
+                    .to_owned(),
+            ]);
+            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+            let result = git_read(&repo, &arguments, 128 * 1024).await;
             let _ = std::fs::remove_file(file);
             result?.checked()?;
-            self.assert_content(&project.cwd, &request.expected_fingerprint)
+            self.assert_content(&repo, &request.expected_fingerprint)
                 .await?;
-            let cwd = project.cwd.clone();
-            let after = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+            let inspected = repo.clone();
+            let after =
+                tokio::task::spawn_blocking(move || workspace::inspect(&inspected)).await??;
             ensure!(
                 after.branch.as_deref() == Some(request.branch.as_str()),
                 "branch changed while committing"
             );
             ensure!(
                 git_read(
-                    &project.cwd,
+                    &repo,
                     &["status", "--porcelain", "--untracked-files=normal"],
                     128 * 1024
                 )
@@ -257,7 +259,9 @@ impl GateService {
             "merge must reference a created PR and its freshly verified exact HEAD"
         );
         let url = ship.url.context("created PR has no URL")?;
-        let snapshot = pr_snapshot(&project.cwd, &url).await?;
+        let repo = self.projects.repo(&project.cwd).await?;
+        let source = repo.source_checkout();
+        let snapshot = pr_snapshot(source, &url).await?;
         ensure!(
             snapshot["headRefOid"].as_str() == Some(request.expected_head.as_str()),
             "PR HEAD changed; verify the new commit before merging"
@@ -293,7 +297,7 @@ impl GateService {
             if snapshot["isDraft"] == true {
                 run_read(
                     Command::new("gh")
-                        .current_dir(&project.cwd)
+                        .current_dir(source)
                         .args(["pr", "ready", &record.url]),
                     64 * 1024,
                     Duration::from_secs(30),
@@ -304,7 +308,7 @@ impl GateService {
                 self.assert_fresh(project_id, &request.gate_id).await?;
             }
             let mut command = Command::new("gh");
-            command.current_dir(&project.cwd).args([
+            command.current_dir(source).args([
                 "pr",
                 "merge",
                 &record.url,
@@ -318,7 +322,7 @@ impl GateService {
             run_read(&mut command, 64 * 1024, Duration::from_secs(120))
                 .await?
                 .checked()?;
-            let observed = pr_snapshot(&project.cwd, &record.url).await?;
+            let observed = pr_snapshot(source, &record.url).await?;
             ensure!(
                 observed["headRefOid"].as_str() == Some(record.head.as_str()),
                 "PR HEAD changed while merging"
@@ -355,7 +359,8 @@ impl GateService {
             .ok_or(OperationNotFound)?;
         let mut record: MergeRecord = serde_json::from_value(value)?;
         if record.state == "requested" {
-            let observed = pr_snapshot(&project.cwd, &record.url).await?;
+            let repo = self.projects.repo(&project.cwd).await?;
+            let observed = pr_snapshot(repo.source_checkout(), &record.url).await?;
             if observed["headRefOid"].as_str() != Some(record.head.as_str()) {
                 record.state = "head_changed".into();
                 record.error=Some("PR HEAD changed after the request; the previous verification does not cover it".into());
@@ -387,10 +392,10 @@ impl GateService {
             .await?)
     }
 
-    async fn assert_content(&self, cwd: &Path, expected: &str) -> Result<()> {
-        let cwd = cwd.to_owned();
+    async fn assert_content(&self, repo: &Repo, expected: &str) -> Result<()> {
+        let repo = repo.clone();
         let fingerprint =
-            tokio::task::spawn_blocking(move || workspace::fingerprint(&cwd)).await??;
+            tokio::task::spawn_blocking(move || workspace::fingerprint(&repo)).await??;
         ensure!(
             fingerprint.digest == expected,
             "worktree changed; inspect and verify it before committing"
@@ -480,6 +485,19 @@ impl GateService {
         self.store.call(move|db,_| {db.execute("UPDATE delivery_operations_v1 SET data=?4 WHERE kind=?1 AND project_id=?2 AND operation_id=?3",params![kind,project,id,data.to_string()])?;Ok(())}).await?;
         Ok(())
     }
+}
+
+async fn committer(source: &Path) -> Result<Vec<String>> {
+    let mut arguments = Vec::new();
+    for key in ["user.name", "user.email"] {
+        let value = git_read(&Repo::checkout(source), &["config", "--get", key], 4096).await?;
+        if value.status == 1 {
+            continue;
+        }
+        let value = String::from_utf8(value.checked()?)?;
+        arguments.extend(["-c".to_owned(), format!("{key}={}", value.trim())]);
+    }
+    Ok(arguments)
 }
 
 async fn pr_snapshot(cwd: &Path, url: &str) -> Result<Value> {

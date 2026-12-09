@@ -500,6 +500,15 @@ impl Fixture {
         self.finish_session(&address, code);
         self.tick().await;
     }
+    async fn gate_after_implementing(&self, change: impl FnOnce(&Path)) {
+        self.finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+            .await;
+        let implementing = self.wait_running(TaskStepKind::Implement).await;
+        change(&implementing.worktree.unwrap().path);
+        self.finish_chat(TaskStepKind::Implement, Some("Implemented."))
+            .await;
+        self.finish_gate(0).await;
+    }
     async fn checks(&self) -> Value {
         serde_json::to_value(self.tasks.checks("task").await.unwrap()).unwrap()
     }
@@ -523,6 +532,9 @@ fn resources() -> ResourceRequest {
     }
 }
 const STAND_IN_AGENT: &str = include_str!("fixtures/acp_agent.py");
+const BANNED_RULES: &str = r#"{"rules":[{"id":"no-banned","name":"No banned text","kind":"forbidden_text","text":"BANNED"}]}"#;
+const BANNED_FINDING: &str =
+    "notes.txt: 1 found where 0 are allowed, matching \"BANNED\" byte for byte";
 
 fn stand_in_agent_runs(fixture: &Fixture) -> bool {
     let Ok(bwrap) = goblins_core::controller::executable_path(Path::new("bwrap"), &fixture.source)
@@ -2547,19 +2559,17 @@ async fn a_stand_in_agent_that_adds_banned_text_fails_the_rule_check_and_a_repai
     let report = fixture.checks().await;
     assert_eq!(report["tier"], "standard");
     let verify = stage_checks(&report, "verify", 0);
-    let gate = named_check(&verify, task.steps[2].gate_id.as_deref().unwrap());
+    let gate_id = task.steps[2].gate_id.as_deref().unwrap();
+    let gate = named_check(&verify, &format!("gate:{gate_id}"));
     assert_eq!(gate["result"], "passed");
     assert_eq!(gate["ran_by"], json!({"kind":"engine"}));
     assert!(gate.get("commit").is_none(), "{gate}");
-    let rule = named_check(&verify, "no-banned");
+    let rule = named_check(&verify, "rule:no-banned");
     assert_eq!(rule["result"], "failed");
     assert_eq!(rule["name"], "No banned text");
-    assert_eq!(
-        rule["evidence"]["findings"],
-        json!(["notes.txt: 1 occurrence of \"BANNED\""])
-    );
-    assert_eq!(rule["evidence"]["receipt_id"], gate["id"]);
-    let acceptance = named_check(&verify, "acceptance-first");
+    assert_eq!(rule["evidence"]["findings"], json!([BANNED_FINDING]));
+    assert_eq!(rule["evidence"]["receipt_id"], gate_id);
+    let acceptance = named_check(&verify, "tier:acceptance-first");
     assert_eq!(acceptance["result"], "not_run");
     assert!(acceptance.get("evidence").is_none());
     assert!(
@@ -2576,10 +2586,7 @@ async fn a_stand_in_agent_that_adds_banned_text_fails_the_rule_check_and_a_repai
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(
-        repair.contains("notes.txt: 1 occurrence of \"BANNED\""),
-        "{repair}"
-    );
+    assert!(repair.contains(BANNED_FINDING), "{repair}");
 
     fixture.run_stand_in(TaskStepKind::Repair).await;
     fixture.finish_gate(0).await;
@@ -2589,7 +2596,7 @@ async fn a_stand_in_agent_that_adds_banned_text_fails_the_rule_check_and_a_repai
     assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
     let report = fixture.checks().await;
     assert_eq!(
-        named_check(&stage_checks(&report, "verify", 1), "no-banned")["result"],
+        named_check(&stage_checks(&report, "verify", 1), "rule:no-banned")["result"],
         "passed"
     );
     let review = stage_checks(&report, "review", 0);
@@ -2631,9 +2638,9 @@ async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides()
     lowering.run_stand_in(TaskStepKind::Review).await;
     assert_eq!(lowering.active().await.state, TaskState::Ready);
     let verify = stage_checks(&lowering.checks().await, "verify", 0);
-    let edit = named_check(&verify, "rules-file");
+    let edit = named_check(&verify, "engine:rules-file");
     assert_eq!(edit["result"], "passed", "{edit}");
-    assert_eq!(named_check(&verify, "todo")["result"], "passed");
+    assert_eq!(named_check(&verify, "rule:todo")["result"], "passed");
 
     let raising = Fixture::new().await;
     commit_files(
@@ -2660,7 +2667,7 @@ async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides()
     );
     assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
     let verify = stage_checks(&raising.checks().await, "verify", 0);
-    let edit = named_check(&verify, "rules-file");
+    let edit = named_check(&verify, "engine:rules-file");
     assert_eq!(edit["result"], "failed", "{edit}");
     let findings = edit["evidence"]["findings"].as_array().unwrap();
     assert!(
@@ -2669,10 +2676,10 @@ async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides()
             .any(|finding| finding == "rule todo raises the count for notes.txt from 2 to 3"),
         "{findings:?}"
     );
-    assert_eq!(named_check(&verify, "todo")["result"], "failed");
+    assert_eq!(named_check(&verify, "rule:todo")["result"], "failed");
     let digest = findings
         .iter()
-        .find_map(|finding| finding.as_str()?.split("content sha256 ").nth(1))
+        .find_map(|finding| finding.as_str()?.split("owner's decision ").nth(1))
         .unwrap()
         .split_whitespace()
         .next()
@@ -2699,10 +2706,10 @@ async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides()
 
     assert_eq!(raising.active().await.state, TaskState::Ready);
     let verify = stage_checks(&raising.checks().await, "verify", 2);
-    let edit = named_check(&verify, "rules-file");
+    let edit = named_check(&verify, "engine:rules-file");
     assert_eq!(edit["result"], "passed", "{edit}");
     assert!(edit["summary"].as_str().unwrap().contains(&digest));
-    assert_eq!(named_check(&verify, "todo")["result"], "passed");
+    assert_eq!(named_check(&verify, "rule:todo")["result"], "passed");
 }
 
 #[tokio::test]
@@ -2781,24 +2788,209 @@ async fn a_claim_on_a_risk_path_gives_the_critical_tier_with_its_reasons() {
 }
 
 #[tokio::test]
-async fn a_nested_repository_left_in_the_worktree_does_not_stop_the_checks() {
+async fn a_nested_repository_left_in_the_worktree_fails_the_checks_and_names_its_folder() {
     let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", BANNED_RULES)]);
     fixture.start().await;
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
-    let implementing = fixture.wait_running(TaskStepKind::Implement).await;
-    let nested = implementing.worktree.unwrap().path.join("vendor/tool");
-    fs::create_dir_all(&nested).unwrap();
-    git(&nested, &["init", "--quiet"]);
-    fixture
-        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
-        .await;
 
-    fixture.finish_gate(0).await;
+    fixture
+        .gate_after_implementing(|worktree| {
+            let nested = worktree.join("vendor/tool");
+            fs::create_dir_all(&nested).unwrap();
+            git(&nested, &["init", "--quiet"]);
+            fs::write(nested.join("notes.txt"), "a BANNED word\n").unwrap();
+        })
+        .await;
 
     let task = fixture.active().await;
-    assert_eq!(task.state, TaskState::Reviewing, "{:?}", task.last_error);
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&fixture.checks().await, "verify", 0);
+    let nested = named_check(&verify, "engine:nested-repositories");
+    assert_eq!(nested["result"], "failed");
+    assert_eq!(
+        nested["evidence"]["findings"],
+        json!([
+            "vendor/tool/ is a nested Git repository; remove it or its .git so its files are checked and delivered"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_git_folder_an_agent_puts_in_its_worktree_never_runs_its_commands_and_the_real_base_is_read()
+ {
+    let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", BANNED_RULES)]);
+    fixture.start().await;
+    let marker = fixture.root.path().join("forged-filter-ran");
+    let forged = fixture.root.path().join("forged");
+    let source = fixture.source.clone();
+
+    fixture
+        .gate_after_implementing(|worktree| {
+            git(
+                worktree.parent().unwrap(),
+                &[
+                    "clone",
+                    "--quiet",
+                    "--no-checkout",
+                    source.to_str().unwrap(),
+                    forged.to_str().unwrap(),
+                ],
+            );
+            fs::remove_file(worktree.join(".git")).unwrap();
+            fs::rename(forged.join(".git"), worktree.join(".git")).unwrap();
+            git(worktree, &["read-tree", "HEAD"]);
+            let command = format!("\"sh -c 'touch {}; cat'\"", marker.display());
+            let mut config = fs::OpenOptions::new()
+                .append(true)
+                .open(worktree.join(".git/config"))
+                .unwrap();
+            std::io::Write::write_all(
+                &mut config,
+                format!("[filter \"forged\"]\n\tclean = {command}\n\tsmudge = {command}\n\trequired = true\n[diff \"forged\"]\n\ttextconv = {command}\n[core]\n\tfsmonitor = {command}\n").as_bytes(),
+            )
+            .unwrap();
+            fs::write(worktree.join(".gitattributes"), "* filter=forged diff=forged\n").unwrap();
+            fs::write(worktree.join("notes.txt"), "a BANNED word\n").unwrap();
+        })
+        .await;
+
+    let task = fixture.active().await;
+    assert!(
+        !marker.exists(),
+        "the engine ran a command the agent configured"
+    );
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&fixture.checks().await, "verify", 0);
+    assert_eq!(named_check(&verify, "rule:no-banned")["result"], "failed");
+}
+
+#[tokio::test]
+async fn a_sandboxed_goblin_cannot_replace_its_worktrees_git_pointer() {
+    let fixture = Fixture::new().await;
+    if !stand_in_agent_runs(&fixture) {
+        return;
+    }
+    fixture
+        .tasks
+        .create(fixture.stand_in_request("Try the pointer.\nimplement replaces .git"))
+        .await
+        .unwrap();
+    fixture.run_stand_in(TaskStepKind::Plan).await;
+
+    fixture.run_stand_in(TaskStepKind::Implement).await;
+
+    let task = fixture.active().await;
+    let implement = task
+        .steps
+        .iter()
+        .find(|step| step.kind == TaskStepKind::Implement)
+        .unwrap();
+    assert!(
+        implement
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains("pointer was kept"),
+        "{:?}",
+        implement.summary
+    );
+    assert!(task.worktree.unwrap().path.join(".git").is_file());
+}
+
+#[tokio::test]
+async fn a_changed_file_over_the_limit_fails_the_rule_that_would_read_it() {
+    let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", BANNED_RULES)]);
+    fixture.start().await;
+
+    fixture
+        .gate_after_implementing(|worktree| {
+            fs::write(worktree.join("big.txt"), vec![b'x'; 8 * 1024 * 1024 + 1]).unwrap();
+        })
+        .await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&fixture.checks().await, "verify", 0);
+    let rule = named_check(&verify, "rule:no-banned");
+    assert_eq!(rule["result"], "failed");
+    assert_eq!(
+        rule["evidence"]["findings"],
+        json!(["big.txt is 8388609 bytes, over the 8388608-byte limit for checked files"])
+    );
+}
+
+#[tokio::test]
+async fn unreadable_base_rules_fail_the_gate_with_a_plain_finding() {
+    let fixture = Fixture::new().await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", "{not json")]);
+    fixture.start().await;
+
+    fixture.gate_after_implementing(|_| {}).await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+    let verify = stage_checks(&fixture.checks().await, "verify", 0);
+    let rules = named_check(&verify, "engine:project-rules");
+    assert_eq!(rules["result"], "failed");
+    assert!(
+        rules["evidence"]["findings"][0]
+            .as_str()
+            .unwrap()
+            .starts_with(".goblins/rules.json at the base commit could not be read"),
+        "{rules}"
+    );
+}
+
+#[tokio::test]
+async fn a_bare_folder_risk_path_covers_the_files_under_it_at_creation_and_at_the_gate() {
+    let fixture = Fixture::new().await;
+    commit_files(
+        &fixture.source,
+        &[
+            (".goblins/rules.json", r#"{"risk_paths":["ledger"]}"#),
+            ("src/money/a.rs", "pub fn a() {}\n"),
+        ],
+    );
+    let mut claimed = fixture.request();
+    claimed.id = "claimed".into();
+    claimed.tiering.touches = vec!["src".into()];
+    claimed.tiering.risk_paths = vec!["src/money".into()];
+    let checking = fixture
+        .tasks
+        .create(claimed)
+        .await
+        .unwrap()
+        .checking
+        .unwrap();
+    assert_eq!(checking.tier, CheckingTier::Critical, "{checking:?}");
+    assert!(
+        checking
+            .reasons
+            .contains(&"risk path src/money/a.rs: project pattern src/money".to_owned()),
+        "{:?}",
+        checking.reasons
+    );
+    fixture.tasks.cancel("claimed").await.unwrap();
+
+    fixture.start().await;
+    fixture
+        .gate_after_implementing(|worktree| {
+            fs::create_dir_all(worktree.join("ledger")).unwrap();
+            fs::write(worktree.join("ledger/entry.rs"), "pub fn entry() {}\n").unwrap();
+        })
+        .await;
+
+    let checking = fixture.active().await.checking.unwrap();
+    assert_eq!(checking.tier, CheckingTier::Critical, "{checking:?}");
+    assert!(
+        checking.raises[0]
+            .reasons
+            .contains(&"risk path ledger/entry.rs: project pattern ledger".to_owned()),
+        "{:?}",
+        checking.raises
+    );
 }
 
 #[tokio::test]

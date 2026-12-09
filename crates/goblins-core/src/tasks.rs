@@ -22,6 +22,7 @@ use crate::{
     state::{StateError, StateStore, now_ms},
     task_checks::{self, CheckStore, PassedGate, QuestChecks},
     workspace,
+    workspace::Repo,
 };
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -100,6 +101,7 @@ fn default_base() -> String {
 /// Refuses a checkout that is behind its upstream after a bounded fetch. An
 /// unreachable remote is returned as a note instead of blocking offline work.
 async fn check_against_remote(cwd: &Path) -> Result<Option<String>> {
+    let cwd = &Repo::checkout(cwd);
     if git_read(cwd, &["remote", "get-url", "origin"], 4096)
         .await?
         .status
@@ -540,8 +542,9 @@ impl TaskService {
         } else {
             None
         };
+        let source = Repo::checkout(&project.cwd);
         let resolved = git_read(
-            &project.cwd,
+            &source,
             &[
                 "rev-parse",
                 "--verify",
@@ -553,7 +556,7 @@ impl TaskService {
         .await?
         .checked()?;
         request.base = String::from_utf8(resolved)?.trim().to_owned();
-        let checking = tier_at_creation(&request, &project.cwd).await?;
+        let checking = tier_at_creation(&request, &source).await?;
         let context = self
             .projects
             .context(&request.project_id)
@@ -629,14 +632,7 @@ impl TaskService {
 
     pub async fn checks(&self, id: &str) -> Result<QuestChecks> {
         let task = self.load(id).await?;
-        let tier = task
-            .record
-            .checking
-            .as_ref()
-            .with_context(|| {
-                format!("task {id} was created before checking tiers, so it records no checks")
-            })?
-            .tier;
+        let tier = task.record.checking.as_ref().map(|checking| checking.tier);
         let written = self.check_store.read(id).await?;
         let gates = self
             .gates
@@ -1181,7 +1177,7 @@ impl TaskService {
             }) {
                 Some(worktree) => {
                     let head = git_read(
-                        &worktree.path,
+                        &self.projects.worktree_repo(worktree).await?,
                         &["symbolic-ref", "--quiet", "--short", "HEAD"],
                         4096,
                     )
@@ -1343,19 +1339,21 @@ impl TaskService {
                         {
                             return self.restart_freshness(task);
                         }
-                        let worktree = task
-                            .record
-                            .worktree
-                            .as_ref()
-                            .context("task worktree is missing")?
-                            .path
-                            .clone();
+                        let repo = self
+                            .projects
+                            .worktree_repo(
+                                task.record
+                                    .worktree
+                                    .as_ref()
+                                    .context("task worktree is missing")?,
+                            )
+                            .await?;
                         let approved = self
                             .rule_decisions
                             .approved(&task.record.project_id)
                             .await?;
                         let outcome = task_checks::check_passed_gate(PassedGate {
-                            worktree: &worktree,
+                            repo: &repo,
                             base: &task.spec.base,
                             instruction: &task.spec.instruction,
                             tiering: &task.spec.tiering,
@@ -1497,10 +1495,19 @@ impl TaskService {
                 HarnessKind::Pi | HarnessKind::Acp => restrict_review(&mut request),
             }
         }
+        let repo = self
+            .projects
+            .worktree_repo(
+                task.record
+                    .worktree
+                    .as_ref()
+                    .context("task worktree is missing")?,
+            )
+            .await?;
         if kind == TaskStepKind::Review {
             restrict_review(&mut request);
             let diff = git_read(
-                &request.cwd,
+                &repo,
                 &[
                     "diff",
                     "--no-ext-diff",
@@ -1513,7 +1520,7 @@ impl TaskService {
             .await?
             .checked()?;
             let status = git_read(
-                &request.cwd,
+                &repo,
                 &["status", "--short", "--untracked-files=normal"],
                 16 * 1024,
             )
@@ -1532,8 +1539,7 @@ impl TaskService {
             request.options.sandbox.mode = SandboxMode::ProjectWrite;
         }
         if request.options.sandbox.mode != SandboxMode::Disabled {
-            let cwd = request.cwd.clone();
-            let common = tokio::task::spawn_blocking(move || workspace::inspect(&cwd))
+            let common = tokio::task::spawn_blocking(move || workspace::inspect(&repo))
                 .await??
                 .common_dir;
             if !request
@@ -2124,11 +2130,11 @@ fn repair_limits(task: &StoredTask) -> RepairBudget {
     }
 }
 
-async fn tier_at_creation(request: &CreateTask, cwd: &Path) -> Result<TaskTier> {
+async fn tier_at_creation(request: &CreateTask, source: &Repo) -> Result<TaskTier> {
     let tiering = &request.tiering;
-    let read = rules::read_at(cwd, &request.base)
+    let read = rules::read_at(source, &request.base)
         .await
-        .and_then(|bytes| bytes.map(|bytes| rules::parse(&bytes)).transpose());
+        .and_then(|file| file.map(|file| rules::parse(&file.bytes)).transpose());
     let (project_rules, unreadable) = match read {
         Ok(found) => (found.unwrap_or_default(), None),
         Err(error) => (
@@ -2155,7 +2161,7 @@ async fn tier_at_creation(request: &CreateTask, cwd: &Path) -> Result<TaskTier> 
         }
     }
     let patterns: Vec<&str> = claimed.iter().map(String::as_str).collect();
-    let listed = rules::files_at(cwd, &request.base, &patterns).await?;
+    let listed = rules::files_at(source, &request.base, &patterns).await?;
     claimed.extend(listed);
     let mut tier = checking::tier_at_creation(
         classify(&request.instruction),

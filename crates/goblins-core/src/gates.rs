@@ -19,7 +19,7 @@ use crate::{
     resources::ResourceRequest,
     session::{SessionService, SessionStartRequest},
     state::{StateError, StateStore, now_ms},
-    workspace::{self, WorkspaceFingerprint},
+    workspace::{self, Repo, WorkspaceFingerprint},
 };
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -182,8 +182,8 @@ impl GateService {
             return Ok(old.record);
         }
         self.ensure_writers_idle(&project.cwd, None).await?;
-        let cwd = project.cwd.clone();
-        let input = tokio::task::spawn_blocking(move || workspace::fingerprint(&cwd)).await??;
+        let repo = self.projects.repo(&project.cwd).await?;
+        let input = tokio::task::spawn_blocking(move || workspace::fingerprint(&repo)).await??;
         let session_id = format!("gate-{}", Uuid::new_v4());
         let now = now_ms();
         let session = SessionStartRequest {
@@ -278,11 +278,11 @@ impl GateService {
                     gate.record.error =
                         Some("verification has an unresolved control operation".into());
                 } else if code == Some(0) {
-                    let cwd = gate.request.cwd.clone();
+                    let repo = self.projects.repo(&gate.request.cwd).await?;
                     let scanned = tokio::task::spawn_blocking(move || {
                         Ok::<_, anyhow::Error>((
-                            workspace::fingerprint(&cwd)?,
-                            workspace::inspect(&cwd)?,
+                            workspace::fingerprint(&repo)?,
+                            workspace::inspect(&repo)?,
                         ))
                     })
                     .await?;
@@ -404,9 +404,9 @@ impl GateService {
         ensure!(gate.status == "passed", "gate has not passed");
         let project = self.projects.get(project_id).await?;
         self.ensure_writers_idle(&project.cwd, None).await?;
-        let cwd = project.cwd;
+        let repo = self.projects.repo(&project.cwd).await?;
         let (fingerprint, info) = tokio::task::spawn_blocking(move || {
-            Ok::<_, anyhow::Error>((workspace::fingerprint(&cwd)?, workspace::inspect(&cwd)?))
+            Ok::<_, anyhow::Error>((workspace::fingerprint(&repo)?, workspace::inspect(&repo)?))
         })
         .await??;
         ensure!(
@@ -437,17 +437,18 @@ impl GateService {
         }
         let gate = self.assert_fresh(project_id, &request.gate_id).await?;
         let head = gate.head.context("shipping requires a committed HEAD")?;
-        let cwd = project.cwd.clone();
-        let info = tokio::task::spawn_blocking(move || workspace::inspect(&cwd)).await??;
+        let repo = self.projects.repo(&project.cwd).await?;
+        let inspected = repo.clone();
+        let info = tokio::task::spawn_blocking(move || workspace::inspect(&inspected)).await??;
         let branch = info
             .branch
             .context("create a named branch before shipping this detached worktree")?;
         ensure!(
-            !is_default_branch(&project.cwd, &branch).await?,
+            !is_default_branch(&repo, &branch).await?,
             "shipping requires a task branch, not the default branch"
         );
         let clean = git_read(
-            &project.cwd,
+            &repo,
             &["status", "--porcelain", "--untracked-files=normal"],
             1024 * 1024,
         )
@@ -509,7 +510,7 @@ impl GateService {
             })
             .await?;
         let outcome = self
-            .perform_ship(&project.cwd, &branch, &request, &record)
+            .perform_ship(repo.source_checkout(), &branch, &request, &record)
             .await;
         match outcome {
             Ok(url) => {
@@ -530,7 +531,7 @@ impl GateService {
     }
     async fn perform_ship(
         &self,
-        cwd: &PathBuf,
+        cwd: &std::path::Path,
         branch: &str,
         request: &ShipRequest,
         record: &ShipRecord,

@@ -285,6 +285,11 @@ pub(crate) fn glob_matches(pattern: &[u8], text: &[u8]) -> bool {
     }
 }
 
+pub(crate) fn covers(pattern: &str, path: &str) -> bool {
+    glob_matches(pattern.as_bytes(), path.as_bytes())
+        || glob_matches(format!("{pattern}/**").as_bytes(), path.as_bytes())
+}
+
 fn is_documentation(path: &str) -> bool {
     path.starts_with("docs/") || extension(path).is_some_and(|ext| DOC_EXTENSIONS.contains(&ext))
 }
@@ -306,10 +311,6 @@ fn module_of(path: &str) -> Option<String> {
     }
 }
 
-pub fn raise(current: CheckingTier, proposed: CheckingTier) -> CheckingTier {
-    current.max(proposed)
-}
-
 pub fn decide(input: &TierInput) -> TierDecision {
     let paths: Vec<String> = input
         .changed_paths
@@ -328,7 +329,7 @@ pub fn decide(input: &TierInput) -> TierDecision {
             risks.push(format!("risk path {path}: {signal}"));
         }
         for pattern in &patterns {
-            if glob_matches(pattern.as_bytes(), path.as_bytes()) {
+            if covers(pattern, path) {
                 risks.push(format!("risk path {path}: project pattern {pattern}"));
             }
         }
@@ -536,26 +537,6 @@ mod tests {
     }
 
     #[test]
-    fn raise_never_lowers_a_tier() {
-        use CheckingTier::*;
-        let cases = [
-            (Mechanical, Standard, Standard),
-            (Standard, Mechanical, Standard),
-            (Deep, Standard, Deep),
-            (Deep, Critical, Critical),
-            (Critical, Mechanical, Critical),
-            (Standard, Standard, Standard),
-        ];
-        for (current, proposed, expected) in cases {
-            assert_eq!(
-                raise(current, proposed),
-                expected,
-                "{current:?}/{proposed:?}"
-            );
-        }
-    }
-
-    #[test]
     fn built_in_risk_paths_force_critical() {
         let cases = [
             ("src/auth/session.rs", "sign-in or authentication"),
@@ -621,9 +602,13 @@ mod tests {
             ("src/other/entry.rs", "src/ledger/**", false),
             ("certs/site.PEM", "**/*.pem", true),
             ("src/Ledger/entry.rs", "SRC/ledger/*", true),
-            ("src/ledger/deep/entry.rs", "src/ledger/*", false),
+            ("src/ledger/deep/entry.rs", "src/ledger/*", true),
+            ("src/ledger/deep/entry.rs", "src/ledger/*.rs", false),
             ("src/a1.rs", "src/a?.rs", true),
             ("src/ab1.rs", "src/a?.rs", false),
+            ("src/money/a.rs", "src/money", true),
+            ("src/money/deep/a.rs", "SRC/Money", true),
+            ("src/moneyed/a.rs", "src/money", false),
         ];
         for (path, pattern, is_risk) in cases {
             let decision = decide_for(TaskClass::Build, &[path], 3, false, false, &[pattern]);

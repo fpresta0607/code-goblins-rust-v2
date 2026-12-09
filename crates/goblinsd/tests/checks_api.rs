@@ -100,11 +100,12 @@ const QUEST_CHECKS_SHAPE: &str = r#"{
 
 const PROJECT_RULES_SHAPE: &str = r#"{
   "mirrors": "apps/web/src/settings-api.ts:328-333 projectRuleSchema, read as {rules: [...]} at lines 491-492",
+  "pending": "previous_count is null for an unknown previous count; the web schema is to accept null there",
   "shape": {"object": {"rules": {"array": {"object": {
     "id": "id",
     "name": "text",
     "count": "count",
-    "previous_count": "count"
+    "previous_count": "count_or_null"
   }}}}}
 }"#;
 
@@ -116,6 +117,7 @@ fn shape_problems(shape: &Value, value: &Value, at: &str, problems: &mut Vec<Str
                 "id" | "text" => value.as_str().is_some_and(|text| !text.is_empty()),
                 "string" => value.is_string(),
                 "count" => value.as_u64().is_some(),
+                "count_or_null" => value.is_null() || value.as_u64().is_some(),
                 "commit" => value.as_str().is_some_and(|text| {
                     (7..=64).contains(&text.len())
                         && text
@@ -623,43 +625,63 @@ async fn a_quests_checks_parse_against_the_web_contract_and_name_the_commit_only
         .as_array()
         .unwrap()
         .iter()
-        .find(|check| check["id"] == "no-banned")
+        .find(|check| check["id"] == "rule:no-banned")
         .unwrap()
         .clone();
     assert_eq!(rule["result"], "failed");
     assert_eq!(
         rule["evidence"]["findings"],
-        json!(["notes.txt: 1 occurrence of \"BANNED\""])
+        json!(["notes.txt: 1 found where 0 are allowed, matching \"BANNED\" byte for byte"])
     );
-
-    let (missing, _) = f.call("GET", "/v2/tasks/nothing/checks", None).await;
-    assert_eq!(missing, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
 async fn the_project_rules_parse_against_the_web_contract_with_their_count_now_and_before() {
     let f = Fixture::new().await;
+    let project = f.root.path().join("project");
+    let current = r#"{"rules":[{"id":"todo","name":"TODO lines","kind":"count_down","text":"TODO","counts":{"notes.txt":2}},{"id":"new","name":"New rule","kind":"forbidden_text","text":"NEW"}]}"#;
+    let cases: [(&[&str], Value); 3] = [
+        (
+            &[],
+            json!([
+                {"id":"todo","name":"TODO lines","count":2,"previous_count":3},
+                {"id":"no-banned","name":"No banned text","count":0,"previous_count":0}
+            ]),
+        ),
+        (
+            &[current],
+            json!([
+                {"id":"todo","name":"TODO lines","count":2,"previous_count":2},
+                {"id":"new","name":"New rule","count":0,"previous_count":null}
+            ]),
+        ),
+        (
+            &["{not json", current],
+            json!([
+                {"id":"todo","name":"TODO lines","count":2,"previous_count":null},
+                {"id":"new","name":"New rule","count":0,"previous_count":null}
+            ]),
+        ),
+    ];
 
-    let (status, rules) = f.call("GET", "/v2/projects/project/rules", None).await;
+    for (commits, expected) in cases {
+        for rules in commits {
+            commit_rules(&project, rules, "change the rules");
+        }
 
-    assert_eq!(status, StatusCode::OK, "{rules}");
-    assert_eq!(
-        problems_against(PROJECT_RULES_SHAPE, &rules),
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        rules,
-        json!({"rules":[
-            {"id":"todo","name":"TODO lines","count":2,"previous_count":3},
-            {"id":"no-banned","name":"No banned text","count":0,"previous_count":0}
-        ]})
-    );
-    let (unknown, _) = f.call("GET", "/v2/projects/elsewhere/rules", None).await;
-    assert_eq!(unknown, StatusCode::BAD_REQUEST);
+        let (status, rules) = f.call("GET", "/v2/projects/project/rules", None).await;
+
+        assert_eq!(status, StatusCode::OK, "{rules}");
+        assert_eq!(
+            problems_against(PROJECT_RULES_SHAPE, &rules),
+            Vec::<String>::new()
+        );
+        assert_eq!(rules, json!({ "rules": expected }));
+    }
 }
 
 #[tokio::test]
-async fn only_the_owner_records_a_rule_decision_and_the_agent_bridge_cannot() {
+async fn the_check_routes_refuse_unknown_ids_bad_digests_and_any_caller_but_the_owner() {
     let f = Fixture::new().await;
     let digest = "a".repeat(64);
     f.ok(
@@ -668,31 +690,64 @@ async fn only_the_owner_records_a_rule_decision_and_the_agent_bridge_cannot() {
         json!({"id":"goblin","project_id":"project","selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()}),
     )
     .await;
-    let capability = f.capability("goblin");
-    let path = "/v2/projects/project/rules/decisions";
-
-    let (bridge, _) = f
-        .send(
+    let owner = Some(("X-Goblins-Token", OWNER_TOKEN.to_owned()));
+    let bridge = Some((
+        "Authorization",
+        format!("Bearer {}", f.capability("goblin")),
+    ));
+    let decisions = "/v2/projects/project/rules/decisions";
+    let decision = Some(json!({"sha256":digest}));
+    let cases = [
+        (
+            "GET",
+            "/v2/tasks/nothing/checks",
+            None,
+            owner.clone(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "GET",
+            "/v2/projects/elsewhere/rules",
+            None,
+            owner.clone(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
             "POST",
-            path,
-            Some(json!({"sha256":digest})),
-            Some(("Authorization", format!("Bearer {capability}"))),
-        )
-        .await;
-    let (anonymous, _) = f
-        .send("POST", path, Some(json!({"sha256":digest})), None)
-        .await;
-    let (tool, refused) = f
-        .send(
+            "/v2/projects/elsewhere/rules/decisions",
+            decision.clone(),
+            owner.clone(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            decisions,
+            Some(json!({"sha256":"main"})),
+            owner,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            decisions,
+            decision.clone(),
+            bridge.clone(),
+            StatusCode::FORBIDDEN,
+        ),
+        ("POST", decisions, decision, None, StatusCode::FORBIDDEN),
+        (
             "POST",
             "/v2/agent/tools/call",
             Some(json!({"name":"goblins_rules_decision","arguments":{"sha256":digest}})),
-            Some(("Authorization", format!("Bearer {capability}"))),
-        )
-        .await;
-    assert_eq!(bridge, StatusCode::FORBIDDEN);
-    assert_eq!(anonymous, StatusCode::FORBIDDEN);
-    assert_ne!(tool, StatusCode::OK, "{refused}");
+            bridge,
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+
+    for (method, path, body, credential, expected) in cases {
+        let (status, answer) = f.send(method, path, body, credential).await;
+
+        assert_eq!(status, expected, "{method} {path}: {answer}");
+    }
     assert!(
         f.application
             .tasks
@@ -702,6 +757,13 @@ async fn only_the_owner_records_a_rule_decision_and_the_agent_bridge_cannot() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn the_owner_records_a_rule_decision_once_however_often_it_is_sent() {
+    let f = Fixture::new().await;
+    let digest = "a".repeat(64);
+    let path = "/v2/projects/project/rules/decisions";
 
     let recorded = f.ok("POST", path, json!({"sha256":digest})).await["decision"].clone();
     let again = f.ok("POST", path, json!({"sha256":digest})).await["decision"].clone();
@@ -710,16 +772,6 @@ async fn only_the_owner_records_a_rule_decision_and_the_agent_bridge_cannot() {
     assert_eq!(recorded["sha256"], digest.as_str());
     assert!(recorded["recorded_at_ms"].is_i64());
     assert_eq!(recorded, again);
-    let (invalid, _) = f.call("POST", path, Some(json!({"sha256":"main"}))).await;
-    assert_eq!(invalid, StatusCode::BAD_REQUEST);
-    let (unknown, _) = f
-        .call(
-            "POST",
-            "/v2/projects/elsewhere/rules/decisions",
-            Some(json!({"sha256":digest})),
-        )
-        .await;
-    assert_eq!(unknown, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

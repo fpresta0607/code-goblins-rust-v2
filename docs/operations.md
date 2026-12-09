@@ -193,13 +193,24 @@ A project keeps its rules in `.goblins/rules.json` in its repository, as `{"rule
 Each rule has an `id`, a `name` and a `kind`: `forbidden_text` with `text`, `paths` and `except`; `count_down` with `text`, `paths`, `except` and `counts` per file; or `fixed_files` with `files`.
 A rule's `paths`, `except` and `files` may name `feature:<name>` from `features`, and an empty `paths` covers the whole repository.
 The rules are read at the task's base commit and checked only over the files changed since it.
-A task may lower a count or add a rule in its own edit of the file; raising a count, removing a rule, adding an exception, releasing a fixed file or changing a risk path or feature fails until the owner records a decision for that exact content with `POST /v2/projects/{id}/rules/decisions` and `{"sha256": "<digest named by the failed check>"}`.
-A fixed file changes only under the same kind of decision for its new content.
+A rules file at the base that cannot be read or parsed fails the check with a finding, for a repair or the owner to deal with.
+A rule's `text` is matched byte for byte, so a `\n` in a rule never matches a carriage return and line feed pair.
+A changed file over 8 MiB (8388608 bytes) is not read, and fails every rule that would read it with a finding that names the file and the limit.
+A nested Git repository in the worktree fails the check with a finding that names its folder; remove the folder or its `.git`.
+Git-ignored files are not checked, because delivery stages with `git add --all`, which never includes them.
+A risk path, feature path or claim written as a bare folder covers the files under it.
+A task may lower a count, add a rule or add a path to a feature in its own edit of the file; raising a count, removing or changing a rule, adding an exception, releasing a fixed file, or removing a risk path, a feature or a feature's path fails until the owner records a decision with `POST /v2/projects/{id}/rules/decisions` and `{"sha256": "<digest named by the failed check>"}`.
+A fixed file changes only under such a decision for that file.
+The digest covers whether the subject is the rules file or a fixed file, its path, its blob at the base, whether it is present or deleted, and its new content, so a decision never approves another file, a deletion, or the same edit against another base.
 That route takes the owner's instance token like every other owner route, and no agent bridge tool reaches it.
+Until the owner session lands, an owner decision is only as strong as the instance token.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.
+A task created before checking tiers answers with a `null` tier and a `tier_note` saying that no tier was recorded.
+Check ids carry their source as a prefix (`gate:`, `rule:`, `engine:`, `tier:` or `review:`), so a rule can never take a gate's id, and the rows of every receipt are kept, so a repaired step shows each attempt.
 A check names a `commit` only when the checked worktree was clean at that commit.
-Task stages are not asked to commit, and sandboxed stages cannot write the shared Git directory, so a check of uncommitted work carries no commit.
-`GET /v2/projects/{id}/rules` lists each rule of the project's checkout with the count its record allows now and in the previous version of the file.
+Task stages are not asked to commit, and sandboxed stages cannot write the shared Git directory or the worktree's `.git` file, so a check of uncommitted work carries no commit.
+The engine runs Git for a managed worktree with the Git directory it recorded when it created the worktree and with no global or system configuration, so a `.git` an agent puts in the worktree is never used.
+`GET /v2/projects/{id}/rules` lists each rule of the project's checkout with the count its record allows now and in the previous version of the file, and `previous_count` is `null` when the rule did not exist before or the previous version cannot be read.
 
 Save `task.json`, replacing the instruction and repository command:
 

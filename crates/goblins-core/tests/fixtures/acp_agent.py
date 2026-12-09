@@ -124,7 +124,15 @@ if mode == 'task':
             target = Path(name)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content + '\n')
-    answers = {'plan': 'Plan: follow the instruction.', 'implement': 'Done.', 'repair': 'Repaired.',
+    pointer = ''
+    if stage == 'implement' and re.search(r'^implement replaces \.git$', text, re.M):
+        try:
+            Path('.git').unlink()
+            Path('.git').mkdir()
+            pointer = ' The .git pointer was replaced.'
+        except OSError:
+            pointer = ' The .git pointer was kept.'
+    answers = {'plan': 'Plan: follow the instruction.', 'implement': 'Done.' + pointer, 'repair': 'Repaired.',
                'review': json.dumps({'verdict': 'approved', 'summary': 'The change does what was asked.', 'findings': []})}
     update('task-session', answers[stage])
     reply(prompt, stopReason='end_turn')

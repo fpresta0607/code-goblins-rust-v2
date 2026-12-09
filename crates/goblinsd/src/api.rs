@@ -1400,8 +1400,9 @@ async fn task_checks(State(c): State<Control>, Path(id): Path<String>) -> ApiRes
 }
 async fn project_rules(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let project = c.app.projects.get(&id).await?;
+    let repo = c.app.projects.repo(&project.cwd).await?;
     Ok(Json(
-        json!({"rules": goblins_core::rules::rule_counts(&project.cwd).await?}),
+        json!({"rules": goblins_core::rules::rule_counts(&repo).await?}),
     ))
 }
 #[derive(Deserialize)]

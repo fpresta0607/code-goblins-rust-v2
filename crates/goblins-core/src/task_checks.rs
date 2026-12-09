@@ -3,22 +3,17 @@ use crate::{
     delivery_policy::classify,
     gates::GateRecord,
     projects::git_read,
-    rules::{self, ChangedFile, RULES_EDIT_CHECK, RULES_PATH},
+    rules::{self, ChangedFile, RULES_EDIT_CHECK, RULES_PATH, RuleVerdict},
     state::{StateError, StateStore, migrate},
     tasks::{ReviewVerdict, TaskStepKind, TaskStepRecord, TaskStepState, parse_review},
+    workspace::Repo,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::ErrorKind,
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 const GATE_CHECK_NAME: &str = "Project checks";
-const PROJECT_RULES_CHECK: &str = "project-rules";
-const REVIEW_CHECK: &str = "independent-review";
 const MAX_STATUS_BYTES: usize = 8 * 1024 * 1024;
 const TIER_CHECKS: [(CheckStage, &str, &str); 5] = [
     (
@@ -39,26 +34,37 @@ const TIER_CHECKS: [(CheckStage, &str, &str); 5] = [
         "Owner approval before merge",
     ),
 ];
-pub(crate) const ENGINE_CHECK_IDS: [&str; 8] = [
-    RULES_EDIT_CHECK,
-    PROJECT_RULES_CHECK,
-    REVIEW_CHECK,
-    "acceptance-first",
-    "product-test",
-    "security-review",
-    "merge-train",
-    "owner-approval",
-];
 const MIGRATIONS: [&str; 1] = ["CREATE TABLE task_checks_v1(
+        written_order INTEGER PRIMARY KEY,
         task_id TEXT NOT NULL,
         step_id TEXT NOT NULL,
-        position INTEGER NOT NULL,
-        check_id TEXT NOT NULL,
         receipt_id TEXT NOT NULL,
+        check_id TEXT NOT NULL,
         record TEXT NOT NULL CHECK(json_valid(record)),
         recorded_at_ms INTEGER NOT NULL,
-        PRIMARY KEY(task_id,step_id,check_id));
-     CREATE INDEX task_checks_by_step_v1 ON task_checks_v1(task_id,step_id,position);"];
+        UNIQUE(task_id,receipt_id,check_id));
+     CREATE INDEX task_checks_by_step_v1 ON task_checks_v1(task_id,step_id,written_order);"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckSource<'a> {
+    Gate(&'a str),
+    Rule(&'a str),
+    Engine(&'a str),
+    Tier(&'a str),
+    Review,
+}
+
+impl CheckSource<'_> {
+    fn id(self) -> String {
+        match self {
+            Self::Gate(id) => format!("gate:{id}"),
+            Self::Rule(id) => format!("rule:{id}"),
+            Self::Engine(id) => format!("engine:{id}"),
+            Self::Tier(id) => format!("tier:{id}"),
+            Self::Review => "review:independent-review".into(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -113,7 +119,9 @@ pub struct QuestStage {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestChecks {
-    pub tier: CheckingTier,
+    pub tier: Option<CheckingTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_note: Option<String>,
     pub stages: Vec<QuestStage>,
 }
 
@@ -152,13 +160,13 @@ impl CheckStore {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 tx.execute(
-                    "DELETE FROM task_checks_v1 WHERE task_id=?1 AND step_id=?2",
-                    params![task_id, step_id],
+                    "DELETE FROM task_checks_v1 WHERE task_id=?1 AND receipt_id=?2",
+                    params![task_id, receipt_id],
                 )?;
-                for (position, (check_id, record)) in rows.into_iter().enumerate() {
+                for (check_id, record) in rows {
                     tx.execute(
-                        "INSERT INTO task_checks_v1(task_id,step_id,position,check_id,receipt_id,record,recorded_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                        params![task_id, step_id, position as i64, check_id, receipt_id, record, clock.now_ms()],
+                        "INSERT INTO task_checks_v1(task_id,step_id,receipt_id,check_id,record,recorded_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",
+                        params![task_id, step_id, receipt_id, check_id, record, clock.now_ms()],
                     )?;
                 }
                 tx.commit()?;
@@ -174,7 +182,7 @@ impl CheckStore {
             .0
             .call(move |db, _| {
                 let mut query = db.prepare(
-                    "SELECT step_id,record FROM task_checks_v1 WHERE task_id=?1 ORDER BY step_id,position",
+                    "SELECT step_id,record FROM task_checks_v1 WHERE task_id=?1 ORDER BY step_id,written_order",
                 )?;
                 let mut written: BTreeMap<String, Vec<QuestCheck>> = BTreeMap::new();
                 for row in query.query_map([task_id], |row| {
@@ -193,7 +201,7 @@ impl CheckStore {
 }
 
 pub(crate) struct PassedGate<'a> {
-    pub worktree: &'a Path,
+    pub repo: &'a Repo,
     pub base: &'a str,
     pub instruction: &'a str,
     pub tiering: &'a TierRequest,
@@ -207,37 +215,12 @@ pub(crate) struct GateOutcome {
     pub failures: Vec<String>,
 }
 
-async fn read_worktree(root: &Path, path: &str) -> Result<Option<Vec<u8>>> {
-    let full = root.join(path);
-    let parent = full.parent().context("a changed path has no folder")?;
-    let root = tokio::fs::canonicalize(root).await?;
-    match tokio::fs::canonicalize(parent).await {
-        Ok(parent) if parent.starts_with(&root) => {}
-        Ok(_) => return Ok(None),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    }
-    match tokio::fs::symlink_metadata(&full).await {
-        Ok(metadata) if metadata.is_symlink() => Ok(Some(
-            tokio::fs::read_link(&full)
-                .await?
-                .to_string_lossy()
-                .into_owned()
-                .into_bytes(),
-        )),
-        Ok(metadata) if metadata.is_file() => Ok(Some(tokio::fs::read(&full).await?)),
-        Ok(_) => Ok(None),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
-async fn clean_commit(worktree: &Path, gate: &GateRecord) -> Result<Option<String>> {
+async fn clean_commit(repo: &Repo, gate: &GateRecord) -> Result<Option<String>> {
     let Some(head) = &gate.head else {
         return Ok(None);
     };
     let status = git_read(
-        worktree,
+        repo,
         &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
         MAX_STATUS_BYTES,
     )
@@ -246,14 +229,72 @@ async fn clean_commit(worktree: &Path, gate: &GateRecord) -> Result<Option<Strin
     Ok(status.is_empty().then(|| head.clone()))
 }
 
+struct Recorder<'a> {
+    gate: &'a GateRecord,
+    commit: Option<String>,
+    checks: Vec<QuestCheck>,
+    failures: Vec<String>,
+}
+
+impl Recorder<'_> {
+    fn ran(&self, command: Option<Vec<String>>, findings: Vec<String>) -> Ran {
+        Ran {
+            commit: self.commit.clone(),
+            evidence: Evidence {
+                receipt_id: self.gate.id.clone(),
+                command,
+                output: None,
+                findings,
+            },
+        }
+    }
+
+    fn record(&mut self, source: CheckSource<'_>, verdict: RuleVerdict) {
+        if !verdict.is_passed {
+            self.failures.extend(
+                verdict
+                    .findings
+                    .iter()
+                    .map(|finding| format!("{}: {finding}", verdict.name)),
+            );
+        }
+        let ran = self.ran(None, verdict.findings);
+        self.checks.push(QuestCheck {
+            id: source.id(),
+            name: verdict.name,
+            summary: Some(verdict.summary),
+            ran_by: RanBy::Engine,
+            outcome: if verdict.is_passed {
+                CheckOutcome::Passed(ran)
+            } else {
+                CheckOutcome::Failed(ran)
+            },
+        });
+    }
+
+    fn fail(&mut self, id: &str, name: &str, summary: &str, findings: Vec<String>) {
+        self.record(
+            CheckSource::Engine(id),
+            RuleVerdict {
+                id: id.into(),
+                name: name.into(),
+                is_passed: false,
+                summary: summary.into(),
+                findings,
+            },
+        );
+    }
+}
+
 pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutcome> {
-    let changes = rules::changed_since(input.worktree, input.base).await?;
-    let base_rules = match rules::read_at(input.worktree, input.base).await {
-        Ok(bytes) => bytes.map(|bytes| rules::parse(&bytes)).transpose(),
+    let changes = rules::changed_since(input.repo, input.base).await?;
+    let base_rules = match rules::read_at(input.repo, input.base).await {
+        Ok(Some(file)) => rules::parse(&file.bytes).map(|parsed| Some((file.blob, parsed))),
+        Ok(None) => Ok(None),
         Err(error) => Err(error),
     };
     let mut risk_paths = input.tiering.risk_paths.clone();
-    if let Ok(Some(file)) = &base_rules {
+    if let Ok(Some((_, file))) = &base_rules {
         risk_paths.extend(file.risk_patterns());
     }
     let decision = checking::decide_for_classes(
@@ -263,83 +304,80 @@ pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutco
         changes.lines,
         &risk_paths,
     );
-    let commit = clean_commit(input.worktree, input.gate).await?;
-    let ran = |command: Option<Vec<String>>, findings: Vec<String>| Ran {
-        commit: commit.clone(),
-        evidence: Evidence {
-            receipt_id: input.gate.id.clone(),
-            command,
-            output: None,
-            findings,
-        },
+    let mut recorder = Recorder {
+        gate: input.gate,
+        commit: clean_commit(input.repo, input.gate).await?,
+        checks: Vec::new(),
+        failures: Vec::new(),
     };
-    let mut checks = vec![QuestCheck {
-        id: input.gate.id.clone(),
+    let gate_ran = recorder.ran(Some(input.gate.command.clone()), Vec::new());
+    recorder.checks.push(QuestCheck {
+        id: CheckSource::Gate(&input.gate.id).id(),
         name: GATE_CHECK_NAME.into(),
         summary: None,
         ran_by: RanBy::Engine,
-        outcome: CheckOutcome::Passed(ran(Some(input.gate.command.clone()), Vec::new())),
-    }];
-    let mut failures = Vec::new();
-    match base_rules {
-        Err(error) => checks.push(QuestCheck {
-            id: PROJECT_RULES_CHECK.into(),
-            name: "Project rules".into(),
-            summary: Some(format!(
-                "{RULES_PATH} at the base commit could not be read, so no rule was checked: {error:#}"
-            )),
-            ran_by: RanBy::Engine,
-            outcome: CheckOutcome::NotRun,
-        }),
-        Ok(base) => {
-            let before = base.unwrap_or_default();
-            let mut verdicts = Vec::new();
-            let effective = if changes.paths.iter().any(|path| path == RULES_PATH) {
-                let edited = read_worktree(input.worktree, RULES_PATH).await?;
-                let edit = rules::review_rules_edit(&before, edited.as_deref(), input.approved);
-                verdicts.push(edit.verdict);
-                edit.effective
-            } else {
-                before.clone()
-            };
-            let mut paths: BTreeSet<String> = changes.paths.iter().cloned().collect();
-            paths.extend(rules::counts_changed(&before, &effective));
-            let mut files = Vec::new();
-            for path in paths {
-                files.push(ChangedFile {
-                    content: read_worktree(input.worktree, &path).await?,
-                    path,
-                });
-            }
-            verdicts.extend(rules::evaluate(&effective, &files, input.approved));
-            for verdict in verdicts {
-                if !verdict.is_passed {
-                    failures.extend(
-                        verdict
-                            .findings
-                            .iter()
-                            .map(|finding| format!("{}: {finding}", verdict.name)),
-                    );
-                }
-                let ran = ran(None, verdict.findings);
-                checks.push(QuestCheck {
-                    id: verdict.id,
-                    name: verdict.name,
-                    summary: Some(verdict.summary),
-                    ran_by: RanBy::Engine,
-                    outcome: if verdict.is_passed {
-                        CheckOutcome::Passed(ran)
-                    } else {
-                        CheckOutcome::Failed(ran)
-                    },
-                });
-            }
+        outcome: CheckOutcome::Passed(gate_ran),
+    });
+    if !changes.nested_repositories.is_empty() {
+        recorder.fail(
+            "nested-repositories",
+            "Nested repositories",
+            "A nested Git repository is neither checked nor delivered",
+            changes
+                .nested_repositories
+                .iter()
+                .map(|folder| {
+                    format!("{folder} is a nested Git repository; remove it or its .git so its files are checked and delivered")
+                })
+                .collect(),
+        );
+    }
+    let (base_blob, before) = match base_rules {
+        Err(error) => {
+            recorder.fail(
+                "project-rules",
+                "Project rules",
+                "The project's rules at the base commit could not be read",
+                vec![format!(
+                    "{RULES_PATH} at the base commit could not be read: {error:#}"
+                )],
+            );
+            return Ok(GateOutcome {
+                decision,
+                checks: recorder.checks,
+                failures: recorder.failures,
+            });
         }
+        Ok(Some((blob, file))) => (Some(blob), file),
+        Ok(None) => (None, rules::RulesFile::default()),
+    };
+    let effective = if changes.paths.iter().any(|path| path == RULES_PATH) {
+        let edited = rules::read_worktree(input.repo.path(), RULES_PATH).await?;
+        let edit = rules::review_rules_edit(&before, base_blob.as_deref(), &edited, input.approved);
+        recorder.record(CheckSource::Engine(RULES_EDIT_CHECK), edit.verdict);
+        edit.effective
+    } else {
+        before.clone()
+    };
+    let mut paths: BTreeSet<String> = changes.paths.iter().cloned().collect();
+    paths.extend(rules::counts_changed(&before, &effective));
+    let blobs = rules::blobs_at(input.repo, input.base, &effective.fixed_paths(&paths)).await?;
+    let mut files = Vec::new();
+    for path in paths {
+        files.push(ChangedFile {
+            state: rules::read_worktree(input.repo.path(), &path).await?,
+            base_blob: blobs.get(&path).cloned(),
+            path,
+        });
+    }
+    for verdict in rules::evaluate(&effective, &files, input.approved) {
+        let id = verdict.id.clone();
+        recorder.record(CheckSource::Rule(&id), verdict);
     }
     Ok(GateOutcome {
         decision,
-        checks,
-        failures,
+        checks: recorder.checks,
+        failures: recorder.failures,
     })
 }
 
@@ -349,7 +387,7 @@ pub(crate) fn tier_checks(tier: CheckingTier) -> Vec<QuestCheck> {
         .iter()
         .filter(|(stage, _, _)| required.contains(stage))
         .map(|(_, id, name)| QuestCheck {
-            id: (*id).into(),
+            id: CheckSource::Tier(id).id(),
             name: (*name).into(),
             summary: Some(format!(
                 "The {} tier requires this check, and the engine does not run it yet",
@@ -362,8 +400,9 @@ pub(crate) fn tier_checks(tier: CheckingTier) -> Vec<QuestCheck> {
 }
 
 fn derived_gate_check(step: &TaskStepRecord, gates: &BTreeMap<String, GateRecord>) -> QuestCheck {
+    let id = CheckSource::Gate(step.gate_id.as_deref().unwrap_or(&step.id)).id();
     let not_run = |summary: String| QuestCheck {
-        id: step.gate_id.clone().unwrap_or_else(|| step.id.clone()),
+        id: id.clone(),
         name: GATE_CHECK_NAME.into(),
         summary: Some(summary),
         ran_by: RanBy::Engine,
@@ -387,7 +426,7 @@ fn derived_gate_check(step: &TaskStepRecord, gates: &BTreeMap<String, GateRecord
         status => return not_run(format!("Verification is {status}")),
     };
     QuestCheck {
-        id: gate.id.clone(),
+        id: id.clone(),
         name: GATE_CHECK_NAME.into(),
         summary: None,
         ran_by: RanBy::Engine,
@@ -407,10 +446,11 @@ fn review_check(
     let receipt = reviewed.and_then(|verify| verify.gate_id.clone());
     let commit = reviewed
         .and_then(|verify| {
+            let gate_check = CheckSource::Gate(verify.gate_id.as_deref()?).id();
             written
                 .get(&verify.id)?
                 .iter()
-                .find(|check| Some(&check.id) == verify.gate_id.as_ref())
+                .find(|check| check.id == gate_check)
         })
         .and_then(|check| match &check.outcome {
             CheckOutcome::Passed(ran) => ran.commit.clone(),
@@ -423,7 +463,7 @@ fn review_check(
         .filter(|_| is_finished)
         .and_then(|summary| parse_review(summary).ok());
     let check = |summary: String, outcome: CheckOutcome| QuestCheck {
-        id: REVIEW_CHECK.into(),
+        id: CheckSource::Review.id(),
         name: "Independent review".into(),
         summary: Some(summary),
         ran_by: RanBy::Goblin {
@@ -456,7 +496,7 @@ fn review_check(
 }
 
 pub(crate) fn report(
-    tier: CheckingTier,
+    tier: Option<CheckingTier>,
     steps: &[TaskStepRecord],
     written: &BTreeMap<String, Vec<QuestCheck>>,
     gates: &BTreeMap<String, GateRecord>,
@@ -482,7 +522,13 @@ pub(crate) fn report(
             },
         })
         .collect();
-    QuestChecks { tier, stages }
+    QuestChecks {
+        tier,
+        tier_note: tier
+            .is_none()
+            .then(|| "This task was created before checking tiers, so no tier was recorded".into()),
+        stages,
+    }
 }
 
 #[cfg(test)]
@@ -505,8 +551,7 @@ mod tests {
     fn every_check_a_tier_requires_that_the_engine_does_not_run_is_reported_not_run() {
         for tier in CheckingTier::ALL {
             let checks = tier_checks(tier);
-            let required = checking::stages(tier);
-            let expected = required
+            let expected = checking::stages(tier)
                 .iter()
                 .filter(|stage| {
                     !matches!(
@@ -530,19 +575,31 @@ mod tests {
                 .map(|check| check.id.as_str())
                 .collect::<Vec<_>>(),
             [
-                "acceptance-first",
-                "product-test",
-                "security-review",
-                "merge-train",
-                "owner-approval"
+                "tier:acceptance-first",
+                "tier:product-test",
+                "tier:security-review",
+                "tier:merge-train",
+                "tier:owner-approval"
             ]
         );
     }
 
     #[test]
+    fn check_ids_are_namespaced_so_a_rule_can_never_take_a_gates_id() {
+        let ids = [
+            CheckSource::Gate("same").id(),
+            CheckSource::Rule("same").id(),
+            CheckSource::Engine("same").id(),
+            CheckSource::Tier("same").id(),
+            CheckSource::Review.id(),
+        ];
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
+    }
+
+    #[test]
     fn a_check_serializes_with_its_result_beside_its_fields_and_reads_back() {
         let passed = QuestCheck {
-            id: "rule".into(),
+            id: "rule:rule".into(),
             name: "Rule".into(),
             summary: Some("Fine".into()),
             ran_by: RanBy::Goblin {
@@ -561,7 +618,7 @@ mod tests {
         let value = serde_json::to_value(&passed).unwrap();
         assert_eq!(
             value,
-            serde_json::json!({"id":"rule","name":"Rule","summary":"Fine","ran_by":{"kind":"goblin","step_id":"review"},"result":"passed","commit":"abc1234","evidence":{"receipt_id":"gate","findings":["note"]}})
+            serde_json::json!({"id":"rule:rule","name":"Rule","summary":"Fine","ran_by":{"kind":"goblin","step_id":"review"},"result":"passed","commit":"abc1234","evidence":{"receipt_id":"gate","findings":["note"]}})
         );
         assert_eq!(serde_json::from_value::<QuestCheck>(value).unwrap(), passed);
         let not_run = QuestCheck {
@@ -572,7 +629,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(&not_run).unwrap(),
-            serde_json::json!({"id":"rule","name":"Rule","ran_by":{"kind":"engine"},"result":"not_run"})
+            serde_json::json!({"id":"rule:rule","name":"Rule","ran_by":{"kind":"engine"},"result":"not_run"})
         );
     }
 
@@ -584,21 +641,77 @@ mod tests {
             step("review", TaskStepKind::Review, TaskStepState::Pending),
         ];
         let report = report(
-            CheckingTier::Standard,
+            Some(CheckingTier::Standard),
             &steps,
             &BTreeMap::new(),
             &BTreeMap::new(),
         );
         assert_eq!(report.stages.len(), 3);
+        assert!(report.tier_note.is_none());
         assert!(report.stages[0].depends_on.is_empty());
         assert_eq!(report.stages[1].depends_on, ["plan"]);
         assert_eq!(report.stages[2].depends_on, ["verify"]);
         assert_eq!(report.stages[1].checks[0].outcome, CheckOutcome::NotRun);
-        assert_eq!(report.stages[1].checks[0].id, "verify-gate");
+        assert_eq!(report.stages[1].checks[0].id, "gate:verify-gate");
         assert_eq!(report.stages[2].checks[0].outcome, CheckOutcome::NotRun);
         assert_eq!(
             report.stages[2].checks[0].summary.as_deref(),
             Some("The review has not finished")
+        );
+    }
+
+    #[test]
+    fn a_task_without_a_recorded_tier_answers_and_says_so() {
+        let report = report(None, &[], &BTreeMap::new(), &BTreeMap::new());
+        let value = serde_json::to_value(&report).unwrap();
+        assert_eq!(value["tier"], serde_json::Value::Null);
+        assert!(
+            value["tier_note"]
+                .as_str()
+                .unwrap()
+                .contains("no tier was recorded")
+        );
+    }
+
+    #[tokio::test]
+    async fn rows_are_kept_per_receipt_so_an_earlier_result_survives() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = CheckStore::open(StateStore::open(directory.path().join("state")).unwrap())
+            .await
+            .unwrap();
+        let check = |id: &str| QuestCheck {
+            id: id.into(),
+            name: "Check".into(),
+            summary: None,
+            ran_by: RanBy::Engine,
+            outcome: CheckOutcome::NotRun,
+        };
+        store
+            .write("task", "verify", "z-first", &[check("gate:z-first")])
+            .await
+            .unwrap();
+        store
+            .write("task", "verify", "a-later", &[check("gate:a-later")])
+            .await
+            .unwrap();
+        store
+            .write(
+                "task",
+                "verify",
+                "a-later",
+                &[check("gate:a-later"), check("rule:a")],
+            )
+            .await
+            .unwrap();
+
+        let written = store.read("task").await.unwrap();
+
+        assert_eq!(
+            written["verify"]
+                .iter()
+                .map(|check| check.id.as_str())
+                .collect::<Vec<_>>(),
+            ["gate:z-first", "gate:a-later", "rule:a"]
         );
     }
 }
