@@ -14,7 +14,7 @@ Tauri is the intended thin native shell. Goblins Rust remains the single control
 Deliver a signed, versioned platform package with one native entry point, built UI, compatible runtime artifacts, third-party notices, uninstall and recovery instructions. Linux packages need an explicit supported distribution/architecture/glibc matrix; Mac supports standalone use with qualified native capabilities or a managed Linux VM for Linux-only isolation; Windows provisions or reconnects to an explicitly approved WSL2 distribution. A mobile client pairs to the existing host; it does not install the Linux engine on the phone. Do not claim an installer for a platform that has not passed its clean-install tests.
 
 Install into a managed versioned application directory and keep private state, project worktrees, credentials and retained results separate. Keep the executable paths referenced by running wrappers/bridges available until their owners settle. Detect existing V1 and V2 installations and offer an explicit migration/import; do not replace either automatically. Dependency checks cover Herdr version/protocol, provider binaries, git, gh when requested, isolation capabilities, disk space, native/guest path mapping and network access. Install or update a third-party dependency only through a disclosed, verified, user-approved mechanism. Existing compatible installs should be reused.
-On Windows the first-run window lists by name everything it will turn on, install, create or add, and the owner's one press of Prepare under that list is this approval; it covers the listed items and nothing found later.
+On Windows the first-run window lists by name everything it will turn on, install, create or add, and the owner's one press of Prepare under that list is this approval; it covers the listed items, for as long as the app runs, and nothing found later.
 
 ### Windows: what the shell does today
 
@@ -24,10 +24,16 @@ It uses the default distribution when that is a WSL 2 Ubuntu, and otherwise the 
 Inside Ubuntu it reads the default user, runs every engine command as that user or, when the default is root, as the first regular user, and checks for Git, Python 3, Bubblewrap, Node.js with npx, and OpenSSL.
 It prepares what the machine lacks itself, one step at a time, and never opens a terminal.
 Before it changes anything it lists every change with the names involved, and nothing on the machine changes until the owner presses Prepare once; something the list did not name waits for a new list and a new press.
+The press is held only while the app runs and is never saved, because any process running as the same user could write a saved approval, and Windows' data protection (DPAPI) cannot tell such a process from Code Goblins; after a restart the window lists what remains and asks again.
+A step that fails or is declined loses its approval, and its Try again shows the list once more.
+Only a press on the shell's own page counts; the same address reached from any other page does nothing.
 When Windows lacks what WSL 2 needs, or WSL itself, the shell starts its own program once through the Windows consent prompt to run `wsl.exe --install --no-distribution` and nothing else.
 When no WSL 2 Ubuntu exists and WSL is older than 2.4.4, that start runs `wsl.exe --update` instead.
-The elevated start finds `wsl.exe` through the system directory Windows reports, never through an environment variable, runs it with a cleared environment rebuilt from the Windows and system directories, and exits at once with its own code when another elevated start holds its named mutex.
-The shell itself never runs elevated, and a declined prompt is shown with the same press again.
+The elevated start finds `wsl.exe` through the system directory Windows reports, never through an environment variable, and exits at once with its own code when another elevated start holds its named mutex; "Check again" on that answer only looks.
+It runs `wsl.exe` with a cleared environment rebuilt from Windows itself: `SystemRoot`, `windir`, `SystemDrive`, `PATH` and `ComSpec` from the Windows and system directories, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramW6432`, `CommonProgramFiles`, `ProgramData` and `ALLUSERSPROFILE` from the known folders.
+`TEMP` and `TMP` point to a new folder under the Windows temp folder that only administrators and SYSTEM can open, removed when the start ends.
+Whether `wsl.exe --install` needs anything more in its environment is unproven until a machine without WSL runs it.
+The shell itself never runs elevated.
 When Windows needs a restart, the shell first records where it is in `windows-setup.json` in its local data folder and registers itself to start once after the next sign-in, then offers Restart as its own press.
 Without a WSL 2 Ubuntu it runs `wsl.exe --install Ubuntu-24.04 --no-launch` as the signed-in user, the release the release build and the recorded tests use.
 An existing Ubuntu is the owner's: the list names it, its regular user is used as it is, and only the missing packages are added.

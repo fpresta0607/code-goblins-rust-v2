@@ -79,6 +79,10 @@ pub fn is_retry(url: &Url) -> bool {
     is_packaged_origin(url) && url.path() == "/retry"
 }
 
+pub fn is_press(url: &Url, current: Option<&Url>) -> bool {
+    is_retry(url) && current.is_some_and(is_packaged_origin)
+}
+
 #[cfg(not(windows))]
 fn is_packaged_origin(url: &Url) -> bool {
     url.scheme() == "tauri" && url.host_str() == Some("localhost")
@@ -155,6 +159,18 @@ mod tests {
         // The link is handled natively and is never a page to load.
         assert!(!allowed_navigation(&retry, Some(&home)));
         assert!(!is_retry(&home.join("retry").unwrap()));
+    }
+
+    #[test]
+    fn only_the_shells_own_page_can_press() {
+        let home = Url::parse("http://127.0.0.1:4729/").unwrap();
+        let press = offline().join("retry").unwrap();
+        let own = offline_at("setup-plan");
+        assert!(is_press(&press, Some(&own)));
+        assert!(is_press(&press, Some(&reloaded(own))));
+        assert!(!is_press(&press, Some(&home)));
+        assert!(!is_press(&press, None));
+        assert!(!is_press(&home.join("retry").unwrap(), Some(&offline())));
     }
 
     #[test]

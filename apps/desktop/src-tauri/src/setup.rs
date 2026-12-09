@@ -119,7 +119,7 @@ pub struct Restart {
 pub struct Progress {
     pub attempts: BTreeMap<Step, Attempt>,
     pub restart: Option<Restart>,
-    #[serde(default)]
+    #[serde(skip)]
     pub approved: Names,
 }
 
@@ -422,6 +422,9 @@ fn finish(next: &mut Setup, step: Step, boot: Boot, ended: Ended) -> Vec<Action>
         Attempt::Busy => Some(Wait::Busy(step)),
         _ => None,
     };
+    if matches!(attempt, Attempt::Failed { .. } | Attempt::Declined) {
+        next.progress.approved.remove(&step);
+    }
     next.progress.attempts.insert(step, attempt);
     let mut actions = vec![Action::Record(next.progress.clone())];
     match shown {
@@ -698,8 +701,26 @@ pub mod tests {
                     "{step:?} ran again without the owner's press, from {before:?}"
                 );
             }
+            assert_ne!(
+                before.progress.attempts.get(step),
+                Some(&Attempt::Busy),
+                "{step:?} ran a second time while another start was still running it"
+            );
         }
-        if after.progress.approved != before.progress.approved && after.phase != Phase::Ready {
+        if let Event::Finished(step, Ended::Failed(_) | Ended::Declined) = event {
+            assert!(
+                !after.progress.approved.contains_key(step),
+                "{step:?} kept its approval after it failed or was declined"
+            );
+        }
+        let has_grown = after.progress.approved.iter().any(|(step, names)| {
+            !before
+                .progress
+                .approved
+                .get(step)
+                .is_some_and(|approved| names.is_subset(approved))
+        });
+        if has_grown {
             let Phase::Waiting(Wait::Plan(plan)) = &before.phase else {
                 panic!("approval changed outside a press on the plan: {event:?}");
             };
@@ -960,8 +981,13 @@ pub mod tests {
         }
     }
 
+    fn reloaded(progress: &Progress) -> Progress {
+        serde_json::from_str(&serde_json::to_string(progress).expect("serializable"))
+            .expect("readable")
+    }
+
     #[test]
-    fn a_machine_without_wsl_is_prepared_across_one_restart_with_one_press() {
+    fn a_machine_without_wsl_is_prepared_across_one_restart_and_asked_again_after_it() {
         let mut port = scripted(
             &[
                 at(FIRST_BOOT, Subsystem::Missing),
@@ -974,7 +1000,7 @@ pub mod tests {
         let setup = drive(setup, Event::Pressed, &mut port);
         assert_eq!(setup.phase, waiting(Wait::Restart { reopens: true }));
         assert_eq!(port.ran, [Step::WindowsComponents]);
-        let saved = port.recorded.last().expect("progress recorded").clone();
+        let saved = reloaded(port.recorded.last().expect("progress recorded"));
         assert_eq!(
             saved.restart,
             Some(Restart {
@@ -982,9 +1008,11 @@ pub mod tests {
                 reopens: true
             })
         );
+        assert!(saved.approved.is_empty(), "the press is never saved");
 
         let mut after_restart = scripted(
             &[
+                at(SECOND_BOOT, Subsystem::NoDistribution),
                 at(SECOND_BOOT, Subsystem::NoDistribution),
                 at(SECOND_BOOT, Subsystem::Ubuntu(Linux::NoUser)),
                 at(SECOND_BOOT, Subsystem::Ubuntu(Linux::Lacking)),
@@ -993,6 +1021,12 @@ pub mod tests {
             &[Ended::Done, Ended::Done, Ended::Done],
         );
         let setup = drive(Setup::resume(saved), Event::Start, &mut after_restart);
+        assert_eq!(
+            setup.phase,
+            waiting(Wait::Plan(approving(Subsystem::NoDistribution.planned())))
+        );
+        assert!(after_restart.ran.is_empty());
+        let setup = drive(setup, Event::Pressed, &mut after_restart);
         assert_eq!(setup.phase, Phase::Ready);
         assert_eq!(
             after_restart.ran,
@@ -1080,9 +1114,10 @@ pub mod tests {
     }
 
     #[test]
-    fn a_declined_prompt_is_shown_and_the_same_press_asks_again() {
+    fn a_declined_prompt_clears_its_approval_and_shows_the_list_again() {
         let mut port = scripted(
             &[
+                at(FIRST_BOOT, Subsystem::Outdated),
                 at(FIRST_BOOT, Subsystem::Outdated),
                 at(FIRST_BOOT, Subsystem::Outdated),
                 at(FIRST_BOOT, Subsystem::Outdated),
@@ -1094,6 +1129,13 @@ pub mod tests {
         let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
         let setup = drive(setup, Event::Pressed, &mut port);
         assert_eq!(setup.phase, waiting(Wait::Declined(Step::WindowsUpdate)));
+        assert!(!setup.progress.approved.contains_key(&Step::WindowsUpdate));
+        let setup = drive(setup, Event::Pressed, &mut port);
+        assert_eq!(
+            setup.phase,
+            waiting(Wait::Plan(approving(Subsystem::Outdated.planned())))
+        );
+        assert_eq!(port.ran, [Step::WindowsUpdate]);
         let setup = drive(setup, Event::Pressed, &mut port);
         assert_eq!(setup.phase, Phase::Ready);
         assert_eq!(
@@ -1103,21 +1145,34 @@ pub mod tests {
     }
 
     #[test]
-    fn a_second_elevated_start_reports_it_is_still_running_and_is_not_retried() {
-        let mut port = scripted(
-            &[
-                at(FIRST_BOOT, Subsystem::Missing),
-                at(FIRST_BOOT, Subsystem::Missing),
-                at(FIRST_BOOT, Subsystem::Missing),
-            ],
-            &[Ended::Busy],
-        );
-        let setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
-        let setup = drive(setup, Event::Pressed, &mut port);
-        assert_eq!(setup.phase, waiting(Wait::Busy(Step::WindowsComponents)));
-        let setup = drive(setup, Event::Pressed, &mut port);
+    fn a_second_elevated_start_reports_it_is_still_running_and_check_again_only_looks() {
+        let presses = 6;
+        let observations: Vec<Machine> = (0..presses + 2)
+            .map(|_| at(FIRST_BOOT, Subsystem::Missing))
+            .collect();
+        let mut port = scripted(&observations, &[Ended::Busy]);
+        let mut setup = drive(Setup::resume(Progress::default()), Event::Start, &mut port);
+        setup = drive(setup, Event::Pressed, &mut port);
+        for _ in 0..presses {
+            assert_eq!(setup.phase, waiting(Wait::Busy(Step::WindowsComponents)));
+            setup = drive(setup, Event::Pressed, &mut port);
+        }
         assert_eq!(setup.phase, waiting(Wait::Busy(Step::WindowsComponents)));
         assert_eq!(port.ran, [Step::WindowsComponents]);
+    }
+
+    #[test]
+    fn a_forged_record_full_of_approvals_is_not_an_approval() {
+        let forged = r#"{"attempts":{},"restart":null,"approved":{"windows-components":["Windows Subsystem for Linux","Virtual Machine Platform"],"distribution":["Ubuntu-24.04"],"linux-user":["Ubuntu-24.04/ada"],"packages":["git"]}}"#;
+        let progress: Progress = serde_json::from_str(forged).expect("a readable record");
+        assert!(progress.approved.is_empty());
+        let mut port = scripted(&[at(FIRST_BOOT, Subsystem::Missing)], &[]);
+        let setup = drive(Setup::resume(progress), Event::Start, &mut port);
+        assert_eq!(
+            setup.phase,
+            waiting(Wait::Plan(approving(Subsystem::Missing.planned())))
+        );
+        assert!(port.ran.is_empty());
     }
 
     #[test]
@@ -1215,7 +1270,7 @@ pub mod tests {
     }
 
     #[test]
-    fn progress_survives_its_record() {
+    fn progress_survives_its_record_without_the_press() {
         let progress = Progress {
             attempts: BTreeMap::from([
                 (Step::WindowsComponents, Attempt::Done { boot: FIRST_BOOT }),
@@ -1234,7 +1289,14 @@ pub mod tests {
             approved: approving(&[Step::WindowsComponents, Step::Packages]),
         };
         let text = serde_json::to_string(&progress).expect("serializable");
-        assert_eq!(serde_json::from_str::<Progress>(&text).ok(), Some(progress));
+        assert!(!text.contains("approved"));
+        assert_eq!(
+            serde_json::from_str::<Progress>(&text).ok(),
+            Some(Progress {
+                approved: Names::new(),
+                ..progress
+            })
+        );
     }
 
     #[test]

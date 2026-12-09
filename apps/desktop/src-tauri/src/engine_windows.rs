@@ -178,14 +178,21 @@ pub fn prepare_windows(step: setup::Step) -> i32 {
         native_windows::Preparation::Busy => return setup::ELEVATED_BUSY_EXIT,
         native_windows::Preparation::Unavailable => return setup::ELEVATED_FAILED_EXIT,
     };
-    let Some(environment) = native_windows::elevated_environment() else {
+    let Some(temporary) = native_windows::private_temporary() else {
         return setup::ELEVATED_FAILED_EXIT;
     };
-    let program = system_program("wsl.exe").map(|mut command| {
-        command.env_clear().envs(environment);
-        command
-    });
-    wsl::elevated_exit(&run_program(program, arguments, None, DOWNLOAD))
+    let exit = match native_windows::elevated_environment(&temporary) {
+        Some(environment) => {
+            let program = system_program("wsl.exe").map(|mut command| {
+                command.env_clear().envs(environment);
+                command
+            });
+            wsl::elevated_exit(&run_program(program, arguments, None, DOWNLOAD))
+        }
+        None => setup::ELEVATED_FAILED_EXIT,
+    };
+    let _ = fs::remove_dir_all(&temporary);
+    exit
 }
 
 fn unavailable(detail: Option<String>) -> Problem {
