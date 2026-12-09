@@ -1,27 +1,29 @@
-export type ComposerMode = "ask" | "away";
+export type ComposerMode = "checking" | "ask" | "away" | "saving" | "unreadable" | "unknown";
 
-export const MODE_WORDS: Readonly<Record<ComposerMode, string>> = { ask: "Ask first", away: "Away" };
+export const MODE_WORDS: Readonly<Record<ComposerMode, string>> = {
+  checking: "Checking",
+  ask: "Ask first",
+  away: "Away",
+  saving: "Saving report",
+  unreadable: "Reset Away",
+  unknown: "Unknown",
+};
 
-export const MODE_STORAGE_KEY = "goblins-mode";
-
-export function readMode(storage: Pick<Storage, "getItem">): ComposerMode {
-  return storage.getItem(MODE_STORAGE_KEY) === "away" ? "away" : "ask";
-}
-
-export function persistMode(mode: ComposerMode, storage: Pick<Storage, "setItem">): void {
-  storage.setItem(MODE_STORAGE_KEY, mode);
-}
+const MODE_NAMES: Readonly<Record<ComposerMode, string>> = {
+  checking: "Mode: checking",
+  ask: "Mode: Ask first. Shift Tab switches",
+  away: "Mode: Away. Shift Tab switches",
+  saving: "Mode: Away is saving its report",
+  unreadable: "Away cannot be read: reset Away",
+  unknown: "Mode: unknown",
+};
 
 type ModeKeyEvent = { key: string; shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean };
-
-export function nextMode(mode: ComposerMode): ComposerMode {
-  return mode === "ask" ? "away" : "ask";
-}
 
 export function isModeShortcut(event: ModeKeyEvent): boolean {
   return event.key === "Tab" && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
 }
 
 export function modeAccessibleName(mode: ComposerMode): string {
-  return `Mode: ${MODE_WORDS[mode]}. Shift Tab switches`;
+  return MODE_NAMES[mode];
 }

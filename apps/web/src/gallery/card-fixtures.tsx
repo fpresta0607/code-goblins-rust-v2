@@ -1,5 +1,7 @@
 import type { Stat } from "../ui/stream/stat-group";
+import type { DecisionLine } from "../ui/cards/decision-row";
 import type { CardFact } from "../ui/cards/fact-list";
+import type { ReportLine } from "../ui/cards/report-row";
 import type { FlowNode } from "../ui/cards/flow-diagram";
 import type { PlanNote } from "../ui/cards/plan-review";
 import type { ProposalStage } from "../ui/cards/plan-proposal";
@@ -44,16 +46,42 @@ export const REVIEW_FACTS: readonly CardFact[] = [
 ];
 
 export const AWAY_STATS: readonly Stat[] = [
-  { value: "2", label: "merged", tone: "working" },
+  { value: "2", label: "finished" },
+  { value: "3", label: "decided" },
   { value: "1", label: "needs you", tone: "waiting" },
-  { value: "0", label: "failed" },
+  { value: "1", label: "under way" },
 ];
 
-export const AWAY_FACTS: readonly CardFact[] = [
-  { icon: "check", text: "Login tests merged after review by Moss" },
-  { icon: "check", text: "Export speed merged, 3 times faster" },
-  { icon: "alert", tone: "waiting", text: "Checkout review waits on your call" },
+export const AWAY_QUIET_STATS: readonly Stat[] = [
+  { value: "0", label: "finished" },
+  { value: "0", label: "decided" },
+  { value: "0", label: "need you" },
+  { value: "0", label: "under way" },
 ];
+
+export const AWAY_FACTS: readonly CardFact[] = [{ icon: "alert", tone: "waiting", text: "Sign in to the registry, needs your sign-in" }];
+
+export const AWAY_QUIET_FACTS: readonly CardFact[] = [
+  { icon: "check", text: "Nothing needs you" },
+  { icon: "warning", tone: "danger", text: "Saved when Away was reset" },
+];
+
+export const AWAY_FINISHED: readonly ReportLine[] = [
+  { id: "login", icon: "check", title: "Login tests", detail: "Atlas, done" },
+  { id: "export", icon: "close", title: "Old export", detail: "Studio, cancelled" },
+];
+
+export const AWAY_DECISIONS: readonly DecisionLine[] = [
+  { seq: 4, question: "Which schema should the export use?", detail: "Chose v2, for you", options: ["v1", "v2"], evidence: "v2 keeps the old readers working." },
+  { seq: 5, question: "Retry the flaky checkout test?", detail: "Chose retry twice, for Login tests", options: ["retry twice", "quarantine"], evidence: "It failed 1 run in 12." },
+  { seq: 6, question: "Keep the old export endpoint?", detail: "Chose keep it, for you", options: ["keep it", "remove it"], evidence: "Two clients still call it." },
+];
+
+export const AWAY_ACTS: readonly ReportLine[] = [{ id: "merge", icon: "merge", title: "Merge started", detail: "Atlas, in your name" }];
+
+export const AWAY_NEEDS: readonly ReportLine[] = [{ id: "sign-in", icon: "key", title: "Sign in to the registry", detail: "needs your sign-in" }];
+
+export const AWAY_UNDER_WAY: readonly ReportLine[] = [{ id: "docs", icon: "task", title: "Docs update", detail: "Studio, implementing" }];
 
 export const SETUP_AGENTS: readonly SetupAgent[] = [
   { id: "claude", name: "Claude Code", harness: "claude", status: "signed-in" },

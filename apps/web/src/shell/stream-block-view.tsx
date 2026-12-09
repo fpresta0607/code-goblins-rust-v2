@@ -27,7 +27,7 @@ type StreamBlockViewProps = {
 
 /** One block of the stream, for the CEO and every goblin alike. */
 export function StreamBlockView({ block, pointsToCards, onPickChoice }: StreamBlockViewProps) {
-  const { decisions, openCommandCenter } = useShell();
+  const { waitingCount, openCommandCenter } = useShell();
   switch (block.kind) {
     case "user":
       return <UserMessage>{block.text}</UserMessage>;
@@ -74,7 +74,7 @@ export function StreamBlockView({ block, pointsToCards, onPickChoice }: StreamBl
       if (!pointsToCards) return null;
       return (
         <div>
-          <Keycap icon="inbox" count={decisions.queue.length || undefined} onClick={openCommandCenter}>
+          <Keycap icon="inbox" count={waitingCount || undefined} onClick={openCommandCenter}>
             Command Center
           </Keycap>
         </div>

@@ -1,10 +1,13 @@
 import { Composer } from "../ui/composer";
+import type { ComposerMode } from "../ui/composer-mode";
 import { ready, type Loadable } from "../ui/loadable";
 import { ComposerFixture } from "./composer-fixture";
 import { SLASH_COMMANDS } from "./card-fixtures";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
+
+const UNSWITCHED_MODES: readonly ComposerMode[] = ["checking", "saving", "unreadable", "unknown"];
 
 const PROJECT_FILES: readonly string[] = ["README.md", "Cargo.toml", "src/main.rs", "src/auth/session.rs", "docs/release-checklist.md"];
 
@@ -24,6 +27,18 @@ export function ComposerSection() {
           <ComposerFixture variant="hero" initialMode="away" placeholder="Tell the CEO what to build" />
         </div>
       </GalleryGroup>
+      <GalleryGroup title="Before the switch is read, while Away saves its report, when the switch cannot be read, and when the read failed">
+        <div className="flex flex-wrap gap-6">
+          {UNSWITCHED_MODES.map((mode) => (
+            <ComposerFixture key={mode} variant="hero" initialMode={mode} placeholder="Tell the CEO what to build" />
+          ))}
+        </div>
+        <div className="grid max-w-composer gap-4">
+          {UNSWITCHED_MODES.map((mode) => (
+            <ComposerFixture key={mode} variant="dock" initialMode={mode} placeholder="Tell the CEO" />
+          ))}
+        </div>
+      </GalleryGroup>
       <GalleryGroup title="Dock">
         <div className="grid max-w-composer gap-4">
           <ComposerFixture variant="dock" initialMode="ask" placeholder="Tell the CEO" initialDraft="Merge it." />
@@ -32,7 +47,7 @@ export function ComposerSection() {
       </GalleryGroup>
       <GalleryGroup title="Nothing to send, and attach and dictate unavailable">
         <div className="grid max-w-composer gap-4">
-          <Composer variant="dock" mode="ask" draft="" placeholder="Tell the CEO" canSend={false} onDraftChange={noop} onModeChange={noop} onSend={noop} />
+          <Composer variant="dock" mode="ask" draft="" placeholder="Tell the CEO" canSend={false} onDraftChange={noop} onSend={noop} />
         </div>
       </GalleryGroup>
       <GalleryGroup title="Typing a slash lists the skills and commands the agent reported">

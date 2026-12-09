@@ -1,13 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isModeShortcut, MODE_STORAGE_KEY, modeAccessibleName, nextMode, persistMode, readMode } from "./composer-mode.ts";
+import { isModeShortcut, MODE_WORDS, modeAccessibleName, type ComposerMode } from "./composer-mode.ts";
 
 const NO_MODIFIERS = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
-
-test("nextMode switches between Ask first and Away", () => {
-  assert.equal(nextMode("ask"), "away");
-  assert.equal(nextMode("away"), "ask");
-});
+const MAX_LABEL_WORDS = 2;
 
 test("isModeShortcut accepts Shift Tab alone", () => {
   assert.equal(isModeShortcut({ ...NO_MODIFIERS, key: "Tab", shiftKey: true }), true);
@@ -25,24 +21,23 @@ for (const [name, event] of [
   });
 }
 
-for (const [stored, expected] of [
-  [null, "ask"],
-  ["away", "away"],
-  ["ask", "ask"],
-  ["demon", "ask"],
-] as const) {
-  test(`readMode reads a stored ${JSON.stringify(stored)} as ${expected}`, () => {
-    assert.equal(readMode({ getItem: (key) => (key === MODE_STORAGE_KEY ? stored : null) }), expected);
+const NAMES: readonly (readonly [ComposerMode, string, string])[] = [
+  ["checking", "Checking", "Mode: checking"],
+  ["ask", "Ask first", "Mode: Ask first. Shift Tab switches"],
+  ["away", "Away", "Mode: Away. Shift Tab switches"],
+  ["saving", "Saving report", "Mode: Away is saving its report"],
+  ["unreadable", "Reset Away", "Away cannot be read: reset Away"],
+  ["unknown", "Unknown", "Mode: unknown"],
+];
+
+for (const [mode, word, name] of NAMES) {
+  test(`the ${mode} mode reads ${JSON.stringify(word)} and is named ${JSON.stringify(name)}`, () => {
+    assert.equal(MODE_WORDS[mode], word);
+    assert.equal(modeAccessibleName(mode), name);
+    assert.ok(word.split(" ").length <= MAX_LABEL_WORDS);
   });
 }
 
-test("persistMode writes the choice under the mode storage key", () => {
-  const written: Array<[string, string]> = [];
-  persistMode("away", { setItem: (key, value) => void written.push([key, value]) });
-  assert.deepEqual(written, [[MODE_STORAGE_KEY, "away"]]);
-});
-
-test("modeAccessibleName names the mode and the shortcut", () => {
-  assert.equal(modeAccessibleName("ask"), "Mode: Ask first. Shift Tab switches");
-  assert.equal(modeAccessibleName("away"), "Mode: Away. Shift Tab switches");
+test("no mode that is not read from the engine reads as Ask first", () => {
+  for (const mode of ["checking", "saving", "unreadable", "unknown"] as const) assert.notEqual(MODE_WORDS[mode], MODE_WORDS.ask);
 });

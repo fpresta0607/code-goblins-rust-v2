@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { Composer, type ComposerMention, type ComposerSlash } from "../ui/composer";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import type { ChatSession } from "../use-chat-session";
+import { AwayReturn } from "./away-return";
 import { FirstRun } from "./first-run";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
@@ -21,7 +22,7 @@ type HomeComposerProps = {
 
 /** Home's one composer, or the one line that says why the CEO cannot be reached yet. */
 export function HomeComposer({ session, slash, mention, blocker, connectionError, focusRevision }: HomeComposerProps) {
-  const { mode, setMode, isPhone, tour, moveTour } = useShell();
+  const { away, isPhone, tour, moveTour } = useShell();
   const frameRef = useRef<HTMLDivElement>(null);
   const isReady = blocker === null;
   useEffect(() => {
@@ -37,7 +38,7 @@ export function HomeComposer({ session, slash, mention, blocker, connectionError
       <div ref={frameRef} data-feature="composer" className="grid w-composer max-w-full grid-cols-1 justify-items-center gap-2">
         <Composer
           variant="hero"
-          mode={mode}
+          mode={away.mode}
           draft={session.draft}
           placeholder="Tell the CEO what to build"
           canSend={session.canSend}
@@ -45,7 +46,7 @@ export function HomeComposer({ session, slash, mention, blocker, connectionError
           mention={mention}
           history={session.history}
           onDraftChange={session.setDraft}
-          onModeChange={setMode}
+          onModeSwitch={away.switchMode}
           onSend={session.send}
           onSendNow={session.canSendNow ? session.sendNow : undefined}
           onStop={session.canStop ? session.stop : undefined}
@@ -55,6 +56,7 @@ export function HomeComposer({ session, slash, mention, blocker, connectionError
         {failure && <StatusLine tone="danger" text={failure} />}
       </div>
       <Tour onClose={() => frameRef.current?.querySelector("textarea")?.focus()} />
+      <AwayReturn onClose={() => frameRef.current?.querySelector("textarea")?.focus()} />
     </>
   );
 }

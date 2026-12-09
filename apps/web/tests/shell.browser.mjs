@@ -234,12 +234,16 @@ try {
   const awayOutline = await composer.evaluate((node) => getComputedStyle(node).backgroundImage);
   assert.notEqual(awayOutline, askOutline, "the outline changes with the mode");
   assert.ok(awayOutline.includes(GOLD), "Away is outlined in gold");
-  assert.equal(await page.evaluate(() => localStorage.getItem("goblins-mode")), "away");
+  assert.equal(posts("/away/on").length, 1, "the mode is the engine's: Shift Tab turns Away on once");
   await page.reload();
   await expect(page.locator("[data-mode]")).toHaveAttribute("data-mode", "away");
   await awayRow.click();
   await expect(composer).toHaveAttribute("data-mode", "ask");
-  assert.equal(requests.length, 0, "the mode is a local preference: no controller call exists for it");
+  assert.equal(posts("/away/off").length, 1, "the sidebar row turns Away off once");
+  const awayReport = page.getByRole("group", { name: "While you were away", exact: true });
+  await awayReport.getByRole("button", { name: "Got it", exact: true }).click();
+  await expect(awayReport).toHaveCount(0);
+  assert.equal(requests.length, 2, "switching Away is the only write");
 
   await heroField.fill("/");
   await expect(page.getByRole("listbox", { name: "Skills and commands", exact: true })).toHaveCount(0);
@@ -597,6 +601,7 @@ try {
   await expect(awayRow).toHaveAttribute("aria-pressed", "true");
   await awayRow.click();
   await expect(awayRow).toHaveAttribute("aria-pressed", "false");
+  await awayReport.getByRole("button", { name: "Got it", exact: true }).click();
   await help.getByRole("button", { name: "Close tile", exact: true }).click();
 
   fixture.playbooks = [

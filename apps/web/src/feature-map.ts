@@ -20,7 +20,10 @@ export type FixtureState =
   | "waiting-plan"
   | "quests"
   | "terminals"
-  | "connectors";
+  | "connectors"
+  | "away-saving"
+  | "away-unreadable"
+  | "away-report";
 
 type OfferedTool = Exclude<LauncherToolId, (typeof UNAVAILABLE_TOOLS)[number]>;
 
@@ -28,6 +31,11 @@ export type FeatureId =
   | "home"
   | "composer"
   | "away"
+  | "away-saving"
+  | "away-unreadable"
+  | "away-report"
+  | "away-full-report"
+  | "away-change"
   | "ceo"
   | "slash-menu"
   | "mention-menu"
@@ -96,6 +104,7 @@ const TYPE_TO_PIP: Step = { kind: "type", field: "Message Pip", text: "Also cove
 const OPEN_QUEST: readonly Step[] = [...OPEN_QUESTS, press("Login timeout fix", { isNamePrefix: true, within: "quests" })];
 const OPEN_TERMINAL: readonly Step[] = [NEW_TILE, press("Terminal", { within: "launcher" })];
 const OPEN_CONNECTIONS: readonly Step[] = [NEW_TILE, press("Connections", { within: "launcher" })];
+const FULL_REPORT = press("Full report", { within: "away-report" });
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
 
@@ -103,6 +112,11 @@ export const FEATURES = {
   home: { name: "Home", mark: "home", state: "ready", reach: ON_HOME },
   composer: { name: "Composer", mark: "composer", state: "ready", reach: ON_HOME },
   away: { name: "Away", mark: "home", state: "ready", reach: everywhere([press("Mode: Ask first. Shift Tab switches")]) },
+  "away-saving": { name: "Away saving its report", mark: "home", state: "away-saving", reach: ON_HOME },
+  "away-unreadable": { name: "Away unreadable", mark: "home", state: "away-unreadable", reach: ON_HOME },
+  "away-report": { name: "Return report", mark: "away-report", state: "away-report", reach: ON_HOME },
+  "away-full-report": { name: "Full return report", mark: "away-report", state: "away-report", reach: everywhere([FULL_REPORT]) },
+  "away-change": { name: "Decision change", mark: "away-report", state: "away-report", reach: everywhere([FULL_REPORT, press("Change: Which schema?", { within: "away-report" })]) },
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },

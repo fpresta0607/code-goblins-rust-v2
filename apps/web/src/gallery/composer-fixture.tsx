@@ -6,6 +6,8 @@ import type { Loadable } from "../ui/loadable";
 import { commandDraft, slashItems, slashQuery } from "../ui/slash-commands";
 import { noop } from "./fixtures";
 
+const SWITCHED: Readonly<Partial<Record<ComposerMode, ComposerMode>>> = { ask: "away", away: "ask", unreadable: "ask" };
+
 type ComposerFixtureProps = {
   variant: "hero" | "dock";
   initialMode: ComposerMode;
@@ -20,6 +22,7 @@ type ComposerFixtureProps = {
 export function ComposerFixture({ variant, initialMode, placeholder, initialDraft = "", commands, files, isTurnRunning = false, canSendNow = false }: ComposerFixtureProps) {
   const [mode, setMode] = useState(initialMode);
   const [draft, setDraft] = useState(initialDraft);
+  const switched = SWITCHED[mode];
   const query = slashQuery(draft);
   const slash = commands && { items: query === null ? [] : slashItems(commands, query), onPick: (id: string) => setDraft(commandDraft(id)) };
   return (
@@ -31,7 +34,7 @@ export function ComposerFixture({ variant, initialMode, placeholder, initialDraf
       slash={slash}
       mention={files && { files, onRetry: noop }}
       onDraftChange={setDraft}
-      onModeChange={setMode}
+      onModeSwitch={switched && (() => setMode(switched))}
       onAttach={noop}
       onDictate={noop}
       onSend={noop}
