@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DecisionModelLink, ModelCard } from "./decision-model-api";
 import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision, type ModelProposal } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
-import type { OwnerCard, OwnerCardsClient, RunCard } from "./owner-cards-api";
+import type { OwnerCard, OwnerCardsClient, RunCard, SignInCard } from "./owner-cards-api";
 import type { LandingNeed } from "./shell/merge-train-model";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
 import { useReloadWhenChanged } from "./shell/use-reload-when-changed";
@@ -56,13 +56,14 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
   }, POLL_INTERVAL_MS);
   const allOwnerCards = owned.value ?? NO_OWNER_CARDS;
   const runs: readonly RunCard[] = useMemo(() => allOwnerCards.filter((card): card is RunCard => card.kind === "run"), [allOwnerCards]);
+  const signIns: readonly SignInCard[] = useMemo(() => allOwnerCards.filter((card): card is SignInCard => card.kind === "sign_in"), [allOwnerCards]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewDrafts] = useState(() => new Map<string, PlanReviewDraft>());
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const isInFlight = useRef(false);
   const { value, refresh } = sources;
   const modelValue = modelProposals.value ?? NO_MODEL_PROPOSALS;
-  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings, runs }, Date.now()) : []), [value, modelValue, landings, runs]);
+  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings, runs, signIns }, Date.now()) : []), [value, modelValue, landings, runs, signIns]);
 
   // A card the owner is looking at is pinned by its ID: one arriving ahead of it must not slide under a pending click.
   const [pinnedId, setPinnedId] = useState<string | null>(null);
@@ -105,6 +106,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
     modelError: modelProposals.error,
     cardsError: owned.error,
     runs,
+    refreshCards: owned.refresh,
     busyId,
     failure,
     reviewDrafts,

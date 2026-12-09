@@ -62,5 +62,6 @@ pub enum CardError {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Card {
-    Run(RunCard),
+    Run(Box<RunCard>),
+    SignIn(crate::agents::SignInCard),
 }

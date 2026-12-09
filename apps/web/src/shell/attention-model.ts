@@ -19,6 +19,7 @@ export function windowTitle(waitingCount: number): string {
 export function announcementKey(decision: Decision): string {
   if (decision.kind === "landing") return `${decision.id}:${decision.landing.need}`;
   if (decision.kind === "run") return `${decision.id}:${decision.card.state}`;
+  if (decision.kind === "sign-in") return `${decision.id}:${decision.card.created_at_ms}`;
   return decision.id;
 }
 
@@ -49,6 +50,7 @@ export function notificationText(decision: Decision, sources: CrewSources): Noti
     case "permission":
     case "approval":
     case "decision-model":
+    case "sign-in":
       return { title: summary.title, body: summary.detail };
     case "landing": {
       const { projectId, need } = decision.landing;

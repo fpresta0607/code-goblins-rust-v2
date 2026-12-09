@@ -372,6 +372,37 @@ async fn an_agent_is_signed_in_through_the_method_it_advertises() {
 }
 
 #[tokio::test]
+async fn a_signed_out_agent_waits_as_one_sign_in_card_until_it_signs_in() {
+    let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
+    f.install("fixture-agent", "press-1").await;
+
+    let (status, waiting) = f.call("GET", "/v2/cards", None).await;
+    let (_, again) = f.call("GET", "/v2/cards", None).await;
+    f.sign_in(json!({"operation_id": "press-2", "method_id": "login"}))
+        .await;
+    let (_, signed_in) = f.call("GET", "/v2/cards", None).await;
+    let (refused, _) = f.call("POST", "/v2/cards", Some(json!({}))).await;
+
+    assert_eq!(status, StatusCode::OK, "{waiting}");
+    let cards = waiting["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["kind"], "sign_in");
+    assert_eq!(cards[0]["id"], "sign-in-fixture-agent-default");
+    assert_eq!(cards[0]["agent_id"], "fixture-agent");
+    assert_eq!(cards[0]["agent_name"], "Fixture Agent");
+    assert_eq!(cards[0]["account"], "default");
+    assert!(
+        cards[0]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Run the fixture login first")),
+        "{waiting}"
+    );
+    assert_eq!(again, waiting);
+    assert_eq!(signed_in, json!({"cards": []}));
+    assert_eq!(refused, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
 async fn a_terminal_sign_in_returns_the_session_a_tile_can_show() {
     let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
     f.install("fixture-agent", "press-1").await;

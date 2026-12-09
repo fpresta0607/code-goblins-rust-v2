@@ -38,6 +38,8 @@ export function askedLine(decision: Decision): string {
       return `Landing: ${entryTitle(decision.landing.entry)}`;
     case "run":
       return decision.card.state === "waiting" ? "Run a command" : RUN_WORDS[decision.card.state];
+    case "sign-in":
+      return `Sign in ${decision.card.agent_name}`;
   }
 }
 
@@ -76,5 +78,7 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
       const member = memberForChat(card.asked_by.chat_id, sources);
       return { persona: member?.persona ?? "general", title: member?.title ?? projectTitle(card.project_id, sources), detail };
     }
+    case "sign-in":
+      return { persona: "general", title: decision.card.agent_name, detail: "Needs a sign-in" };
   }
 }

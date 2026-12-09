@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isCleanEnd, isRunWaiting, readCard, readCards, type RunCard } from "./owner-cards-api.ts";
+import { isCleanEnd, isRunWaiting, readCard, readCards, type RunCard, type SignInCard } from "./owner-cards-api.ts";
 
 const character = (code: number) => String.fromCharCode(code);
 
@@ -85,3 +85,33 @@ test("only an exit status of zero is a clean end", () => {
   assert.equal(isCleanEnd({ ...RUN, state: "ended", end: { how: "exited", code: 0 } }), true);
   assert.equal(isCleanEnd({ ...RUN, state: "ended", end: { how: "signalled" } }), false);
 });
+
+const SIGN_IN: SignInCard = {
+  kind: "sign_in",
+  id: "sign-in-codex-default",
+  agent_id: "codex",
+  agent_name: "Codex",
+  account: "default",
+  version: "0.147.0",
+  reason: "The agent is not signed in: Run the login first",
+  created_at_ms: 5,
+};
+
+test("a sign-in card is read beside a run card", () => {
+  assert.deepEqual(readCards({ cards: [RUN, SIGN_IN] }), [RUN, SIGN_IN]);
+  assert.deepEqual(readCards({ cards: [{ ...SIGN_IN, session_id: "agent-sign-in-codex" }] })[0], { ...SIGN_IN, session_id: "agent-sign-in-codex" });
+});
+
+const SIGN_IN_REFUSED: readonly (readonly [string, unknown])[] = [
+  ["an unknown field", { ...SIGN_IN, link: "https://example.test" }],
+  ["a right-to-left override in the agent's name", { ...SIGN_IN, agent_name: `Codex${character(0x202e)}` }],
+  ["a line break in the reason", { ...SIGN_IN, reason: `expired${character(10)}again` }],
+  ["a version with a space", { ...SIGN_IN, version: "1.0 beta" }],
+  ["no account", { ...SIGN_IN, account: undefined }],
+];
+
+for (const [name, card] of SIGN_IN_REFUSED) {
+  test(`a sign-in card with ${name} is refused`, () => {
+    assert.throws(() => readCards({ cards: [card] }), /does not understand/);
+  });
+}

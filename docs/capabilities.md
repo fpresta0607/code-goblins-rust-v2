@@ -29,6 +29,9 @@ This describes the implemented standalone workspace, not every possible feature 
   A command that needs no typing runs with no terminal and no input under a ten minute and one megabyte bound, and its last lines reach the card as it goes; a command that needs typing runs in a Herdr terminal that the Home app opens beside the conversation and closes on a clean end.
   A start the engine cannot confirm, or a run the engine lost in a restart, is shown as uncertain and never repeated.
   Each end, and each decline with the owner's note, wakes the CEO once with how it ended and the cleaned, clipped last lines as engine information; a goblin that asked reads the same end from the tool, because a task stage's conversation takes no turn its task did not start.
+- Sign-in cards: an installed agent whose version is not signed in, or whose session was refused for want of sign-in, is listed on `GET /v2/cards` as one sign-in card for that agent and its one account, with the reason the agent gave, cleaned and clipped.
+  One press starts the method the agent advertises over ACP through `POST /v2/agents/{id}/sign-in`; a link the agent hands out is shown for the owner's own device to open while the sign-in runs, a terminal method opens its login terminal beside the conversation, and the card closes itself once a probe finds the agent signed in.
+  The engine has no field for a code an agent asks for: a code is typed in the agent's own login terminal.
 
 ## Execution ownership
 

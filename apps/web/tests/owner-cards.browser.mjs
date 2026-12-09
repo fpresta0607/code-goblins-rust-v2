@@ -3,7 +3,8 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { fixtureFor, VIEWPORTS } from "./feature-driver.mjs";
-import { isUnservedRoute, origin, RUN_SESSION, runCard } from "./fixture-controller.mjs";
+import { SIGN_IN_LINK, SIGN_IN_REASON } from "./feature-driver.mjs";
+import { isUnservedRoute, origin, RUN_SESSION, runCard, signInCard } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -73,9 +74,8 @@ const checkDesign = async (label, width, scope) => {
   if (width === "phone") assert.deepEqual(await smallTargets(scope), [], `${label}: touch targets are 44px`);
 };
 const openCommandCenter = async () => {
-  if ((await commandCenter.count()) > 0) return;
   if ((await crew.count()) === 0) await page.getByRole("button", { name: /^Command Center/ }).first().click();
-  else await crew.getByRole("button", { name: /^Command Center/ }).click();
+  else if ((await commandCenter.count()) === 0) await crew.getByRole("button", { name: /^Command Center/ }).click();
   await commandCenter.waitFor();
 };
 const closeCommandCenter = async () => {
@@ -103,6 +103,7 @@ const review = async (name, shown) => {
   await page.setViewportSize(VIEWPORTS.desktop);
   await expect(crew).toHaveCount(1);
 };
+let shownPage = page;
 const tokens = () => card.getByRole("list", { name: "Command" }).locator("li > bdi").allTextContents();
 
 try {
@@ -213,6 +214,87 @@ try {
   cardsOf().pop();
   await expect(commandCenter.getByText(CARDS_NOT_UNDERSTOOD)).toHaveCount(0);
 
+  const signing = fixtureFor("waiting-sign-in");
+  signing.ownerCards.cards.push(signInCard("gemini", "Gemini CLI"), signInCard("lantern", "Lantern"), signInCard("pi", "Pi"));
+  signing.signInLinks.set("lantern", { url: SIGN_IN_LINK, at_ms: Date.now() });
+  const signPage = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block", timezoneId: "UTC" });
+  signPage.on("pageerror", (error) => errors.push(error.message));
+  signPage.on("console", (message) => {
+    if (message.type() !== "error") return;
+    const { url } = message.location();
+    if (isUnservedRoute(url) || signing.failedOnPurpose.has(url)) return;
+    errors.push(message.text());
+  });
+  await signPage.addInitScript(stubNotifications);
+  await signing.install(signPage);
+  shownPage = signPage;
+  let releaseLantern = () => {};
+  const lanternHeld = new Promise((resolve) => {
+    releaseLantern = resolve;
+  });
+  await signPage.route(`${origin}/v2/agents/lantern/sign-in`, async (route) => {
+    await lanternHeld;
+    await route.fallback();
+  });
+  const signCenter = signPage.locator('[data-feature="command-center"]');
+  const signCard = signCenter.locator('[data-feature="sign-in-card"]');
+  const signCrew = signPage.getByRole("complementary", { name: "Crew" });
+  const signedIn = (agentId) => {
+    signing.ownerCards.cards = signing.ownerCards.cards.filter((candidate) => candidate.agent_id !== agentId);
+  };
+  const signInPosts = () => signing.requests.filter((request) => /^\/v2\/agents\/[^/]+\/sign-in$/.test(request.path));
+  await signPage.goto(origin);
+  await expect(signPage).toHaveTitle("(4) Goblins");
+  await expect
+    .poll(() => signPage.evaluate(() => window.testNotifications), { message: "each sign-in raises one notification titled by the agent" })
+    .toEqual(["Codex", "Gemini CLI", "Lantern", "Pi"].map((title) => ({ title, body: "Needs a sign-in" })));
+  await signCrew.getByRole("button", { name: /^Command Center/ }).click();
+  await signCard.waitFor();
+  await expect(signCard).toContainText("Codex");
+  await expect(signCard).toContainText("Run the login first");
+  await signCard.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signPage.locator('[data-feature="terminal"]').first().waitFor();
+  assert.deepEqual(Object.keys(signInPosts().at(-1).body), ["operation_id"]);
+  signing.ownerCards.cards[0] = { ...signing.ownerCards.cards[0], session_id: "agent-sign-in-codex" };
+  await expect(signCard.locator('[data-feature="sign-in-terminal"]')).toContainText("login.example.test");
+  await expect(signCard.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
+  for (const theme of ["night", "light"]) {
+    await signPage.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
+    for (const width of ["desktop", "phone"]) {
+      await signPage.setViewportSize(VIEWPORTS[width]);
+      if (width === "phone") await signPage.getByRole("button", { name: /^Command Center/ }).first().click();
+      await signCard.waitFor();
+      const found = await signPage.evaluate(inspectUi);
+      for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `sign-in card ${theme} ${width}: ${rule}`);
+      if (output) await signPage.screenshot({ path: path.join(output, `sign-in-card-${theme}-${width}.png`), fullPage: true });
+    }
+  }
+  await signPage.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+  await signPage.setViewportSize(VIEWPORTS.desktop);
+  signedIn("codex");
+  await expect(signPage).toHaveTitle("(3) Goblins");
+  await expect(signCard).toContainText("Gemini CLI");
+  await signCard.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signCard.getByRole("button", { name: "Sign in Gemini CLI with Device code", exact: true }).click();
+  await expect.poll(() => signInPosts().at(-1)?.body.method_id).toBe("device-login");
+  signedIn("gemini");
+  await expect(signCard).toContainText("Lantern");
+  await signCard.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(signCard.locator('[data-feature="sign-in-link"]')).toContainText("login.example.test");
+  await expect(signCard.getByRole("link", { name: "Open login.example.test" })).toHaveAttribute("href", SIGN_IN_LINK);
+  releaseLantern();
+  await expect(signCard.locator('[data-feature="sign-in-link"]')).toHaveCount(0);
+  signedIn("lantern");
+  await expect(signCard).toContainText("Pi");
+  await signCard.getByRole("button", { name: "Sign in", exact: true }).focus();
+  await signPage.keyboard.press("Enter");
+  await expect(signCard).toContainText(SIGN_IN_REASON);
+  signedIn("pi");
+  await expect(signPage).toHaveTitle("Goblins");
+  await expect(signCenter).toContainText("Nothing needs you");
+  await signPage.close();
+  shownPage = page;
+
   const plain = fixtureFor("ready");
   const before = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block", timezoneId: "UTC" });
   const beforeErrors = [];
@@ -229,10 +311,10 @@ try {
   await before.close();
 
   assert.deepEqual(errors, []);
-  console.log("Owner cards browser check passed: a command waits, runs once on the owner's press, streams its lines, closes its terminal on a clean end, keeps it on a failure, and is declined with a note.");
+  console.log("Owner cards browser check passed: a command waits, runs once on the owner's press, streams its lines, closes its terminal on a clean end, keeps it on a failure, and is declined with a note; an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in.");
 } catch (error) {
-  if (output) await page.screenshot({ path: path.join(output, "owner-cards-failure.png"), fullPage: true }).catch(() => {});
-  console.error(await page.locator("body").innerText().catch(() => ""));
+  if (output) await shownPage.screenshot({ path: path.join(output, "owner-cards-failure.png"), fullPage: true }).catch(() => {});
+  console.error(await shownPage.locator("body").innerText().catch(() => ""));
   throw error;
 } finally {
   await browser.close();

@@ -12,6 +12,7 @@ export const MAX_LINES = 12;
 export const MAX_LINE_BYTES = 2048;
 export const MAX_REASON_BYTES = 2048;
 export const MAX_LIMIT = 1_000_000_000_000;
+export const MAX_AGENT_NAME_BYTES = 256;
 
 export const RUN_STATES = ["waiting", "starting", "running", "ended", "uncertain", "declined", "closed"] as const;
 export type RunState = (typeof RUN_STATES)[number];
@@ -79,7 +80,22 @@ const runCardSchema = z
   .refine((card) => (card.end !== undefined) === (card.state === "ended" || card.state === "uncertain"));
 export type RunCard = z.infer<typeof runCardSchema>;
 
-const cardSchema = runCardSchema;
+const signInCardSchema = z
+  .object({
+    kind: z.literal("sign_in"),
+    id,
+    agent_id: id,
+    agent_name: shown(MAX_AGENT_NAME_BYTES),
+    account: id,
+    version: z.string().regex(/^[A-Za-z0-9._+-]{1,64}$/).optional(),
+    reason: line.optional(),
+    session_id: id.optional(),
+    created_at_ms: time,
+  })
+  .strict();
+export type SignInCard = z.infer<typeof signInCardSchema>;
+
+const cardSchema = z.union([runCardSchema, signInCardSchema]);
 export type OwnerCard = z.infer<typeof cardSchema>;
 
 export function readCards(value: unknown): readonly OwnerCard[] {
@@ -96,6 +112,12 @@ export function readCard(value: unknown, cardId: string): OwnerCard {
   const reply = z.object({ card: cardSchema }).strict().safeParse(value);
   if (!reply.success || reply.data.card.id !== cardId) throw new Error("The controller returned a card this screen does not understand.");
   return reply.data.card;
+}
+
+export function readRunCard(value: unknown, cardId: string): RunCard {
+  const card = readCard(value, cardId);
+  if (card.kind !== "run") throw new Error("The controller returned a card this screen does not understand.");
+  return card;
 }
 
 export function isCleanEnd(card: RunCard): boolean {
@@ -117,8 +139,8 @@ export function createOwnerCardsClient(token: string) {
   const request = createRequester(token);
   return {
     cards: async (signal?: AbortSignal) => readCards(await request("/cards", undefined, signal)),
-    run: async (card: RunCard, client: string) => readCard(await request(`/cards/${segment(card.id)}/run`, { digest: card.digest, client }), card.id),
-    decline: async (card: RunCard, note: string) => readCard(await request(`/cards/${segment(card.id)}/decline`, { digest: card.digest, note: note.trim() }), card.id),
+    run: async (card: RunCard, client: string) => readRunCard(await request(`/cards/${segment(card.id)}/run`, { digest: card.digest, client }), card.id),
+    decline: async (card: RunCard, note: string) => readRunCard(await request(`/cards/${segment(card.id)}/decline`, { digest: card.digest, note: note.trim() }), card.id),
     done: async (card: RunCard) => {
       await request(`/cards/${segment(card.id)}/done`, { digest: card.digest });
     },

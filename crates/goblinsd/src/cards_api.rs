@@ -47,14 +47,22 @@ struct Done {
 }
 
 async fn cards(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    let cards: Vec<Card> = c
+    let mut cards: Vec<Card> = c
         .app
         .cards
         .list()
         .await?
         .into_iter()
-        .map(Card::Run)
+        .map(|card| Card::Run(Box::new(card)))
         .collect();
+    cards.extend(
+        c.app
+            .agents
+            .sign_in_cards()
+            .await?
+            .into_iter()
+            .map(Card::SignIn),
+    );
     Ok(Json(json!({ "cards": cards })))
 }
 
@@ -66,7 +74,7 @@ async fn run(
     let press: Press = body(&bytes)?;
     c.app.away.owners_step("Running a command").await?;
     let card = c.app.cards.press(&id, &press.digest, &press.client).await?;
-    Ok(Json(json!({ "card": Card::Run(card) })))
+    Ok(Json(json!({ "card": Card::Run(Box::new(card)) })))
 }
 
 async fn decline(
@@ -80,7 +88,7 @@ async fn decline(
         .cards
         .decline(&id, &decline.digest, &decline.note)
         .await?;
-    Ok(Json(json!({ "card": Card::Run(card) })))
+    Ok(Json(json!({ "card": Card::Run(Box::new(card)) })))
 }
 
 async fn done(

@@ -169,3 +169,9 @@ test("the CEO's one waiting line for a lone command never repeats the command", 
   assert.deepEqual(waitingLine([run({ role: "ceo", chat_id: "ceo-chat" })]), { text: "Run a command", note: "Waits in the Command Center" });
   assert.equal(askedLine(run({ role: "ceo", chat_id: "ceo-chat" })), "Run a command");
 });
+
+test("a sign-in card wears the neutral goblin and the agent's name", () => {
+  const decision: Decision = { kind: "sign-in", id: "sign-in:x", createdAtMs: 0, card: { kind: "sign_in", id: "x", agent_id: "pi", agent_name: "Pi", account: "default", created_at_ms: 0 } };
+  assert.deepEqual(summarizeDecision(decision, SOURCES), { persona: "general", title: "Pi", detail: "Needs a sign-in" });
+  assert.equal(askedLine(decision), "Sign in Pi");
+});

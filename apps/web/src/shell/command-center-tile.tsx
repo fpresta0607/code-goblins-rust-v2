@@ -10,6 +10,7 @@ import { PermissionDecisionCard } from "./permission-decision-card";
 import { PlanDecisionCard } from "./plan-decision-card";
 import { QuestionDecisionCard } from "./question-decision-card";
 import { RunDecisionCard } from "./run-decision-card";
+import { SignInDecisionCard } from "./sign-in-decision-card";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
@@ -39,6 +40,7 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
           {current?.kind === "decision-model" && <ModelDecisionCard key={current.id} decision={current} pager={pager} />}
           {current?.kind === "landing" && <LandingDecisionCard key={current.id} decision={current} pager={pager} tileId={tileId} />}
           {current?.kind === "run" && <RunDecisionCard key={current.id} decision={current} pager={pager} />}
+          {current?.kind === "sign-in" && <SignInDecisionCard key={current.id} decision={current} pager={pager} />}
           {(failure || leftFailure) && <StatusLine tone="danger" text={failure || leftFailure} />}
           {decisions.modelError && !decisions.error && <StatusLine tone="danger" text={decisions.modelError} />}
           {decisions.cardsError && !decisions.error && <StatusLine tone="danger" text={decisions.cardsError} />}

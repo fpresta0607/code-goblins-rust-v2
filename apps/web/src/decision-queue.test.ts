@@ -54,7 +54,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], runs: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], runs: [], signIns: [], ...parts });
 const runCard = (id: string, parts: Partial<RunCard> = {}): RunCard => ({
   kind: "run",
   id,
@@ -265,4 +265,9 @@ test("a chosen option answers by its index and Other answers with the typed text
 test("a permission request maps its one-time options by what they do", () => {
   assert.deepEqual(permissionChoices(permission("p")), { allowIndex: 0, rejectIndex: 1 });
   assert.deepEqual(permissionChoices(permission("p", { options: [{ index: 3, kind: "reject_once", label: "No" }] })), { allowIndex: null, rejectIndex: 3 });
+});
+
+test("an agent that needs a sign-in waits as one card by the age of its sign-out", () => {
+  const signIn = { kind: "sign_in" as const, id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", created_at_ms: NOW - 6000 };
+  assert.deepEqual(ids({ signIns: [signIn], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["sign-in:sign-in-codex-default", "question:atlas:q"]);
 });

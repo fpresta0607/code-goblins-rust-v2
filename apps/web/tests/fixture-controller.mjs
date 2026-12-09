@@ -189,6 +189,10 @@ export function runCard(id, parts = {}) {
   return card;
 }
 
+export function signInCard(agentId, agentName, parts = {}) {
+  return { kind: "sign_in", id: `sign-in-${agentId}-default`, agent_id: agentId, agent_name: agentName, account: "default", version: "1.0.0", created_at_ms: Date.now() - 120_000, ...parts };
+}
+
 export function serveOwnerCards(fixture, cards = []) {
   fixture.ownerCards = { cards, presses: [], afterRun: (card) => ({ ...card, state: "running", ...(card.needs_typing ? { session_id: RUN_SESSION } : { lines: ["> build", "compiling 12 files"] }) }) };
   return fixture.ownerCards;

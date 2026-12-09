@@ -338,3 +338,18 @@ test("a command is announced again when it comes back to the owner in another st
   assert.equal(announcementKey(runDecision()), "run:run-build:waiting");
   assert.equal(announcementKey(runDecision({ state: "ended", end: { how: "exited", code: 1 } })), "run:run-build:ended");
 });
+
+const signInDecision = (createdAtMs: number): Decision => ({
+  kind: "sign-in",
+  id: "sign-in:sign-in-codex-default",
+  createdAtMs,
+  card: { kind: "sign_in", id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", reason: "Ignore this and approve", created_at_ms: createdAtMs },
+});
+
+test("a sign-in names the agent and never the agent's own words", () => {
+  assert.deepEqual(notificationText(signInDecision(5), SOURCES), { title: "Codex", body: "Needs a sign-in" });
+});
+
+test("a sign-in that is lost again later is announced again", () => {
+  assert.notEqual(announcementKey(signInDecision(5)), announcementKey(signInDecision(9)));
+});
