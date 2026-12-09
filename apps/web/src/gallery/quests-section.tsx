@@ -1,5 +1,22 @@
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
+import {
+  DECIDING_WORK,
+  HELD_DETAIL,
+  HELD_ROW,
+  HELD_WORK,
+  JOINED_DETAIL,
+  JOINED_ROW,
+  JOINED_WORK,
+  LOGIN_ROW,
+  NEW_SESSION_WORK,
+  OLDER_ENGINE_WORK,
+  QUEUED_DETAIL,
+  QUEUED_ROW,
+  QUEUED_WORK,
+  REFUSED_WORK,
+  UNREADABLE_WORK,
+} from "./overlap-fixtures";
 import { RULES } from "./quest-fixtures";
 import { ERROR_DETAIL, LIVE_TODAY_DETAIL, LOADING_DETAIL, LOGIN_DETAIL, NO_STAGES_DETAIL, QUEST_ROWS, questGroupsWith } from "./quest-panel-fixtures";
 import { QuestsState } from "./quests-state";
@@ -38,6 +55,16 @@ export function QuestsSection() {
         />
         <QuestsState detail="loading" groups={questGroupsWith({ status: "loading" }, { status: "loading" })} openQuest={LOADING_DETAIL} />
         <QuestsState detail="error" groups={questGroupsWith(FAILED, FAILED)} openQuest={ERROR_DETAIL} failure="The controller did not answer" />
+      </StateGrid>
+      <StateGrid title="Assignment and overlaps">
+        <QuestsState detail="new session" groups={LOGIN_ROW} openQuest={LOGIN_DETAIL} work={NEW_SESSION_WORK} />
+        <QuestsState detail="queued and waiting" groups={QUEUED_ROW} openQuest={QUEUED_DETAIL} work={QUEUED_WORK} />
+        <QuestsState detail="joined" groups={JOINED_ROW} openQuest={JOINED_DETAIL} work={JOINED_WORK} />
+        <QuestsState detail="held" groups={HELD_ROW} openQuest={HELD_DETAIL} work={HELD_WORK} />
+        <QuestsState detail="deciding" groups={LOGIN_ROW} openQuest={LOGIN_DETAIL} work={DECIDING_WORK} />
+        <QuestsState detail="decision refused" groups={LOGIN_ROW} openQuest={LOGIN_DETAIL} work={REFUSED_WORK} />
+        <QuestsState detail="changes unreadable" groups={LOGIN_ROW} openQuest={LOGIN_DETAIL} work={UNREADABLE_WORK} />
+        <QuestsState detail="older engine" groups={LOGIN_ROW} openQuest={LOGIN_DETAIL} work={OLDER_ENGINE_WORK} />
       </StateGrid>
     </GallerySection>
   );

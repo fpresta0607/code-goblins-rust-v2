@@ -1225,6 +1225,8 @@ async fn an_unreadable_switch_decides_and_lands_nothing_until_the_owner_resets_i
                 expected_head: "0123456789abcdef".into(),
                 auto: false,
                 ready: false,
+                subject: None,
+                body: None,
             },
         )
         .await;
@@ -1436,7 +1438,9 @@ async fn the_return_report_lists_finished_and_running_work_and_what_needs_the_ow
 #[tokio::test]
 async fn the_return_report_lists_merge_train_entries_that_wait_for_the_owner() {
     let f = Fixture::new().await;
-    for task in ["task-u", "task-p", "task-f", "task-r", "task-l"] {
+    for task in [
+        "task-u", "task-p", "task-f", "task-r", "task-l", "task-m", "task-n",
+    ] {
         f.task(task, "ready");
     }
     f.away.turn_on(OWNER).await.unwrap();
@@ -1447,6 +1451,8 @@ async fn the_return_report_lists_merge_train_entries_that_wait_for_the_owner() {
         (4, "land-r-before", "task-r", "failed"),
         (5, "land-r", "task-r", "queued"),
         (6, "land-l", "task-l", "landed"),
+        (7, "land-m", "task-m", "removed"),
+        (8, "land-n", "task-n", "removed"),
     ] {
         f.sql()
             .execute(
@@ -1457,7 +1463,7 @@ async fn the_return_report_lists_merge_train_entries_that_wait_for_the_owner() {
                     position,
                     task,
                     state,
-                    json!({"title":format!("Title of {task}"),"reason":format!("why {id}")}).to_string()
+                    json!({"title":format!("Title of {task}"),"reason":format!("why {id}"),"has_possible_merge":id == "land-m"}).to_string()
                 ],
             )
             .unwrap();
@@ -1484,10 +1490,56 @@ async fn the_return_report_lists_merge_train_entries_that_wait_for_the_owner() {
         [
             need("land-u", "task-u", EntryState::Uncertain),
             need("land-p", "task-p", EntryState::AwaitingOwner),
+            need("land-m", "task-m", EntryState::Removed),
             need("land-f", "task-f", EntryState::Failed),
         ]
     );
     assert!(report.notes.is_empty(), "{:?}", report.notes);
+}
+
+#[tokio::test]
+async fn the_return_report_lists_uncertain_train_entries_first_then_the_newest_failures_up_to_its_limit()
+ {
+    let f = Fixture::new().await;
+    f.away.turn_on(OWNER).await.unwrap();
+    let mut rows = vec![(1, "task-u".to_owned(), "uncertain")];
+    rows.extend((2..=68).map(|position| (position, format!("task-{position}"), "failed")));
+    rows.push((69, "task-p".to_owned(), "awaiting_owner"));
+    for (position, task, state) in &rows {
+        f.task(task, "ready");
+        f.sql()
+            .execute(
+                "INSERT INTO merge_train_v1(id,project_id,position,task_id,state,data) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    format!("land-{task}"),
+                    PROJECT,
+                    position,
+                    task,
+                    state,
+                    json!({"title":format!("Title of {task}")}).to_string()
+                ],
+            )
+            .unwrap();
+    }
+
+    f.away.turn_off(OWNER).await.unwrap();
+    let report = f.away.report(None).await.unwrap();
+
+    let listed: Vec<String> = report
+        .needs_owner
+        .iter()
+        .filter_map(|need| match need {
+            NeedsOwner::MergeTrain { task_id, .. } => Some(task_id.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut expected = vec!["task-u".to_owned(), "task-p".to_owned()];
+    expected.extend((7..=68).rev().map(|position| format!("task-{position}")));
+    assert_eq!(listed, expected);
+    assert_eq!(
+        report.notes,
+        ["5 more merge train entries that need the owner are not listed, past the first 64"]
+    );
 }
 
 fn choice_decision(id: &str) -> DecisionRequest {

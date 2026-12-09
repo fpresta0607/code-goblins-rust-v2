@@ -347,18 +347,20 @@ fn waiting_connector_approvals(db: &Connection) -> Result<Vec<NeedsOwner>, AwayE
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn merge_train(db: &Connection) -> Result<Vec<NeedsOwner>, AwayError> {
+fn merge_train(db: &Connection) -> Result<(Vec<NeedsOwner>, i64), AwayError> {
     let mut statement = db.prepare(
-        "SELECT e.id,e.task_id,e.project_id,json_extract(e.data,'$.title'),e.state,json_extract(e.data,'$.reason')
+        "WITH waiting AS (SELECT e.id,e.task_id,e.project_id,json_extract(e.data,'$.title') AS title,e.state,json_extract(e.data,'$.reason') AS reason,e.position
          FROM merge_train_v1 e
-         WHERE e.state IN ('uncertain','awaiting_owner','failed')
+         WHERE e.state IN ('uncertain','awaiting_owner','failed','removed')
            AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=e.project_id)
-           AND (e.state<>'failed' OR (
+           AND (e.state<>'removed' OR json_extract(e.data,'$.has_possible_merge'))
+           AND (e.state NOT IN ('failed','removed') OR (
                NOT EXISTS(SELECT 1 FROM merge_train_v1 later WHERE later.task_id=e.task_id AND later.position>e.position)
                AND EXISTS(SELECT 1 FROM autonomous_tasks_v1 t WHERE t.id=e.task_id
                    AND json_extract(t.stored,'$.record.state') IS NOT 'cancelled'
-                   AND json_extract(t.stored,'$.record.cleanup') IS NOT 'removed')))
-         ORDER BY e.project_id,e.position LIMIT ?1",
+                   AND json_extract(t.stored,'$.record.cleanup') IS NOT 'removed'))))
+         SELECT id,task_id,project_id,title,state,reason,(SELECT count(*) FROM waiting) FROM waiting
+         ORDER BY state='failed',CASE WHEN state='failed' THEN -position END,project_id,position LIMIT ?1",
     )?;
     let rows = statement.query_map([MAX_LISTED_TRAIN_ENTRIES], |row| {
         Ok((
@@ -368,11 +370,14 @@ fn merge_train(db: &Connection) -> Result<Vec<NeedsOwner>, AwayError> {
             row.get::<_, Option<String>>(3)?,
             row.get::<_, String>(4)?,
             row.get::<_, Option<String>>(5)?,
+            row.get::<_, i64>(6)?,
         ))
     })?;
     let mut waiting = Vec::new();
+    let mut count = 0;
     for row in rows {
-        let (entry_id, task_id, project_id, title, state, reason) = row?;
+        let (entry_id, task_id, project_id, title, state, reason, total) = row?;
+        count = total;
         waiting.push(NeedsOwner::MergeTrain {
             entry_id,
             task_id,
@@ -382,7 +387,8 @@ fn merge_train(db: &Connection) -> Result<Vec<NeedsOwner>, AwayError> {
             reason,
         });
     }
-    Ok(waiting)
+    let left_out = count - waiting.len() as i64;
+    Ok((waiting, left_out))
 }
 
 pub(super) fn build(
@@ -468,8 +474,14 @@ pub(super) fn build(
         .unwrap_or_default(),
     );
     needs_owner.extend(landings);
-    needs_owner
-        .extend(section(&mut notes, "the merge train", || merge_train(db)).unwrap_or_default());
+    let (train, train_left_out) =
+        section(&mut notes, "the merge train", || merge_train(db)).unwrap_or_default();
+    needs_owner.extend(train);
+    if train_left_out > 0 {
+        notes.push(format!(
+            "{train_left_out} more merge train entries that need the owner are not listed, past the first {MAX_LISTED_TRAIN_ENTRIES}"
+        ));
+    }
     let hidden = section(&mut notes, "what was done through the owner's API", || {
         hidden_acts(db, stretch)
     })

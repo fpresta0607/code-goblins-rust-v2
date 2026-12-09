@@ -30,6 +30,7 @@ fn node(id: &str, project: &str, priority: i32, depends_on: &[&str]) -> NodeSpec
         depends_on: depends_on.iter().map(|id| (*id).into()).collect(),
         task: json!({"project_id":project,"title":id,"instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}),
         follows: None,
+        assignment: None,
     }
 }
 const MORE_SESSIONS_THAN_ANY_PLAN_DRIVES: usize = 32;
@@ -829,6 +830,7 @@ fn follow_up_plan() -> PlanSpec {
             depends_on: Vec::new(),
             task: json!({"project_id":"alpha","title":"More","instruction":"Also cover the empty input."}),
             follows: Some("held".into()),
+            assignment: None,
         }],
     }
 }

@@ -115,6 +115,13 @@ statements = [
     "INSERT INTO portfolio_stalls_v1(plan_id,node_id,project_id,title,reason,created_at_ms) SELECT 'history','node','alpha','Old','Old reason.',1 FROM n",
     "UPDATE ceo_wake_v1 SET observation_seq=(SELECT MAX(seq) FROM orchestration_events_v1),message_seq=(SELECT MAX(seq) FROM task_messages_v1),resolution_seq=(SELECT MAX(seq) FROM portfolio_proposal_resolutions_v1)",
     "UPDATE ceo_wake_cursors_v1 SET seq=(SELECT MAX(seq) FROM portfolio_stalls_v1) WHERE source='stall'",
+    "INSERT INTO task_sessions_v1(chat_id,task_id,project_id,started_at_ms) SELECT 'history-chat-'||i,'history-'||i,'beta',1 FROM n",
+    "INSERT INTO chat_edits_v1(chat_id,path,reported_at_ms) SELECT 'history-chat-'||i,'notes.md',1 FROM n",
+    "INSERT INTO task_observations_v1(task_id,project_id,chat_id,observed_at_ms,files,is_incomplete) SELECT 'history-'||i,'beta','history-chat-'||i,1,1,0 FROM n",
+    "INSERT INTO task_edits_v1(task_id,project_id,path,regions) SELECT 'history-'||i,'beta','notes.md',NULL FROM n",
+    "INSERT INTO edit_overlaps_v1(project_id,first_task_id,second_task_id,path,first_regions,second_regions,detected_at_ms) SELECT 'beta','history-'||i,'history-z'||i,'notes.md',NULL,NULL,1 FROM n",
+    "UPDATE edit_overlap_cursors_v1 SET seq=(SELECT MAX(seq) FROM task_edits_v1) WHERE name='pass'",
+    "UPDATE edit_overlap_cursors_v1 SET seq=(SELECT MAX(seq) FROM edit_overlaps_v1) WHERE name='wake'",
 ]
 with db:
     for statement in statements:
@@ -503,6 +510,13 @@ fn answer_turn(directory: &Path, launch: &Value, prompt: &str) -> Launch {
             conversation.file_name().unwrap().to_string_lossy()
         )
     });
+    if prompt.contains(HELD_OPEN) {
+        fs::write(
+            Path::new(launch["cwd"].as_str().unwrap()).join("notes.md"),
+            "Held open.\n",
+        )
+        .unwrap();
+    }
     if prompt.contains(CONTEXT_HEAVY) && prompt.contains("Implement the requested work") {
         write_json(
             &directory.join("usage.json"),
@@ -602,6 +616,26 @@ async fn passes_behind_history(history: usize) -> PassesBehindHistory {
     assert_eq!(f.live_terminals(), 2);
     f.agents_act(|_, step| matches!(step, Step::Turn(_)));
     let finishing_a_turn = f.work_of_one_pass().await;
+    assert_eq!(
+        f.sql("SELECT seq FROM edit_overlap_cursors_v1 WHERE name='pass'"),
+        f.sql("SELECT MAX(seq) FROM task_edits_v1")
+    );
+    let held = f
+        .application
+        .tasks
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|task| task.title == HELD_OPEN)
+        .unwrap();
+    let (_, edits) = f
+        .call("GET", &format!("/v2/tasks/{}/edits", held.id), None)
+        .await;
+    assert_eq!(
+        edits["files"],
+        json!([{"path":"notes.md","whole_file":true,"lines":[]}])
+    );
 
     PassesBehindHistory {
         quiet,
@@ -728,6 +762,73 @@ async fn a_pass_reads_each_waiting_plan_once_writes_none_and_never_looks_at_a_wa
         "8 or 16 waiting plans: {} and {} steps",
         thirty_each.steps,
         sixteen_plans.steps
+    );
+}
+
+async fn a_quiet_pass_with_work_waiting_on_claims(
+    plans: usize,
+    waiting_per_plan: usize,
+) -> QuietPass {
+    let f = Fixture::new(8).await;
+    let waiting_work = |plan: usize| -> Vec<Value> {
+        (0..waiting_per_plan)
+            .map(|number| {
+                json!({"id":format!("waiting-{number}"),
+                    "task":task("alpha", &format!("Waiting work {plan}-{number}"), "Change the fixture.")})
+            })
+            .collect()
+    };
+    let mut held =
+        vec![json!({"id":"held-alpha","priority":100,"task":task("alpha", HELD_OPEN, HELD_OPEN)})];
+    held.extend(waiting_work(0));
+    f.approved_plan("live-0", 32, json!(held)).await;
+    for plan in 1..plans {
+        f.approved_plan(&format!("live-{plan}"), 32, json!(waiting_work(plan)))
+            .await;
+    }
+    f.settle(|step| match step {
+        Step::Turn(prompt) => !prompt.contains(HELD_OPEN),
+        Step::Command => true,
+    })
+    .await;
+    f.count_plan_writes();
+
+    let steps = f.work_of_one_pass().await.steps;
+
+    let running = f.application.tasks.list().await.unwrap();
+    assert_eq!(running.len(), 1);
+    let waiting_for = format!(
+        "waiting for quest {} \"{HELD_OPEN}\": it claims the whole project, which overlaps this work's claim the whole project",
+        running[0].id
+    );
+    for node in f.application.portfolio_queue.waiting().await.unwrap() {
+        assert_eq!(node.reason.as_deref(), Some(waiting_for.as_str()));
+    }
+    QuietPass {
+        steps,
+        plan_writes: f.plan_writes(),
+    }
+}
+
+#[tokio::test]
+async fn work_waiting_behind_a_running_quests_claims_costs_a_pass_the_same_for_one_or_thirty_per_plan()
+ {
+    let _serial = SERIAL.lock().await;
+
+    let one_each = a_quiet_pass_with_work_waiting_on_claims(8, 1).await;
+    let thirty_each = a_quiet_pass_with_work_waiting_on_claims(8, 30).await;
+
+    println!(
+        "SQLite steps of a quiet pass with work waiting on a running quest's claims: {} with 8 plans of 1, {} with 8 plans of 30",
+        one_each.steps, thirty_each.steps
+    );
+    assert_eq!(one_each.plan_writes, 0);
+    assert_eq!(thirty_each.plan_writes, 0);
+    assert!(
+        thirty_each.steps.abs_diff(one_each.steps) <= STEPS_A_RANDOM_KEY_POSITION_CAN_SHIFT_A_PASS,
+        "8 or 240 tasks waiting on claims in 8 plans: {} and {} steps",
+        one_each.steps,
+        thirty_each.steps
     );
 }
 
@@ -892,10 +993,8 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
                 json!({"id":request,"task_id":task.id,"project_id":task.project_id,"instruction":"Also log the result."}),
             )
             .await;
-        assert_eq!(reply["status"], "not_routed", "{reply}");
-        *refusals
-            .entry(reply["reason"].as_str().unwrap().to_owned())
-            .or_default() += 1;
+        assert_eq!(reply["status"], "owner_review_required", "{reply}");
+        assert_eq!(reply["routes"][0]["route"], "after_current_work", "{reply}");
         f.ceo_tool(
             "goblins_task_message_send",
             json!({"id":request,"task_id":task.id,"text":"Also log the result."}),
@@ -966,7 +1065,6 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
         refusals,
         BTreeMap::from([
             ("context_nearly_full".to_owned(), 2),
-            ("in_progress".to_owned(), 14),
             ("other_project".to_owned(), 8),
         ])
     );

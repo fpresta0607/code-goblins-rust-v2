@@ -485,6 +485,8 @@ async fn the_owners_own_steps_are_refused_while_away_is_on_or_unreadable() {
         ("/v2/projects/missing/worktrees/missing/remove", None),
         ("/v2/projects/missing/repository-index/clear", None),
         ("/v2/projects/missing/speech/missing/delete", None),
+        ("/v2/tasks/missing/land", Some(json!({"id":"land-missing"}))),
+        ("/v2/merge-train/missing/remove", None),
         (
             "/v2/mobile/pairing",
             Some(json!({"label":"phone","project_ids":[]})),

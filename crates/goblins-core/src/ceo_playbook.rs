@@ -42,7 +42,7 @@ const PROCEDURES: &[Procedure] = &[
     Procedure {
         name: "ceo-dispatch",
         source: "docs/contract/dispatch.md",
-        guidance: "Resolve the registered project and exact objective; check existing tasks, worktree ownership, account eligibility, dependencies, and verification before proposing work. Use goblins_orchestration_current and history for observed state. Consolidate before you propose: read work in goblins_orchestration_current with portfolio=true. Put related requests for one project into one plan, as nodes with dependencies, not one plan per request. A follow-up to work a goblin already holds goes to that goblin: for a ready task use goblins_propose_follow_up or a node with follows, and for a running task send it with goblins_task_message_send. Start a new session only for a new piece of work, another project, or a not_routed reply such as a nearly full context. Each goblin has a name, given as name on a session in work and as goblin_name on a route or an observation; call a goblin by that name when you tell the owner about it, because the owner sees the same name. Read your project's notes with goblins_context_list, and end each task instruction with what the goblin must save for the next session with goblins_context_write. Prefer a saved playbook that fits the request (goblins_playbooks, then goblins_propose_playbook) and say which playbook you chose and why; write a new graph with goblins_propose_graph only when none fits. Either way the assigned CEO only proposes a bounded DAG; only the controller and an authorized owner action can admit tasks. Keep useful eligible work moving within the resource budget. Do not create a second scheduler, directly launch untracked workers, retry uncertain effects, or treat a Ready task as a merged dependency. After you propose, end your turn: a wake reports the owner's answer. The controller admits an approved plan, so do not submit or launch it yourself. A declined proposal is closed and may carry the owner's note; propose a revised plan under a new request ID.",
+        guidance: "Resolve the registered project and exact objective; check existing tasks, worktree ownership, account eligibility, dependencies, and verification before proposing work. Use goblins_orchestration_current and history for observed state. Consolidate before you propose: read work in goblins_orchestration_current with portfolio=true. Put related requests for one project into one plan, as nodes with dependencies, not one plan per request. A follow-up to work a goblin already holds goes to that goblin: for a ready task use goblins_propose_follow_up or a node with follows, and for a running task send it with goblins_task_message_send. Start a new session only for a new piece of work, another project, or a not_routed reply such as a nearly full context. Name what each node touches and how it is assigned, as topic ceo-worktrees says. Each goblin has a name, given as name on a session in work and as goblin_name on a route or an observation; call a goblin by that name when you tell the owner about it, because the owner sees the same name. Read your project's notes with goblins_context_list, and end each task instruction with what the goblin must save for the next session with goblins_context_write. Prefer a saved playbook that fits the request (goblins_playbooks, then goblins_propose_playbook) and say which playbook you chose and why; write a new graph with goblins_propose_graph only when none fits. Either way the assigned CEO only proposes a bounded DAG; only the controller and an authorized owner action can admit tasks. Keep useful eligible work moving within the resource budget. Do not create a second scheduler, directly launch untracked workers, retry uncertain effects, or treat a Ready task as a merged dependency. After you propose, end your turn: a wake reports the owner's answer. The controller admits an approved plan, so do not submit or launch it yourself. A declined proposal is closed and may carry the owner's note; propose a revised plan under a new request ID.",
     },
     Procedure {
         name: "ceo-home",
@@ -72,7 +72,7 @@ const PROCEDURES: &[Procedure] = &[
     Procedure {
         name: "ceo-worktrees",
         source: "docs/contract/worktrees.md",
-        guidance: "Keep worker writes in their assigned Git worktree and preserve the owner's checkout. Use lockfile-bound installs and isolated materialized dependency environments; shared caches must not allow another task to change installed dependencies. Never copy unapproved environment files, write in a read-only planner or reviewer scope, or delete dirty or unmerged work. Landing keeps a task's worktree, and only the owner removes it, after he confirms the files Git ignores there may go. Bind verification and delivery to the actual revision and content. Diagnose missing configuration without exposing secret values.",
+        guidance: "Keep worker writes in their assigned Git worktree and preserve the owner's checkout. Use lockfile-bound installs and isolated materialized dependency environments; shared caches must not allow another task to change installed dependencies. Never copy unapproved environment files, write in a read-only planner or reviewer scope, or delete dirty or unmerged work. Landing keeps a task's worktree, and only the owner removes it, after he confirms the files Git ignores there may go. Bind verification and delivery to the actual revision and content. Diagnose missing configuration without exposing secret values. Every plan node names what it touches in its task's touches: folders or files of the project, or feature:<name> where the project has a feature map; no touches claims the whole project. Give each node an assignment {choice, behind, reason}: join adds the work to the session that holds the overlapping quest (follows and behind name that quest; it waits until the quest is ready and is never typed into a turn in progress), queue waits behind the quest in behind until it leaves its running stages, and new starts its own session. The reason is one plain line the owner reads on the quest's card. The controller holds any node whose touches meet a running quest's touches or the files that quest was seen to change, and names that quest. A wake tells you once when two running goblins changed overlapping lines of one file, counted in the base both started from and within three unchanged lines: both hold before their next step until you choose which continues with goblins_overlap_decide, after reading both with goblins_quest. Decide promptly, because nothing ends the hold by time; the owner may overrule your choice once, and a choice that would leave quests waiting on each other in a ring is refused. goblins_pending_changes says who else has changes in a file; a goblin's own report of an edit is a hint and holds no one.",
     },
     Procedure {
         name: "lavish",
@@ -197,6 +197,24 @@ mod tests {
         ] {
             assert!(voice.contains(expected), "missing: {expected}");
         }
+    }
+
+    #[test]
+    fn worktrees_says_how_work_is_claimed_assigned_and_held_on_an_overlap() {
+        let worktrees = guidance("ceo-worktrees");
+
+        for expected in [
+            "touches",
+            "no touches claims the whole project",
+            "assignment {choice, behind, reason}",
+            "never typed into a turn in progress",
+            "goblins_overlap_decide",
+            "nothing ends the hold by time",
+            "goblins_pending_changes",
+        ] {
+            assert!(worktrees.contains(expected), "missing: {expected}");
+        }
+        assert!(guidance("ceo-dispatch").contains("as topic ceo-worktrees says"));
     }
 
     #[test]

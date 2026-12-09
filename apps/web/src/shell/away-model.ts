@@ -58,6 +58,7 @@ const TRAIN_WORDS: Readonly<Record<Extract<AwayNeed, { kind: "merge_train" }>["s
   uncertain: "landing to inspect",
   awaiting_owner: "waiting for your approval to merge",
   failed: "did not land",
+  removed: "removed while a merge may have happened",
 };
 
 const MERGE_LOOKS: Readonly<Record<AwayMerge, { icon: IconName; words: string }>> = {

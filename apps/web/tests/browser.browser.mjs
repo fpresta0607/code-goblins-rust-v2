@@ -411,6 +411,7 @@ try {
   await expect(tabRow(COPY_ROW)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(addressField, "a tab is chosen by keyboard").toHaveValue(DASHBOARD);
+  await expect(addressField, "the chosen tab is the owner's own, so its address takes typing").toBeEditable();
   await expect(tabButton(4)).toBeFocused();
   for (let presses = 0; presses < 4 && !(await addressField.evaluate((field) => field === document.activeElement)); presses += 1) await page.keyboard.press("Tab");
   await expect(addressField, "the address line is walked by keyboard").toBeFocused();

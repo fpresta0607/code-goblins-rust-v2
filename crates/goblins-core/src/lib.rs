@@ -16,6 +16,7 @@ pub mod integrations;
 pub mod mcp;
 pub mod mobile;
 pub mod orchestration;
+pub mod overlap;
 pub mod pictures;
 pub mod playbooks;
 pub mod portfolio;

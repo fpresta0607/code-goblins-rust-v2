@@ -3,6 +3,7 @@ pub mod control;
 pub mod api;
 pub mod application;
 pub mod away_api;
+pub mod engine_challenge;
 pub mod environment_api;
 pub mod frame_socket;
 pub mod screens_api;
