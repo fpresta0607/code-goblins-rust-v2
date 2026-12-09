@@ -42,6 +42,8 @@ export type FeatureId =
   | "slash-menu"
   | "mention-menu"
   | "goblin-mentions"
+  | "dictation"
+  | "copied"
   | "send-now"
   | "command-center-button"
   | "alert"
@@ -97,7 +99,7 @@ export type FeatureId =
 
 type Press = { kind: "press"; role: "button" | "radio"; name: string; isNamePrefix?: boolean; within?: FeatureId };
 
-export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string } | { kind: "drag"; tile: string; over: string };
+export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string } | { kind: "drag"; tile: string; over: string } | { kind: "select"; text: string };
 
 export type Reach = { desktop: readonly Step[]; phone?: readonly Step[] } | { desktop?: readonly Step[]; phone: readonly Step[] };
 
@@ -157,6 +159,24 @@ export const FEATURES = {
   ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
+  copied: {
+    name: "Copy on select",
+    mark: "copied",
+    state: "crew",
+    reach: {
+      desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" }), { kind: "select", text: "The refresh timer starts after the token has expired." }],
+      phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" }), { kind: "select", text: "The refresh timer starts after the token has expired." }],
+    },
+  },
+  dictation: {
+    name: "Dictation",
+    mark: "dictation",
+    state: "crew",
+    reach: {
+      desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" }), press("Dictate", { within: "goblin" })],
+      phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" }), press("Dictate")],
+    },
+  },
   "goblin-mentions": { name: "Goblin mentions", mark: "goblin-mentions", state: "crew", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Ask @" }]) },
   "send-now": {
     name: "Send now",

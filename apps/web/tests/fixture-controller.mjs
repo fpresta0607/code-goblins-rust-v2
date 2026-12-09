@@ -436,6 +436,8 @@ export function createFixtureController() {
     commitDiffs: new Map(),
     editing: new Map(),
     notes: new Map(),
+    speech: { isReady: false, heard: "Check the test suite" },
+    speechUploads: [],
     browsers: null,
     browserSockets: [],
     browserMessages: [],
@@ -521,7 +523,8 @@ export function createFixtureController() {
       if (url.pathname.startsWith("/v2/")) {
         assert.equal(request.headers()["x-goblins-token"], "browser-test-token");
         assert.ok(!url.search.includes("token"));
-        const body = method === "POST" ? request.postDataJSON() : undefined;
+        const isSpeechUpload = method === "POST" && url.pathname.endsWith("/speech");
+        const body = method === "POST" && !isSpeechUpload ? request.postDataJSON() : undefined;
         if (body) requests.push({ path: url.pathname, body });
         let value;
         const parts = url.pathname.split("/");
@@ -611,9 +614,13 @@ export function createFixtureController() {
           const { plan_id: _planId, title: _title, node_count: _count, project_ids: _projects, ...recorded } = summary;
           value = { proposal: { ...recorded, spec: fixture.proposalSpecs.get(summary.id) }, plan };
         }
+        else if (url.pathname === "/v2/projects/atlas/speech" && isSpeechUpload) {
+          fixture.speechUploads.push(request.postDataBuffer()?.byteLength ?? 0);
+          value={entry:{id:"22222222-2222-4222-8222-222222222222",text:fixture.speech.heard,created_at_ms:Date.now()}};
+        }
         else if (url.pathname === "/v2/projects/atlas/speech") {
           assert.equal(method,"GET");
-          value={status:{configuration_ready:false,engine:"sherpa-onnx-offline",message:"Local speech model is not configured."},
+          value={status:{configuration_ready:fixture.speech.isReady,engine:"sherpa-onnx-offline",message:fixture.speech.isReady?"Local speech is ready.":"Local speech model is not configured."},
             entries:[{id:"11111111-1111-4111-8111-111111111111",text:"Check the test suite",created_at_ms:1000}]};
         }
         else if (url.pathname === "/v2/mcp/operations")

@@ -1,4 +1,5 @@
 import type { Ref } from "react";
+import type { DictationPhase } from "../../dictation";
 import { isTooLong } from "../../plan-notes";
 import { IconButton } from "../icon-button";
 
@@ -14,9 +15,11 @@ type NoteFieldProps = {
   onSubmit: () => void;
   onCancel?: () => void;
   onDictate?: () => void;
+  dictationPhase?: DictationPhase;
 };
 
-export function NoteField({ draft, label = "Add a note", target, submitLabel, maxBytes, autoFocus, ref, onDraftChange, onSubmit, onCancel, onDictate }: NoteFieldProps) {
+export function NoteField({ draft, label = "Add a note", target, submitLabel, maxBytes, autoFocus, ref, onDraftChange, onSubmit, onCancel, onDictate, dictationPhase = "idle" }: NoteFieldProps) {
+  const isListening = dictationPhase === "starting" || dictationPhase === "listening";
   const isOverLimit = maxBytes !== undefined && isTooLong(draft, maxBytes);
   const canSubmit = draft.trim() !== "" && !isOverLimit;
   return (
@@ -45,7 +48,7 @@ export function NoteField({ draft, label = "Add a note", target, submitLabel, ma
             }}
             className="min-w-0 flex-1 bg-transparent px-2 text-text placeholder:text-muted"
           />
-          <IconButton icon="mic" label="Dictate" disabled={!onDictate} onClick={onDictate} />
+          <IconButton icon={isListening ? "stop-circle" : "mic"} label="Dictate" aria-pressed={isListening} disabled={!onDictate || dictationPhase === "transcribing"} onClick={onDictate} />
           {submitLabel && <IconButton isStrong icon="next" label={submitLabel} disabled={!canSubmit} onClick={onSubmit} />}
         </div>
       </div>

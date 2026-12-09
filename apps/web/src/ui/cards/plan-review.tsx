@@ -1,4 +1,5 @@
 import { useRef, type ReactNode, type Ref } from "react";
+import type { DictationPhase } from "../../dictation";
 import { MAX_PLAN_NOTES, NOTE_MAX_BYTES, primaryAction, sendLabel, type PlanNote } from "../../plan-notes";
 import { Goblin } from "../goblin";
 import { PLAN_REVIEW } from "../help/help-content";
@@ -27,6 +28,8 @@ export type PlanNotesControls = {
   onDraftChange: (draft: string) => void;
   onAdd: () => void;
   onDictate: (() => void) | null;
+  dictationPhase?: DictationPhase;
+  dictationLine?: ReactNode;
   onFocus: (id: number | null) => void;
   onShow: (id: number) => void;
   onEdit: (id: number, text: string) => void;
@@ -105,7 +108,6 @@ export function PlanReview({ persona, asker, title, proposer, document, notes, b
                       onFocusChange={(isFocused) => notes.onFocus(isFocused ? note.id : null)}
                       onEdit={isEditable && note.anchor.kind !== "question" ? (text) => notes.onEdit(note.id, text) : undefined}
                       onRemove={isEditable ? () => notes.onRemove(note.id) : undefined}
-                      onDictate={onDictate}
                     />
                   ))}
                 </ol>
@@ -151,10 +153,12 @@ export function PlanReview({ persona, asker, title, proposer, document, notes, b
                       onDraftChange={notes.onDraftChange}
                       onSubmit={notes.onAdd}
                       onDictate={onDictate}
+                      dictationPhase={notes.dictationPhase}
                     />
                   ) : (
                     <p className="text-sm text-muted">{MAX_PLAN_NOTES} notes at most</p>
                   )}
+                  {notes.dictationLine}
                   {notes.isAnsweredOnly && <p className="text-sm text-muted">{PLAN_REVIEW.answeredOnly(proposer)}</p>}
                 </>
               )}

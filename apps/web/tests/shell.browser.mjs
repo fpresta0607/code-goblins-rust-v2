@@ -218,7 +218,8 @@ try {
   await expect(heroField).toBeFocused();
   await expect(crew.getByRole("button", { name: /^CEO/ })).toContainText("all projects");
   await expect(page.getByRole("button", { name: "Attach", exact: true })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
   await page.mouse.move(0, 0);
   await review("home-empty");

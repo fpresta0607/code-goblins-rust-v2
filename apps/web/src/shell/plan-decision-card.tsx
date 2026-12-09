@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { projectOfChat } from "../chat-session";
 import type { Decision } from "../decision-queue";
+import { FIELD_PANE } from "../dictation";
 import {
   isAnsweredOnly,
   isTooLong,
@@ -31,10 +33,12 @@ import { errorMessage } from "../use-polled";
 import { DECLINE_NOTE_MAX_BYTES, type PortfolioProposal } from "../workspace-api";
 import { Artifact } from "./artifact";
 import { summarizeDecision } from "./decision-copy";
+import { DictationLine } from "./dictation-line";
 import type { DecisionPager } from "./decision-pager";
 import { PlanPicture } from "./plan-picture";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
+import { useComposerDictation } from "./use-composer-dictation";
 
 type PlanDecisionCardProps = {
   decision: Extract<Decision, { kind: "plan" }>;
@@ -48,7 +52,7 @@ const anchorKey = (anchor: NoteAnchor) => {
 };
 
 export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardProps) {
-  const { api, decisions, crewSources } = useShell();
+  const { api, decisions, crewSources, ceoChat, projects, dictation } = useShell();
   const { proposal: summaryRow } = decision;
   const [plan, setPlan] = useState<{ proposal: PortfolioProposal; questions: readonly Question[] } | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -62,6 +66,14 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
   const [fieldRequest, setFieldRequest] = useState(0);
   const fieldRef = useRef<HTMLInputElement>(null);
   const documentRef = useRef<HTMLDivElement>(null);
+  const voice = useComposerDictation(dictation, {
+    key: `plan-notes:${decision.id}`,
+    pane: FIELD_PANE,
+    projectId: projectOfChat(ceoChat, projects),
+    field: fieldRef,
+    draft: review.draft,
+    setDraft: (next) => setReview((current) => ({ ...current, draft: next })),
+  });
 
   useEffect(() => {
     let isCurrent = true;
@@ -233,7 +245,7 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
             hasPictures: stages.some((stage) => stage.components.some((component) => component.kind === "picture")),
             isAnsweredOnly: isAnsweredOnly(questions, notes),
             fieldRef,
-            onDictate: null,
+            onDictate: voice.onDictate ?? null,
             onDraftChange: (next) => setReview((current) => ({ ...current, draft: next })),
             onAdd: () =>
               setReview((current) =>
@@ -245,6 +257,8 @@ export function PlanDecisionCard({ decision, pager, failure }: PlanDecisionCardP
                     }
                   : current,
               ),
+            dictationPhase: voice.phase,
+            dictationLine: <DictationLine voice={voice} />,
             onFocus: (id) => {
               setFocusedId(id);
               if (id !== null) show(id);

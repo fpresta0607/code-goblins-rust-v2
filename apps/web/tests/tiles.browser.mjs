@@ -60,6 +60,18 @@ const setTheme = async (theme) => {
   await page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
   await page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {}))));
 };
+const footing = async (pane) => {
+  const composer = pane.locator("[data-mode]");
+  const [box, field, area] = [await composer.boundingBox(), await composer.locator("textarea").boundingBox(), await pane.boundingBox()];
+  const bottom = area.y + area.height;
+  return { height: box.height, gap: bottom - (box.y + box.height), fieldGap: bottom - (field.y + field.height), inset: box.x - area.x };
+};
+const expectInLine = async (first, second, label) => {
+  const [one, other] = [await footing(first), await footing(second)];
+  for (const measure of ["height", "gap", "fieldGap", "inset"]) {
+    assert.ok(Math.abs(one[measure] - other[measure]) < 1, `${label}: the composers' ${measure} is ${one[measure]} and ${other[measure]}`);
+  }
+};
 const tokenColor = (token) =>
   page.evaluate((name) => {
     const probe = document.createElement("span");
@@ -80,6 +92,30 @@ try {
   await center.getByText("Nothing needs you", { exact: true }).waitFor();
   await expectPlaced(center, pip, "right", "the Command Center opens right of Pip");
   await expect(pip).toHaveAttribute("aria-keyshortcuts", "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight Alt+Shift+ArrowUp Alt+Shift+ArrowDown");
+
+  await page.mouse.move(0, 0);
+  await pipField.focus();
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme);
+    await expectInLine(ceo, pip, `the CEO and Pip side by side in ${theme}`);
+    for (const tile of [pip, center]) {
+      const surface = await tile.evaluate((node) => ({ image: getComputedStyle(node).backgroundImage, animations: node.getAnimations().length }));
+      assert.match(surface.image, /^linear-gradient/, `${theme}: a tile's surface is a gradient, never a flat fill`);
+      assert.equal(surface.animations, 0, `${theme}: a tile's surface never moves`);
+    }
+    assert.match(await pip.locator("header").evaluate((node) => getComputedStyle(node).boxShadow), new RegExp(`^${(await tokenColor("--color-focus")).replace(/[()]/g, "\\$&")}`), `${theme}: the tile that has focus is marked`);
+    assert.equal(await center.locator("header").evaluate((node) => getComputedStyle(node).boxShadow), "none", `${theme}: a tile without focus is not marked`);
+    if (output) {
+      await mkdir(output, { recursive: true });
+      await page.screenshot({ path: path.join(output, `composers-in-line-${theme}.png`) });
+    }
+  }
+  await setTheme("night");
+  await pipField.fill("First line\nSecond line\nThird line");
+  const [ceoFooting, grownFooting] = [await footing(ceo), await footing(pip)];
+  assert.ok(grownFooting.height > ceoFooting.height + 20, "a draft of three lines grows its composer");
+  assert.ok(Math.abs(grownFooting.gap - ceoFooting.gap) < 1, "a grown composer grows upward and its bottom stays in line with the CEO's");
+  await pipField.fill("");
 
   await pipField.fill(DRAFT);
   const requestsBefore = fixture.requests.length;
@@ -152,6 +188,7 @@ try {
   await drop(pip, center);
   await expectPlaced(center, pip, "right", "Pip takes the Command Center's place in its column");
   await expectPlaced(usage, pip, "below", "Usage stays below the place Pip took");
+  await expectInLine(ceo, pip, "the CEO and Pip at the top of a column");
   await pip.getByText(PIP_LINE, { exact: true }).waitFor();
   await expect(pipField).toHaveValue(DRAFT);
   await expect(pipField).toBeFocused();
