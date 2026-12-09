@@ -39,6 +39,22 @@ The rule that follows: no credential-shaped literal in the source; tests build s
 The scan before a push and the push are separate commands, so the count is read first; on December 8 a push went out in the same command as a scan that reported six lines, all of them test values.
 On December 8 the owner said "Implement all the remaining changes before production release", after being asked whether overlap detection between running goblins belongs in 2.0; it is in section A of the acceptance document.
 
+State for whoever resumes, written on December 9 near 07:00 Central by a session on another account; it is newer than the block below it and supersedes it where they differ.
+On December 9 the owner wrote: "continue and compelte all goblin v2 production work from latest ahndoff untill fully released adn running all 2.0 work in the impelmentaiton plan should be done verified and tested", and then "complete all".
+That names the release as the goal; it names no merge to `main`, no tag and no deployment approval, so each of those is still asked for at the time, and the tag and the release approvals stay his by hand.
+The owner session's steps 3 and 4 are merged, so the list "What to start next" below begins at the shows engine.
+CI on `9b36768` was red in three jobs for two causes.
+Both desktop jobs failed one test: `record.rs` compiles only on Unix and kept its own copy of the launch fragment after `connection::launched` gained the shell mark; the fix compares against that function and passed in WSL with 76 desktop tests and a clean lint.
+The desktop crate is outside the workspace and its Unix-only modules never compile on Windows, so a change under `apps/desktop/src-tauri` is checked in WSL before a push with `wsl_desktop_tests.sh` in `C:\dev\.goblins-orchestrator`, which prepares the ignored `runtime`, `icons` and offline files the way the desktop workflow does.
+The job `linux` passed all 24 suites in Chromium and then failed the copy suite in WebKit: Copy on a finished message put the words on the clipboard and the note "Copied" never showed; Firefox runs after WebKit and was not reached.
+The release environment holds every name the release workflow reads, checked by name on December 9: eleven secrets and three settings in `release`, and three settings on the repository.
+Four workers run, each on a local branch in its own worktree, none pushed.
+`worktree-agent-affd5d90d3f9b7916`, web: the WebKit copy fault, the `/undefined` request in the shell suite, then every browser suite on Linux in Chromium, WebKit and Firefox.
+`worktree-agent-aea4928a3bf07c61a`, desktop: links that leave the app through one https-only opener, an Edit menu on macOS, and the microphone on all three platforms.
+`worktree-agent-ae3ad3ba36f60323b`, engine: the shows engine, continued from `wip/shows-engine` and building in `~/goblins-target-a`.
+`worktree-agent-a82390b218d49167d`, engine: the tier stages that run, then landing and the merge train, continued from `wip/tier-stages` and building in `~/goblins-target-d`.
+The worktree `agent-aea95a29ead6f8fe5` is locked by a worker that no longer runs; it holds an uncommitted attempt at the `/undefined` request in two browser suites, which the web worker was told to judge.
+
 State for whoever resumes, written on December 8 near 23:35 Central; it is newer than everything below it and supersedes it where they differ.
 Read this block, then the owner's notes that follow it, then the design sections named here; a new account cannot message the workers of this session, so each unfinished branch below is picked up by a fresh worker told to start from that branch.
 
