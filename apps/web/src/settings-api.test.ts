@@ -370,19 +370,27 @@ const ENGINE_DECISION = (seq: number, subject: unknown, taskId: string | null) =
   recorded_at_ms: 3_000,
   record: { outcome: "decided", question: "Which schema?", options: ["v1", "v2"], decided: "v2", evidence: "v2 keeps the old readers working.", subject, task_id: taskId },
   change: `/v2/away/decisions/${seq}/change`,
+  changed_to: null,
 });
 
 const ENGINE_REPORT = {
   stretch: STRETCH,
   ending: ENDING,
   is_reset: false,
-  finished: [{ task_id: "login-fix", title: "Login timeout fix", project_id: "atlas", state: "ready" }],
+  finished: [
+    { task_id: "login-fix", title: "Login timeout fix", project_id: "atlas", state: "ready", merge: "merged", goblin: "Pip" },
+    { task_id: "export", title: "Export speed", project_id: "atlas", state: "ready", merge: "head_changed", goblin: null },
+    { task_id: "old", title: "Old export", project_id: "studio", state: "cancelled", merge: null, goblin: null },
+  ],
   decided_for_owner: [ENGINE_DECISION(4, { kind: "choice" }, null)],
   decided_for_goblins: [ENGINE_DECISION(5, { kind: "goblin_question", project_id: "atlas", question_id: "q-1" }, "login-fix")],
   done_through_owner_api: [
-    { kind: "answered_question", project_id: "atlas", question_id: "q-2" },
-    { kind: "resolved_proposal", proposal_id: "retry", decision: "approved" },
-    { kind: "delivery", operation: "merge", project_id: "atlas", operation_id: "merge-1" },
+    { at_ms: 5_000, kind: "answered_question", project_id: "atlas", question_id: "q-2" },
+    { at_ms: 5_100, kind: "resolved_proposal", proposal_id: "retry", decision: "approved" },
+    { at_ms: 5_200, kind: "delivery", operation: "merge", project_id: "atlas", operation_id: "merge-1" },
+    { at_ms: 5_300, kind: "answered_permission", chat_id: "acp-goblin", turn_id: "turn-3", request_id: "r-9", option_index: 0 },
+    { at_ms: 5_400, kind: "decided_connector_call", project_id: "atlas", server_id: "github", operation_id: "o-2", approved: false },
+    { at_ms: 5_500, kind: "message_to_ceo", chat_id: "ceo-chat", turn_id: "owner-6", text: "yes" },
   ],
   spent: "Goblins has no figure for what this stretch spent. Goblins never estimates one.",
   needs_owner: [
@@ -393,8 +401,8 @@ const ENGINE_REPORT = {
     { kind: "permission", chat_id: "pip-chat", request_id: "r-1", title: "cargo test", waiting_since_ms: 4_000 },
     { kind: "connector_approval", project_id: "atlas", server_id: "github", operation_id: "o-1", tool: "create_issue", waiting_since_ms: 4_000 },
   ],
-  under_way: [{ task_id: "docs", title: "Docs update", project_id: "studio", state: "implementing" }],
-  notes: [],
+  under_way: [{ task_id: "docs", title: "Docs update", project_id: "studio", state: "implementing", merge: null, goblin: "Moss" }],
+  notes: ["1 more of what was done through the owner's API in this stretch is not listed, past the first 500"],
   saved_at_ms: ENDING.ended_at_ms,
 };
 
@@ -403,23 +411,54 @@ test("the return report is read by its stretch and keeps every section the scree
     const report = await createSettingsClient("token").awayReport("away-7f3a");
     assert.equal(calls[0].path, "/v2/away/report?stretch_id=away-7f3a");
     assert.deepEqual(report.decided_for_owner, [
-      { seq: 4, record: { outcome: "decided", question: "Which schema?", options: ["v1", "v2"], decided: "v2", evidence: "v2 keeps the old readers working.", subject: { kind: "choice" }, task_id: null } },
+      { seq: 4, changed_to: null, record: { outcome: "decided", question: "Which schema?", options: ["v1", "v2"], decided: "v2", evidence: "v2 keeps the old readers working.", subject: { kind: "choice" }, task_id: null } },
     ]);
+    assert.deepEqual(
+      report.finished.map((task) => [task.task_id, task.merge, task.goblin]),
+      [
+        ["login-fix", "merged", "Pip"],
+        ["export", "head_changed", null],
+        ["old", null, null],
+      ],
+    );
+    assert.deepEqual(report.under_way.map((task) => task.goblin), ["Moss"]);
+    assert.deepEqual(report.notes, ENGINE_REPORT.notes);
     assert.deepEqual(report.decided_for_goblins.map((decision) => [decision.seq, decision.record.task_id]), [[5, "login-fix"]]);
     assert.deepEqual(report.needs_owner.map((need) => need.kind), ["question", "proposal", "step", "landing", "permission", "connector_approval"]);
     assert.deepEqual(report.done_through_owner_api, [
-      { kind: "answered_question", project_id: "atlas" },
-      { kind: "resolved_proposal", decision: "approved" },
-      { kind: "delivery", operation: "merge", project_id: "atlas" },
+      { at_ms: 5_000, kind: "answered_question", project_id: "atlas" },
+      { at_ms: 5_100, kind: "resolved_proposal", decision: "approved" },
+      { at_ms: 5_200, kind: "delivery", operation: "merge", project_id: "atlas" },
+      { at_ms: 5_300, kind: "answered_permission", chat_id: "acp-goblin", option_index: 0 },
+      { at_ms: 5_400, kind: "decided_connector_call", project_id: "atlas", server_id: "github", approved: false },
+      { at_ms: 5_500, kind: "message_to_ceo", chat_id: "ceo-chat", text: "yes" },
     ]);
     assert.equal("spent" in report, false, "the engine reports no figure for what was spent, so none reaches the screen");
   });
+});
+
+test("an act of a kind the screen does not know keeps the report and reads as one unknown act", () => {
+  const report = awayReportSchema.parse({ ...ENGINE_REPORT, done_through_owner_api: [{ at_ms: 1, kind: "rotated_key", provider: "lantern" }, ENGINE_REPORT.done_through_owner_api[5]] });
+  assert.deepEqual(report.done_through_owner_api, [{ kind: "unknown" }, { at_ms: 5_500, kind: "message_to_ceo", chat_id: "ceo-chat", text: "yes" }]);
+});
+
+test("a permission answered with no option and a report from before merges and goblins were reported still read", () => {
+  const older = {
+    ...ENGINE_REPORT,
+    finished: [{ task_id: "login-fix", title: "Login timeout fix", project_id: "atlas", state: "ready" }],
+    done_through_owner_api: [{ at_ms: 1, kind: "answered_permission", chat_id: "acp-goblin", turn_id: "turn-3", request_id: "r-9", option_index: null }],
+  };
+  const report = awayReportSchema.parse(older);
+  assert.deepEqual(report.finished.map((task) => [task.merge, task.goblin]), [[undefined, undefined]]);
+  assert.deepEqual(report.done_through_owner_api, [{ at_ms: 1, kind: "answered_permission", chat_id: "acp-goblin", option_index: null }]);
 });
 
 for (const [name, broken] of [
   ["a decision the CEO left for the owner listed as decided", { ...ENGINE_REPORT, decided_for_owner: [{ ...ENGINE_DECISION(4, { kind: "choice" }, null), record: { outcome: "left_for_owner" } }] }],
   ["something waiting of a kind the screen does not know", { ...ENGINE_REPORT, needs_owner: [{ kind: "invoice", title: "Pay" }] }],
   ["no ending", { ...ENGINE_REPORT, ending: undefined }],
+  ["a merge in a state the engine does not write", { ...ENGINE_REPORT, finished: [{ ...ENGINE_REPORT.finished[0], merge: "half" }] }],
+  ["a known act missing what it names", { ...ENGINE_REPORT, done_through_owner_api: [{ at_ms: 1, kind: "message_to_ceo", chat_id: "ceo-chat" }] }],
 ] as const) {
   test(`a return report with ${name} is refused`, () => {
     assert.equal(awayReportSchema.safeParse(broken).success, false);
@@ -429,7 +468,8 @@ for (const [name, broken] of [
 test("a decision the engine reports as already changed keeps what it was changed to, and one without the field reads as unchanged", () => {
   const changed = { ...ENGINE_DECISION(4, { kind: "choice" }, null), changed_to: "Use v1 instead" };
   const unchanged = { ...ENGINE_DECISION(5, { kind: "choice" }, null), changed_to: null };
-  const report = awayReportSchema.parse({ ...ENGINE_REPORT, decided_for_owner: [changed, unchanged, ENGINE_DECISION(6, { kind: "choice" }, null)] });
+  const fromAnOlderEngine = Object.fromEntries(Object.entries(ENGINE_DECISION(6, { kind: "choice" }, null)).filter(([key]) => key !== "changed_to"));
+  const report = awayReportSchema.parse({ ...ENGINE_REPORT, decided_for_owner: [changed, unchanged, fromAnOlderEngine] });
   assert.deepEqual(
     report.decided_for_owner.map((decision) => [decision.seq, decision.changed_to]),
     [

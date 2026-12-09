@@ -218,7 +218,8 @@ try {
   await expect(heroField).toBeFocused();
   await expect(crew.getByRole("button", { name: /^CEO/ })).toContainText("all projects");
   await expect(page.getByRole("button", { name: "Attach", exact: true })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("button", { name: "Dictate", exact: true })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
   await page.mouse.move(0, 0);
   await review("home-empty");
@@ -471,7 +472,9 @@ try {
   const greenButton = crew.getByRole("button", { name: "Command Center, 2 waiting", exact: true });
   await greenButton.waitFor();
   await expect(greenButton).toHaveAttribute("data-keycap", "");
-  await expect(ceo.getByRole("button", { name: /^Command Center/ })).toBeVisible();
+  await expect(ceo.getByRole("button", { name: /^Command Center/ })).toHaveCount(0);
+  await expect(ceo.getByText("Waits in the Command Center", { exact: true })).toHaveCount(2);
+  await expect(ceo.getByText(/^Run cargo test login -- --nocapture/)).toHaveCount(1);
   await expect(pipRow.getByRole("img", { name: "waiting" })).toBeVisible();
   await greenButton.click();
 

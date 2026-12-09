@@ -53,7 +53,7 @@ The SHA-256 of the conversation's ID picks its first name, and a name held by a 
 A goblin is in play while its quest is neither cancelled nor cleaned up, while it has an unfinished turn, an unfinished takeover or a message waiting in its queue, while its last turn failed, and for a day after its last message; these are the goblins the crew sidebar lists.
 Indexes over those conditions keep the cost of naming a new goblin proportional to the goblins in play, not to the history.
 When every name is held, a new goblin takes its first name, so two goblins in play can then share one.
-Conversations created before names existed are named by the same rule when the harness schema moves to version 3, in the order of the creation time each record carries and then its ID, and a CEO conversation, current or earlier, is left unnamed.
+Conversations created before names existed are named by the same rule the first time the chat service opens a state whose harness schema is recorded below version 3, in the order of the creation time each record carries and then its ID, and a CEO conversation, current or earlier, is left unnamed.
 A conversation the owner binds as the CEO, or hands the role to, loses any name it had in the same transaction, so the CEO is never shown under a goblin's name.
 Names belong to one installation: the name is stored with the session, so a restored snapshot keeps it, and two machines name their own sessions independently.
 

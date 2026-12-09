@@ -39,6 +39,20 @@ The rule that follows: no credential-shaped literal in the source; tests build s
 The scan before a push and the push are separate commands, so the count is read first; on December 8 a push went out in the same command as a scan that reported six lines, all of them test values.
 On December 8 the owner said "Implement all the remaining changes before production release", after being asked whether overlap detection between running goblins belongs in 2.0; it is in section A of the acceptance document.
 
+State for whoever resumes, written on December 8 near 22:30 Central; it is newer than the status below and supersedes it where they differ.
+Merged and pushed since that status: checks and rules through three review rounds, the Away report panel with the engine's third Away round, tile swap with the contrast check and goblin mentions, aligned composers with the tile surface, held-key dictation and copy on select, notes and questions on the plan review card, the Browser tile's web half, launch codes in the engine and the shell (owner session steps 1 and 2), the app update's transition function with its model, and the fix to the installer content check.
+Merged locally and waiting only for its browser run before the push: the Away report reading every act, merge state and goblin name (`69be50a`).
+In flight, each on a worktree branch named after its worker:
+`worktree-agent-a4d415221ace6c024`, web: shows in the CEO's chat and the Crew tile, in a round that merges the integration branch and applies the owner's notes (the chat is a conversation carrying only what matters, placement only through `in_chat`, explanations that teach, an Explain this action, no Command Center button in the chat, drawn pieces following the theme).
+`worktree-agent-a33f647f2953e2b79`, web: the cause of the broken blob image in the plan review's sent state, which fails the Linux browser step in CI.
+`worktree-agent-af1d29729a1fb67f1`, engine on `~/goblins-target-b`: the sandbox on by default, now fixing its review's critical and high findings, then the tool-store list and gates in the profile; it must not merge before the critical one is closed and re-reviewed.
+`worktree-agent-acc376c46144d771d`, engine on `~/goblins-target-a`: retention steps 1 and 2, the lean tick and a version on every table.
+`worktree-agent-a7204d1df0424d9bd`, web: the count on the window title, a desktop notification for a new card and What's New in the new shell, for gate E11 and the Command Center parity lines.
+The Away report round is pushed as part of `90099ed`.
+Waiting for a start: owner session steps 3 and 4 on `worktree-agent-ad2addffe7b366fd7`, once the web branches above have merged, because step 3 changes how every browser suite opens the app; then the engine half of shows with the CEO's own tools, which the owner cares about most, then the routes the web already calls (plan revise and questions, the browser service, file save and history, uploads, updates, storage, usage and accounts), then the rest of the evening audit's list in its order.
+Every merge still goes: ancestry check for `817adb6`, merge check, scan of every commit with `scan_range.py` from the session scratch folder (it imports the repository's own rules), checks on the merged tree, then a push that is confirmed with `git ls-remote`.
+On December 8 near 22:20 the owner wrote: "Keep working and complete all production-ready changes for the full sign-off", adding that a handoff of work for after the launch is fine; nothing in that is his word to merge to `main`, push a tag or deploy the website, which he is still asked for separately.
+
 Status as of December 8 at 19:50 Central, the newest; read it before the older status below.
 `feat/v2-integration` holds Away mode in the engine with its follow-up round (`8decdac`, `0cfc2fe`), the Files and Git tiles (`4383b29`) and three web contract fixes (`40bbd9b`): a check may come without a commit, a rule may have no previous count, and a pull request link must be an https address.
 The merged tip passed fmt, clippy, 603 engine tests and the model checks in the Linux clone, and on Windows 1,206 web unit tests, the build and every browser suite with the 288-view feature walk.
@@ -79,6 +93,13 @@ The owner then read a picture of the plan review card and could not tell how it 
 That round is merged as `b117a09` and its rules are in `DESIGN.md`: the note field says what it attaches to and adds with an arrow, the actions are named Approve plan, Decline plan and Send notes to the CEO with one line each, a question sits in its stage and is answered with one press, and every tile kind can maximize over the CEO's column.
 For questions the engine must add `spec.questions` to a plan (at most eight, each `{id, question, options[2..8], recommended?, node_id}`, kept with the revision) and accept the revise anchor `{kind: "question", question_id, option_id}`, one per question, whose text equals the option's label.
 He also asked that the application run lean, watch its own data over time and keep it clean, with retention and the context layer, "whether it's from Redis or SQL", well managed; the audit of everything the engine writes and the design for retention and housekeeping are in the section "Design for retention and housekeeping"; its step 1 starts when an engine build slot is free.
+The sandbox on by default is built on `worktree-agent-af1d29729a1fb67f1` in four steps (692 engine tests) and is not merged: the start check, mounts only from the engine's records, the default with a full-access grant and an agent home, and probes, sign-ins, logins and installs in the profile with the link served at `GET /v2/agents/{id}/sign-in-link`.
+A security review of those four commits found one critical and two high problems, which the same worker is fixing before anything else: a sign-in method's environment reaches the Bubblewrap launcher itself, so an agent can have a library of its own loaded outside the profile; the default environment mode passes the engine's whole environment into the sandbox on the wrapper and Pi launch paths; and a chat run on a registered checkout leaves a `.git` directory writable, so the engine's git can be made to run a command.
+It also left two medium ones (a full-access grant keyed only by chat id with no end, and a session-bus check that reads only the engine's own variable and is made once) and lows on seccomp, nested user namespaces, a home shared by all chats of one agent and no disk quota.
+The same round adds what makes the default usable: a tool-store list as data, read-only, so a goblin can reach cargo, rustup and node without seeing the owner's home, and gates run inside the profile; the owner's global git configuration stays in force on purpose.
+Retention steps 1 and 2 (the lean tick and a version on every table) are being built on `~/goblins-target-a`.
+The Linux browser step fails in CI on a real fault that never showed on Windows: in the plan review's sent state an image whose object URL was revoked is still on the page; its worker is finding the lifetime bug.
+The Windows installer content check failed twice because its script exported the installer's streams without releasing the records it had read; `ecebdfe` releases them and adds a repository rule.
 Also running: the Away screens with those notes (`worktree-agent-ae99bf03fef23b0d1`), the workshop notes (`worktree-agent-acb782ae17c9541a3`), notes on a plan review card for gate E08, the web half of the Browser tile against the fixture controller, and the app update's transition function in the desktop crate.
 
 Status as of December 8 at 15:40 Central, written by the session that resumed this work on another account.
@@ -311,6 +332,82 @@ The largest missing piece of each partly built gate:
 - H05 an installer run on each platform; H06 WSL preparation; H07 the app updater and its notice; H08 restore, a clone with a new identity, uninstall and archiving; H11 final screenshots.
 
 Required by the acceptance text with no work found: generated goblin names, the looping stage with a pass limit, the turn record with tokens, cost and stall marking, the per-use price ceiling and price catalog, the MCP registry format with OAuth and keychain tokens, the "Compact now" command, desktop notifications, scheduled archiving and the update checker.
+
+## Gate audit of December 8, evening
+
+A second read-only audit, of `feat/v2-integration` between `2013994` and `d6cb17e`, from the code and test names with nothing run and no CI result read; it replaces the audit above for planning.
+Totals: 10 built, 38 partly built, 5 not started.
+Built means tested against stand-in agents, a fake Herdr or the fixture controller; no live provider result is recorded, macOS has only compiled in CI, and Windows has only recorded-output tests.
+Four boxes are checked in the acceptance document (C02, F05, G02, G05), and they rest on commits that are not on `main`.
+
+- A01 partly: CEO binding and successor work; no shared rules or skills folder.
+- A02 built: `portfolio_queue.rs`, `ceo_wake.rs`, with the fifty-request test.
+- A03 partly: only plan `max_active` and resource admission; no parent and child record or child cap.
+- A04 partly: four playbooks with leading rules; no code carried between stages, claims, overlap wake or owner edit of a playbook.
+- A05 partly: Away is built; the CEO cannot land work, and there is no restorable backup or spend figure.
+- A06 partly: the queue has a start time and repeat; no CEO tool or screen sets them.
+- A07 partly: resume, cancel and takeover exist; a stalled task cannot move to another agent.
+- A08 partly: stalls wake the CEO once; no root-issue fingerprint or issue filing.
+- B01 built: `harness/acp.rs` journals every session update as a typed event.
+- B02 partly: five agents in the registry seed; the six-step qualification run does not exist.
+- B03 partly: session load works; the native driver in `wrapper.rs`, `pi_rpc.rs` and `steering.rs` remains.
+- B04 partly: guided sign-in and a policy account pool; no isolated homes or `/v2/accounts`.
+- B05 partly: a reached limit and its retry time are recorded; `/v2/usage` is unserved.
+- B06 partly: four keyword classes in `delivery_policy.rs`; V1 has eleven.
+- B07 partly: `decision_model.rs` has the daily cap and fallback; the decide block is not imported.
+- B08 partly: models and effort come from the agent; no per-account route, price catalog or ceiling.
+- B09 partly: a permission request expires after 300 seconds unless Away holds it.
+- B10 partly: read-only and write profiles exist; the sandbox is off by default and no full-access grant is recorded.
+- C01 partly: `agui.rs` emits run, text and state; tools, permissions and helpers ride a custom event; the web has no AG-UI client.
+- C02 built and checked, but only the `#legacy` page renders it: the default shell draws an A2UI part as a note.
+- C03 partly: charts and tables draw; a diagram is a note line; shows are on neither side until the web half merges.
+- C04 partly: tool rows, folds and the working goblin; no message timestamp, copy button or text zoom.
+- C05 not started: no upload route and no attach control.
+- C06 partly: slash menu and mentions; no Goblins skill list.
+- C07 built: `harness/message_queue.rs`.
+- C08 partly: the Terminal tile; no `!` shell mode.
+- C09 partly: drafts in one browser's storage; no conversation search.
+- D01 not started: `scripts/dispatch-policy.py` carries routing and skills only.
+- D07 partly: context used and size per chat; notes are cut silently at 32 KiB; no cap, stow or repository folder.
+- E01 built: the tray, and the Linux smoke in CI; macOS never launched.
+- E02 partly: split, resize, maximize and swap; the Crew tile is unmerged.
+- E03 partly: `DESIGN.md` names the Mobbin screens; no review of the built screens is recorded.
+- E05 partly: the web Git tile is complete on the fixture; the engine lacks file save, history, permissions and review notes.
+- E07 partly: the web tile is built; the engine service and routes are missing.
+- E08 partly: web notes and questions are built; the engine lacks revise, revisions and questions.
+- E09 partly: a stream picture is a file row; nothing is drawn inline until shows merge.
+- E10 built: the contrast test, the gallery and the feature walk.
+- E11 partly: first run, agents, keys and environment are live; accounts, usage, updates, storage and compact are unserved; What's New is legacy only.
+- F05 built and checked.
+- F06 not started: no shared cache or store.
+- G01 partly: tiers, risk paths and rule kinds work; Deep and Critical stages are reported `not_run`.
+- G02 built and checked.
+- G04 built: the independent review graph.
+- G05 built and checked.
+- G06 partly: exact-head merge; no merge train or hold.
+- G09 partly: cleanup refuses unlanded work and a disk floor holds; no limit, clearing or storage view.
+- H05 partly: deb, dmg and MSI build in CI; `release.yml` has never run signed.
+- H06 partly: `/v2/setup`, first-run cards and the Windows state machine; no clean-machine run and no sign-in step card.
+- H07 partly: agent update and rollback; the app updater is a test-only function with no checker.
+- H08 partly: `scripts/state-snapshot.py` creates and verifies; no restore, clone, uninstall or archive.
+- H09 not started.
+- H11 partly: the README shows the older Home.
+- H12 not started.
+
+Still to build, grouped by who can build it and ordered by what unblocks most.
+Engine, which needs a build slot: (a) owner session step 3 and the sandbox on by default with agent homes (B04, B10, E07); (b) the six-step qualification, then deleting the older drivers (B02, B03, A07); (c) the turn ledger, prices, accounts, usage, compact and storage routes (B05, B08, D07, E11, G09); (d) routes the web already calls: plan revise and questions, file save and history, the browser service, shows, uploads, updates (E05, E07, E08, C03, C05, H07); (e) the edit record, claims, overlap wake, child cap, code between stages and the loop stage (A03, A04); (f) tier stages that run, the Critical stop, landing and the merge train (G01, G06, A05); (g) shared rules and skills and note budgets (A01, D07); (h) housekeeping, shared caches and restore (F06, H08); (i) V1 classes, the decide block, the importer and its rehearsal (B06, B07, D01, H09); (j) the scheduling tool, root-issue filing, lasting permissions and search (A06, A08, B09, C09).
+Web on existing routes: message timestamp, copy and zoom; pictures and diagrams drawn in the stream; the `!` shell mode; the title count and notifications; What's New; the AG-UI client.
+Web waiting on the engine: the attach control and the skill list.
+Desktop: the updater plugin wired to `update.rs`; a versioned engine on Unix; the macOS sandbox; the Windows keyring unlock.
+Release: the first signed pre-release, final screenshots and the website.
+Only the owner or a real machine: the merge to `main` and the tag; the company Apple certificate; provider sign-ins and an OpenRouter key; clean installs on three platforms; the V1 project mapping; the approval to publish.
+
+Closable today: strictly none, because the contract wants evidence reachable from `main` and the tip is 641 commits ahead of it.
+Once merged, with fixture labels: A02, E10 and one Linux line for E01; G04, B01 and C07 need a live reviewer or real ACP turns.
+
+Acceptance sentences that no gate line covers and no code implements: the engine-run loop stage; the per-turn record with tokens, dated cost, a stall mark and OpenTelemetry names; the per-use price ceiling and catalog pick; connectors from the MCP registry format with OAuth and keychain tokens; the macOS sandbox; the installation name on branches, receipts and a rejected push; desktop notifications and the title count; scheduled archiving and a version on every table.
+
+Contradictions between the code and the contract, each a defect to fix: `checking::requires_owner` is never called, so Critical work is not stopped before merge; `steer` requires `pi_rpc` while Help lists Ctrl Enter as Send now; `decision_model.rs` line 21 names one provider's address in engine code; the web expects `{card_id}` from agent sign-in while the engine answers `{agent, sign_in}`, so Sign in fails to parse; and the page still carries the instance token until owner session step 3.
 
 ## Engine design for checks, rules, assignment and overlap
 
@@ -592,9 +689,19 @@ Steps; 1 to 3 are web only on the fixture controller:
 8. Web: the poll and the Settings switch, then a read-only A2UI body.
 
 Shapes: `goblins_show {id, kind, caption, pictures?, widget?, path?}` answers `{show_id, placed}` and refuses unknown fields.
-`kind` is `picture`, `pair`, `diagram`, `chart`, `change` or `route`; `caption` is one line of 180 characters; `pictures` is one or two `{path, label?}` from the caller's worktree, 4 MiB each; `widget` is 24 KiB of the existing schema; `path` names a changed file.
+`kind` is `picture`, `pair`, `diagram`, `chart`, `change`, `route`, `explain` or `progress`; `caption` is one line of 180 characters; `pictures` is one or two `{path, label?}` from the caller's worktree, 4 MiB each; `widget` is 24 KiB of the existing schema; `path` names a changed file.
 The record in `shows_v1` is `{seq, chat_id, quest_id, stage, goblin, origin, kind, line, caption, pictures[{sha256, width, height}], widget, change, in_chat, created_at_ms}`.
 Routes: `GET /v2/shows?after_seq=`, `GET /v2/shows/pictures/{sha256}` and `PUT /v2/shows/quiet`.
+Later on December 8 the owner added: "reporting into the CEO, showing off, but also showing how cool things are and saying like explaining how they work and why they did it certain ways. Progress checks and stuff, updates."
+So `explain` carries a short title and a few plain sentences with an optional diagram or picture, and `progress` carries how far a quest is and what just happened; the engine makes progress shows itself, without a model, when a stage passes, a check passes or fails or a plan is made, and the web side reports the exact fields it chose.
+He also asked that the CEO's chat carry no Command Center button: it is a live log to read, and a card that was raised appears in it as one quiet line.
+Then he corrected the reading of the chat as a log: "the chat is not truly a log. It's a live conversation, like I would be talking in Claude Code, just making it more exciting and fun with like only information that would be important for me. None of the stuff that's unnecessary or not a major architectural decision or visual, essentially. From an overseer of a software factory, the stuff that would be important."
+So placement in the chat is by importance and decided by the engine through `in_chat`: a picture, a pair, a diagram, an explanation and a route marked architectural are placed, within the limits; a progress update and an ordinary change stay on the Crew squares and in the goblin's tile; and the CEO can present any show at its next wake with a tool of its own, in its own words of up to 240 characters, which is the only way routine work reaches the chat.
+The engine's own progress shows therefore never enter the chat by themselves.
+And he described the CEO's part: "it's explaining things to you, showing you all the things. It's that combination of everything. It's the main orchestrator. So it's like checking in to see how things are going. When you talk to him, he can answer anything about the goblins, about the orchestration. He'll also show you cool things along the way, report progress checks, all that stuff. All AGUI, ATUI components, visuals, images passed, for mockups that were generated or stuff that's ready."
+For the engine that means CEO tools which do not exist yet: read who is doing what and since when, read a quest's stages, checks and rule counts, list recent shows, present a show in its own words, and put a picture or a component into its own reply; the gate audit already lists that the CEO has no tool to read checks or rule counts.
+A progress report in the chat is then the CEO's own message, made at a wake it already has, never an automatic line.
+And he asked for "explaining things that I may have not understood teaching": an explanation is written to teach him in plain words, the tool's description must ask goblins for that, and every show offers a quiet Explain this that puts a question into the CEO's composer without sending it.
 Rejected: a CEO turn per show, which costs tokens and waits on the single wake; a show as a turn, which would read as the owner's; twenty tiles, which would hold twenty streams; pictures read from the worktree at display time, which would change or vanish; and server thumbnails, which need an image decoder.
 Not established: whether real agents send picture blocks; the size of the chats reply at twenty goblins; whether the name the CEO calls the owner is a setting; and the AG-UI event for outside clients.
 

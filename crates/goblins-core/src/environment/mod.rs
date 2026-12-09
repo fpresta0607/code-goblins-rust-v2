@@ -12,7 +12,7 @@ use crate::{
     controller::private_dir,
     projects::ProjectService,
     secrets::{KeyringState, SecretError, SecretStore, StoreKind, Switched},
-    state::{StateError, StateStore},
+    state::{Schema, StateError, StateStore},
 };
 use rusqlite::params;
 use serde_json::Value;
@@ -23,7 +23,17 @@ use std::{
 use thiserror::Error;
 use tokio::sync::Mutex;
 
-const MODULE_VERSION: i64 = 1;
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "environment",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS environment_variables(scope TEXT NOT NULL,name TEXT NOT NULL,is_secret INTEGER NOT NULL CHECK(is_secret IN (0,1)),value TEXT,agent_ids TEXT NOT NULL CHECK(json_valid(agent_ids)),updated_at_ms INTEGER NOT NULL,PRIMARY KEY(scope,name),CHECK((is_secret=1 AND value IS NULL) OR (is_secret=0 AND value IS NOT NULL)));
+                         CREATE TABLE IF NOT EXISTS provider_key_agents(provider TEXT NOT NULL,agent_id TEXT NOT NULL,signed_in_at_ms INTEGER NOT NULL,PRIMARY KEY(provider,agent_id));
+                         CREATE TABLE IF NOT EXISTS provider_key_refusals(provider TEXT NOT NULL,agent_id TEXT NOT NULL,refused_at_ms INTEGER NOT NULL,PRIMARY KEY(provider,agent_id));
+                         CREATE TABLE IF NOT EXISTS environment_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,subject TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),created_at_ms INTEGER NOT NULL);
+                         CREATE TRIGGER IF NOT EXISTS environment_events_no_update BEFORE UPDATE ON environment_events BEGIN SELECT RAISE(ABORT,'environment events are append-only'); END;
+                         CREATE TRIGGER IF NOT EXISTS environment_events_no_delete BEFORE DELETE ON environment_events BEGIN SELECT RAISE(ABORT,'environment events are append-only'); END;",
+    ],
+};
 
 pub type Result<T> = std::result::Result<T, EnvironmentError>;
 
@@ -33,8 +43,6 @@ pub enum EnvironmentError {
     Invalid(String),
     #[error("not found: {0}")]
     NotFound(String),
-    #[error("unsupported environment schema {0}")]
-    UnsupportedSchema(i64),
     #[error(transparent)]
     Secrets(#[from] SecretError),
     #[error(transparent)]
@@ -79,35 +87,6 @@ impl EnvironmentService {
         let agents_directory = agents_directory
             .canonicalize()
             .map_err(anyhow::Error::from)?;
-        let version = store
-            .call(|connection, _| {
-                let tx = connection.transaction()?;
-                tx.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS environment_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL);
-                     INSERT INTO environment_schema(singleton,version) SELECT 1,1 WHERE NOT EXISTS(SELECT 1 FROM environment_schema);",
-                )?;
-                let version: i64 = tx.query_row(
-                    "SELECT version FROM environment_schema WHERE singleton=1",
-                    [],
-                    |row| row.get(0),
-                )?;
-                if version == MODULE_VERSION {
-                    tx.execute_batch(
-                        "CREATE TABLE IF NOT EXISTS environment_variables(scope TEXT NOT NULL,name TEXT NOT NULL,is_secret INTEGER NOT NULL CHECK(is_secret IN (0,1)),value TEXT,agent_ids TEXT NOT NULL CHECK(json_valid(agent_ids)),updated_at_ms INTEGER NOT NULL,PRIMARY KEY(scope,name),CHECK((is_secret=1 AND value IS NULL) OR (is_secret=0 AND value IS NOT NULL)));
-                         CREATE TABLE IF NOT EXISTS provider_key_agents(provider TEXT NOT NULL,agent_id TEXT NOT NULL,signed_in_at_ms INTEGER NOT NULL,PRIMARY KEY(provider,agent_id));
-                         CREATE TABLE IF NOT EXISTS provider_key_refusals(provider TEXT NOT NULL,agent_id TEXT NOT NULL,refused_at_ms INTEGER NOT NULL,PRIMARY KEY(provider,agent_id));
-                         CREATE TABLE IF NOT EXISTS environment_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,subject TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),created_at_ms INTEGER NOT NULL);
-                         CREATE TRIGGER IF NOT EXISTS environment_events_no_update BEFORE UPDATE ON environment_events BEGIN SELECT RAISE(ABORT,'environment events are append-only'); END;
-                         CREATE TRIGGER IF NOT EXISTS environment_events_no_delete BEFORE DELETE ON environment_events BEGIN SELECT RAISE(ABORT,'environment events are append-only'); END;",
-                    )?;
-                }
-                tx.commit()?;
-                Ok(version)
-            })
-            .await?;
-        if version != MODULE_VERSION {
-            return Err(EnvironmentError::UnsupportedSchema(version));
-        }
         Ok(Arc::new(Self {
             store,
             secrets,

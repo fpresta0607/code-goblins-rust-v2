@@ -7,11 +7,18 @@ use crate::{
     mcp::{McpCallRequest, McpService},
     portfolio_queue::ProposalStatus,
     projects::{ProjectService, WriteContext, validate_id},
-    state::{StateError, StateStore},
+    state::{Schema, StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
     tasks::{FollowUpRoute, TaskService, WorktreeOwner},
 };
 use anyhow::{Context, Result, ensure};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "bridge",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS chat_bridges_v1(chat_id TEXT PRIMARY KEY,token_hash TEXT NOT NULL UNIQUE,scope TEXT NOT NULL CHECK(json_valid(scope)));",
+    ],
+};
 use rmcp::{
     ErrorData as McpError, ServerHandler, ServiceExt,
     model::{
@@ -97,13 +104,15 @@ impl BridgeService {
         validate_origin(&origin)?;
         let root = state_dir.join("bridges");
         private_dir(&root)?;
-        let scopes = store.call(|db, _| {
-            db.execute_batch("CREATE TABLE IF NOT EXISTS chat_bridges_v1(chat_id TEXT PRIMARY KEY,token_hash TEXT NOT NULL UNIQUE,scope TEXT NOT NULL CHECK(json_valid(scope)));")?;
-            let mut statement = db.prepare("SELECT scope FROM chat_bridges_v1")?;
-            statement.query_map([], |r| r.get::<_, String>(0))?
-                .map(|r| Ok(serde_json::from_str::<BridgeScope>(&r?)?))
-                .collect::<std::result::Result<Vec<_>, StateError>>()
-        }).await?;
+        let scopes = store
+            .call(|db, _| {
+                let mut statement = db.prepare("SELECT scope FROM chat_bridges_v1")?;
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .map(|r| Ok(serde_json::from_str::<BridgeScope>(&r?)?))
+                    .collect::<std::result::Result<Vec<_>, StateError>>()
+            })
+            .await?;
         let questions = crate::questions::QuestionInbox::open(store.clone()).await?;
         let task_messages = TaskMessages::open(store.clone()).await?;
         let ceo_wake = crate::ceo_wake::CeoWake::open(store.clone()).await?;
@@ -972,7 +981,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_away_decide",
-            "Assigned CEO only, while Away is on: decide what the owner would have been asked, act on it, and record it once with what had to be decided (question), the options you weighed (2 to 8), the one you chose (decided, exactly one of the options) and the evidence it stands on. subject is {kind:choice} for your own decision, {kind:goblin_question,project_id,question_id} to answer a goblin's question raised to you, whose choices in order are the options, or {kind:proposal,proposal_id} for your own proposal raised to you, whose options are approve and decline. Set deletes_data to true when carrying it out deletes data: Goblins has no backup it has verified can be restored, so the step is left for the owner and nothing is decided. Keep id stable; repeating the identical call returns the record.",
+            "Assigned CEO only, while Away is on: decide what the owner would have been asked, act on it, and record it once with what had to be decided (question), the options you weighed (2 to 8), the one you chose (decided, exactly one of the options) and the evidence it stands on. subject is {kind:choice} for your own decision, {kind:goblin_question,project_id,question_id} to answer a goblin's question raised to you, whose choices in order are the options, from none to 12, and with none decided is your free answer, or {kind:proposal,proposal_id} for your own proposal raised to you, whose options are approve and decline. Set deletes_data to true when carrying it out deletes data: Goblins has no backup it has verified can be restored, so the step is left for the owner and nothing is decided. Keep id stable; repeating the identical call returns the record.",
             json!({"id":string(),"question":string(),"options":{"type":"array","items":string()},"decided":string(),"evidence":string(),"deletes_data":{"type":"boolean"},"subject":{"type":"object"}}),
             vec![
                 "id",

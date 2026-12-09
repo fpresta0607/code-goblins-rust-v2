@@ -391,6 +391,11 @@ System logout or host/guest shutdown can still stop jobs; enable user lingering 
 
 These are installation instructions and a template; the build does not install services or change your login configuration. This service ownership has been checked against source, not exercised with a live Herdr binary in this build environment. For the underlying behavior, see the [pinned Herdr startup path](https://github.com/herdrdev/herdr-core/blob/23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46/crates/herdr-core/src/client.rs), [systemd adapter](https://github.com/herdrdev/herdr-core/blob/23bae62a2c6e7d8f8580b56f5f8cbe0b882e5c46/crates/herdr-core/src/platform/systemd.rs), and [systemd process cleanup documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
 
+## What Away mode cannot check
+
+Whether an answer or an approved plan deletes data is declared by the CEO when it decides while Away is on, and the engine cannot check that declaration.
+Any newest owner message in the CEO's conversation that contains the word away or afk lets the CEO turn Away on, so the judgment that the owner asked for it stays with the CEO.
+
 ## Recovery and diagnosis
 
 Restart the controller with the same private state directory and pinned Herdr endpoint. It reconciles saved session identities rather than launching duplicate work. Live jobs survive only when their Herdr owner remains alive; for a systemd installation, verify the separate service ownership described above. A completed turn without a durable receipt is uncertain; a failed connection is not proof that its process never ran. Inspect the session/turn/task before issuing a distinct replacement action.

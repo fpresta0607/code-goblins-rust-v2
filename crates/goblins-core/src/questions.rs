@@ -1,7 +1,16 @@
 //! Owner questions are immutable once created. Answers do not grant tool permissions.
-use crate::state::{Result, StateError, StateStore};
+use crate::state::{Result, Schema, StateError, StateStore};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "questions",
+    migrations: &["CREATE TABLE IF NOT EXISTS owner_questions (
+                project_id TEXT NOT NULL, id TEXT NOT NULL, question TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL, answer TEXT, answered_at_ms INTEGER,
+                PRIMARY KEY(project_id,id), CHECK ((answer IS NULL) = (answered_at_ms IS NULL))
+            );"],
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -158,18 +167,6 @@ pub(crate) fn answer_in(
 
 impl QuestionInbox {
     pub async fn open(store: StateStore) -> Result<Self> {
-        store
-            .call(|db, _| {
-                db.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS owner_questions (
-                project_id TEXT NOT NULL, id TEXT NOT NULL, question TEXT NOT NULL,
-                created_at_ms INTEGER NOT NULL, answer TEXT, answered_at_ms INTEGER,
-                PRIMARY KEY(project_id,id), CHECK ((answer IS NULL) = (answered_at_ms IS NULL))
-            );",
-                )?;
-                crate::away::create_schema(db)
-            })
-            .await?;
         Ok(Self(store))
     }
 

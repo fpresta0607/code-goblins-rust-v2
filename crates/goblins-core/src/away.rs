@@ -3,8 +3,8 @@ mod report;
 mod switch;
 
 pub use record::{
-    DecisionRequest, HoldRequest, OwnerCard, OwnersReason, PROPOSAL_OPTIONS, Record, StoredRecord,
-    Subject,
+    DecisionRequest, HoldRequest, MAX_RECORDS_PER_STRETCH, OwnerCard, OwnersReason,
+    PROPOSAL_OPTIONS, Record, StoredRecord, Subject,
 };
 pub use report::{
     Act, ActLine, DecisionLine, NeedsOwner, ReturnReport, SPENT_NOT_REPORTED, TaskLine, change_path,
@@ -18,7 +18,7 @@ use crate::{
     ceo_wake::{CEO_STARTUP_TURN_ID, WAKE_ID_PREFIX},
     portfolio_queue::ProposalDecision,
     questions::{Answer, Question},
-    state::{Clock, Result as StateResult, StateError, StateStore},
+    state::{Clock, Result as StateResult, Schema, StateError, StateStore},
 };
 use rusqlite::{Connection, OptionalExtension, params, types::Value as SqlValue};
 use serde::{Deserialize, Serialize};
@@ -157,9 +157,10 @@ struct Silence {
     since_ms: i64,
 }
 
-pub(crate) fn create_schema(db: &Connection) -> StateResult<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS away_switch_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stored TEXT NOT NULL);
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "away",
+    migrations: &[
+        r#"CREATE TABLE IF NOT EXISTS away_switch_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stored TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS away_switch_log_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,stretch_id TEXT,entry TEXT NOT NULL CHECK(json_valid(entry)),at_ms INTEGER NOT NULL,turns_seen INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS away_owner_messages_v1(chat_id TEXT NOT NULL,turn_id TEXT NOT NULL,stretch_id TEXT NOT NULL,used_at_ms INTEGER NOT NULL,PRIMARY KEY(chat_id,turn_id));
          CREATE TABLE IF NOT EXISTS away_routed_v1(kind TEXT NOT NULL CHECK(kind IN ('question','proposal','held')),project_id TEXT NOT NULL,item_id TEXT NOT NULL,silence_id TEXT NOT NULL,task_id TEXT,PRIMARY KEY(kind,project_id,item_id));
@@ -169,14 +170,11 @@ pub(crate) fn create_schema(db: &Connection) -> StateResult<()> {
          CREATE TABLE IF NOT EXISTS away_changes_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,record_seq INTEGER NOT NULL UNIQUE REFERENCES away_records_v1(seq),text TEXT NOT NULL,changed_at_ms INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS away_acts_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,silence_id TEXT NOT NULL,act TEXT NOT NULL CHECK(json_valid(act)),at_ms INTEGER NOT NULL);
          CREATE INDEX IF NOT EXISTS away_acts_by_silence_v1 ON away_acts_v1(silence_id);
-         CREATE TABLE IF NOT EXISTS away_held_permissions_v1(chat_id TEXT NOT NULL,request_id TEXT NOT NULL,silence_id TEXT NOT NULL,held TEXT NOT NULL CHECK(json_valid(held)),PRIMARY KEY(chat_id,request_id));",
-    )?;
-    db.execute(
-        "INSERT OR IGNORE INTO away_switch_v1(singleton,stored) VALUES(1,?1)",
-        [Switch::Off.encode()?],
-    )?;
-    Ok(())
-}
+         CREATE TABLE IF NOT EXISTS away_held_permissions_v1(chat_id TEXT NOT NULL,request_id TEXT NOT NULL,silence_id TEXT NOT NULL,held TEXT NOT NULL CHECK(json_valid(held)),PRIMARY KEY(chat_id,request_id));
+         INSERT OR IGNORE INTO away_switch_v1(singleton,stored)
+         SELECT 1,'{"state":"off"}' WHERE NOT EXISTS(SELECT 1 FROM away_switch_log_v1);"#,
+    ],
+};
 
 pub(crate) fn read_switch(db: &Connection) -> StateResult<Switch> {
     let stored: Option<SqlValue> = db
@@ -308,10 +306,15 @@ pub(crate) fn silenced_items(
 }
 
 pub(crate) fn record_act(db: &Connection, act: &Act, now: i64) -> StateResult<()> {
-    if let Some(silence) = silence(db)? {
+    let stretch_id = match read_switch(db)? {
+        Switch::On { stretch } | Switch::TurningOff { stretch, .. } => Some(stretch.id),
+        Switch::Unreadable { .. } => silence(db)?.map(|silence| silence.id),
+        Switch::Off => None,
+    };
+    if let Some(stretch_id) = stretch_id {
         db.execute(
             "INSERT INTO away_acts_v1(silence_id,act,at_ms) VALUES(?1,?2,?3)",
-            params![silence.id, serde_json::to_string(act)?, now],
+            params![stretch_id, serde_json::to_string(act)?, now],
         )?;
     }
     Ok(())
@@ -387,8 +390,12 @@ pub(crate) fn record_owner_turn(
     text: &str,
     now: i64,
 ) -> StateResult<()> {
-    if is_owner_turn(turn_id) && silence(db)?.is_some() && ceo_chat(db)?.as_deref() == Some(chat_id)
-    {
+    let has_ceo: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='portfolio_ceo_v1')",
+        [],
+        |row| row.get(0),
+    )?;
+    if is_owner_turn(turn_id) && has_ceo && ceo_chat(db)?.as_deref() == Some(chat_id) {
         record_act(
             db,
             &Act::MessageToCeo {
@@ -507,7 +514,8 @@ fn write_switch(
     now: i64,
 ) -> Result<(), AwayError> {
     db.execute(
-        "UPDATE away_switch_v1 SET stored=?1 WHERE singleton=1",
+        "INSERT INTO away_switch_v1(singleton,stored) VALUES(1,?1)
+         ON CONFLICT(singleton) DO UPDATE SET stored=excluded.stored",
         [switch.encode()?],
     )?;
     let stretch_id = match entry {
@@ -645,6 +653,14 @@ fn record_once(
             "this id already records another decision in this stretch of Away".into(),
         )),
         None => {
+            let kept: i64 = db.query_row(
+                "SELECT count(*) FROM away_records_v1 WHERE stretch_id=?1",
+                [&stretch.id],
+                |row| row.get(0),
+            )?;
+            if kept >= MAX_RECORDS_PER_STRETCH as i64 {
+                return Err(Refusal::StretchFull.into());
+            }
             let stored = insert_record(db, stretch, request_id, record, now)?;
             raise_card(db, stretch, &stored.record, now)?;
             Ok(stored)
@@ -672,25 +688,21 @@ fn decide_question(
         ));
     }
     let question: Question = serde_json::from_str(&body)?;
-    let answer = if question.choices.is_empty() {
-        Answer::Custom {
-            text: request.decided.clone(),
-        }
-    } else if question.choices == request.options {
-        Answer::Choice {
-            index: request
-                .options
-                .iter()
-                .position(|option| option == &request.decided)
-                .ok_or_else(|| {
-                    AwayError::Invalid("the decision is not one of the question's choices".into())
-                })?,
-        }
-    } else {
+    if question.choices != request.options {
         return Err(AwayError::Invalid(
-            "a decision on a goblin's question weighs exactly that question's choices, in order"
+            "a decision on a goblin's question weighs exactly that question's choices, in order, and none when it has none"
                 .into(),
         ));
+    }
+    let answer = match request
+        .options
+        .iter()
+        .position(|option| option == &request.decided)
+    {
+        Some(index) => Answer::Choice { index },
+        None => Answer::Custom {
+            text: request.decided.clone(),
+        },
     };
     crate::questions::answer_in(db, project_id, question_id, &answer, now)?;
     Ok(task_id)
@@ -748,7 +760,6 @@ pub struct Away(StateStore);
 
 impl Away {
     pub async fn open(store: StateStore) -> StateResult<Self> {
-        store.call(|db, _| create_schema(db)).await?;
         Ok(Self(store))
     }
 
@@ -854,7 +865,13 @@ impl Away {
                     Switch::Off
                 }
                 Transition::ResetToOff { ending, unreadable } => {
-                    let stretch = open_stretch(&tx)?;
+                    let (stretch, unreadable) = match open_stretch(&tx) {
+                        Ok(stretch) => (stretch, unreadable),
+                        Err(error) => (
+                            None,
+                            format!("{unreadable}; its log could not be read either: {error}"),
+                        ),
+                    };
                     if let Some(stretch) = &stretch {
                         save_report(&tx, stretch, &ending, true, now)?;
                     }
@@ -883,7 +900,10 @@ impl Away {
 
     pub async fn turn_off(&self, requester: Requester) -> Result<Switch, AwayError> {
         match self.apply(Switching::Off(requester)).await? {
-            Switch::TurningOff { .. } => self.apply(Switching::SaveReport).await,
+            Switch::TurningOff { .. } => match self.apply(Switching::SaveReport).await {
+                Err(AwayError::Refused(Refusal::NothingToReport)) => self.switch().await,
+                saved => saved,
+            },
             switch => Ok(switch),
         }
     }
@@ -1039,9 +1059,20 @@ impl Away {
                     )
                     .optional()?,
             };
-            Ok(serde_json::from_str(&stored.ok_or_else(|| {
+            let mut report: ReturnReport = serde_json::from_str(&stored.ok_or_else(|| {
                 AwayError::NotFound("no return report is saved".into())
-            })?)?)
+            })?)?;
+            let mut changes = db.prepare("SELECT text FROM away_changes_v1 WHERE record_seq=?1")?;
+            for line in report
+                .decided_for_owner
+                .iter_mut()
+                .chain(report.decided_for_goblins.iter_mut())
+            {
+                line.changed_to = changes
+                    .query_row([line.decision.seq], |row| row.get(0))
+                    .optional()?;
+            }
+            Ok(report)
         })
         .await
     }

@@ -6,7 +6,7 @@ use crate::{
     controller::{executable_path, private_dir, write_json},
     environment::{Delivery, EnvironmentService},
     session::{SessionActionRequest, SessionError, SessionService, SessionStartRequest},
-    state::{StateStore, now_ms},
+    state::{Schema, StateError, StateStore, now_ms},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,32 @@ mod message_queue;
 use message_queue::{StoredMessage, load_pending, load_queue};
 
 const NAMED_GOBLINS_SCHEMA: i64 = 3;
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "chats",
+    migrations: &["CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY, stored TEXT NOT NULL); CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
+                CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
+CREATE TABLE IF NOT EXISTS harness_message_queue_v1 (
+    chat_id TEXT NOT NULL REFERENCES harness_chats(id),
+    id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    stored TEXT NOT NULL,
+    PRIMARY KEY(chat_id,id),
+    UNIQUE(chat_id,ordinal)
+);
+CREATE INDEX IF NOT EXISTS harness_pending_messages_v1 ON harness_message_queue_v1(chat_id,ordinal) WHERE json_extract(stored,'$.record.state')='pending';
+CREATE INDEX IF NOT EXISTS harness_open_turns_v1 ON harness_turns(chat_id)
+    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
+CREATE INDEX IF NOT EXISTS harness_open_takeovers_v1 ON harness_takeovers(chat_id)
+    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
+CREATE INDEX IF NOT EXISTS harness_ended_turns_v1
+    ON harness_turns(json_extract(stored,'$.record.updated_at_ms'),chat_id,ordinal)
+    WHERE json_extract(stored,'$.record.failure') IS NOT NULL OR json_extract(stored,'$.record.state')='completed';
+CREATE INDEX IF NOT EXISTS harness_chats_by_update_v1 ON harness_chats(json_extract(stored,'$.updated_at_ms'));
+CREATE INDEX IF NOT EXISTS harness_failed_turns_v1 ON harness_turns(chat_id)
+    WHERE json_extract(stored,'$.record.state')='failed';
+"],
+};
 
 enum ChatRole {
     Goblin,
@@ -74,21 +100,18 @@ impl ChatService {
         private_dir(&directory)?;
         let store = sessions.store.clone();
         store.call(|connection,clock| {
-            connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_schema(version INTEGER NOT NULL); INSERT INTO harness_schema(version) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM harness_schema);")?;
-            let version:i64=connection.query_row("SELECT version FROM harness_schema",[],|r| r.get(0))?;
-            if !(1..=NAMED_GOBLINS_SCHEMA).contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
-            connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY, stored TEXT NOT NULL); CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
-                CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));")?;
-            connection.execute_batch(message_queue::SCHEMA)?;
-            connection.execute_batch(OPEN_EXECUTION_INDEXES)?;
-            connection.execute_batch(goblin_names::NAMING_INDEXES)?;
-            if version < NAMED_GOBLINS_SCHEMA {
-                let tx = connection.transaction()?;
-                goblin_names::name_existing_goblins(&tx, clock.now_ms())?;
-                tx.execute("UPDATE harness_schema SET version=?1", [NAMED_GOBLINS_SCHEMA])?;
-                tx.commit()?;
+            let tx = connection.transaction()?;
+            let is_versioned_the_old_way: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='harness_schema')",[],|r| r.get(0))?;
+            if is_versioned_the_old_way {
+                let version:i64=tx.query_row("SELECT version FROM harness_schema",[],|r| r.get(0))?;
+                if !(1..=NAMED_GOBLINS_SCHEMA).contains(&version) { return Err(StateError::InvalidInput("unsupported harness schema".into())); }
+                if version < NAMED_GOBLINS_SCHEMA {
+                    goblin_names::name_existing_goblins(&tx, clock.now_ms())?;
+                }
+                tx.execute_batch("DROP TABLE harness_schema")?;
             }
-            crate::away::create_schema(connection)
+            tx.commit()?;
+            Ok(())
         }).await?;
         Ok(Arc::new(Self {
             sessions,
@@ -931,32 +954,45 @@ impl ChatService {
     async fn turn_rows(
         &self,
         condition: &'static str,
-        since_ms: i64,
+        after: &TurnPosition,
         limit: i64,
     ) -> Result<Vec<TurnRow>> {
-        let rows: Vec<(String, String, String)> = self
+        let after = after.clone();
+        let rows: Vec<(String, i64, String, String)> = self
             .store
             .call(move |db, _| {
+                let turns = format!(
+                    "SELECT t.chat_id,t.ordinal,t.stored,COALESCE(json_extract(t.stored,'$.program'),json_extract(c.stored,'$.spec.executable')) AS program,
+                       json_extract(t.stored,'$.record.updated_at_ms') AS updated_at_ms
+                     FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id WHERE {condition}"
+                );
                 let mut statement = db.prepare(&format!(
-                    "SELECT t.chat_id,t.stored,COALESCE(json_extract(t.stored,'$.program'),json_extract(c.stored,'$.spec.executable'))
-                     FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id
-                     WHERE {condition} AND json_extract(t.stored,'$.record.updated_at_ms')>=?1
-                     ORDER BY json_extract(t.stored,'$.record.updated_at_ms'),t.chat_id,t.ordinal
-                     LIMIT ?2"
+                    "SELECT chat_id,ordinal,stored,program FROM (
+                       SELECT * FROM ({turns} AND json_extract(t.stored,'$.record.updated_at_ms')=?1
+                         AND (t.chat_id,t.ordinal)>(?2,?3) ORDER BY t.chat_id,t.ordinal LIMIT ?4)
+                       UNION ALL
+                       SELECT * FROM ({turns} AND json_extract(t.stored,'$.record.updated_at_ms')>?1
+                         ORDER BY json_extract(t.stored,'$.record.updated_at_ms'),t.chat_id,t.ordinal LIMIT ?4))
+                     ORDER BY updated_at_ms,chat_id,ordinal LIMIT ?4"
                 ))?;
                 let rows = statement
-                    .query_map(params![since_ms, limit], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                    })?
+                    .query_map(
+                        params![after.updated_at_ms, after.chat_id, after.ordinal, limit],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )?
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 Ok(rows)
             })
             .await?;
         rows.into_iter()
-            .map(|(chat_id, stored, program)| {
+            .map(|(chat_id, ordinal, stored, program)| {
                 let turn: StoredTurn = serde_json::from_str(&stored)?;
                 Ok(TurnRow {
-                    chat_id,
+                    position: TurnPosition {
+                        updated_at_ms: turn.record.updated_at_ms,
+                        chat_id,
+                        ordinal,
+                    },
                     record: turn.record,
                     program: program.into(),
                 })
@@ -974,7 +1010,10 @@ impl ChatService {
         let active = self
             .turn_rows(
                 "json_extract(t.stored,'$.record.state') IN ('queued','running','cancelling','uncertain')",
-                i64::MIN,
+                &TurnPosition {
+                    updated_at_ms: i64::MIN,
+                    ..TurnPosition::default()
+                },
                 -1,
             )
             .await?
@@ -992,44 +1031,66 @@ impl ChatService {
                 };
                 format!(
                     "turn {} of chat {} is {state}{owner}",
-                    row.record.id, row.chat_id
+                    row.record.id, row.position.chat_id
                 )
             })
             .collect();
         then(active).await
     }
 
-    pub async fn finished_turns(&self, since_ms: i64) -> Result<Vec<FinishedTurn>> {
+    pub async fn finished_turns(&self, after: &TurnPosition) -> Result<Vec<FinishedTurn>> {
         Ok(self
             .turn_rows(
                 "(json_extract(t.stored,'$.record.failure') IS NOT NULL OR json_extract(t.stored,'$.record.state')='completed')",
-                since_ms,
+                after,
                 256,
             )
             .await?
             .into_iter()
             .map(|row| FinishedTurn {
-                chat_id: row.chat_id,
+                position: row.position,
                 turn_id: row.record.id,
                 executable: row.program,
                 failure: row.record.failure,
-                finished_at_ms: row.record.updated_at_ms,
             })
             .collect())
+    }
+
+    pub async fn has_turns(&self, chat_id: &str) -> Result<bool> {
+        let id = chat_id.to_owned();
+        self.store
+            .call(move |connection, _| {
+                Ok(connection
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM harness_turns WHERE chat_id=?1) FROM harness_chats WHERE id=?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .await?
+            .ok_or_else(|| HarnessError::NotFound(chat_id.into()))
+    }
+
+    pub async fn is_open(&self, chat_id: &str, message_id: &str) -> Result<bool> {
+        let is_pending = load_pending(&self.store, chat_id)
+            .await?
+            .iter()
+            .any(|message| message.record.id == message_id);
+        let is_running = open_executions(&self.store, chat_id)
+            .await?
+            .iter()
+            .any(|turn| !turn.interactive && turn.record.id == message_id);
+        Ok(is_pending || is_running)
     }
 
     pub async fn tick(&self) -> Result<()> {
         let _guard = self.operations.lock().await;
         for chat in open_chats(&self.store).await? {
-            let mut executions = load_turns(&self.store, &chat.spec.id).await?;
-            executions.extend(load_takeovers(&self.store, &chat.spec.id).await?);
-            for mut turn in executions {
-                if turn.record.state.is_terminal() {
-                    continue;
-                }
+            for mut turn in open_executions(&self.store, &chat.spec.id).await? {
+                let saved = serde_json::to_string(&turn)?;
                 if let Err(error) = self.reconcile(&chat.spec.id, &mut turn).await {
                     turn.record.error = Some(error.to_string());
-                    turn.record.updated_at_ms = now_ms();
                     if matches!(
                         error,
                         HarnessError::Conflict(_)
@@ -1038,7 +1099,7 @@ impl ChatService {
                     {
                         turn.record.state = TurnState::Uncertain;
                     }
-                    save_turn(&self.store, &chat.spec.id, &turn).await?;
+                    save_changed(&self.store, &chat.spec.id, &mut turn, &saved).await?;
                 }
             }
             self.advance_queue(&chat.spec.id).await?;
@@ -1047,6 +1108,7 @@ impl ChatService {
     }
 
     async fn reconcile(&self, chat_id: &str, turn: &mut StoredTurn) -> Result<()> {
+        let saved = serde_json::to_string(&*turn)?;
         let request = &turn.session_request;
         let mut session = match self.sessions.status_matching(&request.id, request).await {
             Ok(record) => record,
@@ -1148,8 +1210,7 @@ impl ChatService {
             }
             turn.record.failure = Some(report.into_failure());
         }
-        turn.record.updated_at_ms = now_ms();
-        save_turn(&self.store, chat_id, turn).await
+        save_changed(&self.store, chat_id, turn, &saved).await
     }
 }
 
@@ -1202,13 +1263,6 @@ async fn all_chats(store: &StateStore) -> Result<Vec<StoredChat>> {
         })
         .await?)
 }
-const OPEN_EXECUTION_INDEXES: &str = "
-CREATE INDEX IF NOT EXISTS harness_open_turns_v1 ON harness_turns(chat_id)
-    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
-CREATE INDEX IF NOT EXISTS harness_open_takeovers_v1 ON harness_takeovers(chat_id)
-    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
-";
-
 async fn open_chats(store: &StateStore) -> Result<Vec<StoredChat>> {
     Ok(store
         .call(|connection, _| {
@@ -1284,6 +1338,47 @@ async fn load_executions(
                 .collect()
         })
         .await?)
+}
+async fn open_executions(store: &StateStore, id: &str) -> Result<Vec<StoredTurn>> {
+    let id = id.to_owned();
+    Ok(store
+        .call(move |connection, _| {
+            let mut stmt = connection.prepare(
+                "SELECT stored,0,ordinal FROM harness_turns
+                 WHERE chat_id=?1 AND json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
+                 UNION ALL SELECT stored,1,ordinal FROM harness_takeovers
+                 WHERE chat_id=?1 AND json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled')
+                 ORDER BY 2,3",
+            )?;
+            let values = stmt
+                .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            values
+                .into_iter()
+                .map(|(v, interactive)| {
+                    let execution: StoredTurn = serde_json::from_str(&v)?;
+                    if execution.interactive != interactive {
+                        return Err(crate::state::StateError::InvalidInput(
+                            "stored harness execution mode mismatch".into(),
+                        ));
+                    }
+                    Ok(execution)
+                })
+                .collect()
+        })
+        .await?)
+}
+async fn save_changed(
+    store: &StateStore,
+    chat_id: &str,
+    turn: &mut StoredTurn,
+    saved: &str,
+) -> Result<()> {
+    if serde_json::to_string(&*turn)? == saved {
+        return Ok(());
+    }
+    turn.record.updated_at_ms = now_ms();
+    save_turn(store, chat_id, turn).await
 }
 async fn save_turn(store: &StateStore, chat_id: &str, turn: &StoredTurn) -> Result<()> {
     let chat_id = chat_id.to_owned();

@@ -110,6 +110,7 @@ const USES: readonly Use[] = [
   { foreground: "--color-text", background: "--color-divider", over: "--wall-tile", minimum: TEXT },
   ...everySurface("--color-action", LARGE_TEXT_OR_MARK),
   ...everySurface("--color-focus", LARGE_TEXT_OR_MARK),
+  { foreground: "--color-focus", background: "--color-tint", over: "--wall-tile", minimum: LARGE_TEXT_OR_MARK },
   ...everySurface("--color-edge", LARGE_TEXT_OR_MARK),
 ];
 
@@ -134,9 +135,9 @@ test("the contrast math gives the WCAG ratios of known pairs", () => {
   assert.deepEqual(over(mix(black, 0.5, TRANSPARENT), white), { red: 0.5, green: 0.5, blue: 0.5, alpha: 1 });
 });
 
-test("a gradient surface is checked at each of its stops", () => {
-  assert.equal(colorsOf("--wall-tile", "night").length, 2);
-  assert.equal(colorsOf("--wall-tile", "light").length, 1);
+test("a tile's surface is never a flat fill, and each stop of its gradient is checked", () => {
+  assert.equal(colorsOf("--wall-tile", "night").length, 3);
+  assert.equal(colorsOf("--wall-tile", "light").length, 3);
 });
 
 for (const theme of ["night", "light"] as const) {

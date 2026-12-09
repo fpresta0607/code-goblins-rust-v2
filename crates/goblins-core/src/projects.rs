@@ -3,7 +3,7 @@
 
 use crate::{
     controller::private_dir,
-    state::{StateError, StateStore, now_ms},
+    state::{Schema, StateError, StateStore, now_ms},
     workspace::{self, Repo},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -17,6 +17,20 @@ use std::{
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "projects",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS projects_v1(id TEXT PRIMARY KEY, name TEXT NOT NULL, cwd TEXT NOT NULL UNIQUE, created_at_ms INTEGER NOT NULL);
+              CREATE TABLE IF NOT EXISTS project_archives_v1(project_id TEXT PRIMARY KEY REFERENCES projects_v1(id),reason TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS context_entries_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(project_id,id));
+              CREATE VIRTUAL TABLE IF NOT EXISTS context_search_v1 USING fts5(title,body,content='context_entries_v1',content_rowid='rowid');
+              CREATE TRIGGER IF NOT EXISTS context_ai_v1 AFTER INSERT ON context_entries_v1 BEGIN INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
+              CREATE TRIGGER IF NOT EXISTS context_ad_v1 AFTER DELETE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); END;
+              CREATE TRIGGER IF NOT EXISTS context_au_v1 AFTER UPDATE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
+              CREATE TABLE IF NOT EXISTS managed_worktrees_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));",
+    ],
+};
 
 const MAX_TEXT: usize = 512 * 1024;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
@@ -155,18 +169,6 @@ pub struct ProjectService {
 impl ProjectService {
     pub async fn open(store: StateStore, state_dir: PathBuf) -> Result<Arc<Self>> {
         private_dir(&state_dir.join("worktrees"))?;
-        store.call(|db,_| {
-            db.execute_batch("CREATE TABLE IF NOT EXISTS projects_v1(id TEXT PRIMARY KEY, name TEXT NOT NULL, cwd TEXT NOT NULL UNIQUE, created_at_ms INTEGER NOT NULL);
-              CREATE TABLE IF NOT EXISTS project_archives_v1(project_id TEXT PRIMARY KEY REFERENCES projects_v1(id),reason TEXT NOT NULL);
-              CREATE TABLE IF NOT EXISTS context_entries_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(project_id,id));
-              CREATE VIRTUAL TABLE IF NOT EXISTS context_search_v1 USING fts5(title,body,content='context_entries_v1',content_rowid='rowid');
-              CREATE TRIGGER IF NOT EXISTS context_ai_v1 AFTER INSERT ON context_entries_v1 BEGIN INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
-              CREATE TRIGGER IF NOT EXISTS context_ad_v1 AFTER DELETE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); END;
-              CREATE TRIGGER IF NOT EXISTS context_au_v1 AFTER UPDATE ON context_entries_v1 BEGIN INSERT INTO context_search_v1(context_search_v1,rowid,title,body) VALUES('delete',old.rowid,old.title,old.body); INSERT INTO context_search_v1(rowid,title,body) VALUES(new.rowid,new.title,new.body); END;
-              CREATE TABLE IF NOT EXISTS managed_worktrees_v1(project_id TEXT NOT NULL REFERENCES projects_v1(id),id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));")?;
-            Ok(())
-        }).await?;
-        crate::repository_index::initialize(&store).await?;
         Ok(Arc::new(Self {
             store,
             state_dir,

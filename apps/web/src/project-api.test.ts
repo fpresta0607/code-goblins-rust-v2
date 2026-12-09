@@ -63,7 +63,7 @@ test("a picture arrives with its size once its bytes match the engine's digest",
   const digest = createHash("sha256").update(PNG).digest("hex");
   await withResponses([{ body: null, raw: PNG, headers: pictureHeaders(digest) }], async (calls) => {
     const picture = await client.picture("atlas", "docs/logo.png");
-    assert.deepEqual({ width: picture.width, height: picture.height, size: picture.blob.size }, { width: 1, height: 1, size: PNG.byteLength });
+    assert.deepEqual({ width: picture.width, height: picture.height, size: picture.blob.size, sha256: picture.sha256 }, { width: 1, height: 1, size: PNG.byteLength, sha256: digest });
     assert.equal(calls[0].path, "/v2/projects/atlas/image?path=docs%2Flogo.png");
   });
 });

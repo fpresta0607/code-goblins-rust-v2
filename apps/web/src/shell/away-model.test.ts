@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { AwayReport, AwayStatus } from "../settings-api.ts";
+import type { AwayMerge, AwayReport, AwayStatus } from "../settings-api.ts";
 import type { ComposerMode } from "../ui/composer-mode.ts";
-import { awayMode, awayNotice, formatStretch, isSilencing, persistSeenReport, readSeenReport, reportView, SEEN_REPORT_KEY, shownReportId, switchPress, type AwayNotice, type ReportNames } from "./away-model.ts";
+import { awayMode, awayNotice, formatStretch, isSilencing, persistSeenReport, readSeenReport, reportView, SEEN_REPORT_KEY, shownReportId, switchPress, MESSAGE_LIMIT, type AwayNotice, type ReportNames } from "./away-model.ts";
 
 const status = (state: AwayStatus["switch"]["state"], lastReport: string | null = null): AwayStatus => ({ switch: { state }, last_report: lastReport });
 
@@ -106,15 +106,15 @@ const REPORT: AwayReport = {
   ending: { ended_at_ms: 3 * 3_600_000 + 12 * 60_000 },
   is_reset: false,
   finished: [
-    { task_id: "login-fix", title: "Login timeout fix", project_id: "atlas", state: "ready" },
-    { task_id: "old-export", title: "Old export", project_id: "studio", state: "cancelled" },
+    { task_id: "login-fix", title: "Login timeout fix", project_id: "atlas", state: "ready", merge: "merged", goblin: "Pip" },
+    { task_id: "old-export", title: "Old export", project_id: "studio", state: "cancelled", merge: null, goblin: null },
   ],
   decided_for_owner: [decision(4, "choice", "v2", null), decision(6, "proposal", "approve", null, "Hold the plan until Monday")],
   decided_for_goblins: [decision(5, "goblin_question", "v1", "login-fix", null), decision(7, "goblin_question", "v1", "gone")],
   done_through_owner_api: [
-    { kind: "answered_question", project_id: "atlas" },
-    { kind: "resolved_proposal", decision: "declined" },
-    { kind: "delivery", operation: "merge", project_id: "atlas" },
+    { at_ms: 1, kind: "answered_question", project_id: "atlas" },
+    { at_ms: 2, kind: "resolved_proposal", decision: "declined" },
+    { at_ms: 3, kind: "delivery", operation: "merge", project_id: "atlas" },
   ],
   needs_owner: [
     { kind: "question", project_id: "atlas", question_id: "q-3", prompt: "\nWhich release first?\n\nMore detail." },
@@ -124,7 +124,7 @@ const REPORT: AwayReport = {
     { kind: "permission", chat_id: "pip-chat", request_id: "r-1", title: "cargo test" },
     { kind: "connector_approval", project_id: "atlas", server_id: "github", operation_id: "o-1", tool: "create_issue" },
   ],
-  under_way: [{ task_id: "docs", title: "Docs update", project_id: "unlisted", state: "needs_attention" }],
+  under_way: [{ task_id: "docs", title: "Docs update", project_id: "unlisted", state: "needs_attention", merge: null, goblin: null }],
   notes: [],
 };
 
@@ -140,6 +140,11 @@ const NAMES: ReportNames = {
 
 test("the report keeps how long Away lasted", () => {
   assert.equal(reportView(REPORT, NAMES).duration, "3h 12m");
+});
+
+test("the report counts the shows Away held back, and says nothing of them when the engine does not", () => {
+  assert.equal(reportView({ ...REPORT, shows_withheld: 4 }, NAMES).heldShows, 4);
+  assert.equal(reportView(REPORT, NAMES).heldShows, null);
 });
 
 test("each decision wears the CEO's portrait, says what was chosen and for whom, and carries what was weighed", () => {
@@ -172,7 +177,7 @@ test("what finished and what is under way name the goblin that did it, and what 
   assert.deepEqual(
     view.finished.map((line) => [line.icon, line.title, line.detail, line.goblin]),
     [
-      ["check", "Login timeout fix", "Pip, Atlas, done", PIP],
+      ["merge", "Login timeout fix", "Pip, Atlas, merged", PIP],
       ["close", "Old export", "Studio, cancelled", null],
     ],
   );
@@ -206,16 +211,83 @@ test("everything still waiting for the owner names itself, why, and the goblin o
   );
 });
 
-test("a reset or a section the engine could not read is said plainly, and a quiet stretch has nothing waiting", () => {
-  const quiet = reportView({ ...REPORT, needs_owner: [], is_reset: true, notes: ["finished work could not be read: disk full"] }, NAMES);
+test("a reset is said as a problem and each note the engine adds is one calm line, and a quiet stretch has nothing waiting", () => {
+  const notes = ["finished work could not be read: disk full", "1 more of what was done through the owner's API in this stretch is not listed, past the first 500"];
+  const quiet = reportView({ ...REPORT, needs_owner: [], is_reset: true, notes }, NAMES);
   assert.deepEqual(quiet.needsYou, []);
   assert.deepEqual(
     quiet.problems.map((fact) => [fact.icon, fact.text, fact.tone]),
     [
       ["warning", "Saved when Away was reset", "danger"],
-      ["warning", "finished work could not be read: disk full", "danger"],
+      ["alert", notes[0], undefined],
+      ["alert", notes[1], undefined],
     ],
   );
   assert.deepEqual(reportView(REPORT, NAMES).problems, []);
 });
+
+const MERGE_CASES: readonly (readonly [AwayMerge | null, string, string])[] = [
+  ["merged", "merge", "Pip, Atlas, merged"],
+  ["pending", "merge", "Pip, Atlas, merge started, not merged yet"],
+  ["requested", "merge", "Pip, Atlas, merge started, not merged yet"],
+  ["uncertain", "warning", "Pip, Atlas, merge could not be confirmed"],
+  ["head_changed", "warning", "Pip, Atlas, the branch changed after it was checked"],
+  [null, "check", "Pip, Atlas, done"],
+];
+
+for (const [merge, icon, detail] of MERGE_CASES) {
+  test(`a finished quest whose merge is ${merge ?? "not reported"} says so in the owner's words`, () => {
+    const [line] = reportView({ ...REPORT, finished: [{ ...REPORT.finished[0], merge }] }, NAMES).finished;
+    assert.deepEqual([line.icon, line.detail], [icon, detail]);
+  });
+}
+
+test("a goblin is shown only where the engine names one, with the portrait of its quest's role", () => {
+  const view = reportView(
+    {
+      ...REPORT,
+      finished: [{ ...REPORT.finished[0], goblin: "Rollo" }, { ...REPORT.finished[0], task_id: "unknown-quest", goblin: "Wren" }, { ...REPORT.finished[0], goblin: null }],
+      under_way: [{ ...REPORT.under_way[0], task_id: "login-fix", goblin: "Pip" }],
+    },
+    NAMES,
+  );
+  assert.deepEqual(
+    view.finished.map((line) => line.goblin),
+    [{ persona: "builder", name: "Rollo" }, { persona: "general", name: "Wren" }, null],
+  );
+  assert.deepEqual(view.underWay.map((line) => [line.detail, line.goblin]), [["Pip, unlisted, needs attention", PIP]]);
+});
+
+test("every act done in the owner's name reads in plain words with the goblin it concerns, and an unknown one is one honest line", () => {
+  const long = "Ship it once the checks pass. ".repeat(20);
+  const view = reportView(
+    {
+      ...REPORT,
+      done_through_owner_api: [
+        { at_ms: 1, kind: "answered_permission", chat_id: "moss-chat", option_index: 0 },
+        { at_ms: 2, kind: "answered_permission", chat_id: "gone-chat", option_index: null },
+        { at_ms: 3, kind: "decided_connector_call", project_id: "atlas", server_id: "github", approved: true },
+        { at_ms: 4, kind: "decided_connector_call", project_id: "atlas", server_id: "github", approved: false },
+        { at_ms: 5, kind: "message_to_ceo", chat_id: "ceo-chat", text: "yes" },
+        { at_ms: 6, kind: "message_to_ceo", chat_id: "ceo-chat", text: long },
+        { at_ms: 7, kind: "message_to_ceo", chat_id: "ceo-chat", text: "**Merge**\n<b>now</b>" },
+        { kind: "unknown" },
+      ],
+    },
+    { ...NAMES, goblinForChat: (chatId) => (chatId === "moss-chat" ? MOSS : chatId === "ceo-chat" ? CEO : null) },
+  );
+  assert.deepEqual(
+    view.acts.map((line) => [line.icon, line.title, line.detail, line.goblin]),
+    [
+      ["shield", "Answered a permission request", "Moss, in your name", MOSS],
+      ["shield", "Answered a permission request", "in your name", null],
+      ["plug", "Approved a connector call", "Github, Atlas, in your name", null],
+      ["plug", "Declined a connector call", "Github, Atlas, in your name", null],
+      ["comment", "Message to the CEO", "yes", CEO],
+      ["comment", "Message to the CEO", view.acts[5].detail, CEO],
+      ["comment", "Message to the CEO", "**Merge** <b>now</b>", CEO],
+      ["question", "An action this screen does not know", "in your name", null],
+    ],
+  );
+  assert.ok(view.acts[5].detail.length <= MESSAGE_LIMIT + 1 && view.acts[5].detail.endsWith("\u2026"), "a long message is bounded");});
 

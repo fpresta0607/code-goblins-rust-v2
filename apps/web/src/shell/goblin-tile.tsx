@@ -1,5 +1,7 @@
+import { useMemo } from "react";
 import { projectOfChat } from "../chat-session";
 import { chatContext } from "../chat-usage";
+import type { DictationPane } from "../dictation";
 import { Icon } from "../Icon";
 import { Composer } from "../ui/composer";
 import { Goblin } from "../ui/goblin";
@@ -10,20 +12,27 @@ import { useMentionFiles } from "../use-mention-files";
 import { useSlashMenu } from "../use-slash-menu";
 import { CrewDetail } from "./crew-detail";
 import { memberForChat, mentionGoblins, nameOrRole } from "./crew-model";
+import { DictationLine } from "./dictation-line";
 import { QueuedRow } from "./queued-row";
 import { SessionStream } from "./session-stream";
 import { useShell } from "./shell-context";
+import { goblinShows } from "./shows-model";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
+import { useComposerDictation } from "./use-composer-dictation";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
 export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string }) {
-  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, away, openUsage } = useShell();
+  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, away, openUsage, dictation, shows } = useShell();
   const chat = chats.find((candidate) => candidate.id === chatId);
   const member = memberForChat(chatId, crewSources);
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
-  const mention = { ...useMentionFiles(token, projectOfChat(chat, projects), session.draft), goblins: mentionGoblins(crew) };
+  const projectId = projectOfChat(chat, projects);
+  const mention = { ...useMentionFiles(token, projectId, session.draft), goblins: mentionGoblins(crew) };
+  const pane = useMemo<DictationPane>(() => ({ kind: "tile", tileId }), [tileId]);
+  const voice = useComposerDictation(dictation, { key: chat?.id, pane, projectId, draft: session.draft, setDraft: session.setDraft });
+  const ownShows = useMemo(() => goblinShows(shows, chatId), [shows, chatId]);
 
   if (!chat || !member) {
     return (
@@ -51,7 +60,8 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
         <div className="flex-none">
           {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} className="px-4 pb-2" />}
           {failure && <StatusLine tone="danger" text={failure} className="px-4 pb-2" />}
-          <div className={isPhone ? "dock-safe px-3" : "px-4 pb-4"}>
+          <DictationLine voice={voice} className="px-4 pb-2" />
+          <div className={isPhone ? "dock-safe px-3" : "composer-dock"}>
             <Composer
               variant="dock"
               mode={away.mode}
@@ -66,6 +76,8 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
               onSend={session.send}
               onSendNow={session.canSendNow ? session.sendNow : undefined}
               onStop={onStop}
+              onDictate={voice.onDictate}
+              dictationPhase={voice.phase}
             />
           </div>
         </div>
@@ -75,6 +87,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
         isDense
         chat={chat}
         emptyText="Nothing yet"
+        shows={ownShows}
         onPickChoice={(option) => session.setDraft(session.draft ? `${session.draft}\n${option}` : option)}
         trailing={session.queued.map((message) => (
           <QueuedRow

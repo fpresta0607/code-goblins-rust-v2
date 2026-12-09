@@ -514,31 +514,6 @@ async fn cancelling_running_child_stops_that_session_without_starting_dependents
 }
 
 #[tokio::test]
-async fn unsupported_workflow_schema_is_rejected_without_reinterpreting_records() {
-    let fixture = Fixture::new();
-    let (sessions, workflows) = fixture.open().await;
-    drop(workflows);
-    drop(sessions);
-    let connection = rusqlite::Connection::open(fixture.state_dir.join("state.sqlite3")).unwrap();
-    connection
-        .execute("UPDATE workflow_schema SET version=999", [])
-        .unwrap();
-    drop(connection);
-    let sessions = SessionService::open(
-        &fixture.state_dir,
-        &fixture.executable,
-        "workflow-test",
-        ResourcePolicy::default(),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        WorkflowService::open(sessions).await,
-        Err(WorkflowError::State(_))
-    ));
-}
-
-#[tokio::test]
 async fn an_exposed_child_id_cannot_substitute_another_command_or_receive_its_cancellation() {
     let fixture = Fixture::new();
     let (sessions, workflows) = fixture.open().await;

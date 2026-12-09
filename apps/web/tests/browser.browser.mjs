@@ -209,6 +209,9 @@ try {
   await expect.poll(() => sent("key").some((message) => message.key === "k" && message.modifiers === 2)).toBe(true);
   await expect(canvas, "Tab is the page's while the owner drives").toBeFocused();
   await expect(page.getByRole("region", { name: "New tile", exact: true }), "the app's own keys go to the page while the owner drives").toHaveCount(0);
+  await page.keyboard.press("Control+Shift+Space");
+  await expect.poll(() => sent("key").some((message) => message.code === "Space" && message.action === "down"), { message: "the dictation keys go to the page while the owner drives" }).toBe(true);
+  await expect(page.locator("[data-feature='dictation']")).toHaveCount(0);
   assert.ok(inputs().every((message) => message.isOwner), "every input was sent after the grant");
 
   fixture.grantBrowser(lastSocket(), { refused: 2, tool: "browser_click" });

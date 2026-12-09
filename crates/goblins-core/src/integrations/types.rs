@@ -18,8 +18,6 @@ pub enum IntegrationError {
     Conflict,
     #[error("no eligible harness matches this request; inspect its routing decision")]
     NoEligibleHarness,
-    #[error("unsupported integration catalog schema {0}")]
-    UnsupportedSchema(i64),
     #[error(transparent)]
     State(#[from] StateError),
     #[error(transparent)]

@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
-import { awayStretch, createFixtureController, isUnservedRoute, origin, sampleAwayReport } from "./fixture-controller.mjs";
+import { awayStretch, createFixtureController, isUnservedRoute, longAwayReport, origin, sampleAwayReport } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const AWAY_FOR_MS = (3 * 60 + 12) * 60_000;
+const LONG_REPORT_ROWS = 500;
 
 const fixture = createFixtureController();
 const { requests, chats, question } = fixture;
@@ -204,13 +205,21 @@ try {
   await expect(report).toContainText("Away for 3h 12m");
   assert.deepEqual(
     (await report.locator("h3").allTextContents()).map((text) => text.trim()),
-    ["Needs you2", "Finished1", "Decided3", "Under way1", "Spent"],
+    ["Needs you2", "Finished2", "Decided7", "Under way1", "Spent"],
     "what needs the owner comes first, then what finished, what was decided, what is under way and what was spent",
   );
   const needs = report.getByRole("region", { name: /^Needs you/ });
-  await expect(needs.getByRole("listitem")).toHaveText([/Sign in to the registry\s*CEO, needs your sign-in/, /Login tests\s*Pip, Atlas, waiting to land/]);
-  await expect(needs.getByRole("listitem").nth(1).locator("img")).toHaveCount(1);
-  await expect(report.getByRole("region", { name: /^Finished/ }).getByRole("listitem")).toHaveText([/Login tests\s*Pip, Atlas, done/]);
+  await expect(needs.getByRole("listitem")).toHaveText([/Sign in to the registry\s*CEO, needs your sign-in/, /Export speed\s*Atlas, waiting to land/]);
+  await expect(needs.getByRole("listitem").nth(1).locator("img")).toHaveCount(0);
+  const finished = report.getByRole("region", { name: /^Finished/ }).getByRole("listitem");
+  await expect(finished).toHaveText([/Login tests\s*Pip, Atlas, merged/, /Export speed\s*Atlas, the branch changed after it was checked/]);
+  await expect(finished.first().locator("img")).toHaveCount(1);
+  await expect(finished.nth(1).locator("img")).toHaveCount(0);
+  await expect(report.getByRole("region", { name: /^Under way/ }).getByRole("listitem")).toHaveText([/Docs update\s*Wren, Studio, implementing/]);
+  const decided = report.getByRole("region", { name: /^Decided/ });
+  for (const line of [/Merge started\s*Atlas, in your name/, /Answered a permission request\s*Pip, in your name/, /Approved a connector call\s*Github, Atlas, in your name/, /Message to the CEO\s*Ship it once the checks pass\./, /An action this screen does not know/]) {
+    await expect(decided.getByRole("listitem").filter({ hasText: line })).toHaveCount(1);
+  }
   await expect(needs.getByRole("listitem").first().locator("img")).toHaveCount(1);
   await expect(needs.getByRole("button", { name: /^Command Center/ })).toHaveCount(1);
   await expect(report.getByRole("region", { name: /^Spent/ })).toContainText("Not reported");
@@ -300,9 +309,30 @@ try {
   await page.keyboard.press("Escape");
   await expect(report).toHaveCount(0);
 
+  const long = longAwayReport(LONG_REPORT_ROWS);
+  long.done_through_owner_api[0] = { at_ms: Date.now(), kind: "message_to_ceo", chat_id: "ceo-chat", turn_id: "owner-9", text: "**Ship** it <b>now</b>\n<script>alert(1)</script>" };
+  fixture.away.nextReport = long;
+  await awayRow("Away").click();
+  await expect(awayRow("Away")).toHaveAttribute("aria-pressed", "true");
+  await awayRow("Away").click();
+  await report.waitFor();
+  await expect(report.getByRole("region", { name: /^Decided/ }).getByRole("listitem")).toHaveCount(2 * LONG_REPORT_ROWS);
+  for (const note of long.notes) await expect(report.getByText(note, { exact: true })).toBeVisible();
+  await expect(report.getByText("**Ship** it <b>now</b> <script>alert(1)</script>", { exact: true })).toBeVisible();
+  assert.equal(await report.locator("b, script").count(), 0, "a message to the CEO is shown as its own words, never as markup");
+  const body = report.locator(".overflow-y-auto");
+  assert.ok(await body.evaluate((scroller) => scroller.scrollHeight > 4 * scroller.clientHeight), "several hundred rows scroll inside the panel");
+  await body.evaluate((scroller) => scroller.scrollTo({ top: scroller.scrollHeight }));
+  await expect(report.getByRole("region", { name: /^Spent/ })).toBeInViewport();
+  await expect(report.getByRole("heading", { name: "Welcome back", exact: true })).toBeInViewport();
+  await body.evaluate((scroller) => scroller.scrollTo({ top: 0 }));
+  await review("away-report-long", report);
+  await page.keyboard.press("Escape");
+  await expect(report).toHaveCount(0);
+
   assert.deepEqual(errors, []);
   console.log(
-    "Away browser check passed against the fixture controller: the engine's switch read and flipped once from Shift Tab and the sidebar, nothing raised while Away is on, the report saved before off with nothing offered, a refused switch sent once and told in plain words, an unreadable switch shown as an error with its reset, the return report as one centered panel with focus kept in it, what needs you first with one way to it, a decision changed once, the last report opened again from the launcher, both themes at desktop and phone width.",
+    "Away browser check passed against the fixture controller: the engine's switch read and flipped once from Shift Tab and the sidebar, nothing raised while Away is on, the report saved before off with nothing offered, a refused switch sent once and told in plain words, an unreadable switch shown as an error with its reset, the return report as one centered panel with focus kept in it, what needs you first with one way to it, a decision changed once, every act and merge the engine reports in plain words, an unknown act as one line, the engine's notes, a thousand rows scrolling inside the panel, the last report opened again from the launcher, both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {

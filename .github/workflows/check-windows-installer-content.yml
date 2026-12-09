@@ -204,6 +204,8 @@ jobs:
             $columns = @(foreach ($index in 1..$count) {
               [pscustomobject]@{ Name = Get-ComProperty $names 'StringData' @($index); Type = Get-ComProperty $types 'StringData' @($index) }
             })
+            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($names)
+            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($types)
             $rows = [Collections.Generic.List[object]]::new()
             while ($null -ne ($record = Invoke-ComMethod $view 'Fetch' @())) {
               $values = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
@@ -212,8 +214,10 @@ jobs:
                 $values[$column.Name] = if ($column.Type -match '\A[vV]') { $null } else { Get-ComProperty $record 'StringData' @($index) }
               }
               $rows.Add($values)
+              [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($record)
             }
             [void](Invoke-ComMethod $view 'Close' @())
+            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
             [pscustomobject]@{ Columns = $columns; Rows = $rows }
           }
           function Get-LongName([string]$value) { ($value -split '\|')[-1] }
