@@ -334,7 +334,7 @@ impl Display {
             "the display sent a picture of the wrong size"
         );
         let mut colors = Vec::with_capacity(pixels * 3);
-        for pixel in image.data.chunks_exact(4) {
+        for pixel in image.data.as_chunks::<4>().0 {
             colors.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
         }
         let picture = png(u32::from(width), u32::from(height), &colors)?;
