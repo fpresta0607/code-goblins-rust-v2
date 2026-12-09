@@ -63,6 +63,9 @@ ENTITLEMENTS_READ_BACK = (
     "codesign --display --entitlements - --xml \"$1\" 2>/dev/null | python3 -I -c 'import json, plistlib, sys; "
     "data = sys.stdin.buffer.read(); signed = plistlib.loads(data) if data.strip() else {}; "
     "sys.exit(plistlib.dumps(signed) != plistlib.dumps(json.loads(sys.argv[1])))' \"$2\"")
+HEREDOC_START = re.compile(r"""(?<!<)<<-?[ \t]*(["']?)([A-Za-z_]\w*)\1""")
+QUOTED_SHELL_TEXT = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'")
+ENTITLEMENTS_FUNCTION_START = re.compile(r"^ *(?:function +)?entitled *(?:\( *\))? *\{", re.M)
 ENTITLEMENTS_READ_BACK_FUNCTION = re.compile(rf"^ *entitled\(\) \{{\n *{re.escape(ENTITLEMENTS_READ_BACK)}\n *\}}$", re.M)
 RELEASE_WORKFLOWS =(RELEASE_WORKFLOW, ".github/workflows/sign-windows-file.yml",
                      ".github/workflows/check-windows-installer-content.yml")
@@ -361,6 +364,27 @@ def failing_unless(call: str) -> re.Pattern:
     return re.compile(rf"^ *if ! {re.escape(call)}; then\n(?: *echo [^\n]*\n)? *exit 1\n *fi$", re.M)
 
 
+def unreachable_reasons(step: str, start: int, end: int, allowed_condition: str | None = None) -> list[str]:
+    reasons = []
+    condition = step_field(step, "if")
+    if condition is not None and condition != allowed_condition:
+        reasons.append(f"runs only if {condition}")
+    if "continue-on-error" in step:
+        reasons.append("continues on error")
+    if re.search(r"\bexit 0\b|^ *exit *$", step[:start], re.M):
+        reasons.append("comes after an exit 0")
+    opened = {match.group(2) for match in HEREDOC_START.finditer(step[:start])}
+    depth = 0
+    for line in step[end:].splitlines():
+        if line.strip() in opened:
+            return reasons + ["sits inside a heredoc that ends after it"]
+        for word in re.findall(r"\b(?:if|fi)\b", QUOTED_SHELL_TEXT.sub("", line)):
+            depth += 1 if word == "if" else -1
+            if depth < 0:
+                return reasons + ["sits inside a block whose fi comes after it"]
+    return reasons
+
+
 def privileged_repository_code(workflow: str) -> list[str]:
     problems = []
     for job, body in WORKFLOW_JOB.findall(workflow.partition("\njobs:\n")[2] + "\n"):
@@ -411,9 +435,13 @@ def mac_release_problems(workflow: str) -> list[str]:
             if f"needs.{MAC_SIGNING_JOB}.outputs." in head:
                 problems.append(f"{job}: reads the outputs of {MAC_SIGNING_JOB} outside its steps")
             first = without_comments(steps[0]) if steps else ""
-            if not (MAC_DECISION_CHECK.search(first) and all(holds_line(first, binding) for binding in MAC_DECISION_BINDINGS)
+            check = MAC_DECISION_CHECK.search(first)
+            if not (check and all(holds_line(first, binding) for binding in MAC_DECISION_BINDINGS)
                     and (holds_line(first, MAC_DECISION_PRERELEASE) or holds_line(without_comments(head), MAC_DECISION_PRERELEASE))):
                 problems.append(f"{job}: needs {MAC_SIGNING_JOB} and does not check the Mac decision in its first step")
+            else:
+                problems += [f"{job}: the Mac decision check in its first step {reason}"
+                             for reason in unreachable_reasons(first, check.start(), check.end())]
     return problems
 
 
@@ -500,9 +528,18 @@ def mac_microphone_problems(texts: dict[str, str]) -> list[str]:
         **{call: failing_unless(call)
            for call in (f"entitled \"$app\" '{json.dumps(PINNED_MAC_ENTITLEMENTS)}'", "entitled \"$engine\" '{}'")},
     }
+    found = {text: form.search(step) for text, form in read_backs.items()}
     problems += [f"{RELEASE_WORKFLOW}: the signing step does not read back exactly the pinned entitlements from the app "
                  f"and none from the engine, as live code that fails the step; it lacks: {text}"
-                 for text, form in read_backs.items() if not form.search(step)]
+                 for text, match in found.items() if match is None]
+    definitions = len(ENTITLEMENTS_FUNCTION_START.findall(step))
+    if definitions > 1:
+        problems.append(f"{RELEASE_WORKFLOW}: the signing step defines entitled {definitions} times, so the read-back it "
+                        "calls may not be the one the rule checks")
+    if all(found.values()):
+        problems += [f"{RELEASE_WORKFLOW}: the entitlement read-back {reason}"
+                     for reason in unreachable_reasons(step, min(match.start() for match in found.values()),
+                                                       max(match.end() for match in found.values()), MAC_SIGNED)]
     return problems
 
 
@@ -530,8 +567,8 @@ MAC_DECISION_RUN = (
 )
 
 
-def mac_decision_step(run_lines, bindings=MAC_DECISION_BINDINGS):
-    return ("      - name: Check the Mac decision\n        env:\n"
+def mac_decision_step(run_lines, bindings=MAC_DECISION_BINDINGS, keys=""):
+    return ("      - name: Check the Mac decision\n" + keys + "        env:\n"
             + "".join(f"          {binding}\n" for binding in bindings)
             + "        run: |\n" + "".join(f"          {line}\n" for line in run_lines))
 
@@ -765,6 +802,11 @@ class RepositoryRuleTests(unittest.TestCase):
             "a default branch that does not exit": (
                 mac_decision_step([line for line in MAC_DECISION_RUN if line.strip() != "exit 1"]), False),
             "the check behind a comment sign": (mac_decision_step([f"true # {line}" for line in MAC_DECISION_RUN]), False),
+            "a step that continues on error": (mac_decision_step(MAC_DECISION_RUN, keys="        continue-on-error: true\n"), False),
+            "a step condition": (mac_decision_step(MAC_DECISION_RUN, keys=f"        if: {MAC_INCLUDED}\n"), False),
+            "an exit 0 before the check": (mac_decision_step(["exit 0", *MAC_DECISION_RUN]), False),
+            "the check inside a heredoc": (mac_decision_step(["cat > /dev/null <<'SKIP'", *MAC_DECISION_RUN, "SKIP"]), False),
+            "the check inside if false": (mac_decision_step(["if false; then", *MAC_DECISION_RUN, "fi"]), False),
         }
         for label, (step, is_accepted) in cases.items():
             with self.subTest(label):
@@ -920,14 +962,15 @@ class RepositoryRuleTests(unittest.TestCase):
         function = ["entitled() {", f"  {ENTITLEMENTS_READ_BACK}", "}"]
 
         def workflow(entitlements=pinned, read_back_function=function, app_entitlements='--entitlements "$entitlements" ',
-                     app_read_back=refusing(app_call), engine_read_back=refusing(engine_call), packed=""):
+                     app_read_back=refusing(app_call), engine_read_back=refusing(engine_call), packed="", keys="",
+                     before=(), after=()):
             lines = ['entitlements="$(mktemp -d)/pinned-entitlements.plist"', "cat > \"$entitlements\" <<'EOF'",
-                     *entitlements.splitlines(), "EOF", *read_back_function,
+                     *entitlements.splitlines(), "EOF", *before, *read_back_function,
                      'codesign --force --options runtime --sign "$SIGNING_HASH" "$engine"',
                      f'codesign --force --options runtime {app_entitlements}--sign "$SIGNING_HASH" "$app"',
-                     *app_read_back, *engine_read_back]
+                     *app_read_back, *engine_read_back, *after]
             return ("on: push\njobs:\n  macos-build:\n    steps:\n      - run: tar -cf app.tar app" + packed + "\n"
-                    "  macos-sign:\n    steps:\n      - name: Sign\n        run: |\n"
+                    f"  macos-sign:\n    steps:\n      - name: Sign\n        if: {MAC_SIGNED}\n" + keys + "        run: |\n"
                     + "".join(f"          {line}\n" for line in lines))
 
         good = {
@@ -966,6 +1009,17 @@ class RepositoryRuleTests(unittest.TestCase):
             "the engine read-back behind a comment sign": (
                 {RELEASE_WORKFLOW: workflow(engine_read_back=[f"true # {line}" for line in refusing(engine_call)])},
                 [RELEASE_WORKFLOW]),
+            "a signing step that continues on error": (
+                {RELEASE_WORKFLOW: workflow(keys="        continue-on-error: true\n")}, [RELEASE_WORKFLOW]),
+            "another signing step condition": (
+                {RELEASE_WORKFLOW: workflow().replace(f"if: {MAC_SIGNED}", "if: always()")}, [RELEASE_WORKFLOW]),
+            "an exit 0 before the read-back": ({RELEASE_WORKFLOW: workflow(before=["exit 0"])}, [RELEASE_WORKFLOW]),
+            "the read-back inside a heredoc": (
+                {RELEASE_WORKFLOW: workflow(before=["cat > /dev/null <<'SKIP'"], after=["SKIP"])}, [RELEASE_WORKFLOW]),
+            "the read-back inside if false": (
+                {RELEASE_WORKFLOW: workflow(before=["if false; then"], after=["fi"])}, [RELEASE_WORKFLOW]),
+            "a second definition of entitled": (
+                {RELEASE_WORKFLOW: workflow(read_back_function=[*function, "entitled() {", "  true", "}"])}, [RELEASE_WORKFLOW]),
             "no hardened signing of the app": ({RELEASE_WORKFLOW: "on: push\njobs:\n"}, [RELEASE_WORKFLOW]),
         }
         for label, (broken, paths) in cases.items():
