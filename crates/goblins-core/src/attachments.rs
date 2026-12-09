@@ -7,7 +7,10 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 use tokio::sync::Mutex;
 
 pub(crate) const SCHEMA: Schema = Schema {
@@ -111,10 +114,39 @@ fn kind_of(bytes: &[u8]) -> Result<(AttachmentKind, Option<(u32, u32)>)> {
     Ok((AttachmentKind::File, None))
 }
 
+fn remove_unheld(root: &Path, held: &BTreeSet<(String, String)>) -> Result<()> {
+    for folder in std::fs::read_dir(root)? {
+        let folder = folder?;
+        if !folder.file_type()?.is_dir() {
+            continue;
+        }
+        let project_id = folder.file_name().to_string_lossy().into_owned();
+        for file in std::fs::read_dir(folder.path())? {
+            let file = file?;
+            let id = file.file_name().to_string_lossy().into_owned();
+            if !file.file_type()?.is_dir() && !held.contains(&(project_id.clone(), id)) {
+                std::fs::remove_file(file.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl AttachmentService {
-    pub fn open(store: StateStore, state_dir: &Path) -> Result<Self> {
+    pub async fn open(store: StateStore, state_dir: &Path) -> Result<Self> {
         let root = state_dir.join("attachments");
         private_dir(&root)?;
+        let held: BTreeSet<(String, String)> = store
+            .call(|db, _| {
+                let mut statement =
+                    db.prepare("SELECT DISTINCT project_id,id FROM chat_attachments_v1")?;
+                Ok(statement
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await?;
+        let swept = root.clone();
+        tokio::task::spawn_blocking(move || remove_unheld(&swept, &held)).await??;
         Ok(Self {
             store,
             root,
@@ -140,8 +172,8 @@ impl AttachmentService {
         ensure!(
             !name.trim().is_empty()
                 && name.len() <= MAX_NAME_BYTES
-                && !name.chars().any(char::is_control),
-            "an attachment's name is 1 to 255 bytes of text without control characters"
+                && !name.chars().any(crate::shows::is_hidden),
+            "an attachment's name is 1 to 255 bytes of text without control, bidirectional or zero-width characters"
         );
         ensure!(!bytes.is_empty(), "an attachment holds at least one byte");
         if bytes.len() > MAX_FILE_BYTES {
@@ -197,11 +229,15 @@ impl AttachmentService {
             )
             .into());
         }
-        let folder = self.root.join(project_id);
-        private_dir(&folder)?;
         let path = self.stored_path(project_id, &id);
         if !is_stored {
-            write_private(&path, bytes)?;
+            let (folder, written, content) =
+                (self.root.join(project_id), path.clone(), bytes.to_vec());
+            tokio::task::spawn_blocking(move || {
+                private_dir(&folder)?;
+                write_private(&written, &content)
+            })
+            .await??;
         }
         let attachment = Attachment {
             id,
@@ -240,7 +276,7 @@ impl AttachmentService {
             })
             .await;
         if inserted.is_err() && !is_stored {
-            let _ = std::fs::remove_file(&path);
+            let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(path)).await;
         }
         inserted?;
         Ok(attachment)
@@ -334,14 +370,22 @@ impl AttachmentService {
                 Ok(released)
             })
             .await?;
-        for (project_id, id) in released {
-            match std::fs::remove_file(self.stored_path(&project_id, &id)) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
+        let paths: Vec<PathBuf> = released
+            .iter()
+            .map(|(project_id, id)| self.stored_path(project_id, id))
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            for path in paths {
+                match std::fs::remove_file(path) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error);
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
+            Ok(())
+        })
+        .await??;
         Ok(())
     }
 }

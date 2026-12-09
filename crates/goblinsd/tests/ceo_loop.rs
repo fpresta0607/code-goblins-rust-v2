@@ -1666,7 +1666,10 @@ impl Fixture {
             .header("Origin", format!("http://{HOST}"))
             .header("Content-Type", "application/octet-stream");
         if let Some(name) = name {
-            request = request.header("X-Goblins-File-Name", name);
+            request = request.header(
+                "X-Goblins-File-Name",
+                axum::http::HeaderValue::from_bytes(name.as_bytes()).unwrap(),
+            );
         }
         if let Some(token) = token {
             request = request.header("X-Goblins-Token", token);
@@ -1851,6 +1854,47 @@ async fn test_upload_name_never_becomes_a_path() {
     }
     assert_eq!(long, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(unnamed, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_upload_name_refuses_bidirectional_and_zero_width_characters() {
+    let f = Fixture::new().await;
+
+    for (index, name) in [
+        "photo\u{202e}gnp.exe",
+        "pho\u{200b}to.png",
+        "a\u{2066}b\u{2069}.txt",
+        "\u{feff}notes.md",
+        "notes\u{200d}.md",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (status, refused) = f
+            .upload(&format!("upload-{index}"), name, b"inside\n".to_vec())
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}: {refused}");
+    }
+    assert!(!f.stored_attachment(&digest_of(b"inside\n")).exists());
+}
+
+#[tokio::test]
+async fn test_engine_start_removes_an_attachment_no_row_accounts_for() {
+    let f = Fixture::new().await;
+    let picture = png(3, 2, 0);
+    f.upload("upload-1", "diagram.png", picture.clone()).await;
+    let orphan = f.stored_attachment(&digest_of(b"left by a stop\n"));
+    fs::write(&orphan, b"left by a stop\n").unwrap();
+
+    let f = f.restart().await;
+
+    assert!(!orphan.exists());
+    assert_eq!(
+        fs::read(f.stored_attachment(&digest_of(&picture))).unwrap(),
+        picture
+    );
+    assert_eq!(f.attachment(&digest_of(&picture)).await.0, StatusCode::OK);
 }
 
 #[tokio::test]

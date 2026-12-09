@@ -416,7 +416,8 @@ impl Application {
         let attachments = goblins_core::attachments::AttachmentService::open(
             sessions.store.clone(),
             &sessions.state_dir,
-        )?;
+        )
+        .await?;
         Ok(Arc::new(Self {
             projects,
             portfolio,
