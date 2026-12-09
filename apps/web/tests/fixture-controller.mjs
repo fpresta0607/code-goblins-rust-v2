@@ -25,6 +25,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/projects\/[^/]+\/history(\/|$)/,
   /^\/v2\/projects\/[^/]+\/permissions$/,
   /^\/v2\/projects\/[^/]+\/notes$/,
+  /^\/v2\/portfolio\/proposals\/[^/]+\/revise$/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
 const PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII=";
@@ -322,6 +323,7 @@ export function createFixtureController() {
     isScriptingTurns: false,
     proposals: [],
     proposalSpecs: new Map(),
+    isServingRevisions: false,
     plans: [],
     wake: { pending_id: null, is_enqueued: false, last_error: null },
     registry: [],
@@ -431,7 +433,20 @@ export function createFixtureController() {
           fixture.permissionChoice = body;
           value = {decision: body, provider_execution_confirmed: false};
         }
-        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 6 && method === "POST") {
+        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts[5] === "revise" && method === "POST" && fixture.isServingRevisions) {
+          const summary = fixture.proposals.find(p => p.id === parts[4]);
+          assert.ok(summary, "only a listed proposal can be sent back");
+          assert.deepEqual(Object.keys(body).sort(), ["notes", "operation_id", "revision"], "notes travel with the revision they were made on");
+          if (summary.state !== "pending" || body.revision !== summary.revision) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: "the proposal changed since it was shown" } });
+            return;
+          }
+          summary.state = "revising";
+          summary.resolved_at_ms = Date.now();
+          value = { proposal: { id: summary.id, state: summary.state, revision: summary.revision } };
+        }
+        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 6 && method === "POST" && !isUnservedRoute(url.href)) {
           const summary = fixture.proposals.find(p => p.id === parts[4]);
           assert.ok(summary, "only a listed proposal can be answered");
           assert.ok(["approve", "decline"].includes(parts[5]));

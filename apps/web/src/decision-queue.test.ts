@@ -81,6 +81,7 @@ const EXCLUDED: readonly { name: string; parts: Partial<DecisionSources> }[] = [
   { name: "a proposal whose plan was already submitted", parts: { proposals: [proposal("p")], submittedPlanIds: ["plan-p"] } },
   { name: "a proposal the owner approved", parts: { proposals: [proposal("p", { state: "approved", resolved_at_ms: NOW })] } },
   { name: "a proposal the owner declined", parts: { proposals: [proposal("p", { state: "declined", resolved_at_ms: NOW, note: "Two is enough" })] } },
+  { name: "a proposal the owner sent back with notes", parts: { proposals: [proposal("p", { state: "revising", resolved_at_ms: NOW, revision: 1 })] } },
 ];
 
 for (const { name, parts } of EXCLUDED) {
@@ -122,6 +123,15 @@ test("an answered plan stays where it was while its card is on screen, and nowhe
   assert.equal(commandCenterCards(queue, proposals, null, 0), queue);
   assert.equal(commandCenterCards(queue, proposals, "plan:unknown", 0), queue);
   assert.deepEqual(commandCenterCards([], proposals, "plan:p", 7).map((decision) => decision.id), ["plan:p"]);
+});
+
+test("a plan sent back with notes stays on screen like any other answer", () => {
+  const revising = proposal("p", { state: "revising", resolved_at_ms: NOW, revision: 2 });
+  assert.deepEqual(commandCenterCards([], [revising], "plan:p", 0), [{ kind: "plan", id: "plan:p", createdAtMs: revising.created_at_ms, proposal: revising }]);
+});
+
+test("a plan proposed again under its ID waits again", () => {
+  assert.deepEqual(ids({ proposals: [proposal("p", { revision: 2 })] }), ["plan:p"]);
 });
 
 test("a plan still waiting is in the queue once, never added again", () => {

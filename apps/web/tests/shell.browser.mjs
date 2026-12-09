@@ -517,11 +517,12 @@ try {
   await commandCenter.getByRole("heading", { name: "Checkout retry", exact: true }).waitFor();
   await commandCenter.getByText("The CEO proposes this plan", { exact: true }).waitFor();
   await commandCenter.getByText("1 of 2", { exact: true }).waitFor();
-  await expect(commandCenter.getByRole("button", { name: /^Retry failed charges/ })).toContainText("Atlas");
-  await expect(commandCenter.getByRole("button", { name: /^Show the retry banner/ })).toContainText("Studio");
+  await expect(commandCenter.getByText("Atlas", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByText("Studio", { exact: true })).toBeVisible();
   await expect(commandCenter.getByRole("button", { name: "Approve", exact: true })).toBeEnabled();
   await expect(commandCenter.getByRole("button", { name: "Decline", exact: true })).toBeEnabled();
-  await expect(commandCenter.getByRole("button", { name: "Send notes", exact: true })).toBeDisabled();
+  await expect(commandCenter.getByText("Notes are not reported yet", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByRole("button", { name: "Send notes", exact: true })).toHaveCount(0);
   await page.mouse.move(0, 0);
   await review("plan-card");
   await commandCenter.getByRole("button", { name: "Approve", exact: true }).click();
