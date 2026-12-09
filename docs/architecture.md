@@ -65,8 +65,9 @@ It is a row in `shows_v1`, never a turn, a prompt or a card, so nothing in it re
 A goblin makes one with the bridge tool `goblins_show`, and the engine, never the caller, fills in the goblin's generated name, the quest, the stage and the time from its own records.
 The tool refuses unknown fields and checks every field against the bounds of the web schema in `apps/web/src/shows-api.ts`, and a refusal reaches the goblin with its reason.
 A picture is PNG or JPEG by its content, at most 4 MiB, read from the caller's own worktree one path component at a time without following a symbolic link, and kept in `show_pictures_v1` by SHA-256 with its width and height, so a later edit to the file changes nothing.
-A widget is at most 24 KiB and is a diagram, bar, line or metrics widget of the goblin-ui schema, and a change is the engine's own diff of the named file against the last commit.
-Everything in a show is stored and served as plain text, and the same request ID from the same chat is the same show.
+A widget is at most 24 KiB and is a diagram, bar, line or metrics widget of the goblin-ui schema, and a change is the engine's own diff of the named file against the last commit, named by a relative path with no control characters.
+Everything in a show is stored and served as plain text, and the same request ID from the same chat and the same maker, the goblin, the engine or the CEO, is the same show, so a goblin cannot take an ID the engine or the CEO gives a show.
+A goblin makes at most sixty shows in an hour; the next is refused with that reason, and a repeat, an engine show or a presentation by the CEO does not count.
 The engine alone decides whether a show is placed in the CEO's chat, through `in_chat`, with one pure function over the show's kind, the quiet switch, Away and two limits kept as policy data in `shows::POLICY`.
 A picture, a pair, a diagram, an explanation and a route are placed, at most one per goblin in three minutes and eight in the chat in ten minutes; a chart, a change and a progress update stay on the goblin's square in the Crew tile and in its own tile.
 Nothing is placed while Away is on or its switch cannot be read, and each show held back that way is counted in that stretch's return report as `shows_withheld`; with the quiet switch on, nothing is placed and nothing is counted.

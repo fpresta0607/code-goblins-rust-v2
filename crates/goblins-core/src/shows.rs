@@ -16,6 +16,7 @@ pub(crate) const SCHEMA: Schema = Schema {
     migrations: &["CREATE TABLE IF NOT EXISTS shows_v1(
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             chat_id TEXT NOT NULL,
+            maker TEXT NOT NULL CHECK(maker IN ('goblin','engine','ceo')),
             request_id TEXT NOT NULL,
             request_digest TEXT NOT NULL,
             body TEXT NOT NULL CHECK(json_valid(body)),
@@ -23,7 +24,8 @@ pub(crate) const SCHEMA: Schema = Schema {
             withheld_in TEXT,
             presented_as INTEGER,
             created_at_ms INTEGER NOT NULL,
-            UNIQUE(chat_id,request_id));
+            UNIQUE(chat_id,maker,request_id));
+        CREATE INDEX IF NOT EXISTS shows_made_by_goblin_v1 ON shows_v1(chat_id,created_at_ms) WHERE maker='goblin';
         CREATE INDEX IF NOT EXISTS shows_in_chat_v1 ON shows_v1(created_at_ms) WHERE in_chat=1;
         CREATE INDEX IF NOT EXISTS shows_in_chat_by_goblin_v1 ON shows_v1(chat_id,created_at_ms) WHERE in_chat=1;
         CREATE INDEX IF NOT EXISTS shows_withheld_v1 ON shows_v1(withheld_in) WHERE withheld_in IS NOT NULL;
@@ -59,6 +61,7 @@ pub struct ShowPolicy {
     pub placed_kinds: [ShowKind; 5],
     pub per_goblin: Window,
     pub in_chat: Window,
+    pub made_by_goblin: Window,
     pub picture_bytes: usize,
     pub turn_pictures: usize,
     pub project_picture_bytes: i64,
@@ -83,6 +86,10 @@ pub const POLICY: ShowPolicy = ShowPolicy {
     in_chat: Window {
         shows: 8,
         within_ms: 10 * 60 * 1000,
+    },
+    made_by_goblin: Window {
+        shows: 60,
+        within_ms: 60 * 60 * 1000,
     },
     picture_bytes: 4 * 1024 * 1024,
     turn_pictures: 8,
@@ -350,6 +357,33 @@ struct NewShow {
     progress: Option<Progress>,
 }
 
+impl NewShow {
+    fn maker(&self) -> Maker {
+        if self.origin == Origin::Goblin {
+            Maker::Goblin
+        } else {
+            Maker::Engine
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Maker {
+    Goblin,
+    Engine,
+    Ceo,
+}
+
+impl Maker {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Goblin => "goblin",
+            Self::Engine => "engine",
+            Self::Ceo => "ceo",
+        }
+    }
+}
+
 struct Goblin {
     name: String,
     quest_id: Option<String>,
@@ -468,7 +502,7 @@ impl ShowsService {
         );
         if let Some(repeated) = self
             .store
-            .call(move |db, _| existing(db, &chat, &id, &digest))
+            .call(move |db, _| existing(db, &chat, Maker::Goblin, &id, &digest))
             .await?
         {
             return repeated.map_err(|reason| anyhow!(reason));
@@ -524,11 +558,13 @@ impl ShowsService {
     async fn change(&self, project_id: &str, path: &str) -> Result<ShowChange> {
         ensure!(
             units(path) <= MAX_CHANGE_PATH
+                && !path.trim().is_empty()
                 && !path.contains(['\\', ':'])
+                && !path.chars().any(char::is_control)
                 && path
                     .split('/')
                     .all(|part| !part.is_empty() && part != "." && part != ".."),
-            "a change names a file inside the worktree by a relative path with forward slashes"
+            "a change names a file inside the worktree by a relative path with forward slashes and no control characters"
         );
         let found = self
             .projects
@@ -671,8 +707,10 @@ fn present_show(
     }
     for picture in &body.pictures {
         let is_kept: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM show_pictures_v1 WHERE sha256=?1)",
-            [&picture.sha256],
+            "SELECT EXISTS(SELECT 1 FROM show_picture_uses_v1 u JOIN show_pictures_v1 p
+                ON p.sha256=u.sha256 AND p.project_id=u.project_id
+                WHERE u.show_seq=?1 AND u.sha256=?2)",
+            params![seq, picture.sha256],
             |row| row.get(0),
         )?;
         if !is_kept {
@@ -701,8 +739,14 @@ fn present_show(
     }
     body.line = line;
     tx.execute(
-        "INSERT INTO shows_v1(chat_id,request_id,request_digest,body,in_chat,created_at_ms) VALUES(?1,?2,?2,?3,1,?4)",
-        params![chat_id, format!("presented-{seq}"), serde_json::to_string(&body)?, now],
+        "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,in_chat,created_at_ms) VALUES(?1,?2,?3,?3,?4,1,?5)",
+        params![
+            chat_id,
+            Maker::Ceo.name(),
+            format!("presented-{seq}"),
+            serde_json::to_string(&body)?,
+            now
+        ],
     )?;
     let copy = tx.last_insert_rowid();
     tx.execute(
@@ -1109,13 +1153,14 @@ fn diff_lines(diff: &str) -> Result<(u64, u64, Vec<ChangeLine>)> {
 fn existing(
     db: &Connection,
     chat_id: &str,
+    maker: Maker,
     request_id: &str,
     digest: &str,
 ) -> StateResult<Option<std::result::Result<ShowReceipt, String>>> {
     let found: Option<(i64, String, bool)> = db
         .query_row(
-            "SELECT seq,request_digest,in_chat FROM shows_v1 WHERE chat_id=?1 AND request_id=?2",
-            params![chat_id, request_id],
+            "SELECT seq,request_digest,in_chat FROM shows_v1 WHERE chat_id=?1 AND maker=?2 AND request_id=?3",
+            params![chat_id, maker.name(), request_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
@@ -1261,7 +1306,14 @@ fn record(
     now: i64,
     new: NewShow,
 ) -> StateResult<std::result::Result<ShowReceipt, String>> {
-    if let Some(repeated) = existing(tx, &new.chat_id, &new.request_id, &new.request_digest)? {
+    let maker = new.maker();
+    if let Some(repeated) = existing(
+        tx,
+        &new.chat_id,
+        maker,
+        &new.request_id,
+        &new.request_digest,
+    )? {
         return Ok(repeated);
     }
     let Some(mut goblin) = goblin_of(tx, &new.chat_id)? else {
@@ -1269,6 +1321,21 @@ fn record(
             "only a goblin makes shows, and this chat has no goblin name".into(),
         ));
     };
+    if maker == Maker::Goblin {
+        let made: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM shows_v1 WHERE maker='goblin' AND chat_id=?1 AND created_at_ms>?2",
+            params![new.chat_id, now - POLICY.made_by_goblin.within_ms],
+            |row| row.get(0),
+        )?;
+        if made >= POLICY.made_by_goblin.shows {
+            return Ok(Err(format!(
+                "{} has made {} shows in the last {} minutes, the most one goblin makes; keep shows for what someone overseeing the work would want to see",
+                goblin.name,
+                POLICY.made_by_goblin.shows,
+                POLICY.made_by_goblin.within_ms / 60_000
+            )));
+        }
+    }
     let project_id = match (&goblin.project_id, new.pictures.is_empty()) {
         (Some(project_id), _) => project_id.clone(),
         (None, true) => String::new(),
@@ -1322,9 +1389,10 @@ fn record(
         progress: new.progress,
     };
     tx.execute(
-        "INSERT INTO shows_v1(chat_id,request_id,request_digest,body,in_chat,withheld_in,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,in_chat,withheld_in,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         params![
             new.chat_id,
+            maker.name(),
             new.request_id,
             new.request_digest,
             serde_json::to_string(&body)?,

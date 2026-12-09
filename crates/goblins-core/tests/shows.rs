@@ -531,6 +531,13 @@ async fn a_new_file_is_a_change_of_added_lines_and_an_unchanged_file_is_refused(
 async fn a_show_that_breaks_a_rule_is_refused_with_its_reason_and_nothing_is_kept() {
     let fixture = Fixture::new().await;
     fixture.write("one.png", &png(20, 20));
+    for hostile in [
+        "src/\u{1b}[2Jcleared.rs",
+        "notes\n.txt",
+        "src/\u{85}next.rs",
+    ] {
+        fixture.write(hostile, b"a new line\n");
+    }
     let html_widget =
         json!({"version": 1, "kind": "html", "title": "Page", "body": "<script>alert(1)</script>"});
     let mut scripted_chart = chart();
@@ -633,6 +640,22 @@ async fn a_show_that_breaks_a_rule_is_refused_with_its_reason_and_nothing_is_kep
         ),
         (
             json!({"kind": "change", "path": "../etc/passwd"}),
+            "a change names a file inside the worktree",
+        ),
+        (
+            json!({"kind": "change", "path": "src/\u{1b}[2Jcleared.rs"}),
+            "no control characters",
+        ),
+        (
+            json!({"kind": "change", "path": "notes\n.txt"}),
+            "no control characters",
+        ),
+        (
+            json!({"kind": "change", "path": "src/\u{85}next.rs"}),
+            "no control characters",
+        ),
+        (
+            json!({"kind": "change", "path": " "}),
             "a change names a file inside the worktree",
         ),
         (json!({"kind": "route", "id": "../escape"}), "a show id is"),
@@ -1181,4 +1204,130 @@ async fn only_the_assigned_ceo_reads_the_crew_and_quests_and_presents_shows() {
         );
     }
     assert_eq!(fixture.shows().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_goblin_makes_at_most_sixty_shows_an_hour_and_neither_a_repeat_nor_the_ceo_counts() {
+    let fixture = Fixture::new().await;
+    fixture.bind_ceo().await;
+    for number in 0..59 {
+        fixture.at(1_000_000 + number);
+        fixture
+            .show(PIP, progress(&format!("step-{number}"), "A step passed"))
+            .await
+            .unwrap();
+    }
+    fixture.at(1_000_100);
+    let presented = fixture
+        .present(1, "Pip's first step passed.")
+        .await
+        .unwrap();
+
+    let sixtieth = fixture
+        .show(PIP, progress("step-59", "A step passed"))
+        .await;
+    let refused = fixture
+        .show(PIP, progress("step-60", "A step passed"))
+        .await
+        .unwrap_err();
+    let repeated = fixture
+        .show(PIP, progress("step-0", "A step passed"))
+        .await
+        .unwrap();
+    let other_goblin = fixture
+        .show(MOSS, progress("step-0", "A step passed"))
+        .await;
+    fixture.at(1_000_100 + 60 * 60 * 1000);
+    let an_hour_later = fixture
+        .show(PIP, progress("step-60", "A step passed"))
+        .await;
+
+    assert_eq!(presented, json!({"show_id": 60, "placed": true}));
+    assert_eq!(sixtieth.unwrap(), json!({"show_id": 61, "placed": false}));
+    assert!(
+        refused
+            .to_string()
+            .contains("Pip has made 60 shows in the last 60 minutes, the most one goblin makes"),
+        "{refused}"
+    );
+    assert_eq!(repeated, json!({"show_id": 1, "placed": false}));
+    assert_eq!(other_goblin.unwrap()["show_id"], 62);
+    assert_eq!(an_hour_later.unwrap()["show_id"], 63);
+    assert_eq!(fixture.shows().await.len(), 63);
+}
+
+#[tokio::test]
+async fn a_goblin_cannot_take_the_id_a_presented_show_is_kept_under() {
+    let fixture = Fixture::new().await;
+    fixture.bind_ceo().await;
+    fixture
+        .show(PIP, progress("tests", "Unit tests passed"))
+        .await
+        .unwrap();
+    fixture
+        .show(PIP, progress("presented-1", "Took the presenter's id"))
+        .await
+        .unwrap();
+
+    let presented = fixture
+        .present(1, "Pip's login fix passes its tests.")
+        .await
+        .unwrap();
+
+    assert_eq!(presented, json!({"show_id": 3, "placed": true}));
+    let shows = fixture.shows().await;
+    assert_eq!(shows[2]["line"], "Pip's login fix passes its tests.");
+    assert_eq!(shows[1]["progress"]["happened"], "Took the presenter's id");
+}
+
+#[tokio::test]
+async fn pictures_make_room_oldest_first_keep_what_is_in_the_chat_and_a_lost_one_cannot_be_presented()
+ {
+    let fixture = Fixture::new().await;
+    fixture.bind_ceo().await;
+    let mut digests = Vec::new();
+    for number in 0..17u8 {
+        let mut picture = png(20, 20);
+        picture.resize(4 * 1024 * 1024, number);
+        digests.push(digest(&picture));
+        fixture.write(&format!("shot-{number}.png"), &picture);
+        fixture.at(1_000_000 + i64::from(number) * 1000);
+        fixture
+            .show(
+                PIP,
+                picture_show(&format!("shot-{number}"), &format!("shot-{number}.png")),
+            )
+            .await
+            .unwrap();
+    }
+
+    let lost = fixture
+        .present(2, "The second screenshot.")
+        .await
+        .unwrap_err();
+    fixture.at(1_000_000 + 4 * 60 * 1000);
+    let presented = fixture.present(17, "The newest screenshot.").await.unwrap();
+
+    let mut kept = Vec::new();
+    for sha256 in &digests {
+        kept.push(fixture.shows.picture(sha256).await.unwrap().is_some());
+    }
+    let mut expected = vec![true; 17];
+    expected[1] = false;
+    assert_eq!(kept, expected);
+    assert!(
+        lost.to_string()
+            .contains("a picture of show 2 made room for newer ones and is no longer kept"),
+        "{lost}"
+    );
+    assert_eq!(presented, json!({"show_id": 18, "placed": true}));
+    let shows = fixture.shows().await;
+    assert_eq!(
+        (
+            &shows[0]["in_chat"],
+            &shows[1]["in_chat"],
+            &shows[17]["pictures"]
+        ),
+        (&json!(true), &json!(false), &shows[16]["pictures"])
+    );
 }
