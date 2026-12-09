@@ -335,6 +335,119 @@ function addQuest(fixture) {
   ]);
 }
 
+export const HELD_REASON = "held before its next step: its edits in src/auth/session.rs meet those of Login timeout fix, and the CEO decides which continues";
+export const CYCLE_REFUSAL = "deciding this would leave three quests each waiting on the next";
+export const OVERLAPS_OBSERVED_AT = Date.UTC(2026, 11, 9, 9, 45);
+
+const rangesOf = (...ranges) => ranges.map(([first_line, line_count]) => ({ first_line, line_count }));
+const touched = (task_id, ...ranges) => ({ task_id, whole_file: ranges.length === 0, lines: rangesOf(...ranges) });
+const changed = (path, ...ranges) => ({ path, whole_file: ranges.length === 0, lines: rangesOf(...ranges) });
+
+function overlapOf(id, path, first, second, decision = null) {
+  return { id, project_id: "atlas", path, quests: [first, second], margin_lines: 3, detected_at_ms: OVERLAPS_OBSERVED_AT, decision };
+}
+
+export function editsRecord(task_id, parts) {
+  return { task_id, observed_at_ms: OVERLAPS_OBSERVED_AT, observed_by_chat_id: null, is_incomplete: false, incomplete_reason: null, files: [], reported: [], overlaps: [], ...parts };
+}
+
+export function addOverlaps(fixture) {
+  addQuest(fixture);
+  const chat = (id, name, state) => ({
+    id,
+    name,
+    title: id,
+    kind: "codex",
+    cwd: "/projects/atlas",
+    model: null,
+    created_at_ms: 1,
+    updated_at_ms: Date.now(),
+    turns: [{ id: `${id}-turn`, session_id: `${id}-session`, state, text: "", created_at_ms: 1, updated_at_ms: 1 }],
+    takeovers: [],
+  });
+  fixture.chats.push(chat("wren-chat", "Wren", "completed"), chat("bramble-chat", "Bramble", "running"));
+  const task = (id, title, parts) => ({ ...fixture.tasks[0], id, title, state: "implementing", worktree_project_id: `task-${id}`, created_at_ms: 1, updated_at_ms: 1, ...parts });
+  fixture.tasks.push(
+    task("remember-me", "Remember me", {
+      created_at_ms: 8,
+      waiting_reason: HELD_REASON,
+      steps: [
+        { id: "plan", kind: "plan", state: "completed", chat_id: "wren-chat" },
+        { id: "build", kind: "implement", state: "completed", chat_id: "wren-chat" },
+      ],
+    }),
+    task("token-cleanup", "Token cleanup", { created_at_ms: 7, steps: [{ id: "build", kind: "implement", state: "running", chat_id: "bramble-chat" }] }),
+  );
+  const node = (task_id, title, phase, parts) => ({ id: task_id, task_id, project_id: "atlas", title, priority: 0, depends_on: [], phase, task_state: null, reason: null, ...parts });
+  fixture.plans.push({
+    id: "plan-auth",
+    title: "Sign-in work",
+    max_active: 2,
+    deadline_ms: null,
+    total_runs: 1,
+    stopped: false,
+    runs: [
+      {
+        number: 1,
+        due_at_ms: 0,
+        completed_at_ms: null,
+        nodes: [
+          node("login-fix", "Login timeout fix", "linked", { assignment: { choice: "new", reason: "No running quest touches the session code" } }),
+          node("remember-me", "Remember me", "linked", { assignment: { choice: "new", reason: "Remember me starts from the sign-in form" } }),
+          node("token-cleanup", "Token cleanup", "linked"),
+          node("session-banner", "Session expiry banner", "pending", {
+            assignment: { choice: "queue", behind: "login-fix", reason: "The banner reads the timeout the fix is changing" },
+            waits_for: "login-fix",
+            reason: 'waiting for quest login-fix "Login timeout fix": it claims "src/auth", which overlaps this work\'s claim "src"',
+          }),
+          node("expired-test", "Cover the expired case", "pending", {
+            assignment: { choice: "join", behind: "login-fix", reason: "Pip already has the session open, and the test belongs with the fix" },
+            waits_for: "login-fix",
+            reason: "waiting for the next safe boundary of quest login-fix",
+          }),
+        ],
+      },
+    ],
+  });
+  const session = overlapOf("overlap-session", "src/auth/session.rs", touched("login-fix", [40, 13], [88, 1]), touched("remember-me", [44, 17]));
+  const refresh = overlapOf("overlap-refresh", "src/auth/refresh.rs", touched("login-fix"), touched("remember-me", [12, 0]), {
+    continues: "login-fix",
+    decided_by: "ceo",
+    reason: "The timeout fix is nearly reviewed, and Remember me can start again from it",
+    decided_at_ms: OVERLAPS_OBSERVED_AT,
+  });
+  const tokens = overlapOf("overlap-tokens", "src/auth/tokens.rs", touched("login-fix", [7, 1]), touched("token-cleanup", [1, 30]), {
+    continues: "token-cleanup",
+    decided_by: "owner",
+    reason: "Token cleanup removes the code both quests touch",
+    decided_at_ms: OVERLAPS_OBSERVED_AT,
+  });
+  const schema = overlapOf("overlap-schema", "src/auth/schema.rs", touched("token-cleanup", [5, 5]), touched("remember-me", [8, 1]));
+  fixture.edits.set(
+    "login-fix",
+    editsRecord("login-fix", {
+      observed_by_chat_id: "pip-chat",
+      files: [changed("src/auth/session.rs", [40, 13], [88, 1]), changed("src/auth/refresh.rs"), changed("tests/login.spec.ts", [10, 5], [31, 0]), changed("src/auth/tokens.rs", [7, 1])],
+      reported: [
+        { path: "src/auth/session.rs", chat_id: "pip-chat", reported_at_ms: OVERLAPS_OBSERVED_AT },
+        { path: "docs/auth.md", chat_id: "pip-chat", reported_at_ms: OVERLAPS_OBSERVED_AT },
+      ],
+      overlaps: [session, refresh, tokens],
+    }),
+  );
+  fixture.edits.set(
+    "remember-me",
+    editsRecord("remember-me", {
+      is_incomplete: true,
+      incomplete_reason: "more files changed than the engine records",
+      files: [changed("src/auth/session.rs", [44, 17]), changed("src/auth/refresh.rs", [12, 0]), changed("src/auth/schema.rs", [8, 1])],
+      overlaps: [session, refresh, schema],
+    }),
+  );
+  fixture.edits.set("token-cleanup", editsRecord("token-cleanup", { files: [changed("src/auth/tokens.rs", [1, 30]), changed("src/auth/schema.rs", [5, 5])], overlaps: [tokens, schema] }));
+  fixture.overlapRefusals.set("overlap-schema", CYCLE_REFUSAL);
+}
+
 function addTerminal(fixture) {
   fixture.sessions.push({ ...fixture.sessions[0], id: "terminal-atlas", address: "terminal-terminal-atlas", created_at_ms: 1, updated_at_ms: 1 });
 }
@@ -911,6 +1024,10 @@ const FIXTURE_STATES = {
   quests: (fixture) => {
     addCeo(fixture);
     addQuest(fixture);
+  },
+  overlaps: (fixture) => {
+    addCeo(fixture);
+    addOverlaps(fixture);
   },
   terminals: (fixture) => {
     addCeo(fixture);

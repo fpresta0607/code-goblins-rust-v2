@@ -442,6 +442,25 @@ async function assertToolsContent(page, label) {
   assert.equal(await gitState("commit").getByRole("button", { name: "Commit", exact: true }).isDisabled(), true, `${label}: nothing commits before a message is written`);
 }
 
+/** The CEO's choice, what a quest changed and the overlaps the owner decides, in every state. */
+async function assertOverlapContent(page, label) {
+  const quests = page.locator(QUESTS_SECTION);
+  const state = (name) => quests.getByRole("group", { name: `Quests: ${name}`, exact: true });
+  await assertShown(state("new session"), ["CEO's choice", "Started as a new session", "Overlaps", "Decided by the CEO", "Decided by you", "Changes", "Lines 10-14, before 31", "Reported, unconfirmed"], label);
+  await assertNamed(state("new session"), "button", ["Login timeout fix continues", "Remember me continues", "Remember me continues instead"], label);
+  await assertNamed(state("new session"), "textbox", ["Reason for src/auth/session.rs", "Reason for src/auth/refresh.rs"], label);
+  assert.equal(await state("new session").getByRole("button", { name: "Login timeout fix continues", exact: true }).isDisabled(), true, `${label}: nothing is decided without a reason`);
+  assert.equal(await state("new session").getByRole("group", { name: "Overlap in src/auth/tokens.rs", exact: true }).getByRole("button", { name: /continues/ }).count(), 0, `${label}: an overlap the owner decided offers nothing`);
+  await assertShown(state("queued and waiting"), ["Queued behind", "Waits for", "No stages yet"], label);
+  await assertNamed(state("queued and waiting"), "button", ["Login timeout fix"], label);
+  await assertShown(state("joined"), ["Added to the session of", "login-fix-2"], label);
+  await assertShown(state("held"), ["Some changes are not listed", "more files changed than the engine records", "512 more files"], label);
+  assert.equal(await state("deciding").getByRole("button", { name: "Remember me continues", exact: true }).isDisabled(), true, `${label}: a decision on its way cannot be sent twice`);
+  await assertShown(state("decision refused"), ["deciding this would leave three quests each waiting on the next"], label);
+  await assertShown(state("changes unreadable"), ["The controller returned changes this screen does not understand."], label);
+  assert.equal(await state("older engine").getByText("Changes", { exact: true }).count(), 0, `${label}: an older engine leaves the card as it is`);
+}
+
 const SERVED_TODAY = {
   "/v2/playbooks": { playbooks: [{ id: "bug-fix", title: "Bug fix", when_to_use: "", default_tier: "standard", rules: [], stages: [{ id: "fix", title: "Fix the root cause", role: "implement", connectors: [] }] }] },
   "/v2/catalog": {
@@ -533,6 +552,7 @@ try {
     await assertClean(page, ".ui", theme);
     await assertSettingsContent(page, theme);
     await assertToolsContent(page, theme);
+    await assertOverlapContent(page, theme);
     await assertSignInContent(page, theme);
   }
   await assertSettingsBehavior(page, consoleLines);
@@ -555,6 +575,7 @@ try {
       await assertClean(phone, section, label);
     }
     await assertToolsContent(phone, label);
+    await assertOverlapContent(phone, label);
     await assertSettingsContent(phone, label);
     await assertSignInContent(phone, label);
   }

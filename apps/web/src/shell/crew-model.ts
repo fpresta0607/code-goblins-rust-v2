@@ -3,6 +3,7 @@ import { projectForChat, roleForChat, roleForStage, ROLE_LABEL, sessionActivity,
 import type { GoblinState } from "../ui/goblin-art.ts";
 import type { MentionGoblin } from "../ui/goblin-mentions.ts";
 import type { Chat, CeoBinding, Project, TaskRecord } from "../workspace-api";
+import { isHeld } from "./overlap-model.ts";
 import type { SquareFace } from "./shows-model.ts";
 
 export type CrewMember = {
@@ -64,9 +65,9 @@ export function chatState(chat: Chat, isFresh: boolean, isWaiting: boolean): Gob
   }
 }
 
-export function questState(task: Pick<TaskRecord, "state">, goblinState: GoblinState | null, isFresh: boolean): GoblinState {
+export function questState(task: Pick<TaskRecord, "state" | "waiting_reason">, goblinState: GoblinState | null, isFresh: boolean): GoblinState {
   if (!isFresh) return "idle";
-  if (goblinState === "waiting" || task.state === "uncertain") return "waiting";
+  if (isHeld(task.waiting_reason) || goblinState === "waiting" || task.state === "uncertain") return "waiting";
   if (task.state === "needs_attention") return "failed";
   if (task.state === "ready") return "done";
   if (WORKING_TASK_STATES.includes(task.state)) return "working";
