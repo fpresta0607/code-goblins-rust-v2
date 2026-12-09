@@ -40,7 +40,10 @@ const MAX_IGNORED_SHOWN: usize = 8;
 const MAX_HISTORY: usize = 200;
 const MAX_NOTES_AT_HEAD: usize = 500;
 const MAX_NOTE_BYTES: usize = 2048;
-const COMMIT_FORMAT: &str = "--format=%H%x1f%an%x1f%ct%x1f%s%x1e";
+const COMMIT_FORMAT: &str = "--format=%H%x00%an%x00%ct%x00%s";
+const COMMIT_FIELDS: usize = 4;
+const MAX_COMMIT_FIELD_BYTES: usize = 1024;
+const MAX_HISTORY_READ: usize = 16 * 1024 * 1024;
 const FILE_CHANGED: &str = "the file changed since it was read; read it again";
 const REPOSITORY_FILES: &str =
     "the path reaches the repository's .git entry or Git folder, which a save never edits";
@@ -426,25 +429,81 @@ fn validate_editable(relative: &str) -> Result<()> {
     Ok(())
 }
 
-fn history_commits(output: &[u8]) -> Result<Vec<HistoryCommit>> {
-    String::from_utf8(output.to_vec())
-        .context("the history is not UTF-8 text")?
-        .split('\u{1e}')
-        .map(str::trim_start)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            let fields: Vec<&str> = entry.splitn(4, '\u{1f}').collect();
-            let [id, author, seconds, subject] = fields[..] else {
-                bail!("a history entry is incomplete");
-            };
-            Ok(HistoryCommit {
-                id: id.to_owned(),
-                author: author.to_owned(),
-                committed_at_ms: seconds.parse::<i64>()?.saturating_mul(1000),
-                subject: subject.to_owned(),
-            })
-        })
-        .collect()
+fn history_commit(fields: &[Vec<u8>]) -> Option<HistoryCommit> {
+    let [id, author, seconds, subject] = fields else {
+        return None;
+    };
+    let id = std::str::from_utf8(id)
+        .ok()
+        .filter(|id| matches!(id.len(), 40 | 64) && is_commit_id(id))?;
+    let seconds = std::str::from_utf8(seconds).ok()?.parse::<i64>().ok()?;
+    Some(HistoryCommit {
+        id: id.to_owned(),
+        author: String::from_utf8_lossy(author).into_owned(),
+        committed_at_ms: seconds.saturating_mul(1000),
+        subject: String::from_utf8_lossy(subject).into_owned(),
+    })
+}
+
+async fn history_commits(
+    output: impl tokio::io::AsyncRead + Unpin,
+) -> Result<(Vec<HistoryCommit>, bool)> {
+    use tokio::io::AsyncBufReadExt;
+    let mut reader = tokio::io::BufReader::new(output);
+    let (mut commits, mut fields, mut field, mut read) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    let is_cut = loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            break false;
+        }
+        let length = chunk.len();
+        for byte in chunk {
+            if *byte != 0 {
+                if field.len() < MAX_COMMIT_FIELD_BYTES {
+                    field.push(*byte);
+                }
+                continue;
+            }
+            fields.push(std::mem::take(&mut field));
+            if fields.len() == COMMIT_FIELDS {
+                commits.extend(history_commit(&fields));
+                fields.clear();
+            }
+        }
+        reader.consume(length);
+        read += length;
+        if read > MAX_HISTORY_READ {
+            break true;
+        }
+    };
+    if fields.len() == COMMIT_FIELDS - 1 {
+        fields.push(field);
+        commits.extend(history_commit(&fields));
+    }
+    Ok((commits, is_cut))
+}
+
+async fn read_commits(repo: &Repo, revisions: &[&str]) -> Result<(Vec<HistoryCommit>, bool)> {
+    let mut command = Command::from(repo.git_command());
+    command
+        .args(["log", "--no-show-signature", "-z", COMMIT_FORMAT])
+        .args(revisions)
+        .arg("--")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = command.spawn().context("start git")?;
+    let stdout = child.stdout.take().context("git stdout")?;
+    let (commits, is_cut) = tokio::time::timeout(Duration::from_secs(30), history_commits(stdout))
+        .await
+        .context("git timed out")??;
+    if is_cut {
+        child.start_kill()?;
+    }
+    let status = child.wait().await?;
+    ensure!(is_cut || status.success(), "git could not read the history");
+    Ok((commits, is_cut))
 }
 
 fn note_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectNote> {
@@ -960,22 +1019,12 @@ impl ProjectService {
                 truncated: false,
             });
         }
-        let output = git_read(
+        let (mut commits, is_cut) = read_commits(
             &self.repo(&project.cwd).await?,
-            &[
-                "log",
-                "--no-show-signature",
-                &format!("--max-count={}", MAX_HISTORY + 1),
-                COMMIT_FORMAT,
-                "HEAD",
-                "--",
-            ],
-            MAX_OUTPUT,
+            &[&format!("--max-count={}", MAX_HISTORY + 1), "HEAD"],
         )
-        .await?
-        .checked()?;
-        let mut commits = history_commits(&output)?;
-        let truncated = commits.len() > MAX_HISTORY;
+        .await?;
+        let truncated = is_cut || commits.len() > MAX_HISTORY;
         commits.truncate(MAX_HISTORY);
         Ok(History { commits, truncated })
     }
@@ -1009,22 +1058,11 @@ impl ProjectService {
             .status
             == 0;
         ensure!(is_ancestor, "that commit is not in the project's history");
-        let described = git_read(
-            &repo,
-            &[
-                "log",
-                "-1",
-                "--no-show-signature",
-                COMMIT_FORMAT,
-                &full,
-                "--",
-            ],
-            64 * 1024,
-        )
-        .await?
-        .checked()?;
-        let commit = history_commits(&described)?
-            .pop()
+        let commit = read_commits(&repo, &["-1", &full])
+            .await?
+            .0
+            .into_iter()
+            .find(|described| described.id == full)
             .context("git did not describe that commit")?;
         let mut command = Command::from(repo.git_command());
         command

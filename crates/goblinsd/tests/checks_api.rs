@@ -238,7 +238,7 @@ fn agent() -> Value {
     json!({"selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()})
 }
 
-fn git(project: &Path, args: &[&str]) {
+fn git(project: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(project)
@@ -250,6 +250,7 @@ fn git(project: &Path, args: &[&str]) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 fn commit_rules(project: &Path, rules: &str, message: &str) {
@@ -1600,6 +1601,97 @@ async fn test_history_lists_commits() {
         assert_eq!(commit["id"].as_str().unwrap().len(), 40);
     }
     assert_eq!(unborn, json!({"commits":[],"truncated":false}));
+}
+
+#[tokio::test]
+async fn test_history_reads_commits_whose_text_holds_separators_bad_bytes_or_a_huge_subject() {
+    let f = Fixture::new().await;
+    let project = f.project();
+    let forged = format!(
+        "real\u{1e}{}\u{1f}Forged\u{1f}0\u{1f}forged row",
+        "f".repeat(40)
+    );
+    let signer = "Mal\u{1f}lo\u{1e}ry";
+    git(
+        &project,
+        &[
+            "-c",
+            &format!("user.name={signer}"),
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            &forged,
+        ],
+    );
+    let mut raw = format!(
+        "tree {}\nparent {}\nauthor Fixture <fixture@example.invalid> 1700000000 +0000\ncommitter Fixture <fixture@example.invalid> 1700000000 +0000\n\nbad ",
+        git(&project, &["rev-parse", "HEAD^{tree}"]),
+        git(&project, &["rev-parse", "HEAD"])
+    )
+    .into_bytes();
+    raw.extend(b"\xff subject\n");
+    let object = f.root.path().join("commit");
+    fs::write(&object, raw).unwrap();
+    let crafted = git(
+        &project,
+        &[
+            "hash-object",
+            "-w",
+            "-t",
+            "commit",
+            object.to_str().unwrap(),
+        ],
+    );
+    git(&project, &["update-ref", "HEAD", &crafted]);
+    let message = f.root.path().join("message");
+    let huge = "x".repeat(2 * 1024 * 1024 - 64);
+    fs::write(&message, format!("{huge}\n")).unwrap();
+    git(
+        &project,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-F",
+            message.to_str().unwrap(),
+        ],
+    );
+
+    let (status, history) = f.call("GET", "/v2/projects/project/history", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{history}");
+    let commits = history["commits"].as_array().unwrap();
+    let subjects: Vec<&str> = commits
+        .iter()
+        .map(|commit| commit["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(subjects.len(), 6, "{subjects:?}");
+    assert!(
+        subjects[0].len() < huge.len() && huge.starts_with(subjects[0]),
+        "{}",
+        subjects[0].len()
+    );
+    assert_eq!(
+        subjects[1..],
+        [
+            "bad \u{fffd} subject",
+            forged.as_str(),
+            "lower the TODO count",
+            "rules",
+            "base"
+        ]
+    );
+    assert_eq!(commits[2]["author"], signer);
+    for commit in &commits[..3] {
+        let id = commit["id"].as_str().unwrap();
+        let (shown, described) = f
+            .call("GET", &format!("/v2/projects/project/history/{id}"), None)
+            .await;
+
+        assert_eq!(shown, StatusCode::OK, "{described}");
+        assert_eq!(described["commit"], *commit);
+    }
 }
 
 #[tokio::test]
