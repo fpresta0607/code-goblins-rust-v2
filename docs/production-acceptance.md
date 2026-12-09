@@ -4,8 +4,8 @@ Status: **development; production release blocked**.
 This is the acceptance contract for the v2.0 release, not a statement that every feature is implemented.
 The owner set this scope on December 8, 2026 (US Central), replacing the December 6 scope.
 On December 9 he narrowed two requirements for the 2.0 release: which agents must pass a live qualification, under B02, and when the macOS installer joins the stable release, under H05.
-The same day he moved the Redis context layer (D02 to D06, D08 and D09) and mobile (H01 to H04) into 2.0, and named distributed execution for 2.1.
-The December 6 list had 79 gates; 64 of them are required for v2.0 and 15 are deferred until after the release.
+The same day he moved the Redis context layer (D02 to D06, D08 and D09), mobile (H01 to H04) and the browser profile that keeps his sign-ins (E06) into 2.0, and named distributed execution for 2.1.
+The December 6 list had 79 gates; 65 of them are required for v2.0 and 14 are deferred until after the release.
 Checkpoint narratives from December 6 and 7 are in this file's history (last present at `26d04ab`).
 
 The standalone Rust repository remains independent of the Go V1 checkout.
@@ -80,7 +80,9 @@ Everything runs on the owner's machine, and Goblins starts no cloud machine.
 On Windows the engine and every agent run inside WSL2, the one virtual machine involved, which Windows provides and the app prepares on its first launch.
 Reviewers, and agents run through ACP, run inside a file sandbox that is read-only or limited to the project: Bubblewrap on Linux, and Apple's built-in sandbox with the same two modes on macOS.
 On Windows the engine uses the owner's existing Ubuntu distribution in WSL2, and the app's first launch sets one up when none exists.
-Browser control in 2.0 is a connector like any other: Playwright MCP by default, headless with an isolated profile and shown in the Browser tile, with Chrome DevTools MCP offered for performance work and its usage statistics turned off.
+Browser control in 2.0 is a connector like any other, Playwright MCP by default, driving a Chromium that Goblins installs itself, pinned and the same on every platform, shown live in the Browser tile, with Chrome DevTools MCP offered for performance work and its usage statistics turned off.
+Each project has its own browser profile, which keeps the owner's sign-ins between sessions, is never his own browser's profile and is never shared between projects.
+A goblin acts on a site in that browser only after the owner has allowed that site for that project, sign-in pages and password fields are the owner's to fill, and no goblin is ever handed a cookie, a stored sign-in or the profile's files.
 Neither needs a browser extension, and neither is treated as a security boundary.
 Control of the owner's whole desktop is after 2.0.
 Goblins never bills: each agent is charged by its provider under the account it is signed in with.
@@ -283,7 +285,8 @@ Test single-machine operation without Redis.
   One Crew tile shows every goblin as a square, so twenty at once can be watched together, and a square opens that goblin's tile.
 - [ ] E03 A recorded review of every tile and card kind against the reference screens `DESIGN.md` names, each finding fixed or waived by the owner.
 - [ ] E05 Editable Git diffs and inline review.
-- [ ] E07 Browser tile: a slim browser with an address line, the goblin's live browser with take control, and a live preview of a local site.
+- [ ] E06 A browser profile per project that keeps the owner's sign-ins and is shared by him and the goblins he allows.
+- [ ] E07 Browser tile: a slim browser with tabs and an address line, the goblin's live browser with take control, and a live preview of a local site.
   The tile has back, forward, reload and the address in one line at its top.
   A local site of the project updates in the tile as a goblin's edits land, so the owner can ask for a change in the chat and watch it arrive beside it.
   With no page open the tile shows a card for each running local site, with its name, its project, the goblins working on it and a picture of its first screen.
@@ -319,6 +322,7 @@ Distinguish UI restart, controller restart and engine stop.
 Restore drafts.
 Test keyboard, touch, focus, overflow, loading, error and stale states, contrast and reduced motion.
 The UI passes the design checks defined in `DESIGN.md`, in both themes.
+Human and agent use the same authorized browser profile: a sign-in made by the owner is still there after the browser and the engine restart, a second project's browser does not have it, a goblin's call to a site the owner has not allowed raises one card and is refused until he answers, and the tools that would write cookies or stored sign-ins to a file are never offered to a goblin.
 Edits must be revision-bound, invalidate verification and respect project permissions.
 Use genuine captured application screens, not generated mockups.
 The Crew tile shows every goblin from one poll and passes the design checks by keyboard, at phone width and with reduced motion.
@@ -445,7 +449,6 @@ Generative UI:
 
 Development tools:
 - E04 Code editor, syntax highlighting and LSP diagnostics.
-- E06 Shared agent/human browser profiles.
 - E09 Image editing.
 
 Distributed execution, named for 2.1:

@@ -6,7 +6,7 @@ The sections below it are older checkpoints and are kept for history.
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed, with draft pull request 43 against `main`.
-Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 64 gates for v2.0 since December 9 and the architecture decisions the owner approved.
+Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 65 gates for v2.0 since December 9 and the architecture decisions the owner approved.
 The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
 V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in `C:\Users\fpres\Code Goblins kept`.
 
@@ -103,6 +103,10 @@ The shell suite's request for `/undefined` came back in CI on `a037a93`, as an i
 On the phone he confirmed the design's direction: "Mobile is a PWA, just like we had in V1, well, similar, connects over Tailscale mesh network."
 On the Browser tile he wrote that it "should look like a slim browser" with "its little URL tab at the top", "like its own window that gets tiled in"; that with a local site of the project open "you can literally like talk in the chat and then update the browser on the right hand side"; and that with several local sites running the empty tile could show "little cards" with "the Goblin Crew of the website name or project" and "the preview of like the main just screen".
 `DESIGN.md` and gate E07 say so now, and the section "Design for the Browser tile" is being extended for it before its engine half is built; the web half that is merged draws the address in the title line and has no cards.
+He then wrote "We want a universal native browser like Claude code", and, told that this means one Chromium of our own beside the engine shown live in the tile because the shell's system webviews differ on each platform, "Yes, exactly. We want to ship our own Chromium, do it that exact way. It should keep your sign-ins."
+So gate E06 is in 2.0 and the contract has 65 gates: a profile per project that keeps his sign-ins, a goblin acting on a site only after he allows it, and no goblin ever handed a cookie or the profile's files; the connector's own tools that write cookies and storage to a file must be kept from goblins by the engine's allowlist.
+He was told that live editing beside the chat is the project's own dev server pushing changes to the open page, that the preview must be the server running from the quest's own worktree, and that the engine reloads only a site with no such server.
+In the same message he wrote "Goblin should be able to have full computer use with permission"; the contract says control of the owner's whole desktop is after 2.0, and he was asked whether he means desktop applications beyond the browser before that line changes, so it has not changed.
 Heavy builds in WSL now go through `wsl_build_slot.sh` in `C:\dev\.goblins-orchestrator`, a lock with two places that every worker and every merge check takes, so more than two engine workers can be active while no more than two builds run.
 
 State for whoever resumes, written on December 8 near 23:35 Central; it is newer than everything below it and supersedes it where they differ.
