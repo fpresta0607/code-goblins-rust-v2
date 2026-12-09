@@ -12,6 +12,7 @@ mod engine;
 mod link;
 #[cfg(windows)]
 mod native_windows;
+mod permission;
 #[cfg(unix)]
 mod record;
 #[cfg(any(windows, test))]
@@ -39,6 +40,8 @@ use tauri::{
     tray::TrayIconBuilder,
     webview::{NewWindowResponse, PageLoadEvent},
 };
+#[cfg(target_os = "linux")]
+use webkit2gtk::{SettingsExt, WebViewExt};
 
 struct Shell {
     engine: Arc<engine::Engine>,
@@ -192,6 +195,7 @@ fn main() {
             let engine = Arc::new(engine);
             let origin = Arc::new(Mutex::new(None));
             let navigation = origin.clone();
+            let engine_origin = origin.clone();
             app.manage(Shell {
                 engine: engine.clone(),
                 origin,
@@ -223,6 +227,7 @@ fn main() {
             let retry = app.handle().clone();
             let current_page: Arc<Mutex<Option<Url>>> = Arc::new(Mutex::new(None));
             let loaded_page = current_page.clone();
+            let asking_page = current_page.clone();
             let window = WebviewWindowBuilder::new(app, "workshop", start_page())
                 .title("Code Goblins | Connecting")
                 .inner_size(1280.0, 860.0)
@@ -266,12 +271,23 @@ fn main() {
                     }
                     NewWindowResponse::Deny
                 })
+                .on_permission_request(move |_, kind| {
+                    let page = asking_page.lock().ok().and_then(|page| page.clone());
+                    let engine = engine_origin.lock().ok().and_then(|engine| engine.clone());
+                    permission::answer(kind, page.as_ref(), engine.as_ref())
+                })
                 .build()?;
             #[cfg(windows)]
             if let Ok(handle) = window.hwnd() {
                 engine.set_owner(handle.0 as isize);
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
+            window.with_webview(|webview| {
+                if let Some(settings) = WebViewExt::settings(&webview.inner()) {
+                    settings.set_enable_media_stream(true);
+                }
+            })?;
+            #[cfg(target_os = "macos")]
             let _ = window;
             refresh(app.handle(), false);
             Ok(())
