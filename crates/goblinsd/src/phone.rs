@@ -314,7 +314,12 @@ pub fn router(control: Control) -> Router {
         .route_layer(middleware::from_fn(classify))
         .merge(crate::mobile::routes())
         .route("/v2/device", get(device))
-        .route(PAIRING_PATH, post(pair))
+        .route(
+            PAIRING_PATH,
+            post(pair).layer(DefaultBodyLimit::max(
+                crate::control::MAX_PAIRING_BODY_BYTES,
+            )),
+        )
         .route("/v2/device/forget", post(forget))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(crate::control::MAX_BODY_BYTES))

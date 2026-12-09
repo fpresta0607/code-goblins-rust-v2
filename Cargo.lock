@@ -1141,6 +1141,8 @@ dependencies = [
  "goblins-core",
  "hex",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "qrcode",
  "reqwest 0.12.28",
  "reqwest 0.13.5",

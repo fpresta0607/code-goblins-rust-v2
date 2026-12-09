@@ -1675,3 +1675,34 @@ async fn a_pairing_attempt_is_held_to_its_budget_before_any_device_lookup() {
     assert_eq!(before, after);
     f.application.phone.stop().await;
 }
+
+#[tokio::test]
+async fn the_pairing_routes_take_at_most_one_kibibyte() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let long = "x".repeat(1100);
+
+    let (owner_long, _) = f
+        .owner("POST", "/v2/phone/pairing", Some(json!({"label": long.clone()})))
+        .await;
+    let (phone_long, _, _) = f
+        .phone("POST", "/v2/device/pair", &[], Some(json!({"code": long})))
+        .await;
+    let (owner_short, issued) = f
+        .owner("POST", "/v2/phone/pairing", Some(json!({"label": "Pixel"})))
+        .await;
+    let (phone_short, _, _) = f
+        .phone(
+            "POST",
+            "/v2/device/pair",
+            &[],
+            Some(json!({"code": issued["pairing"]["code"]})),
+        )
+        .await;
+
+    assert_eq!(owner_long, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(phone_long, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(owner_short, StatusCode::OK);
+    assert_eq!(phone_short, StatusCode::OK);
+    f.application.phone.stop().await;
+}

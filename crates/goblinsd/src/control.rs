@@ -61,6 +61,7 @@ pub struct Control {
 }
 
 pub(crate) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024 + 4096;
+pub(crate) const MAX_PAIRING_BODY_BYTES: usize = 1024;
 
 pub fn router(control: Control) -> Router {
     owner_routes()

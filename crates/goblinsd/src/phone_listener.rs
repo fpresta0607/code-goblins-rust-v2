@@ -214,9 +214,9 @@ impl PhoneListener {
 
 fn serve(control: &Control, listener: TcpListener) -> JoinHandle<()> {
     let router = crate::phone::router(control.clone());
-    tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, router).await {
-            eprintln!("phone listener: {error}");
-        }
-    })
+    tokio::spawn(crate::phone_server::serve(
+        listener,
+        router,
+        crate::phone_server::MAX_OPEN_CONNECTIONS,
+    ))
 }

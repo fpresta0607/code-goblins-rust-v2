@@ -5,7 +5,7 @@ use crate::{
 use anyhow::Context;
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -20,7 +20,12 @@ pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/phone", get(phone))
         .route("/v2/phone/setup", post(set_up))
-        .route("/v2/phone/pairing", post(pairing))
+        .route(
+            "/v2/phone/pairing",
+            post(pairing).layer(DefaultBodyLimit::max(
+                crate::control::MAX_PAIRING_BODY_BYTES,
+            )),
+        )
         .route("/v2/phone/devices/{id}/revoke", post(revoke))
 }
 
