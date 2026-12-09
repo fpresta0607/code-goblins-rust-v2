@@ -273,6 +273,7 @@ Landing ends are kept until the CEO was woken for them and a thousand newer ones
 A head the owner has not approved parks the entry as `awaiting_owner` and frees the train, and the refusal names the decision digest to record with `POST /v2/projects/{id}/rules/decisions`.
 The entry takes its place in the train again only once that decision for its exact head is recorded; an update with a newer tip makes a new head, so his approval is asked again for it while the reviews are not repeated.
 `POST /v2/projects/{id}/merge-train/hold` with `{"reason": "..."}` holds the project's train and `POST /v2/projects/{id}/merge-train/release` releases it; both are owner routes and no bridge tool reaches them.
+A hold's reason is one line of 1 to 1024 bytes with no control, hidden or direction characters, and any other reason is refused with 400.
 While a project is held, nothing in its train merges, and `POST /v2/projects/{id}/merge` refuses with 409 for its task worktrees; entries prepare up to their merge and wait there, and the release lets them merge in their order.
 Landing never removes the task's worktree: the entry ends as `landed` and the worktree stays until the owner removes it himself.
 `GET /v2/merge-train/{id}` returns the entry, and every entry that lands, fails, parks, becomes uncertain or is removed wakes the CEO once.

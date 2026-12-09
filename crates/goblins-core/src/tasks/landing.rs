@@ -1373,7 +1373,10 @@ impl TaskService {
     }
 
     pub async fn hold_train(&self, project_id: &str, reason: &str) -> Result<Hold> {
-        bounded_text(reason, MAX_HOLD_REASON_BYTES, false)?;
+        ensure!(
+            crate::overlap::is_plain_line(reason, MAX_HOLD_REASON_BYTES),
+            "a merge train hold's reason is one line of 1 to {MAX_HOLD_REASON_BYTES} bytes with no control, hidden or direction characters"
+        );
         self.projects.get(project_id).await?;
         let (project_id, reason) = (project_id.to_owned(), reason.to_owned());
         Ok(self

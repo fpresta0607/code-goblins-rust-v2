@@ -843,6 +843,86 @@ async fn test_owner_lands_a_ready_task_through_the_route_and_a_refusal_names_its
 }
 
 #[tokio::test]
+async fn test_owner_holds_a_train_with_a_plain_reason_and_releases_it_through_the_routes() {
+    let f = Fixture::new().await;
+    let reason = format!("the default branch is broken {}", "x".repeat(995));
+
+    let (held_status, held) = f
+        .call(
+            "POST",
+            "/v2/projects/project/merge-train/hold",
+            Some(json!({"reason": reason})),
+        )
+        .await;
+    let listed = f
+        .call("GET", "/v2/merge-train?project=project", None)
+        .await
+        .1;
+    let (released_status, released) = f
+        .call(
+            "POST",
+            "/v2/projects/project/merge-train/release",
+            Some(json!({})),
+        )
+        .await;
+    let after = f
+        .call("GET", "/v2/merge-train?project=project", None)
+        .await
+        .1;
+
+    assert_eq!(reason.len(), 1024);
+    assert_eq!(held_status, StatusCode::OK, "{held}");
+    assert_eq!(held["hold"]["reason"], reason);
+    assert!(held["hold"]["held_at_ms"].is_i64(), "{held}");
+    assert_eq!(listed["hold"], held["hold"]);
+    assert_eq!(released_status, StatusCode::OK, "{released}");
+    assert_eq!(released, json!({"hold": null}));
+    assert_eq!(after["hold"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_hold_refuses_a_reason_that_is_not_one_plain_line() {
+    let f = Fixture::new().await;
+    let refused = [
+        "the branch\nis broken".to_owned(),
+        "the branch\ris broken".to_owned(),
+        "the branch\tis broken".to_owned(),
+        "the branch \u{1b}[31mis broken".to_owned(),
+        "the branch \u{85}is broken".to_owned(),
+        "the branch \u{202e}nekorb si".to_owned(),
+        "the branch \u{2066}is broken".to_owned(),
+        "the branch \u{200e}is broken".to_owned(),
+        "the branch \u{200b}is broken".to_owned(),
+        "the branch \u{2028}is broken".to_owned(),
+        "the branch\u{0}".to_owned(),
+        String::new(),
+        "   ".to_owned(),
+        "x".repeat(1025),
+    ];
+
+    for reason in refused {
+        let (status, body) = f
+            .call(
+                "POST",
+                "/v2/projects/project/merge-train/hold",
+                Some(json!({"reason": reason})),
+            )
+            .await;
+        let listed = f
+            .call("GET", "/v2/merge-train?project=project", None)
+            .await
+            .1;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reason:?}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains("one line"),
+            "{reason:?}: {body}"
+        );
+        assert_eq!(listed["hold"], Value::Null, "{reason:?}");
+    }
+}
+
+#[tokio::test]
 async fn test_land_refuses_a_task_that_is_not_ready() {
     let f = Fixture::new().await;
     f.create_task("early", "Check the notes and change nothing.")
