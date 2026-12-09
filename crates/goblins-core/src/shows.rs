@@ -560,11 +560,11 @@ impl ShowsService {
             units(path) <= MAX_CHANGE_PATH
                 && !path.trim().is_empty()
                 && !path.contains(['\\', ':'])
-                && !path.chars().any(char::is_control)
+                && !path.chars().any(is_hidden)
                 && path
                     .split('/')
                     .all(|part| !part.is_empty() && part != "." && part != ".."),
-            "a change names a file inside the worktree by a relative path with forward slashes and no control characters"
+            "a change names a file inside the worktree by a relative path with forward slashes and no control, format or separator characters"
         );
         let found = self
             .projects
@@ -578,9 +578,8 @@ impl ShowsService {
                 let lines = text
                     .lines()
                     .take(MAX_CHANGE_LINES)
-                    .enumerate()
-                    .map(|(index, line)| change_line(index, Tone::Add, line))
-                    .collect::<Result<Vec<_>>>()?;
+                    .map(|line| change_line(Tone::Add, line))
+                    .collect();
                 (added, 0, lines)
             }
         };
@@ -914,10 +913,42 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+const FORMAT_CHARACTERS: [(char, char); 21] = [
+    ('\u{ad}', '\u{ad}'),
+    ('\u{600}', '\u{605}'),
+    ('\u{61c}', '\u{61c}'),
+    ('\u{6dd}', '\u{6dd}'),
+    ('\u{70f}', '\u{70f}'),
+    ('\u{890}', '\u{891}'),
+    ('\u{8e2}', '\u{8e2}'),
+    ('\u{180e}', '\u{180e}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{202a}', '\u{202e}'),
+    ('\u{2060}', '\u{2064}'),
+    ('\u{2066}', '\u{206f}'),
+    ('\u{feff}', '\u{feff}'),
+    ('\u{fff9}', '\u{fffb}'),
+    ('\u{110bd}', '\u{110bd}'),
+    ('\u{110cd}', '\u{110cd}'),
+    ('\u{13430}', '\u{1343f}'),
+    ('\u{1bca0}', '\u{1bca3}'),
+    ('\u{1d173}', '\u{1d17a}'),
+    ('\u{e0001}', '\u{e0001}'),
+    ('\u{e0020}', '\u{e007f}'),
+];
+
+pub(crate) fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(character, '\u{2028}' | '\u{2029}')
+        || FORMAT_CHARACTERS
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&character))
+}
+
 fn one_line(text: &str, max: usize, what: &str) -> Result<()> {
     ensure!(
-        !text.is_empty() && units(text) <= max && !text.chars().any(|c| c.is_ascii_control()),
-        "{what} is one line of 1 to {max} characters with no control characters"
+        !text.is_empty() && units(text) <= max && !text.chars().any(is_hidden),
+        "{what} is one line of 1 to {max} characters with no control, format or separator characters"
     );
     Ok(())
 }
@@ -927,11 +958,8 @@ fn checked_explain(explain: &Explain) -> Result<()> {
     ensure!(
         !explain.body.is_empty()
             && units(&explain.body) <= MAX_EXPLAIN_BODY
-            && !explain
-                .body
-                .chars()
-                .any(|c| c.is_ascii_control() && c != '\n'),
-        "an explanation's body is 1 to {MAX_EXPLAIN_BODY} characters of plain text, with line breaks and no other control characters"
+            && !explain.body.chars().any(|c| c != '\n' && is_hidden(c)),
+        "an explanation's body is 1 to {MAX_EXPLAIN_BODY} characters of plain text, with line breaks and no other control, format or separator characters"
     );
     Ok(())
 }
@@ -985,8 +1013,8 @@ fn widget_text(value: &Value, max: usize, what: &str) -> Result<()> {
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
             .is_empty()
             && units(text) <= max
-            && !text.chars().any(|c| c.is_ascii_control()),
-        "the widget's {what} is text of 1 to {max} characters on one line"
+            && !text.chars().any(is_hidden),
+        "the widget's {what} is text of 1 to {max} characters on one line with no control, format or separator characters"
     );
     Ok(())
 }
@@ -1100,24 +1128,22 @@ fn widget_id(value: &Value) -> Result<&str> {
     Ok(id)
 }
 
-fn change_line(index: usize, tone: Tone, text: &str) -> Result<ChangeLine> {
-    ensure!(
-        !text.chars().any(|c| c.is_ascii_control() && c != '\t'),
-        "line {} of the change holds a control character the screen cannot show",
-        index + 1
-    );
+fn change_line(tone: Tone, text: &str) -> ChangeLine {
+    let mut shown = String::new();
     let mut used = 0;
-    let end = text
-        .char_indices()
-        .find_map(|(at, character)| {
-            used += character.len_utf16();
-            (used > MAX_CHANGE_TEXT).then_some(at)
-        })
-        .unwrap_or(text.len());
-    Ok(ChangeLine {
-        tone,
-        text: text[..end].to_owned(),
-    })
+    for character in text.chars() {
+        let piece = if character != '\t' && is_hidden(character) {
+            format!("\\u{{{:X}}}", u32::from(character))
+        } else {
+            character.to_string()
+        };
+        used += units(&piece);
+        if used > MAX_CHANGE_TEXT {
+            break;
+        }
+        shown.push_str(&piece);
+    }
+    ChangeLine { tone, text: shown }
 }
 
 fn diff_lines(diff: &str) -> Result<(u64, u64, Vec<ChangeLine>)> {
@@ -1144,7 +1170,7 @@ fn diff_lines(diff: &str) -> Result<(u64, u64, Vec<ChangeLine>)> {
             _ => continue,
         };
         if lines.len() < MAX_CHANGE_LINES {
-            lines.push(change_line(lines.len(), tone, &line[1..])?);
+            lines.push(change_line(tone, &line[1..]));
         }
     }
     Ok((added, removed, lines))
@@ -1497,6 +1523,88 @@ mod tests {
             }
         }
         assert_eq!(placed, 5 * 2 + 8 * 2);
+    }
+
+    #[test]
+    fn controls_formats_and_line_and_paragraph_separators_are_hidden_and_other_text_is_not() {
+        let mut hidden: Vec<char> = Vec::new();
+        for range in [
+            '\u{0}'..='\u{1f}',
+            '\u{7f}'..='\u{9f}',
+            '\u{200b}'..='\u{200f}',
+            '\u{202a}'..='\u{202e}',
+            '\u{2060}'..='\u{2064}',
+            '\u{2066}'..='\u{206f}',
+            '\u{2028}'..='\u{2029}',
+            '\u{fff9}'..='\u{fffb}',
+            '\u{e0020}'..='\u{e007f}',
+        ] {
+            hidden.extend(range);
+        }
+        hidden.extend([
+            '\u{ad}',
+            '\u{600}',
+            '\u{61c}',
+            '\u{6dd}',
+            '\u{70f}',
+            '\u{890}',
+            '\u{8e2}',
+            '\u{180e}',
+            '\u{feff}',
+            '\u{110bd}',
+            '\u{110cd}',
+            '\u{13430}',
+            '\u{1343f}',
+            '\u{1bca0}',
+            '\u{1d173}',
+            '\u{e0001}',
+        ]);
+
+        for character in hidden {
+            assert!(is_hidden(character), "{:X}", character as u32);
+        }
+        for character in [
+            'a',
+            ' ',
+            '\u{a0}',
+            '\u{e9}',
+            '\u{300}',
+            '\u{4e2d}',
+            '\u{1f600}',
+            '\u{2065}',
+            '\u{2070}',
+            '\u{fffc}',
+            '\u{2027}',
+            '\u{202f}',
+        ] {
+            assert!(!is_hidden(character), "{:X}", character as u32);
+        }
+    }
+
+    #[test]
+    fn a_hidden_character_in_a_changed_line_is_shown_as_its_escape() {
+        for (line, shown) in [
+            ("let a = 1;\tlet b = 2;", "let a = 1;\tlet b = 2;"),
+            (
+                "if is_admin \u{202e}{ return }\u{2066}",
+                "if is_admin \\u{202E}{ return }\\u{2066}",
+            ),
+            ("one\u{2028}two\rthree", "one\\u{2028}two\\u{D}three"),
+            ("\u{feff}fn main() {}", "\\u{FEFF}fn main() {}"),
+            ("zero\u{200b}width", "zero\\u{200B}width"),
+        ] {
+            assert_eq!(change_line(Tone::Add, line).text, shown, "{line:?}");
+        }
+        let long = format!("{}\u{202e}", "x".repeat(MAX_CHANGE_TEXT - 2));
+        assert_eq!(
+            change_line(Tone::Context, &long).text,
+            "x".repeat(MAX_CHANGE_TEXT - 2)
+        );
+        let fits = format!("{}\u{202e}", "x".repeat(MAX_CHANGE_TEXT - 8));
+        assert_eq!(
+            change_line(Tone::Remove, &fits).text,
+            format!("{}\\u{{202E}}", "x".repeat(MAX_CHANGE_TEXT - 8))
+        );
     }
 
     #[test]

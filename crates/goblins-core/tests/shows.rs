@@ -528,6 +528,32 @@ async fn a_new_file_is_a_change_of_added_lines_and_an_unchanged_file_is_refused(
 }
 
 #[tokio::test]
+async fn a_change_shows_each_hidden_character_in_its_lines_as_a_visible_escape() {
+    let fixture = Fixture::new().await;
+    fixture.write(
+        "src/admin.rs",
+        "if is_admin \u{202e}{ return }\u{2066}\none\u{2028}two\r\n\u{1b}[2Jcleared\n".as_bytes(),
+    );
+
+    fixture
+        .show(
+            PIP,
+            json!({"id": "admin", "kind": "change", "caption": "The admin check", "path": "src/admin.rs"}),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.shows().await[0]["change"]["lines"],
+        json!([
+            {"tone": "add", "text": "if is_admin \\u{202E}{ return }\\u{2066}"},
+            {"tone": "add", "text": "one\\u{2028}two"},
+            {"tone": "add", "text": "\\u{1B}[2Jcleared"}
+        ])
+    );
+}
+
+#[tokio::test]
 async fn a_show_that_breaks_a_rule_is_refused_with_its_reason_and_nothing_is_kept() {
     let fixture = Fixture::new().await;
     fixture.write("one.png", &png(20, 20));
@@ -535,6 +561,8 @@ async fn a_show_that_breaks_a_rule_is_refused_with_its_reason_and_nothing_is_kep
         "src/\u{1b}[2Jcleared.rs",
         "notes\n.txt",
         "src/\u{85}next.rs",
+        "src/\u{202e}sr.nimda",
+        "src/line\u{2028}two.rs",
     ] {
         fixture.write(hostile, b"a new line\n");
     }
@@ -644,15 +672,55 @@ async fn a_show_that_breaks_a_rule_is_refused_with_its_reason_and_nothing_is_kep
         ),
         (
             json!({"kind": "change", "path": "src/\u{1b}[2Jcleared.rs"}),
-            "no control characters",
+            "no control, format or separator characters",
         ),
         (
             json!({"kind": "change", "path": "notes\n.txt"}),
-            "no control characters",
+            "no control, format or separator characters",
         ),
         (
             json!({"kind": "change", "path": "src/\u{85}next.rs"}),
-            "no control characters",
+            "no control, format or separator characters",
+        ),
+        (
+            json!({"kind": "change", "path": "src/\u{202e}sr.nimda"}),
+            "no control, format or separator characters",
+        ),
+        (
+            json!({"kind": "change", "path": "src/line\u{2028}two.rs"}),
+            "no control, format or separator characters",
+        ),
+        (
+            json!({"kind": "route", "caption": "Kept the \u{202e}elbat snoisses"}),
+            "a caption is one line",
+        ),
+        (
+            json!({"kind": "route", "caption": "First line\u{2028}forged second line"}),
+            "a caption is one line",
+        ),
+        (
+            json!({"kind": "route", "caption": "zero\u{200b}width"}),
+            "a caption is one line",
+        ),
+        (
+            json!({"kind": "explain", "explain": {"title": "Why\u{2066} it works", "body": "Plain."}}),
+            "an explanation's title",
+        ),
+        (
+            json!({"kind": "explain", "explain": {"title": "Why", "body": "A pass\u{feff} expires.\nRefresh early."}}),
+            "an explanation's body",
+        ),
+        (
+            json!({"kind": "explain", "explain": {"title": "Why", "body": "One\u{2029}Two"}}),
+            "an explanation's body",
+        ),
+        (
+            json!({"kind": "progress", "progress": {"happened": "Tests\u{202d} passed"}}),
+            "what happened",
+        ),
+        (
+            json!({"kind": "chart", "widget": {"version": 1, "kind": "bar", "title": "Suite\u{202e} time", "unit": "s", "items": [{"label": "before", "value": 41}]}}),
+            "the widget's title",
         ),
         (
             json!({"kind": "change", "path": " "}),
@@ -1123,6 +1191,7 @@ async fn a_presentation_that_breaks_a_rule_is_refused_with_its_reason() {
     let mut refusals = Vec::new();
     for (show_id, line, reason) in [
         (1, "Two\nlines", "the CEO's line is one line"),
+        (1, "Looks \u{202e}enif", "the CEO's line is one line"),
         (1, long.as_str(), "the CEO's line is one line"),
         (99, "A line", "there is no show 99"),
         (2, "A line", "show 2 is already in the owner's chat"),
