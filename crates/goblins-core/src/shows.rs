@@ -1092,6 +1092,16 @@ pub(crate) fn is_hidden(character: char) -> bool {
             .any(|(first, last)| (*first..=*last).contains(&character))
 }
 
+pub(crate) fn visible(text: &str) -> String {
+    text.chars()
+        .filter_map(|character| match character {
+            character if !is_hidden(character) => Some(character),
+            character if character.is_whitespace() => Some(' '),
+            _ => None,
+        })
+        .collect()
+}
+
 fn one_line(text: &str, max: usize, what: &str) -> Result<()> {
     ensure!(
         !text.is_empty() && units(text) <= max && !text.chars().any(is_hidden),
@@ -1862,6 +1872,27 @@ mod tests {
             '\u{202f}',
         ] {
             assert!(!is_hidden(character), "{:X}", character as u32);
+        }
+    }
+
+    #[test]
+    fn visible_text_turns_hidden_spacing_into_a_space_and_drops_every_other_hidden_character() {
+        for (text, shown) in [
+            ("plain words", "plain words"),
+            ("tab\tnew\nline\rfeed", "tab new line feed"),
+            (
+                "line\u{2028}para\u{2029}next\u{85}end",
+                "line para next end",
+            ),
+            ("bell\u{7} escape\u{1b}[31m red", "bell escape[31m red"),
+            ("right\u{202e}left\u{200b}joined\u{feff}", "rightleftjoined"),
+            ("tag\u{e0041}s", "tags"),
+            ("", ""),
+        ] {
+            let visible_text = visible(text);
+
+            assert_eq!(visible_text, shown, "{text:?}");
+            assert!(!visible_text.chars().any(is_hidden), "{text:?}");
         }
     }
 

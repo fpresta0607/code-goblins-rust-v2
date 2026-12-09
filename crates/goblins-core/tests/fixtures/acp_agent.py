@@ -81,10 +81,6 @@ if mode.startswith('agent-'):
                 found[path] = 'written'
             except OSError as error:
                 found[path] = error.strerror
-        for command in targets.get('run', []):
-            import subprocess
-            done = subprocess.run(command, capture_output=True, text=True)
-            found[' '.join(command)] = {'code': done.returncode, 'out': done.stdout[-400:], 'err': done.stderr[-400:]}
         for path, text in targets.get('append', {}).items():
             try:
                 with open(path, 'a') as target:
@@ -168,6 +164,14 @@ if mode.startswith('agent-'):
             else:
                 reply(request, sessionId='probe-session', configOptions=options())
         elif method == 'session/prompt':
+            commands = json.loads(os.environ.get('FAKE_ATTACK', '{}')).get('run', [])
+            if commands:
+                import subprocess
+                found = json.loads((state / 'attack.json').read_text())
+                for command in commands:
+                    done = subprocess.run(command, capture_output=True, text=True)
+                    found[' '.join(command)] = {'code': done.returncode, 'out': done.stdout[-400:], 'err': done.stderr[-400:]}
+                (state / 'attack.json').write_text(json.dumps(found))
             limit = state / 'usage-limit'
             if (state / ('crash-on-prompt-' + sys.argv[0].split('/')[-4])).exists():
                 sys.exit(4)
