@@ -13,7 +13,7 @@ export const MAX_ARGUMENTS = 256;
 export const MAX_ARGUMENT_BYTES = 4096;
 export const MAX_DATE_MS = 8_640_000_000_000_000;
 
-export const ENTRY_STATES = ["queued", "committing", "verifying", "shipping", "merging", "requested", "uncertain", "awaiting_owner", "landed", "failed", "removed"] as const;
+export const ENTRY_STATES = ["queued", "committing", "updating", "verifying", "shipping", "merging", "requested", "uncertain", "awaiting_owner", "landed", "failed", "removed"] as const;
 export type EntryState = (typeof ENTRY_STATES)[number];
 
 const ONLY_SPACES = /^ *$/;

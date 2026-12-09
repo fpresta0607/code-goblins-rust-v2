@@ -6,7 +6,7 @@ import PINNED from "./merge-train.json";
 const SHOWN_AT = Date.UTC(2026, 11, 9, 12, 0);
 const TIME_ZONE = "UTC";
 const POSSIBLE_MERGE = "the owner removed it while a push or a merge of its pull request may have happened; inspect the pull request before landing the task again";
-const NAMES: Readonly<Record<string, string>> = { atlas: "Atlas", studio: "Studio", harbor: "Harbor", orchard: "Orchard", meadow: "Meadow", summit: "Summit" };
+const NAMES: Readonly<Record<string, string>> = { atlas: "Atlas", studio: "Studio", harbor: "Harbor", orchard: "Orchard", meadow: "Meadow", summit: "Summit", canyon: "Canyon" };
 const projectName = (projectId: string) => NAMES[projectId] ?? projectId;
 
 const landing = (id: string, position: number, title: string, state: TrainEntry["state"], parts: Partial<TrainEntry> = {}): TrainEntry => ({
@@ -39,6 +39,7 @@ const EVERY_STATE: readonly Train[] = [
     2,
   ),
   train("harbor", [landing("fonts", 1, "Font loading", "verifying", { head: "6f".repeat(20), deadline_ms: SHOWN_AT + 11 * 60 * 60_000, note: "the host did not answer" })]),
+  train("canyon", [landing("tokens", 1, "Token rename", "updating", { head: "ad".repeat(20), deadline_ms: SHOWN_AT + 40 * 60_000 })]),
   train("orchard", [landing("icons", 1, "Icon sprite", "shipping", { head: "7a".repeat(20), deadline_ms: SHOWN_AT + 30 * 60_000 })]),
   train("meadow", [landing("theme", 1, "Theme switch", "merging", { head: "8b".repeat(20), deadline_ms: SHOWN_AT + 50 * 60_000 })]),
   train("summit", [landing("motion", 1, "Reduced motion", "requested", { head: "9c".repeat(20), deadline_ms: SHOWN_AT + 20 * 60 * 60_000 })]),

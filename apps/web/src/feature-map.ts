@@ -26,6 +26,7 @@ export type FixtureState =
   | "merge-train"
   | "merge-train-away"
   | "merge-train-held"
+  | "merge-train-updating"
   | "terminals"
   | "connectors"
   | "files"
@@ -113,6 +114,7 @@ export type FeatureId =
   | "merge-train"
   | "merge-train-possible-merge"
   | "merge-train-held"
+  | "merge-train-updating"
   | "merge-train-remove"
   | "merge-train-removed"
   | "merge-train-refused"
@@ -375,6 +377,12 @@ export const FEATURES = {
   "merge-train": { name: "Merge train", mark: "merge-train", state: "merge-train", reach: inTrain() },
   "merge-train-possible-merge": { name: "Possibly merged removal", mark: "merge-train-possible-merge", state: "merge-train", reach: inTrain() },
   "merge-train-held": { name: "Held train", mark: "merge-train-held", state: "merge-train-held", reach: inTrain() },
+  "merge-train-updating": {
+    name: "Updating entry",
+    mark: "merge-train",
+    state: "merge-train-updating",
+    reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] },
+  },
   "merge-train-remove": { name: "Removing from the train", mark: "merge-train", state: "merge-train", reach: inTrain(press("Remove Docs update", { within: "merge-train" })) },
   "merge-train-removed": {
     name: "Removal that may have merged",

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { ApiError } from "./client.ts";
 import PINNED from "./gallery/merge-train.json" with { type: "json" };
@@ -23,6 +24,20 @@ const entries = (count: number) => Array.from({ length: count }, (_, index) => (
 const HOLD = PINNED.hold;
 const withHold = (change: Record<string, unknown>) => ({ ...PINNED, hold: { ...HOLD, ...change } });
 const NO_HOLD = Object.fromEntries(Object.entries(PINNED).filter(([key]) => key !== "hold"));
+const ENGINE_LANDING = new URL("../../../crates/goblins-core/src/tasks/landing.rs", import.meta.url);
+const ENGINE_ENTRY_STATES = /#\[serde\(rename_all = "snake_case"\)\]\s*pub enum EntryState \{([^}]*)\}/;
+const snakeCase = (name: string) => name.replace(/[A-Z]/g, (letter, at: number) => `${at === 0 ? "" : "_"}${letter.toLowerCase()}`);
+
+test("the reader knows exactly the entry states the engine writes", () => {
+  const variants = readFileSync(ENGINE_LANDING, "utf8").match(ENGINE_ENTRY_STATES)?.[1];
+  assert.ok(variants, "the engine declares its entry states as one enum serialized in snake case");
+  const engine = variants
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "")
+    .map(snakeCase);
+  assert.deepEqual([...ENTRY_STATES].sort(), engine.sort());
+});
 
 test("the pinned reply of a project's train reads whole", () => {
   assert.deepEqual(readTrain(PINNED, "atlas"), PINNED);

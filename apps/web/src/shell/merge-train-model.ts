@@ -19,6 +19,7 @@ export const PLAIN_REMOVAL = "the owner removed it from the merge train";
 export const STATE_WORDS: Readonly<Record<EntryState, string>> = {
   queued: "Queued",
   committing: "Committing",
+  updating: "Updating",
   verifying: "Verifying",
   shipping: "Pushing",
   merging: "Merging",
@@ -45,6 +46,7 @@ const ENDED: ReadonlySet<EntryState> = new Set(["landed", "failed", "removed"]);
 const MARKS: Readonly<Record<EntryState, GoblinState>> = {
   queued: "idle",
   committing: "working",
+  updating: "working",
   verifying: "working",
   shipping: "working",
   merging: "working",

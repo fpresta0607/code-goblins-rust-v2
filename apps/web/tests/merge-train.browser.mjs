@@ -276,18 +276,28 @@ try {
   await expect(crew.getByRole("button", { name: "Command Center, 4 waiting", exact: true })).toBeVisible();
 
   const isStudioRead = (url) => url.pathname === "/v2/merge-train" && url.searchParams.get("project") === "studio";
-  const stale = structuredClone(studio());
-  const serveStale = (route) => route.fulfill({ json: stale });
-  await page.route(isStudioRead, serveStale);
-  entryOf(studio(), "land-palette").state = "shipping";
-  await confirmRemoval(row("Palette contrast"), "Palette contrast");
-  await expect(row("Palette contrast").getByRole("alert"), "a step the engine will not interrupt is refused in its words").toHaveText(NOT_REMOVABLE);
-  await page.unroute(isStudioRead, serveStale);
-  await expect(row("Palette contrast").getByText(`Pushing, deadline ${deadline}, position 1`, { exact: true })).toBeVisible();
-  await expect(row("Palette contrast").getByRole("button", { name: /^Remove/ })).toHaveCount(0);
+  for (const [state, stateWords] of [
+    ["shipping", "Pushing"],
+    ["updating", "Updating"],
+  ]) {
+    entryOf(studio(), "land-palette").state = "verifying";
+    await expect(removeButton(row("Palette contrast"), "Palette contrast")).toBeVisible();
+    const stale = structuredClone(studio());
+    const serveStale = (route) => route.fulfill({ json: stale });
+    await page.route(isStudioRead, serveStale);
+    entryOf(studio(), "land-palette").state = state;
+    const sentBefore = removals().length;
+    await confirmRemoval(row("Palette contrast"), "Palette contrast");
+    await expect.poll(() => removals().length, `a removal of an entry that is ${state} is sent once`).toBe(sentBefore + 1);
+    await expect(row("Palette contrast").getByRole("alert"), `a step the engine will not interrupt is refused in its words while ${state}`).toHaveText(NOT_REMOVABLE);
+    await page.unroute(isStudioRead, serveStale);
+    await expect(row("Palette contrast").getByText(`${stateWords}, deadline ${deadline}, position 1`, { exact: true })).toBeVisible();
+    await expect(row("Palette contrast").getByRole("button", { name: /^Remove/ })).toHaveCount(0);
+  }
 
   const STATES = [
     ["committing", "Committing", "working", false],
+    ["updating", "Updating", "working", false],
     ["verifying", "Verifying", "working", true],
     ["merging", "Merging", "working", false],
     ["requested", "In merge queue", "working", true],
@@ -413,7 +423,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Merge train browser check passed against the fixture controller: every entry state in plain words with its mark, deadline, position, reason and retry note, open entries head first and ended ones newest first, uncertain, parked, the latest failed and a possibly merged removal raising the count, title, one alert and one notification each as other cards do, each as a card that opens its quest, a removal asked to confirm, sent once to the exact route with an empty body and shown on its way, a plain removal and one that may have merged shown in the engine's sentence, the engine's refusal while Away is on and for a step it will not interrupt, no removal offered where the engine has none, an older engine answering 404, 405 or 501 leaving the Command Center unchanged with no error, asked again on the normal poll and seen when it comes back, a 404 after a train was read shown as an error in its group while another project's train is kept, a train whose read later fails or is refused kept with its waiting landings in the count and the title, drawn as possibly out of date with no removal until a fresh read, markup, a 256-byte title and a 1024-byte reason drawn as text, a control character or a direction override refusing a project's train whole while another project's train still reads, a held train saying at the head of its group since when it is held and the engine's reason in its own bdi while its entries keep their own words, a held train with no entries still shown, a hidden character in the hold reason refusing the train whole and a released train saying nothing of a hold, both themes at desktop and phone width.",
+    "Merge train browser check passed against the fixture controller: every entry state in plain words with its mark, deadline, position, reason and retry note, open entries head first and ended ones newest first, uncertain, parked, the latest failed and a possibly merged removal raising the count, title, one alert and one notification each as other cards do, each as a card that opens its quest, a removal asked to confirm, sent once to the exact route with an empty body and shown on its way, a plain removal and one that may have merged shown in the engine's sentence, the engine's refusal while Away is on and for a step it will not interrupt, pushing or updating onto the default branch's newest tip, no removal offered where the engine has none, an older engine answering 404, 405 or 501 leaving the Command Center unchanged with no error, asked again on the normal poll and seen when it comes back, a 404 after a train was read shown as an error in its group while another project's train is kept, a train whose read later fails or is refused kept with its waiting landings in the count and the title, drawn as possibly out of date with no removal until a fresh read, markup, a 256-byte title and a 1024-byte reason drawn as text, a control character or a direction override refusing a project's train whole while another project's train still reads, a held train saying at the head of its group since when it is held and the engine's reason in its own bdi while its entries keep their own words, a held train with no entries still shown, a hidden character in the hold reason refusing the train whole and a released train saying nothing of a hold, both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {

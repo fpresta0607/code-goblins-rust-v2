@@ -49,6 +49,7 @@ const stale = (shown: Train, readFailure: string): ProjectTrain => ({ projectId:
 const WORDS: readonly (readonly [EntryState, string])[] = [
   ["queued", "Queued"],
   ["committing", "Committing"],
+  ["updating", "Updating"],
   ["verifying", "Verifying"],
   ["shipping", "Pushing"],
   ["merging", "Merging"],
@@ -117,6 +118,7 @@ test("a removal that may have merged says so in its words", () => {
 const REMOVABLE: readonly (readonly [EntryState, boolean])[] = [
   ["queued", true],
   ["committing", false],
+  ["updating", false],
   ["verifying", true],
   ["shipping", false],
   ["merging", false],
@@ -198,7 +200,7 @@ const NEEDS: readonly (readonly [string, TrainEntry, readonly TrainEntry[], Retu
   ["a possible merge", entry("a", 1, "removed", { reason: POSSIBLE_MERGE }), [], [], "possible_merge"],
   ["a possible merge the quest has landed again since", entry("a", 1, "removed", { reason: POSSIBLE_MERGE }), [entry("a-again", 2, "queued", { task_id: "a" })], [], null],
   ["a plain removal", entry("a", 1, "removed", { reason: PLAIN_REMOVAL }), [], [], null],
-  ...(["queued", "committing", "verifying", "shipping", "merging", "requested", "landed"] as const).map(
+  ...(["queued", "committing", "updating", "verifying", "shipping", "merging", "requested", "landed"] as const).map(
     (state): readonly [string, TrainEntry, readonly TrainEntry[], ReturnType<typeof quest>[], ReturnType<typeof ownerNeed>] => [`an entry that is ${state}`, entry("a", 1, state), [], [], null],
   ),
 ];
@@ -303,6 +305,7 @@ for (const [name, value, expected] of REASONS) {
 const DETAILS: readonly (readonly [string, TrainEntry, string])[] = [
   ["a queued entry", entry("a", 7, "queued"), "Queued, position 7"],
   ["a verifying entry with its deadline", entry("a", 1, "verifying", { deadline_ms: NOW + 3 * 60 * 60_000 }), "Verifying, deadline 3:00 PM, position 1"],
+  ["an updating entry with its deadline", entry("a", 2, "updating", { deadline_ms: NOW + 45 * 60_000 }), "Updating, deadline 12:45 PM, position 2"],
   ["an entry a day from its deadline", entry("a", 1, "requested", { deadline_ms: NOW + 30 * 60 * 60_000 }), "In merge queue, deadline Thursday, position 1"],
   ["a removal that may have merged", entry("a", 2, "removed", { reason: POSSIBLE_MERGE }), "Removed, may have merged, position 2"],
 ];
@@ -353,6 +356,15 @@ test("a project's train becomes a group of rows with marks, reasons and removal 
 test("a train that lists no entry but counts more open ones still says how many", () => {
   const groups = trainGroups([fresh(train("atlas", [], 101))], [], () => "Atlas", NOW);
   assert.deepEqual(groups, [{ projectId: "atlas", name: "Atlas", content: { kind: "rows", hold: null, open: [], moreOpen: 101, ended: [], outOfDate: null } }]);
+});
+
+test("an entry taking the default branch's newest tip reads as updating, works, and offers no removal, since the engine will not interrupt it", () => {
+  const [group] = trainGroups([fresh(train("atlas", [entry("a", 1, "updating", { head: "ab".repeat(20) })]))], [], (id) => id, NOW);
+  assert.ok(group.content.kind === "rows");
+  assert.deepEqual(
+    group.content.open.map((row) => [row.detail, row.mark, row.canRemove]),
+    [["Updating, position 1", "working", false]],
+  );
 });
 
 test("a train with entries the engine did not list says how many more are open", () => {

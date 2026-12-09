@@ -480,6 +480,7 @@ async function assertTrainContent(page, label) {
     [
       "Committing, deadline 12:45 PM, position 3",
       "Verifying, deadline 11:00 PM, position 1",
+      "Updating, deadline 12:40 PM, position 1",
       "Pushing, deadline 12:30 PM, position 1",
       "Merging, deadline 12:50 PM, position 1",
       "In merge queue, deadline 8:00 AM, position 1",
@@ -492,7 +493,8 @@ async function assertTrainContent(page, label) {
     label,
   );
   await assertNamed(state("every state"), "button", ["Remove Font loading", "Remove Reduced motion", "Remove Card spacing"], label);
-  assert.equal(await state("every state").getByRole("button", { name: /^Remove (?:Palette contrast|Icon sprite|Theme switch|Readme refresh|Avatar upload)$/ }).count(), 0, `${label}: a step that may be acting, or an ended entry, offers no removal`);
+  assert.equal(await state("every state").getByRole("button", { name: /^Remove (?:Palette contrast|Token rename|Icon sprite|Theme switch|Readme refresh|Avatar upload)$/ }).count(), 0, `${label}: a step that may be acting, or an ended entry, offers no removal`);
+  assert.equal(await state("every state").getByRole("group", { name: "Token rename", exact: true }).getByRole("img", { name: "working", exact: true }).count(), 1, `${label}: an updating entry wears the working mark`);
   const prominent = state("every state").locator('[data-feature="merge-train-possible-merge"]');
   assert.equal(await prominent.count(), 1, `${label}: only the removal that may have merged is set apart`);
   assert.ok((await prominent.textContent()).includes("may have happened; inspect the pull request"), `${label}: in the engine's sentence`);

@@ -1137,6 +1137,12 @@ const FIXTURE_STATES = {
     addMergeTrain(fixture);
     fixture.away.turnOn();
   },
+  "merge-train-updating": (fixture) => {
+    addCeo(fixture);
+    addMergeTrain(fixture);
+    fixture.trains.delete("atlas");
+    Object.assign(fixture.trains.get("studio").entries[0], { state: "updating", note: null });
+  },
   "merge-train-held": (fixture) => {
     addCeo(fixture);
     addMergeTrain(fixture);
