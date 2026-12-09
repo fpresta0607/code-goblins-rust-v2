@@ -11,7 +11,7 @@ use goblins_core::{
     agents::{AgentConfig, AgentService},
     bridge::{BridgeScope, BridgeService},
     checking::{CheckingTier, TierRequest},
-    decision_model::DecisionService,
+    decision_model::{DecisionService, settle_class},
     delivery_policy::{
         Assessment, DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, assess,
         available_skills, freeze_skills,
@@ -72,7 +72,7 @@ pub struct Application {
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
-    decision_model: DecisionService,
+    pub decision_model: DecisionService,
 }
 
 pub(crate) struct TerminalTicket {
@@ -286,6 +286,7 @@ impl Application {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
+        let secret_store = Arc::new(SecretStore::new(secrets));
         let ssh = goblins_core::integrations::ssh::SshConnections::open(
             projects.clone(),
             sessions.clone(),
@@ -359,7 +360,7 @@ impl Application {
         let chats = ChatService::open(sessions.clone(), executable.clone(), sandbox).await?;
         let environment = EnvironmentService::open(
             sessions.store.clone(),
-            Arc::new(SecretStore::new(secrets)),
+            secret_store.clone(),
             projects.clone(),
             &sessions.state_dir,
         )
@@ -391,7 +392,7 @@ impl Application {
         let portfolio_queue =
             goblins_core::portfolio_queue::PortfolioQueue::open(sessions.store.clone()).await?;
         let dispatch_policy_path = sessions.state_dir.join("dispatch-policy.json");
-        let decision_model = DecisionService::open(sessions.store.clone()).await?;
+        let decision_model = DecisionService::open(sessions.store.clone(), secret_store).await?;
         let tasks = TaskService::open(
             sessions.clone(),
             chats.clone(),
@@ -669,24 +670,11 @@ impl Application {
             "task requires a bounded title, instruction, and verification command"
         );
         let rules = assess(&request.instruction);
-        let (class, decision_note) = if let Some(config) = policy
-            .as_ref()
-            .filter(|_| auto_worker)
-            .and_then(|p| p.decide.as_ref())
-        {
-            let (class, note) = self
-                .decision_model
-                .classify_task(
-                    config,
-                    &request.id,
-                    &request.project_id,
-                    &request.instruction,
-                )
-                .await?;
-            (class, Some(note))
-        } else {
-            (rules.class, None)
-        };
+        let asked = self
+            .decision_model
+            .ask_kind(&request.id, &request.project_id, &request.instruction)
+            .await?;
+        let class = settle_class(rules.class, asked.class);
         let lead_order = policy
             .as_ref()
             .map(|p| p.lead_order(Assessment { class, ..rules }))
@@ -696,7 +684,7 @@ impl Application {
             .as_ref()
             .filter(|_| auto_worker)
             .map(|p| (p, lead_order.as_slice(), &[][..]));
-        let (worker, mut lead) = self
+        let (worker, lead) = self
             .resolve_task_agent(
                 request.worker.clone().chat(
                     format!("{}-worker-template", request.id),
@@ -706,9 +694,6 @@ impl Application {
                 worker_policy,
             )
             .await?;
-        if let (Some(choice), Some(note)) = (&mut lead, decision_note) {
-            choice.notes.insert(0, note);
-        }
         let mut routing = BTreeMap::new();
         let mut implementer = None;
         let mut repairer = None;

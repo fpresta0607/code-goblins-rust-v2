@@ -3,7 +3,6 @@
 //! Policy never probes a provider, grants a tool, or retries an accepted turn.
 pub use crate::classification::{Assessment, TaskClass, assess, classify, task_ask};
 use crate::{
-    decision_model::DecisionConfig,
     integrations::{HarnessProtocol, HarnessVendor, RouteCandidate},
     tasks::TaskStepKind,
 };
@@ -154,9 +153,6 @@ pub struct DispatchPolicy {
     /// Require current evidence before selecting any automatic account.
     #[serde(default)]
     pub require_fresh_quota: bool,
-    /// Off by default. Paid decision calls require an explicit owner grant.
-    #[serde(default)]
-    pub decide: Option<DecisionConfig>,
     #[serde(default)]
     pub skills: BTreeMap<String, SkillDefinition>,
     #[serde(default)]
@@ -256,9 +252,6 @@ impl DispatchPolicy {
                         .all(|id| safe_id(id) && id != &lane.profile_id),
                 "invalid or duplicate alternate account profile"
             );
-        }
-        if let Some(decide) = &self.decide {
-            decide.validate()?;
         }
         for (name, list) in &self.fallbacks {
             ensure!(

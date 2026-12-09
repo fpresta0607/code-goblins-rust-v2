@@ -74,16 +74,5 @@
       "body": "Add a targeted regression test for the requested defect or behavior. Report precisely what ran; do not bypass the verification command."
     }
   },
-  "require_fresh_quota": false,
-  "decide": {
-    "model": "typesafe/jev-1.14",
-    "api": "system_one",
-    "key_env": "OPENROUTER_API_KEY",
-    "projects": [
-      "REPLACE_WITH_REGISTERED_PROJECT_ID"
-    ],
-    "confidence_floor": 0.8,
-    "max_daily_calls": 0,
-    "allow_billed_calls": false
-  }
+  "require_fresh_quota": false
 }

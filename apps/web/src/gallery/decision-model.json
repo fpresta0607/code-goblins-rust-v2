@@ -1,0 +1,97 @@
+{
+  "decision_model": {
+    "enabled": true,
+    "revision": 7,
+    "state": "on",
+    "provider": {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "key_is_set": true,
+      "address_known": true
+    },
+    "model": {
+      "id": "qwen/qwen3.8-flash",
+      "name": "Qwen 3.8 Flash",
+      "protocol": "chat_schema",
+      "input_price": 0.1,
+      "output_price": 0.35,
+      "is_owner_choice": false,
+      "is_over_ceiling": false
+    },
+    "choices": [
+      {
+        "id": "qwen/qwen3.8-flash",
+        "name": "Qwen 3.8 Flash",
+        "protocol": "chat_schema",
+        "input_price": 0.1,
+        "output_price": 0.35,
+        "is_owner_choice": false,
+        "is_over_ceiling": false
+      },
+      {
+        "id": "z-ai/glm-5.4",
+        "name": "GLM 5.4",
+        "protocol": "chat_schema",
+        "input_price": 1.4,
+        "output_price": 4.4,
+        "is_owner_choice": false,
+        "is_over_ceiling": true
+      },
+      {
+        "id": "typesafe/jev-1.14",
+        "name": "JEV 1.14",
+        "protocol": "system_one",
+        "is_owner_choice": false,
+        "is_over_ceiling": true
+      }
+    ],
+    "ceiling": {
+      "per_million": 1.0,
+      "currency": "USD"
+    },
+    "price_list": {
+      "source": "The public model list of December 8, 2026",
+      "dated_ms": 1796688000000,
+      "currency": "USD"
+    },
+    "confidence_floor": 0.8,
+    "daily_cap": 200,
+    "window": {
+      "calls": 14,
+      "uncertain": 1,
+      "spent": 0.0031,
+      "worst_case_per_call": 0.0023,
+      "frees_at_ms": 1796774400000
+    },
+    "uses": {
+      "kind": true,
+      "triage": false
+    },
+    "lane_may_go_down": true,
+    "projects": [
+      {
+        "id": "atlas",
+        "name": "Atlas",
+        "may_send": true,
+        "granted_by": "owner",
+        "granted_at_ms": 1796700000000
+      },
+      {
+        "id": "ledger",
+        "name": "Ledger",
+        "may_send": false
+      }
+    ],
+    "last_failure": {
+      "at_ms": 1796760000000,
+      "reason": "rate_limited"
+    },
+    "agreement": {
+      "days": 30,
+      "answered": 120,
+      "same_class": 113,
+      "raised": 5,
+      "lane_down": 2
+    }
+  }
+}
