@@ -6,7 +6,7 @@ use super::{
     AgentState, Finding,
     failure::{self, AgentFailure, FailureCategory},
 };
-use crate::{child_process, environment::ResolvedEnvironment};
+use crate::{child_process, environment::ResolvedEnvironment, harness::SandboxedCommand};
 use agent_client_protocol::{
     Agent, ByteStreams, Client, Error,
     schema::ProtocolVersion,
@@ -21,7 +21,6 @@ use agent_client_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -113,9 +112,7 @@ pub struct ConfigChoice {
 }
 
 pub(super) struct Launch<'a> {
-    pub program: &'a Path,
-    pub arguments: &'a [String],
-    pub environment: &'a BTreeMap<String, String>,
+    pub sandboxed: &'a SandboxedCommand,
     pub owner: &'a ResolvedEnvironment,
     pub cwd: &'a Path,
 }
@@ -406,16 +403,26 @@ pub(super) async fn negotiate(
     limit: Duration,
     authenticate: Option<(&str, Duration)>,
 ) -> Negotiation {
-    let mut command = async_agent_process(launch.program);
+    let sandboxed = launch.sandboxed;
+    let mut command = if sandboxed.is_contained {
+        match sandboxed.launcher(&launch.owner.variables()) {
+            Ok(command) => tokio::process::Command::from(command),
+            Err(error) => {
+                return Negotiation::failed(FailureCategory::NoSandbox, &error.to_string());
+            }
+        }
+    } else {
+        let mut command = async_agent_process(&sandboxed.executable);
+        command.args(&sandboxed.args).envs(&sandboxed.environment);
+        launch.owner.apply(command.as_std_mut());
+        command
+    };
     command
-        .args(launch.arguments)
-        .envs(launch.environment)
         .current_dir(launch.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    launch.owner.apply(command.as_std_mut());
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

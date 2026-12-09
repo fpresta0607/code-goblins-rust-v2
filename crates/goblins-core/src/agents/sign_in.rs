@@ -14,7 +14,6 @@ use super::{
 };
 use crate::{
     controller::{private_dir, write_json},
-    environment::Delivery,
     resources::ResourceRequest,
     session::{SessionError, SessionStartRequest},
     state::now_ms,
@@ -91,12 +90,10 @@ pub struct SignIn {
     pub methods: Vec<SignInMethod>,
 }
 
-fn login_launch(
+fn login_parts(
     record: &InstallRecord,
-    program: &Path,
     method: &AuthMethodTerminal,
-    delivered: Delivery,
-) -> Result<LoginLaunch> {
+) -> Result<(Vec<String>, BTreeMap<String, String>)> {
     let mut environment: BTreeMap<String, String> = record.environment.clone();
     environment.extend(method.env.iter().map(|(n, v)| (n.clone(), v.clone())));
     for (name, value) in &environment {
@@ -130,18 +127,13 @@ fn login_launch(
             "the sign-in method's arguments exceed their bounds".into(),
         ));
     }
-    Ok(LoginLaunch {
-        is_contained: false,
-        program: program.to_owned(),
-        arguments: record
-            .arguments
-            .iter()
-            .chain(&method.args)
-            .cloned()
-            .collect(),
-        environment,
-        delivered,
-    })
+    let arguments = record
+        .arguments
+        .iter()
+        .chain(&method.args)
+        .cloned()
+        .collect();
+    Ok((arguments, environment))
 }
 
 fn advertised<'a>(
@@ -317,8 +309,8 @@ impl AgentService {
         let logins = self.directory.join(&agent_id).join("logins");
         private_dir(&logins)?;
         let descriptor = logins.join(format!("{session_id}.json"));
-        let mut login = login_launch(&launch, &program, &method, delivered)?;
-        let contained = self.chats.sandbox().agent_launch(
+        let (arguments, environment) = login_parts(&launch, &method)?;
+        let sandboxed = self.chats.sandbox().agent_launch(
             &self.directory,
             self.chats.wrapper_program(),
             &self.chats.tool_mounts().await?,
@@ -326,16 +318,18 @@ impl AgentService {
                 is_terminal: true,
                 agent: &agent_id,
                 version: &launch.directory,
-                program: &login.program,
-                arguments: &login.arguments,
-                environment: &login.environment,
+                program: &program,
+                arguments: &arguments,
+                environment: &environment,
             },
         )?;
-        login.program = contained.executable;
-        login.arguments = contained.args;
-        login.environment = contained.environment;
-        login.is_contained = contained.is_contained;
-        write_json(&descriptor, &login)?;
+        write_json(
+            &descriptor,
+            &LoginLaunch {
+                sandboxed,
+                delivered,
+            },
+        )?;
         let cwd = crate::harness::agent_home(&self.directory, &agent_id);
         self.sessions
             .start(SessionStartRequest {

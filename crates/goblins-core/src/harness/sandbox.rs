@@ -2,7 +2,7 @@
 //! No host root/home mount and no unsupported-platform or failed-launch fallback.
 use super::types::*;
 use crate::{controller::executable_path, state::StateError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -211,10 +211,14 @@ fn said(printed: &[u8]) -> String {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SandboxedCommand {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub is_contained: bool,
+    pub is_terminal: bool,
+    pub options_end: usize,
     pub environment: BTreeMap<String, String>,
 }
 
@@ -228,16 +232,44 @@ impl SandboxedCommand {
             executable: executable.to_owned(),
             args,
             is_contained: false,
+            is_terminal: false,
+            options_end: 0,
             environment: environment.clone(),
         }
     }
 
-    fn contained(executable: PathBuf, args: Vec<String>) -> Self {
+    fn contained(
+        executable: PathBuf,
+        mut options: Vec<String>,
+        program: Vec<String>,
+        is_terminal: bool,
+    ) -> Self {
+        let options_end = options.len();
+        options.push("--".into());
+        if is_terminal {
+            options.extend(TERMINAL_PROGRAM.map(str::to_owned));
+        }
+        options.extend(program);
         Self {
             executable,
-            args,
+            args: options,
             is_contained: true,
+            is_terminal,
+            options_end,
             environment: BTreeMap::new(),
+        }
+    }
+}
+
+pub(super) const SANDBOX_OWNED_VARIABLES: [&str; 4] = ["HOME", "PATH", "TMPDIR", "BROWSER"];
+
+fn environment_arguments<'a>(args: &mut Vec<String>, names: impl IntoIterator<Item = &'a str>) {
+    args.push("--clearenv".into());
+    for name in names {
+        let is_set_by_the_sandbox =
+            OWNER_VARIABLES.contains(&name) || SANDBOX_OWNED_VARIABLES.contains(&name);
+        if let (false, Ok(value)) = (is_set_by_the_sandbox, std::env::var(name)) {
+            args.extend(["--setenv".into(), name.into(), value]);
         }
     }
 }
@@ -264,24 +296,6 @@ pub(crate) struct AgentRun<'a> {
     pub program: &'a Path,
     pub arguments: &'a [String],
     pub environment: &'a BTreeMap<String, String>,
-}
-
-pub(crate) fn leave_interrupts_to_the_program(command: &mut std::process::Command) {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: between fork and exec the hook only calls signal(), which is async-signal-safe.
-    unsafe {
-        command.pre_exec(|| {
-            libc::signal(libc::SIGINT, libc::SIG_IGN);
-            libc::signal(libc::SIGQUIT, libc::SIG_IGN);
-            Ok(())
-        });
-    }
-}
-
-fn terminal_arguments(args: &mut Vec<String>, is_terminal: bool) {
-    if is_terminal {
-        args.extend(TERMINAL_PROGRAM.map(str::to_owned));
-    }
 }
 
 fn tool_arguments(args: &mut Vec<String>, tools: &ToolMounts, path_front: &[&str]) {
@@ -361,8 +375,6 @@ async fn project_records(
     Ok(vec![inspected.common_dir])
 }
 
-const SANDBOX_OWNED_VARIABLES: [&str; 4] = ["HOME", "PATH", "TMPDIR", "BROWSER"];
-
 impl Sandbox {
     pub(crate) async fn gate_launch(
         &self,
@@ -386,15 +398,12 @@ impl Sandbox {
         }
         let mut args = vec![program.to_string_lossy().into_owned()];
         args.extend(base_arguments(SandboxNetwork::Shared, true));
-        args.push("--clearenv".into());
-        for name in crate::child_process::BASE_ENVIRONMENT {
-            let is_left_out = OWNER_VARIABLES.contains(&name)
-                || SANDBOX_OWNED_VARIABLES.contains(&name)
-                || name.to_ascii_uppercase().contains("PROXY");
-            if let (false, Ok(value)) = (is_left_out, std::env::var(name)) {
-                args.extend(["--setenv".into(), name.into(), value]);
-            }
-        }
+        environment_arguments(
+            &mut args,
+            crate::child_process::BASE_ENVIRONMENT
+                .into_iter()
+                .filter(|name| !name.to_ascii_uppercase().contains("PROXY")),
+        );
         bind(&mut args, cwd, cwd, true);
         git_arguments(&mut args, cwd)?;
         for path in &readable {
@@ -441,6 +450,7 @@ impl Sandbox {
         }
         let executable = self.program()?;
         let mut args = base_arguments(SandboxNetwork::Shared, !is_terminal);
+        environment_arguments(&mut args, crate::child_process::BASE_ENVIRONMENT);
         inner_environment(&mut args, environment)?;
         bind(&mut args, version, version, false);
         bind(&mut args, &home, &home, true);
@@ -458,15 +468,16 @@ impl Sandbox {
         ]);
         home_arguments(&mut args, &home);
         tool_arguments(&mut args, tools, &[SHIMS]);
-        args.extend([
-            "--chdir".into(),
-            home.to_string_lossy().into_owned(),
-            "--".into(),
-        ]);
-        terminal_arguments(&mut args, is_terminal);
-        args.push(program.to_string_lossy().into_owned());
-        args.extend(arguments.iter().cloned());
-        Ok(SandboxedCommand::contained(executable, args))
+        args.extend(["--chdir".into(), home.to_string_lossy().into_owned()]);
+        let program = std::iter::once(program.to_string_lossy().into_owned())
+            .chain(arguments.iter().cloned())
+            .collect();
+        Ok(SandboxedCommand::contained(
+            executable,
+            args,
+            program,
+            is_terminal,
+        ))
     }
 
     pub(crate) fn install_launch(
@@ -485,19 +496,19 @@ impl Sandbox {
         }
         let executable = self.program()?;
         let mut args = base_arguments(SandboxNetwork::Shared, true);
+        environment_arguments(&mut args, crate::child_process::BASE_ENVIRONMENT);
         bind(&mut args, staging, staging, true);
         bind_file(&mut args, npm, tools);
         args.extend(["--dir".into(), INSTALL_HOME.into()]);
         home_arguments(&mut args, Path::new(INSTALL_HOME));
         tool_arguments(&mut args, tools, &[]);
-        args.extend([
-            "--chdir".into(),
-            staging.to_string_lossy().into_owned(),
-            "--".into(),
-            npm.to_string_lossy().into_owned(),
-        ]);
-        args.extend(arguments);
-        Ok(SandboxedCommand::contained(executable, args))
+        args.extend(["--chdir".into(), staging.to_string_lossy().into_owned()]);
+        let program = std::iter::once(npm.to_string_lossy().into_owned())
+            .chain(arguments)
+            .collect();
+        Ok(SandboxedCommand::contained(
+            executable, args, program, false,
+        ))
     }
 }
 
@@ -656,6 +667,14 @@ pub(super) fn prepare(
         return Err(HarnessError::Invalid("the local MCP bridge needs shared networking; a separate network proxy is required for a network-isolated provider".into()));
     }
     let mut args = base_arguments(policy.network, !d.interactive);
+    match d.environment.mode {
+        EnvironmentMode::InheritCore => {
+            environment_arguments(&mut args, crate::child_process::BASE_ENVIRONMENT)
+        }
+        EnvironmentMode::Allowlist => {
+            environment_arguments(&mut args, d.environment.inherit.iter().map(String::as_str))
+        }
+    }
     inner_environment(&mut args, &d.environment.set)?;
     for name in &d.environment.unset {
         args.extend(["--unsetenv".into(), name.clone()]);
@@ -711,15 +730,16 @@ pub(super) fn prepare(
         })?;
         bind(&mut args, sessions, sessions, true);
     }
-    args.extend([
-        "--chdir".into(),
-        d.cwd.to_string_lossy().into_owned(),
-        "--".into(),
-    ]);
-    terminal_arguments(&mut args, d.interactive);
-    args.push(d.executable.to_string_lossy().into_owned());
-    args.extend(provider_args);
-    Ok(SandboxedCommand::contained(executable, args))
+    args.extend(["--chdir".into(), d.cwd.to_string_lossy().into_owned()]);
+    let program = std::iter::once(d.executable.to_string_lossy().into_owned())
+        .chain(provider_args)
+        .collect();
+    Ok(SandboxedCommand::contained(
+        executable,
+        args,
+        program,
+        d.interactive,
+    ))
 }
 
 fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> {

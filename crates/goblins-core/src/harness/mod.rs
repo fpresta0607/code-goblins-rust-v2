@@ -5,6 +5,7 @@
 //! A missing receipt is uncertainty, never permission to repeat an agent turn.
 
 mod goblin_names;
+mod launcher;
 pub use goblin_names::{choose_goblin_name, goblin_names};
 mod mcp_config;
 mod permission;
@@ -13,7 +14,7 @@ pub use permission::{
 };
 mod sandbox;
 pub(crate) use sandbox::{
-    AgentRun, LINK_OUTBOX, agent_home, leave_interrupts_to_the_program, upgrade_stored_sandboxes,
+    AgentRun, LINK_OUTBOX, SandboxedCommand, agent_home, upgrade_stored_sandboxes,
 };
 pub use sandbox::{Sandbox, SandboxStatus};
 mod service;

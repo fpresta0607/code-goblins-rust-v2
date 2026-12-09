@@ -78,6 +78,16 @@ if mode.startswith('agent-'):
         if 'FAKE_LOGIN_WAIT' in os.environ:
             print('waiting', flush=True)
             sys.stdin.read()
+        if 'FAKE_TERMINAL_PROBE' in os.environ:
+            import fcntl
+            refused = {}
+            for name, request in [('tiocsti', 0x5412), ('tioclinux', 0x541C)]:
+                try:
+                    fcntl.ioctl(0, request, b'\x00')
+                    refused[name] = 0
+                except OSError as error:
+                    refused[name] = error.errno
+            (state / 'terminal-probe.json').write_text(json.dumps(refused))
         (state / 'signed-in').write_text('terminal')
         sys.exit(0)
     if mode == 'agent-crash':

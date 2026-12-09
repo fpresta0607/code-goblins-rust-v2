@@ -334,7 +334,8 @@ Whole-root and whole-home mounts are refused.
 The project's `.git` is read-only inside the sandbox, so a goblin cannot commit in a registered project directly; the engine commits for it in a managed worktree.
 Inside the sandbox `HOME` is the agent's own home, and the owner's `XDG_*` folders and session bus address are not passed on.
 An interactive takeover and a sign-in terminal run the sandboxed program in the terminal's own session, so Ctrl+C, Ctrl+\ and a window resize reach it as they would outside: Bubblewrap and its launcher ignore Ctrl+C and Ctrl+\, and the program gets them back through `/usr/bin/env --default-signal`, which needs GNU coreutils 8.31 or later.
-Because these two kinds of launch keep the terminal, a program in them could push input into that same terminal where the kernel still allows `TIOCSTI`; every other launch runs in a session of its own.
+Because these two kinds of launch keep the terminal, Bubblewrap loads a seccomp filter for them that refuses the `TIOCSTI` and `TIOCLINUX` ioctls, so the program cannot type into your terminal even where the kernel still allows it.
+On a processor other than x86_64 and aarch64 such a session is refused, and every other launch runs in a session of its own.
 A verification gate runs in the same profile with the same tool stores: its worktree writable, the worktree's `.git` and the Git common folder read-only, and a home of its own under `gates/<project>/home` in the state folder for build caches.
 A gate starts from an empty environment plus the base list, without proxy settings, because its command is stored with the session.
 

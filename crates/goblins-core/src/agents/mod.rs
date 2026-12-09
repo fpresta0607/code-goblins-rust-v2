@@ -590,9 +590,7 @@ impl AgentService {
             .await?;
         let mut negotiation = probe::negotiate(
             &probe::Launch {
-                program: &launch.executable,
-                arguments: &launch.args,
-                environment: &launch.environment,
+                sandboxed: &launch,
                 owner: &owner,
                 cwd: &cwd,
             },

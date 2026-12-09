@@ -218,7 +218,10 @@ async fn a_terminal_login_runs_in_the_agents_home_inside_the_sandbox() {
         String::from_utf8_lossy(&login.stderr)
     );
     assert!(
-        written["program"].as_str().unwrap().ends_with("/bwrap"),
+        written["sandboxed"]["executable"]
+            .as_str()
+            .unwrap()
+            .ends_with("/bwrap"),
         "{written}"
     );
     assert_eq!(terminal["cwd"], json!(fixture.agent_home("fixture-agent")));
@@ -257,13 +260,25 @@ async fn a_sign_in_method_cannot_load_a_library_into_the_launcher() {
 }
 
 #[tokio::test]
-async fn the_login_launcher_carries_none_of_the_methods_variables() {
+async fn the_login_launcher_shows_no_variable_or_saved_key_in_its_environment_or_arguments() {
     use std::io::{BufRead, BufReader};
     let fixture = Fixture::new().await;
     let mut agent = fixture.agent("fixture-agent", "1.0.0", "agent-auth");
     agent["distribution"]["npx"]["env"]["FAKE_LOGIN_WAIT"] = json!("until-its-input-closes");
     fixture.registry(json!([agent]));
     fixture.install("fixture-agent").await.unwrap();
+    let key = ["launcher", "kept", "out", "4417"].join("-");
+    let saved: goblins_core::environment::VariableWrite =
+        serde_json::from_value(json!({"is_secret": true, "value": key, "agent_ids": []})).unwrap();
+    fixture
+        .environment
+        .set_variable(
+            &goblins_core::environment::Scope::AllProjects,
+            "FIXTURE_VARIABLE",
+            saved,
+        )
+        .await
+        .unwrap();
     fixture
         .service
         .sign_in("fixture-agent", &operation(), Some("terminal-login"))
@@ -284,19 +299,29 @@ async fn the_login_launcher_carries_none_of_the_methods_variables() {
         .read_line(&mut started)
         .unwrap();
 
-    let launcher = fs::read(format!("/proc/{}/environ", login.id())).unwrap();
+    let environment = fs::read(format!("/proc/{}/environ", login.id())).unwrap();
+    let arguments = fs::read(format!("/proc/{}/cmdline", login.id())).unwrap();
     drop(login.stdin.take());
     let ended = login.wait().unwrap();
 
-    let names: Vec<String> = launcher
+    let arguments: Vec<String> = arguments
         .split(|byte| *byte == 0)
-        .filter_map(|entry| std::str::from_utf8(entry).ok())
-        .filter_map(|entry| entry.split_once('=').map(|(name, _)| name.to_owned()))
+        .filter(|argument| !argument.is_empty())
+        .map(|argument| String::from_utf8_lossy(argument).into_owned())
         .collect();
-    for name in ["FAKE_LOGIN_HINT", "FAKE_LOGIN_WAIT", "FAKE_AGENT_STATE"] {
+    assert!(
+        environment.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&environment)
+    );
+    assert!(arguments[0].ends_with("bwrap"), "{arguments:?}");
+    assert_eq!(arguments[1], "--args");
+    assert!(arguments[2].bytes().all(|byte| byte.is_ascii_digit()));
+    assert_eq!(arguments[3], "--");
+    for held in [key.as_str(), "private-hint-value", "until-its-input-closes"] {
         assert!(
-            !names.iter().any(|held| held == name),
-            "{name} in {names:?}"
+            !arguments.iter().any(|argument| argument.contains(held)),
+            "{held} in {arguments:?}"
         );
     }
     assert_eq!(started.trim(), "waiting");
@@ -304,7 +329,45 @@ async fn the_login_launcher_carries_none_of_the_methods_variables() {
     let launches = fs::read_to_string(fixture.agent_state("launches.jsonl")).unwrap();
     let inside: Value = serde_json::from_str(launches.lines().last().unwrap()).unwrap();
     assert_eq!(inside["hint"], "private-hint-value");
+    assert_eq!(inside["variable"], key);
     assert_eq!(inside["engine"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_sandboxed_terminal_cannot_type_into_the_owners_terminal() {
+    let fixture = Fixture::new().await;
+    let mut agent = fixture.agent("fixture-agent", "1.0.0", "agent-auth");
+    agent["distribution"]["npx"]["env"]["FAKE_TERMINAL_PROBE"] = json!("tiocsti-and-tioclinux");
+    fixture.registry(json!([agent]));
+    fixture.install("fixture-agent").await.unwrap();
+    fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await
+        .unwrap();
+    fixture.sessions.tick().await.unwrap();
+    let terminal = fixture.terminals().pop().unwrap();
+    let descriptor = PathBuf::from(terminal["argv"][2].as_str().unwrap());
+
+    let login = goblins_core::agents::login_command(&descriptor)
+        .await
+        .unwrap()
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    let refused: Value =
+        serde_json::from_slice(&fs::read(fixture.agent_state("terminal-probe.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        refused,
+        json!({"tiocsti": libc::EPERM, "tioclinux": libc::EPERM})
+    );
 }
 
 #[tokio::test]
