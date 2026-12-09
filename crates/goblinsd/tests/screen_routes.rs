@@ -780,6 +780,42 @@ async fn test_a_pointer_at_the_edge_is_clamped_to_the_screen() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_a_slow_take_does_not_hide_the_viewer_closing() {
+    let f = Fixture::new().await;
+    let mut viewer = f.view(&f.owner_ticket().await, true).await.unwrap();
+    next_text(&mut viewer, "ready").await;
+    grab(&f).await;
+    let application = f.application.clone();
+    tokio::spawn(async move {
+        let mut arguments = Map::new();
+        arguments.insert("operation_id".into(), "stalled".into());
+        arguments.insert("target".into(), json!({"screen": true}));
+        arguments.insert("action".into(), "screenshot".into());
+        application
+            .computer
+            .act("quest-1", "chat-1", arguments)
+            .await
+    });
+    driver_until(&mut viewer, |driver| driver["tool"] == "goblins_computer").await;
+    send(&mut viewer, json!({"type": "take"})).await;
+
+    viewer.close(None).await.unwrap();
+    let answered = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(message)) = viewer.next().await {
+            if message.is_close() {
+                break;
+            }
+        }
+    })
+    .await;
+
+    assert!(
+        answered.is_ok(),
+        "the socket waited on the take before it answered the close"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_a_failed_lift_ends_the_screen_instead_of_handing_back_held_keys() {
     let f = Fixture::new().await;
     let screen = f

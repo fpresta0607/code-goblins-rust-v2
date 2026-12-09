@@ -3,7 +3,7 @@ use futures_util::{SinkExt, StreamExt};
 use goblins_core::driving::{DriverState, TAKE_CONTROL};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -21,6 +21,7 @@ pub const VIEWERS: usize = 16;
 pub const ANOTHER_VIEWER_DRIVES: &str =
     "another viewer has control of this screen; it must release it first";
 const SEND_LIMIT: Duration = Duration::from_secs(5);
+const MAX_QUEUED_INPUTS: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
 pub struct FrameLimits {
@@ -237,6 +238,41 @@ fn text(message: &Outbound) -> Message {
     Message::Text(serde_json::to_string(message).unwrap_or_default().into())
 }
 
+enum Done {
+    Taken(anyhow::Result<bool>),
+    Released(anyhow::Result<()>),
+    Passed(anyhow::Result<()>),
+}
+
+type Working<'a> = Pin<Box<dyn Future<Output = Done> + Send + 'a>>;
+
+fn work(source: &dyn FrameSource, message: Inbound, is_driving: bool) -> Working<'_> {
+    match message {
+        Inbound::Take if is_driving => Box::pin(async { Done::Taken(Ok(true)) }),
+        Inbound::Take => Box::pin(async move { Done::Taken(source.take().await) }),
+        Inbound::Release if is_driving => {
+            Box::pin(async move { Done::Released(source.release().await) })
+        }
+        Inbound::Pointer(input) if is_driving => {
+            Box::pin(async move { Done::Passed(source.pointer(input).await) })
+        }
+        Inbound::Key(input) if is_driving => {
+            Box::pin(async move { Done::Passed(source.key(input).await) })
+        }
+        Inbound::Release => Box::pin(async { Done::Released(Ok(())) }),
+        Inbound::Ack | Inbound::Pointer(_) | Inbound::Key(_) => {
+            Box::pin(async { Done::Passed(Ok(())) })
+        }
+    }
+}
+
+async fn finish<T, F: Future<Output = T> + Unpin>(running: &mut Option<F>) -> T {
+    match running {
+        Some(future) => future.await,
+        None => std::future::pending().await,
+    }
+}
+
 pub async fn refuse(socket: WebSocket, reason: &str) {
     let (mut sink, _) = socket.split();
     let _ = send(
@@ -256,6 +292,10 @@ pub async fn serve(socket: WebSocket, source: Arc<dyn FrameSource>, limits: Fram
     let mut is_driving = false;
     let mut awaiting_ack = false;
     let mut is_awaiting_pong = false;
+    let mut queued = VecDeque::new();
+    let mut working: Option<Working<'_>> = None;
+    let mut is_taking = false;
+    let mut fetching: Option<Pending<'_, Vec<u8>>> = None;
     let mut counted_since = tokio::time::Instant::now();
     let mut counted = 0;
     let mut pace = tokio::time::interval(Duration::from_millis(
@@ -278,6 +318,12 @@ pub async fn serve(socket: WebSocket, source: Arc<dyn FrameSource>, limits: Fram
             break 'session "send_failed";
         }
         loop {
+            if working.is_none()
+                && let Some(next) = queued.pop_front()
+            {
+                is_taking = next == Inbound::Take && !is_driving;
+                working = Some(work(&*source, next, is_driving));
+            }
             tokio::select! {
                 message = inbound.next() => {
                     let Some(Ok(message)) = message else { break 'session "closed_by_viewer" };
@@ -305,39 +351,36 @@ pub async fn serve(socket: WebSocket, source: Arc<dyn FrameSource>, limits: Fram
                     let Ok(message) = serde_json::from_str::<Inbound>(&message) else {
                         break 'session "message_not_understood";
                     };
-                    let done = match message {
-                        Inbound::Ack => {
-                            awaiting_ack = false;
-                            Ok(())
-                        }
-                        Inbound::Take if is_driving => Ok(()),
-                        Inbound::Take => match source.take().await {
-                            Ok(true) => {
-                                is_driving = true;
-                                Ok(())
+                    if message == Inbound::Ack {
+                        awaiting_ack = false;
+                    } else if message == Inbound::Release && is_taking {
+                        working = None;
+                        is_taking = false;
+                        queued.retain(|waiting| *waiting != Inbound::Take);
+                    } else if queued.len() >= MAX_QUEUED_INPUTS {
+                        break 'session "too_many_messages";
+                    } else {
+                        queued.push_back(message);
+                    }
+                }
+                done = finish(&mut working), if working.is_some() => {
+                    working = None;
+                    is_taking = false;
+                    match done {
+                        Done::Taken(Ok(true)) => is_driving = true,
+                        Done::Taken(Ok(false)) => {
+                            let refused = Outbound::Refused {
+                                reason: ANOTHER_VIEWER_DRIVES.into(),
+                            };
+                            if !send(&mut sink, text(&refused)).await {
+                                break 'session "send_failed";
                             }
-                            Ok(false) => {
-                                let refused = Outbound::Refused {
-                                    reason: ANOTHER_VIEWER_DRIVES.into(),
-                                };
-                                if !send(&mut sink, text(&refused)).await {
-                                    break 'session "send_failed";
-                                }
-                                Ok(())
-                            }
-                            Err(error) => Err(error),
-                        },
-                        Inbound::Release if is_driving => {
-                            is_driving = false;
-                            source.release().await
                         }
-                        Inbound::Release => Ok(()),
-                        Inbound::Pointer(input) if is_driving => source.pointer(input).await,
-                        Inbound::Key(input) if is_driving => source.key(input).await,
-                        Inbound::Pointer(_) | Inbound::Key(_) => Ok(()),
-                    };
-                    if done.is_err() {
-                        break 'session "screen_unavailable";
+                        Done::Released(Ok(())) => is_driving = false,
+                        Done::Passed(Ok(())) => {}
+                        Done::Taken(Err(_)) | Done::Released(Err(_)) | Done::Passed(Err(_)) => {
+                            break 'session "screen_unavailable";
+                        }
                     }
                 }
                 changed = driver.changed() => {
@@ -358,8 +401,9 @@ pub async fn serve(socket: WebSocket, source: Arc<dyn FrameSource>, limits: Fram
                     }
                     is_awaiting_pong = true;
                 }
-                _ = pace.tick(), if !awaiting_ack => {
-                    let Ok(frame) = source.frame().await else { break 'session "screen_ended" };
+                frame = finish(&mut fetching), if fetching.is_some() => {
+                    fetching = None;
+                    let Ok(frame) = frame else { break 'session "screen_ended" };
                     if frame.len() > limits.max_frame_bytes {
                         break 'session "frame_too_large";
                     }
@@ -367,6 +411,9 @@ pub async fn serve(socket: WebSocket, source: Arc<dyn FrameSource>, limits: Fram
                         break 'session "send_failed";
                     }
                     awaiting_ack = true;
+                }
+                _ = pace.tick(), if !awaiting_ack && fetching.is_none() => {
+                    fetching = Some(source.frame());
                 }
             }
         }
