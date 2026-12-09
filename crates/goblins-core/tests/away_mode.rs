@@ -1186,7 +1186,7 @@ async fn an_unreadable_switch_decides_and_lands_nothing_until_the_owner_resets_i
         .await;
     let owner_approves = f
         .proposals
-        .resolve(proposal_id.clone(), ProposalDecision::Approve)
+        .resolve(proposal_id.clone(), ProposalDecision::Approve, None)
         .await;
     let commits = f
         .gates

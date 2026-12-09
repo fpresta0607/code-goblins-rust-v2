@@ -965,3 +965,438 @@ async fn the_controller_pass_does_not_advance_a_stored_workflow_graph() {
     assert_eq!(submitted["scheduler"], "stopped");
     assert_eq!(stored["scheduler"], "stopped");
 }
+
+fn order_question() -> Value {
+    json!({"id":"order","question":"Which part lands first?","options":[{"id":"api","label":"The API"},{"id":"screen","label":"The screen"}],"recommended":"api","node_id":"work"})
+}
+
+fn questioned_plan(id: &str) -> Value {
+    let mut asked = plan(id);
+    asked["questions"] = json!([order_question()]);
+    asked
+}
+
+fn plan_notes(operation_id: &str, revision: u32) -> Value {
+    json!({"operation_id":operation_id,"revision":revision,"notes":[
+        {"anchor":{"kind":"phrase","component_id":"work:0","start":14,"end":21,"quote":"fixture"},"text":"Name the fixture plainly."},
+        {"anchor":{"kind":"part","component_id":"stages","part_id":"work"},"text":"Split this stage."},
+        {"anchor":{"kind":"point","component_id":"work:0","x":0.25,"y":0.75},"text":"Look at this corner."},
+        {"anchor":{"kind":"question","question_id":"order","option_id":"screen"},"text":"The screen"}
+    ]})
+}
+
+impl Fixture {
+    async fn propose_questioned(&self) -> String {
+        let (status, proposed) = self
+            .ceo_tool(
+                "goblins_propose_graph",
+                json!({"id":"asked-request","plan":questioned_plan("asked")}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{proposed}");
+        proposed["proposal_id"].as_str().unwrap().to_owned()
+    }
+
+    async fn revise(&self, proposal: &str, notes: Value) -> (StatusCode, Value) {
+        self.call(
+            "POST",
+            &format!("/v2/portfolio/proposals/{proposal}/revise"),
+            Some(notes),
+        )
+        .await
+    }
+
+    async fn listed(&self, proposal: &str) -> Value {
+        let listing = self.call("GET", "/v2/portfolio/proposals", None).await.1;
+        listing["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == proposal)
+            .unwrap()
+            .clone()
+    }
+
+    async fn queued_plan_notes(&self) -> Vec<String> {
+        let chat = self.application.chats.status("ceo").await.unwrap();
+        chat.message_queue
+            .into_iter()
+            .filter(|message| message.id.starts_with("plan-notes-"))
+            .map(|message| message.text)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn test_proposals_report_revision_and_questions() {
+    let f = Fixture::new().await;
+
+    let proposal = f.propose_questioned().await;
+
+    let listed = f.listed(&proposal).await;
+    assert_eq!(listed["revision"], 1, "{listed}");
+    assert_eq!(listed["state"], "pending");
+    let read = f
+        .call("GET", &format!("/v2/portfolio/proposals/{proposal}"), None)
+        .await
+        .1;
+    assert_eq!(read["proposal"]["revision"], 1, "{read}");
+    assert_eq!(
+        read["proposal"]["spec"]["questions"],
+        json!([order_question()])
+    );
+    let (_, unasked) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"plain-request","plan":plan("plain")}),
+        )
+        .await;
+    let plain = f
+        .call(
+            "GET",
+            &format!(
+                "/v2/portfolio/proposals/{}",
+                unasked["proposal_id"].as_str().unwrap()
+            ),
+            None,
+        )
+        .await
+        .1;
+    assert!(
+        plain["proposal"]["spec"].get("questions").is_none(),
+        "{plain}"
+    );
+}
+
+#[tokio::test]
+async fn test_plan_questions_refuse_unknown_node() {
+    let f = Fixture::new().await;
+    let mut unknown_node = order_question();
+    unknown_node["node_id"] = json!("elsewhere");
+    let mut foreign_recommendation = order_question();
+    foreign_recommendation["recommended"] = json!("database");
+    let mut one_option = order_question();
+    one_option["options"] = json!([{"id":"api","label":"The API"}]);
+    one_option["recommended"] = Value::Null;
+    let mut long_label = order_question();
+    long_label["options"][0]["label"] = json!("x".repeat(121));
+    let mut unknown_field = order_question();
+    unknown_field["hint"] = json!("Pick one");
+    let refused = [
+        json!([unknown_node]),
+        json!([foreign_recommendation]),
+        json!([one_option]),
+        json!([long_label]),
+        json!([unknown_field]),
+        json!([order_question(), order_question()]),
+        json!(
+            (0..9)
+                .map(|n| {
+                    let mut q = order_question();
+                    q["id"] = json!(format!("q{n}"));
+                    q
+                })
+                .collect::<Vec<_>>()
+        ),
+    ];
+
+    for questions in refused {
+        let mut asked = plan("asked");
+        asked["questions"] = questions.clone();
+        let (status, answer) = f
+            .ceo_tool(
+                "goblins_propose_graph",
+                json!({"id":"asked-request","plan":asked}),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{questions}: {answer}");
+    }
+    let listing = f.call("GET", "/v2/portfolio/proposals", None).await.1;
+    assert_eq!(listing["proposals"], json!([]));
+}
+
+#[tokio::test]
+async fn test_revise_queues_notes_once() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+
+    let (status, revised) = f.revise(&proposal, plan_notes("notes-1", 1)).await;
+
+    assert_eq!(status, StatusCode::OK, "{revised}");
+    assert_eq!(
+        revised,
+        json!({"proposal":{"id":proposal,"state":"revising","revision":1}})
+    );
+    let listed = f.listed(&proposal).await;
+    assert_eq!(
+        (&listed["state"], &listed["revision"]),
+        (&json!("revising"), &json!(1))
+    );
+    let queued = f.queued_plan_notes().await;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    for expected in [
+        "revision 1 of the plan \"Proposed work\"",
+        "1. In stage work, on \"fixture\": Name the fixture plainly.",
+        "2. On stage work: Split this stage.",
+        "3. In stage work, on the picture 25% across and 75% down: Look at this corner.",
+        "4. Question \"Which part lands first?\": the owner chose \"The screen\"",
+    ] {
+        assert!(queued[0].contains(expected), "{expected} in {}", queued[0]);
+    }
+    assert!(f.plans().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_revise_refuses_stale_revision() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+
+    let (ahead, refused) = f.revise(&proposal, plan_notes("notes-ahead", 2)).await;
+    f.ok(
+        "POST",
+        &format!("/v2/portfolio/proposals/{proposal}/revise"),
+        plan_notes("notes-1", 1),
+    )
+    .await;
+    let (again, repeated) = f.revise(&proposal, plan_notes("notes-2", 1)).await;
+
+    assert_eq!(ahead, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(again, StatusCode::CONFLICT, "{repeated}");
+    assert_eq!(f.queued_plan_notes().await.len(), 1);
+    assert_eq!(f.listed(&proposal).await["revision"], 1);
+}
+
+#[tokio::test]
+async fn test_revise_requires_the_owner_token() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+
+    for credential in [None, Some(("X-Goblins-Token", f.ceo_capability().await))] {
+        let (status, _) = f
+            .send(
+                "POST",
+                &format!("/v2/portfolio/proposals/{proposal}/revise"),
+                Some(plan_notes("notes-1", 1)),
+                credential,
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(f.listed_state(&proposal).await, "pending");
+    assert!(f.queued_plan_notes().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_revise_refuses_anchor_outside_plan() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let anchors = [
+        (
+            json!({"kind":"phrase","component_id":"work:0","start":0,"end":7,"quote":"nowhere"}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"phrase","component_id":"elsewhere:0","start":14,"end":21,"quote":"fixture"}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"phrase","component_id":"work:0","start":14,"end":30,"quote":"fixture"}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"part","component_id":"stages","part_id":"elsewhere"}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"part","component_id":"work:0","part_id":"work"}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"point","component_id":"work:0","x":1.5,"y":0.5}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"point","component_id":"work","x":0.5,"y":0.5}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"question","question_id":"budget","option_id":"api"}),
+            "The API",
+        ),
+        (
+            json!({"kind":"question","question_id":"order","option_id":"database"}),
+            "The API",
+        ),
+        (
+            json!({"kind":"question","question_id":"order","option_id":"api"}),
+            "The screen",
+        ),
+        (
+            json!({"kind":"phrase","component_id":"work:0","start":14,"end":21,"quote":"fixture","extra":true}),
+            "Here.",
+        ),
+    ];
+
+    for (anchor, text) in anchors {
+        let (status, refused) = f
+            .revise(
+                &proposal,
+                json!({"operation_id":"notes-1","revision":1,"notes":[{"anchor":anchor,"text":text}]}),
+            )
+            .await;
+
+        assert!(
+            [StatusCode::BAD_REQUEST, StatusCode::UNPROCESSABLE_ENTITY].contains(&status),
+            "{anchor}: {status}: {refused}"
+        );
+    }
+    let (empty, _) = f
+        .revise(
+            &proposal,
+            json!({"operation_id":"notes-1","revision":1,"notes":[]}),
+        )
+        .await;
+    assert_eq!(empty, StatusCode::BAD_REQUEST);
+    assert!(f.queued_plan_notes().await.is_empty());
+    assert_eq!(f.listed_state(&proposal).await, "pending");
+}
+
+#[tokio::test]
+async fn test_revise_repeat_returns_recorded_reply() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let (_, first) = f.revise(&proposal, plan_notes("notes-1", 1)).await;
+    let mut revised = questioned_plan("asked");
+    revised["title"] = json!("Proposed work, split");
+    f.ceo_tool(
+        "goblins_propose_graph",
+        json!({"id":"asked-request","plan":revised}),
+    )
+    .await;
+
+    let (status, repeated) = f.revise(&proposal, plan_notes("notes-1", 1)).await;
+    let mut other = plan_notes("notes-1", 1);
+    other["notes"][0]["text"] = json!("Something else.");
+    let (changed, refused) = f.revise(&proposal, other).await;
+
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated, first);
+    assert_eq!(changed, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(f.queued_plan_notes().await.len(), 1);
+    assert_eq!(f.listed(&proposal).await["revision"], 2);
+}
+
+#[tokio::test]
+async fn test_propose_while_revising_becomes_next_revision() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    f.ok(
+        "POST",
+        &format!("/v2/portfolio/proposals/{proposal}/revise"),
+        plan_notes("notes-1", 1),
+    )
+    .await;
+    let mut revised = questioned_plan("asked");
+    revised["title"] = json!("Proposed work, split");
+
+    let (status, proposed) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"asked-request","plan":revised}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{proposed}");
+    assert_eq!(proposed["proposal_id"], proposal);
+    assert_eq!(proposed["status"], "owner_review_required");
+    let listed = f.listed(&proposal).await;
+    assert_eq!(
+        (&listed["state"], &listed["revision"]),
+        (&json!("pending"), &json!(2))
+    );
+    assert_eq!(listed["title"], "Proposed work, split");
+    let (_, repeated) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"asked-request","plan":revised}),
+        )
+        .await;
+    assert_eq!(repeated["status"], "owner_review_required");
+    assert_eq!(f.listed(&proposal).await["revision"], 2);
+}
+
+#[tokio::test]
+async fn test_propose_same_id_refused_while_pending() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let mut changed = questioned_plan("asked");
+    changed["title"] = json!("Proposed work, changed unseen");
+
+    let (status, refused) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"asked-request","plan":changed}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let listed = f.listed(&proposal).await;
+    assert_eq!(
+        (&listed["title"], &listed["revision"]),
+        (&json!("Proposed work"), &json!(1))
+    );
+}
+
+#[tokio::test]
+async fn test_approve_refuses_stale_revision() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let path = format!("/v2/portfolio/proposals/{proposal}/approve");
+
+    let (stale, refused) = f.call("POST", &path, Some(json!({"revision":2}))).await;
+
+    assert_eq!(stale, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(f.listed_state(&proposal).await, "pending");
+    assert!(f.plans().await.is_empty());
+    f.ok(
+        "POST",
+        &format!("/v2/portfolio/proposals/{proposal}/revise"),
+        plan_notes("notes-1", 1),
+    )
+    .await;
+    let (revising, refused) = f.call("POST", &path, Some(json!({"revision":1}))).await;
+    assert_eq!(revising, StatusCode::CONFLICT, "{refused}");
+    let mut revised = questioned_plan("asked");
+    revised["title"] = json!("Proposed work, split");
+    f.ceo_tool(
+        "goblins_propose_graph",
+        json!({"id":"asked-request","plan":revised}),
+    )
+    .await;
+    let (shown, approved) = f.call("POST", &path, Some(json!({"revision":2}))).await;
+    assert_eq!(shown, StatusCode::OK, "{approved}");
+    assert_eq!(approved["proposal"]["state"], "approved");
+    assert_eq!(approved["plan"]["title"], "Proposed work, split");
+}
+
+#[tokio::test]
+async fn test_decline_refuses_stale_revision() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let path = format!("/v2/portfolio/proposals/{proposal}/decline");
+
+    let (stale, refused) = f
+        .call("POST", &path, Some(json!({"revision":2,"note":"Not now"})))
+        .await;
+
+    assert_eq!(stale, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(f.listed_state(&proposal).await, "pending");
+    let (shown, declined) = f
+        .call("POST", &path, Some(json!({"revision":1,"note":"Not now"})))
+        .await;
+    assert_eq!(shown, StatusCode::OK, "{declined}");
+    assert_eq!(declined["proposal"]["state"], "declined");
+    assert_eq!(declined["proposal"]["note"], "Not now");
+}

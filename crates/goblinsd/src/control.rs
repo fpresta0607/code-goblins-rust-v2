@@ -640,6 +640,20 @@ fn environment_error(error: &anyhow::Error) -> Option<&EnvironmentError> {
     }
 }
 
+fn is_state_conflict(error: &anyhow::Error) -> bool {
+    use goblins_core::{away::AwayError, harness::HarnessError, state::StateError};
+    matches!(
+        error.downcast_ref::<StateError>(),
+        Some(StateError::Conflict(_))
+    ) || matches!(
+        error.downcast_ref::<HarnessError>(),
+        Some(HarnessError::State(StateError::Conflict(_)))
+    ) || matches!(
+        error.downcast_ref::<AwayError>(),
+        Some(AwayError::State(StateError::Conflict(_)))
+    )
+}
+
 fn environment_status(error: &EnvironmentError) -> StatusCode {
     match error {
         EnvironmentError::Invalid(_) | EnvironmentError::Secrets(SecretError::Invalid(_)) => {
@@ -665,7 +679,8 @@ impl IntoResponse for ApiError {
         }
         let status = if self.0.is::<goblins_core::gates::OperationNotFound>() {
             StatusCode::NOT_FOUND
-        } else if self.0.is::<goblins_core::gates::CriticalMergeRefused>()
+        } else if is_state_conflict(&self.0)
+            || self.0.is::<goblins_core::gates::CriticalMergeRefused>()
             || self.0.is::<goblins_core::tasks::LandingRefused>()
             || self.0.is::<goblins_core::projects::IgnoredFilesKept>()
         {

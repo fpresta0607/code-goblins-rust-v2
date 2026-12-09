@@ -27,7 +27,7 @@ use goblins_core::{
     harness::{QueueAction, TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
-    portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus},
+    portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
     projects::{RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
     worker_ledger::{EnrollmentTicket, WorkerEnrollment},
@@ -88,6 +88,10 @@ pub fn routes() -> Router<Control> {
         .route(
             "/v2/portfolio/proposals/{id}/decline",
             post(decline_portfolio_proposal),
+        )
+        .route(
+            "/v2/portfolio/proposals/{id}/revise",
+            post(revise_portfolio_proposal),
         )
         .route(
             "/v2/portfolio/plans",
@@ -613,10 +617,22 @@ async fn portfolio_proposal(
         json!({"proposal": c.app.portfolio_queue.proposal(id).await?}),
     ))
 }
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ApproveProposal {
+    #[serde(default)]
+    revision: Option<u32>,
+}
 async fn approve_portfolio_proposal(
     State(c): State<Control>,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> ApiResult<Json<Value>> {
+    let request: ApproveProposal = if body.is_empty() {
+        ApproveProposal::default()
+    } else {
+        serde_json::from_slice(&body).context("invalid approval")?
+    };
     let proposal = c.app.portfolio_queue.proposal(id.clone()).await?;
     if proposal.status == ProposalStatus::Pending {
         validate_task_templates(&c, &proposal.spec).await?;
@@ -624,7 +640,7 @@ async fn approve_portfolio_proposal(
     Ok(Json(serde_json::to_value(
         c.app
             .portfolio_queue
-            .resolve(id, ProposalDecision::Approve)
+            .resolve(id, ProposalDecision::Approve, request.revision)
             .await?,
     )?))
 }
@@ -633,6 +649,8 @@ async fn approve_portfolio_proposal(
 struct DeclineProposal {
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    revision: Option<u32>,
 }
 async fn decline_portfolio_proposal(
     State(c): State<Control>,
@@ -642,9 +660,18 @@ async fn decline_portfolio_proposal(
     Ok(Json(serde_json::to_value(
         c.app
             .portfolio_queue
-            .resolve(id, ProposalDecision::Decline { note: r.note })
+            .resolve(id, ProposalDecision::Decline { note: r.note }, r.revision)
             .await?,
     )?))
+}
+async fn revise_portfolio_proposal(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<ReviseRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"proposal": c.app.portfolio_queue.revise(&c.app.chats, id, r).await?}),
+    ))
 }
 async fn portfolio_plans(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"plans": c.app.portfolio_queue.list().await?})))
