@@ -1,13 +1,17 @@
 mod encrypted_file;
+mod host;
 #[cfg(target_os = "macos")]
 mod keychain;
 mod scrubber;
 #[cfg(target_os = "linux")]
 mod secret_service;
+mod terminal;
 mod value;
 
 pub use encrypted_file::EncryptedFile;
+pub use host::Host;
 pub use scrubber::{HeldText, REDACTED, Scrubber};
+pub use terminal::read_from_terminal;
 pub use value::SecretValue;
 
 use crate::controller::write_json;
@@ -37,6 +41,10 @@ pub enum SecretError {
     Locked,
     #[error("the system keyring cannot be reached: {0}")]
     Unreachable(String),
+    #[error(
+        "on Windows, Goblins keeps keys in its own encrypted file and never uses the Linux keyring"
+    )]
+    KeyringNotUsedOnWindows,
     #[error("a stored secret is no longer in the secret store: {0}")]
     Missing(String),
     #[error("the encrypted secret file cannot be read: {0}")]
@@ -155,8 +163,14 @@ impl StoreLocation {
 
 #[derive(Clone)]
 pub enum StoreChoice {
-    Recorded { fallback: PathBuf, record: PathBuf },
-    File { directory: PathBuf },
+    Recorded {
+        fallback: PathBuf,
+        record: PathBuf,
+        host: Host,
+    },
+    File {
+        directory: PathBuf,
+    },
     Supplied(Arc<dyn Keyring>),
 }
 
@@ -171,7 +185,7 @@ pub struct SecretStore {
     opened: Mutex<Option<OpenedStore>>,
 }
 
-fn read_owner_only(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+pub fn read_owner_only(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -187,14 +201,14 @@ fn read_owner_only(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
         || metadata.permissions().mode() & 0o077 != 0
     {
         return Err(SecretError::Corrupt(
-            "a secret store file must be a regular file owned by this account with mode 0600",
+            "a private file must be a regular file owned by this account with mode 0600",
         ));
     }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(SecretError::Corrupt(
-            "a secret store file is larger than its limit",
+            "a private file is larger than its limit",
         ));
     }
     Ok(Some(bytes))
@@ -228,14 +242,34 @@ fn not_switched(error: SecretError, copies_left: usize) -> SecretError {
     ))
 }
 
-fn open(location: &StoreLocation) -> Result<OpenedStore> {
+fn file_location(directory: &Path) -> StoreLocation {
+    StoreLocation::File {
+        directory: directory.to_owned(),
+    }
+}
+
+fn open_file(directory: &Path) -> Result<OpenedStore> {
     Ok(OpenedStore {
-        keyring: match location {
-            StoreLocation::System => system_keyring()?,
-            StoreLocation::File { directory } => Arc::new(EncryptedFile::open(directory.clone())?),
-        },
-        location: Some(location.clone()),
+        keyring: Arc::new(EncryptedFile::open(directory.to_owned())?),
+        location: Some(file_location(directory)),
     })
+}
+
+fn open(location: &StoreLocation, host: Host) -> Result<OpenedStore> {
+    match location {
+        StoreLocation::System => Ok(OpenedStore {
+            keyring: system_keyring(host)?,
+            location: Some(StoreLocation::System),
+        }),
+        StoreLocation::File { directory } => open_file(directory),
+    }
+}
+
+fn system_keyring(host: Host) -> Result<Arc<dyn Keyring>> {
+    match host {
+        Host::Wsl => Err(SecretError::KeyringNotUsedOnWindows),
+        Host::Other => platform_keyring(),
+    }
 }
 
 impl SecretStore {
@@ -256,11 +290,18 @@ impl SecretStore {
                 keyring: keyring.clone(),
                 location: None,
             }),
-            StoreChoice::File { directory } => Some(open(&StoreLocation::File {
-                directory: directory.clone(),
-            })?),
-            StoreChoice::Recorded { record, .. } => read_record(record)?
-                .map(|location| open(&location))
+            StoreChoice::File { directory } => Some(open_file(directory)?),
+            StoreChoice::Recorded {
+                fallback,
+                host: Host::Wsl,
+                ..
+            } => Some(open_file(fallback)?),
+            StoreChoice::Recorded {
+                record,
+                host: Host::Other,
+                ..
+            } => read_record(record)?
+                .map(|location| open(&location, Host::Other))
                 .transpose()?,
         };
         opened.clone_from(&store);
@@ -268,12 +309,12 @@ impl SecretStore {
     }
 
     async fn adopt(&self, location: StoreLocation) -> Result<OpenedStore> {
-        let StoreChoice::Recorded { record, .. } = &self.choice else {
+        let StoreChoice::Recorded { record, host, .. } = &self.choice else {
             return Err(SecretError::Invalid(
                 "this secret store has no record to change",
             ));
         };
-        let store = open(&location)?;
+        let store = open(&location, *host)?;
         write_json(record, &location).map_err(|error| SecretError::Store(error.to_string()))?;
         *self.opened.lock().await = Some(store.clone());
         Ok(store)
@@ -283,34 +324,62 @@ impl SecretStore {
         if let Some(store) = self.recorded().await? {
             return Ok(Some(store.keyring));
         }
-        Ok(reachable_keyring().await)
+        let StoreChoice::Recorded { host, .. } = &self.choice else {
+            return Ok(None);
+        };
+        Ok(reachable_keyring(*host).await)
     }
 
     async fn writable(&self) -> Result<OpenedStore> {
         if let Some(store) = self.recorded().await? {
             return Ok(store);
         }
-        let StoreChoice::Recorded { fallback, .. } = &self.choice else {
+        let StoreChoice::Recorded { fallback, host, .. } = &self.choice else {
             return Err(SecretError::Invalid(
                 "this secret store has no record to change",
             ));
         };
-        let location = match reachable_keyring().await {
+        let location = match reachable_keyring(*host).await {
             Some(_) => StoreLocation::System,
-            None => StoreLocation::File {
-                directory: fallback.clone(),
-            },
+            None => file_location(fallback),
         };
         self.adopt(location).await
     }
 
-    pub async fn open_location(location: &StoreLocation) -> Result<Arc<dyn Keyring>> {
-        if *location == StoreLocation::System && reachable_keyring().await.is_none() {
+    pub fn keyring_left_behind(&self) -> Result<bool> {
+        match &self.choice {
+            StoreChoice::Recorded {
+                record,
+                host: Host::Wsl,
+                ..
+            } => Ok(read_record(record)? == Some(StoreLocation::System)),
+            StoreChoice::Recorded {
+                host: Host::Other, ..
+            }
+            | StoreChoice::File { .. }
+            | StoreChoice::Supplied(_) => Ok(false),
+        }
+    }
+
+    fn replace_the_keyring_record_with_the_file(&self) -> Result<()> {
+        let StoreChoice::Recorded {
+            fallback, record, ..
+        } = &self.choice
+        else {
+            return Ok(());
+        };
+        write_json(record, &file_location(fallback))
+            .map_err(|error| SecretError::Store(error.to_string()))
+    }
+
+    pub async fn open_location(location: &StoreLocation, host: Host) -> Result<Arc<dyn Keyring>> {
+        let opened = open(location, host)?;
+        if *location == StoreLocation::System && reachable_keyring(host).await.is_none() {
             return Err(SecretError::Unreachable(
                 "the session cannot reach the system keyring".into(),
             ));
         }
-        Ok(open(location)?.keyring)
+        Ok(opened.keyring)
     }
 
     pub async fn kind(&self) -> Result<Option<StoreKind>> {
@@ -325,7 +394,10 @@ impl SecretStore {
         if let Some(store) = self.recorded().await? {
             return Ok(store.location);
         }
-        if reachable_keyring().await.is_some() {
+        let StoreChoice::Recorded { host, .. } = &self.choice else {
+            return Ok(None);
+        };
+        if reachable_keyring(*host).await.is_some() {
             return Ok(self.adopt(StoreLocation::System).await?.location);
         }
         Ok(None)
@@ -359,7 +431,12 @@ impl SecretStore {
     }
 
     pub async fn write(&self, address: &SecretAddress, value: &SecretValue) -> Result<()> {
-        self.writable().await?.keyring.write(address, value).await
+        let is_keyring_left_behind = self.keyring_left_behind()?;
+        self.writable().await?.keyring.write(address, value).await?;
+        if is_keyring_left_behind {
+            self.replace_the_keyring_record_with_the_file()?;
+        }
+        Ok(())
     }
 
     pub async fn delete(&self, address: &SecretAddress) -> Result<bool> {
@@ -370,9 +447,12 @@ impl SecretStore {
     }
 
     pub async fn switch(&self, to: StoreKind) -> Result<Switched> {
-        let StoreChoice::Recorded { fallback, .. } = &self.choice else {
+        let StoreChoice::Recorded { fallback, host, .. } = &self.choice else {
             return Err(SecretError::Invalid("this secret store cannot be switched"));
         };
+        if *host == Host::Wsl && to == StoreKind::System {
+            return Err(SecretError::KeyringNotUsedOnWindows);
+        }
         let unchanged = Switched {
             moved: 0,
             left_in_previous_store: Vec::new(),
@@ -387,7 +467,7 @@ impl SecretStore {
         }
         let target = match to {
             StoreKind::System => {
-                let keyring = reachable_keyring()
+                let keyring = reachable_keyring(*host)
                     .await
                     .ok_or_else(|| SecretError::Unreachable("no system keyring answers".into()))?;
                 if keyring.state().await? == KeyringState::Locked {
@@ -395,20 +475,18 @@ impl SecretStore {
                 }
                 StoreLocation::System
             }
-            StoreKind::File => StoreLocation::File {
-                directory: fallback.clone(),
-            },
+            StoreKind::File => file_location(fallback),
         };
         let source = match current {
             Some(store) => Some(store.keyring),
-            None => reachable_keyring().await,
+            None => reachable_keyring(*host).await,
         };
         let Some(source) = source else {
             self.adopt(target).await?;
             return Ok(unchanged);
         };
         let addresses: BTreeSet<SecretAddress> = source.addresses().await?.into_iter().collect();
-        let destination = open(&target)?.keyring;
+        let destination = open(&target, *host)?.keyring;
         let mut copied = Vec::new();
         for address in &addresses {
             let copy = match source.read(address).await {
@@ -441,32 +519,35 @@ impl SecretStore {
 }
 
 #[cfg(target_os = "linux")]
-fn system_keyring() -> Result<Arc<dyn Keyring>> {
+fn platform_keyring() -> Result<Arc<dyn Keyring>> {
     Ok(Arc::new(secret_service::SecretServiceKeyring))
 }
 
 #[cfg(target_os = "macos")]
-fn system_keyring() -> Result<Arc<dyn Keyring>> {
+fn platform_keyring() -> Result<Arc<dyn Keyring>> {
     Ok(Arc::new(keychain::Keychain))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn system_keyring() -> Result<Arc<dyn Keyring>> {
+fn platform_keyring() -> Result<Arc<dyn Keyring>> {
     Err(SecretError::Unreachable(
         "this platform has no supported system keyring".into(),
     ))
 }
 
 #[cfg(target_os = "linux")]
-async fn reachable_keyring() -> Option<Arc<dyn Keyring>> {
-    secret_service::SecretServiceKeyring::reachable()
-        .await
-        .then(|| Arc::new(secret_service::SecretServiceKeyring) as Arc<dyn Keyring>)
+async fn reachable_keyring(host: Host) -> Option<Arc<dyn Keyring>> {
+    match host {
+        Host::Wsl => None,
+        Host::Other => secret_service::SecretServiceKeyring::reachable()
+            .await
+            .then(|| Arc::new(secret_service::SecretServiceKeyring) as Arc<dyn Keyring>),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn reachable_keyring() -> Option<Arc<dyn Keyring>> {
-    system_keyring().ok()
+async fn reachable_keyring(host: Host) -> Option<Arc<dyn Keyring>> {
+    system_keyring(host).ok()
 }
 
 #[cfg(test)]
@@ -501,6 +582,7 @@ mod tests {
         let store = SecretStore::new(StoreChoice::Recorded {
             fallback: fallback.clone(),
             record,
+            host: Host::Other,
         });
         let secret = SecretValue::new("sk-recognisable-0451".into()).unwrap();
 
@@ -544,6 +626,133 @@ mod tests {
         assert_eq!(
             read_record(&elsewhere).unwrap(),
             Some(StoreLocation::System)
+        );
+    }
+
+    fn owner_only_record(record: &Path, location: &StoreLocation) {
+        write_json(record, location).unwrap();
+        std::fs::set_permissions(record, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn under_wsl(root: &Path) -> SecretStore {
+        SecretStore::new(StoreChoice::Recorded {
+            fallback: root.join("secrets"),
+            record: root.join("secret-store.json"),
+            host: Host::Wsl,
+        })
+    }
+
+    #[tokio::test]
+    async fn under_wsl_the_store_is_the_engines_file_whatever_an_earlier_record_says() {
+        for earlier in [
+            None,
+            Some(StoreLocation::System),
+            Some(StoreLocation::File {
+                directory: PathBuf::from("/elsewhere/secrets"),
+            }),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let record = root.path().join("secret-store.json");
+            if let Some(earlier) = &earlier {
+                owner_only_record(&record, earlier);
+            }
+            let file = StoreLocation::File {
+                directory: root.path().join("secrets"),
+            };
+            let store = under_wsl(root.path());
+            let provider = SecretAddress::provider("openrouter");
+
+            let left_behind = store.keyring_left_behind().unwrap();
+            let location = store.location().await.unwrap();
+            let kind = store.kind().await.unwrap();
+            let state = store.state().await.unwrap();
+            let found = store.find(&provider).await.unwrap();
+            store
+                .write(
+                    &provider,
+                    &SecretValue::new("sk-recognisable-0451".into()).unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(
+                left_behind,
+                earlier == Some(StoreLocation::System),
+                "{earlier:?}"
+            );
+            assert_eq!(location, Some(file.clone()), "{earlier:?}");
+            assert_eq!(kind, Some(StoreKind::File), "{earlier:?}");
+            assert_eq!(state, KeyringState::Missing, "{earlier:?}");
+            assert!(found.is_none(), "{earlier:?}");
+            assert!(store.read(&provider).await.unwrap().is_some());
+            assert!(root.path().join("secrets/secrets.json").exists());
+            assert!(!store.keyring_left_behind().unwrap(), "{earlier:?}");
+            let recorded_after = read_record(&record).unwrap();
+            match earlier {
+                Some(StoreLocation::System) => assert_eq!(recorded_after, Some(file)),
+                unchanged => assert_eq!(recorded_after, unchanged),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn under_wsl_a_switch_to_the_system_keyring_is_refused_in_one_plain_sentence() {
+        let root = tempfile::tempdir().unwrap();
+        let record = root.path().join("secret-store.json");
+        owner_only_record(&record, &StoreLocation::System);
+        let store = under_wsl(root.path());
+
+        let refused = store.switch(StoreKind::System).await;
+        let to_file = store.switch(StoreKind::File).await.unwrap();
+
+        let refused = refused.unwrap_err();
+        assert!(matches!(refused, SecretError::KeyringNotUsedOnWindows));
+        assert_eq!(
+            refused.to_string(),
+            "on Windows, Goblins keeps keys in its own encrypted file and never uses the Linux keyring"
+        );
+        assert_eq!(
+            to_file,
+            Switched {
+                moved: 0,
+                left_in_previous_store: Vec::new(),
+            }
+        );
+        assert_eq!(read_record(&record).unwrap(), Some(StoreLocation::System));
+        assert!(store.keyring_left_behind().unwrap());
+    }
+
+    #[tokio::test]
+    async fn under_wsl_a_record_others_can_change_is_reported_before_anything_is_saved() {
+        let root = tempfile::tempdir().unwrap();
+        let record = root.path().join("secret-store.json");
+        owner_only_record(&record, &StoreLocation::System);
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let store = under_wsl(root.path());
+
+        let written = store
+            .write(
+                &SecretAddress::provider("openrouter"),
+                &SecretValue::new("sk-recognisable-0451".into()).unwrap(),
+            )
+            .await;
+
+        assert!(
+            matches!(written, Err(SecretError::Corrupt(_))),
+            "{written:?}"
+        );
+        assert!(!root.path().join("secrets/secrets.json").exists());
+    }
+
+    #[tokio::test]
+    async fn under_wsl_a_delivery_naming_the_system_keyring_is_refused() {
+        let refused = SecretStore::open_location(&StoreLocation::System, Host::Wsl)
+            .await
+            .err();
+
+        assert!(
+            matches!(refused, Some(SecretError::KeyringNotUsedOnWindows)),
+            "{refused:?}"
         );
     }
 }

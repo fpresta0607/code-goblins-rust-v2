@@ -1,15 +1,22 @@
 #![cfg(target_os = "linux")]
 
 use goblins_core::secrets::{
-    EncryptedFile, Keyring, KeyringState, REDACTED, Scrubber, SecretAddress, SecretError,
+    EncryptedFile, Host, Keyring, KeyringState, REDACTED, Scrubber, SecretAddress, SecretError,
     SecretStore, SecretValue, StoreChoice, StoreKind, StoreLocation, Switched,
 };
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
-    os::unix::fs::PermissionsExt,
-    path::Path,
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const PRIVATE_BUS: &str = "GOBLINS_TEST_PRIVATE_BUS";
@@ -216,11 +223,16 @@ fn same(value: &SecretValue, expected: &str) -> bool {
     Scrubber::new([value]).scrub(expected) == REDACTED
 }
 
-fn recorded(root: &Path) -> SecretStore {
+fn recorded_on(root: &Path, host: Host) -> SecretStore {
     SecretStore::new(StoreChoice::Recorded {
         fallback: root.join("fallback"),
         record: root.join("secret-store.json"),
+        host,
     })
+}
+
+fn recorded(root: &Path) -> SecretStore {
+    recorded_on(root, Host::Other)
 }
 
 async fn keyring_items(attributes: &[(&str, &str)]) -> usize {
@@ -531,4 +543,108 @@ async fn a_recorded_keyring_that_is_gone() {
         fs::read_to_string(&record).unwrap(),
         "{\"kind\":\"system\"}"
     );
+}
+
+struct CountingBus {
+    socket: PathBuf,
+    accepted: Arc<AtomicUsize>,
+    sentinels: usize,
+}
+
+impl CountingBus {
+    fn listen(socket: PathBuf) -> Self {
+        let listener = UnixListener::bind(&socket).unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let counted = accepted.clone();
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                drop(connection);
+            }
+        });
+        Self {
+            socket,
+            accepted,
+            sentinels: 0,
+        }
+    }
+
+    fn address(&self) -> String {
+        format!("unix:path={}", self.socket.display())
+    }
+
+    fn connections_so_far(&mut self) -> usize {
+        let mut sentinel = UnixStream::connect(&self.socket).unwrap();
+        assert_eq!(sentinel.read(&mut [0_u8; 1]).unwrap(), 0);
+        self.sentinels += 1;
+        self.accepted.load(Ordering::SeqCst) - self.sentinels
+    }
+}
+
+#[test]
+fn under_wsl_no_store_operation_reaches_the_session_bus() {
+    let root = tempfile::tempdir().unwrap();
+    let mut bus = CountingBus::listen(root.path().join("bus"));
+
+    run_inside("every_store_operation_under_wsl", &bus.address());
+    let under_wsl = bus.connections_so_far();
+    run_inside("a_store_off_wsl_with_no_record", &bus.address());
+    let off_wsl = bus.connections_so_far();
+
+    assert_eq!(under_wsl, 0);
+    assert!(off_wsl > 0, "the stand-in bus never saw the engine off WSL");
+}
+
+#[tokio::test]
+#[ignore = "runs inside its outer test, against a bus that counts connections"]
+async fn every_store_operation_under_wsl() {
+    on_private_bus();
+    let root = tempfile::tempdir().unwrap();
+    let record = root.path().join("secret-store.json");
+    fs::write(&record, "{\"kind\":\"system\"}").unwrap();
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    let store = recorded_on(root.path(), Host::Wsl);
+    let provider = SecretAddress::provider("openrouter");
+
+    assert!(store.keyring_left_behind().unwrap());
+    assert_eq!(store.state().await.unwrap(), KeyringState::Missing);
+    assert_eq!(store.kind().await.unwrap(), Some(StoreKind::File));
+    assert!(store.find(&provider).await.unwrap().is_none());
+    assert!(store.read(&provider).await.unwrap().is_none());
+    assert!(matches!(
+        store.switch(StoreKind::System).await,
+        Err(SecretError::KeyringNotUsedOnWindows)
+    ));
+    store.write(&provider, &secret(NEW_KEY)).await.unwrap();
+    assert!(same(
+        &store.read(&provider).await.unwrap().unwrap(),
+        NEW_KEY
+    ));
+    assert_eq!(
+        store.location().await.unwrap(),
+        Some(StoreLocation::File {
+            directory: root.path().join("fallback")
+        })
+    );
+    assert_eq!(
+        store.switch(StoreKind::File).await.unwrap(),
+        moved_cleanly(0)
+    );
+    assert!(
+        SecretStore::open_location(&StoreLocation::System, Host::Wsl)
+            .await
+            .is_err()
+    );
+    assert!(store.delete(&provider).await.unwrap());
+    assert!(!store.keyring_left_behind().unwrap());
+}
+
+#[tokio::test]
+#[ignore = "runs inside its outer test, against a bus that counts connections"]
+async fn a_store_off_wsl_with_no_record() {
+    on_private_bus();
+    let root = tempfile::tempdir().unwrap();
+    let store = recorded(root.path());
+
+    assert_eq!(store.state().await.unwrap(), KeyringState::Missing);
 }

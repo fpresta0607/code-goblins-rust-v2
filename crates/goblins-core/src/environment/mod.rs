@@ -105,6 +105,10 @@ impl EnvironmentService {
         Ok(self.secrets.kind().await?)
     }
 
+    pub fn keyring_left_behind(&self) -> Result<bool> {
+        Ok(self.secrets.keyring_left_behind()?)
+    }
+
     pub async fn move_secrets(&self, to: StoreKind) -> Result<Switched> {
         let _writing = self.writes.lock().await;
         let switched = self.secrets.switch(to).await?;
