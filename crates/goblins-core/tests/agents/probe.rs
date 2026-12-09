@@ -74,7 +74,7 @@ async fn a_newly_installed_agent_is_probed_and_ready_with_what_it_reported() {
 async fn a_probe_starts_the_installed_program_and_never_sends_a_prompt() {
     let (fixture, _) = Fixture::installed("agent-ready").await;
 
-    let launches = fs::read_to_string(fixture.path("agent-state/launches.jsonl")).unwrap();
+    let launches = fs::read_to_string(fixture.agent_state("launches.jsonl")).unwrap();
 
     assert_eq!(fixture.agent_requests(), ["initialize", "session/new"]);
     let launch: Value = serde_json::from_str(launches.lines().next().unwrap()).unwrap();
@@ -108,7 +108,7 @@ async fn an_agent_that_refuses_a_session_for_want_of_sign_in_needs_sign_in() {
 #[tokio::test]
 async fn a_probe_on_demand_replaces_the_earlier_result() {
     let (fixture, before) = Fixture::installed("agent-auth").await;
-    fs::write(fixture.path("agent-state/signed-in"), "by hand").unwrap();
+    fs::write(fixture.agent_state("signed-in"), "by hand").unwrap();
 
     let after = fixture.service.probe("fixture-agent").await.unwrap();
 
@@ -188,7 +188,7 @@ async fn an_installed_agent_joins_the_catalog_only_once_a_probe_has_passed() {
 
     let unlisted = fixture.harness("fixture-agent").await;
     let refused = fixture.catalog.route(&named).await.unwrap_err();
-    fs::write(fixture.path("agent-state/signed-in"), "by hand").unwrap();
+    fs::write(fixture.agent_state("signed-in"), "by hand").unwrap();
     fixture.service.probe("fixture-agent").await.unwrap();
     let allowed = fixture.catalog.route(&named).await.unwrap();
 
@@ -215,10 +215,10 @@ async fn an_agent_that_passed_and_was_then_signed_out_is_refused_with_the_reason
         "1.0.0",
         "agent-auth"
     )]));
-    fs::create_dir_all(fixture.path("agent-state")).unwrap();
-    fs::write(fixture.path("agent-state/signed-in"), "before").unwrap();
+    fs::create_dir_all(fixture.agent_state("")).unwrap();
+    fs::write(fixture.agent_state("signed-in"), "before").unwrap();
     fixture.install("fixture-agent").await.unwrap();
-    fs::remove_file(fixture.path("agent-state/signed-in")).unwrap();
+    fs::remove_file(fixture.agent_state("signed-in")).unwrap();
     fixture.service.probe("fixture-agent").await.unwrap();
 
     let refused = fixture

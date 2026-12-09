@@ -62,18 +62,17 @@ pub(super) async fn run(
         descriptor,
         descriptor.options.acp_arguments.clone(),
         &[],
-        directory,
     )?;
     let mut command = crate::agents::async_agent_process(&launch.executable);
     command
-        .args(launch.args)
+        .args(&launch.args)
         .current_dir(&descriptor.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     crate::child_process::inherit(command.as_std_mut(), &descriptor.environment.inherit);
-    let mut secrets = super::overlay(&mut command, &descriptor.environment)?;
+    let mut secrets = super::overlay(&mut command, &descriptor.environment, &launch)?;
     let owner = descriptor.delivered.resolve().await?;
     owner.apply(command.as_std_mut());
     secrets.extend(owner.into_secret_values());

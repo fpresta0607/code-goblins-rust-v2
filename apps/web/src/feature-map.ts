@@ -59,6 +59,9 @@ export type FeatureId =
   | "sidebar-goblin"
   | "sidebar-away"
   | "sidebar-settings"
+  | "settings-notifications"
+  | "whats-new"
+  | "whats-new-change"
   | TileContent["kind"]
   | "tile-swap"
   | "quest-project"
@@ -132,6 +135,10 @@ const NOTE_ON_A_STAGE: readonly Step[] = [
   press("Add note", { within: "plan-card" }),
 ];
 const OPEN_HELP = searchFor("help", press("Help", { isNamePrefix: true, within: "launcher" }));
+const inSettings = (...steps: readonly Step[]): Reach => ({
+  desktop: [press("Settings", { within: "crew-sidebar" }), ...steps],
+  phone: [...searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })), ...steps],
+});
 const IN_HELP = everywhere(OPEN_HELP);
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
 const OPEN_QUESTS: readonly Step[] = [NEW_TILE, press("Quests", { within: "launcher" })];
@@ -224,11 +231,14 @@ export const FEATURES = {
     },
   },
   "command-center": { name: "Command Center", mark: "command-center", state: "ready", reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] } },
-  settings: {
-    name: "Settings",
-    mark: "settings",
+  settings: { name: "Settings", mark: "settings", state: "ready", reach: inSettings() },
+  "settings-notifications": { name: "Notifications row", mark: "settings-notifications", state: "ready", reach: inSettings() },
+  "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSettings(press("What's new", { isNamePrefix: true, within: "settings" })) },
+  "whats-new-change": {
+    name: "What's New next change",
+    mark: "whats-new",
     state: "ready",
-    reach: { desktop: [press("Settings", { within: "crew-sidebar" })], phone: searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })) },
+    reach: inSettings(press("What's new", { isNamePrefix: true, within: "settings" }), press("Next card", { within: "whats-new" })),
   },
   help: { name: "Help", mark: "help", state: "ready", reach: IN_HELP },
   usage: { name: "Usage", mark: "usage", state: "ready", reach: everywhere(searchFor("context", press("Usage This month, context", { within: "launcher" }))) },

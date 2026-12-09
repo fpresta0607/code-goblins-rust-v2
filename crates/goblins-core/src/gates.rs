@@ -27,6 +27,7 @@ pub struct OperationNotFound;
 struct PushRejected(String);
 
 use crate::{
+    harness::ChatService,
     projects::{ProjectService, bounded_text, git_read, is_default_branch, run_read, validate_id},
     resources::ResourceRequest,
     session::{SessionService, SessionStartRequest},
@@ -38,7 +39,11 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{process::Command, sync::Mutex};
 use uuid::Uuid;
 
@@ -110,6 +115,7 @@ pub struct GateService {
     store: StateStore,
     sessions: Arc<SessionService>,
     projects: Arc<ProjectService>,
+    chats: Arc<ChatService>,
     mutations: Mutex<()>,
     shipping: Mutex<()>,
 }
@@ -118,6 +124,7 @@ impl GateService {
     pub async fn open(
         sessions: Arc<SessionService>,
         projects: Arc<ProjectService>,
+        chats: Arc<ChatService>,
     ) -> Result<Arc<Self>> {
         let store = sessions.store.clone();
         store.call(|db,_| {
@@ -138,6 +145,7 @@ impl GateService {
             store,
             sessions,
             projects,
+            chats,
             mutations: Mutex::new(()),
             shipping: Mutex::new(()),
         }))
@@ -193,10 +201,19 @@ impl GateService {
         let input = tokio::task::spawn_blocking(move || workspace::fingerprint(&repo)).await??;
         let session_id = format!("gate-{}", Uuid::new_v4());
         let now = now_ms();
+        let mut command = request.argv.clone();
+        if command[0].contains('/') {
+            command[0] = crate::controller::executable_path(Path::new(&command[0]), &project.cwd)?
+                .to_string_lossy()
+                .into_owned();
+        }
         let session = SessionStartRequest {
             id: session_id.clone(),
             cwd: project.cwd.clone(),
-            argv: request.argv.clone(),
+            argv: self
+                .chats
+                .gate_launch(project_id, &project.cwd, &command)
+                .await?,
             resources: request.resources,
             priority: request.priority,
         };
@@ -206,7 +223,7 @@ impl GateService {
             project_id: project_id.into(),
             session_id,
             status: "dispatching".into(),
-            command: normalized.argv.clone(),
+            command,
             verified_fingerprint: None,
             head: None,
             created_at_ms: now,

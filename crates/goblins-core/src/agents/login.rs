@@ -13,6 +13,7 @@ pub const LOGIN_COMMAND: &str = "internal-agent-login";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LoginLaunch {
+    pub is_contained: bool,
     pub program: PathBuf,
     pub arguments: Vec<String>,
     pub environment: BTreeMap<String, String>,
@@ -25,6 +26,9 @@ pub async fn login_command(descriptor: &Path) -> Result<Command> {
     let launch: LoginLaunch = serde_json::from_slice(&bytes)?;
     let owner = launch.delivered.resolve().await?;
     let mut command = super::agent_process(&launch.program);
+    if launch.is_contained {
+        crate::harness::leave_interrupts_to_the_program(&mut command);
+    }
     command.args(&launch.arguments).envs(&launch.environment);
     owner.apply(&mut command);
     Ok(command)
