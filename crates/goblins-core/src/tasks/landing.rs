@@ -93,6 +93,7 @@ const MAX_EVIDENCE_BYTES: usize = 3500;
 const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
 const MAX_NOTE_BYTES: usize = 1024;
+const MAX_REPAIR_BYTES: usize = 16 * 1024;
 const MAX_CEO_LANDINGS_AFTER_FAILURE: i64 = 3;
 const KEPT_ENDS: i64 = 1000;
 const MAX_ENDED_LISTED: i64 = 20;
@@ -511,6 +512,19 @@ pub(crate) fn record(
     let Some(mut next) = next(&entry, event) else {
         return Ok(None);
     };
+    next.reason = next
+        .reason
+        .map(|reason| clip(&visible(&reason), MAX_NOTE_BYTES));
+    next.repair = next.repair.map(|repair| {
+        clip(
+            &repair
+                .split('\n')
+                .map(visible)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            MAX_REPAIR_BYTES,
+        )
+    });
     if next.state != entry.state {
         next.deadline_ms = due(next.state).map(|due| now.saturating_add(due.deadline_after_ms()));
     }

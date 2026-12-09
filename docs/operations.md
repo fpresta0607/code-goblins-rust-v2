@@ -273,6 +273,7 @@ Landing never removes the task's worktree: the entry ends as `landed` and the wo
 `GET /v2/merge-train/{id}` returns the entry, and every entry that lands, fails, parks, becomes uncertain or is removed wakes the CEO once.
 `GET /v2/merge-train?project=<id>` lists the project's train: its first hundred entries that have not ended, with `open_not_listed` saying how many more there are, its twenty latest ended ones and every removed entry that may have merged, each with its state, reason, last error and deadline.
 Each listed title is clipped to 256 bytes and each reason and last error to 1024, with hidden characters removed.
+An entry's reason and the feedback it returns to a worker are cleaned of hidden characters and clipped when they are stored, so the entry, the CEO's wake and the worker's repair all read the same clean text.
 The Away return report lists, under what needs the owner, every entry that is uncertain or parked and every failed entry that is its task's latest landing.
 It lists uncertain, parked and possibly merged removed entries first and then failures newest first, at most 64 in all, and a note says how many more need the owner.
 `GET /v2/tasks/{id}/checks` returns the task's checking tier and, for each stage, the checks the engine ran there with who ran them and their receipt, and every check the tier requires that the engine does not run yet as `not_run`.

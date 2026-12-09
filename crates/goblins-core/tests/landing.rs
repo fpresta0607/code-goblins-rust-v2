@@ -542,6 +542,10 @@ impl Fixture {
         let worktree = implementing.worktree.unwrap().path;
         for (name, text) in files {
             let path = worktree.join(name);
+            if text.is_empty() {
+                fs::remove_file(&path).unwrap();
+                continue;
+            }
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, text).unwrap();
             if name.starts_with(".githooks/") {
@@ -804,6 +808,12 @@ async fn run_case(name: &str, root: PathBuf) {
         "test_a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing" => {
             Box::pin(
                 a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing(fixture),
+            )
+            .await
+        }
+        "test_a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean" => {
+            Box::pin(
+                a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean(fixture),
             )
             .await
         }
@@ -2013,6 +2023,59 @@ async fn a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing(
     assert_eq!(fixture.gh_calls("merge"), 0);
 }
 
+async fn a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean(
+    fixture: Fixture,
+) {
+    let source = fixture.source.clone();
+    fs::write(source.join("old.txt"), "one\ntwo\nthree\n").unwrap();
+    git(&source, &["add", "old.txt"]);
+    git(&source, &["commit", "--quiet", "-m", "Add the old file"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    let renamed = "new\u{e0041}\u{202e}name.txt";
+    let task = fixture
+        .ready_writing(
+            "task",
+            "source",
+            &source,
+            PLANNED,
+            &[("old.txt", ""), (renamed, "one\ntwo\nthree\n")],
+        )
+        .await;
+    git(&source, &["rm", "--quiet", "old.txt"]);
+    git(&source, &["commit", "--quiet", "-m", "Delete the old file"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    fixture.land("task", "land-notes").await;
+
+    let state = fixture.settle("land-notes").await;
+
+    assert_eq!(state, EntryState::Failed);
+    let failed = fixture.tasks.landing("land-notes").await.unwrap();
+    let woken: String = fixture
+        .database()
+        .query_row(
+            "SELECT reason FROM merge_train_ends_v1 WHERE entry_id='land-notes'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let feedback = failed.repair.clone().unwrap_or_default();
+    let is_hidden = |character: char| {
+        character.is_control() && character != '\n'
+            || ('\u{200b}'..='\u{200f}').contains(&character)
+            || ('\u{202a}'..='\u{202e}').contains(&character)
+            || ('\u{e0000}'..='\u{e007f}').contains(&character)
+    };
+    for text in [
+        failed.reason.clone().unwrap_or_default(),
+        woken,
+        feedback.clone(),
+    ] {
+        assert!(!text.chars().any(is_hidden), "{text:?}");
+    }
+    assert!(feedback.contains("newname.txt"), "{feedback}");
+    assert!(task.worktree.unwrap().path.join(renamed).exists());
+}
+
 async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let land = |id: &str| LandRequest {
@@ -2137,6 +2200,11 @@ fn test_the_ceo_never_lands_a_task_that_changed_its_own_gate_program() {
 #[test]
 fn test_a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing() {
     isolated_case("test_a_git_failure_that_is_not_a_conflict_is_the_owners_and_returns_nothing");
+}
+
+#[test]
+fn test_a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean() {
+    isolated_case("test_a_conflict_over_a_name_with_hidden_characters_reaches_every_reader_clean");
 }
 
 #[test]
