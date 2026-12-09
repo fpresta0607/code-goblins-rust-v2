@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Launches Code Goblins from the built dmg on a Mac without Herdr and waits
-# for the window title the shell shows then. It cannot prove that Home draws
-# in WKWebView, that a notarised app launches, how system prompts behave,
-# that the menus work, or anything about an Intel Mac.
 package="${1:?usage: native-desktop-smoke-macos.sh <dmg>}"
 picture="${SCREENSHOT:?SCREENSHOT must name the picture to save}"
 root="$(cd "${RUNNER_TEMP:?RUNNER_TEMP must name a temporary folder}" && pwd -P)"
@@ -110,7 +106,7 @@ capture_window() {
         number="$output"
         if [ -z "$unnamed" ]; then
           unnamed=yes
-          say "The window list gives window $number no name, so titles are read through System Events."
+          say "The window list gives window $number no name, as it does for a process without screen recording permission, so titles are read through System Events."
         fi
         if titles="$(system_events_titles)"; then
           note_titles "System Events" "$titles"
@@ -208,4 +204,4 @@ say "The app exited after TERM with status $status; 143 is an exit by the signal
 held="$(find "$state" -mindepth 1 -maxdepth 1 -exec basename {} \; | tr '\n' ' ')"
 say "The state folder holds: ${held:-nothing}"
 if [ -e "$state/connection.json" ] || [ -L "$state/connection.json" ]; then fail "the app wrote $state/connection.json although Herdr is missing"; fi
-say 'Launched from the dmg with Herdr missing: the window showed the expected title, a picture that is not one flat colour was saved, the app ended on TERM and wrote no connection.json.'
+say 'Proved on this runner: the app started from the dmg without Herdr showed the title for missing Herdr, a picture of its window is not one flat colour, and it ended on TERM without writing connection.json.'

@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Settles on a Mac what "Design for the macOS sandbox" in
-# docs/development-handoff.md lists as not established, one line each:
-# FACT <name>: yes|no|unknown | <evidence>. A "no" is a finding, so the
-# script fails only when it breaks itself.
 work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/goblins-sandbox-facts.XXXXXX")"
 work="$(cd "$work" && pwd -P)"
 canary="$(mktemp "$HOME/goblins-sandbox-canary.XXXXXX")"
@@ -415,6 +411,7 @@ keychain_lookup_fails_without_a_prompt() {
   if [ "$ran_status" -eq 0 ] || [ "$ran_status" -eq 142 ]; then answer no "$evidence"; else answer yes "$evidence"; fi
 }
 
+printf '%s\n' 'INFO each FACT answers a question that "Design for the macOS sandbox" in docs/development-handoff.md lists as not established; a "no" is a finding, and only a broken script fails this job.'
 printf 'INFO macOS %s build %s on %s\n' "$(sw_vers -productVersion)" "$(sw_vers -buildVersion)" "$(uname -m)"
 run 10 /usr/bin/csrutil status
 printf 'INFO csrutil status: %s\n' "$(said)"
