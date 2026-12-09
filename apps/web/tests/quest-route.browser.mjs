@@ -171,6 +171,20 @@ try {
   await expect(route, "and shows nothing").toHaveCount(0);
   await expect(tile.getByRole("alert"), "and no error").toHaveCount(0);
 
+  const brokenRoute = `${origin}/v2/tasks/session-banner/route`;
+  const failStore = async (request) => {
+    fixture.failedOnPurpose.add(brokenRoute);
+    await request.fulfill({ status: 500, json: { error: "route store unreadable" } });
+  };
+  await page.route(brokenRoute, failStore);
+  await reopenQuest(ROUTED_QUESTS.unrouted);
+  await expect(tile.getByRole("alert"), "a route the engine failed to read is an error, unlike a route never stored").toContainText("route store unreadable");
+  await page.unroute(brokenRoute, failStore);
+  const retried = routeRead("session-banner");
+  await tile.getByRole("button", { name: "Retry", exact: true }).click();
+  assert.equal((await (await retried).response()).status(), 404);
+  await expect(tile.getByRole("alert"), "and Retry reads it again").toHaveCount(0);
+
   const routes = fixture.decisionModel.routes;
   const hostile = structuredClone(routes.get("login-fix"));
   hostile.stages[0].reason = MARKUP;
