@@ -489,6 +489,97 @@ async fn the_owner_routes_need_the_owner_token_and_name_pictures_by_digest() {
 }
 
 #[tokio::test]
+async fn a_picture_that_made_room_for_newer_ones_is_answered_as_no_longer_kept() {
+    let fixture = Fixture::new().await;
+    let token = fixture.goblin_token("goblin-chat").await;
+    for number in 0..5u8 {
+        let mut picture = png(20, 20);
+        picture.resize(4 * 1024 * 1024, number);
+        fs::write(
+            fixture
+                .root
+                .path()
+                .join(format!("project/shot-{number}.png")),
+            &picture,
+        )
+        .unwrap();
+        let (status, receipt) = fixture
+            .show(
+                &token,
+                json!({"id":format!("shot-{number}"),"kind":"picture","caption":"A screenshot",
+                    "pictures":[format!("shot-{number}.png")]}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{receipt}");
+    }
+    let (_, page) = fixture.owner("GET", "/v2/shows?after_seq=0", None).await;
+    let digest_of = |index: usize| {
+        page["shows"][index]["pictures"][0]["sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    let mut answers = Vec::new();
+    for index in [0, 1, 4] {
+        let (status, value, _, _) = fixture
+            .send(
+                "GET",
+                &format!("/v2/shows/pictures/{}", digest_of(index)),
+                None,
+                Some(("X-Goblins-Token", OWNER.into())),
+            )
+            .await;
+        answers.push((status, value));
+    }
+
+    assert_eq!(page["shows"].as_array().unwrap().len(), 5);
+    assert_eq!(answers[0].0, StatusCode::OK);
+    assert_eq!(
+        answers[1],
+        (
+            StatusCode::GONE,
+            json!({"error":"this picture made room for newer ones and is no longer kept"})
+        )
+    );
+    assert_eq!(answers[2].0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_show_placed_before_away_is_answered_as_not_in_the_chat_while_away_is_on() {
+    let fixture = Fixture::new().await;
+    let token = fixture.goblin_token("goblin-chat").await;
+    let route = |id: &str| json!({"id":id,"kind":"route","caption":"Kept the sessions table and added one column"});
+    let in_chat = |page: &Value| -> Vec<Value> {
+        page["shows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|show| show["in_chat"].clone())
+            .collect()
+    };
+
+    let (_, placed) = fixture.show(&token, route("before-away")).await;
+    fixture.owner("POST", "/v2/away/on", None).await;
+    let (_, during) = fixture.owner("GET", "/v2/shows?after_seq=0", None).await;
+    let (_, withheld) = fixture.show(&token, route("while-away")).await;
+    let (_, later_during) = fixture.owner("GET", "/v2/shows?after_seq=0", None).await;
+    fixture.owner("POST", "/v2/away/off", None).await;
+    let (_, report) = fixture.owner("GET", "/v2/away/report", None).await;
+    let (_, after) = fixture.owner("GET", "/v2/shows?after_seq=0", None).await;
+
+    assert_eq!(
+        (&placed["placed"], &withheld["placed"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(in_chat(&during), [json!(false)]);
+    assert_eq!(in_chat(&later_during), [json!(false), json!(false)]);
+    assert_eq!(page_problems(&later_during), Vec::<String>::new());
+    assert_eq!(report["report"]["shows_withheld"], 1, "{report}");
+    assert_eq!(in_chat(&after), [json!(true), json!(false)]);
+}
+
+#[tokio::test]
 async fn the_quiet_switch_is_put_and_read_back() {
     let fixture = Fixture::new().await;
 

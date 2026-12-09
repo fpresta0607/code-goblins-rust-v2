@@ -127,6 +127,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/tasks/{id}/resume", post(resume_task))
         .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
         .route("/v2/tasks/{id}/land", post(land_task))
+        .route("/v2/merge-train", get(merge_train))
         .route("/v2/merge-train/{id}", get(merge_train_entry))
         .route(
             "/v2/merge-train/{id}/remove",
@@ -1055,14 +1056,22 @@ async fn create_worktree(
         json!({"worktree":c.app.projects.create_worktree(&id,&r.id,&r.base).await?}),
     ))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemovalQuery {
+    discard_ignored: Option<String>,
+}
 async fn remove_worktree(
     State(c): State<Control>,
     Path((id, worktree)): Path<(String, String)>,
+    Query(q): Query<RemovalQuery>,
 ) -> ApiResult<Json<Value>> {
     c.app.away.owners_step("Removing a worktree").await?;
-    Ok(Json(
-        json!({"worktree":c.app.projects.remove_worktree(&id,&worktree).await?}),
-    ))
+    Ok(Json(json!({"worktree":c
+        .app
+        .projects
+        .remove_worktree(&id, &worktree, q.discard_ignored.as_deref())
+        .await?})))
 }
 
 async fn catalog(State(c): State<Control>) -> ApiResult<Json<Value>> {
@@ -1396,11 +1405,12 @@ async fn show_picture(State(c): State<Control>, Path(sha256): Path<String>) -> A
         .into());
     }
     let Some(picture) = c.app.shows.picture(&sha256).await? else {
-        return Ok((
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"no show picture has that digest"})),
-        )
-            .into_response());
+        let (status, error) = if c.app.shows.made_room(&sha256).await? {
+            (StatusCode::GONE, goblins_core::shows::MADE_ROOM)
+        } else {
+            (StatusCode::NOT_FOUND, "no show picture has that digest")
+        };
+        return Ok((status, Json(json!({ "error": error }))).into_response());
     };
     Ok((
         [
@@ -1680,12 +1690,18 @@ async fn create_task(
 async fn cancel_task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"task":c.app.tasks.cancel(&id).await?})))
 }
-async fn cleanup_task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn cleanup_task(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Query(q): Query<RemovalQuery>,
+) -> ApiResult<Json<Value>> {
     c.app
         .away
         .owners_step("Cleaning up a task's worktree")
         .await?;
-    Ok(Json(json!({"task":c.app.tasks.cleanup(&id).await?})))
+    Ok(Json(
+        json!({"task":c.app.tasks.cleanup(&id, q.discard_ignored.as_deref()).await?}),
+    ))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1704,6 +1720,19 @@ async fn land_task(
     Ok(Json(json!({
         "entry": c.app.tasks.land(&id, request, goblins_core::tasks::Lander::Owner).await?
     })))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrainQuery {
+    project: String,
+}
+async fn merge_train(
+    State(c): State<Control>,
+    Query(q): Query<TrainQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.tasks.train(&q.project).await?,
+    )?))
 }
 async fn merge_train_entry(
     State(c): State<Control>,

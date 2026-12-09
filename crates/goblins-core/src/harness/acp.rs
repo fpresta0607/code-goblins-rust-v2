@@ -873,6 +873,11 @@ fn record_update(output: &mut AcpOutput, notification: &UntypedMessage) -> Resul
 fn plain_line(text: &str, max: usize) -> Option<String> {
     let line = text
         .split(|c: char| c.is_whitespace() || c.is_control())
+        .map(|word| {
+            word.chars()
+                .filter(|c| !crate::shows::is_hidden(*c))
+                .collect::<String>()
+        })
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
@@ -2030,5 +2035,21 @@ mod tests {
                 "text_delta"
             ]
         );
+    }
+
+    #[test]
+    fn a_reported_step_keeps_no_hidden_character() {
+        for (title, label) in [
+            ("Run\u{202e} tests", "Run tests"),
+            ("Read\u{2028}notes\u{2029}twice", "Read notes twice"),
+            (
+                "\u{200b}Draw\u{2066} the page\u{2069}\u{feff}",
+                "Draw the page",
+            ),
+            ("Check\u{85}it", "Check it"),
+        ] {
+            assert_eq!(plain_line(title, 120).as_deref(), Some(label), "{title:?}");
+        }
+        assert_eq!(plain_line("\u{202e}\u{200b}", 120), None);
     }
 }

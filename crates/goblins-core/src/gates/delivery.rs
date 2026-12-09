@@ -456,6 +456,20 @@ impl GateService {
             .await?)
     }
 
+    pub(crate) async fn may_have_merged(&self, project_id: &str) -> Result<bool> {
+        let project_id = project_id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| {
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM delivery_operations_v1 WHERE kind='merge' AND project_id=?1 AND json_extract(data,'$.state') IN ('pending','uncertain','requested'))",
+                    [project_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .await?)
+    }
+
     async fn assert_content(&self, repo: &Repo, expected: &str) -> Result<()> {
         let repo = repo.clone();
         let fingerprint =

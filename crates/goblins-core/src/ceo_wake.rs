@@ -1050,7 +1050,7 @@ fn landing_end(end: &LandingEnd) -> String {
     let reason = end.reason.as_deref().map(quoted).unwrap_or_default();
     match end.state.as_str() {
         "landed" => format!(
-            "{task} landed: its pull request merged on the verified head. Its worktree is cleaned up while Away is off."
+            "{task} landed: its pull request merged on the verified head. Its worktree stays until the owner removes it."
         ),
         "awaiting_owner" => format!(
             "{task} waits for the owner's decision before it merges: {reason}. Its place in the merge train is free for the next task."
@@ -1060,7 +1060,7 @@ fn landing_end(end: &LandingEnd) -> String {
         ),
         "removed" => format!("{task} was removed from the merge train by the owner."),
         _ => format!(
-            "{task} did not land: {reason}. Its work stays in its worktree; land it again once the cause is dealt with."
+            "{task} did not land: {reason}. Its work stays in its worktree, with any commit the landing made; once the cause is dealt with, land it again with a new landing id and it resumes from that commit."
         ),
     }
 }
