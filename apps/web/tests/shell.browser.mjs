@@ -2,6 +2,7 @@
 // comes from the fixture controller: this validates the shell against the API
 // contract it reads, not a live engine, provider or Herdr daemon.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
@@ -469,6 +470,53 @@ try {
   await readingPage.getByRole("region", { name: "New tile", exact: true }).getByRole("textbox", { name: "Search", exact: true }).press("Control+Equal");
   assert.deepEqual(await conversationSizes(), ["16px", "14px"], "outside a conversation the keys are left to the browser");
   await readingPage.close();
+
+  const rowsFixture = fixtureFor("crew");
+  const rowsTurn = rowsFixture.chats.find((chat) => chat.id === "pip-chat").turns.at(-1);
+  const THOUGHT = "The refresh has to move ahead of the expiry.";
+  rowsFixture.turnEvents.set(rowsTurn.id, [
+    row(rowsTurn, 1, "thought_delta", "The refresh has to move ", {}, 1000),
+    row(rowsTurn, 2, "thought_delta", "ahead of the expiry.", {}, 4000),
+    row(rowsTurn, 3, "tool_start", null, { id: "edit", kind: "edit", name: "Edit src/auth/session.rs" }, 4000),
+    row(rowsTurn, 4, "tool_end", null, { id: "edit", content: [{ type: "diff", path: "src/auth/session.rs", old_text: "let refresh_at = token.expiry();\n", new_text: "let refresh_at = token.expiry().saturating_sub(60);\ntracing::debug!(refresh_at);\n" }] }, 4900),
+    row(rowsTurn, 5, "tool_start", null, { id: "issues", name: "mcp__github__search_issues" }, 5000),
+    row(rowsTurn, 6, "tool_end", null, { id: "issues", content: [{ type: "text", text: "2 open issues mention the refresh" }] }, 5600),
+    row(rowsTurn, 7, "tool_start", null, { id: "suite", name: "Run cargo test login" }, 6000),
+  ]);
+  const rowsPage = await openPage(rowsFixture);
+  await rowsPage.goto(origin);
+  await rowsPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Login tests/ }).click();
+  const rowsTile = rowsPage.getByRole("region", { name: "Login tests", exact: true });
+  const thoughtFold = rowsTile.getByRole("button", { name: "Thought 3.0s", exact: true });
+  await thoughtFold.waitFor();
+  await expect(thoughtFold, "thinking is one folded line with its duration").toHaveAttribute("aria-expanded", "false");
+  await expect(rowsTile.getByText(THOUGHT, { exact: true })).toHaveCount(0);
+  const editRow = rowsTile.getByRole("button", { name: /^Edit\s*src\/auth\/session\.rs/ });
+  await expect(editRow, "an edit says how much it changed on its row").toContainText("+2");
+  await expect(editRow).toContainText("-1");
+  const editDiff = rowsTile.getByRole("figure", { name: "Changes to src/auth/session.rs", exact: true });
+  await expect(editDiff).toHaveCount(0);
+  const connectorRow = rowsTile.getByRole("button", { name: /^GitHub\s*Search issues/ });
+  const connectorLogo = await connectorRow.locator("span[aria-hidden='true']").first().evaluate((mark) => ({ mask: mark.style.maskImage, width: mark.getBoundingClientRect().width }));
+  const githubDrawing = /d=["']([^"']{24})/.exec(readFileSync(new URL("../src/design-system/art/providers/github.svg", import.meta.url), "utf8"))[1];
+  assert.ok(connectorLogo.mask.includes(githubDrawing.replaceAll(" ", "%20")), "a connector's call wears that connector's logo");
+  assert.ok(connectorLogo.width >= 16, "the logo is drawn at icon size");
+  await expect(rowsTile.getByRole("button", { name: /^Run\s*cargo test login/ }), "a call that reported nothing is a row, not a control").toHaveCount(0);
+  await expect(rowsTile.getByText("cargo test login", { exact: true })).toBeVisible();
+  await rowsPage.mouse.move(0, 0);
+  await review("chat-rows-folded", rowsPage);
+  await thoughtFold.click();
+  await expect(thoughtFold).toHaveAttribute("aria-expanded", "true");
+  await expect(rowsTile.getByText(THOUGHT, { exact: true })).toBeVisible();
+  await editRow.click();
+  await expect(editDiff.locator("pre > span")).toHaveText(["- let refresh_at = token.expiry();", "+ let refresh_at = token.expiry().saturating_sub(60);", "+ tracing::debug!(refresh_at);"]);
+  const [removedTone, addedTone] = await editDiff.locator("pre > span").evaluateAll((lines) => [lines[0], lines[1]].map((line) => getComputedStyle(line).backgroundColor));
+  assert.notEqual(removedTone, addedTone, "a removed line and an added line are told apart by their own tones");
+  await connectorRow.click();
+  await expect(rowsTile.getByText("2 open issues mention the refresh", { exact: true })).toBeVisible();
+  await rowsPage.mouse.move(0, 0);
+  await review("chat-rows-open", rowsPage);
+  await rowsPage.close();
 
   // A goblin at work appears in the crew. Clicking it opens its session as a tile right of the CEO.
   const pipTurn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };
