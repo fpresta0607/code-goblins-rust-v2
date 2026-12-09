@@ -38,8 +38,8 @@ impl Decision {
     }
 }
 
-fn subject(keys: &[&str]) -> String {
-    keys.join("/")
+fn subject(keys: &[&str]) -> Result<String> {
+    Ok(serde_json::to_string(keys)?)
 }
 
 pub(crate) fn record(
@@ -54,7 +54,7 @@ pub(crate) fn record(
          ON CONFLICT(kind,subject) DO NOTHING",
         params![
             decision.kind(),
-            subject(keys),
+            subject(keys)?,
             serde_json::to_string(client)?,
             now
         ],
@@ -66,7 +66,7 @@ pub(crate) fn read(db: &Connection, decision: Decision, keys: &[&str]) -> Result
     let client: Option<String> = db
         .query_row(
             "SELECT client FROM decided_by_v1 WHERE kind=?1 AND subject=?2",
-            params![decision.kind(), subject(keys)],
+            params![decision.kind(), subject(keys)?],
             |row| row.get(0),
         )
         .optional()?;
@@ -102,7 +102,7 @@ pub(crate) async fn record_before_effect(
                  ON CONFLICT(kind,subject) DO UPDATE SET client=excluded.client,decided_at_ms=excluded.decided_at_ms",
                 params![
                     decision.kind(),
-                    subject(&keys),
+                    subject(&keys)?,
                     serde_json::to_string(&client)?,
                     clock.now_ms()
                 ],
@@ -110,4 +110,48 @@ pub(crate) async fn record_before_effect(
             Ok(())
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn key_lists_that_join_to_the_same_text_never_share_a_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = StateStore::open(directory.path().join("state.sqlite3")).unwrap();
+        let phone = Client::Phone {
+            device_id: "phone-1".into(),
+        };
+        let first_decider = phone.clone();
+
+        store
+            .call(move |db, clock| {
+                record(
+                    db,
+                    Decision::Question,
+                    &["a/b", "c"],
+                    &first_decider,
+                    clock.now_ms(),
+                )?;
+                record(
+                    db,
+                    Decision::Question,
+                    &["a", "b/c"],
+                    &Client::Desktop,
+                    clock.now_ms(),
+                )
+            })
+            .await
+            .unwrap();
+        let first = recorded(&store, Decision::Question, &["a/b", "c"])
+            .await
+            .unwrap();
+        let second = recorded(&store, Decision::Question, &["a", "b/c"])
+            .await
+            .unwrap();
+
+        assert_eq!(first, Some(phone));
+        assert_eq!(second, Some(Client::Desktop));
+    }
 }
