@@ -45,7 +45,10 @@ pub(crate) const SCHEMA: Schema = Schema {
         WHERE state NOT IN ('landed','cleaned_up','failed','removed');",
         "CREATE INDEX merge_train_by_task_v1 ON merge_train_v1(task_id,position);",
         "CREATE INDEX merge_train_needs_owner_v1 ON merge_train_v1(project_id,position)
-        WHERE state IN ('uncertain','awaiting_owner','failed');"],
+        WHERE state IN ('uncertain','awaiting_owner','failed');",
+        "DROP INDEX merge_train_needs_owner_v1;
+     CREATE INDEX merge_train_needs_owner_v1 ON merge_train_v1(project_id,position)
+        WHERE state IN ('uncertain','awaiting_owner','failed','removed');"],
 };
 
 const MAX_LANDING_ID_BYTES: usize = 96;
@@ -125,6 +128,8 @@ pub struct Entry {
     pub note: Option<String>,
     #[serde(default)]
     pub deadline_ms: Option<i64>,
+    #[serde(default)]
+    pub has_possible_merge: bool,
 }
 
 impl Entry {
@@ -198,7 +203,9 @@ pub enum Event {
     Retry {
         note: String,
     },
-    Removed,
+    Removed {
+        has_possible_merge: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,8 +298,19 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
             next.note = Some(note.clone());
             return Some(next);
         }
-        (Queued | Verifying | Requested | Uncertain | AwaitingOwner, Event::Removed) => {
-            next.reason = Some("the owner removed it from the merge train".into());
+        (
+            Queued | Verifying | Requested | Uncertain | AwaitingOwner,
+            Event::Removed { has_possible_merge },
+        ) => {
+            next.has_possible_merge = *has_possible_merge;
+            next.reason = Some(
+                if *has_possible_merge {
+                    "the owner removed it while a push or a merge of its pull request may have happened; inspect the pull request before landing the task again"
+                } else {
+                    "the owner removed it from the merge train"
+                }
+                .into(),
+            );
             Removed
         }
         _ => return None,
@@ -414,7 +432,16 @@ fn train(db: &Connection, project_id: &str) -> StateResult<Train> {
         ),
         project_id,
     )?);
+    listed.extend(entries(
+        db,
+        "SELECT data FROM merge_train_v1 e WHERE project_id=?1 AND state IN ('uncertain','awaiting_owner','failed','removed')
+           AND json_extract(data,'$.has_possible_merge')
+           AND NOT EXISTS(SELECT 1 FROM merge_train_v1 later WHERE later.task_id=e.task_id AND later.position>e.position)
+         ORDER BY position",
+        project_id,
+    )?);
     listed.sort_by_key(|entry| entry.position);
+    listed.dedup_by_key(|entry| entry.position);
     Ok(Train {
         project_id: project_id.into(),
         entries: listed.into_iter().map(TrainEntry::from).collect(),
@@ -690,6 +717,7 @@ impl TaskService {
             away_decision: None,
             note: None,
             deadline_ms: None,
+            has_possible_merge: false,
         };
         self.store
             .call(move |db, clock| {
@@ -770,12 +798,22 @@ impl TaskService {
     }
 
     pub async fn remove_landing(&self, id: &str) -> Result<Entry> {
+        let entry = self.landing(id).await?;
+        let has_possible_merge =
+            matches!(entry.state, EntryState::Requested | EntryState::Uncertain)
+                && self
+                    .gates
+                    .may_have_landed(
+                        &entry.worktree_project_id,
+                        &entry.operation("ship"),
+                        &entry.operation("merge"),
+                    )
+                    .await?;
         let id = id.to_owned();
+        let event = Event::Removed { has_possible_merge };
         let removed = self
             .store
-            .call(move |db, clock| {
-                in_transaction(db, |tx| record(tx, &id, &Event::Removed, clock.now_ms()))
-            })
+            .call(move |db, clock| in_transaction(db, |tx| record(tx, &id, &event, clock.now_ms())))
             .await?;
         removed.context(
             "only a queued, verifying, merge-queued, uncertain or parked entry can be removed",
@@ -1207,6 +1245,7 @@ mod tests {
             away_decision: None,
             note: None,
             deadline_ms: None,
+            has_possible_merge: false,
         }
     }
 
@@ -1242,7 +1281,15 @@ mod tests {
             }
             Action::Remove(index) => {
                 let row = live(&rows, TASKS[index].0)?;
-                record(db, &row.id, &Event::Removed, 0).unwrap();
+                record(
+                    db,
+                    &row.id,
+                    &Event::Removed {
+                        has_possible_merge: false,
+                    },
+                    0,
+                )
+                .unwrap();
                 Some(None)
             }
             Action::Expire(index) => {

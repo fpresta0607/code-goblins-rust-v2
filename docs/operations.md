@@ -236,6 +236,7 @@ A step that reports an unconfirmed outcome makes the entry `uncertain`; it keeps
 A step whose call fails before it acts, such as a host that does not answer or a worktree that is briefly busy, is tried again on the next tick, and the entry keeps the error in `note`; such an error never fails the entry, and one project's errors never hold another project's train.
 Each step records its `deadline_ms`: an hour for the commit, ship and merge steps, twelve hours for verification and a day in a host's merge queue; an entry still in that step past its deadline becomes `uncertain`.
 The owner removes a queued, verifying, merge-queued, uncertain or parked entry; an entry in its commit, ship or merge step cannot be removed, since that step may be acting.
+Removing a merge-queued or uncertain entry whose push or merge record may have taken effect says so in the entry's reason and in the reply, and that entry stays in the train's list and under what the Away report says needs the owner until the task lands again, so a pull request that merged later is never hidden.
 A failed step makes the entry `failed` and frees the train, and the task keeps its work.
 It can be landed again with a new landing id: when the failed or removed landing had committed, the new one resumes from that commit, as long as the worktree still holds exactly that commit and content, and verifies it again before it ships.
 While a merge of the task's pull request may have happened, only the owner lands it again.

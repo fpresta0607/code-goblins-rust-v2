@@ -351,9 +351,10 @@ fn merge_train(db: &Connection) -> Result<Vec<NeedsOwner>, AwayError> {
     let mut statement = db.prepare(
         "SELECT e.id,e.task_id,e.project_id,json_extract(e.data,'$.title'),e.state,json_extract(e.data,'$.reason')
          FROM merge_train_v1 e
-         WHERE e.state IN ('uncertain','awaiting_owner','failed')
+         WHERE e.state IN ('uncertain','awaiting_owner','failed','removed')
            AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=e.project_id)
-           AND (e.state<>'failed' OR (
+           AND (e.state<>'removed' OR json_extract(e.data,'$.has_possible_merge'))
+           AND (e.state NOT IN ('failed','removed') OR (
                NOT EXISTS(SELECT 1 FROM merge_train_v1 later WHERE later.task_id=e.task_id AND later.position>e.position)
                AND EXISTS(SELECT 1 FROM autonomous_tasks_v1 t WHERE t.id=e.task_id
                    AND json_extract(t.stored,'$.record.state') IS NOT 'cancelled'

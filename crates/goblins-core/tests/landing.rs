@@ -1038,6 +1038,22 @@ async fn one_projects_stuck_merge_queue_does_not_stop_another_projects_train(fix
     );
     assert!(stuck.deadline_ms.is_some());
     assert_eq!(removed.state, EntryState::Removed);
+    assert!(removed.has_possible_merge);
+    assert!(
+        removed
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("may have happened")),
+        "{removed:?}"
+    );
+    let listed = fixture.tasks.train("source").await.unwrap();
+    assert!(
+        listed
+            .entries
+            .iter()
+            .any(|entry| entry.id == "land-task" && entry.state == EntryState::Removed),
+        "{listed:?}"
+    );
     assert_eq!(
         git(
             &fixture.root.join("second-origin.git"),
@@ -1077,6 +1093,11 @@ async fn an_entry_past_its_deadline_becomes_uncertain_and_the_owner_can_remove_i
         "{expired:?}"
     );
     assert_eq!(removed.state, EntryState::Removed);
+    assert!(!removed.has_possible_merge);
+    assert_eq!(
+        removed.reason.as_deref(),
+        Some("the owner removed it from the merge train")
+    );
     assert_eq!(
         fixture.ends(),
         [

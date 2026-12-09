@@ -496,6 +496,26 @@ impl GateService {
             .await?)
     }
 
+    pub(crate) async fn may_have_landed(
+        &self,
+        project_id: &str,
+        ship_operation_id: &str,
+        merge_operation_id: &str,
+    ) -> Result<bool> {
+        if self.may_have_shipped(project_id, ship_operation_id).await? {
+            return Ok(true);
+        }
+        Ok(self
+            .delivery_record("merge", project_id, merge_operation_id)
+            .await?
+            .is_some_and(|(_, data)| {
+                matches!(
+                    data["state"].as_str(),
+                    Some("pending" | "uncertain" | "requested")
+                )
+            }))
+    }
+
     async fn assert_content(&self, repo: &Repo, expected: &str) -> Result<()> {
         let repo = repo.clone();
         let fingerprint =
