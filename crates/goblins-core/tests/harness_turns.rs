@@ -1696,7 +1696,7 @@ async fn an_old_goblin_holds_its_name_while_it_has_open_work_or_its_last_turn_fa
         .map(|number| format!("probe-{number}"))
         .filter(|id| choose_goblin_name(goblin_names(), id, &BTreeSet::new()) == name);
     let pending = json!({"record":{"state":"pending"}}).to_string();
-    let open = json!({"record":{"state":"running"}}).to_string();
+    let open = json!({"record":{"state":"running","updated_at_ms":0}}).to_string();
 
     for (case, turn_state, work, is_held) in [
         ("a completed last turn", "completed", None, false),
@@ -1749,7 +1749,7 @@ async fn steps_to_create_a_goblin_after(finished: usize) -> u64 {
     for number in 0..finished {
         let id = format!("finished-{number}");
         let chat = json!({"name":"Pip","created_at_ms":number,"updated_at_ms":0});
-        let turn = json!({"record":{"state":"completed"}});
+        let turn = json!({"record":{"state":"completed","updated_at_ms":0}});
         history
             .execute(
                 "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",

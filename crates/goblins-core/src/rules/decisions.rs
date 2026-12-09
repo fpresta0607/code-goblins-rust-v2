@@ -1,22 +1,23 @@
 use crate::{
     projects::validate_id,
-    state::{StateError, StateStore, migrate},
+    state::{Schema, StateError, StateStore},
 };
 use anyhow::{Result, ensure};
 use rusqlite::params;
 use serde::Serialize;
 use std::collections::BTreeSet;
 
-const MIGRATIONS: [&str; 1] = [
-    "CREATE TABLE rule_changes_v1(
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "rule_changes",
+    migrations: &["CREATE TABLE rule_changes_v1(
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         project_id TEXT NOT NULL,
         sha256 TEXT NOT NULL CHECK(length(sha256)=64),
         recorded_at_ms INTEGER NOT NULL,
         UNIQUE(project_id,sha256));
      CREATE TRIGGER rule_changes_no_update BEFORE UPDATE ON rule_changes_v1 BEGIN SELECT RAISE(ABORT,'owner rule decisions are append-only'); END;
-     CREATE TRIGGER rule_changes_no_delete BEFORE DELETE ON rule_changes_v1 BEGIN SELECT RAISE(ABORT,'owner rule decisions are append-only'); END;",
-];
+     CREATE TRIGGER rule_changes_no_delete BEFORE DELETE ON rule_changes_v1 BEGIN SELECT RAISE(ABORT,'owner rule decisions are append-only'); END;"],
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RuleDecision {
@@ -29,14 +30,6 @@ pub struct RuleDecisions(StateStore);
 
 impl RuleDecisions {
     pub async fn open(store: StateStore) -> Result<Self> {
-        store
-            .call(|db, _| {
-                let tx = db.transaction()?;
-                migrate(&tx, "rule_changes_schema", &MIGRATIONS)?;
-                tx.commit()?;
-                Ok(())
-            })
-            .await?;
         Ok(Self(store))
     }
 

@@ -3,7 +3,7 @@
 //! service is needed. An old index is never silently treated as current.
 use crate::{
     projects::{ProjectService, bounded_text, git_read},
-    state::StateStore,
+    state::Schema,
     workspace::Repo,
 };
 use anyhow::{Context, Result, ensure};
@@ -40,23 +40,15 @@ pub struct RepositorySearch {
     pub hits: Vec<RepositoryHit>,
 }
 
-pub(crate) async fn initialize(store: &StateStore) -> Result<()> {
-    store
-        .call(|db, _| {
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS repository_snapshots_v1 (
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "repository_index",
+    migrations: &["CREATE TABLE IF NOT EXISTS repository_snapshots_v1 (
                 project_id TEXT PRIMARY KEY REFERENCES projects_v1(id),
                 snapshot TEXT NOT NULL CHECK(json_valid(snapshot))
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS repository_search_v1
-                USING fts5(project_id UNINDEXED, path, body);",
-            )?;
-            db.execute_batch(crate::semantic_index::SCHEMA)?;
-            Ok(())
-        })
-        .await?;
-    Ok(())
-}
+                USING fts5(project_id UNINDEXED, path, body);"],
+};
 
 fn valid_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())

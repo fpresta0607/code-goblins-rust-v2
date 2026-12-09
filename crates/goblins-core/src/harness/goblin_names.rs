@@ -3,11 +3,6 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::OnceLock};
 
 const RECENT_GOBLIN_MS: i64 = 24 * 60 * 60 * 1000;
-pub(super) const NAMING_INDEXES: &str = "
-CREATE INDEX IF NOT EXISTS harness_chats_by_update_v1 ON harness_chats(json_extract(stored,'$.updated_at_ms'));
-CREATE INDEX IF NOT EXISTS harness_failed_turns_v1 ON harness_turns(chat_id)
-    WHERE json_extract(stored,'$.record.state')='failed';
-";
 const QUEST_CHATS_IN_PLAY: &str = "SELECT json_extract(step.value,'$.chat_id')
     FROM autonomous_tasks_v1 task,json_each(task.stored,'$.record.steps') step
     WHERE json_extract(task.stored,'$.record.state')<>'cancelled'

@@ -5,7 +5,7 @@
 use crate::{
     delivery_policy::{TaskClass, classify, task_ask},
     projects::validate_id,
-    state::{StateError, StateStore},
+    state::{Schema, StateError, StateStore},
 };
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -14,6 +14,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, time::Duration};
 use tokio::sync::Mutex;
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "routing_decisions",
+    migrations: &["CREATE TABLE IF NOT EXISTS routing_decisions_v1(
+                task_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, input_sha256 TEXT NOT NULL,
+                model TEXT NOT NULL, started_at_ms INTEGER NOT NULL,
+                answer TEXT CHECK(answer IS NULL OR json_valid(answer)));
+                CREATE INDEX IF NOT EXISTS routing_decisions_started ON routing_decisions_v1(started_at_ms);"],
+};
 
 const MAX_INPUT: usize = 12 * 1024;
 const MAX_REPLY: usize = 64 * 1024;
@@ -225,14 +234,6 @@ pub struct DecisionService {
 
 impl DecisionService {
     pub async fn open(store: StateStore) -> Result<Self> {
-        store.call(|db, _| {
-            db.execute_batch("CREATE TABLE IF NOT EXISTS routing_decisions_v1(
-                task_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, input_sha256 TEXT NOT NULL,
-                model TEXT NOT NULL, started_at_ms INTEGER NOT NULL,
-                answer TEXT CHECK(answer IS NULL OR json_valid(answer)));
-                CREATE INDEX IF NOT EXISTS routing_decisions_started ON routing_decisions_v1(started_at_ms);")?;
-            Ok(())
-        }).await?;
         Ok(Self {
             store,
             serial: Mutex::new(()),

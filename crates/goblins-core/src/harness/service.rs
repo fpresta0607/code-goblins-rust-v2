@@ -6,7 +6,7 @@ use crate::{
     controller::{executable_path, private_dir, write_json},
     environment::{Delivery, EnvironmentService},
     session::{SessionActionRequest, SessionError, SessionService, SessionStartRequest},
-    state::{StateStore, now_ms},
+    state::{Schema, StateError, StateStore, now_ms},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,32 @@ mod message_queue;
 use message_queue::{StoredMessage, load_pending, load_queue};
 
 const NAMED_GOBLINS_SCHEMA: i64 = 3;
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "chats",
+    migrations: &["CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY, stored TEXT NOT NULL); CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
+                CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
+CREATE TABLE IF NOT EXISTS harness_message_queue_v1 (
+    chat_id TEXT NOT NULL REFERENCES harness_chats(id),
+    id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    stored TEXT NOT NULL,
+    PRIMARY KEY(chat_id,id),
+    UNIQUE(chat_id,ordinal)
+);
+CREATE INDEX IF NOT EXISTS harness_pending_messages_v1 ON harness_message_queue_v1(chat_id,ordinal) WHERE json_extract(stored,'$.record.state')='pending';
+CREATE INDEX IF NOT EXISTS harness_open_turns_v1 ON harness_turns(chat_id)
+    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
+CREATE INDEX IF NOT EXISTS harness_open_takeovers_v1 ON harness_takeovers(chat_id)
+    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
+CREATE INDEX IF NOT EXISTS harness_ended_turns_v1
+    ON harness_turns(json_extract(stored,'$.record.updated_at_ms'),chat_id,ordinal)
+    WHERE json_extract(stored,'$.record.failure') IS NOT NULL OR json_extract(stored,'$.record.state')='completed';
+CREATE INDEX IF NOT EXISTS harness_chats_by_update_v1 ON harness_chats(json_extract(stored,'$.updated_at_ms'));
+CREATE INDEX IF NOT EXISTS harness_failed_turns_v1 ON harness_turns(chat_id)
+    WHERE json_extract(stored,'$.record.state')='failed';
+"],
+};
 
 enum ChatRole {
     Goblin,
@@ -74,21 +100,18 @@ impl ChatService {
         private_dir(&directory)?;
         let store = sessions.store.clone();
         store.call(|connection,clock| {
-            connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_schema(version INTEGER NOT NULL); INSERT INTO harness_schema(version) SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM harness_schema);")?;
-            let version:i64=connection.query_row("SELECT version FROM harness_schema",[],|r| r.get(0))?;
-            if !(1..=NAMED_GOBLINS_SCHEMA).contains(&version) { return Err(crate::state::StateError::InvalidInput("unsupported harness schema".into())); }
-            connection.execute_batch("CREATE TABLE IF NOT EXISTS harness_chats(id TEXT PRIMARY KEY, stored TEXT NOT NULL); CREATE TABLE IF NOT EXISTS harness_turns(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));
-                CREATE TABLE IF NOT EXISTS harness_takeovers(chat_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL, stored TEXT NOT NULL, PRIMARY KEY(chat_id,id), UNIQUE(chat_id,ordinal), FOREIGN KEY(chat_id) REFERENCES harness_chats(id));")?;
-            connection.execute_batch(message_queue::SCHEMA)?;
-            connection.execute_batch(EXECUTION_INDEXES)?;
-            connection.execute_batch(goblin_names::NAMING_INDEXES)?;
-            if version < NAMED_GOBLINS_SCHEMA {
-                let tx = connection.transaction()?;
-                goblin_names::name_existing_goblins(&tx, clock.now_ms())?;
-                tx.execute("UPDATE harness_schema SET version=?1", [NAMED_GOBLINS_SCHEMA])?;
-                tx.commit()?;
+            let tx = connection.transaction()?;
+            let is_versioned_the_old_way: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='harness_schema')",[],|r| r.get(0))?;
+            if is_versioned_the_old_way {
+                let version:i64=tx.query_row("SELECT version FROM harness_schema",[],|r| r.get(0))?;
+                if !(1..=NAMED_GOBLINS_SCHEMA).contains(&version) { return Err(StateError::InvalidInput("unsupported harness schema".into())); }
+                if version < NAMED_GOBLINS_SCHEMA {
+                    goblin_names::name_existing_goblins(&tx, clock.now_ms())?;
+                }
+                tx.execute_batch("DROP TABLE harness_schema")?;
             }
-            crate::away::create_schema(connection)
+            tx.commit()?;
+            Ok(())
         }).await?;
         Ok(Arc::new(Self {
             sessions,
@@ -1240,16 +1263,6 @@ async fn all_chats(store: &StateStore) -> Result<Vec<StoredChat>> {
         })
         .await?)
 }
-const EXECUTION_INDEXES: &str = "
-CREATE INDEX IF NOT EXISTS harness_open_turns_v1 ON harness_turns(chat_id)
-    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
-CREATE INDEX IF NOT EXISTS harness_open_takeovers_v1 ON harness_takeovers(chat_id)
-    WHERE json_extract(stored,'$.record.state') NOT IN ('completed','failed','cancelled');
-CREATE INDEX IF NOT EXISTS harness_ended_turns_v1
-    ON harness_turns(json_extract(stored,'$.record.updated_at_ms'),chat_id,ordinal)
-    WHERE json_extract(stored,'$.record.failure') IS NOT NULL OR json_extract(stored,'$.record.state')='completed';
-";
-
 async fn open_chats(store: &StateStore) -> Result<Vec<StoredChat>> {
     Ok(store
         .call(|connection, _| {

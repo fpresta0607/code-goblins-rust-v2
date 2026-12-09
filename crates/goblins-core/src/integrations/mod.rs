@@ -24,7 +24,7 @@ mod dispatch;
 mod route;
 pub use route::diagnose_acp_profiles;
 
-use crate::state::{StateError, StateStore};
+use crate::state::{Schema, StateError, StateStore};
 use rusqlite::params;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -33,6 +33,16 @@ use std::{
 };
 
 const MODULE_VERSION: u32 = 1;
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "integration",
+    migrations: &[
+        "CREATE TABLE integration_catalog(singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>0),document TEXT NOT NULL CHECK(json_valid(document)));
+                CREATE TABLE integration_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,revision INTEGER NOT NULL,kind TEXT NOT NULL,created_at_ms INTEGER NOT NULL);
+                CREATE TRIGGER integration_events_no_update BEFORE UPDATE ON integration_events BEGIN SELECT RAISE(ABORT,'integration events are append-only'); END;
+                CREATE TRIGGER integration_events_no_delete BEFORE DELETE ON integration_events BEGIN SELECT RAISE(ABORT,'integration events are append-only'); END;",
+    ],
+};
 
 pub struct IntegrationService {
     store: StateStore,
@@ -45,29 +55,14 @@ impl IntegrationService {
         let mut document = seeded_catalog()?;
         validate_catalog_document(&mut document)?;
         let seed = serde_json::to_string(&document)?;
-        let version=store.call(move |connection,clock| {
+        store.call(move |connection,clock| {
             let tx=connection.transaction()?;
-            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='integration_schema')",[],|row|row.get(0))?;
-            if exists {
-                let version:i64=tx.query_row("SELECT version FROM integration_schema WHERE singleton=1",[],|row|row.get(0))?;
-                return Ok(version);
+            if tx.execute("INSERT INTO integration_catalog(singleton,revision,document) SELECT 1,1,?1 WHERE NOT EXISTS(SELECT 1 FROM integration_catalog)",[seed])? == 1 {
+                tx.execute("INSERT INTO integration_events(revision,kind,created_at_ms) VALUES(1,'catalog.initialized',?1)",[clock.now_ms()])?;
             }
-            let conflicting:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('integration_catalog','integration_events'))",[],|row|row.get(0))?;
-            if conflicting { return Err(StateError::InvalidInput("unversioned integration tables cannot be adopted".into())); }
-            tx.execute_batch("CREATE TABLE integration_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL);
-                CREATE TABLE integration_catalog(singleton INTEGER PRIMARY KEY CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>0),document TEXT NOT NULL CHECK(json_valid(document)));
-                CREATE TABLE integration_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,revision INTEGER NOT NULL,kind TEXT NOT NULL,created_at_ms INTEGER NOT NULL);
-                CREATE TRIGGER integration_events_no_update BEFORE UPDATE ON integration_events BEGIN SELECT RAISE(ABORT,'integration events are append-only'); END;
-                CREATE TRIGGER integration_events_no_delete BEFORE DELETE ON integration_events BEGIN SELECT RAISE(ABORT,'integration events are append-only'); END;")?;
-            tx.execute("INSERT INTO integration_schema(singleton,version) VALUES(1,?1)",[i64::from(MODULE_VERSION)])?;
-            tx.execute("INSERT INTO integration_catalog(singleton,revision,document) VALUES(1,1,?1)",[seed])?;
-            tx.execute("INSERT INTO integration_events(revision,kind,created_at_ms) VALUES(1,'catalog.initialized',?1)",[clock.now_ms()])?;
             tx.commit()?;
-            Ok(i64::from(MODULE_VERSION))
+            Ok(())
         }).await?;
-        if version != i64::from(MODULE_VERSION) {
-            return Err(IntegrationError::UnsupportedSchema(version));
-        }
         Ok(Arc::new(Self {
             store,
             runtime: RwLock::new(RuntimeSupport::default()),

@@ -9,13 +9,40 @@ use crate::{
     away::{Record, Stretch, Switch, SwitchLogEntry, Switcher},
     harness::{ChatService, TurnRequest},
     portfolio::CeoBinding,
-    state::{Result as StateResult, StateError, StateStore},
+    state::{Result as StateResult, Schema, StateError, StateStore},
 };
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "ceo_wake",
+    migrations: &["CREATE TABLE IF NOT EXISTS ceo_wake_v1(
+                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                        observation_seq INTEGER NOT NULL, message_seq INTEGER NOT NULL,
+                        resolution_seq INTEGER NOT NULL,
+                        pending TEXT CHECK(pending IS NULL OR json_valid(pending)),
+                        last_error TEXT);
+                    CREATE TABLE IF NOT EXISTS ceo_wake_questions_v1(
+                        project_id TEXT NOT NULL, question_id TEXT NOT NULL,
+                        request_id TEXT NOT NULL,
+                        is_settled INTEGER NOT NULL DEFAULT 0 CHECK(is_settled IN (0,1)),
+                        PRIMARY KEY(project_id,question_id));
+                    CREATE TABLE IF NOT EXISTS ceo_wake_cursors_v1(
+                        source TEXT PRIMARY KEY CHECK(source IN ('stall','worker_question')),
+                        seq INTEGER NOT NULL);
+                    CREATE TABLE IF NOT EXISTS ceo_wake_worker_questions_v1(
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+                        project_id TEXT NOT NULL, question_id TEXT NOT NULL,
+                        UNIQUE(project_id,question_id));
+                    CREATE INDEX IF NOT EXISTS ceo_wake_open_questions_v1
+                        ON ceo_wake_questions_v1(project_id,question_id) WHERE is_settled=0;
+                    CREATE TABLE IF NOT EXISTS ceo_wake_away_v1(
+                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                        switch_seq INTEGER NOT NULL, change_seq INTEGER NOT NULL);"],
+};
 
 pub const WAKE_ID_PREFIX: &str = "ceo-wake-";
 pub const CEO_STARTUP_TURN_ID: &str = "ceo-startup-v1";
@@ -132,36 +159,6 @@ pub struct CeoWake(StateStore);
 
 impl CeoWake {
     pub async fn open(store: StateStore) -> StateResult<Self> {
-        store
-            .call(|db, _| {
-                db.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS ceo_wake_v1(
-                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                        observation_seq INTEGER NOT NULL, message_seq INTEGER NOT NULL,
-                        resolution_seq INTEGER NOT NULL,
-                        pending TEXT CHECK(pending IS NULL OR json_valid(pending)),
-                        last_error TEXT);
-                    CREATE TABLE IF NOT EXISTS ceo_wake_questions_v1(
-                        project_id TEXT NOT NULL, question_id TEXT NOT NULL,
-                        request_id TEXT NOT NULL,
-                        is_settled INTEGER NOT NULL DEFAULT 0 CHECK(is_settled IN (0,1)),
-                        PRIMARY KEY(project_id,question_id));
-                    CREATE TABLE IF NOT EXISTS ceo_wake_cursors_v1(
-                        source TEXT PRIMARY KEY CHECK(source IN ('stall','worker_question')),
-                        seq INTEGER NOT NULL);
-                    CREATE TABLE IF NOT EXISTS ceo_wake_worker_questions_v1(
-                        seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
-                        project_id TEXT NOT NULL, question_id TEXT NOT NULL,
-                        UNIQUE(project_id,question_id));
-                    CREATE INDEX IF NOT EXISTS ceo_wake_open_questions_v1
-                        ON ceo_wake_questions_v1(project_id,question_id) WHERE is_settled=0;
-                    CREATE TABLE IF NOT EXISTS ceo_wake_away_v1(
-                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                        switch_seq INTEGER NOT NULL, change_seq INTEGER NOT NULL);",
-                )?;
-                crate::away::create_schema(db)
-            })
-            .await?;
         Ok(Self(store))
     }
 

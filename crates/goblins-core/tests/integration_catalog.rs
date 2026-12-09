@@ -505,30 +505,6 @@ async fn concurrent_catalog_replacements_are_compare_and_swap_and_survive_reopen
 }
 
 #[tokio::test]
-async fn unsupported_module_schema_is_refused_without_downgrade_or_catalog_rewrite() {
-    let fixture = Fixture::new().await;
-    let connection = Connection::open(&fixture.database).unwrap();
-    connection
-        .execute("UPDATE integration_schema SET version=99", [])
-        .unwrap();
-    assert!(matches!(
-        IntegrationService::open(StateStore::open(&fixture.database).unwrap()).await,
-        Err(IntegrationError::UnsupportedSchema(99))
-    ));
-    let version: i64 = connection
-        .query_row("SELECT version FROM integration_schema", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    let revision: i64 = connection
-        .query_row("SELECT revision FROM integration_catalog", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!((version, revision), (99, 1));
-}
-
-#[tokio::test]
 async fn invalid_references_and_duplicate_ids_never_replace_the_previous_catalog() {
     let fixture = Fixture::new().await;
     let mut bad = CatalogDocument::default();

@@ -147,12 +147,6 @@ impl World {
             .await
             .unwrap();
         let connection = sql(&path);
-        connection
-            .execute_batch(
-                "CREATE TABLE harness_chats(id TEXT PRIMARY KEY,stored TEXT NOT NULL);
-                 CREATE TABLE harness_turns(chat_id TEXT,id TEXT,stored TEXT,PRIMARY KEY(chat_id,id));",
-            )
-            .unwrap();
         Portfolio::open(store.clone()).await.unwrap();
         PortfolioQueue::open(store.clone()).await.unwrap();
         QuestionInbox::open(store.clone()).await.unwrap();
@@ -267,7 +261,8 @@ impl World {
     fn says(&self, id: &str, text: &str) {
         self.sql()
             .execute(
-                "INSERT OR IGNORE INTO harness_turns(chat_id,id,stored) VALUES('ceo',?1,?2)",
+                "INSERT OR IGNORE INTO harness_turns(chat_id,id,ordinal,stored)
+                 VALUES('ceo',?1,(SELECT COUNT(*) FROM harness_turns WHERE chat_id='ceo'),?2)",
                 params![id, json!({"record":{"id":id,"text":text}}).to_string()],
             )
             .unwrap();

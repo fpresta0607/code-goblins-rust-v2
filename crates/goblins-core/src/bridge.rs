@@ -7,11 +7,18 @@ use crate::{
     mcp::{McpCallRequest, McpService},
     portfolio_queue::ProposalStatus,
     projects::{ProjectService, WriteContext, validate_id},
-    state::{StateError, StateStore},
+    state::{Schema, StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
     tasks::{FollowUpRoute, TaskService, WorktreeOwner},
 };
 use anyhow::{Context, Result, ensure};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "bridge",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS chat_bridges_v1(chat_id TEXT PRIMARY KEY,token_hash TEXT NOT NULL UNIQUE,scope TEXT NOT NULL CHECK(json_valid(scope)));",
+    ],
+};
 use rmcp::{
     ErrorData as McpError, ServerHandler, ServiceExt,
     model::{
@@ -97,13 +104,15 @@ impl BridgeService {
         validate_origin(&origin)?;
         let root = state_dir.join("bridges");
         private_dir(&root)?;
-        let scopes = store.call(|db, _| {
-            db.execute_batch("CREATE TABLE IF NOT EXISTS chat_bridges_v1(chat_id TEXT PRIMARY KEY,token_hash TEXT NOT NULL UNIQUE,scope TEXT NOT NULL CHECK(json_valid(scope)));")?;
-            let mut statement = db.prepare("SELECT scope FROM chat_bridges_v1")?;
-            statement.query_map([], |r| r.get::<_, String>(0))?
-                .map(|r| Ok(serde_json::from_str::<BridgeScope>(&r?)?))
-                .collect::<std::result::Result<Vec<_>, StateError>>()
-        }).await?;
+        let scopes = store
+            .call(|db, _| {
+                let mut statement = db.prepare("SELECT scope FROM chat_bridges_v1")?;
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .map(|r| Ok(serde_json::from_str::<BridgeScope>(&r?)?))
+                    .collect::<std::result::Result<Vec<_>, StateError>>()
+            })
+            .await?;
         let questions = crate::questions::QuestionInbox::open(store.clone()).await?;
         let task_messages = TaskMessages::open(store.clone()).await?;
         let ceo_wake = crate::ceo_wake::CeoWake::open(store.clone()).await?;

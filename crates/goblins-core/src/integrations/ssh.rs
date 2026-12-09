@@ -5,7 +5,7 @@ use crate::{
     projects::{ProjectService, validate_id},
     resources::ResourceRequest,
     session::{SessionError, SessionRecord, SessionService, SessionStartRequest},
-    state::{StateError, StateStore},
+    state::{Schema, StateError, StateStore},
 };
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -14,7 +14,9 @@ use std::{net::IpAddr, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "ssh",
+    migrations: &["
 CREATE TABLE IF NOT EXISTS ssh_hosts_v1(
     project_id TEXT NOT NULL REFERENCES projects_v1(id),
     id TEXT NOT NULL,
@@ -36,7 +38,8 @@ CREATE TRIGGER IF NOT EXISTS ssh_attempt_no_update_v1 BEFORE UPDATE ON ssh_attem
 BEGIN SELECT RAISE(ABORT,'SSH attempt identity is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS ssh_attempt_no_delete_v1 BEFORE DELETE ON ssh_attempts_v1
 BEGIN SELECT RAISE(ABORT,'SSH attempt history is retained'); END;
-";
+"],
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -189,12 +192,6 @@ impl SshConnections {
         sessions: Arc<SessionService>,
     ) -> Result<Self> {
         let store = sessions.store.clone();
-        store
-            .call(|db, _| {
-                db.execute_batch(SCHEMA)?;
-                Ok(())
-            })
-            .await?;
         Ok(Self {
             store,
             projects,

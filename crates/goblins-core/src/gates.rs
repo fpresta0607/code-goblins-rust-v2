@@ -2,7 +2,19 @@
 //! A zero exit is accepted only while the actual worktree fingerprint is fresh.
 
 mod delivery;
+pub(crate) use delivery::SCHEMA as DELIVERY_SCHEMA;
 pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest};
+
+pub(crate) const SCHEMA: Schema = Schema {
+    module: "gates",
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS gates_v1(project_id TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));
+          CREATE TABLE IF NOT EXISTS ships_v1(project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,operation_id));
+          CREATE TABLE IF NOT EXISTS ship_fence_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token INTEGER NOT NULL);
+          INSERT OR IGNORE INTO ship_fence_v1 VALUES(1,0);
+          CREATE INDEX IF NOT EXISTS gates_unsettled_v1 ON gates_v1(project_id,id) WHERE json_extract(data,'$.record.status') IN ('dispatching','queued','running','cancelling');",
+    ],
+};
 
 #[derive(Debug, thiserror::Error)]
 #[error("delivery operation not found")]
@@ -18,7 +30,7 @@ use crate::{
     projects::{ProjectService, bounded_text, git_read, is_default_branch, run_read, validate_id},
     resources::ResourceRequest,
     session::{SessionService, SessionStartRequest},
-    state::{StateError, StateStore, now_ms},
+    state::{Schema, StateError, StateStore, now_ms},
     workspace::{self, Repo, WorkspaceFingerprint},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -108,11 +120,6 @@ impl GateService {
         projects: Arc<ProjectService>,
     ) -> Result<Arc<Self>> {
         let store = sessions.store.clone();
-        store.call(|db,_|{db.execute_batch("CREATE TABLE IF NOT EXISTS gates_v1(project_id TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,id));
-          CREATE TABLE IF NOT EXISTS ships_v1(project_id TEXT NOT NULL,operation_id TEXT NOT NULL,digest TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,operation_id));
-          CREATE TABLE IF NOT EXISTS ship_fence_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token INTEGER NOT NULL);
-          INSERT OR IGNORE INTO ship_fence_v1 VALUES(1,0);
-          CREATE INDEX IF NOT EXISTS gates_unsettled_v1 ON gates_v1(project_id,id) WHERE json_extract(data,'$.record.status') IN ('dispatching','queued','running','cancelling');")?;Ok(())}).await?;
         store.call(|db,_| {
             let mut statement=db.prepare("SELECT data FROM ships_v1")?;
             let saved=statement.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
