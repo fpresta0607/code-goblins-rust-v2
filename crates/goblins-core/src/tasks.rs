@@ -38,6 +38,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 mod landing;
+mod packing;
 pub(crate) use landing::SCHEMA as LANDING_SCHEMA;
 pub use landing::{
     Due, Entry, EntryState, Event as LandingEvent, LandRequest, Lander, LandingRefused, Train,
@@ -524,7 +525,9 @@ pub struct TaskService {
     gates: Arc<GateService>,
     projects: Arc<ProjectService>,
     bridge: Arc<BridgeService>,
-    context: ContextService,
+    context: Arc<ContextService>,
+    builds: packing::PackBuilds,
+    me: std::sync::OnceLock<std::sync::Weak<TaskService>>,
     store: StateStore,
     check_store: CheckStore,
     rule_decisions: RuleDecisions,
@@ -556,11 +559,13 @@ impl TaskService {
         let rule_decisions = RuleDecisions::open(store.clone()).await?;
         let service = Arc::new(Self {
             sessions,
-            context: ContextService::open(
+            context: Arc::new(ContextService::open(
                 projects.clone(),
                 chats.clone(),
                 RedisAddress::from_environment(),
-            ),
+            )),
+            builds: Default::default(),
+            me: std::sync::OnceLock::new(),
             chats,
             gates,
             projects,
@@ -572,6 +577,10 @@ impl TaskService {
             scheduler: Mutex::new(()),
         });
         service.bridge.attach_tasks(Arc::downgrade(&service))?;
+        service
+            .me
+            .set(Arc::downgrade(&service))
+            .map_err(|_| anyhow::anyhow!("the task service was opened twice"))?;
         Ok(service)
     }
 
@@ -840,19 +849,14 @@ impl TaskService {
                 if serde_json::to_string(&task.record)? != before {
                     self.save(&task, "task.progress").await?;
                 }
-                pending_pack(&task)
+                packing::pending_pack(&task)
             };
             if let Some(order) = order {
-                let built = self.context.stage_pack(&order).await;
-                let _guard = self.operations.lock().await;
-                let mut task = self.load(&id).await?;
-                if attach_pack(&mut task, &order, built) {
-                    self.save(&task, "task.context_packed").await?;
-                }
+                self.start_pack(&id, order)?;
             }
         }
         crate::overlap::pass(&self.store).await?;
-        Ok(())
+        self.reap_builds(false).await
     }
 
     pub async fn cancel(&self, id: &str) -> Result<TaskRecord> {
@@ -2673,52 +2677,6 @@ fn follow_up_prompt(task: &StoredTask, instruction: &str) -> Result<String> {
     append_skills(&mut text, task, TaskStepKind::Implement);
     bounded_text(&text, crate::harness::MAX_PROMPT, false)?;
     Ok(text)
-}
-
-fn pending_pack(task: &StoredTask) -> Option<PackOrder> {
-    if task.cancel_requested || !task.record.state.active() {
-        return None;
-    }
-    match task.actions.last() {
-        Some(Action::Chat {
-            pack: Some(order), ..
-        }) => Some(order.clone()),
-        _ => None,
-    }
-}
-
-fn attach_pack(task: &mut StoredTask, order: &PackOrder, built: Result<String>) -> bool {
-    if task.cancel_requested || !task.record.state.active() {
-        return false;
-    }
-    let Some(Action::Chat { turn, pack, .. }) = task.actions.last_mut() else {
-        return false;
-    };
-    if pack.as_ref() != Some(order) {
-        return false;
-    }
-    let packed = built.map(|text| format!("{}\n\n{text}", turn.text));
-    match packed {
-        Ok(text) if text.len() <= crate::harness::MAX_PROMPT => {
-            turn.text = text;
-            *pack = None;
-        }
-        Ok(_) => {
-            task.record.state = TaskState::NeedsAttention;
-            task.record.last_error = Some(
-                "the stage's prompt with its context pack passes the prompt limit; shorten the goal or the plan"
-                    .into(),
-            );
-        }
-        Err(error) => {
-            task.record.state = TaskState::NeedsAttention;
-            task.record.last_error = Some(clip(
-                &format!("the stage's context pack could not be built: {error}"),
-                2048,
-            ));
-        }
-    }
-    true
 }
 
 fn owns_every_turn(task: &StoredTask, chat: &ChatRecord) -> bool {

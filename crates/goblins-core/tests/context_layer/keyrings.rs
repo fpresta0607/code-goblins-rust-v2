@@ -61,7 +61,7 @@ impl Keyring for TestKeyring {
 
     fn read<'a>(&'a self, address: &'a SecretAddress) -> KeyringFuture<'a, Option<SecretValue>> {
         Box::pin(async move {
-            if self.holding.load(Ordering::SeqCst) {
+            if self.holding.swap(false, Ordering::SeqCst) {
                 let released = self.release.notified();
                 self.entered.notify_one();
                 released.await;

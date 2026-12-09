@@ -283,6 +283,7 @@ impl StageFixture {
             .await
             .unwrap();
         self.tasks.tick().await.unwrap();
+        self.tasks.finish_context_builds().await.unwrap();
         let task = self.tasks.get(id).await.unwrap();
         assert_eq!(task.steps.len(), 1, "{:?}", task.last_error);
         let stage: ChatCreateRequest =

@@ -359,6 +359,11 @@ impl Fixture {
     async fn tick(&self) {
         self.service.tick().await.unwrap();
         self.application.tick().await.unwrap();
+        self.application
+            .tasks
+            .finish_context_builds()
+            .await
+            .unwrap();
     }
 
     fn exit_terminal(&self, address: &str) {

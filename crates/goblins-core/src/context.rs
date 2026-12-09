@@ -869,7 +869,7 @@ pub struct ContextService {
     chats: Arc<ChatService>,
     store: StateStore,
     redis: Option<Redis>,
-    held: tokio::sync::Mutex<BTreeMap<String, (i64, HeldSet)>>,
+    held: std::sync::Mutex<BTreeMap<String, (i64, HeldSet)>>,
     repository: tokio::sync::Mutex<BTreeMap<(String, String), Arc<RepositoryNotes>>>,
     calls: std::sync::Mutex<BTreeMap<String, (Instant, u32)>>,
 }
@@ -885,7 +885,7 @@ impl ContextService {
             projects,
             chats,
             redis: redis.map(Redis::at),
-            held: tokio::sync::Mutex::new(BTreeMap::new()),
+            held: std::sync::Mutex::new(BTreeMap::new()),
             repository: tokio::sync::Mutex::new(BTreeMap::new()),
             calls: std::sync::Mutex::new(BTreeMap::new()),
         }
@@ -946,8 +946,7 @@ impl ContextService {
             return Ok(HeldSet::default());
         };
         let change = environment.change_count().await?;
-        let mut held = self.held.lock().await;
-        if let Some((seen, set)) = held.get(project_id)
+        if let Some((seen, set)) = self.held_sets()?.get(project_id)
             && *seen == change
         {
             return Ok(set.clone());
@@ -958,8 +957,15 @@ impl ContextService {
             scrubber: Scrubber::new(&secrets),
             squeezed: Scrubber::new(&squeezed),
         };
-        held.insert(project_id.to_owned(), (change, set.clone()));
+        self.held_sets()?
+            .insert(project_id.to_owned(), (change, set.clone()));
         Ok(set)
+    }
+
+    fn held_sets(&self) -> Result<std::sync::MutexGuard<'_, BTreeMap<String, (i64, HeldSet)>>> {
+        self.held
+            .lock()
+            .map_err(|_| anyhow::anyhow!("the held secrets cache is unusable"))
     }
 
     pub(crate) async fn write_note(

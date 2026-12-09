@@ -15,6 +15,12 @@ async fn fixture(keyring: &Arc<TestKeyring>) -> StageFixture {
     .await
 }
 
+fn is_packed(f: &StageFixture, task: &str) -> bool {
+    f.stored(task)["actions"][0]["turn"]["text"]
+        .as_str()
+        .is_some_and(|text| text.contains("Project context "))
+}
+
 fn resume() -> ResumeTask {
     ResumeTask {
         instruction: None,
@@ -53,6 +59,12 @@ async fn tick_while_held(f: &StageFixture, keyring: &TestKeyring, during: impl A
     during().await;
     keyring.open();
     ticking.await.unwrap().unwrap();
+    f.tasks.finish_context_builds().await.unwrap();
+}
+
+async fn settle(f: &StageFixture) {
+    f.tasks.tick().await.unwrap();
+    f.tasks.finish_context_builds().await.unwrap();
 }
 
 #[tokio::test]
@@ -64,7 +76,7 @@ async fn a_failed_pack_build_is_built_again_on_resume_and_adds_no_gate() {
         .create(f.request("locked", "Build the project", "Build it."))
         .await
         .unwrap();
-    f.tasks.tick().await.unwrap();
+    settle(&f).await;
     let failed = f.tasks.get("locked").await.unwrap();
 
     let with_instruction = f
@@ -79,7 +91,7 @@ async fn a_failed_pack_build_is_built_again_on_resume_and_adds_no_gate() {
         .await;
     keyring.locked.store(false, Ordering::SeqCst);
     let resumed = f.tasks.resume("locked", resume()).await.unwrap();
-    f.tasks.tick().await.unwrap();
+    settle(&f).await;
     let after = f.tasks.get("locked").await.unwrap();
 
     assert_eq!(failed.state, TaskState::NeedsAttention);
@@ -116,7 +128,7 @@ async fn an_oversize_prompt_stops_the_stage_and_resume_adds_no_gate() {
     .await;
     let stopped = f.tasks.get("oversize").await.unwrap();
     let resumed = f.tasks.resume("oversize", resume()).await.unwrap();
-    f.tasks.tick().await.unwrap();
+    settle(&f).await;
     let again = f.tasks.get("oversize").await.unwrap();
 
     assert_eq!(stopped.state, TaskState::NeedsAttention);
@@ -147,7 +159,7 @@ async fn cancelling_a_task_while_its_pack_builds_sends_no_pack() {
         f.tasks.cancel("cancelled").await.unwrap();
     })
     .await;
-    f.tasks.tick().await.unwrap();
+    settle(&f).await;
     let cancelled = f.tasks.get("cancelled").await.unwrap();
 
     assert_eq!(cancelled.state, TaskState::Cancelled);
@@ -174,9 +186,44 @@ async fn a_pack_built_for_an_older_order_is_never_attached() {
     })
     .await;
     let after_stale = f.prompt("stale", 0);
-    f.tasks.tick().await.unwrap();
+    settle(&f).await;
 
     assert!(!after_stale.contains("Project context "));
     assert!(f.prompt("stale", 0).contains("Project context "));
     assert_eq!(packed_rows(&f, "stale"), 1);
+}
+
+#[tokio::test]
+async fn a_slow_pack_build_holds_up_only_its_own_task() {
+    let keyring = TestKeyring::new();
+    let f = fixture(&keyring).await;
+    f.hold_key().await;
+    for id in ["slow", "quick"] {
+        f.tasks
+            .create(f.request(id, "Build the project", "Build it."))
+            .await
+            .unwrap();
+    }
+    keyring.hold();
+    let tasks = f.tasks.clone();
+    let ticking = tokio::spawn(async move { tasks.tick().await });
+    tokio::time::timeout(Duration::from_secs(20), keyring.entered.notified())
+        .await
+        .expect("the pack never read the key store");
+
+    let quick = tokio::time::timeout(Duration::from_secs(10), async {
+        while !is_packed(&f, "quick") {
+            f.tasks.tick().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let slow_was_waiting = !is_packed(&f, "slow");
+    keyring.open();
+    ticking.await.unwrap().unwrap();
+    f.tasks.finish_context_builds().await.unwrap();
+
+    assert!(quick.is_ok(), "the quick task waited for the slow pack");
+    assert!(is_packed(&f, "slow"));
+    assert!(slow_was_waiting);
 }

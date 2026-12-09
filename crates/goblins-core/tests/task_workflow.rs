@@ -299,6 +299,7 @@ impl Fixture {
         self.chats.tick().await.unwrap();
         self.gates.tick().await.unwrap();
         self.tasks.tick().await.unwrap();
+        self.tasks.finish_context_builds().await.unwrap();
     }
     async fn active(&self) -> TaskRecord {
         self.tasks.get("task").await.unwrap()
@@ -656,8 +657,10 @@ async fn restart_after_child_dispatch_keeps_exact_stage_and_turn_identity_withou
     let fixture = Fixture::new().await;
     fixture.start().await;
     fixture.tasks.tick().await.unwrap();
+    fixture.tasks.finish_context_builds().await.unwrap();
     let before = fixture.stored_task();
     fixture.tasks.tick().await.unwrap(); // Child intent committed; coordinator acknowledgment is about to be lost.
+    fixture.tasks.finish_context_builds().await.unwrap();
     Connection::open(&fixture.database)
         .unwrap()
         .execute(
@@ -859,6 +862,7 @@ async fn cancelling_a_queued_gate_prevents_later_dispatch_and_dirty_cleanup_neve
     let fixture = Fixture::new().await;
     fixture.through_implementation().await;
     fixture.tasks.tick().await.unwrap(); // Persist/enqueue the gate without letting the session scheduler launch it.
+    fixture.tasks.finish_context_builds().await.unwrap();
     let launches = fixture.calls("terminal.run");
     let task = fixture.tasks.cancel("task").await.unwrap();
     assert_eq!(task.state, TaskState::Cancelled);
@@ -904,6 +908,7 @@ async fn task_id_conflicts_do_not_create_another_worktree_and_base_head_is_froze
         ],
     );
     fixture.tasks.tick().await.unwrap();
+    fixture.tasks.finish_context_builds().await.unwrap();
     let task = fixture.active().await;
     assert_eq!(
         fs::read_to_string(task.worktree.unwrap().path.join("README.md")).unwrap(),
@@ -1274,7 +1279,9 @@ async fn every_native_worker_uses_its_own_plan_options_in_real_chat_creation() {
         request.worker.options.pi_rpc = kind == HarnessKind::Pi;
         fixture.tasks.create(request).await.unwrap();
         fixture.tasks.tick().await.unwrap();
+        fixture.tasks.finish_context_builds().await.unwrap();
         fixture.tasks.tick().await.unwrap();
+        fixture.tasks.finish_context_builds().await.unwrap();
         let task = fixture.active().await;
         assert_eq!(task.state, TaskState::Planning, "{:?}", task.last_error);
         let chat = fixture
@@ -1557,6 +1564,7 @@ async fn durable_takeover_intents_pause_tasks_before_session_enqueue_and_explici
         .await
         .unwrap();
     fixture.tasks.tick().await.unwrap();
+    fixture.tasks.finish_context_builds().await.unwrap();
     assert_eq!(fixture.active().await.state, TaskState::NeedsAttention);
     assert!(fixture.sessions.status(&takeover.session_id).await.is_err());
     assert!(
@@ -1595,6 +1603,7 @@ async fn durable_takeover_intents_pause_tasks_before_session_enqueue_and_explici
         .await
         .unwrap();
     manual.tasks.tick().await.unwrap();
+    manual.tasks.finish_context_builds().await.unwrap();
     assert_eq!(manual.active().await.state, TaskState::NeedsAttention);
     manual
         .chats
@@ -1966,6 +1975,7 @@ async fn what_a_goblin_saves_to_the_project_notes_reaches_the_ceo_and_the_next_s
         .unwrap();
     fixture.tasks.create(next).await.unwrap();
     fixture.tasks.tick().await.unwrap();
+    fixture.tasks.finish_context_builds().await.unwrap();
     let next_context: String = Connection::open(&fixture.database)
         .unwrap()
         .query_row(

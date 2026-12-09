@@ -380,6 +380,7 @@ impl Fixture {
         self.chats.tick().await.unwrap();
         self.gates.tick().await.unwrap();
         self.tasks.tick().await.unwrap();
+        self.tasks.finish_context_builds().await.unwrap();
         self.tasks.tick_landing().await.unwrap();
     }
 

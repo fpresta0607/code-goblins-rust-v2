@@ -1,72 +1,22 @@
-use crate::fixture::{StageFixture, git};
+use crate::{
+    fixture::{StageFixture, git},
+    keyrings::TestKeyring,
+};
 use goblins_core::projects::{NoteWriter, WriteContext};
-use goblins_core::{
-    secrets::{Keyring, KeyringFuture, KeyringState, SecretAddress, SecretValue, StoredSecret},
-    tasks::TaskState,
-};
+use goblins_core::tasks::TaskState;
 use serde_json::json;
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
-use tokio::sync::Notify;
-
-struct HeldOpenKeyring {
-    entered: Notify,
-    release: Notify,
-    released: AtomicBool,
-}
-
-impl Keyring for HeldOpenKeyring {
-    fn state(&self) -> KeyringFuture<'_, KeyringState> {
-        Box::pin(async { Ok(KeyringState::Available) })
-    }
-
-    fn find<'a>(&'a self, _: &'a SecretAddress) -> KeyringFuture<'a, Option<StoredSecret>> {
-        Box::pin(async { Ok(Some(StoredSecret { modified_ms: None })) })
-    }
-
-    fn read<'a>(&'a self, _: &'a SecretAddress) -> KeyringFuture<'a, Option<SecretValue>> {
-        Box::pin(async move {
-            if !self.released.load(Ordering::SeqCst) {
-                self.entered.notify_one();
-                self.release.notified().await;
-            }
-            Ok(Some(
-                SecretValue::new(format!("held{}", uuid::Uuid::new_v4().simple())).unwrap(),
-            ))
-        })
-    }
-
-    fn write<'a>(&'a self, _: &'a SecretAddress, _: &'a SecretValue) -> KeyringFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn delete<'a>(&'a self, _: &'a SecretAddress) -> KeyringFuture<'a, bool> {
-        Box::pin(async { Ok(false) })
-    }
-
-    fn addresses(&self) -> KeyringFuture<'_, Vec<SecretAddress>> {
-        Box::pin(async { Ok(vec![SecretAddress::provider("openrouter")]) })
-    }
-}
+use std::time::Duration;
 
 #[tokio::test]
 async fn cancelling_another_task_never_waits_for_a_context_pack() {
-    let keyring = Arc::new(HeldOpenKeyring {
-        entered: Notify::new(),
-        release: Notify::new(),
-        released: AtomicBool::new(false),
-    });
+    let keyring = TestKeyring::new();
     let f = StageFixture::with_keyring(
         &[("README.md", "fixture\n")],
         &[("README.md", "other\n")],
         Some(keyring.clone()),
     )
     .await;
+    f.hold_key().await;
     f.tasks
         .create(f.request("packing", "Build the project", "Build it."))
         .await
@@ -75,22 +25,24 @@ async fn cancelling_another_task_never_waits_for_a_context_pack() {
         .create(f.request("waiting", "Test the project", "Test it."))
         .await
         .unwrap();
+    keyring.hold();
     let tasks = f.tasks.clone();
     let ticking = tokio::spawn(async move { tasks.tick().await });
 
     let building = tokio::time::timeout(Duration::from_secs(20), keyring.entered.notified()).await;
     let cancelled = tokio::time::timeout(Duration::from_secs(5), f.tasks.cancel("waiting")).await;
-    let tick_was_still_building = !ticking.is_finished();
-    keyring.released.store(true, Ordering::SeqCst);
-    keyring.release.notify_one();
+    keyring.open();
     ticking.await.unwrap().unwrap();
+    f.tasks.finish_context_builds().await.unwrap();
 
     assert!(building.is_ok(), "the pack never read the key store");
     let cancelled = cancelled
         .expect("cancel waited for the pack of another task")
         .unwrap();
-    assert_eq!(cancelled.state, TaskState::Cancelled);
-    assert!(tick_was_still_building);
+    assert!(matches!(
+        cancelled.state,
+        TaskState::Cancelling | TaskState::Cancelled
+    ));
     let packed = f.tasks.get("packing").await.unwrap();
     assert_eq!(packed.steps.len(), 1, "{:?}", packed.last_error);
     assert!(f.prompt("packing", 0).contains("Project context "));
