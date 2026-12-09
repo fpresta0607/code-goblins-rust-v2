@@ -145,7 +145,7 @@ async function assertSettingsContent(page, label) {
   await assertNamed(help, "textbox", ["Ask the CEO"], label);
   await assertShown(
     help,
-    ["Start tour", "The CEO", "Quests", "Goblins", "Command Center", "Away", "Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Swap tiles", "Ask first or Away", "Send", "Send now", "Stop a goblin", "Earlier messages", "Mention files"],
+    ["Start tour", "The CEO", "Quests", "Goblins", "Command Center", "Away", "Give the CEO a quest", "Answer a card", "Go away", "Open a tile", "Open anything", "Swap tiles", "Ask first or Away", "Send", "Send now", "Stop a goblin", "Earlier messages", "Mention goblins or files"],
     label,
   );
   await assertShown(state("Help: no CEO to ask"), ["The CEO", "Away"], label);

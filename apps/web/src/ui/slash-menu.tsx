@@ -1,7 +1,7 @@
 import type { IconName } from "../Icon";
 import { PickList } from "./pick-list";
 
-export type SlashItem = { id: string; icon: IconName; name: string; detail: string };
+export type SlashItem = { id: string; name: string; detail: string } & ({ icon: IconName } | { persona: string });
 
 export const MENU_PANEL_CLASSES = "max-h-slash-menu overflow-auto rounded-surface bg-surface p-1";
 

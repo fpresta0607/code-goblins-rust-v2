@@ -79,5 +79,5 @@ export const HELP_KEYS: readonly HelpKey[] = [
   { keys: ["Ctrl", "Enter"], label: "Send now" },
   { keys: ["Esc"], label: "Stop a goblin" },
   { keys: ["Up"], label: "Earlier messages" },
-  { keys: ["@"], label: "Mention files" },
+  { keys: ["@"], label: "Mention goblins or files" },
 ];

@@ -1,5 +1,6 @@
 import { projectForChat, roleForChat, roleForStage, ROLE_LABEL, sessionActivity, type CrewRole } from "../session-identity.ts";
 import type { GoblinState } from "../ui/goblin-art.ts";
+import type { MentionGoblin } from "../ui/goblin-mentions.ts";
 import type { Chat, CeoBinding, Project, TaskRecord } from "../workspace-api";
 
 export type CrewMember = {
@@ -143,6 +144,10 @@ export function memberForChat(chatId: string, sources: CrewSources): CrewMember 
   if (!chat) return null;
   const quest = sources.tasks.find((task) => task.state !== "cancelled" && latestGoblinStep(task)?.chat_id === chatId);
   return quest ? questMember(quest, sources, stageRole(latestGoblinStep(quest))) : goblinMember(chat, sources);
+}
+
+export function mentionGoblins(crew: readonly CrewMember[]): MentionGoblin[] {
+  return crew.flatMap((member) => (member.chatId !== null && member.goblinName !== null ? [{ chatId: member.chatId, name: member.goblinName, quest: member.title, persona: member.persona }] : []));
 }
 
 export function ceoState(chat: Chat | undefined, isFresh: boolean, isWaiting: boolean): GoblinState {
