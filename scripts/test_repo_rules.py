@@ -45,8 +45,8 @@ CREDENTIAL_SHAPE = re.compile("|".join([
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
 ]))
 SECRET_NAMED_LITERAL = re.compile(
-    r"(?i)\b(?:token|secret|password|passwd|credential|api[_-]?key|private[_-]?key)s?\b"
-    r"[^\n\"'`]{0,40}[\"'`]([A-Za-z0-9+/=_\-]{16,})[\"'`]")
+    r"(?i)(?:token|secret|password|passwd|credential|api[_-]?key|private[_-]?key|auth|bearer)"
+    r"(?=[^\n\"'`]{0,40}[\"'`](?:[^\nA-Za-z0-9\"'`]{0,6}[\"'`])?([^\s\"'`]{16,})[\"'`])")
 COMMAND_LINE_SECRET = re.compile(
     r"(?i)--(?:password|passwd|token|secret|api[-_]?key)[ =]+[^\s\"'<${}]{6,}")
 
@@ -265,7 +265,7 @@ def looks_random(literal: str) -> bool:
 
 
 def secret_named_literals(texts: dict[str, str]) -> dict[str, int]:
-    counts = {path: sum(looks_random(literal) for literal in SECRET_NAMED_LITERAL.findall(text))
+    counts = {path: len({match.start(1) for match in SECRET_NAMED_LITERAL.finditer(text) if looks_random(match.group(1))})
               for path, text in texts.items() if Path(path).name not in LOCK_FILES}
     return {path: count for path, count in counts.items() if count}
 
@@ -385,12 +385,17 @@ class RepositoryRuleTests(unittest.TestCase):
             "words.rs": 'const TOKEN: &str = "token-recognisable-3303";',
             "short.py": 'password = "Ab1"',
             "x/Cargo.lock": f'token = "{mixed}"',
+            "snake.py": f'refresh_token = "{mixed}"',
+            "pair.json": f'{{"bearer": "{mixed}"}}',
+            "rows.mjs": f'expect(rows).toHaveText(["src/auth", "{mixed[:8]}.rs+{mixed[8:]}"]);',
+            "twice.rs": f'let auth_token = "{mixed}";',
         }
-        self.assertEqual(secret_named_literals(texts), {"named.rs": 1})
+        self.assertEqual(secret_named_literals(texts),
+                         {"named.rs": 1, "snake.py": 1, "pair.json": 1, "rows.mjs": 1, "twice.rs": 1})
 
     def test_no_secret_named_variable_holds_a_random_looking_literal(self):
         self.assert_no_problems([
-            f"{path}: a name such as token, secret, password or key sits beside a random-looking literal, {count} times. "
+            f"{path}: a word such as token, secret, password, key or auth sits beside a random-looking literal, {count} times. "
             "The secret scanner reports that as a leaked secret. Build the value at run time and name the variable for its role in the test."
             for path, count in sorted(secret_named_literals(tracked_text()).items())])
 
