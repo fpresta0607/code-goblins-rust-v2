@@ -74,7 +74,8 @@ Nothing is placed while Away is on or its switch cannot be read, and each show h
 Indexes on the shows placed in the chat keep both limits to two bounded counts, and no tick reads the shows table.
 A show never starts a CEO turn and never causes a wake.
 Each project keeps at most 64 MiB of show pictures; when a new picture does not fit, the oldest pictures that no show in the owner's chat uses are removed, and when nothing can be removed the show is refused with that reason.
-A show whose picture was removed stays, and the screen says the picture is no longer served; a full retention policy for shows is separate work.
+A show whose picture was removed stays, and the screen says the picture is no longer served.
+In the retention design a chat's shows and their picture uses are history that goes with the chat's unit when it is archived, the pictures are bounded per project as above, and the quiet switch and the wake's shows cursor are single rows; until the archive is built, shows are kept.
 The owner reads shows in order with `GET /v2/shows?after_seq=`, at most 200 a page, a picture with `GET /v2/shows/pictures/{sha256}`, and sets the quiet switch with `PUT /v2/shows/quiet`.
 
 The engine makes shows of its own without a model call.
