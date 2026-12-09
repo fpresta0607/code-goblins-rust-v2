@@ -584,11 +584,14 @@ impl AgentService {
         }
         let launch = self.chats.sandbox().agent_launch(
             &self.directory,
-            &record.agent_id,
-            &record.directory,
             self.chats.wrapper_program(),
-            program,
-            &record.arguments,
+            crate::harness::AgentRun {
+                agent: &record.agent_id,
+                version: &record.directory,
+                program,
+                arguments: &record.arguments,
+                environment: &record.environment,
+            },
         )?;
         let cwd = crate::harness::agent_home(&self.directory, &record.agent_id);
         let owner = self
@@ -599,7 +602,7 @@ impl AgentService {
             &probe::Launch {
                 program: &launch.executable,
                 arguments: &launch.args,
-                environment: &record.environment,
+                environment: &launch.environment,
                 owner: &owner,
                 cwd: &cwd,
             },

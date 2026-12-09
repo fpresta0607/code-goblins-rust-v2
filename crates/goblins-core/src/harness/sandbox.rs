@@ -5,6 +5,7 @@ use crate::{controller::executable_path, state::StateError};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -170,31 +171,86 @@ fn said(printed: &[u8]) -> String {
 pub(crate) struct SandboxedCommand {
     pub executable: PathBuf,
     pub args: Vec<String>,
+    pub is_contained: bool,
+    pub environment: BTreeMap<String, String>,
+}
+
+impl SandboxedCommand {
+    fn uncontained(
+        executable: &Path,
+        args: Vec<String>,
+        environment: &BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            executable: executable.to_owned(),
+            args,
+            is_contained: false,
+            environment: environment.clone(),
+        }
+    }
+
+    fn contained(executable: PathBuf, args: Vec<String>) -> Self {
+        Self {
+            executable,
+            args,
+            is_contained: true,
+            environment: BTreeMap::new(),
+        }
+    }
+}
+
+fn inner_environment<'a>(
+    args: &mut Vec<String>,
+    variables: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> Result<()> {
+    for (name, value) in variables {
+        if crate::child_process::steers_the_loader(name) || name == "PATH" {
+            return Err(HarnessError::Invalid(format!(
+                "{name} cannot be set for a sandboxed program, because it changes what the loader or the shell runs"
+            )));
+        }
+        args.extend(["--setenv".into(), name.clone(), value.clone()]);
+    }
+    Ok(())
+}
+
+pub(crate) struct AgentRun<'a> {
+    pub agent: &'a str,
+    pub version: &'a Path,
+    pub program: &'a Path,
+    pub arguments: &'a [String],
+    pub environment: &'a BTreeMap<String, String>,
 }
 
 impl Sandbox {
     pub(crate) fn agent_launch(
         &self,
         agents: &Path,
-        agent: &str,
-        version: &Path,
         opener: &Path,
-        program: &Path,
-        arguments: &[String],
+        run: AgentRun,
     ) -> Result<SandboxedCommand> {
+        let AgentRun {
+            agent,
+            version,
+            program,
+            arguments,
+            environment,
+        } = run;
         let home = agent_home(agents, agent);
         let links = agents.join(agent).join("links");
         for folder in [&home, &links] {
             crate::controller::private_dir(folder)?;
         }
         if matches!(self.status, SandboxStatus::NotSandboxedYet { .. }) {
-            return Ok(SandboxedCommand {
-                executable: program.to_owned(),
-                args: arguments.to_vec(),
-            });
+            return Ok(SandboxedCommand::uncontained(
+                program,
+                arguments.to_vec(),
+                environment,
+            ));
         }
         let executable = self.program()?;
         let mut args = base_arguments(SandboxNetwork::Shared);
+        inner_environment(&mut args, environment)?;
         bind(&mut args, version, version, false);
         bind(&mut args, &home, &home, true);
         if !opener.starts_with("/usr") && !opener.starts_with("/bin") {
@@ -223,7 +279,7 @@ impl Sandbox {
             program.to_string_lossy().into_owned(),
         ]);
         args.extend(arguments.iter().cloned());
-        Ok(SandboxedCommand { executable, args })
+        Ok(SandboxedCommand::contained(executable, args))
     }
 
     pub(crate) fn install_launch(
@@ -233,10 +289,11 @@ impl Sandbox {
         arguments: Vec<String>,
     ) -> Result<SandboxedCommand> {
         if matches!(self.status, SandboxStatus::NotSandboxedYet { .. }) {
-            return Ok(SandboxedCommand {
-                executable: npm.to_owned(),
-                args: arguments,
-            });
+            return Ok(SandboxedCommand::uncontained(
+                npm,
+                arguments,
+                &BTreeMap::new(),
+            ));
         }
         let executable = self.program()?;
         let mut args = base_arguments(SandboxNetwork::Shared);
@@ -253,7 +310,7 @@ impl Sandbox {
             npm.to_string_lossy().into_owned(),
         ]);
         args.extend(arguments);
-        Ok(SandboxedCommand { executable, args })
+        Ok(SandboxedCommand::contained(executable, args))
     }
 }
 
@@ -404,10 +461,11 @@ pub(super) fn prepare(
 ) -> Result<SandboxedCommand> {
     let (executable, readable, agent_home) = match &d.containment {
         Containment::Uncontained => {
-            return Ok(SandboxedCommand {
-                executable: d.executable.clone(),
-                args: provider_args,
-            });
+            return Ok(SandboxedCommand::uncontained(
+                &d.executable,
+                provider_args,
+                &d.environment.set,
+            ));
         }
         Containment::Bubblewrap {
             program,
@@ -420,6 +478,10 @@ pub(super) fn prepare(
         return Err(HarnessError::Invalid("the local MCP bridge needs shared networking; a separate network proxy is required for a network-isolated provider".into()));
     }
     let mut args = base_arguments(policy.network);
+    inner_environment(&mut args, &d.environment.set)?;
+    for name in &d.environment.unset {
+        args.extend(["--unsetenv".into(), name.clone()]);
+    }
     let home = match agent_home {
         Some(home) => {
             bind(&mut args, home, home, true);
@@ -482,7 +544,7 @@ pub(super) fn prepare(
         d.executable.to_string_lossy().into_owned(),
     ]);
     args.extend(provider_args);
-    Ok(SandboxedCommand { executable, args })
+    Ok(SandboxedCommand::contained(executable, args))
 }
 
 fn base_arguments(network: SandboxNetwork) -> Vec<String> {

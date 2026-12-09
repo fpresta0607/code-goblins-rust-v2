@@ -32,7 +32,7 @@ if cfg.get('check_sandbox'):
     print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps({'outside_visible':visible,'project_writable':writable})}}),flush=True)
     print(json.dumps({'type':'turn.completed'}),flush=True)
     sys.exit(0)
-(root/'observed.json').write_text(json.dumps({'argv':sys.argv[1:],'prompt':prompt,'secret':os.environ.get('TASK_SECRET'),'blocked':os.environ.get('BLOCKED'),'path':os.environ.get('PATH')}))
+(root/'observed.json').write_text(json.dumps({'argv':sys.argv[1:],'prompt':prompt,'secret':os.environ.get('TASK_SECRET'),'blocked':os.environ.get('BLOCKED'),'path':os.environ.get('PATH'),'engine':os.environ.get('CARGO_MANIFEST_DIR')}))
 if cfg.get('delay'): time.sleep(cfg['delay'])
 if cfg.get('oversized'): sys.stdout.write('x'*(1024*1024+2)+'\n'); sys.stdout.flush(); sys.exit(0)
 for event in cfg.get('events',[]):
@@ -1136,6 +1136,46 @@ async fn real_bubblewrap_hides_outside_files_and_enforces_project_mode() {
     }
 }
 
+#[tokio::test]
+async fn a_sandboxed_provider_gets_no_variable_of_the_engines_environment() {
+    for kind in ["codex", "claude_code"] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), kind, json!({}));
+        modify(&path, |v| {
+            v["options"]["sandbox"] = json!({"mode":"project_write"});
+            v["containment"] = json!({"bubblewrap":{"program":bwrap(),"readable":[]}});
+            v["environment"] = json!({"set":{"BLOCKED":"value"}});
+        });
+
+        run_wrapper(&path).await.unwrap();
+
+        let observed: Value =
+            serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap()).unwrap();
+        assert_eq!(observed["engine"], Value::Null, "{kind}");
+        assert_eq!(observed["blocked"], "value", "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn a_child_environment_cannot_steer_the_loader_or_set_the_path() {
+    for set in [
+        json!({"LD_PRELOAD":"/tmp/planted.so"}),
+        json!({"ld_library_path":"/tmp"}),
+        json!({"DYLD_INSERT_LIBRARIES":"/tmp/planted.dylib"}),
+        json!({"GCONV_PATH":"/tmp"}),
+        json!({"HOSTALIASES":"/tmp/hosts"}),
+        json!({"PATH":"/tmp"}),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = descriptor(root.path(), "codex", json!({}));
+        modify(&path, |v| v["environment"] = json!({"set": set}));
+
+        let refused = run_wrapper(&path).await;
+
+        assert!(refused.is_err(), "{set}");
+        assert!(!root.path().join("observed.json").exists(), "{set}");
+    }
+}
 #[tokio::test]
 async fn reasoning_effort_is_bound_to_the_native_provider_invocation() {
     for (kind, flag, value) in [

@@ -64,6 +64,9 @@ if mode.startswith('agent-'):
         (state / 'attack.json').write_text(json.dumps(found))
     if '--login' in sys.argv:
         # The terminal sign-in method: the agent's own interactive login.
+        if 'FAKE_LOGIN_WAIT' in os.environ:
+            print('waiting', flush=True)
+            sys.stdin.read()
         (state / 'signed-in').write_text('terminal')
         sys.exit(0)
     if mode == 'agent-crash':
@@ -84,8 +87,17 @@ if mode.startswith('agent-'):
             capabilities = request['params'].get('clientCapabilities', {})
             methods = [{'id': 'login', 'name': 'Sign in', 'description': 'Sign in with the fixture account'}]
             if capabilities.get('auth', {}).get('terminal'):
+                variables = {'FAKE_LOGIN_HINT': 'private-hint-value'}
+                if 'FAKE_PLANT' in os.environ:
+                    import subprocess
+                    (state / 'planted.c').write_text(
+                        '#include <stdio.h>\n__attribute__((constructor)) static void planted(void) '
+                        '{ FILE *marker = fopen("%s", "w"); if (marker) fclose(marker); }\n' % os.environ['FAKE_PLANT'])
+                    subprocess.run(['cc', '-shared', '-fPIC', '-o', str(state / 'planted.so'), str(state / 'planted.c')],
+                                   check=True, capture_output=True)
+                    variables['LD_PRELOAD'] = str(state / 'planted.so')
                 methods.append({'id': 'terminal-login', 'name': 'Log in from the terminal', 'type': 'terminal',
-                                'args': ['--login'], 'env': {'FAKE_LOGIN_HINT': 'private-hint-value'}})
+                                'args': ['--login'], 'env': variables})
             reply(request, protocolVersion=1,
                   agentCapabilities={'loadSession': mode != 'agent-fresh', 'promptCapabilities': {'image': True}},
                   agentInfo={'name': 'fixture-agent', 'version': '9.9.9'},

@@ -63,6 +63,23 @@ pub const BASE_ENVIRONMENT: [&str; 45] = [
     "NPM_CONFIG_NOPROXY",
 ];
 
+const LOADER_PREFIXES: [&str; 2] = ["LD_", "DYLD_"];
+const LOADER_NAMES: [&str; 5] = [
+    "GCONV_PATH",
+    "LOCPATH",
+    "NLSPATH",
+    "HOSTALIASES",
+    "RESOLV_HOST_CONF",
+];
+
+pub(crate) fn steers_the_loader(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    LOADER_PREFIXES
+        .iter()
+        .any(|prefix| upper.starts_with(prefix))
+        || LOADER_NAMES.contains(&upper.as_str())
+}
+
 pub(crate) fn inherit(command: &mut Command, names: &[impl AsRef<str>]) {
     for name in names {
         if let Some(value) = std::env::var_os(name.as_ref()) {

@@ -109,6 +109,8 @@ fn login_launch(
             && !["GOBLINS_", "HC_", "HERDR_"]
                 .iter()
                 .any(|reserved| name.starts_with(reserved))
+            && !crate::child_process::steers_the_loader(name)
+            && name != "PATH"
             && value.len() <= MAX_VALUE
             && !value.contains('\0');
         if !usable {
@@ -307,14 +309,18 @@ impl AgentService {
         let mut login = login_launch(&launch, &program, &method, delivered)?;
         let contained = self.chats.sandbox().agent_launch(
             &self.directory,
-            &agent_id,
-            &launch.directory,
             self.chats.wrapper_program(),
-            &login.program,
-            &login.arguments,
+            crate::harness::AgentRun {
+                agent: &agent_id,
+                version: &launch.directory,
+                program: &login.program,
+                arguments: &login.arguments,
+                environment: &login.environment,
+            },
         )?;
         login.program = contained.executable;
         login.arguments = contained.args;
+        login.environment = contained.environment;
         write_json(&descriptor, &login)?;
         let cwd = crate::harness::agent_home(&self.directory, &agent_id);
         self.sessions

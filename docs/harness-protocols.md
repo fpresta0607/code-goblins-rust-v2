@@ -48,7 +48,11 @@ These flags require provider versions that implement them. An unsupported flag f
 
 ## Environment and Linux containment
 
-`inherit_core` preserves the existing Herdr account environment for the native Claude, Codex and Pi children. Agent, login, probe and package-manager children start from an empty environment plus the fixed base list in `child_process.rs`, in either mode.
+`inherit_core` preserves the existing Herdr account environment only for a native Claude, Codex or Pi child that runs with full access.
+Every sandboxed launch, and every agent, login, probe and package-manager child, starts Bubblewrap from an empty environment plus the fixed base list in `child_process.rs` and the owner's saved secrets.
+Every other variable meant for the program, including a registry distribution's and a sign-in method's, goes into the sandbox with `--setenv` and never reaches the Bubblewrap process itself.
+A variable that steers the loader or the resolver (`LD_*`, `DYLD_*`, `GCONV_PATH`, `LOCPATH`, `NLSPATH`, `HOSTALIASES`, `RESOLV_HOST_CONF`) is refused everywhere, and no caller sets `PATH`.
+A key that a provider reads from your shell's environment must therefore be saved as a secret before a sandboxed session can see it.
 The provider keys and variables the owner saved live in the secret store: the system keyring (Secret Service on Linux, Keychain on macOS) or, when none can be reached, an encrypted file in the controller's state.
 An agent started over ACP, and its sign-in terminal, receive the saved values only through that child's own environment, read from the store when it starts; nothing stores them in the session's command or descriptor.
 A stream scrubber replaces every known secret value in an agent's output, and its base64, URL and percent encoded forms, with `[redacted]`.
