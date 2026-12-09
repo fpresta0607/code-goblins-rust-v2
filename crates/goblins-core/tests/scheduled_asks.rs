@@ -529,6 +529,52 @@ async fn resuming_a_one_time_ask_whose_time_passed_is_refused_and_it_stays_pause
 }
 
 #[tokio::test]
+async fn resuming_a_one_time_ask_withdrawn_after_its_time_is_refused_until_it_has_a_new_time() {
+    let f = Fixture::new().await;
+    f.asks
+        .create("release".into(), once(HOUR_MS))
+        .await
+        .unwrap();
+    f.at(HOUR_MS);
+    f.tick().await;
+    let paused = f.asks.pause("release").await.unwrap();
+
+    let outcome = f.asks.resume("release").await;
+    let still_paused = f.only().await.is_paused;
+    let retimed = f
+        .asks
+        .edit("release", paused.revision, once(3 * HOUR_MS))
+        .await
+        .unwrap();
+    let resumed = f.asks.resume("release").await.unwrap();
+    f.at(3 * HOUR_MS);
+    f.tick().await;
+
+    assert!(
+        matches!(outcome, Err(ScheduleError::Conflict(_))),
+        "{outcome:?}"
+    );
+    assert!(still_paused);
+    assert!(retimed.is_paused);
+    assert_eq!(resumed.next_due_at_ms, Some(START_MS + 3 * HOUR_MS));
+    assert_eq!(
+        f.runs(),
+        [
+            (
+                "release".to_owned(),
+                START_MS + HOUR_MS,
+                "withdrawn".to_owned()
+            ),
+            (
+                "release".to_owned(),
+                START_MS + 3 * HOUR_MS,
+                "waiting".to_owned()
+            )
+        ]
+    );
+}
+
+#[tokio::test]
 async fn an_edit_replaces_the_ask_and_its_times_and_a_stale_edit_is_refused() {
     let f = Fixture::new().await;
     f.asks

@@ -331,7 +331,7 @@ impl ScheduledAsks {
             let saved = existing(&tx, &id)?;
             if saved.is_paused {
                 let next_due_at_ms = match (&saved.spec.timing, saved.next_due_at_ms) {
-                    (Timing::Once { .. }, Some(at_ms)) if at_ms <= now => {
+                    (Timing::Once { at_ms }, _) if *at_ms <= now => {
                         return Err(ScheduleError::Conflict(format!(
                             "schedule {id} was set for a time that has passed; give it a new time before resuming"
                         )));
