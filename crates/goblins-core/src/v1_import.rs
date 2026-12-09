@@ -619,10 +619,13 @@ mod tests {
         let fixture = fixture().await;
         fixture
             .service
-            .set_ceiling(Some(crate::decision_model::Ceiling {
-                per_million: 1.0,
-                currency: "USD".into(),
-            }))
+            .set_ceiling(
+                Some(crate::decision_model::Ceiling {
+                    per_million: 1.0,
+                    currency: "USD".into(),
+                }),
+                1,
+            )
             .await
             .unwrap();
         let unpriced = convert(

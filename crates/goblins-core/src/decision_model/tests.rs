@@ -104,6 +104,11 @@ impl Fixture {
             .unwrap()
     }
 
+    async fn set_ceiling(&self, ceiling: Option<Ceiling>) -> Result<Settings> {
+        let revision = self.service.settings().await.unwrap().revision;
+        self.service.set_ceiling(ceiling, revision).await
+    }
+
     async fn reopen(&self, address: &str) -> DecisionService {
         DecisionService::open_with_catalog(
             self.store.clone(),
@@ -193,7 +198,6 @@ async fn a_model_over_the_ceiling_runs_only_as_the_owners_choice() {
     let fixture = fixture(&server.address).await;
     fixture.save_key("p", &test_key(2)).await;
     fixture
-        .service
         .set_ceiling(Some(Ceiling {
             per_million: 1.0,
             currency: "USD".into(),
@@ -248,7 +252,6 @@ async fn with_no_saved_choice_the_default_under_the_ceiling_is_asked() {
         .await
         .unwrap();
     fixture
-        .service
         .set_ceiling(Some(Ceiling {
             per_million: 0.05,
             currency: "USD".into(),
@@ -506,7 +509,6 @@ async fn the_settings_reply_parses_against_the_web_fixture() {
     let fixture = fixture(&server.address).await;
     fixture.save_key("p", &test_key(4)).await;
     fixture
-        .service
         .set_ceiling(Some(Ceiling {
             per_million: 5.0,
             currency: "USD".into(),
@@ -1297,7 +1299,7 @@ async fn a_card_applies_exactly_what_it_showed() {
         })
         .await
         .unwrap();
-    fixture.service.set_ceiling(None).await.unwrap();
+    fixture.set_ceiling(None).await.unwrap();
     let stale = fixture
         .service
         .settle_card(&second.id, &second.digest, true)
@@ -1702,7 +1704,6 @@ async fn a_card_says_when_its_model_is_over_the_ceiling_or_unpriced() {
     let fixture = fixture("https://p.example.test/v1").await;
     fixture.turn_on(None).await;
     fixture
-        .service
         .set_ceiling(Some(Ceiling {
             per_million: 1.0,
             currency: "USD".into(),
@@ -2105,7 +2106,7 @@ async fn eight_stale_cards_do_not_block_a_new_proposal() {
             .await
             .unwrap();
     }
-    fixture.service.set_ceiling(None).await.unwrap();
+    fixture.set_ceiling(None).await.unwrap();
 
     let fresh = fixture
         .service
@@ -2195,4 +2196,44 @@ async fn a_card_names_each_projects_path() {
         "{}",
         card.text
     );
+}
+
+#[tokio::test]
+async fn a_stale_ceiling_write_is_refused_like_a_stale_settings_write() {
+    let fixture = fixture("https://p.example.test/v1").await;
+    let read = fixture.service.settings().await.unwrap().revision;
+    let ceiling = Ceiling {
+        per_million: 1.0,
+        currency: "USD".into(),
+    };
+    fixture
+        .service
+        .set_ceiling(Some(ceiling.clone()), read)
+        .await
+        .unwrap();
+
+    let stale_ceiling = fixture.service.set_ceiling(None, read).await.unwrap_err();
+    let stale_change = fixture
+        .service
+        .change(
+            SettingsChange {
+                revision: read,
+                enabled: false,
+                provider_id: None,
+                model_id: None,
+                daily_cap: 10,
+                confidence_floor: 0.8,
+                uses: Uses {
+                    kind: true,
+                    triage: false,
+                },
+                lane_may_go_down: true,
+            },
+            ChangedBy::Owner,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(stale_ceiling.to_string(), stale_change.to_string());
+    assert_eq!(fixture.service.view().await.unwrap().ceiling, Some(ceiling));
 }

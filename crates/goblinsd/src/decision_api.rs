@@ -43,6 +43,7 @@ struct Confirming {
 #[serde(deny_unknown_fields)]
 struct CeilingSetting {
     ceiling: Option<Ceiling>,
+    revision: i64,
 }
 
 #[derive(Deserialize)]
@@ -128,7 +129,10 @@ async fn ceiling(
     State(c): State<Control>,
     Json(request): Json<CeilingSetting>,
 ) -> ApiResult<Json<Value>> {
-    c.app.decision_model.set_ceiling(request.ceiling).await?;
+    c.app
+        .decision_model
+        .set_ceiling(request.ceiling, request.revision)
+        .await?;
     reply(&c).await
 }
 

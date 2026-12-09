@@ -1095,7 +1095,7 @@ impl DecisionService {
             .await?)
     }
 
-    pub async fn set_ceiling(&self, ceiling: Option<Ceiling>) -> Result<Settings> {
+    pub async fn set_ceiling(&self, ceiling: Option<Ceiling>, revision: i64) -> Result<Settings> {
         if let Some(ceiling) = &ceiling {
             ceiling.validate()?;
         }
@@ -1104,6 +1104,10 @@ impl DecisionService {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let now = clock.now_ms();
+                let mut current = read_settings(&tx)?;
+                if current.revision != revision {
+                    return Err(stale(revision));
+                }
                 match &ceiling {
                     Some(ceiling) => tx.execute(
                         "INSERT INTO price_ceiling_v1(id,per_million,currency,changed_at_ms) VALUES(1,?1,?2,?3)
@@ -1112,7 +1116,6 @@ impl DecisionService {
                     )?,
                     None => tx.execute("DELETE FROM price_ceiling_v1", [])?,
                 };
-                let mut current = read_settings(&tx)?;
                 current.revision += 1;
                 current.changed_at_ms = now;
                 current.changed_by = ChangedBy::Owner;

@@ -177,19 +177,41 @@ async fn the_owner_reads_and_changes_the_decision_model_and_a_stale_change_is_re
 #[tokio::test]
 async fn the_ceiling_cards_and_routes_answer_and_refuse_what_is_not_there() {
     let fixture = Fixture::new().await;
+    let (_, read) = fixture.call("GET", "/v2/decision-model", None).await;
+    let revision = read["decision_model"]["revision"].as_i64().unwrap();
 
     let (set, view) = fixture
         .call(
             "POST",
             "/v2/decision-model/ceiling",
-            Some(json!({"ceiling": {"per_million": 1.5, "currency": "USD"}})),
+            Some(json!({"ceiling": {"per_million": 1.5, "currency": "USD"}, "revision": revision})),
+        )
+        .await;
+    let (stale_ceiling, ceiling_refusal) = fixture
+        .call(
+            "POST",
+            "/v2/decision-model/ceiling",
+            Some(json!({"ceiling": null, "revision": revision})),
+        )
+        .await;
+    let (stale_change, change_refusal) = fixture
+        .call(
+            "POST",
+            "/v2/decision-model",
+            Some(json!({
+                "revision": revision, "enabled": false, "provider_id": null, "model_id": null,
+                "daily_cap": 50, "confidence_floor": 0.9, "uses": {"kind": true, "triage": false},
+                "lane_may_go_down": false
+            })),
         )
         .await;
     let (negative, _) = fixture
         .call(
             "POST",
             "/v2/decision-model/ceiling",
-            Some(json!({"ceiling": {"per_million": -1, "currency": "USD"}})),
+            Some(
+                json!({"ceiling": {"per_million": -1, "currency": "USD"}, "revision": revision + 1}),
+            ),
         )
         .await;
     let (cards, listed) = fixture.call("GET", "/v2/decision-model/cards", None).await;
@@ -216,6 +238,9 @@ async fn the_ceiling_cards_and_routes_answer_and_refuse_what_is_not_there() {
         view["decision_model"]["ceiling"],
         json!({"per_million": 1.5, "currency": "USD"})
     );
+    assert_eq!(stale_ceiling, StatusCode::BAD_REQUEST);
+    assert_eq!(stale_ceiling, stale_change);
+    assert_eq!(ceiling_refusal, change_refusal);
     assert_eq!(negative, StatusCode::BAD_REQUEST);
     assert_eq!(cards, StatusCode::OK);
     assert_eq!(listed["cards"], json!([]));
