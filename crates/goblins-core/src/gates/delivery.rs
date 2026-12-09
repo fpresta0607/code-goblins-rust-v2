@@ -326,6 +326,21 @@ impl GateService {
                 Ok(())
             })
             .await?;
+        let gates = self.mutations.lock().await;
+        for mut gate in self
+            .select(
+                "SELECT data FROM gates_v1 WHERE project_id=?1 AND json_extract(data,'$.record.status')='passed'",
+                vec![project_id.to_owned()],
+            )
+            .await?
+        {
+            gate.record.status = "stale".into();
+            gate.record.error =
+                Some("a file was saved after this verification; run it again".into());
+            gate.record.updated_at_ms = now_ms();
+            self.save(&gate).await?;
+        }
+        drop(gates);
         let written = self
             .projects
             .replace_file(
@@ -361,20 +376,6 @@ impl GateService {
         )
         .await?;
         written?;
-        let _gates = self.mutations.lock().await;
-        for mut gate in self
-            .select(
-                "SELECT data FROM gates_v1 WHERE project_id=?1 AND json_extract(data,'$.record.status')='passed'",
-                vec![project_id.to_owned()],
-            )
-            .await?
-        {
-            gate.record.status = "stale".into();
-            gate.record.error =
-                Some("a file was saved after this verification; run it again".into());
-            gate.record.updated_at_ms = now_ms();
-            self.save(&gate).await?;
-        }
         Ok(crate::projects::FileContent {
             path: request.path,
             content: request.content,

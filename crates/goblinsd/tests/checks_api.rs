@@ -1265,6 +1265,34 @@ async fn test_file_save_writes_and_makes_gate_stale() {
 }
 
 #[tokio::test]
+async fn test_file_save_that_stops_part_way_makes_gate_stale() {
+    let f = Fixture::new().await;
+    let folder = f.project().join("locked");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("notes.txt"), "TODO first\n").unwrap();
+    assert_eq!(f.passed_gate("before-save").await["status"], "passed");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let (status, stopped) = f
+        .save(
+            "save-1",
+            "locked/notes.txt",
+            &sha256_hex(b"TODO first\n"),
+            "TODO second\n",
+        )
+        .await;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(!status.is_success(), "{stopped}");
+    assert_ne!(status, StatusCode::CONFLICT, "{stopped}");
+    assert_eq!(
+        fs::read_to_string(folder.join("notes.txt")).unwrap(),
+        "TODO first\n"
+    );
+    assert_eq!(f.gate("before-save").await["status"], "stale");
+}
+
+#[tokio::test]
 async fn test_file_save_refuses_path_outside_worktree() {
     let f = Fixture::new().await;
     let outside = f.root.path().join("outside.txt");
