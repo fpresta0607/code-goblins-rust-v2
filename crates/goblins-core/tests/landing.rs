@@ -211,6 +211,7 @@ struct Fixture {
     source: PathBuf,
     goblin_commit: Option<(&'static str, &'static str)>,
     floor: Option<CheckingTier>,
+    gate_program: String,
     projects: Arc<ProjectService>,
     sessions: Arc<SessionService>,
     chats: Arc<ChatService>,
@@ -328,6 +329,7 @@ impl Fixture {
             source,
             goblin_commit: None,
             floor: None,
+            gate_program: "/bin/true".into(),
             projects,
             sessions,
             chats,
@@ -522,7 +524,7 @@ impl Fixture {
                 routing: Default::default(),
                 gate: RunGate {
                     id: "verify-template".into(),
-                    argv: vec!["/bin/true".into()],
+                    argv: vec![self.gate_program.clone()],
                     resources: resources(),
                     priority: 0,
                     environment_digest: "landing-v1".into(),
@@ -796,6 +798,9 @@ async fn run_case(name: &str, root: PathBuf) {
             Box::pin(a_critical_head_waits_for_the_owner_and_a_train_update_asks_again(fixture))
                 .await
         }
+        "test_the_ceo_never_lands_a_task_that_changed_its_own_gate_program" => {
+            Box::pin(the_ceo_never_lands_a_task_that_changed_its_own_gate_program(fixture)).await
+        }
         "test_an_unreadable_away_switch_lands_nothing" => {
             Box::pin(an_unreadable_away_switch_lands_nothing(fixture)).await
         }
@@ -980,7 +985,13 @@ async fn land_while_away_records_the_decision(fixture: Fixture) {
     assert_eq!(request_id, "land-away");
     assert_eq!(record["outcome"], "decided");
     assert_eq!(record["decided"], "land");
-    assert_eq!(record["evidence"], EVIDENCE);
+    let evidence = record["evidence"].as_str().unwrap();
+    assert!(
+        evidence.starts_with(EVIDENCE)
+            && evidence.contains("Checking tier standard")
+            && evidence.contains("verification receipt"),
+        "{evidence}"
+    );
     assert_eq!(
         record["subject"],
         json!({"kind":"landing","task_id":"task"})
@@ -1927,6 +1938,40 @@ async fn a_critical_head_waits_for_the_owner_and_a_train_update_asks_again(mut f
     );
 }
 
+async fn the_ceo_never_lands_a_task_that_changed_its_own_gate_program(mut fixture: Fixture) {
+    let source = fixture.source.clone();
+    fs::write(source.join("check.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(source.join("check.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    git(&source, &["add", "check.sh"]);
+    git(&source, &["commit", "--quiet", "-m", "Add the check"]);
+    git(&source, &["push", "--quiet", "origin", "main"]);
+    fixture.gate_program = "./check.sh".into();
+    fixture
+        .ready_writing(
+            "task",
+            "source",
+            &source,
+            PLANNED,
+            &[
+                ("notes.txt", "the line\n"),
+                ("check.sh", "#!/bin/sh\nexit 0\n\n"),
+            ],
+        )
+        .await;
+    let scope = fixture.bind_ceo().await;
+
+    let refused = fixture.ceo_lands(&scope, "land-notes").await.unwrap_err();
+    let owner = fixture.land("task", "owner-land").await;
+
+    assert!(
+        refused
+            .to_string()
+            .contains("gate program check.sh changed"),
+        "{refused:#}"
+    );
+    assert_eq!(owner.state, EntryState::Queued);
+}
+
 async fn an_unreadable_away_switch_lands_nothing(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let land = |id: &str| LandRequest {
@@ -2041,6 +2086,11 @@ fn test_hold_stops_merges_and_release_resumes_in_order() {
 #[test]
 fn test_a_critical_head_waits_for_the_owner_and_a_train_update_asks_again() {
     isolated_case("test_a_critical_head_waits_for_the_owner_and_a_train_update_asks_again");
+}
+
+#[test]
+fn test_the_ceo_never_lands_a_task_that_changed_its_own_gate_program() {
+    isolated_case("test_the_ceo_never_lands_a_task_that_changed_its_own_gate_program");
 }
 
 #[test]

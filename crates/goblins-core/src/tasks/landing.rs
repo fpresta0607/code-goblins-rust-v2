@@ -79,14 +79,22 @@ pub(crate) const SCHEMA: Schema = Schema {
      CREATE TABLE merge_train_hold_v1(
         project_id TEXT PRIMARY KEY,
         reason TEXT NOT NULL,
-        held_at_ms INTEGER NOT NULL);"],
+        held_at_ms INTEGER NOT NULL);",
+        "DROP TRIGGER merge_train_ends_no_delete;
+     CREATE TRIGGER merge_train_ends_kept BEFORE DELETE ON merge_train_ends_v1
+        WHEN old.seq > (SELECT MAX(seq) FROM merge_train_ends_v1) - 1000
+          OR old.seq > COALESCE((SELECT seq FROM ceo_wake_landing_v1 WHERE singleton=1),
+                                (SELECT MAX(seq) FROM merge_train_ends_v1))
+        BEGIN SELECT RAISE(ABORT,'a landing end is kept until the CEO was woken for it and a thousand newer ones exist'); END;"],
 };
 
 const MAX_LANDING_ID_BYTES: usize = 96;
-const MAX_EVIDENCE_BYTES: usize = 4000;
+const MAX_EVIDENCE_BYTES: usize = 3500;
 const MAX_BODY_INSTRUCTION_BYTES: usize = 16 * 1024;
 const LAND_OPTIONS: [&str; 2] = ["land", "leave it for the owner"];
 const MAX_NOTE_BYTES: usize = 1024;
+const MAX_CEO_LANDINGS_AFTER_FAILURE: i64 = 3;
+const KEPT_ENDS: i64 = 1000;
 const MAX_ENDED_LISTED: i64 = 20;
 const MAX_OPEN_LISTED: i64 = 100;
 const MAX_LISTED_TITLE_BYTES: usize = 256;
@@ -613,6 +621,17 @@ pub(crate) fn read_hold(db: &Connection, project_id: &str) -> StateResult<Option
         .optional()?)
 }
 
+fn prune_ends(db: &Connection) -> StateResult<()> {
+    db.execute(
+        "DELETE FROM merge_train_ends_v1 WHERE seq <= MIN(
+            COALESCE((SELECT seq FROM ceo_wake_landing_v1 WHERE singleton=1),
+                     (SELECT MAX(seq) FROM merge_train_ends_v1)),
+            (SELECT MAX(seq) FROM merge_train_ends_v1) - ?1)",
+        [KEPT_ENDS],
+    )?;
+    Ok(())
+}
+
 fn pending_returns(db: &Connection) -> StateResult<Vec<Entry>> {
     let mut query = db.prepare(
         "SELECT data FROM merge_train_v1 WHERE state='failed' AND json_extract(data,'$.repair') IS NOT NULL ORDER BY rowid LIMIT ?1",
@@ -674,6 +693,19 @@ pub(crate) fn enqueue(db: &Connection, request: Enqueue, now: i64) -> Result<Ent
         return Ok(existing);
     }
     let mut entry = request.entry;
+    let ended: i64 = db.query_row(
+        "SELECT COUNT(*) FROM merge_train_v1 WHERE task_id=?1 AND state IN ('failed','removed')",
+        [&entry.task_id],
+        |row| row.get(0),
+    )?;
+    if entry.lander == Lander::Ceo && ended >= MAX_CEO_LANDINGS_AFTER_FAILURE {
+        bail!(refuse(
+            &entry.task_id,
+            format!(
+                "it has failed to land {ended} times, so only the owner lands it again, once he has dealt with the cause"
+            )
+        ));
+    }
     let holding: Option<String> = db
         .query_row(
             "SELECT id FROM merge_train_v1 WHERE task_id=?1 AND state NOT IN ('failed','removed')",
@@ -688,10 +720,14 @@ pub(crate) fn enqueue(db: &Connection, request: Enqueue, now: i64) -> Result<Ent
         ));
     }
     match (entry.lander, request.decision, &switch) {
-        (Lander::Ceo, Some(decision), away::Switch::On { .. }) => {
+        (
+            Lander::Ceo,
+            Some(decision),
+            away::Switch::On { .. } | away::Switch::TurningOff { .. },
+        ) => {
             entry.away_decision = Some(away::record_landing(db, &decision, &entry.task_id, now)?);
         }
-        (Lander::Ceo, None, away::Switch::On { .. }) => {
+        (Lander::Ceo, None, away::Switch::On { .. } | away::Switch::TurningOff { .. }) => {
             bail!(AwayError::Invalid(
                 "while Away is on, the CEO lands only with the evidence its decision rests on"
                     .into(),
@@ -827,20 +863,33 @@ impl TaskService {
             .worktree
             .as_ref()
             .ok_or_else(|| refuse(task_id, "its worktree is no longer retained"))?;
-        let committed: Option<(String, String)> = match self
+        let (committed, receipt_head): (Option<(String, String)>, Option<String>) = match self
             .gates
             .assert_fresh(&record.worktree_project_id, &gate_id)
             .await
         {
-            Ok(_) => None,
+            Ok(gate) => (None, gate.head),
             Err(error) => match self.committed_head(task_id, worktree, &fingerprint).await? {
-                Some(head) => Some(head),
+                Some(committed) => {
+                    let head = committed.0.clone();
+                    (Some(committed), Some(head))
+                }
                 None => bail!(refuse(
                     task_id,
                     format!("its verification receipt is stale: {error}")
                 )),
             },
         };
+        if lander == Lander::Ceo
+            && let Some(program) = self.changed_gate_program(&task.spec, worktree).await?
+        {
+            bail!(refuse(
+                task_id,
+                format!(
+                    "its gate program {program} changed in this task and no fixed-files rule of the project covers it, so only the owner lands it"
+                )
+            ));
+        }
         if lander == Lander::Ceo
             && self
                 .gates
@@ -871,7 +920,16 @@ impl TaskService {
                 question: format!("Land task {task_id}, {}?", clip(&record.title, 128)),
                 options: LAND_OPTIONS.iter().map(|option| (*option).into()).collect(),
                 decided: LAND_OPTIONS[0].into(),
-                evidence: evidence.clone(),
+                evidence: format!(
+                    "{evidence}\n\nChecking tier {}; verification receipt {gate_id} on head {} with worktree fingerprint {fingerprint}.",
+                    record
+                        .checking
+                        .as_ref()
+                        .map_or("critical, as none was recorded", |checking| checking
+                            .tier
+                            .name()),
+                    receipt_head.as_deref().unwrap_or("not recorded")
+                ),
                 deletes_data: false,
                 subject: Subject::Landing {
                     task_id: task_id.into(),
@@ -922,6 +980,61 @@ impl TaskService {
                 Ok(entry)
             })
             .await?
+    }
+
+    async fn changed_gate_program(
+        &self,
+        spec: &super::CreateTask,
+        worktree: &ManagedWorktree,
+    ) -> Result<Option<String>> {
+        let program = spec
+            .gate
+            .argv
+            .first()
+            .context("the task has no gate program")?;
+        let relative = program.trim_start_matches("./");
+        if std::path::Path::new(program).is_absolute() {
+            return Ok(None);
+        }
+        let repo = self.projects.worktree_repo(worktree).await?;
+        let changed = git_read(
+            &repo,
+            &[
+                "--literal-pathspecs",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--name-only",
+                &spec.base,
+                "--",
+                relative,
+            ],
+            64 * 1024,
+        )
+        .await?
+        .checked()?;
+        let added = git_read(
+            &repo,
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--",
+                relative,
+            ],
+            64 * 1024,
+        )
+        .await?
+        .checked()?;
+        if changed.is_empty() && added.is_empty() {
+            return Ok(None);
+        }
+        let is_fixed = match rules::read_at(&repo, &spec.base).await? {
+            Some(file) => rules::parse(&file.bytes)?.fixes(relative),
+            None => false,
+        };
+        Ok((!is_fixed).then(|| relative.to_owned()))
     }
 
     async fn committed_head(
@@ -1144,6 +1257,9 @@ impl TaskService {
             return Ok(());
         }
         let mut unrecorded = Vec::new();
+        if let Err(error) = self.store.call(|db, _| prune_ends(db)).await {
+            unrecorded.push(format!("the landing ends: {error:#}"));
+        }
         let entries = self.store.call(|db, _| open_entries(db)).await?;
         for entry in entries
             .iter()
@@ -2201,6 +2317,74 @@ mod tests {
     }
 
     const TRAIN_FIXTURE: &str = include_str!("../../../../apps/web/src/gallery/merge-train.json");
+
+    #[test]
+    fn the_ceo_lands_a_task_again_at_most_three_times_after_it_failed() {
+        let db = connection();
+        for attempt in 0..3 {
+            let mut entry = landing("a", "p", attempt);
+            entry.position = attempt as i64 + 1;
+            entry.state = EntryState::Failed;
+            write_entry(&db, &entry).unwrap();
+        }
+        let mut by_the_ceo = landing("a", "p", 3);
+        by_the_ceo.lander = Lander::Ceo;
+
+        let refused = enqueue(
+            &db,
+            Enqueue {
+                entry: by_the_ceo,
+                decision: None,
+            },
+            0,
+        )
+        .unwrap_err();
+        let by_the_owner = enqueue(
+            &db,
+            Enqueue {
+                entry: landing("a", "p", 4),
+                decision: None,
+            },
+            0,
+        )
+        .unwrap();
+
+        assert!(
+            refused.to_string().contains("failed to land 3 times"),
+            "{refused:#}"
+        );
+        assert_eq!(by_the_owner.state, EntryState::Queued);
+    }
+
+    #[test]
+    fn landing_ends_are_kept_until_the_ceo_was_woken_and_a_thousand_newer_exist() {
+        let db = connection();
+        db.execute_batch(
+            "CREATE TABLE ceo_wake_landing_v1(singleton INTEGER PRIMARY KEY, seq INTEGER NOT NULL);
+             INSERT INTO ceo_wake_landing_v1 VALUES(1,1003);",
+        )
+        .unwrap();
+        for _ in 0..1005 {
+            db.execute(
+                "INSERT INTO merge_train_ends_v1(entry_id,task_id,project_id,state) VALUES('e','t','p','failed')",
+                [],
+            )
+            .unwrap();
+        }
+
+        prune_ends(&db).unwrap();
+        let kept: (i64, i64) = db
+            .query_row(
+                "SELECT COUNT(*),MIN(seq) FROM merge_train_ends_v1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let unread = db.execute("DELETE FROM merge_train_ends_v1 WHERE seq=1004", []);
+
+        assert_eq!(kept, (1000, 6));
+        assert!(unread.is_err());
+    }
 
     #[test]
     fn the_web_fixture_of_a_project_train_holds_exactly_what_the_engine_writes() {

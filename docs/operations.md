@@ -248,6 +248,10 @@ Removing a merge-queued or uncertain entry whose push or merge record may have t
 A failed step makes the entry `failed` and frees the train, and the task keeps its work.
 It can be landed again with a new landing id: when the failed or removed landing had committed, the new one resumes from that commit, as long as the worktree still holds exactly that commit and content, and verifies it again before it ships.
 While a merge of the task's pull request may have happened, only the owner lands it again.
+After a task has failed or been removed from the train three times, only the owner lands it again.
+The CEO also never lands a task whose change touches its own gate program, unless a fixed-files rule of the project covers that program.
+The CEO's landing decision carries, after its evidence, the task's checking tier, its verification receipt, head and worktree fingerprint, and it is recorded while Away is turning off too.
+Landing ends are kept until the CEO was woken for them and a thousand newer ones exist; older ones are pruned on the tick.
 A head the owner has not approved parks the entry as `awaiting_owner` and frees the train, and the refusal names the decision digest to record with `POST /v2/projects/{id}/rules/decisions`.
 The entry takes its place in the train again only once that decision for its exact head is recorded; an update with a newer tip makes a new head, so his approval is asked again for it while the reviews are not repeated.
 `POST /v2/projects/{id}/merge-train/hold` with `{"reason": "..."}` holds the project's train and `POST /v2/projects/{id}/merge-train/release` releases it; both are owner routes and no bridge tool reaches them.
@@ -309,6 +313,7 @@ goblins task cleanup fix-parser
 Cleanup is an explicit action and waits for owned processes and uncertain operations to be resolved. Retained worktrees give you a chance to inspect or publish the result. Task cancellation does not assert that earlier remote effects were undone.
 Removing a worktree deletes the files Git ignores in it, such as a local environment file or a local database, and Goblins keeps no backup of them.
 So cleanup, `goblins task cleanup` and `POST /v2/projects/{id}/worktrees/{worktree}/remove` refuse with 409 while such files exist, naming some of them, with hidden characters removed from each name, and the worktree id.
+Removal reads the Away switch again right before Git removes the worktree and refuses while Away is on or unreadable.
 Removal goes ahead only when the owner confirms it for that worktree, with `goblins task cleanup fix-parser --discard-ignored <worktree id>` or `?discard_ignored=<worktree id>` on either route.
 
 A task in `needs_attention` can be resumed with `task resume fix-parser` after resolving its blocker. The default starts fresh verification and retains the existing repair budget. For a specific repair, use `--file resume.json` with `{"instruction":"Your precise follow-up","reset_repair_budget":false}`. Resetting the budget requires explicit `true`; lifetime repair counts remain recorded. Uncertain or still-active child work must be reconciled before resume.

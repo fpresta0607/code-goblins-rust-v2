@@ -956,6 +956,13 @@ impl ProjectService {
                 .into());
             }
         }
+        let switch = self
+            .store
+            .call(|db, _| crate::away::read_switch(db))
+            .await?;
+        switch
+            .owners_step("Removing a worktree")
+            .map_err(crate::away::AwayError::from)?;
         let output = git_read(
             &source,
             &[
