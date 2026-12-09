@@ -62,13 +62,19 @@ Web workers running: the Away row wired to the engine's routes, and tile swap by
 Pushes are held while a desktop qualification run is in flight when its verdict is wanted, as it was for the smoke fix.
 Both CI fixes are confirmed on GitHub: the source checks pass with Bubblewrap installed, and the Linux desktop smoke passes on `976c3d3`.
 Tile swap by drag and by Alt, Shift and an arrow key, the contrast check with corrected tokens, and goblin mentions are merged as `2a7fe07` and pushed; the merged tree passed 1,350 web unit tests and every browser suite with 294 views of 80 features.
-The checks and rules fix round is done as `9b16355` (644 engine tests) and is in one last correction: the round blanked the owner's global git configuration for worktree calls at my request, which would break Git LFS, signing and filters, so that is being undone while the explicit git directory stays.
+Checks and rules is merged as `4e6270f` after its fix round (`9b16355`, `ae7fb9b`); the merged tip passed fmt, clippy, 647 engine tests and the model checks in the Linux clone.
+The fix round first blanked the owner's global git configuration for worktree calls at my request, which would have broken Git LFS, signing and filters; `ae7fb9b` undid that and kept the explicit git directory, with a test.
+A second security pass confirmed the git binding, the decision digest and the fail-closed gate, and left these open, which a third round on `worktree-agent-a62b65a12082916c1` is closing and which block a release, not this branch: a rule's path pattern can make matching take exponential time and hang the engine; changed files are each capped but all held in memory at once; goblin-written paths and rule names reach the owner unescaped in findings, beside the digest he would approve; engine status and diff look inside a submodule folder a goblin could replace; and three small ones (a link swapped in between the length check and the read, the file mode missing from the fixed-file digest, and `git worktree remove` outside `git_command`).
+That round builds in the Linux clone's own target folder, `~/goblins-v2/target`, so do not run a merged-tree check there until it reports.
 On the evening of December 8 the owner gave three sets of notes, all being built and all in `DESIGN.md` except the last, which waits for its design.
 On the Away report: "that could be a full modal pop-up that goes over the center of the screen", with what needs him "the main thing at the top with a little button", and V1's return report as the reference, "they had like some icons and goblins. It was pretty clean and I liked it."
 V1's report is in WSL at `~/code/code-goblins/internal/supervisor/afk_report_http.go` and `internal/afk/report.go`.
 On the workshop: "It bothers me that the chat input boxes are not in line between CEO and a goblin when it's tiled in", a nicer tile surface with "some of that artistic background, or maybe a gradient", speech to text that is "global across the entire app, depending on where your cursor was or whatever focused chat pane you were in", and copy "based on select and drag and release".
 On the CEO chat as the live window, for about twenty goblins at once: "there should be a way to kind of make grids or squares with more tiles", and "bring that back to the CEO chat and just kind of show me and just give me a cool, hey, look at this, Overlord, almost showing off some of the goblin work as it's happening, especially with images", "a live chat window that keeps getting updated as these goblins work for you", "universal in our AGUI, essentially harness connection via ACP".
-A read-only design pass for that last one is running; its result belongs here as a design section, in `DESIGN.md` and as acceptance text.
+Its design is in the section "Design for shows and the Crew tile", with rules in `DESIGN.md` and acceptance text under C03 and E02; its web half is being built against the fixture controller and its engine half waits for a build slot.
+Notes on a plan review card (gate E08) are merged on the web side as `7f25ad2`: a phrase, a stage or a point on a picture takes a note, and the notes go back with the decision in one request bound to the revision shown.
+The engine does not serve it yet, so the live app offers only approve and decline. It must: report `revision` on both proposal reads; serve `POST /v2/portfolio/proposals/{id}/revise` with `{operation_id, revision, notes}` (at most 16 notes, 2,048 bytes a note, 512 bytes a quote, unknown fields refused; anchors are `phrase {component_id, start, end, quote}`, `part {component_id, part_id}` and `point {component_id, x, y}`, where a component is `stages` or `{node}:{index}`); check every anchor against the stored plan; in one transaction refuse with 409 unless the proposal is pending at that revision, then record the state `revising` and deliver the notes once to the proposing chat, labelled as the owner's review of that revision; and accept a new plan under the same id as the next revision, which it refuses today.
+Approve and decline carry no revision yet, and dictation on the card stays off until the composer's dictation exists: its Dictate button was never wired, which the workshop notes worker is building.
 Also running: the Away screens with those notes (`worktree-agent-ae99bf03fef23b0d1`), the workshop notes (`worktree-agent-acb782ae17c9541a3`), notes on a plan review card for gate E08, the web half of the Browser tile against the fixture controller, and the app update's transition function in the desktop crate.
 
 Status as of December 8 at 15:40 Central, written by the session that resumed this work on another account.
@@ -168,7 +174,8 @@ A worker listed as running belongs to that session; if the session has ended, re
   - Medium: an unreadable switch is treated as not-Away when asking; `merge` checks the switch in a separate call from the `gh pr merge` it guards, and ship, push and commit do not check it; permission requests and connector approvals still reach the owner and expire after 300 seconds; the owner-only boundary rests on the CEO declaring `deletes_data` and choosing to hold.
   - Low: the model test's items, decisions and landings are hand-written model code and do not drive the real store.
   What the engine cannot yet do for Away: the CEO has no landing path, there is no verified backup, and there is no spend figure for a stretch.
-  The web app proposes no contract for Away, so the routes are new and the shell's Away row is still a local setting.
+  The web app now reads and switches Away through those routes (merged as `dc6eb86`): the mode word, Shift Tab, the sidebar row, Help and the tour all use the engine's switch, an unreadable switch is never shown as off, and the return report opens as one centered panel with what needs the owner first, as he asked on December 8.
+  The report still lacks from the engine: a spent figure, whether a finished quest merged or failed, which goblin an item under way belongs to, and `changed_to` on a decision that was already changed, which the web contract already accepts.
 - `worktree-agent-ad388aa3b597faa70`: the engine side of provider keys and environment variables: a keychain store, the routes the web contract describes, and delivery to an agent's session.
   Merged locally as `31ec7b8` after its fix round (tip `61a707c`), which the worker reports fixed all nine findings below; a second security pass on that round and the checks on the merged result were running when this was written.
   The round added: a stream scrubber that holds back any tail that could begin a secret and matches base64, URL, JSON and hex forms; `catalog/agent-variables.json`, which says which agents read which provider variable, with `POST /v2/keys/{provider}/agents/{agent}/remove`; `catalog/sensitive.json` for sensitive and refused names; a recorded store choice in `secret-store.json` with `POST /v2/secret-store` to change it; and the secret type in its own module, cleared on drop.
@@ -495,7 +502,13 @@ Not established: Chromium under Bubblewrap in WSL 2 and on macOS; a screencast f
 
 ## Design for the app update and its rollback
 
-Made from the code at `976c3d3` on December 8 by a read-only design pass for gate H07; none of it is built.
+Made from the code at `976c3d3` on December 8 by a read-only design pass for gate H07.
+Step 4 is built and merged as `1f5a8c9`, compiled for tests only because nothing calls it yet; the other steps are not started.
+As built, `update::transition` in `apps/desktop/src-tauri/src/update.rs` has the seven states and eight events below with three changes: `Pending` says whether the package or the engine is being prepared; `Restart` carries the shell's own version, because on Windows the installer exits the shell and only the new shell can say the package landed; and `Activity` is the engine's stop-when-quiet answer with its counts of running and queued turns.
+The version pair is a type that can hold only a higher target, a bounded exploration reaches all 41 reachable states and checks seven invariants after every step, and the model is its own `specs/tla/AppUpdate.tla` (4,705 distinct states), because the agent model switches in one write while the app has a switching window, a package restart and a state restore.
+The model found one thing for the later steps: an ask must come through a running engine, so a return has to finish before a new ask is read.
+Corrections to the plugin facts below, from its source: `tauri-plugin-updater` 2.14.1 requires Tauri 2.12 or later, not 2.13; it always refuses a package signed for another version, and `requireSignedVersion` only adds refusing a signature that carries no version; where `pkexec` fails on Linux it falls back to `sudo` with a password prompt; on Windows it runs `msiexec /i /passive /promptrestart`; and it brings in reqwest 0.13 beside the shell's 0.12.
+`scripts/update-manifest.py` already writes the manifest the plugin reads.
 It rests on these facts.
 Every package is signed with minisign, bound to its file and version, and listed in `latest.json` or `preview.json` (`.github/workflows/release.yml` 1025 to 1060, `scripts/update-manifest.py`).
 The Tauri updater plugin 2.14.1 needs Tauri 2.13, offers only higher versions, verifies the minisign signature before installing, and with `requireSignedVersion` refuses a package signed for another version; it installs a deb through `pkexec`, runs `msiexec /i /passive` and exits on Windows, and deletes the old macOS bundle after the swap.
@@ -531,6 +544,49 @@ Rejected: `createUpdaterArtifacts`, because it signs inside a job that runs npm 
 A limit the owner has not decided on: no platform returns the shell package itself, so a new shell that cannot start at all waits for him to install the previous one, while the engine and its state do roll back.
 The contract says the app "rolls back if the new one does not start", so either that sentence is narrowed to the engine and state or a way to return the shell is designed.
 Not established: whether release files download without a sign-in; whether a new engine can adopt terminals when the Herdr pin moves; and, provable only on a real machine, the consent prompt, an upgrade between real MSI versions, the engine copy under the macOS hardened runtime, `pkexec`, and a return with a terminal open.
+
+## Design for shows and the Crew tile
+
+Made from the code at `75d808f` on December 8 by a read-only design pass, after the owner asked for the CEO's chat to be the live window on about twenty goblins; none of it is built.
+His words are quoted in the status under work in flight, and the rules are in `DESIGN.md` (Shows, Crew tile) and in the acceptance document under C03 and E02.
+It rests on these facts.
+Every turn opens with an owner line (`apps/web/src/stream-items.ts` 650), so a wake (`crates/goblins-core/src/ceo_wake.rs` 288 to 296) reads on screen as the owner's words, which the contract forbids.
+A journal belongs to one running turn and drops picture bytes (`harness/acp.rs` 1154 to 1168).
+The shell draws an `image` widget as a file row and a diagram or an A2UI body as a note (`apps/web/src/shell/artifact.tsx` 80 to 91).
+No Home showcase exists in the code or its history; the legacy page drew pictures only in decision cards.
+A goblin's bridge scope is its worktree project (`bridge.rs` 38 to 48), whose PNG and JPEG files the picture route serves with a digest (`projects.rs` 505 to 528).
+The largest tile count is six (`apps/web/src/shell/tile-layout.ts` 26), and each goblin tile reads its own turn.
+One 2.5 second poll carries every chat and quest (`apps/web/src/shell/use-shell-data.ts`).
+Four sessions run at once by default (`resources.rs` 216), so twenty goblins running together needs the admission policy raised on a machine that can carry them; the screens must show twenty either way, running or waiting.
+
+Shows: a show is a row in one engine table, never a turn or a prompt.
+A goblin makes one with the bridge tool `goblins_show`; the engine makes one, without a model, from a PNG or JPEG block in ACP updates and from a stage's first plan.
+The engine stores pictures by digest, names the goblin, quest and stage from its own records, computes a change from the worktree, and adds the CEO's line from a fixed list, so the line costs no tokens.
+The existing poll reads shows, and each sits after the turn that was newest when it arrived.
+The CEO's next wake lists at most twelve, and no show causes a wake.
+Each goblin gets one show in three minutes and the chat eight in ten; the rest stay on their squares.
+The Away return report counts the shows it withheld.
+
+The grid: a tile kind, `crew`, draws the crew as squares from the same poll, with the current step from a new `activity` field on the chat record.
+Squares cannot be dragged, so there is still no free canvas; the limit of six tiles stays and the sidebar stays the list.
+
+Steps; 1 to 3 are web only on the fixture controller:
+
+1. Draw `image` and diagram widgets in the stream, and a `ceo-wake-` turn as a note and not as the owner's line.
+2. `apps/web/src/ui/stream/show.tsx`, a shows model and fixture routes, with tests for order, folding, refused fields and a browser suite.
+3. `apps/web/src/shell/crew-tile.tsx` and its tile kind, with layout units, arrow keys, phone width and reduced motion.
+4. Engine: `shows.rs`, the tool in `bridge.rs` and the routes; tests for traversal, SVG, oversize, repeats, limits, Away and a restart.
+5. Engine: `activity.json`, copied into the chat record like usage; bounded, with a redacted label.
+6. Engine: automatic shows, tested with a stand-in agent.
+7. Engine: the wake lines and the report count; a show alone wakes nobody.
+8. Web: the poll and the Settings switch, then a read-only A2UI body.
+
+Shapes: `goblins_show {id, kind, caption, pictures?, widget?, path?}` answers `{show_id, placed}` and refuses unknown fields.
+`kind` is `picture`, `pair`, `diagram`, `chart`, `change` or `route`; `caption` is one line of 180 characters; `pictures` is one or two `{path, label?}` from the caller's worktree, 4 MiB each; `widget` is 24 KiB of the existing schema; `path` names a changed file.
+The record in `shows_v1` is `{seq, chat_id, quest_id, stage, goblin, origin, kind, line, caption, pictures[{sha256, width, height}], widget, change, in_chat, created_at_ms}`.
+Routes: `GET /v2/shows?after_seq=`, `GET /v2/shows/pictures/{sha256}` and `PUT /v2/shows/quiet`.
+Rejected: a CEO turn per show, which costs tokens and waits on the single wake; a show as a turn, which would read as the owner's; twenty tiles, which would hold twenty streams; pictures read from the worktree at display time, which would change or vanish; and server thumbnails, which need an image decoder.
+Not established: whether real agents send picture blocks; the size of the chats reply at twenty goblins; whether the name the CEO calls the owner is a setting; and the AG-UI event for outside clients.
 
 ## How to work here without losing time
 

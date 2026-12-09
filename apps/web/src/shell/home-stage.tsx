@@ -23,10 +23,9 @@ type HomeStageProps = {
 
 /** Home: the CEO's greeting and one composer over the workshop, and the Command Center button only while a card waits. */
 export function HomeStage({ session, slash, mention, ceoState, blocker, connectionError, focusRevision, alert }: HomeStageProps) {
-  const { mode, decisions, openCommandCenter, tiles } = useShell();
-  const waitingCount = decisions.queue.length;
+  const { away, waitingCount, openCommandCenter, tiles } = useShell();
   return (
-    <div data-feature="home" className={joinClasses("relative grid h-full min-w-0 grid-cols-1 place-content-center-safe justify-items-center gap-6 overflow-auto p-8", mode === "away" ? "wall-away" : "wall-home")}>
+    <div data-feature="home" className={joinClasses("relative grid h-full min-w-0 grid-cols-1 place-content-center-safe justify-items-center gap-6 overflow-auto p-8", away.mode === "away" ? "wall-away" : "wall-home")}>
       <div className="absolute top-4 right-4 flex items-center gap-4">
         {alert}
         <IconButton icon="plus" label="New tile" onClick={() => tiles.openLauncher(null)} />

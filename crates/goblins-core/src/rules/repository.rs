@@ -1,10 +1,13 @@
-use super::{FileState, MAX_CHECKED_FILE_BYTES, RULES_PATH, Rule, RulesFile, parse};
+use super::{
+    FileMode, FileState, MAX_CHECKED_FILE_BYTES, RULES_PATH, Rule, RulesFile, parse, shown,
+};
 use crate::{checking::covers, projects::git_read, workspace::Repo};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::ErrorKind,
+    os::unix::fs::PermissionsExt,
     path::Path,
 };
 use tokio::io::AsyncReadExt;
@@ -69,29 +72,30 @@ pub(crate) async fn read_at(repo: &Repo, commit: &str) -> Result<Option<BaseFile
     Ok(Some(BaseFile { blob, bytes }))
 }
 
-pub(crate) async fn blobs_at(
-    repo: &Repo,
-    commit: &str,
-    paths: &[String],
-) -> Result<BTreeMap<String, String>> {
-    if paths.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let mut args = vec!["ls-tree", "-z", "--full-tree", commit, "--"];
-    args.extend(paths.iter().map(String::as_str));
-    let listed = git_read(repo, &args, MAX_LISTED_BYTES).await?.checked()?;
-    Ok(tree_entries(&listed)?
-        .into_iter()
-        .filter(|(_, kind, _, path)| kind == "blob" && paths.contains(path))
-        .map(|(_, _, blob, path)| (path, blob))
-        .collect())
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Changes {
     pub paths: Vec<String>,
     pub lines: u32,
     pub nested_repositories: Vec<String>,
+    pub base_blobs: BTreeMap<String, String>,
+}
+
+fn base_blobs(raw: &[u8]) -> Result<BTreeMap<String, String>> {
+    let fields = split_names(raw)?;
+    let mut blobs = BTreeMap::new();
+    for pair in fields.chunks(2) {
+        let [header, path] = pair else {
+            bail!("Git listed a raw change without its path");
+        };
+        let blob = header
+            .split(' ')
+            .nth(2)
+            .context("Git listed a raw change without its base object")?;
+        if blob.bytes().any(|digit| digit != b'0') {
+            blobs.insert(path.clone(), blob.to_owned());
+        }
+    }
+    Ok(blobs)
 }
 
 fn count_lines(bytes: &[u8]) -> u64 {
@@ -109,6 +113,23 @@ pub(crate) async fn changed_since(repo: &Repo, base: &str) -> Result<Changes> {
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
+            "--ignore-submodules=all",
+            base,
+            "--",
+        ],
+        MAX_LISTED_BYTES,
+    )
+    .await?
+    .checked()?;
+    let raw = git_read(
+        repo,
+        &[
+            "diff",
+            "--raw",
+            "-z",
+            "--no-abbrev",
+            "--no-renames",
+            "--ignore-submodules=all",
             base,
             "--",
         ],
@@ -145,9 +166,9 @@ pub(crate) async fn changed_since(repo: &Repo, base: &str) -> Result<Changes> {
             nested_repositories.push(path);
             continue;
         }
-        lines += match read_worktree(repo.path(), &path).await? {
-            FileState::Present(bytes) => count_lines(&bytes),
-            FileState::TooLarge(bytes) => bytes,
+        lines += match read_worktree(repo.path(), &path, MAX_CHECKED_FILE_BYTES).await? {
+            FileState::Present { content, .. } => count_lines(&content),
+            FileState::TooLarge { bytes, .. } => bytes,
             FileState::Deleted => 0,
         };
         paths.insert(path);
@@ -156,6 +177,7 @@ pub(crate) async fn changed_since(repo: &Repo, base: &str) -> Result<Changes> {
         paths: paths.into_iter().collect(),
         lines: u32::try_from(lines).unwrap_or(u32::MAX),
         nested_repositories,
+        base_blobs: base_blobs(&raw)?,
     })
 }
 
@@ -187,7 +209,7 @@ pub(crate) async fn files_at(repo: &Repo, commit: &str, patterns: &[&str]) -> Re
         .collect())
 }
 
-pub(crate) async fn read_worktree(root: &Path, path: &str) -> Result<FileState> {
+pub(crate) async fn read_worktree(root: &Path, path: &str, limit: u64) -> Result<FileState> {
     let full = root.join(path);
     let parent = full.parent().context("a changed path has no folder")?;
     let root = tokio::fs::canonicalize(root).await?;
@@ -202,31 +224,60 @@ pub(crate) async fn read_worktree(root: &Path, path: &str) -> Result<FileState> 
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(FileState::Deleted),
         Err(error) => return Err(error.into()),
     };
-    if metadata.len() > MAX_CHECKED_FILE_BYTES {
-        return Ok(FileState::TooLarge(metadata.len()));
-    }
     if metadata.is_symlink() {
-        return Ok(FileState::Present(
-            tokio::fs::read_link(&full)
-                .await?
-                .to_string_lossy()
-                .into_owned()
-                .into_bytes(),
-        ));
+        let target = tokio::fs::read_link(&full)
+            .await?
+            .to_string_lossy()
+            .into_owned()
+            .into_bytes();
+        return Ok(if target.len() as u64 > limit {
+            FileState::TooLarge {
+                bytes: target.len() as u64,
+                limit,
+            }
+        } else {
+            FileState::Present {
+                mode: FileMode::Link,
+                content: target,
+            }
+        });
     }
     if !metadata.is_file() {
         return Ok(FileState::Deleted);
     }
-    let mut content = Vec::new();
-    tokio::fs::File::open(&full)
-        .await?
-        .take(MAX_CHECKED_FILE_BYTES + 1)
-        .read_to_end(&mut content)
+    let file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&full)
         .await?;
-    Ok(if content.len() as u64 > MAX_CHECKED_FILE_BYTES {
-        FileState::TooLarge(content.len() as u64)
+    let opened = file.metadata().await?;
+    ensure!(
+        opened.is_file(),
+        "{} changed while it was being checked",
+        shown(path)
+    );
+    if opened.len() > limit {
+        return Ok(FileState::TooLarge {
+            bytes: opened.len(),
+            limit,
+        });
+    }
+    let mut content = Vec::new();
+    file.take(limit + 1).read_to_end(&mut content).await?;
+    Ok(if content.len() as u64 > limit {
+        FileState::TooLarge {
+            bytes: content.len() as u64,
+            limit,
+        }
     } else {
-        FileState::Present(content)
+        FileState::Present {
+            mode: if opened.permissions().mode() & 0o111 == 0 {
+                FileMode::Regular
+            } else {
+                FileMode::Executable
+            },
+            content,
+        }
     })
 }
 

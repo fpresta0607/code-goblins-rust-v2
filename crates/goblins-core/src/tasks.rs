@@ -1512,6 +1512,7 @@ impl TaskService {
                     "diff",
                     "--no-ext-diff",
                     "--no-textconv",
+                    "--ignore-submodules=all",
                     &task.spec.base,
                     "--",
                 ],
@@ -1521,7 +1522,12 @@ impl TaskService {
             .checked()?;
             let status = git_read(
                 &repo,
-                &["status", "--short", "--untracked-files=normal"],
+                &[
+                    "status",
+                    "--short",
+                    "--untracked-files=normal",
+                    "--ignore-submodules=all",
+                ],
                 16 * 1024,
             )
             .await?
