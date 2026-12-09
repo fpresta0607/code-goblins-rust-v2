@@ -1444,6 +1444,101 @@ async fn a_goblin_at_its_hourly_cap_is_refused_before_any_picture_is_read_or_dif
     }
 }
 
+fn wide_change(fixture: &Fixture, id: &str, character: &str) -> Value {
+    let line = character.repeat(512);
+    fixture.write(
+        &format!("src/{id}.rs"),
+        format!("{line}\n").repeat(96).as_bytes(),
+    );
+    json!({"id": id, "kind": "change", "caption": "A wide change", "path": format!("src/{id}.rs")})
+}
+
+#[tokio::test]
+async fn a_show_that_takes_more_than_sixty_four_kib_is_refused_and_nothing_is_kept() {
+    let fixture = Fixture::new().await;
+
+    let refused = fixture
+        .show(PIP, wide_change(&fixture, "wide", "\u{4e2d}"))
+        .await
+        .unwrap_err();
+    let ascii = fixture.show(PIP, wide_change(&fixture, "ascii", "x")).await;
+
+    assert!(
+        refused
+            .to_string()
+            .contains("more than the 65536 bytes one show may take"),
+        "{refused}"
+    );
+    assert!(ascii.is_ok(), "{ascii:?}");
+    assert_eq!(fixture.shows().await.len(), 1);
+}
+
+#[tokio::test]
+async fn one_goblins_shows_take_at_most_four_mib_until_its_chat_is_archived() {
+    let fixture = Fixture::new().await;
+
+    let mut refused = None;
+    for number in 0..100 {
+        fixture.at(1_000_000 + number * 120_000);
+        match fixture
+            .show(PIP, wide_change(&fixture, &format!("wide-{number}"), "x"))
+            .await
+        {
+            Ok(_) => {}
+            Err(error) => {
+                refused = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    let other_goblin = fixture.show(MOSS, route("moss")).await;
+
+    let refused = refused.unwrap();
+    assert!(
+        refused.starts_with("Pip's shows already take ")
+            && refused.contains("one goblin's shows take at most 4194304 bytes"),
+        "{refused}"
+    );
+    let stored: i64 = fixture
+        .sql()
+        .query_row(
+            "SELECT SUM(length(CAST(body AS BLOB))) FROM shows_v1 WHERE chat_id=?1",
+            [PIP],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        stored <= 4 * 1024 * 1024 && stored > 4 * 1024 * 1024 - 64 * 1024,
+        "{stored}"
+    );
+    assert!(other_goblin.is_ok(), "{other_goblin:?}");
+}
+
+#[tokio::test]
+async fn a_goblin_whose_shows_fill_their_bytes_is_refused_before_any_picture_is_read() {
+    let fixture = Fixture::new().await;
+    fixture.show(PIP, route("first")).await.unwrap();
+    fixture
+        .sql()
+        .execute(
+            "UPDATE shows_v1 SET body_bytes=?1 WHERE chat_id=?2",
+            params![4 * 1024 * 1024, PIP],
+        )
+        .unwrap();
+
+    let refused = fixture
+        .show(PIP, picture_show("missing", "missing.png"))
+        .await
+        .unwrap_err();
+
+    assert!(
+        refused
+            .to_string()
+            .starts_with("Pip's shows already take 4194304 bytes"),
+        "{refused}"
+    );
+}
+
 #[tokio::test]
 async fn a_goblin_cannot_take_the_id_a_presented_show_is_kept_under() {
     let fixture = Fixture::new().await;

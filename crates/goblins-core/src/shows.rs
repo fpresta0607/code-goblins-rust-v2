@@ -49,7 +49,11 @@ pub(crate) const SCHEMA: Schema = Schema {
         CREATE TABLE IF NOT EXISTS shows_quiet_v1(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             quiet INTEGER NOT NULL CHECK(quiet IN (0,1)));
-        INSERT OR IGNORE INTO shows_quiet_v1(singleton,quiet) VALUES(1,0);"],
+        INSERT OR IGNORE INTO shows_quiet_v1(singleton,quiet) VALUES(1,0);",
+        "ALTER TABLE shows_v1 ADD COLUMN body_bytes INTEGER NOT NULL DEFAULT 0;
+        UPDATE shows_v1 SET body_bytes=length(CAST(body AS BLOB));
+        CREATE INDEX IF NOT EXISTS shows_bytes_by_chat_v1 ON shows_v1(chat_id,body_bytes);",
+    ],
 };
 
 pub struct Window {
@@ -63,6 +67,8 @@ pub struct ShowPolicy {
     pub in_chat: Window,
     pub kept_for_ceo: i64,
     pub made_by_goblin: Window,
+    pub show_bytes: usize,
+    pub goblin_show_bytes: i64,
     pub picture_bytes: usize,
     pub turn_pictures: usize,
     pub project_picture_bytes: i64,
@@ -99,6 +105,8 @@ pub const POLICY: ShowPolicy = ShowPolicy {
         shows: 60,
         within_ms: 60 * 60 * 1000,
     },
+    show_bytes: 64 * 1024,
+    goblin_show_bytes: 4 * 1024 * 1024,
     picture_bytes: 4 * 1024 * 1024,
     turn_pictures: 8,
     project_picture_bytes: 64 * 1024 * 1024,
@@ -766,13 +774,15 @@ fn present_show(
         Placement::Unplaced(unplaced) => return Ok(Err(unplaced.reason(&body.goblin))),
     }
     body.line = line;
+    let body = serde_json::to_string(&body)?;
     tx.execute(
-        "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,in_chat,created_at_ms) VALUES(?1,?2,?3,?3,?4,1,?5)",
+        "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,body_bytes,in_chat,created_at_ms) VALUES(?1,?2,?3,?3,?4,?5,1,?6)",
         params![
             chat_id,
             Maker::Ceo.name(),
             format!("presented-{seq}"),
-            serde_json::to_string(&body)?,
+            body,
+            body.len() as i64,
             now
         ],
     )?;
@@ -1266,7 +1276,26 @@ fn before_the_work(
     let Some(goblin) = goblin_of(db, chat_id)? else {
         return Ok(None);
     };
-    Ok(goblin_over_cap(db, chat_id, &goblin.name, now)?.map(Err))
+    if let Some(reason) = goblin_over_cap(db, chat_id, &goblin.name, now)? {
+        return Ok(Some(Err(reason)));
+    }
+    let used = goblin_bytes(db, chat_id)?;
+    Ok((used >= POLICY.goblin_show_bytes).then(|| Err(bytes_full(&goblin.name, used))))
+}
+
+fn goblin_bytes(db: &Connection, chat_id: &str) -> StateResult<i64> {
+    Ok(db.query_row(
+        "SELECT COALESCE(SUM(body_bytes),0) FROM shows_v1 WHERE chat_id=?1",
+        [chat_id],
+        |row| row.get(0),
+    )?)
+}
+
+fn bytes_full(goblin: &str, used: i64) -> String {
+    format!(
+        "{goblin}'s shows already take {used} bytes, and one goblin's shows take at most {} bytes until its chat is archived",
+        POLICY.goblin_show_bytes
+    )
 }
 
 fn goblin_of(db: &Connection, chat_id: &str) -> StateResult<Option<Goblin>> {
@@ -1427,30 +1456,14 @@ fn record(
             ));
         }
     };
-    for picture in &new.pictures {
-        if let Err(reason) = keep_picture(tx, &project_id, picture, now)? {
-            return Ok(Err(reason));
-        }
-    }
     if let Some((quest_id, stage)) = new.quest {
         goblin.quest_id = Some(quest_id);
         goblin.stage = Some(stage.to_owned());
     }
-    let silence = crate::away::silence_id(tx)?;
-    let placed = placement(
-        new.kind,
-        Placer::Kind,
-        is_quiet(tx)?,
-        silence.is_some(),
-        recent(tx, &new.chat_id, now)?,
-        &POLICY,
-    );
-    let in_chat = placed == Placement::Placed;
-    let withheld_in = silence.filter(|_| placed == Placement::Withheld);
-    let body = ShowBody {
+    let body = serde_json::to_string(&ShowBody {
         quest_id: goblin.quest_id,
         stage: goblin.stage,
-        goblin: goblin.name,
+        goblin: goblin.name.clone(),
         origin: new.origin,
         kind: new.kind,
         line: new.kind.line().to_owned(),
@@ -1468,15 +1481,49 @@ fn record(
         change: new.change,
         explain: new.explain,
         progress: new.progress,
-    };
+    })?;
+    if maker == Maker::Goblin {
+        if body.len() > POLICY.show_bytes {
+            return Ok(Err(format!(
+                "this show takes {} bytes stored, more than the {} bytes one show may take; show a smaller piece of the work",
+                body.len(),
+                POLICY.show_bytes
+            )));
+        }
+        let used = goblin_bytes(tx, &new.chat_id)?;
+        if used + body.len() as i64 > POLICY.goblin_show_bytes {
+            return Ok(Err(format!(
+                "{}; this show of {} bytes does not fit",
+                bytes_full(&goblin.name, used),
+                body.len()
+            )));
+        }
+    }
+    for picture in &new.pictures {
+        if let Err(reason) = keep_picture(tx, &project_id, picture, now)? {
+            return Ok(Err(reason));
+        }
+    }
+    let silence = crate::away::silence_id(tx)?;
+    let placed = placement(
+        new.kind,
+        Placer::Kind,
+        is_quiet(tx)?,
+        silence.is_some(),
+        recent(tx, &new.chat_id, now)?,
+        &POLICY,
+    );
+    let in_chat = placed == Placement::Placed;
+    let withheld_in = silence.filter(|_| placed == Placement::Withheld);
     tx.execute(
-        "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,in_chat,withheld_in,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,body_bytes,in_chat,withheld_in,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
             new.chat_id,
             maker.name(),
             new.request_id,
             new.request_digest,
-            serde_json::to_string(&body)?,
+            body,
+            body.len() as i64,
             in_chat,
             withheld_in,
             now
@@ -1693,6 +1740,25 @@ mod tests {
             change_line(Tone::Remove, &fits).text,
             format!("{}\\u{{202E}}", "x".repeat(MAX_CHANGE_TEXT - 8))
         );
+    }
+
+    #[test]
+    fn a_show_stored_before_sizes_were_kept_is_counted_at_its_stored_size() {
+        let body = "{\"caption\":\"Steady \u{4e2d}\"}";
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA.migrations[0]).unwrap();
+        db.execute(
+            "INSERT INTO shows_v1(chat_id,maker,request_id,request_digest,body,in_chat,created_at_ms) VALUES('pip','goblin','one','one',?1,0,1)",
+            [body],
+        )
+        .unwrap();
+
+        db.execute_batch(SCHEMA.migrations[1]).unwrap();
+
+        let counted: i64 = db
+            .query_row("SELECT body_bytes FROM shows_v1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(counted, body.len() as i64);
     }
 
     #[test]
