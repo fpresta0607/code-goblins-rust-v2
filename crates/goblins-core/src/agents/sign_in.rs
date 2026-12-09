@@ -23,7 +23,10 @@ use crate::{
 use agent_client_protocol::v1::schema::AuthMethodTerminal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use uuid::Uuid;
 
 const MAX_LOGIN_ARGUMENTS: usize = 64;
@@ -36,6 +39,13 @@ const LINK_FILE: &str = "link.json";
 pub struct SignInLink {
     pub url: String,
     pub at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccountSignInLink {
+    pub account_id: String,
+    #[serde(flatten)]
+    pub link: SignInLink,
 }
 
 fn https_link(text: &str) -> Option<String> {
@@ -80,6 +90,12 @@ pub struct PendingSignIn {
     pub started_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+}
+
+impl PendingSignIn {
+    pub fn account_id(&self) -> &str {
+        self.account.as_deref().unwrap_or(FIRST_ACCOUNT)
+    }
 }
 
 /// What one sign-in request did, with the agent as it is now.
@@ -156,20 +172,36 @@ fn advertised<'a>(
 }
 
 impl AgentService {
-    pub async fn sign_in_link(&self, agent_id: &str) -> Result<Option<SignInLink>> {
-        let is_signing_in = self.status(agent_id).await?.sign_in.is_some()
-            || self.agents_signing_in.lock().await.contains(agent_id);
-        if !is_signing_in {
-            return Ok(None);
+    fn link_file(&self, agent_id: &str, account_id: &str) -> std::path::PathBuf {
+        crate::harness::agent_links(&self.directory, agent_id, account_id).join(LINK_FILE)
+    }
+
+    pub async fn sign_in_link(&self, agent_id: &str) -> Result<Option<AccountSignInLink>> {
+        let pending = self.status(agent_id).await?.sign_in;
+        let mut accounts: BTreeSet<String> = self
+            .accounts_signing_in
+            .lock()
+            .await
+            .iter()
+            .filter(|(agent, _)| agent == agent_id)
+            .map(|(_, account)| account.clone())
+            .collect();
+        accounts.extend(pending.map(|pending| pending.account_id().to_owned()));
+        let mut links = Vec::new();
+        for account_id in accounts {
+            let file = self.link_file(agent_id, &account_id);
+            let bytes = match crate::harness::read_private_bytes(&file, MAX_LINK + 128) {
+                Ok(bytes) => bytes,
+                Err(_) if !file.exists() => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let handed: SignInLink = serde_json::from_slice(&bytes)?;
+            if let Some(url) = https_link(&handed.url) {
+                let link = SignInLink { url, ..handed };
+                links.push(AccountSignInLink { account_id, link });
+            }
         }
-        let file = self.directory.join(agent_id).join("links").join(LINK_FILE);
-        let bytes = match crate::harness::read_private_bytes(&file, MAX_LINK + 128) {
-            Ok(bytes) => bytes,
-            Err(_) if !file.exists() => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let handed: SignInLink = serde_json::from_slice(&bytes)?;
-        Ok(https_link(&handed.url).map(|url| SignInLink { url, ..handed }))
+        Ok(links.into_iter().max_by_key(|handed| handed.link.at_ms))
     }
 
     /// Sign an agent in with one of the methods it advertises. Without a
@@ -206,9 +238,18 @@ impl AgentService {
         {
             Some(recorded) => recorded?,
             None => {
-                let (_, record) = self.signing_in(agent_id, account_id).await?;
+                let (status, record) = self.signing_in(agent_id, account_id).await?;
                 if let (Some(id), Some(report)) = (method_id, &record.report) {
                     advertised(&report.sign_in_methods, agent_id, id)?;
+                }
+                if let Some(pending) = status
+                    .sign_in
+                    .filter(|pending| pending.account_id() == account_id)
+                {
+                    return Err(AgentError::Conflict(format!(
+                        "a sign-in for {account_id} is already pending in session {}; finish or close it first",
+                        pending.session_id
+                    )));
                 }
                 self.begin(operation_id, agent_id, "sign_in", &request)
                     .await?;
@@ -262,8 +303,7 @@ impl AgentService {
         account_id: &str,
         method_id: Option<&str>,
     ) -> Result<Value> {
-        let handed_out = self.directory.join(agent_id).join("links").join(LINK_FILE);
-        match std::fs::remove_file(&handed_out) {
+        match std::fs::remove_file(self.link_file(agent_id, account_id)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
@@ -297,14 +337,15 @@ impl AgentService {
         match method.kind {
             SignInKind::Agent => {
                 let limit = self.config.sign_in_timeout;
-                self.agents_signing_in
+                let signing_in = (agent_id.to_owned(), account_id.to_owned());
+                self.accounts_signing_in
                     .lock()
                     .await
-                    .insert(agent_id.to_owned());
+                    .insert(signing_in.clone());
                 let found = self
                     .negotiate_with(&record, Some((&method.id, limit)), None, account_id)
                     .await;
-                self.agents_signing_in.lock().await.remove(agent_id);
+                self.accounts_signing_in.lock().await.remove(&signing_in);
                 let found = found?;
                 let outcome = if found.state() == AgentState::Ready {
                     SignInOutcome::SignedIn
@@ -443,7 +484,7 @@ impl AgentService {
         if !ended {
             return Ok(());
         }
-        let account_id = pending.account.as_deref().unwrap_or(FIRST_ACCOUNT);
+        let account_id = pending.account_id();
         let (_, record) = self.signing_in(agent_id, account_id).await?;
         let found = self.negotiate_with(&record, None, None, account_id).await?;
         if account_id == FIRST_ACCOUNT {

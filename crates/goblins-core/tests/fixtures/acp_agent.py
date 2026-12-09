@@ -104,6 +104,9 @@ if mode.startswith('agent-'):
                 except OSError as error:
                     refused[name] = error.errno
             (state / 'terminal-probe.json').write_text(json.dumps(refused))
+        import subprocess
+        for link in json.loads(os.environ.get('FAKE_OPEN_LINKS', '[]')):
+            subprocess.run(['xdg-open', link + '/' + Path(os.environ['HOME']).name])
         (state / 'signed-in').write_text('terminal')
         sys.exit(0)
     if mode == 'agent-crash':

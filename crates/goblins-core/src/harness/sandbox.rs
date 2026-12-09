@@ -436,7 +436,7 @@ impl Sandbox {
             environment,
         } = run;
         let home = agent_home(agents, agent, account);
-        let links = agents.join(agent).join("links");
+        let links = agent_links(agents, agent, account);
         for folder in [&home, &links] {
             crate::controller::private_dir(folder)?;
         }
@@ -634,6 +634,10 @@ pub(super) async fn contain(
 
 pub(crate) fn agent_home(agents: &Path, agent: impl AsRef<Path>, account: &str) -> PathBuf {
     agents.join(agent).join("home").join(account)
+}
+
+pub(crate) fn agent_links(agents: &Path, agent: &str, account: &str) -> PathBuf {
+    agents.join(agent).join("links").join(account)
 }
 
 pub(super) fn prepare(

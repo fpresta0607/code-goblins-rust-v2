@@ -42,6 +42,8 @@ An account name is 1-64 lowercase letters, digits, `_` or `-`; `default` always 
 `/v2/usage` shows a plan at its limit with the provider's words and the reset time it stated, and never a used share that no provider reported.
 Whenever an agent is probed, each of its other accounts held by a limit or a sign-out is checked again, so one whose limit stated no reset time comes back once the agent answers.
 When every account of an agent is held, a new chat on it is refused, and routing and a task waiting for it give one reason that names each held account and until when.
+Each account keeps its own sign-in link, which only that account's sign-in can write, and `GET /v2/agents/{id}/sign-in-link` names the account the link belongs to.
+A second sign-in for an account whose login terminal is still open is refused.
 
 The managed MCP broker enforces its own exact allowlists, project scopes, and approvals. Native harness tools or separately configured plugins are governed by the harness. Restricted reviewers constrain known provider configuration/tool surfaces, and Linux filesystem isolation adds a separate boundary; shared networking is not an outbound-service firewall.
 

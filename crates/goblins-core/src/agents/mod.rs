@@ -42,7 +42,9 @@ pub use probe::{
 };
 pub(crate) use probe::{agent_process, async_agent_process};
 pub(crate) use programs::{CurrentProgram, current_program};
-pub use sign_in::{PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link};
+pub use sign_in::{
+    AccountSignInLink, PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link,
+};
 
 use crate::{
     controller::private_dir,
@@ -275,7 +277,7 @@ pub struct AgentService {
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
     mutations: Mutex<()>,
-    agents_signing_in: Mutex<BTreeSet<String>>,
+    accounts_signing_in: Mutex<BTreeSet<(String, String)>>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
     turns_seen_until: Mutex<TurnPosition>,
@@ -371,7 +373,7 @@ impl AgentService {
             directory,
             config,
             mutations: Mutex::new(()),
-            agents_signing_in: Mutex::new(BTreeSet::new()),
+            accounts_signing_in: Mutex::new(BTreeSet::new()),
             registry: Mutex::new(None),
             turns_seen_until: Mutex::new(TurnPosition::default()),
         };
