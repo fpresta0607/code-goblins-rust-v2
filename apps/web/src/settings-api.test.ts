@@ -24,6 +24,7 @@ import {
   questChecksSchema,
   questPlanSchema,
   registryAgentSchema,
+  retentionPolicySchema,
   storageReportSchema,
   updatesReportSchema,
   usageReportSchema,
@@ -59,7 +60,8 @@ const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknow
   ...each(ceoChoiceSchema, fixtures.CEO_RUNNER_CHOICES),
   ...each(usageReportSchema, [fixtures.USAGE, fixtures.USAGE_EMPTY, fixtures.USAGE_UNSOURCED]),
   ...each(goblinContextSchema, fixtures.CONTEXTS),
-  ...each(storageReportSchema, [fixtures.STORAGE]),
+  ...each(storageReportSchema, [fixtures.STORAGE, fixtures.STORAGE_UNMEASURED]),
+  ...each(retentionPolicySchema, [fixtures.RETENTION]),
   ...each(environmentSchema, [fixtures.ENVIRONMENT_EMPTY, fixtures.ENVIRONMENT_SHARED, fixtures.ENVIRONMENT_ATLAS, fixtures.ENVIRONMENT_WAITING]),
   ...each(connectorSchema, fixtures.CONNECTORS),
   ...each(playbookSchema, fixtures.PLAYBOOKS),
@@ -119,6 +121,25 @@ test("a variable is written under its scope and a secret value stays in the body
     assert.deepEqual(variable, stored);
     await client.removeVariable({ kind: "all_projects" }, "LOG_LEVEL");
     assert.equal(calls[1].path, "/v2/environment/LOG_LEVEL/remove");
+  });
+});
+
+test("the storage limit is a retention change with its operation, then storage is read again", async () => {
+  await withResponses([{ body: fixtures.RETENTION }, { body: fixtures.STORAGE }], async (calls) => {
+    const report = await createSettingsClient("token").setStorageLimit(50_000_000_000, "operation-1");
+    assert.equal(calls[0].path, "/v2/storage/retention");
+    assert.equal(calls[0].options.method, "POST");
+    assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "operation-1", regenerable_limit_bytes: 50_000_000_000 });
+    assert.equal(calls[1].path, "/v2/storage");
+    assert.deepEqual(report, fixtures.STORAGE);
+  });
+});
+
+test("a retention reply with an action the contract does not name is refused", async () => {
+  const unknown = { ...fixtures.RETENTION, kinds: [{ ...fixtures.RETENTION.kinds[1], action: "shred" }] };
+  await withResponses([{ body: unknown }, { body: fixtures.STORAGE }], async (calls) => {
+    await assert.rejects(createSettingsClient("token").setStorageLimit(50_000_000_000, "operation-1"));
+    assert.equal(calls.length, 1);
   });
 });
 

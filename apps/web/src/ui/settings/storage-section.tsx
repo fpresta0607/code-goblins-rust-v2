@@ -26,6 +26,7 @@ export function StorageSection({ storage, failure, onSetLimit, onClear, onRetry 
     <ListGroup label="Storage">
       <Loaded state={storage} unavailable="Storage is not reported yet" onRetry={onRetry}>
         {(report) => {
+          if (report.measured_at_ms === null) return <StateLine kind="note" text="Not measured yet" />;
           const bars = storageBars(report);
           const regenerable = regenerableBytes(report);
           const lower = nextStorageLimit(report.regenerable_limit_bytes, "down");
@@ -45,7 +46,7 @@ export function StorageSection({ storage, failure, onSetLimit, onClear, onRetry 
               </AccountLine>
               <CardFoot>
                 <span className="flex-1" />
-                <TextButton disabled={regenerable === 0} onClick={onClear}>
+                <TextButton disabled={report.reclaimable_bytes === 0} onClick={onClear}>
                   Clear now
                 </TextButton>
               </CardFoot>

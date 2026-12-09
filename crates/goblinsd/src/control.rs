@@ -85,6 +85,7 @@ pub fn router(control: Control) -> Router {
         .merge(crate::api::routes())
         .merge(crate::away_api::routes())
         .merge(crate::environment_api::routes())
+        .merge(crate::usage_api::routes())
         .fallback(static_file)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024 + 4096))
         .layer(middleware::from_fn_with_state(control.clone(), guard))
@@ -717,6 +718,18 @@ impl IntoResponse for ApiError {
                 HarnessError::Session(error) => session_error_status(error),
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             }
+        } else if let Some(error) = self
+            .0
+            .downcast_ref::<goblins_core::retention::RetentionError>()
+        {
+            use goblins_core::retention::RetentionError;
+            match error {
+                RetentionError::Invalid(_) => StatusCode::BAD_REQUEST,
+                RetentionError::Conflict(_) => StatusCode::CONFLICT,
+                RetentionError::State(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        } else if self.0.is::<goblins_core::storage::StorageError>() {
+            StatusCode::INTERNAL_SERVER_ERROR
         } else {
             self.0
                 .downcast_ref::<SessionError>()

@@ -1,0 +1,17 @@
+{
+  "regenerable_limit_bytes": 20000000000,
+  "kinds": [
+    { "kind": "leftovers", "class": "regenerable", "keep_days": 1, "keep_count": 0, "action": "delete" },
+    { "kind": "agent_versions", "class": "regenerable", "keep_days": 1, "keep_count": 0, "action": "delete" },
+    { "kind": "worktrees", "class": "regenerable", "keep_days": 3, "keep_count": 0, "action": "delete" },
+    { "kind": "tasks", "class": "history", "keep_days": 14, "keep_count": 0, "action": "archive" },
+    { "kind": "chats", "class": "history", "keep_days": 14, "keep_count": 0, "action": "archive" },
+    { "kind": "turn_folders", "class": "history", "keep_days": 14, "keep_count": 0, "action": "archive" },
+    { "kind": "unlanded_work", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
+    { "kind": "branches", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
+    { "kind": "decisions", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
+    { "kind": "receipts", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
+    { "kind": "notes", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
+    { "kind": "secrets", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" }
+  ]
+}

@@ -69,7 +69,7 @@ const SESSIONS: Schema = Schema {
     ],
 };
 
-const SCHEMAS: [&Schema; 27] = [
+const SCHEMAS: [&Schema; 29] = [
     &crate::projects::SCHEMA,
     &crate::repository_index::SCHEMA,
     &crate::semantic_index::SCHEMA,
@@ -97,6 +97,8 @@ const SCHEMAS: [&Schema; 27] = [
     &crate::ceo_wake::SCHEMA,
     &crate::speech::SCHEMA,
     &crate::workflow::SCHEMA,
+    &crate::retention::SCHEMA,
+    &crate::storage::SCHEMA,
 ];
 
 pub type Result<T> = std::result::Result<T, StateError>;
@@ -386,6 +388,7 @@ mod tests {
         "rule_changes",
         "task_checks",
     ];
+    const ADDED_AFTER_THE_REGISTRY: [&str; 2] = ["owner_settings", "storage"];
     const TABLES_MIGRATE_CREATES_FOR_VERSIONS: usize = 1;
 
     fn every_schema() -> impl Iterator<Item = &'static Schema> {
@@ -537,7 +540,10 @@ mod tests {
         made_the_old_way
             .pragma_update(None, "user_version", SESSIONS.migrations.len() as i64)
             .unwrap();
-        for schema in SCHEMAS {
+        for schema in SCHEMAS
+            .into_iter()
+            .filter(|schema| !ADDED_AFTER_THE_REGISTRY.contains(&schema.module))
+        {
             made_the_old_way
                 .execute_batch(schema.migrations[0])
                 .unwrap();
@@ -562,11 +568,17 @@ mod tests {
             )
             .unwrap();
         let made = row_counts(&made_the_old_way);
+        let made_before = |counts: BTreeMap<String, i64>| -> BTreeMap<String, i64> {
+            counts
+                .into_iter()
+                .filter(|(table, _)| made.contains_key(table))
+                .collect()
+        };
 
         drop(StateStore::open(&path).unwrap());
-        let adopted = row_counts(&made_the_old_way);
+        let adopted = made_before(row_counts(&made_the_old_way));
         drop(StateStore::open(&path).unwrap());
-        let reopened = row_counts(&made_the_old_way);
+        let reopened = made_before(row_counts(&made_the_old_way));
 
         for schema in every_schema() {
             assert_eq!(

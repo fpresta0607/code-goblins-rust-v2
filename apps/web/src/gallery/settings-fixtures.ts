@@ -14,6 +14,7 @@ import type {
   ProjectRef,
   ProviderKey,
   RegistryAgent,
+  RetentionPolicy,
   StorageReport,
   UpdatesReport,
   UsageReport,
@@ -305,15 +306,50 @@ export const CONTEXTS: readonly GoblinContext[] = [
 
 export const STORAGE: StorageReport = {
   kinds: [
-    { kind: "worktrees", bytes: 8_100_000_000, is_regenerable: false },
-    { kind: "build_caches", bytes: 6_400_000_000, is_regenerable: true },
-    { kind: "package_stores", bytes: 3_900_000_000, is_regenerable: true },
-    { kind: "agents", bytes: 1_200_000_000, is_regenerable: false },
-    { kind: "logs", bytes: 310_000_000, is_regenerable: true },
-    { kind: "history", bytes: 2_200_000_000, is_regenerable: false },
+    { kind: "worktrees", bytes: 8_100_000_000, regenerable_bytes: 0 },
+    { kind: "build_caches", bytes: 6_400_000_000, regenerable_bytes: 6_400_000_000 },
+    { kind: "package_stores", bytes: 3_900_000_000, regenerable_bytes: 3_900_000_000 },
+    { kind: "agents", bytes: 1_200_000_000, regenerable_bytes: 400_000_000 },
+    { kind: "logs", bytes: 310_000_000, regenerable_bytes: 0 },
+    { kind: "history", bytes: 2_200_000_000, regenerable_bytes: 0 },
+    { kind: "temporary", bytes: 40_000_000, regenerable_bytes: 40_000_000 },
   ],
   regenerable_limit_bytes: 20_000_000_000,
   measured_at_ms: FIXTURE_NOW,
+  reclaimable_bytes: 440_000_000,
+  disk: { free_bytes: 182_000_000_000, floor_bytes: 1_073_741_824, level: "ok" },
+  projects: [
+    { project_id: "atlas", bytes: 11_300_000_000 },
+    { project_id: "shop-api", bytes: 7_100_000_000 },
+  ],
+  trend: [
+    { at_ms: FIXTURE_NOW - 86_400_000, bytes: 21_700_000_000 },
+    { at_ms: FIXTURE_NOW, bytes: 22_150_000_000 },
+  ],
+  held: [{ what: "agents/codex/0.9.1", why: "a turn that has not finished runs it" }],
+};
+
+export const STORAGE_UNMEASURED: StorageReport = {
+  kinds: [],
+  regenerable_limit_bytes: 20_000_000_000,
+  measured_at_ms: null,
+  reclaimable_bytes: 0,
+  disk: { free_bytes: null, floor_bytes: 1_073_741_824, level: "unknown" },
+  projects: [],
+  trend: [],
+  held: [],
+};
+
+const WORKTREE_RETENTION = { kind: "worktrees", class: "regenerable", keep_days: 3, keep_count: 0, action: "delete" } as const;
+const SECRET_RETENTION = { kind: "secrets", class: "protected", keep_days: null, keep_count: null, action: "keep" } as const;
+
+export const RETENTION: RetentionPolicy = {
+  regenerable_limit_bytes: 50_000_000_000,
+  seed_regenerable_limit_bytes: 20_000_000_000,
+  kinds: [
+    { ...WORKTREE_RETENTION, keep_days: 7, seed: WORKTREE_RETENTION },
+    { ...SECRET_RETENTION, seed: SECRET_RETENTION },
+  ],
 };
 
 export const PROJECTS: readonly ProjectRef[] = [

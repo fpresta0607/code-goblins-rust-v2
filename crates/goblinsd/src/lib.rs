@@ -4,6 +4,7 @@ pub mod api;
 pub mod application;
 pub mod away_api;
 pub mod environment_api;
+pub mod usage_api;
 
 pub mod acp_registry;
 pub mod setup;

@@ -65,6 +65,8 @@ pub struct Application {
     pub orchestration: Arc<goblins_core::orchestration::Orchestration>,
     pub tasks: Arc<TaskService>,
     pub speech: goblins_core::speech::SpeechService,
+    pub retention: goblins_core::retention::Retention,
+    pub storage: goblins_core::storage::Storage,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
@@ -387,6 +389,10 @@ impl Application {
         let speech =
             goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir)
                 .await?;
+        let retention = goblins_core::retention::Retention::new(sessions.store.clone());
+        let storage =
+            goblins_core::storage::Storage::open(sessions.store.clone(), &sessions.state_dir)
+                .await?;
         Ok(Arc::new(Self {
             projects,
             portfolio,
@@ -408,6 +414,8 @@ impl Application {
             orchestration,
             tasks,
             speech,
+            retention,
+            storage,
             executable,
             dispatch_policy_path,
             decision_model,
@@ -530,6 +538,13 @@ impl Application {
                     Ok(ceo) => self.ceo_wake.tick(&self.chats, ceo.as_ref()).await,
                     Err(error) => Err(error.into()),
                 },
+            ),
+            (
+                "storage",
+                self.storage
+                    .tick(goblins_core::state::now_ms())
+                    .await
+                    .map_err(anyhow::Error::from),
             ),
         ];
         let failures = steps

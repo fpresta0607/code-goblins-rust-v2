@@ -120,7 +120,7 @@ export function useSettings(client: SettingsClient): LiveSettings {
         await client.removeVariable(view.scope, name);
         reloads.environment();
       }),
-    onSetStorageLimit: (bytes) => press("storage", `limit:${bytes}`, async () => storage.replace(await client.setStorageLimit(bytes))),
+    onSetStorageLimit: (bytes) => press("storage", `limit:${bytes}`, async (operationId) => storage.replace(await client.setStorageLimit(bytes, operationId))),
     onClearStorage: () => press("storage", "clear", async (operationId) => storage.replace(await client.clearStorage(operationId))),
   };
 

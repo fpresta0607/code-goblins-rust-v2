@@ -12,6 +12,8 @@ const KIND_LABELS: Readonly<Record<StorageKind, string>> = {
   agents: "Agents",
   logs: "Logs",
   history: "History",
+  temporary: "Temporary files",
+  other: "Other",
 };
 
 /** The limits the owner steps through for data that can be rebuilt. */
@@ -25,9 +27,9 @@ export function storageBars(report: StorageReport): StorageBar[] {
   return report.kinds.map((entry) => ({ kind: entry.kind, label: KIND_LABELS[entry.kind], value: formatSize(entry.bytes), ratio: total > 0 ? entry.bytes / total : 0 }));
 }
 
-/** What clearing would free. Work that has not landed is never part of it. */
+/** What could be rebuilt. Work that has not landed is never part of it. */
 export function regenerableBytes(report: StorageReport): number {
-  return report.kinds.filter((entry) => entry.is_regenerable).reduce((sum, entry) => sum + entry.bytes, 0);
+  return report.kinds.reduce((sum, entry) => sum + entry.regenerable_bytes, 0);
 }
 
 /** The next limit up or down, or null at either end. */

@@ -15,6 +15,7 @@ test("storageBars names each kind with its size", () => {
       ["Agents", "1.2 GB"],
       ["Logs", "310 MB"],
       ["History", "2.2 GB"],
+      ["Temporary files", "40 MB"],
     ],
   );
 });
@@ -27,12 +28,12 @@ test("storageBars sizes each bar as its share of everything held", () => {
 
 test("storageBars draws empty bars when nothing is held", () => {
   const empty = { ...STORAGE, kinds: STORAGE.kinds.map((entry) => ({ ...entry, bytes: 0 })) };
-  assert.deepEqual(storageBars(empty).map((bar) => bar.ratio), [0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(storageBars(empty).map((bar) => bar.ratio), [0, 0, 0, 0, 0, 0, 0]);
 });
 
 test("regenerableBytes counts only what can be rebuilt, never worktrees", () => {
-  assert.equal(regenerableBytes(STORAGE), 10_610_000_000);
-  assert.equal(regenerableBytes({ ...STORAGE, kinds: STORAGE.kinds.filter((entry) => !entry.is_regenerable) }), 0);
+  assert.equal(regenerableBytes(STORAGE), 10_740_000_000);
+  assert.equal(regenerableBytes({ ...STORAGE, kinds: STORAGE.kinds.filter((entry) => entry.kind === "worktrees") }), 0);
 });
 
 const STEPS: readonly { from: number; direction: "up" | "down"; to: number | null }[] = [

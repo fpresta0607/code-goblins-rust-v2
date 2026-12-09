@@ -239,20 +239,46 @@ export const goblinContextSchema = z.object({
 });
 export type GoblinContext = z.infer<typeof goblinContextSchema>;
 
-/* What Goblins holds on disk. Proposed. Work that has not landed is never regenerable. */
+/* What Goblins holds on disk. Exists. Work that has not landed is never regenerable. */
+
+const bytes = z.number().int().min(0);
 
 export const storageReportSchema = z.object({
   kinds: z.array(
     z.object({
-      kind: z.enum(["worktrees", "build_caches", "package_stores", "agents", "logs", "history"]),
-      bytes: z.number().int().min(0),
-      is_regenerable: z.boolean(),
+      kind: z.enum(["worktrees", "build_caches", "package_stores", "agents", "logs", "history", "temporary", "other"]),
+      bytes,
+      regenerable_bytes: bytes,
     }),
   ),
   regenerable_limit_bytes: z.number().int().positive(),
-  measured_at_ms: timestamp,
+  measured_at_ms: timestamp.nullable(),
+  reclaimable_bytes: bytes,
+  disk: z.object({
+    free_bytes: bytes.nullable(),
+    floor_bytes: bytes,
+    level: z.enum(["ok", "hold", "unknown"]),
+  }),
+  projects: z.array(z.object({ project_id: id, bytes })),
+  trend: z.array(z.object({ at_ms: timestamp, bytes })),
+  held: z.array(z.object({ what: z.string().min(1), why: z.string().min(1) })),
 });
 export type StorageReport = z.infer<typeof storageReportSchema>;
+
+const retentionKindSchema = z.object({
+  kind: id,
+  class: z.enum(["regenerable", "history", "protected"]),
+  keep_days: z.number().int().positive().nullable(),
+  keep_count: z.number().int().min(0).nullable(),
+  action: z.enum(["delete", "archive", "keep"]),
+});
+
+export const retentionPolicySchema = z.object({
+  regenerable_limit_bytes: z.number().int().positive(),
+  seed_regenerable_limit_bytes: z.number().int().positive(),
+  kinds: z.array(retentionKindSchema.extend({ seed: retentionKindSchema })),
+});
+export type RetentionPolicy = z.infer<typeof retentionPolicySchema>;
 
 /* Environment variables. Proposed. A scope returns only its own variables;
    the screen lays a project's over the ones for all projects.
@@ -567,10 +593,13 @@ export function createSettingsClient(token: string) {
     compactContext: async (chatId: string, operation_id: string) =>
       (await write(z.object({ context: goblinContextSchema }), `/chats/${segment(chatId)}/compact`, { operation_id })).context,
 
-    /** Proposed. GET /v2/storage */
+    /** Exists. GET /v2/storage */
     storage: (signal?: AbortSignal) => read(storageReportSchema, "/storage", signal),
-    /** Proposed. POST /v2/storage/limit {regenerable_limit_bytes} */
-    setStorageLimit: (regenerable_limit_bytes: number) => write(storageReportSchema, "/storage/limit", { regenerable_limit_bytes }),
+    /** Exists. POST /v2/storage/retention {operation_id, regenerable_limit_bytes}, then GET /v2/storage */
+    setStorageLimit: async (regenerable_limit_bytes: number, operation_id: string) => {
+      await write(retentionPolicySchema, "/storage/retention", { operation_id, regenerable_limit_bytes });
+      return read(storageReportSchema, "/storage");
+    },
     /** Proposed. POST /v2/storage/clear {operation_id}. Clears regenerable data only. */
     clearStorage: (operation_id: string) => write(storageReportSchema, "/storage/clear", { operation_id }),
 
