@@ -490,6 +490,42 @@ async fn managed_worktrees_support_detached_heads_and_never_force_remove_dirty_w
 }
 
 #[tokio::test]
+async fn cleanup_keeps_untracked_work_in_a_repository_that_hides_it_from_status() {
+    let f = Fixture::new().await;
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.name", "Fixture"],
+        &["config", "user.email", "fixture@example.invalid"],
+        &["config", "status.showUntrackedFiles", "no"],
+        &["commit", "--allow-empty", "-qm", "base"],
+    ] {
+        let done = Command::new("git")
+            .arg("-C")
+            .arg(&f.project)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(done.success(), "{args:?}");
+    }
+    let worktree = f
+        .projects
+        .create_worktree("project", "task", "HEAD")
+        .await
+        .unwrap();
+    let draft = worktree.path.join("draft.txt");
+    fs::write(&draft, "never committed\n").unwrap();
+
+    let cleanup = f
+        .projects
+        .remove_worktree("project", "task", None)
+        .await
+        .unwrap();
+
+    assert_eq!(cleanup.state, "cleanup_pending");
+    assert_eq!(fs::read_to_string(&draft).unwrap(), "never committed\n");
+}
+
+#[tokio::test]
 async fn cleanup_preserves_clean_detached_commits_until_the_source_contains_them() {
     let fixture = Fixture::new().await;
     let git = |cwd: &std::path::Path, args: &[&str]| {
