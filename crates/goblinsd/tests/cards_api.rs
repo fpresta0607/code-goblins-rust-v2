@@ -890,6 +890,77 @@ async fn one_conversation_holds_only_a_few_of_the_key_cards() {
 }
 
 #[tokio::test]
+async fn saving_a_project_secret_keeps_it_for_every_agent_that_had_it() {
+    let f = Fixture::new().await;
+    let program = f.root.path().join("state/agents/claude-code/1.0.0/claude");
+    let stored = json!({"spec":{"executable":program,"cwd":f.root.path().join("worktree"),"options":{"sandbox":{"mode":"project_write"}}}});
+    f.database()
+        .execute(
+            "UPDATE harness_chats SET stored=?1 WHERE id='goblin-chat'",
+            [stored.to_string()],
+        )
+        .unwrap();
+    for (path, agents) in [
+        ("/v2/projects/project/environment/FOR_EVERY_AGENT", json!([])),
+        ("/v2/environment/SHARED_WITH_ANOTHER", json!(["codex"])),
+    ] {
+        let (status, saved) = f
+            .call(
+                "POST",
+                path,
+                Some(json!({"is_secret":false,"value":"plain","agent_ids":agents})),
+            )
+            .await;
+        assert!(status.is_success(), "{saved}");
+    }
+    let scope = f.scope("goblin-chat", false);
+    f.application.bridge.prepare(scope.clone()).await.unwrap();
+    for name in ["FOR_EVERY_AGENT", "SHARED_WITH_ANOTHER", "NOT_SAVED_YET"] {
+        let arguments = json!({"id":name,"variable":name,"why":"Charge a test card"});
+        let call = AgentToolCall {
+            name: "goblins_ask_for_key".into(),
+            arguments: arguments.as_object().unwrap().clone(),
+        };
+        f.application.bridge.call(&scope, call).await.unwrap();
+    }
+
+    let mut cards: Vec<(String, Value, String)> = f
+        .cards()
+        .await
+        .iter()
+        .map(|card| {
+            (
+                card["need"]["variable"].as_str().unwrap().to_owned(),
+                card["need"]["agent_ids"].clone(),
+                card["receives"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    cards.sort_by(|one, other| one.0.cmp(&other.0));
+
+    assert_eq!(
+        cards,
+        [
+            (
+                "FOR_EVERY_AGENT".into(),
+                json!([]),
+                "Every conversation in Project receives it, in place of the value saved for this project".into()
+            ),
+            (
+                "NOT_SAVED_YET".into(),
+                json!(["claude-code"]),
+                "Every claude-code conversation in Project receives it".into()
+            ),
+            (
+                "SHARED_WITH_ANOTHER".into(),
+                json!(["claude-code", "codex"]),
+                "Every claude-code and codex conversation in Project receives it, in place of the value all projects share".into()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_list_stays_within_what_the_app_reads_however_many_conversations_ask() {
     let f = Fixture::new().await;
     let worktree = f.root.path().join("worktree");

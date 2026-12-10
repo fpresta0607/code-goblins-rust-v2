@@ -380,25 +380,38 @@ impl KeyRequests {
                 }
                 KeyNeed::ProjectSecret { variable, agent_id } => {
                     let (own, shared) = Self::stored(environment, &key.project_id, &variable).await;
-                    let mut agent_ids: BTreeSet<String> = own
-                        .iter()
-                        .flat_map(|stored| stored.agent_ids.clone())
-                        .collect();
-                    let is_saved = own.or(shared).is_some_and(|stored| {
+                    let replaced = match (&own, &shared) {
+                        (Some(_), _) => ", in place of the value saved for this project",
+                        (None, Some(_)) => ", in place of the value all projects share",
+                        (None, None) => "",
+                    };
+                    let held = own.or(shared);
+                    let is_saved = held.as_ref().is_some_and(|stored| {
                         stored.is_secret() && stored.reaches(Some(&agent_id))
                     });
-                    agent_ids.insert(agent_id);
-                    let agent_ids: Vec<String> = agent_ids.into_iter().collect();
+                    // No agent named means every agent, and saving keeps it so.
+                    let agent_ids: Vec<String> = match held {
+                        Some(stored) if stored.agent_ids.is_empty() => Vec::new(),
+                        held => held
+                            .into_iter()
+                            .flat_map(|stored| stored.agent_ids)
+                            .chain([agent_id])
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect(),
+                    };
                     let project = self
                         .projects
                         .get(&key.project_id)
                         .await
                         .map(|project| project.name)
                         .unwrap_or_else(|_| key.project_id.clone());
-                    let receives = format!(
-                        "Every {} conversation in {project} receives it",
-                        agent_ids.join(" and ")
-                    );
+                    let who = if agent_ids.is_empty() {
+                        "Every conversation".to_owned()
+                    } else {
+                        format!("Every {} conversation", agent_ids.join(" and "))
+                    };
+                    let receives = format!("{who} in {project} receives it{replaced}");
                     (
                         is_saved,
                         KeyNeedView::ProjectSecret {

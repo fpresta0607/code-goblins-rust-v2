@@ -205,12 +205,12 @@ const KEY: KeyCard = {
 
 test("a key card is read for a provider key and for a project secret", () => {
   const secret: KeyCard = { ...KEY, id: "key-payments", need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: ["claude-code"] } };
-  assert.deepEqual(readCards({ cards: [KEY, secret] }), [KEY, secret]);
+  const shared: KeyCard = { ...KEY, id: "key-shared", need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: [] } };
+  assert.deepEqual(readCards({ cards: [KEY, secret, shared] }), [KEY, secret, shared]);
 });
 
 const KEY_REFUSED: readonly (readonly [string, unknown])[] = [
   ["no line saying who receives it", { ...KEY, receives: undefined }],
-  ["a secret saved for every agent", { ...KEY, need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: [] } }],
   ["a value", { ...KEY, value: "typed by the goblin" }],
   ["a value inside what it needs", { ...KEY, need: { ...KEY.need, value: "typed by the goblin" } }],
   ["a variable name with a space", { ...KEY, need: { kind: "project_secret", variable: "MY KEY" } }],

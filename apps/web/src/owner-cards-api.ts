@@ -101,7 +101,7 @@ export type SignInCard = z.infer<typeof signInCardSchema>;
 
 const keyNeedSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("provider_key"), provider: id, provider_name: shown(MAX_AGENT_NAME_BYTES) }).strict(),
-  z.object({ kind: z.literal("project_secret"), variable: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), agent_ids: z.array(id).min(1) }).strict(),
+  z.object({ kind: z.literal("project_secret"), variable: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), agent_ids: z.array(id) }).strict(),
 ]);
 export type KeyNeed = z.infer<typeof keyNeedSchema>;
 

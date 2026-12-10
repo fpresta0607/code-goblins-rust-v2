@@ -54,7 +54,7 @@ This describes the implemented standalone workspace, not every possible feature 
   A sign-in that stops being accepted marks the account signed out and raises the same card with the cause `expired` and the reason the agent gave, cleaned of hidden and direction characters and clipped to one line.
 - Key cards: the CEO or a goblin asks through the bridge tool `goblins_ask_for_key` for a provider key from the provider catalog or a project secret by its variable name, with why; a goblin asks only for its own project.
   A well-known credential name, listed in `crates/goblins-core/catalog/credential-names.json` for cloud, Git host, package registry, SSH and similar variables, is refused.
-  A project secret is saved for the asking conversation's agent, so every conversation of that agent in the project receives it and no other agent does; a conversation that runs no installed agent cannot ask for one.
+  A project secret is saved for the asking conversation's agent together with every agent that already receives that variable, stays for every agent when it was, and the card says which saved value it replaces; a conversation that runs no installed agent cannot ask for one.
   The card on `GET /v2/cards` names what needs the key and why, and its masked field sends the value straight to `POST /v2/keys/{provider}` or `POST /v2/projects/{id}/environment/{name}` as a secret.
   The card also says who receives the value.
   The value never enters a card, a tool reply or the engine's log, but it does reach agents: once saved it is an environment variable of the conversations the card names, which can read it, print it into their chat or send it on.
