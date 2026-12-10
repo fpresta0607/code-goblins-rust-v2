@@ -16,7 +16,7 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,7 +35,7 @@ jobs:
       - name: Keyring and sandbox test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin bubblewrap
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin bubblewrap xvfb passt
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-user --unshare-pid --ro-bind / / /bin/true
       - name: Locked source checks

@@ -82,6 +82,7 @@ fn spec() -> PlanSpec {
         not_before_ms: None,
         deadline_ms: None,
         repeat: None,
+        questions: Vec::new(),
         nodes: vec![
             node("first", "alpha", 100, &[]),
             node("second", "beta", 50, &[]),
@@ -430,7 +431,12 @@ async fn approving_a_proposal_submits_exactly_the_stored_plan() {
     let queue = proposed(&dir).await;
 
     let outcome = queue
-        .resolve("proposal".into(), ProposalDecision::Approve)
+        .resolve(
+            "proposal".into(),
+            ProposalDecision::Approve,
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
 
@@ -460,7 +466,12 @@ async fn declining_a_proposal_records_the_note_and_submits_nothing() {
     let queue = proposed(&dir).await;
 
     let outcome = queue
-        .resolve("proposal".into(), decline(Some("Too broad for one plan")))
+        .resolve(
+            "proposal".into(),
+            decline(Some("Too broad for one plan")),
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
 
@@ -485,7 +496,15 @@ async fn resolving_an_unknown_proposal_is_rejected() {
     let queue = proposed(&dir).await;
 
     for decision in [ProposalDecision::Approve, decline(None)] {
-        let error = queue.resolve("missing".into(), decision).await.unwrap_err();
+        let error = queue
+            .resolve(
+                "missing".into(),
+                decision,
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
+            .await
+            .unwrap_err();
 
         assert!(error.to_string().contains("unknown portfolio proposal"));
     }
@@ -502,11 +521,24 @@ async fn repeating_an_identical_resolution_returns_the_recorded_outcome() {
         let dir = tempfile::tempdir().unwrap();
         let queue = proposed(&dir).await;
         let first = queue
-            .resolve("proposal".into(), decision.clone())
+            .resolve(
+                "proposal".into(),
+                decision.clone(),
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
             .await
             .unwrap();
 
-        let repeated = queue.resolve("proposal".into(), decision).await.unwrap();
+        let repeated = queue
+            .resolve(
+                "proposal".into(),
+                decision,
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
+            .await
+            .unwrap();
 
         assert_eq!(repeated.proposal, first.proposal);
         assert_eq!(
@@ -532,10 +564,26 @@ async fn a_resolved_proposal_cannot_be_resolved_another_way() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let queue = proposed(&dir).await;
-        let recorded = queue.resolve("proposal".into(), first).await.unwrap();
+        let recorded = queue
+            .resolve(
+                "proposal".into(),
+                first,
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
+            .await
+            .unwrap();
         let plans_before = queue.list().await.unwrap().len();
 
-        let error = queue.resolve("proposal".into(), second).await.unwrap_err();
+        let error = queue
+            .resolve(
+                "proposal".into(),
+                second,
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
+            .await
+            .unwrap_err();
 
         assert!(error.to_string().contains(expected), "{error}");
         assert_eq!(
@@ -557,11 +605,21 @@ async fn proposal_listing_shows_the_resolution_state_across_restart() {
         queue.propose(id.into(), "ceo".into(), plan).await.unwrap();
     }
     queue
-        .resolve("accepted".into(), ProposalDecision::Approve)
+        .resolve(
+            "accepted".into(),
+            ProposalDecision::Approve,
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     queue
-        .resolve("refused".into(), decline(Some("Not now")))
+        .resolve(
+            "refused".into(),
+            decline(Some("Not now")),
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     drop(queue);
@@ -607,11 +665,21 @@ async fn approval_applies_submit_validation_and_leaves_a_refused_proposal_pendin
     clock.0.store(2_000, Ordering::SeqCst);
 
     let expired = queue
-        .resolve("expiring".into(), ProposalDecision::Approve)
+        .resolve(
+            "expiring".into(),
+            ProposalDecision::Approve,
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap_err();
     let conflicting = queue
-        .resolve("taken".into(), ProposalDecision::Approve)
+        .resolve(
+            "taken".into(),
+            ProposalDecision::Approve,
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap_err();
 
@@ -634,7 +702,12 @@ async fn a_decline_note_must_be_short_nonblank_text() {
 
     for note in ["", "   ", "nul\0byte", oversized.as_str()] {
         let error = queue
-            .resolve("proposal".into(), decline(Some(note)))
+            .resolve(
+                "proposal".into(),
+                decline(Some(note)),
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
             .await
             .unwrap_err();
 
@@ -673,7 +746,12 @@ async fn answered_proposals_do_not_count_against_the_proposal_limit() {
     let over_the_limit = propose(64).await;
     for number in 0..64 {
         queue
-            .resolve(format!("proposal-{number}"), decline(None))
+            .resolve(
+                format!("proposal-{number}"),
+                decline(None),
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
             .await
             .unwrap();
     }
@@ -713,7 +791,15 @@ async fn the_proposal_listing_keeps_every_pending_proposal_and_the_latest_answer
             .propose(id.clone(), "ceo".into(), single_node_plan(&id))
             .await
             .unwrap();
-        queue.resolve(id, decline(None)).await.unwrap();
+        queue
+            .resolve(
+                id,
+                decline(None),
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
+            .await
+            .unwrap();
     }
     for number in 0..3 {
         let id = format!("pending-{number}");
@@ -824,6 +910,7 @@ fn follow_up_plan() -> PlanSpec {
         not_before_ms: None,
         deadline_ms: None,
         repeat: None,
+        questions: Vec::new(),
         nodes: vec![NodeSpec {
             id: "more".into(),
             priority: 0,
@@ -1048,4 +1135,50 @@ async fn a_follow_up_node_must_be_a_bare_instruction_that_does_not_repeat() {
         assert!(error.to_string().contains("a follow-up names"), "{error}");
     }
     assert!(queue.list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_proposal_records_which_client_decided_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = proposed(&dir).await;
+    let phone = goblins_core::decided_by::Client::Phone {
+        device_id: "phone-1".into(),
+    };
+
+    let first = queue
+        .resolve(
+            "proposal".into(),
+            ProposalDecision::Approve,
+            None,
+            phone.clone(),
+        )
+        .await
+        .unwrap();
+    let repeated = queue
+        .resolve(
+            "proposal".into(),
+            ProposalDecision::Approve,
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
+        .await
+        .unwrap();
+    let refused = queue
+        .resolve(
+            "proposal".into(),
+            decline(None),
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
+        .await;
+    let listed = queue.proposals().await.unwrap();
+
+    assert_eq!(first.proposal.decided_by, Some(phone.clone()));
+    assert_eq!(repeated.proposal.decided_by, Some(phone.clone()));
+    assert!(refused.is_err());
+    assert_eq!(listed[0].decided_by, Some(phone));
+    assert_eq!(
+        serde_json::to_value(&listed[0]).unwrap()["decided_by"],
+        serde_json::json!({"client": "phone", "device_id": "phone-1"})
+    );
 }

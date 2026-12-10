@@ -52,7 +52,7 @@ if mode.startswith('agent-'):
     # An installed agent as a probe or a sign-in sees it: it answers what it is
     # asked until its input closes, and it is never sent a prompt.
     import os
-    state = Path(os.environ.get('FAKE_AGENT_STATE', '.'))
+    state = Path(os.path.expanduser(os.environ.get('FAKE_AGENT_STATE', '.')))
     state.mkdir(parents=True, exist_ok=True)
     def note(name, value):
         with (state / name).open('a') as log:
@@ -104,6 +104,9 @@ if mode.startswith('agent-'):
                 except OSError as error:
                     refused[name] = error.errno
             (state / 'terminal-probe.json').write_text(json.dumps(refused))
+        import subprocess
+        for link in json.loads(os.environ.get('FAKE_OPEN_LINKS', '[]')):
+            subprocess.run(['xdg-open', link + '/' + Path(os.environ['HOME']).name])
         (state / 'signed-in').write_text('terminal')
         sys.exit(0)
     if mode == 'agent-crash':
@@ -158,8 +161,10 @@ if mode.startswith('agent-'):
             if mode.startswith('agent-auth') and not (state / 'signed-in').exists():
                 words = state / 'refusal-words'
                 fail(request, -32000, 'Authentication required', words.read_text() if words.exists() else 'Run the fixture login first')
-            elif mode == 'agent-key' and not key.startswith('or-good'):
+            elif mode == 'agent-key' and not key.startswith('or-good') and not (state / 'signed-in').exists():
                 fail(request, -32000, 'Authentication required', 'the key ' + (key or 'none') + ' was refused')
+            elif (state / 'session-limit').exists():
+                fail(request, -32603, 'Internal error', (state / 'session-limit').read_text())
             elif (state / ('refuse-session-' + sys.argv[0].split('/')[-4])).exists():
                 fail(request, -32603, 'Internal error', 'the session service is unavailable')
             else:
@@ -277,6 +282,9 @@ if mode == 'usage':
         send(method='session/update', params={'sessionId': 'saved-acp', 'update': {
             'sessionUpdate': 'usage_update', 'used': used, 'size': 200000,
             'cost': {'amount': count / 4, 'currency': 'USD'}}})
+    for status in {2: ['in_progress', 'completed'], 3: ['in_progress', 'failed']}.get(count, []):
+        send(method='session/update', params={'sessionId': 'saved-acp', 'update': {
+            'sessionUpdate': 'compaction_update', 'compactionId': 'c' + str(count), 'status': status}})
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
 

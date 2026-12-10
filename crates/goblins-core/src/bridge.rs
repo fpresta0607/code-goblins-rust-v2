@@ -1,12 +1,14 @@
 //! A per-chat MCP bridge. Its capability grants one project's tools, never the
 //! controller API. The descriptor is the only state a sandbox needs to mount.
 
+mod context_tools;
+
 use crate::{
     away::{Away, DecisionRequest, HoldRequest, ProposalRouting, Requester, RoutedKind},
     controller::{private_dir, write_json},
     mcp::{McpCallRequest, McpService},
     portfolio_queue::ProposalStatus,
-    projects::{ProjectService, WriteContext, validate_id},
+    projects::{ProjectService, validate_id},
     state::{Schema, StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
     tasks::{FollowUpRoute, NotRoutedReason, TaskService, WorktreeOwner},
@@ -49,7 +51,7 @@ pub struct BridgeScope {
     pub server_ids: BTreeSet<String>,
     #[serde(default)]
     pub browser_ids: BTreeSet<String>,
-    /// Reviewers can read context but cannot change it or invoke external tools.
+    /// Reviewers cannot change context or invoke external tools, but can look at and act on their quest's own screen.
     #[serde(default)]
     pub read_only: bool,
 }
@@ -89,7 +91,10 @@ pub struct BridgeService {
     shows: crate::shows::ShowsService,
     run_requests: crate::owner_cards::RunRequests,
     key_requests: crate::owner_cards::KeyRequests,
+    pictures: crate::pictures::PictureStore,
+    computer: std::sync::OnceLock<Arc<crate::computer::ComputerService>>,
     orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
+    decision_model: std::sync::OnceLock<Arc<crate::decision_model::DecisionService>>,
     tasks: std::sync::Mutex<std::sync::Weak<TaskService>>,
     root: PathBuf,
     origin: String,
@@ -123,6 +128,7 @@ impl BridgeService {
         let shows = crate::shows::ShowsService::new(store.clone(), projects.clone());
         let run_requests = crate::owner_cards::RunRequests::new(store.clone(), projects.clone());
         let key_requests = crate::owner_cards::KeyRequests::new(store.clone(), projects.clone());
+        let pictures = crate::pictures::PictureStore::new(store.clone(), state_dir);
         let service = Arc::new(Self {
             questions,
             task_messages,
@@ -131,7 +137,10 @@ impl BridgeService {
             shows,
             run_requests,
             key_requests,
+            pictures,
+            computer: std::sync::OnceLock::new(),
             orchestration: std::sync::OnceLock::new(),
+            decision_model: std::sync::OnceLock::new(),
             tasks: std::sync::Mutex::new(std::sync::Weak::new()),
             store,
             projects,
@@ -148,6 +157,17 @@ impl BridgeService {
         Ok(service)
     }
 
+    pub fn attach_decision_model(
+        &self,
+        decision_model: Arc<crate::decision_model::DecisionService>,
+    ) -> Result<()> {
+        ensure!(
+            self.decision_model.set(decision_model).is_ok(),
+            "the decision model is already attached"
+        );
+        Ok(())
+    }
+
     pub fn attach_orchestration(
         &self,
         orchestration: Arc<crate::orchestration::Orchestration>,
@@ -157,6 +177,22 @@ impl BridgeService {
             "orchestration already attached"
         );
         Ok(())
+    }
+
+    pub fn attach_computer(&self, computer: Arc<crate::computer::ComputerService>) -> Result<()> {
+        ensure!(
+            self.computer.set(computer).is_ok(),
+            "computer use already attached"
+        );
+        Ok(())
+    }
+
+    async fn computer_allowed(&self, scope: &BridgeScope) -> Result<bool> {
+        let Some(computer) = self.computer.get() else {
+            return Ok(false);
+        };
+        Ok(self.stage_owner(scope).await?.is_some()
+            && computer.takes_tool_pictures(&scope.chat_id).await?)
     }
 
     pub(crate) fn attach_tasks(&self, tasks: std::sync::Weak<TaskService>) -> Result<()> {
@@ -423,7 +459,11 @@ impl BridgeService {
         let id = scoped_question_id(&scope.chat_id, request_id)?;
         let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
         let mut routes = Vec::new();
-        if !queue.has_proposal(id.clone()).await? {
+        if queue
+            .proposal_status(id.clone())
+            .await?
+            .is_none_or(|status| status == ProposalStatus::Revising)
+        {
             for node in &plan.nodes {
                 let Some(held) = &node.follows else { continue };
                 let project_id = node.task["project_id"]
@@ -451,7 +491,7 @@ impl BridgeService {
         }
         let proposal = queue.propose(id, scope.chat_id.clone(), plan).await?;
         Ok(match proposal.status {
-            ProposalStatus::Pending => {
+            ProposalStatus::Pending | ProposalStatus::Revising => {
                 let status = match self.away.proposal_routing(proposal.id.clone()).await? {
                     ProposalRouting::DecideWhileAway => "decide_while_away",
                     ProposalRouting::HeldWhileUnreadable => "held_until_away_is_reset",
@@ -553,6 +593,7 @@ impl BridgeService {
                     not_before_ms: None,
                     deadline_ms: None,
                     repeat: None,
+                    questions: Vec::new(),
                 };
                 self.propose_plan(scope, &a.id, plan).await
             }
@@ -958,43 +999,8 @@ impl BridgeService {
                         .await?,
                 )?)
             }
-            "goblins_context_search" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    query: String,
-                }
-                let a: Args = serde_json::from_value(args)?;
-                let (project, _) = self.notes_project(scope).await?;
-                Ok(json!({"entries":self.projects.search_context(Some(&project), &a.query).await?}))
-            }
-            "goblins_repository_search" => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    query: String,
-                }
-                let a: Args = serde_json::from_value(args)?;
-                Ok(serde_json::to_value(
-                    self.projects
-                        .hybrid_repository_search(&scope.project_id, &a.query)
-                        .await?,
-                )?)
-            }
-            "goblins_context_list" => {
-                empty(args)?;
-                let (project, _) = self.notes_project(scope).await?;
-                Ok(json!({"entries":self.projects.context(&project).await?}))
-            }
-            "goblins_context_write" => {
-                ensure!(!scope.read_only, "review context is read-only");
-                let a: WriteContext = serde_json::from_value(args)?;
-                let (project, is_stage) = self.notes_project(scope).await?;
-                ensure!(
-                    !is_stage || a.id.starts_with("agent-"),
-                    "a task stage saves project notes under an ID that begins with agent-"
-                );
-                Ok(json!({"entry":self.projects.put_context(&project,a).await?}))
+            name if context_tools::CONTEXT_TOOLS.contains(&name) => {
+                self.context_tool(scope, name, args).await
             }
             "goblins_files" => {
                 #[derive(Deserialize)]
@@ -1053,20 +1059,22 @@ impl BridgeService {
                     !scope.read_only && scope.server_ids.contains(&a.server_id),
                     "server is outside this chat's tool scope"
                 );
-                Ok(serde_json::to_value(
-                    self.mcp
-                        .call(
-                            &a.server_id,
-                            &a.tool,
-                            McpCallRequest {
-                                project_id: scope.project_id.clone(),
-                                operation_id: a.operation_id,
-                                arguments: a.arguments,
-                                approved: false,
-                            },
-                        )
-                        .await?,
-                )?)
+                let record = self
+                    .mcp
+                    .call(
+                        &a.server_id,
+                        &a.tool,
+                        McpCallRequest {
+                            project_id: scope.project_id.clone(),
+                            operation_id: a.operation_id,
+                            arguments: a.arguments,
+                            approved: false,
+                        },
+                    )
+                    .await?;
+                self.pictures
+                    .reply(&scope.project_id, serde_json::to_value(record)?)
+                    .await
             }
             "goblins_operation_status" => {
                 #[derive(Deserialize)]
@@ -1099,18 +1107,55 @@ impl BridgeService {
                     !scope.read_only && scope.browser_ids.contains(&a.profile_id),
                     "browser is outside this chat's tool scope"
                 );
-                Ok(serde_json::to_value(
-                    self.mcp
-                        .browser_action(
-                            &a.profile_id,
-                            &scope.project_id,
-                            &a.operation_id,
-                            &a.action,
-                            a.url.as_deref(),
-                            false,
-                        )
-                        .await?,
-                )?)
+                let record = self
+                    .mcp
+                    .browser_action(
+                        &a.profile_id,
+                        &scope.project_id,
+                        &a.operation_id,
+                        &a.action,
+                        a.url.as_deref(),
+                        false,
+                    )
+                    .await?;
+                self.pictures
+                    .reply(&scope.project_id, serde_json::to_value(record)?)
+                    .await
+            }
+            "goblins_tools" => {
+                empty(args)?;
+                Ok(json!({"computer": self.computer_allowed(scope).await?}))
+            }
+            "goblins_computer" => {
+                let computer = self
+                    .computer
+                    .get()
+                    .context("computer use is not available in this engine")?;
+                ensure!(
+                    self.stage_owner(scope).await?.is_some(),
+                    "a goblin screen belongs to a quest, and this chat works on none"
+                );
+                ensure!(
+                    computer.takes_tool_pictures(&scope.chat_id).await?,
+                    "this agent has not shown in its qualification that it passes a tool picture to its model, so it gets no computer tools"
+                );
+                let Value::Object(arguments) = args else {
+                    bail!("the computer tool takes an object");
+                };
+                computer
+                    .act(&scope.project_id, &scope.chat_id, arguments)
+                    .await
+            }
+            name if crate::decision_model::is_tool(name) => {
+                ensure!(
+                    !scope.read_only && self.is_assigned_ceo(scope).await?,
+                    "only the assigned CEO reads, switches or proposes the decision model"
+                );
+                let service = self
+                    .decision_model
+                    .get()
+                    .context("the decision model is not attached")?;
+                crate::decision_model::call_tool(service, name, args).await
             }
             _ => anyhow::bail!("unknown Goblins tool"),
         }
@@ -1192,7 +1237,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_land",
-            "Assigned CEO only: land a task that is ready, so its verified work is committed, verified again, shipped and merged on its project's default branch through the merge train, one task at a time per project. Goblins refuses a task that is not ready, has a required check that has not passed, has a stale verification receipt or has already landed, and refuses the deep and critical tiers, which wait for the owner. Give the evidence you land it on: which checks passed and what the change does. While Away is on, the same call records your decision with that evidence. Keep id stable; repeating the identical call returns the same entry. A wake tells you when it landed, failed or waits.",
+            "Assigned CEO only: land a task that is ready, so its verified work is committed, updated with the default branch, verified again, shipped and merged on its project's default branch through the merge train, one task at a time per project. Goblins refuses a task that is not ready, has a required check that has not passed, has a stale verification receipt or has already landed. A critical task merges only once the owner approves its exact head, and a task the train cannot update or verify returns to its worker. Give the evidence you land it on: which checks passed and what the change does. While Away is on, the same call records your decision with that evidence. Keep id stable; repeating the identical call returns the same entry. A wake tells you when it landed, failed or waits.",
             json!({"id":string(),"task_id":string(),"evidence":string()}),
             vec!["id", "task_id", "evidence"],
         ),
@@ -1334,25 +1379,43 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_context_search",
-            "Search this project's shared context. A task stage searches the notes of the project its task serves.",
+            "Search this project's shared notes. Each hit names the note by id, its title as a label, who wrote it, whether the owner pinned it and its size in bytes; read a note whole with goblins_context_get and note:<id>. A task stage searches the notes of the project its task serves.",
             json!({"query":string()}),
             vec!["query"],
         ),
         (
             "goblins_repository_search",
-            "Search the owner-enabled committed source index for this project. Combines exact keyword matches with authorized, current local-embedding Redis candidates when available; otherwise uses SQLite FTS. An absent or stale snapshot returns no hits. Uncommitted work is not included.",
+            "Search the committed source index of this project, or for a task stage of the project its task serves, at the stage's base commit. Each excerpt has a header with its path, lines and commit, and says whether keyword or semantic search found it; semantic search joins when local Redis and an embedding model run. An index built at another commit returns no code and says so. Uncommitted work is not included.",
             json!({"query":string()}),
             vec!["query"],
         ),
         (
+            "goblins_context_get",
+            "Read one context item whole by its id, such as note:agent-build or code:src/main.rs:10-42, as your context pack names it, including items the pack left out for its budget. A task stage reads the project its task serves at its base commit.",
+            json!({"id":string()}),
+            vec!["id"],
+        ),
+        (
+            "goblins_context_pack",
+            "Read your session's context pack again, for example after your context was compacted, or with query a pack of notes and code for that query. Every item carries a header the engine wrote with its source and author, and the pack ends with what was left out.",
+            json!({"query":string()}),
+            vec![],
+        ),
+        (
+            "goblins_context_remove",
+            "Assigned CEO only: remove a project note that a goblin wrote and the owner has not pinned, by its id, for example to make room when goblins have written the most notes the project holds.",
+            json!({"id":string()}),
+            vec!["id"],
+        ),
+        (
             "goblins_context_list",
-            "Read this project's shared context entries. A task stage reads the notes of the project its task serves, which the next session also starts from.",
+            "List this project's shared notes by id, title label, author, pin and size in bytes, without their text, which goblins_context_get reads, and as repository the notes committed under .goblins/notes/, which are read-only here. A task stage reads the notes of the project its task serves and the repository notes at its base commit, which the next session also starts from.",
             json!({}),
             vec![],
         ),
         (
             "goblins_context_write",
-            "Save project context. Updating an entry requires its current expected_updated_at_ms. A task stage saves to the notes of the project its task serves, only under an ID that begins with agent-.",
+            "Save project context. Updating an entry requires its current expected_updated_at_ms. The engine records you as the author; you cannot change a note the owner wrote. A task stage saves to the notes of the project its task serves, only under an ID that begins with agent-, and keeps one note per task, which later stages update. A project holds at most 64 notes; past that, merge into a note the refusal names.",
             json!({"id":string(),"title":string(),"body":string(),"expected_updated_at_ms":{"type":"integer"}}),
             vec!["id", "title", "body"],
         ),
@@ -1393,13 +1456,32 @@ fn tools() -> Vec<Tool> {
             vec!["server_id", "operation_id"],
         ),
         (
+            "goblins_computer",
+            "Act on your quest's own screen, a display of its own with nothing of the owner's on it, and get a picture of it back after every action. The first call starts the screen; start your program on it with DISPLAY=:47, which every command in this quest sees once the screen runs. target is {\"screen\": true}. action is screenshot, zoom (x, y, width, height of a region), click (x, y, button left, middle or right, clicks 1 to 3), move (x, y), drag (from_x, from_y, to_x, to_y), scroll (x, y, delta_x and delta_y from -10 to 10), type (text, up to 2048 characters) or key (keys such as Return, ctrl+a or shift+Tab). Coordinates are screen pixels from the top left. Keep operation_id stable: the same id returns the recorded result and is never done twice, and an uncertain action is never sent again. At most five actions a second; a refused action was not done, so send it again with a new operation_id. While the owner has taken control the screen refuses you.",
+            json!({
+                "operation_id": string(),
+                "target": {"type": "object", "properties": {"screen": {"type": "boolean"}}, "required": ["screen"]},
+                "action": {"type": "string", "enum": ["screenshot", "zoom", "click", "move", "drag", "scroll", "type", "key"]},
+                "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0},
+                "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1},
+                "button": {"type": "string", "enum": ["left", "middle", "right"]},
+                "clicks": {"type": "integer", "minimum": 1, "maximum": 3},
+                "from_x": {"type": "integer", "minimum": 0}, "from_y": {"type": "integer", "minimum": 0},
+                "to_x": {"type": "integer", "minimum": 0}, "to_y": {"type": "integer", "minimum": 0},
+                "delta_x": {"type": "integer", "minimum": -10, "maximum": 10},
+                "delta_y": {"type": "integer", "minimum": -10, "maximum": 10},
+                "text": string(), "keys": string()
+            }),
+            vec!["operation_id", "target", "action"],
+        ),
+        (
             "goblins_browser",
             "Request a browser navigate, snapshot, or screenshot action through an assigned MCP profile.",
             json!({"profile_id":string(),"operation_id":string(),"action":{"type":"string","enum":["navigate","snapshot","screenshot"]},"url":string()}),
             vec!["profile_id", "operation_id", "action"],
         ),
     ];
-    definitions.into_iter().map(|(name,description,properties,required)| {
+    definitions.into_iter().chain(crate::decision_model::tool_definitions()).map(|(name,description,properties,required)| {
         let schema=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
         Tool::new(name, description, schema.as_object().unwrap().clone())
     }).collect()
@@ -1472,7 +1554,16 @@ impl ServerHandler for LocalBridge {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(tools()))
+        let computer = self
+            .request(CallToolRequestParams::new("goblins_tools"))
+            .await
+            .is_ok_and(|allowed| allowed["computer"] == true);
+        Ok(ListToolsResult::with_all_items(
+            tools()
+                .into_iter()
+                .filter(|tool| computer || tool.name != "goblins_computer")
+                .collect(),
+        ))
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
         tools().into_iter().find(|tool| tool.name == name)
@@ -1483,7 +1574,7 @@ impl ServerHandler for LocalBridge {
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, McpError> {
         let result = match self.request(request).await {
-            Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
+            Ok(value) => crate::pictures::tool_result(value),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
         };
         Ok(result.into())

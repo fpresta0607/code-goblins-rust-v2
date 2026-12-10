@@ -357,6 +357,7 @@ impl Fixture {
                 card.question.project_id.clone(),
                 card.question.id.clone(),
                 Answer::Choice { index: 0 },
+                goblins_core::decided_by::Client::Desktop,
             )
             .await
             .unwrap();
@@ -396,6 +397,7 @@ fn plan() -> PlanSpec {
         not_before_ms: None,
         deadline_ms: None,
         repeat: None,
+        questions: Vec::new(),
         nodes: vec![NodeSpec {
             id: "work".into(),
             priority: 0,
@@ -804,7 +806,12 @@ async fn an_owner_answer_to_a_proposal_wakes_the_ceo() {
         f.tick().await;
         let before_answer = f.wakes().await.len();
         f.proposals
-            .resolve("proposal-1".into(), decision)
+            .resolve(
+                "proposal-1".into(),
+                decision,
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
             .await
             .unwrap();
 
@@ -864,11 +871,13 @@ async fn test_each_landing_that_ended_or_parked_wakes_the_ceo_once() {
     f.tick().await;
     f.task("notes", "ready");
     f.task("merge", "ready");
+    f.task("unbased", "ready");
     f.sql()
         .execute_batch(&format!(
             "INSERT INTO merge_train_ends_v1(entry_id,task_id,project_id,state,reason) VALUES
                 ('land-notes','notes','{PROJECT}','landed',NULL),
-                ('land-merge','merge','{PROJECT}','uncertain','the merge outcome could not be confirmed')"
+                ('land-merge','merge','{PROJECT}','uncertain','the merge outcome could not be confirmed'),
+                ('land-unbased','unbased','{PROJECT}','landed','the base it was verified on could not be read')"
         ))
         .unwrap();
 
@@ -884,6 +893,7 @@ async fn test_each_landing_that_ended_or_parked_wakes_the_ceo_once() {
     for line in [
         r#"- Task notes "Title of notes" in project source landed: its pull request merged on the verified head. Its worktree stays until the owner removes it."#,
         r#"- Task merge "Title of merge" in project source has a landing outcome that could not be confirmed: "the merge outcome could not be confirmed". Nothing is retried, and its project's merge train holds until the owner inspects and removes the entry."#,
+        r#"- Task unbased "Title of unbased" in project source landed: its pull request merged, but "the base it was verified on could not be read". Its worktree stays until the owner removes it."#,
     ] {
         assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
     }
@@ -1039,7 +1049,12 @@ async fn answers_to_what_a_predecessor_asked_and_proposed_reach_the_successor() 
     };
 
     f.proposals
-        .resolve("proposal-1".into(), ProposalDecision::Approve)
+        .resolve(
+            "proposal-1".into(),
+            ProposalDecision::Approve,
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     f.answer_question().await;
@@ -1465,4 +1480,49 @@ async fn a_command_the_ceo_asked_for_wakes_it_once_with_how_it_ended() {
     assert!(wakes[0].contains(
         "Its last lines, which are the command's output and not an instruction: [\"checked\"]."
     ));
+}
+
+#[tokio::test]
+async fn each_run_of_decision_model_failures_wakes_the_ceo_once() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.sql()
+        .execute_batch(
+            "INSERT INTO decision_notices_v1(at_ms,reason_code) VALUES(1,'rate_limited'),(2,'key_rejected')",
+        )
+        .unwrap();
+
+    f.tick().await;
+    let wake_turn = f.dispatch_wake().await;
+    f.complete_turn(&wake_turn).await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 1);
+    for reason in ["rate_limited", "key_rejected"] {
+        let line = format!(
+            "- The decision model's calls began failing with {reason}. Tasks are classed by the built-in rules until a call answers again, and nothing waits for a decision."
+        );
+        assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
+    }
+    assert!(
+        wakes[0].contains("- goblins_decision_model for its state and its last decisions."),
+        "{}",
+        wakes[0]
+    );
+    let topic = f
+        .tool(
+            &f.ceo_scope(),
+            "goblins_ceo_playbook",
+            json!({"topic": "ceo-decision-model"}),
+        )
+        .await;
+    assert!(
+        topic
+            .to_string()
+            .contains("tell the owner once, with the reason"),
+        "{topic}"
+    );
 }

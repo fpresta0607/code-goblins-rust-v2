@@ -1,5 +1,9 @@
 {
   "project_id": "atlas",
+  "hold": {
+    "reason": "the default branch is broken until the release fix lands",
+    "held_at_ms": 1765280000000
+  },
   "entries": [
     {
       "id": "land-login",

@@ -2,7 +2,8 @@ import type { Decision } from "./decision-queue";
 import type { FirstRunStep } from "./shell/first-run-cards";
 import type { TileContent } from "./shell/tile-layout";
 import type { Theme } from "./theme";
-import type { IdeaId } from "./ui/help/help-content";
+import { WHATS_NEW, type IdeaId } from "./ui/help/help-content.ts";
+import { notePages } from "./ui/help/release-note.ts";
 import type { LauncherToolId } from "./ui/launcher";
 
 export type Width = "desktop" | "phone";
@@ -25,6 +26,8 @@ export type FixtureState =
   | "overlaps"
   | "merge-train"
   | "merge-train-away"
+  | "merge-train-held"
+  | "merge-train-updating"
   | "terminals"
   | "connectors"
   | "files"
@@ -43,7 +46,8 @@ export type FixtureState =
   | "decision-model-unpriced"
   | "waiting-run"
   | "waiting-sign-in"
-  | "waiting-key";
+  | "waiting-key"
+  | "new-version";
 
 export type FeatureId =
   | "home"
@@ -89,6 +93,8 @@ export type FeatureId =
   | "settings-decision-model-confirm"
   | "whats-new"
   | "whats-new-change"
+  | "whats-new-next"
+  | "whats-new-first-open"
   | TileContent["kind"]
   | "tile-swap"
   | "quest-project"
@@ -114,6 +120,8 @@ export type FeatureId =
   | "quest-route-stage"
   | "merge-train"
   | "merge-train-possible-merge"
+  | "merge-train-held"
+  | "merge-train-updating"
   | "merge-train-remove"
   | "merge-train-removed"
   | "merge-train-refused"
@@ -204,6 +212,8 @@ const inSettings = (...steps: readonly Step[]): Reach => ({
   phone: [...searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })), ...steps],
 });
 const IN_HELP = everywhere(OPEN_HELP);
+const OPEN_WHATS_NEW = press("What's new", { isNamePrefix: true, within: "settings" });
+const NEXT_CHANGE = press("Next card", { within: "whats-new" });
 const OPEN_PHONE = press("Phone", { isNamePrefix: true, within: "settings" });
 const signInPress = (agent: string): Press => press(`Sign in ${agent}`, { within: "first-run-agents" });
 const SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE: Reach = { desktop: [signInPress("Codex")], phone: [signInPress("Codex"), press("Back")] };
@@ -327,13 +337,15 @@ export const FEATURES = {
     state: "decision-model-unpriced",
     reach: inSettings(press("Turn on decision model", { within: "settings" })),
   },
-  "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSettings(press("What's new", { isNamePrefix: true, within: "settings" })) },
-  "whats-new-change": {
-    name: "What's New next change",
+  "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSettings(OPEN_WHATS_NEW) },
+  "whats-new-change": { name: "What's New next change", mark: "whats-new", state: "ready", reach: inSettings(OPEN_WHATS_NEW, NEXT_CHANGE) },
+  "whats-new-next": {
+    name: "What's New coming next",
     mark: "whats-new",
     state: "ready",
-    reach: inSettings(press("What's new", { isNamePrefix: true, within: "settings" }), press("Next card", { within: "whats-new" })),
+    reach: inSettings(OPEN_WHATS_NEW, ...Array.from({ length: notePages(WHATS_NEW[0]) - 1 }, () => NEXT_CHANGE)),
   },
+  "whats-new-first-open": { name: "What's New on a new version", mark: "whats-new", state: "new-version", reach: ON_HOME },
   help: { name: "Help", mark: "help", state: "ready", reach: IN_HELP },
   usage: { name: "Usage", mark: "usage", state: "ready", reach: everywhere(searchFor("context", press("Usage This month, context", { within: "launcher" }))) },
   quests: { name: "Quests", mark: "quests", state: "quests", reach: everywhere(searchFor("quests", press("Quests Stages, checks, rules", { within: "launcher" }))) },
@@ -375,6 +387,13 @@ export const FEATURES = {
   "quest-route-decision": { name: "Route not asked", mark: "quest-route-decision", state: "decision-model", reach: everywhere(openQuest("Remember me")) },
   "merge-train": { name: "Merge train", mark: "merge-train", state: "merge-train", reach: inTrain() },
   "merge-train-possible-merge": { name: "Possibly merged removal", mark: "merge-train-possible-merge", state: "merge-train", reach: inTrain() },
+  "merge-train-held": { name: "Held train", mark: "merge-train-held", state: "merge-train-held", reach: inTrain() },
+  "merge-train-updating": {
+    name: "Updating entry",
+    mark: "merge-train",
+    state: "merge-train-updating",
+    reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] },
+  },
   "merge-train-remove": { name: "Removing from the train", mark: "merge-train", state: "merge-train", reach: inTrain(press("Remove Docs update", { within: "merge-train" })) },
   "merge-train-removed": {
     name: "Removal that may have merged",

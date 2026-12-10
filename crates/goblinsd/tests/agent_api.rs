@@ -56,6 +56,7 @@ struct Fixture {
     root: TempDir,
     app: Router,
     application: Arc<goblinsd::application::Application>,
+    sessions: Arc<SessionService>,
 }
 
 fn writable(folder: &Path) {
@@ -140,7 +141,7 @@ impl Fixture {
         .unwrap();
         let app = router(Control {
             app: application.clone(),
-            sessions: service,
+            sessions: service.clone(),
             workflows,
             connection: ConnectionInfo {
                 protocol_version: 1,
@@ -155,6 +156,7 @@ impl Fixture {
             root,
             app,
             application,
+            sessions: service,
         }
     }
 
@@ -288,7 +290,59 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
     assert_eq!(opened.len(), refused.len() + 1);
     assert_eq!(before["link"], Value::Null);
     assert_eq!(during["link"]["url"], offered);
+    assert_eq!(during["link"]["account_id"], "default");
     assert_eq!(after["link"], Value::Null);
+}
+
+#[tokio::test]
+async fn each_accounts_sign_in_link_stays_its_own_and_a_second_sign_in_for_it_is_refused() {
+    let offered = "https://login.example.com/device";
+    let mut agent = fixture_agent("agent-auth");
+    agent["distribution"]["npx"]["env"] = json!({"FAKE_OPEN_LINKS": json!([offered]).to_string()});
+    let f = Fixture::new(json!([agent])).await;
+    f.install("fixture-agent", "press-1").await;
+    let (started, terminal) = f
+        .sign_in(
+            json!({"operation_id": "press-2", "method_id": "terminal-login", "account_id": "work"}),
+        )
+        .await;
+    f.sessions.tick().await.unwrap();
+    let runtime: Value =
+        serde_json::from_slice(&fs::read(f.root.path().join("runtime.json")).unwrap()).unwrap();
+    let descriptor = PathBuf::from(runtime["terminals"][0]["argv"][2].as_str().unwrap());
+    let login = goblins_core::agents::login_command(&descriptor)
+        .await
+        .unwrap()
+        .output()
+        .unwrap();
+    let (_, handed) = f
+        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
+        .await;
+
+    let (again, refused) = f
+        .sign_in(json!({"operation_id": "press-3", "method_id": "login", "account_id": "work"}))
+        .await;
+    let (first, signed) = f
+        .sign_in(json!({"operation_id": "press-4", "method_id": "login"}))
+        .await;
+    let (_, kept) = f
+        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
+        .await;
+
+    assert_eq!(started, StatusCode::OK, "{terminal}");
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    let work_link = format!("{offered}/work");
+    assert_eq!(handed["link"]["url"], work_link, "{handed}");
+    assert_eq!(handed["link"]["account_id"], "work");
+    assert_eq!(again, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(first, StatusCode::OK, "{signed}");
+    assert_eq!(signed["sign_in"]["outcome"], "signed_in");
+    assert_eq!(kept["link"]["url"], work_link, "{kept}");
+    assert_eq!(kept["link"]["account_id"], "work");
 }
 
 #[tokio::test]
@@ -431,7 +485,7 @@ async fn a_sign_in_the_engine_cannot_perform_is_refused() {
         .sign_in(json!({"operation_id": "press-2", "method_id": "made-up"}))
         .await;
     let (account, body) = f
-        .sign_in(json!({"operation_id": "press-3", "method_id": "login", "account_id": "work"}))
+        .sign_in(json!({"operation_id": "press-3", "method_id": "login", "account_id": "../work"}))
         .await;
     let (unknown_agent, _) = f
         .call(
@@ -442,10 +496,59 @@ async fn a_sign_in_the_engine_cannot_perform_is_refused() {
         .await;
 
     assert_eq!(unknown_method, StatusCode::BAD_REQUEST);
-    assert_eq!(account, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(account, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(unknown_agent, StatusCode::NOT_FOUND);
     let (_, shown) = f.call("GET", "/v2/agents/fixture-agent", None).await;
     assert_eq!(shown["agent"]["state"], "needs_sign_in");
+    let homes = f
+        .root
+        .path()
+        .join("state")
+        .canonicalize()
+        .unwrap()
+        .join("agents/fixture-agent/home");
+    let made: Vec<_> = fs::read_dir(homes)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(made, ["default"]);
+}
+
+#[tokio::test]
+async fn a_second_account_is_signed_in_by_naming_it_and_keeps_to_its_own_home() {
+    let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
+    f.install("fixture-agent", "press-1").await;
+    f.sign_in(json!({"operation_id": "press-2", "method_id": "login"}))
+        .await;
+
+    let (status, signed) = f
+        .sign_in(json!({"operation_id": "press-3", "method_id": "login", "account_id": "work"}))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{signed}");
+    assert_eq!(signed["sign_in"]["outcome"], "signed_in");
+    assert_eq!(
+        signed["account"],
+        json!({"id": "work", "state": "signed_in"})
+    );
+    assert_eq!(signed["agent"]["state"], "ready");
+    let homes = f
+        .root
+        .path()
+        .join("state")
+        .canonicalize()
+        .unwrap()
+        .join("agents/fixture-agent/home");
+    for account in ["default", "work"] {
+        assert_eq!(
+            fs::read_to_string(homes.join(account).join("signed-in")).unwrap(),
+            "agent"
+        );
+        let launches = fs::read_to_string(homes.join(account).join("launches.jsonl")).unwrap();
+        assert!(launches.lines().all(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["home"] == json!(homes.join(account))
+        }));
+    }
 }
 
 #[tokio::test]

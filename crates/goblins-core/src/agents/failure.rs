@@ -48,6 +48,18 @@ impl AgentFailure {
         }
     }
 
+    pub(crate) fn recorded_at(self, now: i64) -> Self {
+        let stated_wait = self
+            .retry_at_ms
+            .and_then(|retry_at| retry_at.checked_sub(self.at_ms))
+            .filter(|wait| (1..=MAX_WAIT_MS).contains(wait));
+        Self {
+            retry_at_ms: stated_wait.and_then(|wait| now.checked_add(wait)),
+            at_ms: now,
+            ..self
+        }
+    }
+
     /// The failure as one sentence for a place that shows a single line.
     pub fn sentence(&self) -> String {
         let lead = match self.category {
@@ -150,6 +162,34 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let march_based = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * march_based + 2) / 5 + 1;
+    let month = if march_based < 10 {
+        march_based + 3
+    } else {
+        march_based - 9
+    };
+    (era * 400 + year_of_era + i64::from(month <= 2), month, day)
+}
+
+pub fn utc_time(at_ms: i64) -> String {
+    let (year, month, day) = civil_from_days(at_ms.div_euclid(86_400_000));
+    let second = at_ms.rem_euclid(86_400_000) / 1_000;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        second / 3_600,
+        second / 60 % 60,
+        second % 60
+    )
 }
 
 /// An RFC 3339 timestamp at the start of `text`, as Unix milliseconds.
@@ -309,12 +349,12 @@ pub(crate) struct TurnFailureReport {
 }
 
 impl TurnFailureReport {
-    pub(crate) fn into_failure(self) -> AgentFailure {
+    pub(crate) fn into_failure(self, now: i64) -> AgentFailure {
         AgentFailure {
             message: plain(&self.failure.message),
-            at_ms: self.failure.at_ms.min(crate::state::now_ms()),
             ..self.failure
         }
+        .recorded_at(now)
     }
 }
 
@@ -540,6 +580,20 @@ pub(crate) fn made_up_value(index: u64, length: usize) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_time_written_in_utc_reads_back_to_the_same_second() {
+        for (at_ms, written) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (8_200_000, "1970-01-01T02:16:40Z"),
+            (951_868_799_999, "2000-02-29T23:59:59Z"),
+            (951_868_800_000, "2000-03-01T00:00:00Z"),
+            (1_798_761_599_999, "2026-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(utc_time(at_ms), written, "{at_ms}");
+            assert_eq!(rfc3339(written), Some(at_ms - at_ms % 1_000), "{written}");
+        }
+    }
+
     fn base64url(text: &str) -> String {
         let symbols: Vec<char> = ('A'..='Z')
             .chain('a'..='z')
@@ -672,7 +726,8 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_failure_report_the_agent_could_rewrite_is_redacted_and_dated_no_later_than_now() {
+    fn a_turn_failure_report_the_agent_could_rewrite_is_redacted_and_dated_when_the_engine_reads_it()
+     {
         let printed = made_up_value(9, 32);
         let report = TurnFailureReport {
             turn_id: "turn-1".into(),
@@ -684,10 +739,39 @@ mod tests {
             },
         };
 
-        let failure = report.into_failure();
+        let failure = report.into_failure(NOW);
 
         assert_eq!(failure.message, "the agent printed [redacted]");
-        assert!(failure.at_ms <= crate::state::now_ms());
+        assert_eq!(failure.at_ms, NOW);
+    }
+
+    #[test]
+    fn a_wait_stated_on_another_clock_starts_when_the_failure_is_recorded() {
+        for (at_ms, retry_at_ms, expected) in [
+            (5_000, Some(5_000 + HOUR), Some(NOW + HOUR)),
+            (NOW + 7 * HOUR, Some(NOW + 9 * HOUR), Some(NOW + 2 * HOUR)),
+            (0, Some(MAX_WAIT_MS), Some(NOW + MAX_WAIT_MS)),
+            (0, Some(MAX_WAIT_MS + 1), None),
+            (5_000, Some(5_000), None),
+            (5_000, Some(4_000), None),
+            (i64::MIN, Some(i64::MAX), None),
+            (i64::MAX, Some(i64::MIN), None),
+            (0, None, None),
+        ] {
+            let failure = AgentFailure {
+                category: FailureCategory::UsageLimit,
+                message: "Usage limit reached".into(),
+                retry_at_ms,
+                at_ms,
+            }
+            .recorded_at(NOW);
+
+            assert_eq!(
+                (failure.at_ms, failure.retry_at_ms),
+                (NOW, expected),
+                "{at_ms} {retry_at_ms:?}"
+            );
+        }
     }
 
     #[test]

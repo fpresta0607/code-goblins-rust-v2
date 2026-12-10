@@ -10,11 +10,11 @@ use aws_lc_rs::{
 use goblins_core::{
     agents::{AgentConfig, AgentService},
     bridge::{BridgeScope, BridgeService},
-    checking::{CheckingTier, TierRequest},
-    decision_model::DecisionService,
+    checking::{CheckingTier, TierRequest, tier_at_creation},
+    decision_model::{DecisionService, Settling, settle, tier_classes},
     delivery_policy::{
-        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, available_skills,
-        classify, freeze_skills,
+        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, assess, available_skills,
+        freeze_skills,
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
@@ -54,7 +54,9 @@ pub struct Application {
     pub away: goblins_core::away::Away,
     pub questions: goblins_core::questions::QuestionInbox,
     pub mobile: goblins_core::mobile::MobileService,
-    pub mobile_origin: std::sync::OnceLock<String>,
+    pub phone: crate::phone_listener::PhoneListener,
+    pub phone_devices: goblins_core::phone_devices::PhoneDevices,
+    pub phone_sessions: crate::phone_sessions::PhoneSessions,
     pub catalog: Arc<IntegrationService>,
     pub agents: Arc<AgentService>,
     pub environment: Arc<EnvironmentService>,
@@ -69,11 +71,15 @@ pub struct Application {
     pub shows: goblins_core::shows::ShowsService,
     pub speech: goblins_core::speech::SpeechService,
     pub cards: Arc<goblins_core::owner_cards::OwnerCards>,
+    pub attachments: goblins_core::attachments::AttachmentService,
+    pub computer: Arc<goblins_core::computer::ComputerService>,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
+    pub(crate) screen_tickets: crate::frame_socket::Tickets<String>,
+    pub(crate) screen_viewers: crate::frame_socket::Viewers<String>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
-    decision_model: DecisionService,
+    pub decision_model: Arc<DecisionService>,
 }
 
 pub(crate) struct TerminalTicket {
@@ -82,6 +88,7 @@ pub(crate) struct TerminalTicket {
     pub observe: bool,
     pub cols: u16,
     pub rows: u16,
+    pub phone: Option<goblins_core::phone_devices::PhoneDevice>,
 }
 
 pub(crate) struct LaunchCodes {
@@ -261,6 +268,8 @@ impl Application {
         executable: PathBuf,
         origin: String,
     ) -> Result<Arc<Self>> {
+        let git = crate::setup::version_of(std::path::Path::new("git")).await;
+        goblins_core::gates::train_git_version(git.as_deref())?;
         let secrets = StoreChoice::Recorded {
             fallback: sessions.state_dir.join("secrets"),
             record: sessions.state_dir.join("secret-store.json"),
@@ -288,6 +297,7 @@ impl Application {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
+        let secret_store = Arc::new(SecretStore::new(secrets));
         let ssh = goblins_core::integrations::ssh::SshConnections::open(
             projects.clone(),
             sessions.clone(),
@@ -358,10 +368,11 @@ impl Application {
         let owner_home = std::env::var_os("HOME")
             .context("HOME is not set, so the engine cannot find your tool stores")?;
         let sandbox = Sandbox::start(std::path::Path::new("bwrap"), owner_home.into()).await;
-        let chats = ChatService::open(sessions.clone(), executable.clone(), sandbox).await?;
+        let chats =
+            ChatService::open(sessions.clone(), executable.clone(), sandbox.clone()).await?;
         let environment = EnvironmentService::open(
             sessions.store.clone(),
-            Arc::new(SecretStore::new(secrets)),
+            secret_store.clone(),
             projects.clone(),
             &sessions.state_dir,
         )
@@ -386,6 +397,20 @@ impl Application {
             origin,
         )
         .await?;
+        let screens = goblins_core::screens::ScreenService::new(
+            sessions.store.clone(),
+            &sessions.state_dir,
+            sandbox,
+            vec![executable.to_string_lossy().into_owned(), "screen".into()],
+            goblins_core::screens::DisplayName::hold(goblins_core::screens::GOBLIN_DISPLAY),
+        )?;
+        let computer = goblins_core::computer::ComputerService::open(
+            sessions.store.clone(),
+            projects.clone(),
+            screens,
+        )
+        .await?;
+        bridge.attach_computer(computer.clone())?;
         let portfolio = goblins_core::portfolio::Portfolio::open(sessions.store.clone()).await?;
         let questions =
             goblins_core::questions::QuestionInbox::open(sessions.store.clone()).await?;
@@ -393,7 +418,9 @@ impl Application {
         let portfolio_queue =
             goblins_core::portfolio_queue::PortfolioQueue::open(sessions.store.clone()).await?;
         let dispatch_policy_path = sessions.state_dir.join("dispatch-policy.json");
-        let decision_model = DecisionService::open(sessions.store.clone()).await?;
+        let decision_model =
+            Arc::new(DecisionService::open(sessions.store.clone(), secret_store).await?);
+        bridge.attach_decision_model(decision_model.clone())?;
         let tasks = TaskService::open(
             sessions.clone(),
             chats.clone(),
@@ -420,6 +447,11 @@ impl Application {
             goblins_core::owner_cards::RunLimits::default(),
         )
         .await?;
+        let attachments = goblins_core::attachments::AttachmentService::open(
+            sessions.store.clone(),
+            &sessions.state_dir,
+        )
+        .await?;
         Ok(Arc::new(Self {
             projects,
             portfolio,
@@ -428,7 +460,9 @@ impl Application {
             away,
             questions,
             mobile,
-            mobile_origin: std::sync::OnceLock::new(),
+            phone: crate::phone_listener::PhoneListener::new(sessions.store.clone()),
+            phone_devices: goblins_core::phone_devices::PhoneDevices::new(sessions.store.clone()),
+            phone_sessions: crate::phone_sessions::PhoneSessions::new(Arc::new(SystemClock)),
             catalog,
             agents,
             environment,
@@ -443,12 +477,32 @@ impl Application {
             shows,
             speech,
             cards,
+            attachments,
+            computer,
             executable,
             dispatch_policy_path,
             decision_model,
             tickets: Mutex::new(BTreeMap::new()),
+            screen_tickets: crate::frame_socket::Tickets::default(),
+            screen_viewers: crate::frame_socket::Viewers::new(
+                crate::frame_socket::VIEWERS_PER_TARGET,
+                crate::frame_socket::VIEWERS,
+            ),
             launch_codes: LaunchCodes::new(Arc::new(SystemClock)),
         }))
+    }
+
+    pub async fn revoke_phone(
+        &self,
+        id: String,
+    ) -> Result<Option<goblins_core::phone_devices::PhoneDevice>> {
+        let revoked = self.phone_devices.revoke(id.clone()).await?;
+        self.phone_sessions.end(&id);
+        self.tickets
+            .lock()
+            .await
+            .retain(|_, ticket| ticket.phone.as_ref().is_none_or(|phone| phone.id != id));
+        Ok(revoked)
     }
 
     /// Freeze an eligible route into a typed native request. The browser never
@@ -540,6 +594,7 @@ impl Application {
     }
 
     pub async fn tick(&self) -> Result<()> {
+        self.start_index_upkeep();
         let steps = [
             ("held permissions", self.hold_permissions().await),
             (
@@ -564,6 +619,12 @@ impl Application {
             ("landing", self.tasks.tick_landing().await),
             ("portfolio", self.dispatch_portfolio().await),
             ("away", self.away.tick().await.map_err(anyhow::Error::from)),
+            ("decision model", self.decision_model.housekeep().await),
+            (
+                "attachments",
+                self.attachments.sweep(goblins_core::state::now_ms()).await,
+            ),
+            ("computer", self.computer.tick().await),
             (
                 "ceo wake",
                 match self.portfolio.ceo().await {
@@ -578,6 +639,15 @@ impl Application {
             .collect::<Vec<_>>();
         anyhow::ensure!(failures.is_empty(), "{}", failures.join("; "));
         Ok(())
+    }
+
+    fn start_index_upkeep(&self) {
+        let projects = self.projects.clone();
+        tokio::spawn(async move {
+            if let Err(error) = projects.run_index_upkeep().await {
+                eprintln!("index upkeep: {error:#}");
+            }
+        });
     }
 
     async fn hold_permissions(&self) -> Result<()> {
@@ -661,6 +731,39 @@ impl Application {
         }
     }
 
+    pub async fn import_v1_routing(
+        &self,
+        routing: &serde_json::Value,
+        is_dry_run: bool,
+        is_unbounded_model_allowed: bool,
+    ) -> Result<goblins_core::v1_import::ImportReport> {
+        let registered: BTreeSet<String> = self
+            .projects
+            .list()
+            .await?
+            .into_iter()
+            .map(|project| project.id)
+            .collect();
+        let converted = goblins_core::v1_import::convert(
+            routing,
+            goblins_core::v1_import::harnesses(),
+            self.decision_model.catalog(),
+            &registered,
+        )?;
+        goblins_core::v1_import::apply(
+            &self.dispatch_policy_path,
+            &self.decision_model,
+            &converted,
+            is_dry_run,
+            is_unbounded_model_allowed,
+        )
+        .await
+    }
+
+    pub fn dispatch_policy(&self) -> Result<Option<DispatchPolicy>> {
+        DispatchPolicy::load(&self.dispatch_policy_path)
+    }
+
     pub fn account_quota_status(
         &self,
     ) -> Result<Vec<goblins_core::delivery_policy::AccountQuotaStatus>> {
@@ -692,34 +795,50 @@ impl Application {
                 && !request.gate.argv.is_empty(),
             "task requires a bounded title, instruction, and verification command"
         );
-        let (class, decision_note) = if let Some(config) = policy
+        let rules = assess(&request.instruction);
+        let asked = self
+            .decision_model
+            .ask_kind(&request.id, &request.project_id, &request.instruction)
+            .await?;
+        let risk_paths = policy
             .as_ref()
-            .filter(|_| auto_worker)
-            .and_then(|p| p.decide.as_ref())
-        {
-            let (class, note) = self
-                .decision_model
-                .classify_task(
-                    config,
-                    &request.id,
-                    &request.project_id,
-                    &request.instruction,
-                )
-                .await?;
-            (class, Some(note))
-        } else {
-            (classify(&request.instruction), None)
-        };
+            .map(|policy| policy.risk_paths.clone())
+            .unwrap_or_default();
+        let creation_classes: Vec<TaskClass> =
+            request.class.into_iter().chain(asked.class).collect();
+        let settled = settle(Settling {
+            rules,
+            declared: request.class,
+            answered: asked.class,
+            lane_may_go_down: self.decision_model.settings().await?.lane_may_go_down,
+            tier: tier_at_creation(
+                rules.class,
+                &creation_classes,
+                &request.touches,
+                request.tier_floor,
+                &risk_paths,
+            )
+            .tier,
+            policy: policy.as_ref(),
+        });
+        self.decision_model
+            .record_route(
+                asked.call_id,
+                rules.class,
+                settled.assessment.class,
+                settled.effect,
+            )
+            .await?;
         let lead_order = policy
             .as_ref()
-            .map(|p| p.lead_order(class))
+            .map(|p| p.lead_order(settled.assessment))
             .unwrap_or_default();
         let auto_reviewer = request.reviewer.automatic();
         let worker_policy = policy
             .as_ref()
             .filter(|_| auto_worker)
             .map(|p| (p, lead_order.as_slice(), &[][..]));
-        let (worker, mut lead) = self
+        let (worker, lead) = self
             .resolve_task_agent(
                 request.worker.clone().chat(
                     format!("{}-worker-template", request.id),
@@ -729,9 +848,6 @@ impl Application {
                 worker_policy,
             )
             .await?;
-        if let (Some(choice), Some(note)) = (&mut lead, decision_note) {
-            choice.notes.insert(0, note);
-        }
         let mut routing = BTreeMap::new();
         let mut implementer = None;
         let mut repairer = None;
@@ -779,6 +895,7 @@ impl Application {
                 }
             })
             .unwrap_or_default();
+        let adversary_template = request.reviewer.clone();
         let exclude = routing.values().cloned().collect::<Vec<_>>();
         let reviewer_policy = policy
             .as_ref()
@@ -797,6 +914,30 @@ impl Application {
         if let Some(choice) = review_choice {
             routing.insert("review".into(), choice);
         }
+        let mut adversary = None;
+        if let Some(policy) = policy.as_ref().filter(|_| auto_reviewer) {
+            let order = policy.adversary_order();
+            let implementer = routing
+                .get("implement")
+                .or_else(|| routing.get("plan"))
+                .cloned()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let (agent, choice) = self
+                .resolve_task_agent(
+                    adversary_template.chat(
+                        format!("{}-adversary-template", request.id),
+                        request.project_id.clone(),
+                    ),
+                    Capability::Review,
+                    Some((policy, &order, &implementer)),
+                )
+                .await?;
+            adversary = Some(agent);
+            if let Some(choice) = choice {
+                routing.insert("adversarial_test".into(), choice);
+            }
+        }
         let gate = RunGate {
             id: "verify".into(),
             argv: request.gate.argv,
@@ -805,13 +946,10 @@ impl Application {
             environment_digest: request.gate.environment_digest,
         };
         let tiering = TierRequest {
-            classes: request.class.into_iter().chain([class]).collect(),
+            classes: tier_classes(request.class, settled.assessment.class, asked.class),
             touches: request.touches,
             floor: request.tier_floor,
-            risk_paths: policy
-                .as_ref()
-                .map(|policy| policy.risk_paths.clone())
-                .unwrap_or_default(),
+            risk_paths,
         };
         self.tasks
             .create(CreateTask {
@@ -824,6 +962,7 @@ impl Application {
                 reviewer,
                 implementer,
                 repairer,
+                adversary,
                 skills,
                 routing,
                 gate,

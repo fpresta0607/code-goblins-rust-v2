@@ -2,14 +2,17 @@
 //! durable before dispatch, and its task is created under the claim's own ID.
 //! No provider credentials, remote execution, or independent process launcher.
 use crate::{
+    decided_by::{self, Client, Decision},
+    harness::{ChatService, TurnRequest},
     overlap::{Admission, Assignment, AssignmentChoice, Claim, MAX_CLAIMS, parse_claims},
     projects::validate_id,
-    state::{Result, Schema, StateError, StateStore},
+    state::{Result, Schema, StateError, StateStore, now_ms},
     tasks::{FIRST_STAGE, FOLLOW_UP_STAGE, TaskState, TaskStepKind},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -22,6 +25,7 @@ pub(crate) const SCHEMA: Schema = Schema {
                 CREATE INDEX IF NOT EXISTS portfolio_open_plans_v1 ON portfolio_plans_v1(id) WHERE json_extract(body,'$.record.finished_at_ms') IS NULL;
                 CREATE INDEX IF NOT EXISTS portfolio_finished_plans_v1 ON portfolio_plans_v1(json_extract(body,'$.record.finished_at_ms')) WHERE json_extract(body,'$.record.finished_at_ms') IS NOT NULL;
                 CREATE TABLE IF NOT EXISTS portfolio_stalls_v1(seq INTEGER PRIMARY KEY AUTOINCREMENT,plan_id TEXT NOT NULL,node_id TEXT NOT NULL,project_id TEXT NOT NULL,title TEXT NOT NULL,reason TEXT NOT NULL,created_at_ms INTEGER NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS portfolio_proposal_revisions_v1(proposal_id TEXT NOT NULL REFERENCES portfolio_proposals_v1(id),revision INTEGER NOT NULL CHECK(revision>=1),operation_id TEXT NOT NULL,digest TEXT NOT NULL,created_at_ms INTEGER NOT NULL,PRIMARY KEY(proposal_id,revision),UNIQUE(proposal_id,operation_id));",
     ],
 };
 
@@ -32,6 +36,15 @@ const MAX_PROPOSAL_BYTES: usize = 64 * 1024;
 const MAX_DECLINE_NOTE_BYTES: usize = 512;
 pub(crate) const MAX_NODES: usize = 32;
 const MAX_RUNS: u32 = 16;
+const MAX_QUESTIONS: usize = 8;
+const MAX_QUESTION_BYTES: usize = 300;
+const MAX_OPTION_LABEL_BYTES: usize = 120;
+const OPTIONS_PER_QUESTION: std::ops::RangeInclusive<usize> = 2..=8;
+const MAX_PLAN_NOTES: usize = 16;
+const MAX_NOTE_BYTES: usize = 2048;
+const MAX_QUOTE_BYTES: usize = 512;
+const STAGES_COMPONENT: &str = "stages";
+const CHANGED_SINCE_SHOWN: &str = "the plan changed since it was shown; read it again";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +59,73 @@ pub struct PlanSpec {
     pub deadline_ms: Option<i64>,
     #[serde(default)]
     pub repeat: Option<Repeat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<PlanQuestion>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PlanQuestion {
+    pub id: String,
+    pub question: String,
+    pub options: Vec<QuestionOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<String>,
+    pub node_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionOption {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviseRequest {
+    pub operation_id: String,
+    pub revision: u32,
+    pub notes: Vec<PlanNote>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanNote {
+    pub anchor: NoteAnchor,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NoteAnchor {
+    Phrase {
+        component_id: String,
+        start: u32,
+        end: u32,
+        quote: String,
+    },
+    Part {
+        component_id: String,
+        part_id: String,
+    },
+    Point {
+        component_id: String,
+        x: f64,
+        y: f64,
+    },
+    Question {
+        question_id: String,
+        option_id: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct RevisedProposal {
+    pub id: String,
+    #[serde(flatten)]
+    pub status: ProposalStatus,
+    pub revision: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -159,8 +239,14 @@ pub struct PlanProposal {
     pub chat_id: String,
     pub created_at_ms: i64,
     pub spec: PlanSpec,
+    pub revision: u32,
     #[serde(flatten)]
     pub status: ProposalStatus,
+    pub decided_by: Option<Client>,
+}
+
+fn first_revision() -> u32 {
+    1
 }
 
 #[derive(Serialize, Deserialize)]
@@ -169,13 +255,16 @@ struct StoredProposal {
     chat_id: String,
     created_at_ms: i64,
     spec: PlanSpec,
+    #[serde(default = "first_revision")]
+    revision: u32,
 }
 
-/// The owner's one recorded answer to a proposal. It never changes afterwards.
+/// The owner's answer to a proposal; approved and declined never change afterwards.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ProposalStatus {
     Pending,
+    Revising,
     Approved {
         resolved_at_ms: i64,
     },
@@ -208,8 +297,10 @@ pub struct ProposalSummary {
     pub title: String,
     pub node_count: usize,
     pub project_ids: BTreeSet<String>,
+    pub revision: u32,
     #[serde(flatten)]
     pub status: ProposalStatus,
+    pub decided_by: Option<Client>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -327,6 +418,7 @@ fn validate(spec: &PlanSpec) -> Result<()> {
             ));
         }
     }
+    validate_questions(&spec.questions, &ids)?;
     let mut resolved = BTreeSet::new();
     loop {
         let before = resolved.len();
@@ -344,6 +436,41 @@ fn validate(spec: &PlanSpec) -> Result<()> {
         }
         if resolved.len() == before {
             return Err(invalid("portfolio dependency cycle"));
+        }
+    }
+    Ok(())
+}
+
+fn is_short_text(text: &str, max_bytes: usize) -> bool {
+    !text.trim().is_empty() && text.len() <= max_bytes && !text.contains('\0')
+}
+
+fn validate_questions(questions: &[PlanQuestion], node_ids: &BTreeSet<&str>) -> Result<()> {
+    let question_ids: BTreeSet<_> = questions.iter().map(|q| q.id.as_str()).collect();
+    if questions.len() > MAX_QUESTIONS || question_ids.len() != questions.len() {
+        return Err(invalid(
+            "a plan asks at most 8 questions, each with its own id",
+        ));
+    }
+    for question in questions {
+        let option_ids: BTreeSet<_> = question.options.iter().map(|o| o.id.as_str()).collect();
+        if validate_id(&question.id).is_err()
+            || !is_short_text(&question.question, MAX_QUESTION_BYTES)
+            || !node_ids.contains(question.node_id.as_str())
+            || !OPTIONS_PER_QUESTION.contains(&question.options.len())
+            || option_ids.len() != question.options.len()
+            || question.options.iter().any(|option| {
+                validate_id(&option.id).is_err()
+                    || !is_short_text(&option.label, MAX_OPTION_LABEL_BYTES)
+            })
+            || question
+                .recommended
+                .as_deref()
+                .is_some_and(|recommended| !option_ids.contains(recommended))
+        {
+            return Err(invalid(
+                "a plan question has 1 to 300 bytes of text, names a node of the plan, and offers 2 to 8 options of 1 to 120 bytes with their own ids; a recommendation is one of them",
+            ));
         }
     }
     Ok(())
@@ -531,12 +658,15 @@ fn submit_plan(db: &Connection, now: i64, spec: PlanSpec) -> Result<PlanRecord> 
     Ok(record)
 }
 
-const PROPOSAL_ROWS: &str = "SELECT p.body,r.decision,r.note,r.resolved_at_ms FROM portfolio_proposals_v1 p LEFT JOIN portfolio_proposal_resolutions_v1 r ON r.proposal_id=p.id";
+const NOTED_REVISION: &str =
+    "(SELECT max(v.revision) FROM portfolio_proposal_revisions_v1 v WHERE v.proposal_id=p.id)";
 
-fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
+fn read_proposal(db: &Connection, row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
     let stored: StoredProposal = serde_json::from_str(&row.get::<_, String>(0)?)?;
     let decision: Option<String> = row.get(1)?;
+    let noted_revision: Option<u32> = row.get(4)?;
     let status = match (decision.as_deref(), row.get::<_, Option<i64>>(3)?) {
+        (None, None) if noted_revision == Some(stored.revision) => ProposalStatus::Revising,
         (None, None) => ProposalStatus::Pending,
         (Some("approved"), Some(resolved_at_ms)) => ProposalStatus::Approved { resolved_at_ms },
         (Some("declined"), Some(resolved_at_ms)) => ProposalStatus::Declined {
@@ -545,30 +675,44 @@ fn read_proposal(row: &rusqlite::Row<'_>) -> Result<PlanProposal> {
         },
         _ => return Err(invalid("stored proposal resolution is invalid")),
     };
+    let decided_by = decided_by::read(db, Decision::Proposal, &[&stored.id])?;
     Ok(PlanProposal {
         id: stored.id,
         chat_id: stored.chat_id,
         created_at_ms: stored.created_at_ms,
         spec: stored.spec,
+        revision: stored.revision,
         status,
+        decided_by,
     })
 }
 
 pub(crate) fn load_proposal(db: &Connection, id: &str) -> Result<Option<PlanProposal>> {
-    let mut statement = db.prepare(&format!("{PROPOSAL_ROWS} WHERE p.id=?1"))?;
+    let mut statement = db.prepare(&format!(
+        "SELECT p.body,r.decision,r.note,r.resolved_at_ms,{NOTED_REVISION} FROM portfolio_proposals_v1 p LEFT JOIN portfolio_proposal_resolutions_v1 r ON r.proposal_id=p.id WHERE p.id=?1"
+    ))?;
     let mut rows = statement.query([id])?;
-    rows.next()?.map(read_proposal).transpose()
+    rows.next()?.map(|row| read_proposal(db, row)).transpose()
 }
 
 pub(crate) fn resolve_in(
     db: &Connection,
     id: &str,
     decision: &ProposalDecision,
+    shown_revision: Option<u32>,
     now: i64,
 ) -> Result<ProposalOutcome> {
     let mut proposal =
         load_proposal(db, id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
+    if shown_revision.is_some_and(|revision| revision != proposal.revision) {
+        return Err(StateError::Conflict(CHANGED_SINCE_SHOWN.into()));
+    }
     match (&proposal.status, decision) {
+        (ProposalStatus::Revising, ProposalDecision::Approve) => {
+            return Err(StateError::Conflict(
+                "the plan is being revised; approve the revision the CEO proposes next".into(),
+            ));
+        }
         (ProposalStatus::Pending, ProposalDecision::Approve) => {
             db.execute(
                 "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,resolved_at_ms) VALUES(?1,'approved',?2)",
@@ -578,7 +722,10 @@ pub(crate) fn resolve_in(
                 resolved_at_ms: now,
             };
         }
-        (ProposalStatus::Pending, ProposalDecision::Decline { note }) => {
+        (
+            ProposalStatus::Pending | ProposalStatus::Revising,
+            ProposalDecision::Decline { note },
+        ) => {
             db.execute(
                 "INSERT INTO portfolio_proposal_resolutions_v1(proposal_id,decision,note,resolved_at_ms) VALUES(?1,'declined',?2,?3)",
                 params![id, note, now],
@@ -610,6 +757,108 @@ pub(crate) fn resolve_in(
     Ok(ProposalOutcome { proposal, plan })
 }
 
+fn outside_the_plan() -> StateError {
+    invalid("a note names a part of the plan that is not in it")
+}
+
+fn node_of_component<'a>(spec: &'a PlanSpec, component_id: &str) -> Result<&'a NodeSpec> {
+    component_id
+        .rsplit_once(':')
+        .filter(|(_, index)| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|(node_id, _)| spec.nodes.iter().find(|node| node.id == node_id))
+        .ok_or_else(outside_the_plan)
+}
+
+fn note_line(spec: &PlanSpec, note: &PlanNote) -> Result<String> {
+    let place = match &note.anchor {
+        NoteAnchor::Phrase {
+            component_id,
+            start,
+            end,
+            quote,
+        } => {
+            let node = node_of_component(spec, component_id)?;
+            let is_in_instruction = node.task["instruction"]
+                .as_str()
+                .is_some_and(|instruction| instruction.contains(quote.as_str()));
+            if !is_short_text(quote, MAX_QUOTE_BYTES)
+                || start >= end
+                || (end - start) as usize != quote.encode_utf16().count()
+                || !is_in_instruction
+            {
+                return Err(outside_the_plan());
+            }
+            format!("In stage {}, on \"{quote}\"", node.id)
+        }
+        NoteAnchor::Part {
+            component_id,
+            part_id,
+        } => {
+            if component_id != STAGES_COMPONENT
+                || !spec.nodes.iter().any(|node| &node.id == part_id)
+            {
+                return Err(outside_the_plan());
+            }
+            format!("On stage {part_id}")
+        }
+        NoteAnchor::Point { component_id, x, y } => {
+            let node = node_of_component(spec, component_id)?;
+            if !(0.0..=1.0).contains(x) || !(0.0..=1.0).contains(y) {
+                return Err(outside_the_plan());
+            }
+            format!(
+                "In stage {}, on the picture {:.0}% across and {:.0}% down",
+                node.id,
+                x * 100.0,
+                y * 100.0
+            )
+        }
+        NoteAnchor::Question {
+            question_id,
+            option_id,
+        } => {
+            let question = spec
+                .questions
+                .iter()
+                .find(|question| &question.id == question_id)
+                .ok_or_else(outside_the_plan)?;
+            let option = question
+                .options
+                .iter()
+                .find(|option| &option.id == option_id)
+                .ok_or_else(outside_the_plan)?;
+            if note.text != option.label {
+                return Err(invalid(
+                    "an answer's text is the label of the option it picks",
+                ));
+            }
+            return Ok(format!(
+                "Question \"{}\": the owner chose \"{}\"",
+                question.question, option.label
+            ));
+        }
+    };
+    Ok(format!("{place}: {}", note.text))
+}
+
+fn record_revision(
+    db: &Connection,
+    id: &str,
+    revision: u32,
+    operation_id: &str,
+    digest: &str,
+) -> Result<()> {
+    let proposal = load_proposal(db, id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
+    if proposal.status != ProposalStatus::Pending || proposal.revision != revision {
+        return Err(StateError::Conflict(CHANGED_SINCE_SHOWN.into()));
+    }
+    db.execute(
+        "INSERT INTO portfolio_proposal_revisions_v1(proposal_id,revision,operation_id,digest,created_at_ms) VALUES(?1,?2,?3,?4,?5)",
+        params![id, revision, operation_id, digest, now_ms()],
+    )?;
+    Ok(())
+}
+
 impl PortfolioQueue {
     pub async fn open(store: StateStore) -> Result<Self> {
         Ok(Self(store))
@@ -633,8 +882,36 @@ impl PortfolioQueue {
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
-                if let Some(proposal) = load_proposal(&tx, &id)? {
-                    if proposal.chat_id != chat_id || proposal.spec != spec {
+                if let Some(mut proposal) = load_proposal(&tx, &id)? {
+                    if proposal.chat_id != chat_id {
+                        return Err(invalid("proposal ID already identifies another graph"));
+                    }
+                    if proposal.status == ProposalStatus::Revising {
+                        let stored = StoredProposal {
+                            id,
+                            chat_id,
+                            created_at_ms: proposal.created_at_ms,
+                            spec,
+                            revision: proposal.revision + 1,
+                        };
+                        tx.execute(
+                            "UPDATE portfolio_proposals_v1 SET body=?2 WHERE id=?1",
+                            params![stored.id, serde_json::to_string(&stored)?],
+                        )?;
+                        crate::away::route_while_silenced(
+                            &tx,
+                            crate::away::RoutedKind::Proposal,
+                            "",
+                            &stored.id,
+                            None,
+                        )?;
+                        tx.commit()?;
+                        proposal.spec = stored.spec;
+                        proposal.revision = stored.revision;
+                        proposal.status = ProposalStatus::Pending;
+                        return Ok(proposal);
+                    }
+                    if proposal.spec != spec {
                         return Err(invalid("proposal ID already identifies another graph"));
                     }
                     return Ok(proposal);
@@ -654,6 +931,7 @@ impl PortfolioQueue {
                     chat_id,
                     created_at_ms: clock.now_ms(),
                     spec,
+                    revision: first_revision(),
                 };
                 tx.execute(
                     "INSERT INTO portfolio_proposals_v1(id,body) VALUES(?1,?2)",
@@ -672,7 +950,9 @@ impl PortfolioQueue {
                     chat_id: stored.chat_id,
                     created_at_ms: stored.created_at_ms,
                     spec: stored.spec,
+                    revision: stored.revision,
                     status: ProposalStatus::Pending,
+                    decided_by: None,
                 })
             })
             .await
@@ -681,7 +961,13 @@ impl PortfolioQueue {
     /// The owner's answer to a stored proposal. Approval admits exactly the
     /// stored plan in the transaction that records the answer; a decline admits
     /// nothing. An identical repeat returns the recorded outcome.
-    pub async fn resolve(&self, id: String, decision: ProposalDecision) -> Result<ProposalOutcome> {
+    pub async fn resolve(
+        &self,
+        id: String,
+        decision: ProposalDecision,
+        shown_revision: Option<u32>,
+        client: Client,
+    ) -> Result<ProposalOutcome> {
         if let ProposalDecision::Decline { note: Some(note) } = &decision
             && (note.trim().is_empty()
                 || note.len() > MAX_DECLINE_NOTE_BYTES
@@ -695,10 +981,16 @@ impl PortfolioQueue {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 crate::away::require_readable(&tx)?;
-                let was_pending = load_proposal(&tx, &id)?
-                    .is_some_and(|proposal| proposal.status == ProposalStatus::Pending);
-                let outcome = resolve_in(&tx, &id, &decision, clock.now_ms())?;
+                let was_pending = load_proposal(&tx, &id)?.is_some_and(|proposal| {
+                    matches!(
+                        proposal.status,
+                        ProposalStatus::Pending | ProposalStatus::Revising
+                    )
+                });
+                let mut outcome = resolve_in(&tx, &id, &decision, shown_revision, clock.now_ms())?;
                 if was_pending {
+                    decided_by::record(&tx, Decision::Proposal, &[&id], &client, clock.now_ms())?;
+                    outcome.proposal.decided_by = Some(client);
                     crate::away::record_act(
                         &tx,
                         &crate::away::Act::ResolvedProposal {
@@ -717,16 +1009,128 @@ impl PortfolioQueue {
             .await
     }
 
+    pub async fn revise(
+        &self,
+        chats: &ChatService,
+        id: String,
+        request: ReviseRequest,
+    ) -> anyhow::Result<RevisedProposal> {
+        validate_id(&request.operation_id)?;
+        let answers = request
+            .notes
+            .iter()
+            .filter(|note| matches!(note.anchor, NoteAnchor::Question { .. }))
+            .count();
+        if request.notes.is_empty()
+            || request.notes.len() - answers > MAX_PLAN_NOTES
+            || answers > MAX_QUESTIONS
+            || request
+                .notes
+                .iter()
+                .any(|note| !is_short_text(&note.text, MAX_NOTE_BYTES))
+        {
+            return Err(invalid(
+                "send 1 to 16 notes and at most 8 answers, each with 1 to 2048 bytes of text",
+            )
+            .into());
+        }
+        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
+        let key = (id, request.operation_id.clone());
+        let (proposal, recorded) = self
+            .0
+            .call(move |db, _| {
+                crate::away::require_readable(db)?;
+                let recorded: Option<(String, u32)> = db
+                    .query_row(
+                        "SELECT digest,revision FROM portfolio_proposal_revisions_v1 WHERE proposal_id=?1 AND operation_id=?2",
+                        params![key.0, key.1],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                Ok((load_proposal(db, &key.0)?, recorded))
+            })
+            .await?;
+        let proposal = proposal.ok_or_else(|| invalid("unknown portfolio proposal"))?;
+        let revising = |revision| RevisedProposal {
+            id: proposal.id.clone(),
+            status: ProposalStatus::Revising,
+            revision,
+        };
+        if let Some((recorded_digest, revision)) = recorded {
+            if recorded_digest != digest {
+                return Err(
+                    StateError::Conflict("this operation already sent other notes".into()).into(),
+                );
+            }
+            return Ok(revising(revision));
+        }
+        if proposal.status != ProposalStatus::Pending || proposal.revision != request.revision {
+            return Err(StateError::Conflict(CHANGED_SINCE_SHOWN.into()).into());
+        }
+        let lines = request
+            .notes
+            .iter()
+            .enumerate()
+            .map(|(index, note)| {
+                Ok(format!(
+                    "{}. {}",
+                    index + 1,
+                    note_line(&proposal.spec, note)?
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let text = format!(
+            "Goblins plan notes: the owner sent back revision {} of the plan \"{}\" (plan {}, proposal {}) with these notes. Change the plan and propose it again under the same id; it becomes revision {}, and nothing runs until the owner approves it.\n{}",
+            proposal.revision,
+            proposal.spec.title,
+            proposal.spec.id,
+            proposal.id,
+            proposal.revision + 1,
+            lines.join("\n")
+        );
+        let message_id = format!(
+            "plan-notes-{}",
+            &hex::encode(Sha256::digest(format!(
+                "{}\0{}",
+                proposal.id, request.operation_id
+            )))[..48]
+        );
+        let (proposal_id, operation_id) = (proposal.id.clone(), request.operation_id.clone());
+        let revision = request.revision;
+        chats
+            .enqueue_guarded(
+                &proposal.chat_id,
+                TurnRequest {
+                    id: message_id,
+                    text,
+                },
+                move |db| {
+                    crate::away::require_readable(db)?;
+                    record_revision(db, &proposal_id, revision, &operation_id, &digest)?;
+                    crate::away::record_act(
+                        db,
+                        &crate::away::Act::RevisedProposal {
+                            proposal_id,
+                            revision,
+                        },
+                        now_ms(),
+                    )
+                },
+            )
+            .await?;
+        Ok(revising(revision))
+    }
+
     pub async fn proposals(&self) -> Result<Vec<ProposalSummary>> {
         self.0
             .call(|db, _| {
                 let mut stmt = db.prepare(&format!(
-                    "SELECT body,decision,note,resolved_at_ms FROM (
-                        SELECT p.body,NULL AS decision,NULL AS note,NULL AS resolved_at_ms FROM portfolio_proposals_v1 p
+                    "SELECT body,decision,note,resolved_at_ms,noted_revision FROM (
+                        SELECT p.body,NULL AS decision,NULL AS note,NULL AS resolved_at_ms,{NOTED_REVISION} AS noted_revision FROM portfolio_proposals_v1 p
                         WHERE NOT EXISTS(SELECT 1 FROM portfolio_proposal_resolutions_v1 r WHERE r.proposal_id=p.id))
                      UNION ALL
-                     SELECT body,decision,note,resolved_at_ms FROM (
-                        SELECT p.body,r.decision,r.note,r.resolved_at_ms FROM portfolio_proposal_resolutions_v1 r
+                     SELECT body,decision,note,resolved_at_ms,noted_revision FROM (
+                        SELECT p.body,r.decision,r.note,r.resolved_at_ms,{NOTED_REVISION} AS noted_revision FROM portfolio_proposal_resolutions_v1 r
                         JOIN portfolio_proposals_v1 p ON p.id=r.proposal_id
                         ORDER BY r.seq DESC LIMIT {MAX_LISTED_HISTORY})"
                 ))?;
@@ -735,7 +1139,7 @@ impl PortfolioQueue {
                 let mut rows = stmt.query([])?;
                 let mut proposals = Vec::new();
                 while let Some(row) = rows.next()? {
-                    let proposal = read_proposal(row)?;
+                    let proposal = read_proposal(db, row)?;
                     if routed_to_ceo.contains(&(String::new(), proposal.id.clone())) {
                         continue;
                     }
@@ -752,7 +1156,9 @@ impl PortfolioQueue {
                             .iter()
                             .filter_map(|node| node.task["project_id"].as_str().map(str::to_owned))
                             .collect(),
+                        revision: proposal.revision,
                         status: proposal.status,
+                        decided_by: proposal.decided_by,
                     });
                 }
                 proposals
@@ -762,9 +1168,9 @@ impl PortfolioQueue {
             .await
     }
 
-    pub async fn has_proposal(&self, id: String) -> Result<bool> {
+    pub async fn proposal_status(&self, id: String) -> Result<Option<ProposalStatus>> {
         self.0
-            .call(move |db, _| Ok(load_proposal(db, &id)?.is_some()))
+            .call(move |db, _| Ok(load_proposal(db, &id)?.map(|proposal| proposal.status)))
             .await
     }
 

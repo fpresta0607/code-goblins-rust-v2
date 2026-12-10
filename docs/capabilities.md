@@ -5,12 +5,16 @@ This describes the implemented standalone workspace, not every possible feature 
 ## Included
 
 - Optional owner-configured pre-dispatch routing lanes, optional closed-set JEV/chat classification, ordered same-model account profiles, explicit model/effort options, imported quota observations, role-specific agent selection and project-scoped task skills with frozen fingerprints. See [dispatch policy](dispatch-policy.md). Provider/account behavior still requires live qualification; consult the exact-commit CI record for source tests.
+- The decision model's switch, project grant, daily cap and settings revision are checked again in the transaction that reserves a call, and any settings change in between records the call as not asked. A call already reserved is still sent if the owner turns the model off or revokes the project while it runs, within its ten second limit.
 - CEO-authored graph proposals, portfolio dependency diagram and freshness labels for local resource measurements and imported account observations; none implies live distributed worker or direct provider quota monitoring.
+- Approving or declining a proposal checks the revision the owner was shown only when the request names it, because the web app does not send it yet.
+  The revision becomes required before a phone can approve a proposal.
 
 - A Rust core/daemon/CLI, independent React build, one Home workspace, and saved project layouts.
 - Structured Claude Code, Codex, and Pi conversations with exact request identities, ordered bounded events, provider session IDs, cancellation, restart reconciliation, and interactive takeover through Herdr.
 - A durable autonomous task coordinator with isolated worktrees, frozen base commits, separate plan/worker/reviewer conversations, deterministic gates, bounded repairs, strict review verdicts, approval stops, and explicit resumption.
 - Project registration, safe relative text-file views, changes, managed worktree lifecycle, context notes, and SQLite FTS5 search.
+- A note write refuses a secret the engine holds even when it is copied with spaces or hidden characters inside it; a reworded secret, one in an encoding the scrubber does not know, or one split across two notes is not caught.
 - Temporal task/session/turn/takeover observations with transactional SQLite history and authenticated cursor replay. Optional Redis 8 uses persistent native async connections for revision-checked snapshots and scoped HNSW repository search. See [temporal coordination](temporal-coordination.md).
 - Opt-in ACP v1 conversations and explicitly configured task lanes, with adapter capability, plan, context and model/effort observations. Connections Doctor evaluates configuration without invoking a model. Contained writable turns can surface single-use permission requests in the authenticated Command Center; unrestricted, read-only and unsupported requests cancel. Live account and callback qualification, mobile ACP permissions and generic ACP live steering remain open.
 - Completed A2UI v0.9/v0.9.1 JSONL fences can render a bounded basic catalog in chat. Layout, text and local input state use the official renderer. Decision cards allow display components and whole-surface annotations. Agent functions, external media and actions remain outside this surface.
@@ -22,6 +26,11 @@ This describes the implemented standalone workspace, not every possible feature 
 - Content-bound gate receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through established Git/`gh` commands.
 - Owner-authorized portfolio task graphs with dependency ordering, deadlines, bounded recurrence and durable dispatch claims.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
+- The owner's own paired phone, on a second loopback listener that it reaches only through Tailscale Serve inside the tailnet.
+  A paired phone can start any command and type in any terminal, and a terminal is the owner's shell.
+  The routes it is denied keep the owner token and pairing off the phone; they are not what limits a stolen phone.
+  What limits a stolen phone is its expiry, revocation and the tailnet.
+  Its web side and live Tailscale and physical phone qualification remain open.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
 - Run requests: the CEO or a goblin asks through the bridge tool `goblins_run_request` for one command to be run as the owner, as an argument list in a registered project or one of its worktrees, with why and what it changes.
   The engine refuses a request whose arguments, folder or texts hold control, hidden or direction characters, keeps it durably and lists it on `GET /v2/cards`.
@@ -48,6 +57,18 @@ Resource reservations describe admission estimates. They do not become hard limi
 
 A provider login remains in the provider's own storage unless a configured secret reference supplies an environment value. `declared_ready` is an operator declaration. No account authentication or subscription entitlement is inferred from an executable existing.
 
+An agent can be signed in as several accounts, each in its own home, and new work goes to the first account that is signed in and not at its usage limit.
+A saved provider key signs in only an agent's first account, `default`.
+Another account is signed in only by its own sign-in, and its sign-in check and its sessions run without any provider key.
+A turn run with full access uses the owner's own home and sign-in and takes no account, so a limit or a sign-out it meets changes no account's state.
+An account name is 1-64 lowercase letters, digits, `_` or `-`; `default` always names the first account, and the Windows device names `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9` are refused, so no two accounts share a home on a disk that ignores case.
+`/v2/usage` shows a plan at its limit with the provider's words and the reset time it stated, and never a used share that no provider reported.
+Whenever an agent is probed, each of its other accounts held by a limit or a sign-out is checked again, so one whose limit stated no reset time comes back once the agent answers.
+When every account of an agent is held, a new chat on it is refused, and routing and a task waiting for it give one reason that names each held account and until when.
+Each account keeps its own sign-in link, which only that account's sign-in can write, and `GET /v2/agents/{id}/sign-in-link` names the account the link belongs to.
+A second sign-in for an account whose login terminal is still open is refused.
+A contained turn runs a program from the agents folder only when it lies in an installed version of its agent, so a program in a home or a link folder is refused and no account's home is mounted for another.
+
 The managed MCP broker enforces its own exact allowlists, project scopes, and approvals. Native harness tools or separately configured plugins are governed by the harness. Restricted reviewers constrain known provider configuration/tool surfaces, and Linux filesystem isolation adds a separate boundary; shared networking is not an outbound-service firewall.
 
 A reviewer sandbox has a private HOME.
@@ -62,6 +83,8 @@ The sandbox protects the host from an agent; it does not make a gate's pass trus
 A gate runs the project's own commands, and an agent that can edit the worktree can edit the scripts and configuration the gate runs, so a pass proves only what those files say.
 A project that wants a trustworthy gate lists its check scripts under a `fixed_files` rule, so they cannot change without the owner's decision.
 The network is shared: a sandboxed agent reaches loopback services, the engine's port included, every host abstract socket, the local network and cloud metadata addresses.
+A review stage may look at and act on its quest's own screen, so it reaches whatever the builder left open there, such as a signed-in browser or a running program.
+A goblin that outlives the engine can take the abstract name of the goblin display before the next start; that start then refuses every goblin screen with that reason, and this stays possible until each sandbox has a network of its own.
 On macOS, Goblins 2.0.0-1 launches an agent only under the owner's recorded full-access grant, because the sandbox for macOS is not built yet: the sandbox status there is unavailable with that reason, and every probe, sign-in, install, gate, takeover and sandboxed chat is refused.
 Still open, all low: agents can create nested user namespaces because the profile has no general seccomp filter, one agent's home is shared by all its chats so a configuration it writes in one project is read in the next, and agent homes have no disk quota.
 
@@ -72,6 +95,7 @@ The fingerprint covers tracked and nonignored untracked content, deletions, exec
 A task's Ready state means its recorded checks and independent review passed for the observed contents. It is not a proof of absence of bugs. Provider reasoning, dependency completeness, and the strength of the selected tests remain external inputs.
 
 Git commits, pushes, PRs, ready transitions, and merge requests are explicit user actions. A commit invalidates a receipt for the old HEAD. GitHub owns repository rules and any required merge queue. Persistent auto-merge for future commits is rejected. A requested/queued merge is not shown as a completed merge.
+The merge train verifies a task on the default branch's tip it fetched last, and another merge can land between that fetch and the forge's merge; the engine then reads the base the forge merged onto from the merge commit and reports verified work on an unverified base on the entry and to the CEO, and requiring branches to be up to date before merging on the forge closes that window.
 
 ## Platform status
 
