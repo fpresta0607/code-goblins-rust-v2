@@ -230,8 +230,10 @@ try {
   const decideSchema = async () => {
     await schema.getByRole("textbox", { name: "Reason for src/auth/schema.rs", exact: true }).fill("Token cleanup clears the way");
     const answered = page.waitForResponse((response) => response.url().endsWith("/v2/portfolio/overlaps/overlap-schema/decide"));
+    const readAgain = page.waitForEvent("requestfinished", (request) => request.url().endsWith("/v2/tasks/token-cleanup/edits"));
     await schema.getByRole("button", { name: "Token cleanup continues", exact: true }).click();
     await answered;
+    await readAgain;
   };
   await decideSchema();
   await expect(schema.getByRole("alert"), "the engine's refusal is shown plainly").toHaveText(CYCLE_REFUSAL);
