@@ -943,6 +943,7 @@ async fn run_a_pass_over_a_landed_quest(fixture: &Fixture) {
         &state_dir,
         fixture.projects.clone(),
         fixture.tasks.clone(),
+        0,
     );
     for _ in 0..40 {
         housekeeping.tick(ten_days_on).await.unwrap();

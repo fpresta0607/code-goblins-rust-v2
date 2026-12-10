@@ -47,6 +47,7 @@ const LAUNCH_CODE_LIFETIME_MS: i64 = 60_000;
 const OUTSTANDING_LAUNCH_CODES: usize = 8;
 
 pub struct Application {
+    pub machine: crate::setup::Machine,
     pub projects: Arc<ProjectService>,
     pub portfolio: goblins_core::portfolio::Portfolio,
     pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
@@ -295,6 +296,19 @@ impl Application {
         agent_config: AgentConfig,
         secrets: StoreChoice,
     ) -> Result<Arc<Self>> {
+        let machine = crate::setup::Machine::running()
+            .context("read which system the engine prepares programs on")?;
+        Self::open_with_machine(sessions, executable, origin, agent_config, secrets, machine).await
+    }
+
+    pub async fn open_with_machine(
+        sessions: Arc<SessionService>,
+        executable: PathBuf,
+        origin: String,
+        agent_config: AgentConfig,
+        secrets: StoreChoice,
+        machine: crate::setup::Machine,
+    ) -> Result<Arc<Self>> {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
@@ -435,11 +449,13 @@ impl Application {
         );
         bridge.attach_orchestration(orchestration.clone())?;
         let ceo_wake = goblins_core::ceo_wake::CeoWake::open(sessions.store.clone()).await?;
+        let disk_floor_bytes = sessions.resources().await?.policy.disk_floor_bytes;
         let housekeeping = goblins_core::housekeeping::Housekeeping::new(
             sessions.store.clone(),
             &sessions.state_dir.canonicalize()?,
             projects.clone(),
             tasks.clone(),
+            disk_floor_bytes,
         );
         let away = goblins_core::away::Away::open(sessions.store.clone()).await?;
         let speech =
@@ -456,11 +472,12 @@ impl Application {
             goblins_core::storage::Storage::open(
                 sessions.store.clone(),
                 &sessions.state_dir,
-                sessions.resources().await?.policy.disk_floor_bytes,
+                disk_floor_bytes,
             )
             .await?,
         );
         Ok(Arc::new(Self {
+            machine,
             projects,
             portfolio,
             portfolio_queue,

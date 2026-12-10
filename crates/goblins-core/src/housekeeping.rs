@@ -2,6 +2,7 @@ use crate::{
     archive::{Archive, Step},
     projects::{ProjectService, validate_id},
     redis_cache::Redis,
+    resources::{WARN_FLOOR_MULTIPLE, free_bytes_at},
     retention::{self, DAY_MS, Facts, Policy, RetentionError},
     state::{Schema, StateError, StateStore},
     storage::{self, Judgement, Known, Unit, UnitKind, Verdict, verdict},
@@ -54,16 +55,18 @@ pub enum Phase {
     Leftovers,
     AgentVersions,
     Worktrees,
+    Limit,
     Archive,
     Redis,
 }
 
 impl Phase {
-    const ALL: [Phase; 6] = [
+    const ALL: [Phase; 7] = [
         Phase::Idle,
         Phase::Leftovers,
         Phase::AgentVersions,
         Phase::Worktrees,
+        Phase::Limit,
         Phase::Archive,
         Phase::Redis,
     ];
@@ -74,6 +77,7 @@ impl Phase {
             Phase::Leftovers => "leftovers",
             Phase::AgentVersions => "agent_versions",
             Phase::Worktrees => "worktrees",
+            Phase::Limit => "limit",
             Phase::Archive => "archive",
             Phase::Redis => "redis",
         }
@@ -88,7 +92,8 @@ impl Phase {
             Phase::Idle => Phase::Leftovers,
             Phase::Leftovers => Phase::AgentVersions,
             Phase::AgentVersions => Phase::Worktrees,
-            Phase::Worktrees => Phase::Archive,
+            Phase::Worktrees => Phase::Limit,
+            Phase::Limit => Phase::Archive,
             Phase::Archive => Phase::Redis,
             Phase::Redis => Phase::Idle,
         }
@@ -99,7 +104,7 @@ impl Phase {
             Phase::Leftovers => Some(UnitKind::Leftovers),
             Phase::AgentVersions => Some(UnitKind::AgentVersions),
             Phase::Worktrees => Some(UnitKind::Worktrees),
-            Phase::Idle | Phase::Archive | Phase::Redis => None,
+            Phase::Idle | Phase::Limit | Phase::Archive | Phase::Redis => None,
         }
     }
 }
@@ -122,6 +127,7 @@ pub enum Progress {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub unit: String,
+    pub kind: UnitKind,
     pub cursor: String,
     pub judgement: Option<Judgement>,
 }
@@ -131,6 +137,7 @@ pub struct Observed {
     pub candidate: Option<Candidate>,
     pub progress: Option<Progress>,
     pub is_redis_configured: bool,
+    pub bytes_to_free: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,32 +196,54 @@ pub fn next(state: &State, observed: &Observed, policy: &Policy, now_ms: i64) ->
         (Phase::Redis, _) if observed.is_redis_configured => Action::Redis {
             cursor: state.cursor.clone(),
         },
+        (Phase::Limit, _) if state.unit.is_none() && observed.bytes_to_free == 0 => {
+            Action::NextPhase
+        }
+        (Phase::Limit, _) => removal(state, observed, |kind, judgement| {
+            let regardless_of_age = Judgement {
+                facts: Facts {
+                    settled_at_ms: i64::MIN,
+                    ..judgement.facts
+                },
+                ..*judgement
+            };
+            verdict(kind, &regardless_of_age, policy, now_ms)
+        }),
         (_, None) => Action::NextPhase,
-        (_, Some(kind)) => match (&state.unit, observed.progress) {
-            (Some(unit), Some(Progress::Trashed)) => Action::Purge { unit: unit.clone() },
-            (Some(unit), Some(Progress::Gone) | None) => Action::Finish { unit: unit.clone() },
-            (Some(_), Some(Progress::Live)) => Action::Recheck,
-            (None, _) => match &observed.candidate {
-                None => Action::NextPhase,
-                Some(candidate) => match candidate
-                    .judgement
-                    .as_ref()
-                    .map_or(Verdict::Keep, |judgement| {
-                        verdict(kind, judgement, policy, now_ms)
-                    }) {
-                    Verdict::Remove => Action::Remove {
-                        unit: candidate.unit.clone(),
-                        kind,
-                        cursor: candidate.cursor.clone(),
-                    },
-                    Verdict::Hold(why) => Action::Hold {
-                        unit: candidate.unit.clone(),
-                        why: why.to_owned(),
-                        cursor: candidate.cursor.clone(),
-                    },
-                    Verdict::Keep => Action::Skip {
-                        cursor: candidate.cursor.clone(),
-                    },
+        (_, Some(_)) => removal(state, observed, |kind, judgement| {
+            verdict(kind, judgement, policy, now_ms)
+        }),
+    }
+}
+
+fn removal(
+    state: &State,
+    observed: &Observed,
+    judged: impl Fn(UnitKind, &Judgement) -> Verdict,
+) -> Action {
+    match (&state.unit, observed.progress) {
+        (Some(unit), Some(Progress::Trashed)) => Action::Purge { unit: unit.clone() },
+        (Some(unit), Some(Progress::Gone) | None) => Action::Finish { unit: unit.clone() },
+        (Some(_), Some(Progress::Live)) => Action::Recheck,
+        (None, _) => match &observed.candidate {
+            None => Action::NextPhase,
+            Some(candidate) => match candidate
+                .judgement
+                .as_ref()
+                .map_or(Verdict::Keep, |judgement| judged(candidate.kind, judgement))
+            {
+                Verdict::Remove => Action::Remove {
+                    unit: candidate.unit.clone(),
+                    kind: candidate.kind,
+                    cursor: candidate.cursor.clone(),
+                },
+                Verdict::Hold(why) => Action::Hold {
+                    unit: candidate.unit.clone(),
+                    why: why.to_owned(),
+                    cursor: candidate.cursor.clone(),
+                },
+                Verdict::Keep => Action::Skip {
+                    cursor: candidate.cursor.clone(),
                 },
             },
         },
@@ -276,6 +305,8 @@ pub fn apply(state: &State, action: &Action, outcome: &Outcome, now_ms: i64) -> 
     }
     after
 }
+
+const OVER_THE_LIMIT: &str = "it was the oldest data that can be rebuilt while Goblins held more than its limit or the disk ran low";
 
 fn why_removed(kind: UnitKind) -> &'static str {
     match kind {
@@ -621,7 +652,7 @@ fn cursor_of(unit: &Unit) -> String {
 
 fn next_unit(
     db: &Connection,
-    kind: UnitKind,
+    kind: Option<UnitKind>,
     cursor: Option<&str>,
 ) -> crate::state::Result<Option<Unit>> {
     let (after_ms, after_unit): (i64, String) = match cursor {
@@ -630,9 +661,9 @@ fn next_unit(
     };
     let found: Option<String> = db
         .query_row(
-            "SELECT unit FROM storage_units_v1 WHERE kind=?1 AND (modified_at_ms>?2 OR (modified_at_ms=?2 AND unit>?3))
+            "SELECT unit FROM storage_units_v1 WHERE (?1 IS NULL OR kind=?1) AND (modified_at_ms>?2 OR (modified_at_ms=?2 AND unit>?3))
              ORDER BY modified_at_ms,unit LIMIT 1",
-            params![kind.name(), after_ms, after_unit],
+            params![kind.map(UnitKind::name), after_ms, after_unit],
             |row| row.get(0),
         )
         .optional()?;
@@ -648,6 +679,27 @@ fn unit_named(db: &Connection, unit: &str) -> crate::state::Result<Option<Unit>>
     Ok(storage::units(db)?
         .into_iter()
         .find(|candidate| candidate.path == unit))
+}
+
+fn rebuildable_bytes(db: &Connection) -> crate::state::Result<u64> {
+    let bytes: i64 = db.query_row(
+        "SELECT COALESCE(SUM(bytes),0) FROM storage_units_v1",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(bytes.max(0) as u64)
+}
+
+pub(crate) fn is_over_limit(db: &Connection, policy: &Policy) -> crate::state::Result<bool> {
+    Ok(rebuildable_bytes(db)? > policy.regenerable_limit_bytes)
+}
+
+pub(crate) fn pass_soon(db: &Connection, now_ms: i64) -> crate::state::Result<()> {
+    db.execute(
+        "UPDATE housekeeping_v1 SET next_due_ms=?1 WHERE singleton=1 AND state='idle'",
+        [now_ms],
+    )?;
+    Ok(())
 }
 
 fn load_state(db: &Connection) -> crate::state::Result<State> {
@@ -716,6 +768,7 @@ pub struct Housekeeping {
     tasks: Arc<TaskService>,
     archive: Archive,
     redis: Option<Redis>,
+    floor_bytes: u64,
 }
 
 impl Housekeeping {
@@ -724,6 +777,7 @@ impl Housekeeping {
         root: &Path,
         projects: Arc<ProjectService>,
         tasks: Arc<TaskService>,
+        floor_bytes: u64,
     ) -> Self {
         Self {
             archive: Archive::new(store.clone(), root),
@@ -732,7 +786,15 @@ impl Housekeeping {
             projects,
             tasks,
             redis: Redis::configured(),
+            floor_bytes,
         }
+    }
+
+    pub async fn apply_limit(&self) -> Result<(), HousekeepingError> {
+        self.store
+            .call(|db, clock| pass_soon(db, clock.now_ms()))
+            .await?;
+        Ok(())
     }
 
     pub fn archive(&self) -> &Archive {
@@ -750,10 +812,7 @@ impl Housekeeping {
                     params![operation_id, clock.now_ms()],
                 )?;
                 if inserted == 1 {
-                    tx.execute(
-                        "UPDATE housekeeping_v1 SET next_due_ms=?1 WHERE singleton=1 AND state='idle'",
-                        [clock.now_ms()],
-                    )?;
+                    pass_soon(&tx, clock.now_ms())?;
                 }
                 tx.commit()?;
                 Ok(())
@@ -765,6 +824,17 @@ impl Housekeeping {
     pub async fn tick(&self, now_ms: i64) -> Result<(), HousekeepingError> {
         let root = self.root.clone();
         let is_redis_configured = self.redis.is_some();
+        let phase = self.store.call(|db, _| load_state(db)).await?.phase;
+        let free_bytes = if phase == Phase::Limit {
+            let root = root.clone();
+            tokio::task::spawn_blocking(move || free_bytes_at(&root)).await?
+        } else {
+            None
+        };
+        let disk = Disk {
+            free_bytes,
+            floor_bytes: self.floor_bytes,
+        };
         let (state, policy, observed) = self
             .store
             .call(move |db, _| {
@@ -773,7 +843,7 @@ impl Housekeeping {
                     Ok(policy) => policy,
                     Err(error) => return Ok(Err(error)),
                 };
-                let observed = observe(db, &root, &state, is_redis_configured)?;
+                let observed = observe(db, &root, &state, &policy, disk, is_redis_configured)?;
                 Ok(Ok((state, policy, observed)))
             })
             .await??;
@@ -912,22 +982,41 @@ fn refused_on_error(result: std::io::Result<Outcome>) -> Outcome {
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Disk {
+    free_bytes: Option<u64>,
+    floor_bytes: u64,
+}
+
+impl Disk {
+    fn shortfall(self) -> u64 {
+        self.free_bytes.map_or(0, |free| {
+            self.floor_bytes
+                .saturating_mul(WARN_FLOOR_MULTIPLE)
+                .saturating_sub(free)
+        })
+    }
+}
+
 fn observe(
     db: &Connection,
     root: &Path,
     state: &State,
+    policy: &Policy,
+    disk: Disk,
     is_redis_configured: bool,
 ) -> crate::state::Result<Observed> {
     let mut observed = Observed {
         is_redis_configured,
         ..Observed::default()
     };
-    let Some(kind) = state.phase.kind() else {
-        return Ok(observed);
+    let kind = match (state.phase, state.phase.kind()) {
+        (Phase::Limit, _) => None,
+        (_, Some(kind)) => Some(kind),
+        (_, None) => return Ok(observed),
     };
-    let known = Known::load(db, root)?;
     if let Some(unit) = &state.unit {
-        let progress = if kind != UnitKind::Worktrees
+        let progress = if kind != Some(UnitKind::Worktrees)
             && exists(root, &format!("{TRASH}/{}", trash_name(unit)))?
         {
             Progress::Trashed
@@ -939,6 +1028,14 @@ fn observe(
         observed.progress = Some(progress);
         return Ok(observed);
     }
+    if state.phase == Phase::Limit {
+        let over = rebuildable_bytes(db)?.saturating_sub(policy.regenerable_limit_bytes);
+        observed.bytes_to_free = over.max(disk.shortfall());
+        if observed.bytes_to_free == 0 {
+            return Ok(observed);
+        }
+    }
+    let known = Known::load(db, root)?;
     if let Some(unit) = next_unit(db, kind, state.cursor.as_deref())? {
         let judgement = if exists(root, &unit.path)? {
             judge(db, root, &known, &unit)?
@@ -947,6 +1044,7 @@ fn observe(
         };
         observed.candidate = Some(Candidate {
             cursor: cursor_of(&unit),
+            kind: unit.kind,
             unit: unit.path,
             judgement,
         });
@@ -961,7 +1059,22 @@ fn record(
     outcome: &Outcome,
     now_ms: i64,
 ) -> crate::state::Result<()> {
-    let kind = state.phase.kind();
+    let kind = match (state.phase.kind(), action) {
+        (Some(kind), _) => Some(kind),
+        (None, Action::Hold { unit, .. } | Action::Purge { unit } | Action::Finish { unit })
+            if state.phase == Phase::Limit =>
+        {
+            unit_named(db, unit)?.map(|found| found.kind)
+        }
+        (None, _) => None,
+    };
+    let why_removed = |kind: UnitKind| {
+        if state.phase == Phase::Limit {
+            OVER_THE_LIMIT
+        } else {
+            why_removed(kind)
+        }
+    };
     match (action, outcome, kind) {
         (Action::Hold { unit, why, .. }, _, Some(kind)) => {
             log(db, unit, kind.name(), "held", why, None, now_ms)
@@ -1125,6 +1238,7 @@ mod tests {
             })
             .map(|(path, thing)| Candidate {
                 unit: path.clone(),
+                kind: thing.kind,
                 cursor: path.clone(),
                 judgement: judgement(thing.wanted),
             })
@@ -1296,6 +1410,7 @@ mod tests {
         let protected = Observed {
             candidate: Some(Candidate {
                 unit: "agents/a/1.0".into(),
+                kind: UnitKind::AgentVersions,
                 cursor: "agents/a/1.0".into(),
                 judgement: judgement(Wanted::Held),
             }),
@@ -1306,6 +1421,147 @@ mod tests {
 
         assert_eq!(rechecked.unit, None);
         assert!(matches!(action, Action::Hold { .. }), "{action:?}");
+    }
+
+    fn limit_pass(
+        units: &[(&str, UnitKind, u64, Wanted)],
+        limit: u64,
+    ) -> (Vec<String>, Vec<String>) {
+        let mut policy = retention::seed().unwrap();
+        policy.regenerable_limit_bytes = limit;
+        let mut live: Vec<(String, UnitKind, u64, Wanted)> = units
+            .iter()
+            .map(|(path, kind, bytes, wanted)| ((*path).to_owned(), *kind, *bytes, *wanted))
+            .collect();
+        let (mut trash, mut removed, mut held) = (Vec::new(), Vec::new(), Vec::new());
+        let mut state = State {
+            phase: Phase::Limit,
+            unit: None,
+            cursor: None,
+            next_due_ms: 0,
+        };
+        for _ in 0..100 {
+            let mut observed = Observed::default();
+            match &state.unit {
+                Some(unit) => {
+                    observed.progress = Some(if trash.contains(unit) {
+                        Progress::Trashed
+                    } else if live.iter().any(|(path, ..)| path == unit) {
+                        Progress::Live
+                    } else {
+                        Progress::Gone
+                    });
+                }
+                None => {
+                    let total: u64 = live.iter().map(|(_, _, bytes, _)| bytes).sum();
+                    observed.bytes_to_free = total.saturating_sub(limit);
+                    observed.candidate = live
+                        .iter()
+                        .find(|(path, ..)| state.cursor.as_ref().is_none_or(|cursor| path > cursor))
+                        .map(|(path, kind, _, wanted)| Candidate {
+                            unit: path.clone(),
+                            kind: *kind,
+                            cursor: path.clone(),
+                            judgement: judgement(*wanted).map(|judgement| Judgement {
+                                facts: Facts {
+                                    settled_at_ms: NOW,
+                                    ..judgement.facts
+                                },
+                                ..judgement
+                            }),
+                        });
+                }
+            }
+            let action = next(&state, &observed, &policy, NOW);
+            let outcome = match &action {
+                Action::NextPhase => return (removed, held),
+                Action::Remove { unit, .. } => {
+                    live.retain(|(path, ..)| path != unit);
+                    trash.push(unit.clone());
+                    Outcome::Done
+                }
+                Action::Purge { unit } => {
+                    trash.retain(|path| path != unit);
+                    Outcome::Done
+                }
+                Action::Finish { unit } => {
+                    removed.push(unit.clone());
+                    Outcome::Done
+                }
+                Action::Hold { unit, .. } => {
+                    held.push(unit.clone());
+                    Outcome::Done
+                }
+                _ => Outcome::Done,
+            };
+            state = apply(&state, &action, &outcome, NOW);
+        }
+        panic!("the limit phase does not converge");
+    }
+
+    #[test]
+    fn over_the_limit_the_oldest_rebuildable_units_go_first_until_under_and_protected_ones_never() {
+        const GB: u64 = 1_000_000_000;
+        let (leftover, version, worktree) = (
+            UnitKind::Leftovers,
+            UnitKind::AgentVersions,
+            UnitKind::Worktrees,
+        );
+        for (case, units, limit, expected_removed, expected_held) in [
+            (
+                "under the limit nothing goes, however old",
+                vec![("1-old", leftover, 3 * GB, Wanted::Removed)],
+                4 * GB,
+                vec![],
+                vec![],
+            ),
+            (
+                "over the limit the oldest go first until under",
+                vec![
+                    ("1-oldest", version, 2 * GB, Wanted::Removed),
+                    ("2-older", leftover, 2 * GB, Wanted::Removed),
+                    ("3-newest", leftover, 2 * GB, Wanted::Removed),
+                ],
+                3 * GB,
+                vec!["1-oldest", "2-older"],
+                vec![],
+            ),
+            (
+                "unlanded and protected work never goes, even oldest and over",
+                vec![
+                    ("1-unlanded", worktree, 4 * GB, Wanted::Held),
+                    ("2-protected", version, 2 * GB, Wanted::Held),
+                    ("3-kept", leftover, 2 * GB, Wanted::Kept),
+                    ("4-young", leftover, GB, Wanted::Removed),
+                ],
+                GB,
+                vec!["4-young"],
+                vec!["1-unlanded", "2-protected"],
+            ),
+        ] {
+            let (removed, held) = limit_pass(&units, limit);
+
+            assert_eq!(removed, expected_removed, "{case}");
+            assert_eq!(held, expected_held, "{case}");
+        }
+    }
+
+    #[test]
+    fn the_disk_falls_short_only_below_the_level_at_which_goblins_warns() {
+        for (free_bytes, expected) in [
+            (None, 0),
+            (Some(0), 400),
+            (Some(150), 250),
+            (Some(400), 0),
+            (Some(10_000), 0),
+        ] {
+            let disk = Disk {
+                free_bytes,
+                floor_bytes: 100,
+            };
+
+            assert_eq!(disk.shortfall(), expected, "{free_bytes:?}");
+        }
     }
 
     fn verdict_of(db: &Connection, root: &Path, unit: &Unit) -> Verdict {

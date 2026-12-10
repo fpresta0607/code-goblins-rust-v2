@@ -419,3 +419,98 @@ async fn an_archived_quest_reads_back_and_its_month_goes_only_on_the_owners_pres
             .exists()
     );
 }
+
+const GIGABYTE: u64 = 1_000_000_000;
+
+fn measured_as(state: &std::path::Path, unit: &str, bytes: u64, modified_at_ms: i64) {
+    let db = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE storage_units_v1 SET bytes=?2,modified_at_ms=?3 WHERE unit=?1",
+            rusqlite::params![unit, bytes as i64, modified_at_ms],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "{unit} was not measured");
+}
+
+fn an_unlanded_quest_owns(state: &std::path::Path, worktree: &std::path::Path) {
+    let db = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let stored = json!({"record": {
+        "state": "ready",
+        "cleanup": "retained",
+        "updated_at_ms": SETTLED_IN_JANUARY_2025,
+        "follow_ups": [],
+        "worktree": {"id": "unlanded", "project_id": "shop", "path": worktree},
+    }});
+    db.execute(
+        "INSERT INTO autonomous_tasks_v1(id,stored) VALUES('unlanded',?1)",
+        [stored.to_string()],
+    )
+    .unwrap();
+}
+
+async fn a_whole_pass(fixture: &Fixture) {
+    for _ in 0..80 {
+        fixture
+            .application
+            .housekeeping
+            .tick(now_ms())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn over_the_owners_limit_the_oldest_leftovers_go_first_until_under_and_unlanded_work_stays() {
+    let fixture = Fixture::new().await;
+    let state = fixture.root.path().join("state").canonicalize().unwrap();
+    for scratch in ["first", "second", "third"] {
+        fs::create_dir_all(state.join("speech-tmp").join(scratch)).unwrap();
+        fs::write(state.join("speech-tmp").join(scratch).join("clip.wav"), "x").unwrap();
+    }
+    let worktree = state.join("worktrees/shop/unlanded");
+    fs::create_dir_all(&worktree).unwrap();
+    fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+    an_unlanded_quest_owns(&state, &worktree);
+    fixture.measured().await;
+    let now = now_ms();
+    measured_as(&state, "worktrees/shop/unlanded", 3 * GIGABYTE, now - 5_000);
+    measured_as(&state, "speech-tmp/first", GIGABYTE, now - 4_000);
+    measured_as(&state, "speech-tmp/second", GIGABYTE, now - 3_000);
+    measured_as(&state, "speech-tmp/third", GIGABYTE, now - 2_000);
+
+    a_whole_pass(&fixture).await;
+    let under_the_seed_limit: Vec<bool> = ["first", "second", "third"]
+        .map(|scratch| state.join("speech-tmp").join(scratch).exists())
+        .to_vec();
+    let (lowered, report) = fixture
+        .call(
+            "POST",
+            "/v2/storage/limit",
+            Some(json!({"regenerable_limit_bytes": 4 * GIGABYTE})),
+        )
+        .await;
+    a_whole_pass(&fixture).await;
+    let (_, after) = fixture.call("GET", "/v2/storage", None).await;
+
+    assert_eq!(under_the_seed_limit, [true, true, true]);
+    assert_eq!(lowered, StatusCode::OK, "{report}");
+    assert_eq!(report["regenerable_bytes"], 6 * GIGABYTE);
+    assert!(!state.join("speech-tmp/first").exists());
+    assert!(!state.join("speech-tmp/second").exists());
+    assert!(state.join("speech-tmp/third/clip.wav").exists());
+    assert_eq!(
+        fs::read_to_string(worktree.join("draft.txt")).unwrap(),
+        "unsaved\n"
+    );
+    assert_eq!(after["regenerable_bytes"], 4 * GIGABYTE, "{after}");
+    let held: Vec<&str> = after["held"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["what"].as_str().unwrap())
+        .collect();
+    assert!(held.contains(&"worktrees/shop/unlanded"), "{after}");
+}

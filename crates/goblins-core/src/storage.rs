@@ -616,6 +616,7 @@ pub struct StorageReport {
     pub disk: DiskReport,
     pub other_bytes: u64,
     pub regenerable_limit_bytes: u64,
+    pub regenerable_bytes: u64,
     pub measured_at_ms: i64,
     pub reclaimable_bytes: u64,
     pub projects: Vec<ProjectReport>,
@@ -708,10 +709,24 @@ impl Storage {
             *self.walk.lock().unwrap_or_else(PoisonError::into_inner) = Some(walk);
             return Ok(());
         }
+        let root = self.root.clone();
+        let floor_bytes = self.floor_bytes;
+        let disk = tokio::task::spawn_blocking(move || DiskReport::at(&root, floor_bytes)).await?;
         let next_due_ms = self
             .store
-            .call(move |db, _| walk.record(db, now_ms))
-            .await?;
+            .call(move |db, _| {
+                let next_due_ms = walk.record(db, now_ms)?;
+                let policy = match retention::current(db) {
+                    Ok(policy) => policy,
+                    Err(error) => return Ok(Err(error)),
+                };
+                let is_disk_low = matches!(disk.level, DiskLevel::Warn | DiskLevel::Hold);
+                if is_disk_low || crate::housekeeping::is_over_limit(db, &policy)? {
+                    crate::housekeeping::pass_soon(db, now_ms)?;
+                }
+                Ok(Ok(next_due_ms))
+            })
+            .await??;
         self.next_due_ms.store(next_due_ms, Ordering::Release);
         Ok(())
     }
@@ -814,6 +829,7 @@ fn report(
         kinds,
         other_bytes,
         regenerable_limit_bytes: policy.regenerable_limit_bytes,
+        regenerable_bytes: units.iter().map(|unit| unit.bytes).sum(),
         measured_at_ms,
         projects,
         trend,

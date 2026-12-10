@@ -711,6 +711,8 @@ async fn the_setup_status_names_each_dependency_the_ceo_and_the_projects() {
             "npm",
             "uv",
             "bubblewrap",
+            "xvfb",
+            "pasta",
             "herdr_core",
             "keyring"
         ]
@@ -723,7 +725,7 @@ async fn the_setup_status_names_each_dependency_the_ceo_and_the_projects() {
             assert_eq!(dependency["version"], Value::Null, "{dependency}");
         }
     }
-    let herdr = &dependencies[5];
+    let herdr = &dependencies[7];
     assert_eq!(herdr["found"], true);
     assert_eq!(herdr["version"], "0.1.23");
     assert_eq!(before["ceo"]["assigned"], false);
