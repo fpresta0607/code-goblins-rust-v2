@@ -1,5 +1,5 @@
 use crate::{
-    housekeeping::{Outcome, open_folder, open_root, purge},
+    housekeeping::{ENTRIES_PER_ACTION, Outcome, open_folder, open_root, purge},
     projects::validate_id,
     retention::{self, DAY_MS},
     state::{Schema, StateError, StateStore},
@@ -517,12 +517,17 @@ struct Chunk {
     length: u64,
 }
 
-fn files_of(root: &Path, instances: &[String]) -> std::io::Result<Vec<(String, u64)>> {
+/// A unit's files, or why they cannot all be copied. Its folders are removed
+/// whole, so a file left out of the list would be destroyed.
+type Files = std::result::Result<Vec<(String, u64)>, &'static str>;
+
+fn files_of(root: &Path, instances: &[String]) -> std::io::Result<Files> {
     let mut files = Vec::new();
+    let mut listed = 0;
     let base = open_root(root)?;
     let chats = match open_folder(&base, Path::new("chats")) {
         Ok(chats) => chats,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Ok(files)),
         Err(error) => return Err(error),
     };
     for instance in instances {
@@ -540,8 +545,12 @@ fn files_of(root: &Path, instances: &[String]) -> std::io::Result<Vec<(String, u
         while let Some((relative, folder)) = stack.pop() {
             for entry in folder.entries()? {
                 let entry = entry?;
+                listed += 1;
+                if listed > ENTRIES_PER_ACTION {
+                    return Ok(Err("it has too many files to archive"));
+                }
                 let Ok(name) = entry.file_name().into_string() else {
-                    continue;
+                    return Ok(Err("one of its files has a name that cannot be archived"));
                 };
                 let kind = entry.file_type()?;
                 let path = format!("{relative}/{name}");
@@ -554,7 +563,7 @@ fn files_of(root: &Path, instances: &[String]) -> std::io::Result<Vec<(String, u
         }
     }
     files.sort();
-    Ok(files)
+    Ok(Ok(files))
 }
 
 fn chunks(files: &[(String, u64)]) -> Vec<Chunk> {
@@ -1033,7 +1042,11 @@ fn step(db: &mut Connection, root: &Path, cursor: Option<&str>, now_ms: i64) -> 
         return Ok(Step::Finished);
     };
     let members = members(db, &candidate.id)?;
-    if let Some(why) = protected_because(db, &members)? {
+    let why = match protected_because(db, &members)? {
+        Some(why) => Some(why),
+        None => files_of(root, &members.instances)?.err(),
+    };
+    if let Some(why) = why {
         return Ok(Step::Held {
             unit: format!("tasks/{}", candidate.id),
             cursor: Some(candidate.cursor),
@@ -1066,8 +1079,21 @@ fn step(db: &mut Connection, root: &Path, cursor: Option<&str>, now_ms: i64) -> 
 
 fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result<Step> {
     let members = members(db, &progress.id)?;
-    let files = files_of(root, &members.instances)?;
-    let chunks = chunks(&files);
+    let chunks = if progress.state == "purging" {
+        Vec::new()
+    } else {
+        match files_of(root, &members.instances)? {
+            Ok(files) => chunks(&files),
+            Err(why) => {
+                abandon(db, root, &progress)?;
+                return Ok(Step::Held {
+                    unit: format!("tasks/{}", progress.id),
+                    cursor: None,
+                    why: why.to_owned(),
+                });
+            }
+        }
+    };
     match progress.state.as_str() {
         "copying" => {
             let index = usize::try_from(progress.next_part - 1).unwrap_or(usize::MAX);
@@ -1680,6 +1706,56 @@ mod tests {
             assert!(matches!(step, Step::Held { .. }), "{what_changed}: {step:?}");
             assert_eq!(live_rows(&store, "quest").await, before, "{what_changed}");
             assert_eq!(index_state(&store, "quest").await, None, "{what_changed}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_quest_whose_files_cannot_all_be_copied_keeps_them_and_stays_live() {
+        use std::os::unix::ffi::OsStrExt;
+        for unlike in ["a name that is not UTF-8", "more files than one quest may move"] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().canonicalize().unwrap();
+            let (store, archive) = opened(&root);
+            let at = root.clone();
+            store
+                .call(move |db, _| {
+                    insert_task(db, &at, "quest", SETTLED, true);
+                    anchor(db);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let turn = root.join("chats/instance-quest/turn-1");
+            let odd = turn.join(std::ffi::OsStr::from_bytes(b"notes-\xff"));
+            if unlike == "a name that is not UTF-8" {
+                std::fs::write(&odd, "only copy").unwrap();
+            } else {
+                for index in 0..=crate::housekeeping::ENTRIES_PER_ACTION {
+                    std::fs::write(turn.join(format!("part-{index}")), "x").unwrap();
+                }
+            }
+            let kept = std::fs::read_dir(&turn).unwrap().count();
+            let before = live_rows(&store, "quest").await;
+            let mut cursor = None;
+            let mut held = 0;
+
+            for _ in 0..8 {
+                match archive.step(cursor.clone(), NOW).await.unwrap() {
+                    Step::Examined(next) => cursor = Some(next),
+                    Step::Held { cursor: next, .. } => {
+                        held += 1;
+                        cursor = next;
+                    }
+                    Step::Working => {}
+                    Step::Finished => break,
+                }
+            }
+
+            assert_eq!(held, 1, "{unlike}");
+            assert_eq!(index_state(&store, "quest").await, None, "{unlike}");
+            assert_eq!(live_rows(&store, "quest").await, before, "{unlike}");
+            assert_eq!(std::fs::read_dir(&turn).unwrap().count(), kept, "{unlike}");
         }
     }
 
