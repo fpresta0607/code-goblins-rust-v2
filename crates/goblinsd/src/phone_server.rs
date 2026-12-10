@@ -12,6 +12,8 @@ use hyper_util::{
 };
 use std::{
     io,
+    net::Shutdown,
+    os::fd::OwnedFd,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -63,6 +65,25 @@ impl AsyncWrite for Counted {
 
 pub(crate) async fn serve(
     listener: TcpListener,
+    router: Router,
+    connections: usize,
+    stop: CancellationToken,
+) {
+    accept(&listener, router, connections, stop).await;
+    if let Err(error) = release(listener)
+        && error.kind() != io::ErrorKind::NotConnected
+    {
+        eprintln!("phone listener: {error}");
+    }
+}
+
+fn release(listener: TcpListener) -> io::Result<()> {
+    let socket = OwnedFd::from(listener.into_std()?);
+    std::net::TcpStream::from(socket).shutdown(Shutdown::Both)
+}
+
+async fn accept(
+    listener: &TcpListener,
     router: Router,
     connections: usize,
     stop: CancellationToken,
@@ -156,6 +177,7 @@ mod tests {
         extract::ws::WebSocketUpgrade,
         routing::{get, post},
     };
+    use std::os::fd::AsFd;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -190,6 +212,19 @@ mod tests {
             .await
             .ok()
             .map(|_| String::from_utf8_lossy(&answer).into_owned())
+    }
+
+    #[tokio::test]
+    async fn a_stopped_listener_frees_its_port_while_a_starting_process_holds_its_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _inherited = listener.as_fd().try_clone_to_owned().unwrap();
+        let stop = CancellationToken::new();
+        stop.cancel();
+
+        serve(listener, Router::new(), 1, stop).await;
+
+        TcpListener::bind(address).await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
