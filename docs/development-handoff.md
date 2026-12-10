@@ -156,10 +156,10 @@ The owner was told that the product is not yet usable as his daily tool, with 4 
 He answered "Keep full 2.0 list", so every 2.0 gate in the acceptance document stays in scope and nothing is cut.
 Minutes later he revised that answer: "Again, maybe we don't cut down right to just the CEO pane. I think the whole app will function. I think there's definitely a lot of features that may not be utilized, but I think the core engine and all of that is critical, not just the CEO pane itself. So revise and clean up those production gates. I think there are way too many. I would agree. I think we went way over the top. So trim the fat."
 So the engine and the whole app stay, and the gate list is to be trimmed.
-A trim from 68 gates to 44 was proposed to him and is not approved yet, so `docs/production-acceptance.md` is unchanged.
-Proposed to stay in 2.0 beside the four closed gates: A01, A02, A04, A05, A07, B01, B02, B03, B04, B05, B08, B09, B10, C01, C04, C05, C07, C08, D02, D04, D05, D07, E01, E02, E03, E05, E07, E09, E10, E11, G01, G04, G06, G09, H05, H06, H07, H08, H11 and H12.
-Proposed to move after 2.0: A03, A06, A08, B06, B07, B11, C03, C06, C09, D01, D03, D06, D08, D09, E06, E08, E12, E13, F06, H01, H02, H03, H04 and H09.
-Proposed to narrow while staying: A04 to stages that start from their predecessors' verified head, B02 to the three agents he uses (Claude Code, Codex and Pi), E05 to reading and commenting on a diff, and E07 to the live preview of a local site.
+A trim from 68 gates to 44 was proposed to him; he answered "yes", and it is applied in `docs/production-acceptance.md`.
+Staying in 2.0 beside the four closed gates: A01, A02, A04, A05, A07, B01, B02, B03, B04, B05, B08, B09, B10, C01, C04, C05, C07, C08, D02, D04, D05, D07, E01, E02, E03, E05, E07, E09, E10, E11, G01, G04, G06, G09, H05, H06, H07, H08, H11 and H12.
+Moved after 2.0: A03, A06, A08, B06, B07, B11, C03, C06, C09, D01, D03, D06, D08, D09, E06, E08, E12, E13, F06, H01, H02, H03, H04 and H09.
+Narrowed while staying: A04 to stages that start from their predecessors' verified head, B02 to the three agents he uses (Claude Code, Codex and Pi), E05 to reading and commenting on a diff, and E07 to the live preview of a local site.
 Code already merged for a gate that moves out stays in the tree and its tests still have to pass; the gate only stops blocking the release.
 Moving B11 out leaves goblins on the machine's own network, which the review of pull request 64 used in its escalation path; he was told so.
 The second drive letter is gone: he ran the removal himself, and the system drive then had 368 GB free.
