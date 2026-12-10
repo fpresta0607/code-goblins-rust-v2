@@ -73,6 +73,23 @@ function outsideViewport() {
     .map(({ element }) => `${element.tagName.toLowerCase()}:${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 30)}`);
 }
 
+function emptyStateOffset() {
+  const state = document.querySelector('[data-feature="git"] [data-feature="empty-state"]');
+  const pane = state.parentElement.closest(".overflow-auto").getBoundingClientRect();
+  const parts = [...state.children].filter((child) => getComputedStyle(child).position !== "absolute").map((child) => child.getBoundingClientRect());
+  const top = Math.min(...parts.map((part) => part.top));
+  const bottom = Math.max(...parts.map((part) => part.bottom));
+  const left = Math.min(...parts.map((part) => part.left));
+  const right = Math.max(...parts.map((part) => part.right));
+  return { x: Math.abs((left + right) / 2 - (pane.left + pane.right) / 2), y: Math.abs((top + bottom) / 2 - (pane.top + pane.bottom) / 2) };
+}
+
+const expectCentredEmpty = async (line) => {
+  await tile.getByText(line, { exact: true }).waitFor();
+  const offset = await page.evaluate(emptyStateOffset);
+  assert.ok(offset.x < 2 && offset.y < 2, `${line}: the empty state sits in the middle of the space under the title, off by ${JSON.stringify(offset)}`);
+};
+
 const review = async (name, section, shown, prepare = async () => {}) => {
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
@@ -238,7 +255,14 @@ try {
 
   await refreshWith({ pull_requests: [], issues: [], fetched_at_ms: Date.now(), error: null });
   await tile.getByText("Pull requests show here", { exact: true }).waitFor();
-  await review("git-empty", "Pull requests", () => tile.getByText("Pull requests show here", { exact: true }));
+  await review("git-empty", "Pull requests", () => tile.getByText("Pull requests show here", { exact: true }), () => expectCentredEmpty("Pull requests show here"));
+  await chooseSection("Pull requests", "Issues");
+  for (const viewport of [DESKTOP, PHONE]) {
+    await page.setViewportSize(viewport);
+    await expectCentredEmpty("Issues show here");
+  }
+  await page.setViewportSize(DESKTOP);
+  await chooseSection("Issues", "Pull requests");
 
   hosting.routeFailures.set("/v2/git/pull-requests", [500, "The controller did not answer"]);
   await refreshWith(pinned);

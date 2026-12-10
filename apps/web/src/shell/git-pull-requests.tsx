@@ -31,47 +31,52 @@ export function GitPullRequests({ tileId, selection }: { tileId: string; selecti
   const select = (next: PullRequestSelection | null) => tiles.open({ kind: "git", section: "pull-requests", projectId: null, selection: next }, tileId);
   const listed = hosting.state.status === "ready" ? hosting.state.data : null;
   const stale = listed ? staleLine(listed, now) : null;
+  const isEmpty = listed !== null && stale === null && listed.rows.length === 0;
+  const hasLines = Boolean(hosting.refreshFailure || hosting.staleError || stale);
 
   const list = (
-    <div data-feature="git-pull-requests">
-      <PanelBody>
-        {hosting.refreshFailure && <StateLine kind="error" text={hosting.refreshFailure} />}
-        {hosting.staleError && <StateLine kind="error" text={hosting.staleError} onRetry={hosting.retry} />}
-        {stale && <StateLine kind="error" text={stale} onRetry={isPhone ? undefined : hosting.refresh} />}
-        <Loaded state={hosting.state} unavailable="Pull requests are not reported yet" onRetry={hosting.retry}>
-          {({ rows }) => {
-            const shown = pullRequestOutcome(rows, filters, now);
-            if (shown.kind === "empty") return stale === null && <EmptyState {...emptyPanel("pull-requests", { "add-project": addProject })} />;
-            return (
-              <>
-                <ListControls
-                  views={{ label: "Views", choices: PULL_REQUEST_VIEWS, value: filters.view, onChoose: (view) => setFilters(chooseView(filters, view)) }}
-                  projects={{ choices: projectChoices(rows, projectName), value: filters.projectId, onChoose: (projectId) => setFilters({ ...filters, projectId }) }}
-                  states={{ label: "State", choices: STATES.map((id) => ({ id, label: STATE_WORDS[id] })), value: filters.state, onChoose: (state) => setFilters({ ...filters, state }) }}
-                  whose={{ label: "Whose", choices: WHOSE.map((id) => ({ id, label: WHOSE_WORDS[id] })), value: filters.whose, onChoose: (whose) => setFilters({ ...filters, whose }) }}
-                  query={filters.query}
-                  onQuery={(query) => setFilters({ ...filters, query })}
-                />
-                {shown.kind === "rows" ? (
-                  <div role="list" aria-label="Pull requests" className="grid gap-1">
-                    {shown.rows.map((row) => {
-                      const view = pullRequestRow(row, projectName, now);
-                      const isActive = selection?.projectId === row.project_id && selection.number === row.number;
-                      return (
-                        <div role="listitem" key={view.key}>
-                          <PullRequestRow row={view} isActive={isActive} onOpen={() => select({ kind: "pull-request", projectId: row.project_id, number: row.number })} />
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <StateLine kind="note" text="No matches" />
-                )}
-              </>
-            );
-          }}
-        </Loaded>
-      </PanelBody>
+    <div data-feature="git-pull-requests" className="flex h-full flex-col">
+      {(hasLines || !isEmpty) && (
+        <PanelBody>
+          {hosting.refreshFailure && <StateLine kind="error" text={hosting.refreshFailure} />}
+          {hosting.staleError && <StateLine kind="error" text={hosting.staleError} onRetry={hosting.retry} />}
+          {stale && <StateLine kind="error" text={stale} onRetry={isPhone ? undefined : hosting.refresh} />}
+          <Loaded state={hosting.state} unavailable="Pull requests are not reported yet" onRetry={hosting.retry}>
+            {({ rows }) => {
+              const shown = pullRequestOutcome(rows, filters, now);
+              if (shown.kind === "empty") return null;
+              return (
+                <>
+                  <ListControls
+                    views={{ label: "Views", choices: PULL_REQUEST_VIEWS, value: filters.view, onChoose: (view) => setFilters(chooseView(filters, view)) }}
+                    projects={{ choices: projectChoices(rows, projectName), value: filters.projectId, onChoose: (projectId) => setFilters({ ...filters, projectId }) }}
+                    states={{ label: "State", choices: STATES.map((id) => ({ id, label: STATE_WORDS[id] })), value: filters.state, onChoose: (state) => setFilters({ ...filters, state }) }}
+                    whose={{ label: "Whose", choices: WHOSE.map((id) => ({ id, label: WHOSE_WORDS[id] })), value: filters.whose, onChoose: (whose) => setFilters({ ...filters, whose }) }}
+                    query={filters.query}
+                    onQuery={(query) => setFilters({ ...filters, query })}
+                  />
+                  {shown.kind === "rows" ? (
+                    <div role="list" aria-label="Pull requests" className="grid gap-1">
+                      {shown.rows.map((row) => {
+                        const view = pullRequestRow(row, projectName, now);
+                        const isActive = selection?.projectId === row.project_id && selection.number === row.number;
+                        return (
+                          <div role="listitem" key={view.key}>
+                            <PullRequestRow row={view} isActive={isActive} onOpen={() => select({ kind: "pull-request", projectId: row.project_id, number: row.number })} />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <StateLine kind="note" text="No matches" />
+                  )}
+                </>
+              );
+            }}
+          </Loaded>
+        </PanelBody>
+      )}
+      {isEmpty && <EmptyState {...emptyPanel("pull-requests", { "add-project": addProject })} />}
     </div>
   );
 
