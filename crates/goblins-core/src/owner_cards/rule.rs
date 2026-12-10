@@ -6,7 +6,7 @@ use super::{
 use crate::{
     child_process::BASE_ENVIRONMENT,
     controller::is_executable,
-    harness::{ChatLaunch, Writable, chat_launches, writable},
+    harness::{ChatLaunch, SandboxMode, Writable, chat_launches, writable},
     state::{Result as StateResult, StateError},
 };
 use rusqlite::Connection;
@@ -75,6 +75,11 @@ impl Rule {
     }
 
     pub(super) fn accept(&self, argv: &[String], folder: &str) -> Result<Accepted, String> {
+        if self.asker.mode == SandboxMode::FullAccess {
+            return Err(
+                "the asking conversation has full access, so it can write anything, and no run it asks for can be trusted".into(),
+            );
+        }
         let folder = self.folder(folder)?;
         let search_path = self.search_path();
         let program = self.program(&argv[0], &folder, &search_path)?;
@@ -101,21 +106,19 @@ impl Rule {
     }
 
     fn folder(&self, named: &str) -> Result<PathBuf, String> {
-        let folder = Path::new(named)
-            .canonicalize()
-            .map_err(|_| "the folder does not exist".to_owned())?;
+        let Walked::Outside(folder) = self.reach.walk(Path::new(named))? else {
+            return Err(format!(
+                "an agent can write the folder {named}, so what runs there could change after the owner reads the card; name a folder no agent writes"
+            ));
+        };
         if !folder.is_dir() {
-            return Err("the folder must be a directory".into());
+            return Err("the folder must be a directory that exists".into());
         }
         shown("the folder", &folder)?;
-        let is_written_within = matches!(
-            writable(self.asker.mode, &self.asker.cwd),
-            Writable::Folder(written) if written.starts_with(&folder)
-        );
-        if self.asker_writes(&folder) || is_written_within {
-            return Err(
-                "the asking agent can write this folder, so what runs there could change after the owner reads the card; name a folder it cannot write".into(),
-            );
+        if self.reach.holds_a_root(&folder) {
+            return Err(format!(
+                "an agent can write a folder inside {named}, so what runs there could change after the owner reads the card; name a folder that holds none"
+            ));
         }
         Ok(folder)
     }

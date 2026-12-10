@@ -30,6 +30,7 @@ pub(super) enum Walked {
 /// or other spelling of a path hides that it lies there.
 pub(super) struct Reach {
     roots: HashSet<Identity>,
+    around_roots: HashSet<Identity>,
     mounts: Vec<Mount>,
     proc_device: u64,
 }
@@ -97,10 +98,12 @@ impl Reach {
             ))
         };
         let mut roots = HashSet::new();
+        let mut around_roots = HashSet::new();
         for root in writable_roots(db, state_dir)? {
-            match fs::metadata(&root) {
-                Ok(found) => {
+            match fs::canonicalize(&root).and_then(|real| Ok((fs::metadata(&real)?, real))) {
+                Ok((found, real)) => {
                     roots.insert(identity(&found));
+                    around_roots.extend(real.ancestors().filter_map(identity_of));
                 }
                 Err(error) if is_absent(&error) => {}
                 Err(error) => return Err(unreadable(&root, error)),
@@ -109,6 +112,7 @@ impl Reach {
         let proc = Path::new("/proc");
         Ok(Self {
             roots,
+            around_roots,
             mounts: mounts().map_err(|error| unreadable(proc, error))?,
             proc_device: fs::metadata(proc)
                 .map_err(|error| unreadable(proc, error))?
@@ -118,6 +122,21 @@ impl Reach {
 
     fn is_root(&self, path: &Path) -> bool {
         identity_of(path).is_some_and(|found| self.roots.contains(&found))
+    }
+
+    /// Whether anything an agent writes lies in this folder, by its place or
+    /// by a mount.
+    pub(super) fn holds_a_root(&self, folder: &Path) -> bool {
+        identity_of(folder).is_some_and(|found| self.around_roots.contains(&found))
+            || self
+                .mounts
+                .iter()
+                .filter(|mount| mount.point != folder && mount.point.starts_with(folder))
+                .any(|mount| {
+                    identity_of(&mount.point)
+                        .is_some_and(|found| self.around_roots.contains(&found))
+                        || matches!(self.walk(&mount.point), Ok(Walked::Inside))
+                })
     }
 
     /// The same file as seen through another mount of its filesystem, where a

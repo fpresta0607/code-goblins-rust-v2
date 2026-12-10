@@ -584,6 +584,27 @@ async fn what_an_agent_could_have_changed_is_never_run() {
         ),
     );
 
+    let recipe = |name: &str| format!("all:\n\t: > '{}'\n", text(&markers.join(name)));
+    let registered = async |name: &str| {
+        let folder = root.join(name);
+        fs::create_dir(&folder).unwrap();
+        f.projects
+            .register(RegisterProject {
+                id: name.into(),
+                name: name.into(),
+                cwd: folder.clone(),
+            })
+            .await
+            .unwrap();
+        fs::write(folder.join("Makefile"), recipe(name)).unwrap();
+        folder
+    };
+    let shared = registered("second-writer").await;
+    f.converse("second-writer", &shared, "project_write");
+    let outer = registered("holds-written").await;
+    fs::create_dir(outer.join("inner")).unwrap();
+    f.converse("inner-writer", &outer.join("inner"), "project_write");
+
     let owned = |argv: &[&str]| argv.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>();
     let attack = |name, argv: &[&str], folder: &Path, refusal| Attack {
         name,
@@ -612,6 +633,8 @@ async fn what_an_agent_could_have_changed_is_never_run() {
             &f.project,
             "an agent can write",
         ),
+        attack("second-writer", &["make"], &shared, "an agent can write"),
+        attack("holds-written", &["make"], &outer, "an agent can write"),
     ];
 
     let mut wrong = Vec::new();
@@ -663,9 +686,12 @@ async fn a_folder_bound_from_inside_what_an_agent_writes_is_still_inside_it() {
         let host = root.path().canonicalize().unwrap();
         executable(&host.join("worktree/inner/job.sh"), "#!/bin/sh\n");
         fs::create_dir(host.join("elsewhere")).unwrap();
+        fs::create_dir_all(host.join("holder/shows-it")).unwrap();
         let ran = std::process::Command::new("bwrap")
             .args(["--dev-bind", "/", "/", "--bind"])
             .args([host.join("worktree/inner"), host.join("elsewhere")])
+            .arg("--bind")
+            .args([host.join("worktree"), host.join("holder/shows-it")])
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture"])
             .env("GOBLINS_BOUND_FOLDERS", &host)
@@ -691,10 +717,16 @@ async fn a_folder_bound_from_inside_what_an_agent_writes_is_still_inside_it() {
         )
         .await;
 
-    assert!(
-        matches!(&asked, Err(CardError::Invalid(said)) if said.contains("an agent can write")),
-        "{asked:?}"
-    );
+    let held = f
+        .request(&cards, "ceo", &["true"], &host.join("holder"))
+        .await;
+
+    for asked in [asked, held] {
+        assert!(
+            matches!(&asked, Err(CardError::Invalid(said)) if said.contains("an agent can write")),
+            "{asked:?}"
+        );
+    }
 }
 
 #[tokio::test]
