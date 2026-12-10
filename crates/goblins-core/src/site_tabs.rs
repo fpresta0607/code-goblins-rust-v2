@@ -852,7 +852,10 @@ impl SiteTabs {
             loop {
                 let event = match heard.recv().await {
                     Ok(event) => event,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        eprintln!("browser tabs missed {missed} browser events");
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
                 let Some(view) = listening.upgrade() else {
@@ -865,11 +868,14 @@ impl SiteTabs {
                         info["title"].as_str().unwrap_or_default(),
                     )
                     .await;
-                } else if view.heard(event).await.is_err() && view.cdp.is_closed() {
-                    let _ = view.notices.send(Notice::Closed {
-                        reason: "the browser stopped".into(),
-                    });
-                    break;
+                } else if let Err(error) = view.heard(event).await {
+                    if view.cdp.is_closed() {
+                        let _ = view.notices.send(Notice::Closed {
+                            reason: "the browser stopped".into(),
+                        });
+                        break;
+                    }
+                    eprintln!("browser tabs: {error:#}");
                 }
             }
         });
