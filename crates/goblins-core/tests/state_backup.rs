@@ -699,6 +699,25 @@ async fn a_backup_from_a_newer_schema_or_format_is_refused_with_one_reason_and_o
 }
 
 #[tokio::test]
+async fn restoring_again_first_finishes_a_restore_that_stopped_after_the_swap() {
+    let fixture = Fixture::with_a_backup().await;
+    let replaced = fixture.root.path().join("state.restoring-fixture");
+    fs::DirBuilder::new().mode(0o700).create(&replaced).unwrap();
+    private(&replaced.join("secrets/file-key"), b"carried");
+    private(
+        &fixture.state.join("restore-pending.json"),
+        br#"{"staging":"state.restoring-fixture","kept":"state.before-restore-1"}"#,
+    );
+
+    backup::restore(&fixture.backup, &fixture.state).unwrap();
+
+    assert_eq!(
+        fs::read(fixture.state.join("secrets/file-key")).unwrap(),
+        b"carried"
+    );
+}
+
+#[tokio::test]
 async fn an_engine_start_finishes_a_restore_that_stopped_after_the_swap() {
     let fixture = Fixture::new();
     engine(&fixture.state).await.stop().await;

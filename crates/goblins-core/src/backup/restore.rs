@@ -47,7 +47,9 @@ pub fn restore(backup: &Path, state_dir: &Path) -> Result<Restored> {
     };
     let _engine_is_stopped = if replaces {
         ensure_private_dir(&state_dir)?;
-        Some(lock(&state_dir)?)
+        let held = lock(&state_dir)?;
+        finish_interrupted_restore(&state_dir)?;
+        Some(held)
     } else {
         std::fs::create_dir_all(&parent)?;
         None
