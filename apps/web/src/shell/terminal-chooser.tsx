@@ -15,7 +15,7 @@ type TerminalChooserProps = {
 };
 
 export function TerminalChooser({ tileId, client, sessions }: TerminalChooserProps) {
-  const { projects, tiles } = useShell();
+  const { projects, tiles, addProject } = useShell();
   const [intents] = useState(() => createOperationIntents(() => ownerTerminalId(crypto.randomUUID())));
   const [isStarting, setIsStarting] = useState(false);
   const [failure, setFailure] = useState("");
@@ -53,6 +53,8 @@ export function TerminalChooser({ tileId, client, sessions }: TerminalChooserPro
       onAttach={(id) => tiles.choose(tileId, { kind: "terminal", sessionId: id })}
       onStart={start}
       onRetry={sessions.refresh}
+      onAddProject={addProject}
+      onBack={tiles.backFrom(tileId)}
     />
   );
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { SettingsSectionId } from "../ui/settings-sections";
 import { CardFoot } from "../ui/cards/card-foot";
 import { PanelBody } from "../ui/panel-body";
 import { SettingsLive } from "../ui/settings/settings-live";
@@ -14,11 +15,12 @@ const GALLERY_TOKEN = "gallery";
 /** The live tiles, asking whatever serves this page. Nothing is asked until the button is pressed. */
 export function LiveStates() {
   const [isLive, setIsLive] = useState(false);
+  const [section, setSection] = useState<SettingsSectionId | null>(null);
   return (
     <StateGrid title="Live: what the engine answers">
       <StateTile isBare icon="settings" name="Settings" detail="live">
         {isLive ? (
-          <SettingsLive token={GALLERY_TOKEN} onOpenTerminal={noop} />
+          <SettingsLive token={GALLERY_TOKEN} section={section} onSectionChange={setSection} onOpenTerminal={noop} />
         ) : (
           <PanelBody>
             <CardFoot>

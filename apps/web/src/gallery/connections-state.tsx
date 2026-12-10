@@ -16,7 +16,7 @@ export function ConnectionsState({ detail, connectors, initialOpenId, failure }:
   const [openId, setOpenId] = useState<string | null>(initialOpenId ?? null);
   return (
     <StateTile isBare icon="plug" name="Connections" detail={detail}>
-      <ConnectionsPanel connectors={connectors} openId={openId} failure={failure} onToggle={(id) => setOpenId(id === openId ? null : id)} onRetry={noop} onOpenWaiting={noop} />
+      <ConnectionsPanel connectors={connectors} openId={openId} failure={failure} steps={{ "classic-workspace": noop }} onToggle={(id) => setOpenId(id === openId ? null : id)} onRetry={noop} onOpenWaiting={noop} />
     </StateTile>
   );
 }

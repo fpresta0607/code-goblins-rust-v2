@@ -2,10 +2,11 @@ import { useState } from "react";
 import { Icon } from "../../Icon";
 import type { EnvironmentScope, InstalledAgent, ProjectRef } from "../../settings-api";
 import { AccountLine } from "../cards/account-line";
-import { ListGroup } from "../list-group";
+import { emptyPanel } from "../empty-panels";
+import { EmptyState } from "../empty-state";
 import { failureMessage, type Loadable } from "../loadable";
 import { Loaded } from "../loaded";
-import { Pick } from "../pick";
+import { ScopePicker } from "../scope-picker";
 import { StateLine } from "../state-line";
 import { TextButton } from "../text-button";
 import type { EnvironmentView, VariableDraft } from "./settings-types";
@@ -56,24 +57,15 @@ export function EnvironmentSection({ projects, environment, scope, agents, failu
   };
   const formProps = { agents: agentChoices, failure: editing?.failure, isBusy: isSaving, shouldFocus: editing?.isSeeded === false, onSave: save, onCancel: () => setEditing(null) };
 
+  const isEmpty = environment.status === "ready" && environment.data.variables.length === 0 && environment.data.requests.length === 0 && editing === null;
+
   return (
-    <ListGroup label="Environment">
-      <div role="group" aria-label="Scope" className={isServed ? "flex flex-wrap gap-1" : "hidden"}>
-        <Pick lead={<Icon name="globe" />} label="Scope" value="All projects" isActive={scope.kind === "all_projects"} onClick={() => changeScope({ kind: "all_projects" })} />
-        {projects.status === "ready" &&
-          projects.data.map((project) => (
-            <Pick
-              key={project.id}
-              lead={<Icon name="repo" />}
-              label="Scope"
-              value={project.name}
-              isActive={scope.kind === "project" && scope.project_id === project.id}
-              onClick={() => changeScope({ kind: "project", project_id: project.id })}
-            />
-          ))}
-      </div>
+    <>
+      {isServed && <ScopePicker projects={projects.status === "ready" ? projects.data : []} scope={scope} onChange={changeScope} />}
+      {isEmpty && <EmptyState {...emptyPanel("variables", { "add-variable": () => open(NEW_VARIABLE) })} />}
       <Loaded state={environment} unavailable="Variables are not reported yet" onRetry={onRetry}>
-        {(view) => (
+        {(view) =>
+          isEmpty ? null : (
           <>
             {view.requests.map((request) => (
               <div key={request.name} className="grid gap-1">
@@ -93,7 +85,6 @@ export function EnvironmentSection({ projects, environment, scope, agents, failu
                 {editing?.name === request.name && <VariableForm {...formProps} name={request.name} isSecret isSecretOnly hasStoredValue={false} agentIds={[]} />}
               </div>
             ))}
-            {view.variables.length === 0 && view.requests.length === 0 && <StateLine kind="note" text="No variables yet" />}
             {view.variables.map((variable) => (
               <div key={variable.name} className="grid gap-1">
                 <VariableRow variable={variable} agentNames={agentNames} onChange={() => open(variable.name)} onRemove={() => onRemove(variable.name)} />
@@ -118,6 +109,6 @@ export function EnvironmentSection({ projects, environment, scope, agents, failu
         )}
       </Loaded>
       {failure && <StateLine kind="error" text={failure} />}
-    </ListGroup>
+    </>
   );
 }

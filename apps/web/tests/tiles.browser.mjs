@@ -126,7 +126,7 @@ try {
   await expect(pip.locator("header")).not.toHaveClass(/cursor-grab/);
   await pip.getByRole("button", { name: "New tile", exact: true }).click();
   await launcher.getByRole("button", { name: "Command Center", exact: true }).click();
-  await center.getByText("Nothing needs you", { exact: true }).waitFor();
+  await center.getByText("Decisions wait here", { exact: true }).waitFor();
   await expectPlaced(center, pip, "right", "the Command Center opens right of Pip");
   await expect(pip).toHaveAttribute("aria-keyshortcuts", "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight Alt+Shift+ArrowUp Alt+Shift+ArrowDown");
 
@@ -210,7 +210,7 @@ try {
   await pip.getByText(PIP_LINE, { exact: true }).waitFor();
   await expect(pipField).toHaveValue(DRAFT);
   await expect(pipField).toBeFocused();
-  await center.getByText("Nothing needs you", { exact: true }).waitFor();
+  await center.getByText("Decisions wait here", { exact: true }).waitFor();
   assert.equal(fixture.requests.length, requestsBefore, "a swap is a view preference, not a request");
 
   await drop(pip, pip.locator("header h2"));

@@ -98,16 +98,6 @@ export type AvailableAgent = z.infer<typeof availableAgentSchema>;
 export const agentOverviewSchema = z.object({ agents: z.array(installedAgentSchema), available: z.array(availableAgentSchema) });
 export type AgentOverview = z.infer<typeof agentOverviewSchema>;
 
-export const registryAgentSchema = z.object({
-  id,
-  name: z.string().min(1),
-  version: z.string().min(1),
-  description: z.string(),
-  /** Proposed addition to the existing listing. */
-  icon_url: sameOriginIconOrNone,
-}).transform(withOwnerName);
-export type RegistryAgent = z.infer<typeof registryAgentSchema>;
-
 const signInMethodSchema = z.object({ id, name: z.string().min(1), description: z.string().nullable(), kind: z.enum(["agent", "terminal"]) });
 export type SignInMethod = z.infer<typeof signInMethodSchema>;
 
@@ -580,8 +570,6 @@ export function createSettingsClient(token: string) {
     setUpdatePreference: (is_automatic: boolean) => write(updatePreferenceSchema, "/updates/preference", { is_automatic }),
 
     agents: (signal?: AbortSignal) => read(agentOverviewSchema, "/agents", signal),
-    /** Exists. GET /v2/acp/registry */
-    registryAgents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(registryAgentSchema) }), "/acp/registry", signal)).agents,
     installAgent: async (agentId: string, operation_id: string) => {
       await request(`/agents/${segment(agentId)}/install`, { operation_id });
     },

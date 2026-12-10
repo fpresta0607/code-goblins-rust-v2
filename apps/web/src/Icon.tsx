@@ -75,6 +75,7 @@ const PATHS = {
     "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17ZM9.5 9v6M14.5 9v6",
   "stop-circle": "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17ZM9 9h6v6H9Z",
   pause: "M8 5v14M16 5v14",
+  undo: "M9 7 4 12l5 5M4 12h10a6 6 0 0 1 6 6",
   trash: "M4 6h16M9 6V3.5h6V6M6 6l1 14h10l1-14M10 10v6M14 10v6",
   edit: "m4 16-1 5 5-1L20 8l-4-4ZM14 6l4 4",
   save: "M5 3.5h12l3 3V20H4V3.5ZM8 3.5v6h8v-6M8 20v-7h8v7",

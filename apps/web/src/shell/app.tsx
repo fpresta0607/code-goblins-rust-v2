@@ -9,6 +9,7 @@ import { applyTextZoom, readTextZoom } from "../text-zoom";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import type { IdeaId } from "../ui/help/help-content";
 import { joinClasses } from "../ui/join-classes";
+import { readSettingsSection, type SettingsSectionId } from "../ui/settings-sections";
 import { UpdateNotice } from "../ui/settings/update-notice";
 import { Wall, type Scene } from "../ui/wall";
 import { useDecisions } from "../use-decisions";
@@ -154,12 +155,13 @@ export function ShellApp() {
     !data.isLoaded || decisions.isLoading || decisions.error !== "" || queue.length > 0 || away.mode !== "ask" || away.report !== null || !isCeoRunning(ceo, ceoChat) || isTourShown(tour);
   const whatsNew = useWhatsNew(isWhatsNewHeld);
   const moveTour = (event: TourEvent) => setTour((current) => nextTourState(current, event));
+  const isFirstRunNeeded = data.isLoaded && !isCeoRunning(ceo, ceoChat);
   const firstRun = useFirstRun({
     token,
     api,
     ceo,
     projects,
-    isNeeded: data.isLoaded && !isCeoRunning(ceo, ceoChat),
+    isNeeded: isFirstRunNeeded,
     refresh: data.refresh,
     openTerminal: (sessionId) => tiles.open({ kind: "terminal", sessionId }),
     onFinish: () => setTour((current) => offerTour(current, PREFERENCES)),
@@ -175,6 +177,7 @@ export function ShellApp() {
     setFocusRevision((revision) => revision + 1);
   };
   const openCommandCenter = () => tiles.open({ kind: "command-center" });
+  const openSettings = (section?: SettingsSectionId) => tiles.open({ kind: "settings", section: section ?? readSettingsSection(PREFERENCES) });
   useCardNotifications({
     queue,
     isRead: data.isLoaded && !decisions.isLoading && !decisions.error,
@@ -229,6 +232,14 @@ export function ShellApp() {
     openIdea,
     openGoblin: (chatId) => tiles.open({ kind: "goblin", chatId }),
     openCommandCenter,
+    openSettings,
+    addProject: isFirstRunNeeded
+      ? () => {
+          firstRun.go("projects");
+          showCeoColumn("ceo");
+        }
+      : undefined,
+    setUpCeo: isFirstRunNeeded ? () => showCeoColumn("ceo") : undefined,
     openUsage: (chatId) => tiles.open({ kind: "usage", chatId }),
     showHome: () => setView("home"),
     showCeo: () => showCeoColumn("ceo"),
@@ -241,7 +252,7 @@ export function ShellApp() {
   const alert = away.isSilencing ? null : unseen ? (
     <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />
   ) : (
-    <UpdateNotice updates={updateNotice.updates} isApplying={updateNotice.isApplying} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
+    <UpdateNotice updates={updateNotice.updates} isApplying={updateNotice.isApplying} onApply={updateNotice.apply} onOpen={() => openSettings("about")} onDismiss={updateNotice.dismiss} />
   );
   const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);
   const copiedNote = copied.notice && <CopiedNote key={copied.notice.id} notice={copied.notice} onGone={copied.clearNotice} />;

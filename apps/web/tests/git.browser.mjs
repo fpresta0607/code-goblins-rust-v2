@@ -104,7 +104,7 @@ try {
   await changes.getByRole("button", { name: "session.rs, modified, 2 added, 1 removed", exact: true }).waitFor();
   await expect(tile.getByText("Login timeout fix", { exact: true }).first()).toBeVisible();
   await history.getByText("History is not reported yet", { exact: true }).waitFor();
-  await detail.getByText("Nothing open", { exact: true }).waitFor();
+  await detail.getByText("Diffs show here", { exact: true }).waitFor();
   const commitGroup = tile.getByRole("group", { name: "Commit", exact: true });
   const commitKey = commitGroup.getByRole("button", { name: "Commit", exact: true });
   await expect(commitKey, "nothing commits before it is described").toBeDisabled();

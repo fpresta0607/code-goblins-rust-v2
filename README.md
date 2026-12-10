@@ -56,11 +56,11 @@ These pictures show sample data from the test fixture controller, captured from 
 - **Goblins and the crew**: a goblin in the sidebar opens its live session as a tile with its own composer, and the Goblin tool in the launcher shows the whole crew as squares.
 - **Terminal, files and Git**: the Terminal tile attaches to a terminal that Herdr Core keeps open, the Files tile browses a project or a quest's worktree, and the Git tile shows changes and diffs and, once a check has passed on the current commit, offers Commit, Ship as a draft pull request, and Merge.
 - **Review in Git**: the Git tile lists a project's commits, keeps your notes on a line of a diff, and saves a small edit you make to a changed file.
-- **Help and the tour**: Help, in Settings or through the launcher's search, holds four ways to start, the five ideas, the keys worth knowing and a field that asks the CEO, and it starts a five-card tour.
+- **Help and the tour**: Help, under Settings, About or through the launcher's search, holds four ways to start, the five ideas, the keys worth knowing and a field that asks the CEO, and it starts a five-card tour.
 
 ### Agents and keys
 
-- **Agents from the registry**: Settings, Agents, Add an agent installs an agent from the ACP agent registry into a folder of its own, and the engine probes each new agent and gives it no quest until the probe passes.
+- **Agents from the registry**: Settings, Agents, More agents installs an agent from the ACP agent registry into a folder of its own, and the engine probes each new agent and gives it no quest until the probe passes.
 - **Agent sign-in**: Sign in uses the methods the agent itself reports, either finishing in a terminal tile that runs the agent's own login or offering the https sign-in address the agent gives to open in your browser.
 - **Provider keys**: a key entered once under Settings, Keys is stored encrypted, is never shown again, and signs in each installed agent that reads that provider's key once a probe with the key passes.
 - **Plan limits**: the Usage tile shows when a plan is at its limit and when it resets, only as its provider reports it.
@@ -109,7 +109,7 @@ Ship and Merge in the Git tile run GitHub's `gh` command inside Ubuntu, which th
 
 ### Claude Code with a Claude subscription
 
-Install **Claude Agent**, the registry's `claude-acp` entry ("ACP wrapper for Anthropic's Claude"), from the agents card of the first run or from Settings, Agents, Add an agent.
+Install **Claude Agent**, the registry's `claude-acp` entry ("ACP wrapper for Anthropic's Claude"), from the agents card of the first run or from Settings, Agents.
 The engine installs it inside Ubuntu, from the checked binary archive the registry lists for Linux when there is one, and probes it before it gives it any work.
 Press Sign in on its row: the engine uses only the sign-in methods Claude Agent reports, and asks you to choose when it reports more than one.
 A method of the terminal kind runs the adapter's own login in a terminal tile inside Ubuntu, and an https sign-in address the adapter gives appears on the sign-in step with Open, which opens it in your Windows browser, and Copy address.
