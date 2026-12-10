@@ -1917,18 +1917,23 @@ impl ProjectService {
             .find(|w| w.id == id)
             .context("managed worktree not found")?;
         let repo = self.worktree_repo(&record).await?;
-        let folders: Vec<String> = names.iter().map(|name| format!("{name}/")).collect();
-        let mut args = vec!["check-ignore", "-z", "--"];
-        args.extend(folders.iter().map(String::as_str));
-        let output = git_read(&repo, &args, 64 * 1024).await?;
-        if output.status == 1 {
-            return Ok(Vec::new());
-        }
+        let output = git_read(
+            &repo,
+            &[
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+            MAX_OUTPUT,
+        )
+        .await?
+        .checked()?;
         Ok(output
-            .checked()?
             .split(|byte| *byte == 0)
-            .filter_map(|name| std::str::from_utf8(name).ok())
-            .map(|name| name.trim_end_matches('/'))
+            .filter_map(|name| std::str::from_utf8(name).ok()?.strip_suffix('/'))
             .filter(|name| names.contains(name))
             .map(str::to_owned)
             .collect())

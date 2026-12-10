@@ -2,6 +2,9 @@
 
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
+    housekeeping::Housekeeping,
+    state::now_ms,
+    storage::Storage,
     checking::CheckingTier,
     controller::write_json,
     delivery_policy::TaskClass,
@@ -23,6 +26,7 @@ use goblins_core::{
         TaskRecord, TaskService, TaskState, TaskStepKind,
     },
 };
+use goblins_core::retention::DAY_MS;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -898,6 +902,52 @@ async fn cancelling_a_queued_gate_prevents_later_dispatch_and_dirty_cleanup_neve
     assert_eq!(task.cleanup, CleanupState::Removed);
     assert!(!path.exists());
     assert!(fixture.source.join("README.md").exists());
+}
+
+async fn run_a_pass_over_a_landed_quest(fixture: &Fixture) {
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO merge_train_v1(id,project_id,position,task_id,state,data)
+             VALUES('entry','source',1,'task','landed','{}')",
+            [],
+        )
+        .unwrap();
+    let state_dir = fixture.sessions.state_dir.canonicalize().unwrap();
+    let ten_days_on = now_ms() + 10 * DAY_MS;
+    Storage::open(fixture.sessions.store.clone(), &state_dir, 0)
+        .await
+        .unwrap()
+        .tick(ten_days_on)
+        .await
+        .unwrap();
+    let housekeeping = Housekeeping::new(
+        fixture.sessions.store.clone(),
+        &state_dir,
+        fixture.projects.clone(),
+        fixture.tasks.clone(),
+    );
+    for _ in 0..40 {
+        housekeeping.tick(ten_days_on).await.unwrap();
+    }
+}
+
+fn with_a_build_folder(fixture: &Fixture, worktree: &Path) {
+    fs::write(fixture.source.join(".git/info/exclude"), "target/\n").unwrap();
+    fs::create_dir_all(worktree.join("target/debug")).unwrap();
+    fs::write(worktree.join("target/debug/app"), "built\n").unwrap();
+}
+
+#[tokio::test]
+async fn housekeeping_removes_a_landed_worktree_with_its_build_folder() {
+    let fixture = Fixture::new().await;
+    let path = fixture.ready().await.worktree.unwrap().path;
+    with_a_build_folder(&fixture, &path);
+
+    run_a_pass_over_a_landed_quest(&fixture).await;
+
+    assert!(!path.exists());
+    assert_eq!(fixture.active().await.cleanup, CleanupState::Removed);
 }
 
 #[tokio::test]
