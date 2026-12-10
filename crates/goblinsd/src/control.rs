@@ -736,9 +736,11 @@ impl IntoResponse for ApiError {
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             }
         } else if let Some(error) = self.0.downcast_ref::<goblins_core::harness::HarnessError>() {
-            use goblins_core::harness::HarnessError;
+            use goblins_core::{harness::HarnessError, state::StateError};
             match error {
-                HarnessError::Invalid(_) => StatusCode::BAD_REQUEST,
+                HarnessError::Invalid(_) | HarnessError::State(StateError::InvalidInput(_)) => {
+                    StatusCode::BAD_REQUEST
+                }
                 HarnessError::Conflict(_) | HarnessError::AccountsHeld(_) => StatusCode::CONFLICT,
                 HarnessError::NotFound(_) => StatusCode::NOT_FOUND,
                 HarnessError::Session(error) => session_error_status(error),

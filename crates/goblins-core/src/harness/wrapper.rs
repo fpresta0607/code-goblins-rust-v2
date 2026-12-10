@@ -595,7 +595,7 @@ async fn execute(
     journal.scrubber = Scrubber::new(&secrets);
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().context("provider stdin unavailable")?;
-    let prompt = d.text.clone();
+    let prompt = d.text_with_attachments();
     let mut input_task = tokio::spawn(async move {
         stdin.write_all(prompt.as_bytes()).await?;
         stdin.shutdown().await

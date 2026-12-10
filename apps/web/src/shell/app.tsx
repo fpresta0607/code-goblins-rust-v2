@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createAttachmentStore } from "../chat-attachments";
 import { createDraftStore } from "../chat-drafts";
 import { createDecisionModelClient, type DecisionModel } from "../decision-model-api";
 import { createOperationIntents } from "../operation-intents";
@@ -28,6 +29,7 @@ import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
 import { PREFERENCES } from "./preferences";
 import { IDEA_TARGETS, isTourShown, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
+import { ownerTerminalId } from "./terminal-model";
 import { useShellData, type ShellData } from "./use-shell-data";
 import { useCopyOnSelect } from "./use-copy-on-select";
 import { useDictation } from "./use-dictation";
@@ -55,7 +57,9 @@ export function ShellApp() {
   const [token] = useState(() => ownerToken());
   const [api] = useState(() => createWorkspaceClient(token));
   const [drafts] = useState(() => createDraftStore(PREFERENCES));
+  const [attachments] = useState(() => createAttachmentStore(PREFERENCES));
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
+  const [commandIntents] = useState(() => createOperationIntents(() => ownerTerminalId(crypto.randomUUID())));
   const [showsClient] = useState(() => createShowsClient(token));
   const [decisionModelClient] = useState(() => createDecisionModelClient(token));
   const [decisionModelVersion, setDecisionModelVersion] = useState(0);
@@ -191,7 +195,9 @@ export function ShellApp() {
     token,
     api,
     drafts,
+    attachments,
     intents,
+    commandIntents,
     isFresh,
     refresh: data.refresh,
     chats,

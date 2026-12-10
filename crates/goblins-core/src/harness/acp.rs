@@ -15,9 +15,9 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, McpServer,
-            McpServerStdio, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
-            RequestPermissionRequest, RequestPermissionResponse, SessionConfigKind,
+            CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest,
+            McpServer, McpServerStdio, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
+            RequestPermissionRequest, RequestPermissionResponse, ResourceLink, SessionConfigKind,
             SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
             SessionConfigSelectOptions, SessionId, SessionNotification,
             SetSessionConfigOptionRequest, StopReason, TextContent,
@@ -359,6 +359,8 @@ async fn exchange(
     let cwd = descriptor.cwd.clone();
     let resume = descriptor.resume_id.clone().map(SessionId::new);
     let prompt = descriptor.text.clone();
+    let with_pictures = attachment_blocks(descriptor, true);
+    let as_links = attachment_blocks(descriptor, false);
     let model = descriptor.model.clone();
     let effort = descriptor.options.effort.map(|effort| effort.as_str());
     let prompt_timeout = Duration::from_secs(descriptor.options.timeout_seconds.unwrap_or(3600));
@@ -408,6 +410,7 @@ async fn exchange(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
+            let mut takes_pictures = false;
             let (session, mut options) = tokio::time::timeout(SETUP_TIMEOUT, async {
                 let init = connection
                     .send_request(InitializeRequest::new(ProtocolVersion::V1))
@@ -417,6 +420,7 @@ async fn exchange(
                 if init.protocol_version != ProtocolVersion::V1 {
                     return Err(Error::invalid_params());
                 }
+                takes_pictures = init.agent_capabilities.prompt_capabilities.image;
                 {
                     let mut output = output.lock().map_err(|_| Error::internal_error())?;
                     let advertised =
@@ -512,12 +516,20 @@ async fn exchange(
                         .map_err(|_| Error::internal_error())?;
                 }
             }
+            let attached = if takes_pictures {
+                with_pictures
+            } else {
+                as_links
+            }
+            .map_err(|_| Error::internal_error())?;
             prompt_attempted.store(true, Ordering::Release);
             prompt_active.store(true, Ordering::Release);
             let prompt = connection
                 .send_request(PromptRequest::new(
                     session.clone(),
-                    vec![ContentBlock::Text(TextContent::new(prompt))],
+                    std::iter::once(ContentBlock::Text(TextContent::new(prompt)))
+                        .chain(attached)
+                        .collect(),
                 ))
                 .block_task();
             tokio::pin!(prompt);
@@ -868,6 +880,33 @@ fn record_update(output: &mut AcpOutput, notification: &UntypedMessage) -> Resul
         }
         Err(_) => unhandled(&mut output.journal, &params["update"], false),
     }
+}
+
+fn attachment_blocks(
+    descriptor: &LaunchDescriptor,
+    takes_pictures: bool,
+) -> anyhow::Result<Vec<ContentBlock>> {
+    use base64::Engine;
+    descriptor
+        .attachments
+        .iter()
+        .filter(|file| file.is_current)
+        .map(|file| match file.media_type.as_deref() {
+            Some(media_type @ ("image/png" | "image/jpeg")) if takes_pictures => {
+                let bytes = file.picture_bytes()?;
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                Ok(ContentBlock::Image(ImageContent::new(data, media_type)))
+            }
+            _ => {
+                let uri = url::Url::from_file_path(descriptor.attached_path(file))
+                    .map_err(|()| anyhow::anyhow!("an attached file needs an absolute path"))?;
+                Ok(ContentBlock::ResourceLink(ResourceLink::new(
+                    file.name.clone(),
+                    uri.as_str(),
+                )))
+            }
+        })
+        .collect()
 }
 
 fn plain_line(text: &str, max: usize) -> Option<String> {

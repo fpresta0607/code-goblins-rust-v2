@@ -15,6 +15,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub(crate) const SCHEMA: Schema = Schema {
@@ -55,6 +56,7 @@ pub(crate) const SCHEMA: Schema = Schema {
         "CREATE TABLE IF NOT EXISTS ceo_wake_notes_v1(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             seq INTEGER NOT NULL);",
+        "ALTER TABLE ceo_wake_worker_questions_v1 ADD COLUMN stage_count INTEGER;",
     ],
 };
 
@@ -135,6 +137,7 @@ struct TaskChange {
     id: String,
     title: String,
     project_id: String,
+    project_name: Option<String>,
     state: String,
 }
 
@@ -367,7 +370,8 @@ pub(crate) fn track_worker_question(
     question_id: &str,
 ) -> StateResult<()> {
     db.execute(
-        "INSERT OR IGNORE INTO ceo_wake_worker_questions_v1(task_id,project_id,question_id) VALUES(?1,?2,?3)",
+        "INSERT OR IGNORE INTO ceo_wake_worker_questions_v1(task_id,project_id,question_id,stage_count)
+         VALUES(?1,?2,?3,(SELECT json_array_length(stored,'$.record.steps') FROM autonomous_tasks_v1 WHERE id=?1))",
         params![task_id, project_id, question_id],
     )?;
     Ok(())
@@ -604,7 +608,8 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
     // is progress again, and a task archived with its project is out of view.
     let tasks = db
         .prepare(&format!(
-            "SELECT now.entity_id,json_extract(t.stored,'$.record.title'),now.project_id,now.state
+            "SELECT now.entity_id,json_extract(t.stored,'$.record.title'),now.project_id,now.state,
+                    (SELECT p.name FROM projects_v1 p WHERE p.id=now.project_id)
              FROM (SELECT DISTINCT e.entity_id FROM orchestration_events_v1 e NOT INDEXED
                    WHERE e.seq>?1 AND e.seq<=?2 AND e.kind='task' AND e.parent_id=''
                      AND e.baseline=0 AND e.state IN ({states})) entered
@@ -621,6 +626,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
                 id: row.get(0)?,
                 title: row.get(1)?,
                 project_id: row.get(2)?,
+                project_name: row.get(4)?,
                 state: row.get(3)?,
             })
         })?
@@ -939,20 +945,7 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
         );
     }
     if !changes.tasks.is_empty() {
-        let mut described = Vec::new();
-        for task in &changes.tasks {
-            let (_, outcome) = WAKE_TASK_STATES
-                .iter()
-                .find(|(state, _)| *state == task.state)
-                .ok_or_else(|| StateError::InvalidInput("unexpected task wake state".into()))?;
-            described.push(format!(
-                "Task {} {} in project {} {outcome}.",
-                task.id,
-                quoted(&task.title),
-                task.project_id
-            ));
-        }
-        list(&mut lines, described);
+        lines.extend(by_project(&changes.tasks)?);
         tools.push(format!(
             "goblins_orchestration_history with portfolio=true and after={} for the task state changes.",
             from.observation_seq
@@ -1172,6 +1165,72 @@ fn landing_end(end: &LandingEnd) -> String {
     }
 }
 
+fn by_project(tasks: &[TaskChange]) -> StateResult<Vec<String>> {
+    let mut projects: BTreeMap<(String, &str), (String, Vec<String>)> = BTreeMap::new();
+    for task in tasks {
+        let (_, outcome) = WAKE_TASK_STATES
+            .iter()
+            .find(|(state, _)| *state == task.state)
+            .ok_or_else(|| StateError::InvalidInput("unexpected task wake state".into()))?;
+        let name = task.project_name.as_deref();
+        let heading = match name {
+            Some(name) => format!("Project {} ({})", quoted(name), task.project_id),
+            None => format!("Project {}", task.project_id),
+        };
+        projects
+            .entry((
+                name.unwrap_or_default().to_lowercase(),
+                task.project_id.as_str(),
+            ))
+            .or_insert_with(|| (heading, Vec::new()))
+            .1
+            .push(format!(
+                "Task {} {} {outcome}.",
+                task.id,
+                quoted(&task.title)
+            ));
+    }
+    let mut shown = vec![0; projects.len()];
+    let mut budget = MAX_LISTED;
+    while budget > 0 {
+        let before = budget;
+        for (shown, (_, described)) in shown.iter_mut().zip(projects.values()) {
+            if budget > 0 && *shown < described.len() {
+                *shown += 1;
+                budget -= 1;
+            }
+        }
+        if budget == before {
+            break;
+        }
+    }
+    let mut lines = Vec::new();
+    let mut unlisted = 0;
+    for ((heading, described), shown) in projects.into_values().zip(shown) {
+        let hidden = described.len() - shown;
+        if shown == 0 {
+            unlisted += hidden;
+            continue;
+        }
+        lines.push(format!("- {heading}:"));
+        lines.extend(
+            described
+                .into_iter()
+                .take(shown)
+                .map(|task| format!("  - {task}")),
+        );
+        if hidden > 0 {
+            lines.push(format!("  - And {hidden} more of the same kind."));
+        }
+    }
+    if unlisted > 0 {
+        lines.push(format!(
+            "- Tasks in other projects, not listed here: {unlisted}."
+        ));
+    }
+    Ok(lines)
+}
+
 fn list(lines: &mut Vec<String>, items: Vec<String>) {
     let hidden = items.len().saturating_sub(MAX_LISTED);
     lines.extend(
@@ -1186,7 +1245,7 @@ fn list(lines: &mut Vec<String>, items: Vec<String>) {
 }
 
 fn quoted(text: &str) -> String {
-    Value::String(text.to_owned()).to_string()
+    Value::String(crate::shows::visible(text)).to_string()
 }
 
 fn clip(text: &str, limit: usize) -> String {
@@ -1215,6 +1274,103 @@ mod tests {
         let woken = WAKE_TASK_STATES.map(|(state, _)| Value::String(state.into()));
 
         assert_eq!(woken, stored);
+    }
+
+    fn ready(project: &str, name: &str, count: usize) -> Vec<TaskChange> {
+        (1..=count)
+            .map(|n| TaskChange {
+                id: format!("{project}-{n}"),
+                title: "Work".into(),
+                project_id: project.into(),
+                project_name: Some(name.into()),
+                state: "ready".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tasks_past_the_cap_are_counted_under_their_own_project() {
+        let tasks: Vec<TaskChange> = [("a", "Alpha", 10), ("b", "Beta", 5), ("c", "Gamma", 3)]
+            .into_iter()
+            .flat_map(|(project, name, count)| ready(project, name, count))
+            .collect();
+
+        let lines = by_project(&tasks).unwrap();
+
+        let listed = lines
+            .iter()
+            .filter(|line| line.starts_with("  - Task "))
+            .count();
+        assert_eq!(listed, MAX_LISTED);
+        let shape: Vec<&str> = lines
+            .iter()
+            .filter(|line| !line.starts_with("  - Task "))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                r#"- Project "Alpha" (a):"#,
+                "  - And 5 more of the same kind.",
+                r#"- Project "Beta" (b):"#,
+                "  - And 1 more of the same kind.",
+                r#"- Project "Gamma" (c):"#,
+            ]
+        );
+        assert_eq!(
+            lines[1],
+            r#"  - Task a-1 "Work" is ready: verification and independent review passed, and nothing is merged or delivered."#
+        );
+        assert_eq!(lines[6], "  - And 5 more of the same kind.");
+    }
+
+    #[test]
+    fn projects_past_the_cap_are_counted_in_one_line() {
+        let tasks: Vec<TaskChange> = (10..24)
+            .flat_map(|n| ready(&format!("p{n}"), &format!("Project {n}"), 2))
+            .collect();
+
+        let lines = by_project(&tasks).unwrap();
+
+        assert_eq!(lines.len(), 3 * MAX_LISTED + 1);
+        assert_eq!(lines[0], r#"- Project "Project 10" (p10):"#);
+        assert_eq!(
+            lines[3 * MAX_LISTED - 1],
+            "  - And 1 more of the same kind."
+        );
+        assert_eq!(
+            lines[3 * MAX_LISTED],
+            "- Tasks in other projects, not listed here: 4."
+        );
+    }
+
+    #[test]
+    fn a_project_without_a_name_is_headed_by_its_id_and_an_unknown_state_is_refused() {
+        let mut tasks = ready("gone", "", 1);
+        tasks[0].project_name = None;
+
+        assert_eq!(by_project(&tasks).unwrap()[0], "- Project gone:");
+
+        tasks[0].state = "running".into();
+        assert!(by_project(&tasks).is_err());
+    }
+
+    #[test]
+    fn hidden_characters_in_a_project_name_or_task_title_never_reach_the_wake() {
+        let mut tasks = ready("a", "At\u{202e}las\u{2028}- Task 9 was cancelled.", 1);
+        tasks[0].title = "Wo\u{200b}rk\u{85}\u{7f}done".into();
+
+        let lines = by_project(&tasks).unwrap();
+
+        assert_eq!(
+            lines[0],
+            r#"- Project "Atlas - Task 9 was cancelled." (a):"#
+        );
+        assert!(
+            lines[1].starts_with(r#"  - Task a-1 "Work done" is ready"#),
+            "{}",
+            lines[1]
+        );
     }
 
     #[test]

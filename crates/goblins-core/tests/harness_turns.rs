@@ -2331,3 +2331,128 @@ async fn creating_a_goblin_reads_the_goblins_in_play_not_every_finished_session(
         "SQLite steps to create a goblin after 100 and 2000 finished sessions: {few}, {many}"
     );
 }
+
+fn stored_file(folder: &Path, name: &str, media_type: Option<&str>, bytes: &[u8]) -> Value {
+    let id = hex::encode(Sha256::digest(bytes));
+    let source = folder.join(&id);
+    fs::write(&source, bytes).unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+    json!({"source":source,"id":id,"name":name,"media_type":media_type,"is_current":true})
+}
+
+async fn attached_turn(mode: &str, files: &[Value]) -> (tempfile::TempDir, PathBuf) {
+    acp_fixture_with(mode, false, |value| {
+        value["options"]["sandbox"] = json!({"mode":"project_readonly"});
+        value["options"]["timeout_seconds"] = json!(10);
+        value["containment"] = json!({"bubblewrap":{"program":bwrap(),"readable":[]}});
+        value["attachments"] = json!(files);
+    })
+    .await
+}
+
+fn reported(path: &Path) -> Value {
+    let answer = events(path)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["kind"] == "message")
+        .unwrap();
+    serde_json::from_str(answer["text"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn test_turn_carries_image_block() {
+    use base64::Engine;
+    let stored = tempfile::tempdir().unwrap();
+    let picture = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x03\0\0\0\x02\x08\x06\0\0\0\0\0\0\0";
+    let files = [
+        stored_file(stored.path(), "diagram.png", Some("image/png"), picture),
+        stored_file(
+            stored.path(),
+            "../notes v2.md",
+            Some("text/plain"),
+            b"# Notes\n",
+        ),
+    ];
+
+    for (mode, is_image_supported) in [("files-image", true), ("files-plain", false)] {
+        let (_root, path) = attached_turn(mode, &files).await;
+
+        assert_eq!(result(&path)["state"], "completed", "{}", result(&path));
+        let seen = reported(&path);
+        let blocks = seen["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 3, "{mode}: {seen}");
+        assert_eq!(blocks[0]["text"], "private prompt\nwith a second line");
+        if is_image_supported {
+            assert_eq!(blocks[1]["type"], "image", "{seen}");
+            assert_eq!(blocks[1]["mimeType"], "image/png");
+            assert_eq!(
+                blocks[1]["data"],
+                base64::engine::general_purpose::STANDARD.encode(picture)
+            );
+        } else {
+            assert_eq!(blocks[1]["type"], "resource_link", "{seen}");
+        }
+        assert_eq!(blocks[2]["type"], "resource_link", "{seen}");
+        assert_eq!(blocks[2]["name"], "../notes v2.md");
+        let digest = files[1]["id"].as_str().unwrap();
+        assert_eq!(
+            blocks[2]["uri"],
+            format!("file:///tmp/goblins-attachments/{digest}.txt"),
+            "the name never becomes a path"
+        );
+        let linked = seen["linked"].as_array().unwrap().last().unwrap();
+        assert_eq!(linked["content"], "# Notes\n");
+        assert_eq!(linked["writable"], false);
+        assert!(
+            linked["beside"].as_array().unwrap().iter().all(|name| {
+                let name = name.as_str().unwrap();
+                files
+                    .iter()
+                    .any(|file| name.starts_with(file["id"].as_str().unwrap()))
+            }),
+            "only the files themselves are mounted: {linked}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stored_picture_that_changed_since_its_upload_is_not_sent() {
+    let stored = tempfile::tempdir().unwrap();
+    let file = stored_file(
+        stored.path(),
+        "diagram.png",
+        Some("image/png"),
+        b"\x89PNG before",
+    );
+    fs::write(file["source"].as_str().unwrap(), b"\x89PNG after!").unwrap();
+
+    let (_root, path) = attached_turn("files-image", &[file]).await;
+
+    assert_ne!(result(&path)["state"], "completed");
+    assert!(!events(&path).contains("linked"));
+}
+
+#[tokio::test]
+async fn a_native_agent_is_told_where_its_files_are() {
+    let stored = tempfile::tempdir().unwrap();
+    let file = stored_file(stored.path(), "notes.md", None, b"# Notes\n");
+    let root = tempfile::tempdir().unwrap();
+    let path = descriptor(
+        root.path(),
+        "claude_code",
+        json!({"events":[{"type":"result","subtype":"success","is_error":false,"session_id":"s","result":"ok"}]}),
+    );
+    modify(&path, |value| value["attachments"] = json!([file]));
+
+    assert_eq!(run_wrapper(&path).await.unwrap(), 0);
+
+    let observed: Value =
+        serde_json::from_slice(&fs::read(root.path().join("observed.json")).unwrap()).unwrap();
+    assert_eq!(
+        observed["prompt"],
+        format!(
+            "private prompt\nwith a second line\n\nAttached files, read-only:\n- \"notes.md\": {}",
+            file["source"].as_str().unwrap()
+        )
+    );
+}
