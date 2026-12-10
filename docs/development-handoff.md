@@ -1,14 +1,61 @@
-# Current handoff: December 8, 2026
+# Current handoff: December 10, 2026
 
 This section is the place to start for anyone, human or agent, who picks this work up.
-The sections below it are older checkpoints and are kept for history.
+The sections below it are older checkpoints and are kept for history; where they disagree with this section, this section is right.
 
 ## Where things are
 
-The work lives on branch `feat/v2-integration`, pushed, with draft pull request 43 against `main`.
-Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract, with 68 gates for v2.0 since December 9 and the architecture decisions the owner approved.
+The work lives on branch `feat/v2-integration`, pushed; its tip is the commit that carries this text.
+`main` is at `ca59b55`, which is the tag `v2.0.0-1`, published on GitHub as a pre-release with signed installers.
+Pull request 65 takes the integration branch to `main` and is not merged: a screen test failed in each of its two runs, in a different job each time.
+The first run failed in `V2 release validation / linux-candidate` on `test_releasing_or_closing_lets_go_of_every_held_key_and_button` and `test_a_failed_lift_ends_the_screen_instead_of_handing_back_held_keys`.
+The second, run 48452526062, failed in `V2 source qualification / linux` on the second of those tests.
+Both tests are in `crates/goblinsd/tests/screen_routes.rs`, both failed on a wait that ran out, and both passed twice on pull request 63, so they depend on timing; find the cause and fix it, do not re-run until it passes.
+Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract.
+On December 10 the owner trimmed the contract from 68 gates to 44 with the words "trim the fat"; 4 are closed and 40 are open, and `scripts/production-preflight.py` expects the same 44.
+The 24 gates that moved after 2.0 are A03, A06, A08, B06, B07, B11, C03, C06, C09, D01, D03, D06, D08, D09, E06, E08, E12, E13, F06, H01, H02, H03, H04 and H09.
+Four gates stayed and were narrowed: A04, B02 (now Claude Code, Codex and Pi), E05 and E07.
+Code already merged for a moved gate stays in the tree and its tests still have to pass; the gate only stops blocking the release.
+The gate audit and the remaining-work list further down were written before the trim, so skip their entries for those 24 gates.
 The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
-V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in `C:\Users\fpres\Code Goblins kept`.
+His bar for the product: he tells the CEO what he wants, it gets built, and he is asked only when he is needed, always in the chat.
+V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in a folder named `Code Goblins kept` in his Windows user folder.
+
+## What to do next, in order
+
+1. Make pull request 65 pass by fixing the cause of the failing screen tests, then merge it to `main`; the owner's standing word is that finished, reviewed and green work merges to `main` without asking.
+2. Build the second pre-release: wait for both runs on `main`, set the version to `2.0.0-2`, add the What's New entry and the README list for that build, tag `v2.0.0-2` on `main`, approve the signing steps of that run in the `release` environment, and publish it as a pre-release.
+   The version lives in eight places: `Cargo.toml`, `Cargo.lock`, `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/src-tauri/Cargo.lock`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/web/package.json`, `apps/web/package-lock.json` and `apps/web/src/ui/help/help-content.ts`.
+   A Mac app signed by a person is allowed in a pre-release until the owner says otherwise; the release notes say who signed it.
+3. Run the fix round for pull request 64 (`wip/owner-cards`), which failed its security review: the findings and the fix for each are in the block dated 22:49 UTC under "Work in flight", together with two more changes owed there, elicitation handling and resuming the asking goblin directly.
+   It needs a second security review before it merges.
+4. Review and merge the cloud pull requests whose gates stayed: 51 (backup and uninstall, H08), 62 (the grouped wake of A02; its playbook editing moved after 2.0) and 54 (composer and chat parity; check each item against the trimmed list first).
+5. Leave the cloud pull requests whose gates moved, 55 (root issues, A08) and 56 (scheduled asks, A06), unreviewed until after 2.0.
+6. Then close the open gates in the order of the audit, skipping the 24 that moved.
+7. The stable 2.0 and the installer on the website (H12) need all 44 gates closed; before anything becomes public, tell the owner exactly what it is.
+
+## Waiting on the owner
+
+Pull request 93 in the website repository adds the pre-release download to the product page; it is for him to approve and is not merged or deployed.
+Seven cloud task cards were offered and never started (A07, B09, C09, A01, B02, B01 and C01); C09 has since moved after 2.0.
+Three questions were asked and not answered, and are not to be asked again unless he raises them: the 35 contract rewordings, the fine or coarse grid for the light wall, and three ideas taken from another open-source control plane.
+Two V1 leftovers were kept because they are the only copies of work: the commit bundles in `Code Goblins kept` and the local `no-mistakes` checkout, which has branches on no remote; he was told and has not said to delete them.
+A fresh orchestrator session was offered and never ran; when he tried, the desktop app could not create its worktree, and the repository's own Git link was found healthy.
+
+## How to work here
+
+The weekly plan allowance was at 98 percent early on December 10 UTC and resets on December 16 at 09:00 UTC; there are no usage credits.
+Cloud sessions draw on the same allowance, send no note when they end, and cannot be listed or stopped from a local session.
+Give every worker and reviewer an explicit cheaper model; one that inherits the orchestrator's model costs several times more.
+Start small workers with tight briefs instead of resuming a worker that carries a large context.
+Each engine pull request adds a store module and routes to the same files, so merge related branches as one combined train, not one at a time.
+The linux check job takes about 47 minutes on a combined train, and its limit is 60.
+Before every push run the range scan, read its count, and push in a separate command.
+The owner's machine was cleaned on December 9 and 10.
+Every Ubuntu build folder is gone, so each worker needs a fresh one.
+The second drive letter no longer exists.
+The Windows Playwright browsers and build caches were deleted and are downloaded again on first use.
+The system drive has over 500 GB free.
 
 ## Merged and verified on the integration branch
 
@@ -146,6 +193,23 @@ The weekly allowance stood at 94 percent at 23:15 UTC with six days to the reset
 The fix round for pull request 64, the elicitation card and the second pre-release wait for the reset or for his word on credits.
 Pull request 63 then merged into the integration branch as `343a5a6`, after its linux check job's limit was raised from forty to sixty minutes because the combined tests pass in about forty-seven; pull requests 49, 47, 50, 57, 60 and 61 closed as merged with it.
 The next step is the pull request from the integration branch to `main`, opened right after this line was written; merging it, the version change to `2.0.0-2`, the tag and the second pre-release have not started.
+That pull request is number 65, and it is not merged: in its release validation job two tests in `crates/goblinsd/tests/screen_routes.rs` failed on a wait that ran out, after passing twice on pull request 63.
+They are `test_releasing_or_closing_lets_go_of_every_held_key_and_button` and `test_a_failed_lift_ends_the_screen_instead_of_handing_back_held_keys`; they depend on timing and need a fix, not a re-run.
+The five cloud pull requests (51, 54, 55, 56 and 62) are still drafts with no review.
+The weekly allowance stood at 98 percent early on December 10 UTC, with the cloud sessions still drawing on it, so the orchestrator session stopped there.
+On the owner's word the disk was cleaned: the Ubuntu disk file was compacted, and the old build folders, the engine checkout in the Ubuntu home and the V1 gate tooling were removed or were being removed, together with the second drive letter and its backing file.
+`NM_HOME` is no longer set, and every worker needs a fresh build folder.
+The owner was told that the product is not yet usable as his daily tool, with 4 of 68 gates closed in the audit below, and was asked whether to cut the 2.0 scope down to the CEO pane tried on one real project.
+He answered "Keep full 2.0 list", so every 2.0 gate in the acceptance document stays in scope and nothing is cut.
+Minutes later he revised that answer: "Again, maybe we don't cut down right to just the CEO pane. I think the whole app will function. I think there's definitely a lot of features that may not be utilized, but I think the core engine and all of that is critical, not just the CEO pane itself. So revise and clean up those production gates. I think there are way too many. I would agree. I think we went way over the top. So trim the fat."
+So the engine and the whole app stay, and the gate list is to be trimmed.
+A trim from 68 gates to 44 was proposed to him; he answered "yes", and it is applied in `docs/production-acceptance.md`.
+Staying in 2.0 beside the four closed gates: A01, A02, A04, A05, A07, B01, B02, B03, B04, B05, B08, B09, B10, C01, C04, C05, C07, C08, D02, D04, D05, D07, E01, E02, E03, E05, E07, E09, E10, E11, G01, G04, G06, G09, H05, H06, H07, H08, H11 and H12.
+Moved after 2.0: A03, A06, A08, B06, B07, B11, C03, C06, C09, D01, D03, D06, D08, D09, E06, E08, E12, E13, F06, H01, H02, H03, H04 and H09.
+Narrowed while staying: A04 to stages that start from their predecessors' verified head, B02 to the three agents he uses (Claude Code, Codex and Pi), E05 to reading and commenting on a diff, and E07 to the live preview of a local site.
+Code already merged for a gate that moves out stays in the tree and its tests still have to pass; the gate only stops blocking the release.
+Moving B11 out leaves goblins on the machine's own network, which the review of pull request 64 used in its escalation path; he was told so.
+The second drive letter is gone: he ran the removal himself, and the system drive then had 368 GB free.
 Near 17:10 Central on December 9 the pre-release `v2.0.0-1` was published on GitHub as a pre-release, on the owner's word.
 Told that the draft had to stay a draft because its Mac app is signed under a person's name, and that nothing was on the website, he wrote: "I don't care if it's under a different name. Or if it's signed under a person's name, that's fine for now. fix any remaining owkr".
 So a pre-release whose Mac app is signed by a person may be published until he says otherwise; its notes now say who signed the Mac app instead of "Do not publish", and the release workflow still writes the old sentence, which is edited at publishing or changed in the workflow.
@@ -519,7 +583,7 @@ A worker listed as running belongs to that session; if the session has ended, re
   Started on the night of December 8: the checking tiers, rules and the two Quests routes in the engine (steps 1 to 4 of the design below, with the first stage of a quest that has not started), the Files and Git tiles, and the version set to `2.0.0-1` with a rule that keeps every place it is stated in step.
   The Quests tile rework merged as `ceab6a7` after the owner asked for a roadmap and for the goblin styling to be fixed.
   The stage map is a line that branches and joins, laid out by `apps/web/src/ui/stage-graph-layout.ts`, left to right when its own width fits the stages and top to bottom otherwise; quests are grouped under their project; and every portrait sits in one round frame, placed by per-portrait ear line and head center in `apps/web/src/ui/goblin-art.ts`.
-  Its pictures are in `C:\Users\fpres\AppData\Local\Temp\claude\s\162563028260\scratchpad\quests-tile\rework\` and were sent to the owner.
+  Its pictures are in `%USERPROFILE%\AppData\Local\Temp\claude\s\162563028260\scratchpad\quests-tile\rework\` and were sent to the owner.
   The tour's review fixes merged as `4e90970`: its quest card now opens the Quests tile, and `apps/web/src/shell/preferences.ts` keeps the tour and tile area working when storage refuses.
 - `worktree-agent-ae33901556a70cf78`: Away mode in the engine (remaining work, step 2), ported from V1's AFK contract at `~/goblins-v1-archive/state/ops/build-clone/docs/contract/afk.md`.
   Built at `0902c91` with 527 tests passing: the switch as one transition function in `crates/goblins-core/src/away/switch.rs`, routes under `/v2/away`, the CLI `goblinsd away`, and the tools `goblins_away_switch`, `goblins_away_decide` and `goblins_away_hold`.
@@ -617,6 +681,8 @@ A worker listed as running belongs to that session; if the session has ended, re
 
 ## Remaining work, in order
 
+This list was written before the trim of December 10: skip every item that belongs to a gate that moved after 2.0, and follow the order in the first section of this file.
+
 1. Merge the work in flight.
 2. Away mode in the engine, ported from V1's AFK contract (rules are in the acceptance document, section A).
    After it, assignment and overlap, which the owner put into 2.0 on December 8 with "Yes add it all for 2.0": one engine record of what is running, where, on what and since when; stages that name what they will touch; a wake when two running goblins edit the same file; one line per open quest at the start of a session; and the CEO's choice among adding work to the session that holds it, queueing it, or starting a new session, with the reason on the quest's card.
@@ -641,13 +707,15 @@ On December 8 the owner added a verification standard, to be built into that wor
   On December 8 the owner said "Yes you can download", and Java 21 and TLC 2026.12.06 are in WSL under `~/.local/opt/tla`, run as `~/.local/bin/tlc`; both downloads matched their published checksums.
   `specs/tla/CeoWake.tla` and `specs/tla/AgentUpdate.tla` are merged as `010b027` with `scripts/check-models.sh` and a `models` job in `check.yml` that has not run yet.
   Both describe the contract and pass in about a minute, 1,921,004 and 12,125 distinct states.
-  Changed to follow the code as built, they break the contract in eight ways; the variants and their traces are in `C:\Users\fpres\AppData\Local\Temp\claude\s\162563028260\scratchpad\models\variants\`, which lasts only as long as that session's scratch folder.
+  Changed to follow the code as built, they break the contract in eight ways; the variants and their traces are in `%USERPROFILE%\AppData\Local\Temp\claude\s\162563028260\scratchpad\models\variants\`, which lasts only as long as that session's scratch folder.
   The five in the CEO wake went to the CEO under load fix round: wakes lost while a successor CEO has not started, a wake duplicated after a stop, a question stored and tracked in two writes, a wake queued to a conversation that was just replaced, and an approved step left never run when the engine stops between claiming it and creating its task.
   The three in agent updates are listed with the agent install findings.
   A model does not check the code: after a fix, a regression test must drive the real controller through the trace.
   Lean is not installed and nothing here needs it yet.
 
 ## Gate audit of December 9 at `1012dcb`
+
+This audit was written before the trim of December 10 and before the merges of December 9: the entries for the 24 moved gates no longer block 2.0, and several other gates have moved forward since.
 
 A read-only audit of every open gate against the tree of `main` at `1012dcb`, from the code and test names with nothing run; it replaces the two audits of December 8 for planning.
 Totals: 1 ready (D04), 56 partly built, 7 with nothing substantial (B11, C05, D01, E06, E12, E13, H09), and 4 closed.
@@ -1812,7 +1880,7 @@ What the owner is to be told with the recommendation: `passt` is added by the se
   What was done, deleting nothing of the owner's: the crash dumps and the desktop build folder were moved to `D:\goblins-moved-from-C`, with a directory link left at `C:\dev\.goblins-desktop-target` so that path still works; the two caches inside WSL were removed, which leaves the checkout in `/var/tmp` with its five changed files.
   WSL then used 240 GB of a 316 GB file, so its builds reuse freed space and the file stops growing; giving that space back to C: needs the disk file compacted with WSL shut down, which waits for the owner's word.
   The largest thing inside WSL is the owner's `~/UnrealEngine5.8` at 127 GB, with no build running.
-  The D: drive is a Dev Drive kept as one file, `C:\DevDrives\CodeGoblins.vhdx`, and holds the removed no-mistakes tool's folder (24 git worktrees, none with uncommitted files, and its repositories are the 37 bundles in `C:\Users\fpres\Code Goblins kept\no-mistakes-windows`), a disk trace and small caches; the user variable `NM_HOME` still points there.
+  The D: drive is a Dev Drive kept as one file, `C:\DevDrives\CodeGoblins.vhdx`, and holds the removed no-mistakes tool's folder (24 git worktrees, none with uncommitted files, and its repositories are the 37 bundles in `%USERPROFILE%\Code Goblins kept\no-mistakes-windows`), a disk trace and small caches; the user variable `NM_HOME` still points there.
   The owner said that evening he does not think the drive is needed and that he could approve removing it; before it goes, move `D:\goblins-moved-from-C` back, and ask him for a plain yes naming what is deleted.
   `wsl_free_idle_cache.sh` in the session scratch folder removes the incremental cache of every engine build folder that no cargo or rustc process is using; run it between rounds.
   Three engine builders with several browser suites at once is what was running when the machine restarted; keep to two.
@@ -1851,7 +1919,7 @@ What the owner is to be told with the recommendation: `passt` is added by the se
 - Pi over ACP connects through `~/.local/share/goblins-v2/agents/pi-acp/0.0.35` but has not passed a live turn: its only provider has no balance.
 - Any run through a per-use key uses a low-cost open-weight model, on the owner's instruction of December 8. On OpenRouter that day `z-ai/glm-5.3-flash` and `qwen/qwen3.8-flash` cost about 0.10 dollars per million tokens in and 0.35 out, and `z-ai/glm-5.4` and `qwen/qwen4-max` about 1.40 in and 4.40 out. Look the price up before a run and never pick a premium model.
 - The no-mistakes program, skill and daemon are removed from both Linux and Windows on the owner's instruction, and Goblins never uses them; deliver through the checks above.
-  Its gate repositories are saved as bundles in `C:\Users\fpres\Code Goblins kept\no-mistakes-windows` and in `~/goblins-v1-archive/no-mistakes-linux`.
+  Its gate repositories are saved as bundles in `%USERPROFILE%\Code Goblins kept\no-mistakes-windows` and in `~/goblins-v1-archive/no-mistakes-linux`.
   Projects under `C:\dev` may still carry a `no-mistakes` remote that now points nowhere, and the user PATH still names its old program folder; both are harmless.
 - Links opened inside WSL go to the Windows browser through `~/.local/bin/open-in-windows`, set as `BROWSER` in `~/.profile` and as the default link handler.
 - Sign-in on every platform follows one rule that the owner approved into the acceptance document on December 8: the engine never opens a browser, and the link goes to the screen the owner is looking at.
@@ -1872,7 +1940,7 @@ What the owner is to be told with the recommendation: `passt` is added by the se
   An earlier version of this section gave the subject without the ids, which would have saved without error and failed at the token exchange.
   Later on December 8 the release environment held the secret names `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, `ENGINE_SIGNING_KEY`, `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, placed by him, and the repository held `ENGINE_SIGNING_PUBLIC_KEY` and `TAURI_UPDATER_PUBLIC_KEY`.
   Both public keys were read back and are well formed: the engine key is an Ed25519 public key and the update key decodes to a minisign public key, each equal to the public file he generated.
-  His key files were in `C:\Users\fpres\goblins-release-keys`, to be saved in his password manager and then removed by him.
+  His key files were in `%USERPROFILE%\goblins-release-keys`, to be saved in his password manager and then removed by him.
   Later still that day every name the release workflow reads was present: the eleven secrets and `APPLE_SIGNING_IDENTITY`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT` and `SIGNING_PROFILE` in the `release` environment, and `ENGINE_SIGNING_PUBLIC_KEY`, `TAURI_UPDATER_PUBLIC_KEY` and `SIGNING_PUBLISHER` on the repository.
   He placed every secret himself; `APPLE_SIGNING_IDENTITY` was set for him from the certificate subject he pasted, and only the `macos-sign` job reads it; its value is on GitHub and is not repeated here.
   When given the Mac steps he said "i dont have a mac", after answering "Silicon" about his Mac earlier that day, so ask which it is before planning the Mac install check.
@@ -1923,9 +1991,9 @@ What the owner is to be told with the recommendation: `passt` is added by the se
 
 ## Notes and scripts outside the repository
 
-- The last session's notes, with the owner's decisions in his own words and this machine's gotchas, are plain files in `C:\Users\fpres\.claude\projects\C--Users-fpres-Documents-Codex-2026-12-07-execution-architecture-the-existing-rust-engine-work-code-goblins-rust-v2\memory`.
+- The last session's notes, with the owner's decisions in his own words and this machine's gotchas, are plain files in `%USERPROFILE%\.claude\projects\C--Users-<user>-Documents-Codex-2026-12-07-execution-architecture-the-existing-rust-engine-work-code-goblins-rust-v2\memory`.
   Read `MEMORY.md` there first.
-- Helper scripts from the last session are in `C:\Users\fpres\Code Goblins kept\v2-session-scripts`: the live ACP qualification run, the engine chat check, the WSL browser change and the V1 AFK contract extract.
+- Helper scripts from the last session are in `%USERPROFILE%\Code Goblins kept\v2-session-scripts`: the live ACP qualification run, the engine chat check, the WSL browser change and the V1 AFK contract extract.
 - The check runner used for every merge is now `wsl_verify_full.sh` in `C:\dev\.goblins-orchestrator`, run inside the private clone `~/goblins-verify`; `scan_range.py` beside it scans a commit range before a push.
 - V1's AFK contract, the source for Away mode, is `~/goblins-v1-archive/state/ops/build-clone/docs/contract/afk.md` in WSL.
 
