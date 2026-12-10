@@ -55,6 +55,7 @@ const NOTE_FIELDS: &str =
 
 pub(crate) const MAX_TEXT: usize = 512 * 1024;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_TRACKED_LIST: usize = 64 * 1024 * 1024;
 const MAX_IGNORED_SHOWN: usize = 8;
 const MAX_HISTORY: usize = 200;
 const MAX_NOTES_AT_HEAD: usize = 500;
@@ -2100,6 +2101,7 @@ impl ProjectService {
         discard_ignored_files_of: Option<&str>,
         build_folders: &[&str],
     ) -> Result<Option<WorktreeHold>> {
+        use std::os::unix::ffi::OsStrExt;
         let tip = git_read(repo, &["rev-parse", "--verify", "HEAD^{commit}"], 4096)
             .await?
             .checked()?;
@@ -2112,6 +2114,17 @@ impl ProjectService {
             }
         } else {
             ancestry.checked()?;
+        }
+        let tracked = git_read(repo, &["ls-files", "-v", "-z"], MAX_TRACKED_LIST)
+            .await?
+            .checked()?;
+        let has_an_overlooked_file = tracked.split(|byte| *byte == 0).any(|entry| {
+            matches!(entry, [tag, b' ', path @ ..]
+                if (tag.is_ascii_lowercase() || *tag == b'S')
+                    && std::fs::symlink_metadata(record.path.join(std::ffi::OsStr::from_bytes(path))).is_ok())
+        });
+        if has_an_overlooked_file {
+            return Ok(Some(WorktreeHold::Uncommitted));
         }
         if discard_ignored_files_of == Some(record.id.as_str()) {
             return Ok(None);
