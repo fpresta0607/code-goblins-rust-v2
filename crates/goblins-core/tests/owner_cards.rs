@@ -391,3 +391,36 @@ async fn a_runs_output_stays_on_the_card_unless_the_owner_sends_it() {
     assert_eq!(reply.lines, Vec::<String>::new());
     assert_eq!(kept.lines, vec!["private words".to_owned()]);
 }
+
+#[tokio::test]
+async fn a_command_or_folder_with_a_look_alike_letter_is_refused() {
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+    let cyrillic_o = char::from_u32(0x043e).unwrap();
+    let look_alike = f.root.path().join(format!("pr{cyrillic_o}ject"));
+    fs::create_dir(&look_alike).unwrap();
+    f.projects
+        .register(RegisterProject {
+            id: "look-alike".into(),
+            name: "Look alike".into(),
+            cwd: look_alike.clone(),
+        })
+        .await
+        .unwrap();
+    let link = f.root.path().join("plain-link");
+    symlink(&look_alike, &link).unwrap();
+    let argument = format!("g{cyrillic_o}.sh");
+
+    for (argv, folder) in [
+        (vec!["/bin/echo", argument.as_str()], &f.project),
+        (vec!["/bin/true"], &look_alike),
+        (vec!["/bin/true"], &link),
+    ] {
+        let asked = f.request(&cards, "ceo", &argv, folder).await;
+
+        assert!(
+            matches!(&asked, Err(CardError::Invalid(said)) if said.contains("ASCII")),
+            "{argv:?} {folder:?}: {asked:?}"
+        );
+    }
+}

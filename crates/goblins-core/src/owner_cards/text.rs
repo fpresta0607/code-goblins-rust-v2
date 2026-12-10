@@ -19,8 +19,14 @@ pub(super) fn plain_line(what: &str, text: &str, limit: usize) -> Result<(), Car
     Ok(())
 }
 
+/// A part of a command or a path, which the owner reads to decide what runs.
 pub(super) fn token(what: &str, text: &str, limit: usize) -> Result<(), CardError> {
     plain_line(what, text, limit)?;
+    if !text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        return Err(CardError::Invalid(format!(
+            "{what} must be printable ASCII, so that no letter can pass for another"
+        )));
+    }
     if text.trim() != text {
         return Err(CardError::Invalid(format!(
             "{what} must not start or end with a space"
