@@ -24,6 +24,6 @@
     { "table": "show_picture_uses_v1", "follows": "task", "per_task_bound": "at most 8 for each show" },
     { "table": "show_pictures_v1", "follows": "task", "per_task_bound": "at most 16 MiB of pictures for each chat, inside a pool of at most 64 MiB for the project; a picture another show still uses stays" },
     { "table": "shows_quiet_v1", "follows": "engine", "per_task_bound": "none: one row for the whole engine" },
-    { "table": "merge_train_ends_v1", "follows": "task", "per_task_bound": "one for each landing attempt of the quest; a new attempt needs the earlier one to have ended" }
+    { "table": "merge_train_ends_v1", "follows": "engine", "per_task_bound": "none: the landing service keeps the newest thousand and every one the CEO has not been told of" }
   ]
 }

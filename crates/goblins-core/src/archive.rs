@@ -58,7 +58,11 @@ pub(crate) const SCHEMA: Schema = Schema {
         DROP TRIGGER IF EXISTS task_events_no_delete;
         CREATE TRIGGER IF NOT EXISTS task_events_no_delete BEFORE DELETE ON autonomous_task_events_v1
             WHEN OLD.task_id NOT IN (SELECT id FROM archive_moved_v1)
-            BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;"],
+            BEGIN SELECT RAISE(ABORT,'task events are append-only'); END;",
+        "CREATE INDEX IF NOT EXISTS archive_followers_v1 ON autonomous_tasks_v1(id)
+            WHERE json_extract(stored,'$.record.state')<>'cancelled' AND json_extract(stored,'$.record.cleanup')<>'removed'
+              AND json_array_length(stored,'$.record.follow_ups')>0;",
+        "DROP TRIGGER IF EXISTS merge_train_ends_no_delete;"],
 };
 
 const ARCHIVE_APPLICATION_ID: i64 = 0x4742_4841;
@@ -78,7 +82,7 @@ const FOLDER: &str = "archive";
 const CHUNK_BYTES: u64 = 8 * 1024 * 1024;
 const MONTH_BYTES: usize = 7;
 
-pub const MOVED_WITH_A_TASK: [&str; 26] = [
+pub const MOVED_WITH_A_TASK: [&str; 25] = [
     "task_message_receipts_v1",
     "task_messages_v1",
     "chat_edits_v1",
@@ -101,7 +105,6 @@ pub const MOVED_WITH_A_TASK: [&str; 26] = [
     "full_access_grants_v2",
     "chat_bridges_v1",
     "harness_chats",
-    "merge_train_ends_v1",
     "merge_train_v1",
     "autonomous_task_events_v1",
     "autonomous_tasks_v1",
@@ -317,7 +320,6 @@ fn selection(table: &str, members: &Members) -> (String, Vec<rusqlite::types::Va
         | "task_observations_v1"
         | "task_edits_v1"
         | "edit_overlap_running_v1"
-        | "merge_train_ends_v1"
         | "merge_train_v1" => ("task_id", task),
         "task_message_receipts_v1" => ("seq", number(&members.messages)),
         "chat_edits_v1"
@@ -679,8 +681,9 @@ pub(crate) fn protected_because(
         return Ok(Some("an open plan names its quest"));
     }
     if is(
-        "SELECT EXISTS(SELECT 1 FROM autonomous_tasks_v1 f INDEXED BY autonomous_tasks_in_play_v1
+        "SELECT EXISTS(SELECT 1 FROM autonomous_tasks_v1 f INDEXED BY archive_followers_v1
            WHERE json_extract(f.stored,'$.record.state')<>'cancelled' AND json_extract(f.stored,'$.record.cleanup')<>'removed'
+             AND json_array_length(f.stored,'$.record.follow_ups')>0
              AND EXISTS(SELECT 1 FROM json_each(f.stored,'$.record.follow_ups') WHERE value=?1))",
         task,
     )? {
@@ -692,6 +695,13 @@ pub(crate) fn protected_because(
         task,
     )? {
         return Ok(Some("its landing has not ended"));
+    }
+    if is(
+        "SELECT EXISTS(SELECT 1 FROM merge_train_ends_v1 WHERE task_id=?1
+           AND seq>(SELECT seq FROM ceo_wake_landing_v1 WHERE singleton=1))",
+        task,
+    )? {
+        return Ok(Some("the CEO has not been told how its landing ended"));
     }
     for chat in &members.chats {
         if is(
@@ -1374,7 +1384,7 @@ mod tests {
                 if is_moved {
                     let read = archive.read("task", id).await.unwrap();
                     assert_eq!(read.record["state"], "ready");
-                    assert_eq!(live_rows(&store, id).await["tables"][25]["rows"], json!([]));
+                    assert_eq!(live_rows(&store, id).await["tables"][24]["rows"], json!([]));
                 } else {
                     assert_eq!(
                         &live_rows(&store, id).await,
@@ -1468,7 +1478,9 @@ mod tests {
         let at = root.clone();
         store
             .call(move |db, _| {
-                for id in ["followed", "landing", "planned", "uncertain", "unfinished"] {
+                for id in [
+                    "followed", "landing", "planned", "uncertain", "unfinished", "unheard",
+                ] {
                     insert_task(db, &at, id, SETTLED, true);
                 }
                 let follower = json!({"record": {
@@ -1488,6 +1500,11 @@ mod tests {
                 )?;
                 db.execute(
                     "UPDATE merge_train_v1 SET state='merging' WHERE task_id='landing'",
+                    [],
+                )?;
+                db.execute(
+                    "INSERT INTO ceo_wake_landing_v1(singleton,seq)
+                     SELECT 1,MAX(seq) FROM merge_train_ends_v1 WHERE task_id<>'unheard'",
                     [],
                 )?;
                 db.execute(
@@ -1529,19 +1546,42 @@ mod tests {
                 "tasks/landing",
                 "tasks/planned",
                 "tasks/uncertain",
-                "tasks/unfinished"
+                "tasks/unfinished",
+                "tasks/unheard"
             ],
             "{held:?}"
         );
-        for id in ["followed", "landing", "planned", "uncertain", "unfinished"] {
+        for id in [
+            "followed", "landing", "planned", "uncertain", "unfinished", "unheard",
+        ] {
             assert_eq!(index_state(&store, id).await, None, "{id}");
             assert_eq!(
-                live_rows(&store, id).await["tables"][25]["rows"]
+                live_rows(&store, id).await["tables"][24]["rows"]
                     .as_array()
                     .map(Vec::len),
                 Some(1)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn landing_still_prunes_its_own_old_ends() {
+        let directory = tempfile::tempdir().unwrap();
+        let (store, _) = opened(&directory.path().canonicalize().unwrap());
+
+        let pruned = store
+            .call(|db, _| {
+                db.execute_batch(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1002)
+                     INSERT INTO merge_train_ends_v1(entry_id,task_id,project_id,state)
+                     SELECT 'entry-'||i,'quest-'||i,'shop','failed' FROM n;
+                     INSERT INTO ceo_wake_landing_v1(singleton,seq) VALUES(1,1002);",
+                )?;
+                Ok(db.execute("DELETE FROM merge_train_ends_v1 WHERE seq=1", [])?)
+            })
+            .await;
+
+        assert_eq!(pruned.unwrap(), 1);
     }
 
     #[tokio::test]
