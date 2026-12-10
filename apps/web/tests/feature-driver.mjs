@@ -1242,7 +1242,8 @@ async function perform(page, step) {
   }
   if (step.kind === "type") {
     const field = page.getByRole("textbox", { name: step.field, exact: true });
-    await field.fill(step.text);
+    await field.fill("");
+    await field.pressSequentially(step.text);
     if (step.isSent) await field.press("Enter");
     return;
   }
