@@ -114,15 +114,12 @@ fn scan(repo: &Repo) -> Result<WorkspaceFingerprint> {
         );
         let full = root.join(&relative);
         validate_parents(root, &relative)?;
-        framed(&mut digest, name);
         let metadata = match fs::symlink_metadata(&full) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                framed(&mut digest, b"missing");
-                continue;
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error).with_context(|| format!("inspect {}", full.display())),
         };
+        framed(&mut digest, name);
         if metadata.file_type().is_symlink() {
             framed(&mut digest, b"symlink");
             let target = fs::read_link(&full).context("read workspace symlink")?;
@@ -314,7 +311,7 @@ fn mode(metadata: &Metadata) -> u32 {
     }
 }
 
-fn raw_path(bytes: &[u8]) -> Result<PathBuf> {
+pub(crate) fn raw_path(bytes: &[u8]) -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;

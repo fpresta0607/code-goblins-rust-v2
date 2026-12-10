@@ -69,7 +69,7 @@ const SESSIONS: Schema = Schema {
     ],
 };
 
-const SCHEMAS: [&Schema; 32] = [
+const SCHEMAS: [&Schema; 37] = [
     &crate::projects::SCHEMA,
     &crate::repository_index::SCHEMA,
     &crate::semantic_index::SCHEMA,
@@ -88,7 +88,9 @@ const SCHEMAS: [&Schema; 32] = [
     &crate::bridge::SCHEMA,
     &crate::portfolio::SCHEMA,
     &crate::questions::SCHEMA,
+    &crate::decided_by::SCHEMA,
     &crate::mobile::SCHEMA,
+    &crate::phone::SCHEMA,
     &crate::portfolio_queue::SCHEMA,
     &crate::decision_model::SCHEMA,
     &crate::tasks::SCHEMA,
@@ -100,8 +102,11 @@ const SCHEMAS: [&Schema; 32] = [
     &crate::orchestration::SCHEMA,
     &crate::ceo_wake::SCHEMA,
     &crate::shows::SCHEMA,
+    &crate::pictures::SCHEMA,
+    &crate::computer::SCHEMA,
     &crate::speech::SCHEMA,
     &crate::workflow::SCHEMA,
+    &crate::attachments::SCHEMA,
 ];
 
 pub type Result<T> = std::result::Result<T, StateError>;
@@ -118,6 +123,8 @@ pub enum StateError {
     Closed,
     #[error("invalid state: {0}")]
     InvalidInput(String),
+    #[error("{0}")]
+    Conflict(String),
     #[error("worker authentication denied")]
     WorkerAuthentication,
     #[error("refusing an unrelated database")]

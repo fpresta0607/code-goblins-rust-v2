@@ -153,11 +153,13 @@ impl Fixture {
         let catalog = fixture.call("GET", "/v2/catalog", None).await.1;
         let profile = json!({"id":"fixture","label":"Fixture","enabled":true,"vendor":"custom","protocol":"acp","executable":"/bin/echo",
             "arguments":[{"kind":"literal","value":"--acp"}],"capabilities":["structured_chat","streaming","resume","coding","review","mcp_tools"]});
+        let review_profile = json!({"id":"fixture-review","label":"Fixture review","enabled":true,"vendor":"custom","protocol":"acp","executable":"/bin/cat",
+            "arguments":[{"kind":"literal","value":"--acp"}],"capabilities":["structured_chat","streaming","resume","review","mcp_tools"]});
         fixture
             .ok(
                 "POST",
                 "/v2/catalog",
-                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile,review_profile]}}),
             )
             .await;
         fixture
@@ -346,11 +348,12 @@ impl Fixture {
 
     async fn create_task(&self, id: &str, touches: &[&str]) {
         let agent = json!({"selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()});
+        let reviewer = json!({"selection":{"mode":"explicit","profile_id":"fixture-review"},"resources":small_resources()});
         self.ok(
             "POST",
             "/v2/tasks",
             json!({"id":id,"project_id":"project","title":format!("Quest {id}"),"instruction":"Change the form.",
-                "worker":agent,"reviewer":agent,"gate":{"argv":["/bin/true"],"resources":small_resources()},
+                "worker":agent,"reviewer":reviewer,"gate":{"argv":["/bin/true"],"resources":small_resources()},
                 "touches":touches}),
         )
         .await;
@@ -582,8 +585,9 @@ async fn a_stage_boundary_records_the_base_lines_a_goblin_changed_and_what_its_a
 
 fn node(id: &str, touches: &[&str], assignment: Value) -> Value {
     let agent = json!({"selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()});
+    let reviewer = json!({"selection":{"mode":"explicit","profile_id":"fixture-review"},"resources":small_resources()});
     json!({"id":id,"assignment":assignment,"task":{"project_id":"project","title":format!("Node {id}"),
-        "instruction":"Change the project.","worker":agent,"reviewer":agent,
+        "instruction":"Change the project.","worker":agent,"reviewer":reviewer,
         "gate":{"argv":["/bin/true"],"resources":small_resources()},"touches":touches}})
 }
 

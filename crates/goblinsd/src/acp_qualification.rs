@@ -7,25 +7,33 @@ use agent_client_protocol::{
     v1::{
         ConnectionTo,
         schema::{
-            ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
-            RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+            ContentBlock, InitializeRequest, McpServer, McpServerStdio, NewSessionRequest,
+            PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+            RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
             SessionNotification, TextContent,
         },
     },
 };
 use anyhow::{Context, Result, ensure};
+use goblins_core::qualification_picture::{PICTURE_DIGITS, PICTURE_SERVER, PICTURE_TOOL};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     io::Read,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 const MAX_PROMPT: u64 = 256 * 1024;
 const MAX_TEXT: usize = 256 * 1024;
 const MAX_EVENTS: usize = 4096;
+const PICTURE_PROMPT: &str = "Call the show_picture tool of the goblins-qualification server once. It returns a picture of twelve digits. Reply with only those twelve digits, or with the word unseen if you cannot see the picture.";
+const MAX_PICTURE_REPLY: usize = 200;
 
 #[derive(Default, Serialize)]
 struct Projection {
@@ -78,12 +86,7 @@ impl Projection {
     }
 }
 
-pub async fn qualify(
-    argv: &[String],
-    cwd: &Path,
-    prompt_file: &Path,
-    timeout_seconds: u64,
-) -> Result<Value> {
+fn checked_directory(cwd: &Path, timeout_seconds: u64) -> Result<PathBuf> {
     ensure!(cwd.is_absolute(), "qualification cwd must be absolute");
     let cwd: PathBuf = cwd
         .canonicalize()
@@ -93,6 +96,16 @@ pub async fn qualify(
         (1..=600).contains(&timeout_seconds),
         "timeout must be 1-600 seconds"
     );
+    Ok(cwd)
+}
+
+pub async fn qualify(
+    argv: &[String],
+    cwd: &Path,
+    prompt_file: &Path,
+    timeout_seconds: u64,
+) -> Result<Value> {
+    let cwd = checked_directory(cwd, timeout_seconds)?;
     let metadata = std::fs::symlink_metadata(prompt_file).context("read prompt metadata")?;
     ensure!(
         metadata.is_file() && !metadata.file_type().is_symlink(),
@@ -106,6 +119,101 @@ pub async fn qualify(
         !prompt.trim().is_empty() && prompt.len() as u64 <= MAX_PROMPT && !prompt.contains('\0'),
         "invalid or oversized prompt"
     );
+    let (stop_reason, events, _, _) =
+        exchange(argv, cwd, prompt, Vec::new(), None, timeout_seconds).await?;
+    Ok(serde_json::json!({
+        "protocol": "acp-v1",
+        "stop_reason": stop_reason,
+        "events": events,
+        "permission_policy": "cancel_all",
+        "scope": "explicit single-session qualification; not a durable task, sandbox or provider certification"
+    }))
+}
+
+pub async fn qualify_tool_pictures(argv: &[String], timeout_seconds: u64) -> Result<Value> {
+    ensure!(
+        (1..=600).contains(&timeout_seconds),
+        "timeout must be 1-600 seconds"
+    );
+    let scratch = std::env::temp_dir().join(format!(
+        "goblins-picture-qualification-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::DirBuilder::new().mode(0o700).create(&scratch)?;
+    let qualified = qualify_in(argv, &scratch, timeout_seconds).await;
+    let cleared = std::fs::remove_dir_all(&scratch);
+    let report = qualified?;
+    cleared.context("clear the qualification's scratch folder")?;
+    Ok(report)
+}
+
+async fn qualify_in(argv: &[String], scratch: &Path, timeout_seconds: u64) -> Result<Value> {
+    let work = scratch.join("work");
+    std::fs::DirBuilder::new().mode(0o700).create(&work)?;
+    let digits = uuid::Uuid::new_v4()
+        .as_bytes()
+        .iter()
+        .take(PICTURE_DIGITS)
+        .map(|byte| char::from(b'0' + byte % 10))
+        .collect::<String>();
+    let digits_file = scratch.join("digits");
+    let served_file = scratch.join("served");
+    goblins_core::controller::write_private(&digits_file, digits.as_bytes())?;
+    let server_name = format!(
+        "{PICTURE_SERVER}-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    );
+    let identity = format!("mcp__{server_name}__{PICTURE_TOOL}");
+    let server = McpServer::Stdio(
+        McpServerStdio::new(server_name, std::env::current_exe()?).args(vec![
+            "internal-picture-tool".into(),
+            "--digits-file".into(),
+            digits_file.to_string_lossy().into_owned(),
+            "--served-file".into(),
+            served_file.to_string_lossy().into_owned(),
+        ]),
+    );
+    let (stop_reason, events, assistant_text, is_granted) = exchange(
+        argv,
+        work.canonicalize()?,
+        PICTURE_PROMPT.into(),
+        vec![server],
+        Some(identity),
+        timeout_seconds,
+    )
+    .await?;
+    let is_picture_served = served_file.exists();
+    let reply = assistant_text.trim();
+    let is_reply_short = reply.chars().count() <= MAX_PICTURE_REPLY;
+    let read = reply
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect::<String>();
+    Ok(serde_json::json!({
+        "protocol": "acp-v1",
+        "stop_reason": stop_reason,
+        "events": events,
+        "tool_pictures": {
+            "passes": is_granted && is_picture_served && is_reply_short && read == digits,
+            "picture_served": is_picture_served,
+            "permission_granted": is_granted,
+            "reply_within_bound": is_reply_short,
+        },
+        "permission_policy": "allow_the_picture_tool_once",
+        "scope": "whether this agent passes a picture a tool returned to its model; not a sandbox or provider certification"
+    }))
+}
+
+async fn exchange(
+    argv: &[String],
+    cwd: PathBuf,
+    prompt: String,
+    servers: Vec<McpServer>,
+    allowed_tool: Option<String>,
+    timeout_seconds: u64,
+) -> Result<(Value, Value, String, bool)> {
+    let granted = Arc::new(AtomicBool::new(false));
+    let was_granted = granted.clone();
     let agent = AcpAgent::from_args(argv)?;
     let projection = Arc::new(Mutex::new(Projection::default()));
     let messages = projection.clone();
@@ -127,7 +235,25 @@ pub async fn qualify(
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            async move |_request: RequestPermissionRequest, responder, _cx| {
+            async move |request: RequestPermissionRequest, responder, _cx| {
+                let title = serde_json::to_value(&request.tool_call)
+                    .ok()
+                    .and_then(|call| call["title"].as_str().map(str::to_owned));
+                let is_the_picture_tool = allowed_tool
+                    .as_deref()
+                    .is_some_and(|tool| title.as_deref() == Some(tool));
+                let allowed = request
+                    .options
+                    .iter()
+                    .find(|option| option.kind == PermissionOptionKind::AllowOnce)
+                    .filter(|_| is_the_picture_tool && !granted.swap(true, Ordering::SeqCst));
+                if let Some(option) = allowed {
+                    return responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                            option.option_id.clone(),
+                        )),
+                    ));
+                }
                 {
                     let mut state = permissions.lock().map_err(|_| Error::invalid_params())?;
                     state.denied_permissions = state.denied_permissions.saturating_add(1);
@@ -147,7 +273,7 @@ pub async fn qualify(
                 return Err(Error::invalid_params());
             }
             let session = connection
-                .send_request(NewSessionRequest::new(cwd))
+                .send_request(NewSessionRequest::new(cwd).mcp_servers(servers))
                 .block_task()
                 .await?;
             let id = session.session_id;
@@ -172,13 +298,12 @@ pub async fn qualify(
     let result = projection
         .lock()
         .map_err(|_| anyhow::anyhow!("ACP projection unavailable"))?;
-    Ok(serde_json::json!({
-        "protocol": "acp-v1",
-        "stop_reason": stop_reason,
-        "events": &*result,
-        "permission_policy": "cancel_all",
-        "scope": "explicit single-session qualification; not a durable task, sandbox or provider certification"
-    }))
+    Ok((
+        stop_reason,
+        serde_json::to_value(&*result)?,
+        result.assistant_text.clone(),
+        was_granted.load(Ordering::SeqCst),
+    ))
 }
 
 #[cfg(test)]

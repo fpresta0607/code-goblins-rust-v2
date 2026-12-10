@@ -8,7 +8,10 @@ use crate::{
         MAX_CHECKED_TOTAL_BYTES, MAX_RULE_MATCH_WORK, RULES_EDIT_CHECK, RULES_PATH, RuleVerdict,
     },
     state::{Schema, StateError, StateStore},
-    tasks::{ReviewVerdict, TaskReview, TaskStepKind, TaskStepRecord, TaskStepState, parse_review},
+    tasks::{
+        Entry, EntryState, ReviewVerdict, TaskReview, TaskStepKind, TaskStepRecord, TaskStepState,
+        parse_review,
+    },
     workspace::Repo,
 };
 use anyhow::Result;
@@ -412,20 +415,145 @@ pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutco
     })
 }
 
-pub(crate) fn tier_checks(tier: CheckingTier) -> Vec<QuestCheck> {
+pub(crate) struct Landing {
+    pub entry: Entry,
+    pub decision: Option<String>,
+    pub is_approved: bool,
+}
+
+fn landing_ran(entry: &Entry, receipt_id: String, findings: Vec<String>) -> Ran {
+    Ran {
+        commit: entry.head.clone(),
+        evidence: Evidence {
+            receipt_id,
+            command: None,
+            output: None,
+            findings,
+            decisions_needed: Vec::new(),
+            attachments: Vec::new(),
+        },
+    }
+}
+
+fn merge_train_outcome(landing: Option<&Landing>) -> (String, CheckOutcome) {
+    let Some(Landing { entry, .. }) = landing else {
+        return (
+            "The task has not been put on the merge train".into(),
+            CheckOutcome::NotRun,
+        );
+    };
+    let receipt = entry.gate_id.clone().unwrap_or_else(|| entry.id.clone());
+    match entry.state {
+        EntryState::Landed => (
+            format!(
+                "Landing {} merged its head after verification on the default branch's tip",
+                entry.id
+            ),
+            CheckOutcome::Passed(landing_ran(entry, receipt, Vec::new())),
+        ),
+        EntryState::Failed => (
+            format!("Landing {} did not land", entry.id),
+            CheckOutcome::Failed(landing_ran(
+                entry,
+                receipt,
+                entry.reason.iter().cloned().collect(),
+            )),
+        ),
+        EntryState::Queued => (
+            format!(
+                "Landing {} waits at position {} on the merge train",
+                entry.id, entry.position
+            ),
+            CheckOutcome::NotRun,
+        ),
+        EntryState::AwaitingOwner => (
+            format!(
+                "Landing {} was verified on the default branch's tip and waits for the owner's approval",
+                entry.id
+            ),
+            CheckOutcome::NotRun,
+        ),
+        EntryState::Uncertain => (
+            format!(
+                "Landing {} has an outcome that could not be confirmed: {}",
+                entry.id,
+                entry.reason.as_deref().unwrap_or("it was not reported")
+            ),
+            CheckOutcome::NotRun,
+        ),
+        EntryState::Removed => (
+            format!(
+                "The owner removed landing {} from the merge train",
+                entry.id
+            ),
+            CheckOutcome::NotRun,
+        ),
+        state => (
+            format!(
+                "Landing {} is on the merge train, {}",
+                entry.id,
+                serde_json::to_value(state)
+                    .ok()
+                    .and_then(|state| state.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            ),
+            CheckOutcome::NotRun,
+        ),
+    }
+}
+
+fn owner_approval_outcome(landing: Option<&Landing>) -> (String, CheckOutcome) {
+    match landing {
+        Some(landing @ Landing { entry, .. })
+            if entry.state == EntryState::Landed || landing.is_approved =>
+        {
+            (
+                format!(
+                    "The owner approved head {}",
+                    entry.head.as_deref().unwrap_or_default()
+                ),
+                CheckOutcome::Passed(landing_ran(
+                    entry,
+                    landing.decision.clone().unwrap_or_else(|| entry.id.clone()),
+                    Vec::new(),
+                )),
+            )
+        }
+        Some(Landing {
+            entry,
+            decision: Some(decision),
+            ..
+        }) if entry.state == EntryState::AwaitingOwner => (
+            format!(
+                "The owner approves head {} in the Command Center by recording decision {decision}",
+                entry.head.as_deref().unwrap_or_default()
+            ),
+            CheckOutcome::NotRun,
+        ),
+        _ => (
+            "The owner approves the exact head that merges, and no head waits for him yet".into(),
+            CheckOutcome::NotRun,
+        ),
+    }
+}
+
+pub(crate) fn landing_checks(tier: CheckingTier, landing: Option<&Landing>) -> Vec<QuestCheck> {
     let required = checking::stages(tier);
     TIER_CHECKS
         .iter()
         .filter(|(stage, _, _)| required.contains(stage))
-        .map(|(_, id, name)| QuestCheck {
-            id: CheckSource::Tier(id).id(),
-            name: (*name).into(),
-            summary: Some(format!(
-                "The {} tier requires this check, and the engine does not run it yet",
-                tier.name()
-            )),
-            ran_by: RanBy::Engine,
-            outcome: CheckOutcome::NotRun,
+        .map(|(stage, id, name)| {
+            let (summary, outcome) = match stage {
+                CheckStage::OwnerApproval => owner_approval_outcome(landing),
+                _ => merge_train_outcome(landing),
+            };
+            QuestCheck {
+                id: CheckSource::Tier(id).id(),
+                name: (*name).into(),
+                summary: Some(summary),
+                ran_by: RanBy::Engine,
+                outcome,
+            }
         })
         .collect()
 }
@@ -716,8 +844,16 @@ pub(crate) fn report(
     steps: &[TaskStepRecord],
     written: &BTreeMap<String, Vec<QuestCheck>>,
     gates: &BTreeMap<String, GateRecord>,
+    landing: Option<&Landing>,
 ) -> QuestChecks {
     let review = latest_review(steps);
+    let last_verify = steps
+        .iter()
+        .rposition(|step| step.kind == TaskStepKind::Verify);
+    let tier_ids: Vec<String> = TIER_CHECKS
+        .iter()
+        .map(|(_, id, _)| CheckSource::Tier(id).id())
+        .collect();
     let stages = steps
         .iter()
         .enumerate()
@@ -730,10 +866,21 @@ pub(crate) fn report(
                 .into_iter()
                 .collect(),
             checks: match step.kind {
-                TaskStepKind::Verify => written
-                    .get(&step.id)
-                    .cloned()
-                    .unwrap_or_else(|| vec![derived_gate_check(step, gates)]),
+                TaskStepKind::Verify => {
+                    let mut checks: Vec<QuestCheck> = written
+                        .get(&step.id)
+                        .cloned()
+                        .unwrap_or_else(|| vec![derived_gate_check(step, gates)])
+                        .into_iter()
+                        .filter(|check| !tier_ids.contains(&check.id))
+                        .collect();
+                    if let (Some(tier), Some(last)) = (tier, last_verify)
+                        && last == index
+                    {
+                        checks.extend(landing_checks(tier, landing));
+                    }
+                    checks
+                }
                 kind if kind.is_review() => vec![review_check(&steps[..index], step, written)],
                 TaskStepKind::Plan => tier
                     .and_then(|tier| {
@@ -777,7 +924,7 @@ mod tests {
     #[test]
     fn every_check_a_tier_requires_that_the_engine_does_not_run_is_reported_not_run() {
         for tier in CheckingTier::ALL {
-            let checks = tier_checks(tier);
+            let checks = landing_checks(tier, None);
             let expected = checking::stages(tier)
                 .iter()
                 .filter(|stage| {
@@ -796,8 +943,7 @@ mod tests {
             assert!(
                 checks
                     .iter()
-                    .all(|check| check.outcome == CheckOutcome::NotRun
-                        && check.summary.as_deref().unwrap().contains(tier.name()))
+                    .all(|check| check.outcome == CheckOutcome::NotRun && check.summary.is_some())
             );
             assert_eq!(
                 checking::acceptance_checks_wanted(tier).is_some(),
@@ -805,10 +951,10 @@ mod tests {
                 "{tier:?}"
             );
         }
-        assert!(tier_checks(CheckingTier::Mechanical).is_empty());
-        assert!(tier_checks(CheckingTier::Standard).is_empty());
+        assert!(landing_checks(CheckingTier::Mechanical, None).is_empty());
+        assert!(landing_checks(CheckingTier::Standard, None).is_empty());
         assert_eq!(
-            tier_checks(CheckingTier::Critical)
+            landing_checks(CheckingTier::Critical, None)
                 .iter()
                 .map(|check| check.id.as_str())
                 .collect::<Vec<_>>(),
@@ -1056,6 +1202,7 @@ mod tests {
             &steps,
             &BTreeMap::new(),
             &BTreeMap::new(),
+            None,
         );
         assert_eq!(report.stages.len(), 3);
         assert!(report.tier_note.is_none());
@@ -1073,7 +1220,7 @@ mod tests {
 
     #[test]
     fn a_task_without_a_recorded_tier_answers_and_says_so() {
-        let report = report(None, &[], &BTreeMap::new(), &BTreeMap::new());
+        let report = report(None, &[], &BTreeMap::new(), &BTreeMap::new(), None);
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["tier"], serde_json::Value::Null);
         assert!(

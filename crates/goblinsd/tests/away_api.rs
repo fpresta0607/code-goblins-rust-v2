@@ -491,6 +491,7 @@ async fn the_owners_own_steps_are_refused_while_away_is_on_or_unreadable() {
             "/v2/mobile/pairing",
             Some(json!({"label":"phone","project_ids":[]})),
         ),
+        ("/v2/phone/pairing", Some(json!({"label":"phone"}))),
     ];
     let mut while_off = Vec::new();
     for (path, body) in &steps {

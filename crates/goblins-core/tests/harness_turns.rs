@@ -1565,6 +1565,52 @@ async fn acp_chat_reports_the_latest_usage_without_replaying_the_journal() {
 }
 
 #[tokio::test]
+async fn a_session_keeps_when_its_agent_last_compacted_and_not_a_compaction_that_failed() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = usage_chat(root.path()).await;
+    let mut compactions = Vec::new();
+
+    for (index, turn) in ["first", "second", "third"].into_iter().enumerate() {
+        let terminal = format!("t{}", index + 1);
+        run_usage_turn(root.path(), &sessions, &chats, turn, &terminal).await;
+        finish(root.path());
+        sessions.tick().await.unwrap();
+        chats.tick().await.unwrap();
+        let chat = serde_json::to_value(chats.status("acp-usage").await.unwrap()).unwrap();
+        compactions.push(chat["compaction"].clone());
+    }
+
+    assert_eq!(compactions[0], Value::Null);
+    assert_eq!(compactions[1]["turn_id"], "second");
+    assert!(compactions[1]["compacted_at_ms"].as_i64().unwrap() > 0);
+    assert_eq!(compactions[2], compactions[1]);
+}
+
+#[tokio::test]
+async fn a_compaction_report_for_another_turn_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = usage_chat(root.path()).await;
+    let launch = run_usage_turn(root.path(), &sessions, &chats, "first", "t1").await;
+    write_json(
+        &launch.parent().unwrap().join("compaction.json"),
+        &json!({"turn_id":"other","compacted_at_ms":1}),
+    )
+    .unwrap();
+
+    chats.tick().await.unwrap();
+
+    let chat = serde_json::to_value(chats.status("acp-usage").await.unwrap()).unwrap();
+    assert_eq!(chat["compaction"], Value::Null);
+    assert_eq!(chat["turns"][0]["state"], "uncertain");
+    assert!(
+        chat["turns"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("compaction report belongs to another turn")
+    );
+}
+
+#[tokio::test]
 async fn an_acp_turn_reports_its_step_and_shows_its_first_plan_and_its_pictures() {
     let root = tempfile::tempdir().unwrap();
     let script = root.path().join("acp-agent.py");
