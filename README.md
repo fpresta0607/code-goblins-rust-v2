@@ -12,7 +12,7 @@ The app is a Rust engine and a React interface in a Tauri desktop shell, Herdr C
 
 ## Status of this pre-release
 
-Version 2.0.0-1 is the first pre-release of Code Goblins 2.0.
+Version 2.0.0-2 is the second pre-release of Code Goblins 2.0.
 It has been tested against stand-in agents and a fixture controller, not against live agent accounts.
 No agent has a recorded passing live run yet, and the installers have not yet been run on a clean machine.
 So this README says what the build does with each agent, never that an agent works.
@@ -26,7 +26,7 @@ The release contract is [production acceptance](docs/production-acceptance.md), 
 
 ![A quest's stage map with its checks and the project's rules](docs/screenshots/goblins-quests.webp)
 
-These pictures show sample data from the test fixture controller, captured from this build in the night theme.
+These pictures show sample data from the test fixture controller, captured from 2.0.0-1 in the night theme.
 
 ## In this pre-release
 
@@ -34,16 +34,20 @@ These pictures show sample data from the test fixture controller, captured from 
 
 - **First run**: on first launch, three cards on Home set up your agents, a project and the agent that runs your CEO.
 - **The CEO conversation**: the composer on Home and the CEO row at the top of the sidebar open one lasting conversation with the CEO, which streams its answers and queues what you send while it is busy.
-- **Plan review**: a plan the CEO proposes waits as a card in the Command Center, where you approve it or decline it with a note.
+- **Plan review**: a plan the CEO proposes waits as a card in the Command Center, where you approve it, decline it with a note, or send it back with notes and answers for the CEO to propose again.
 
 ### Quests and checks
 
 - **Quests tile**: the Quests tool in the launcher lists every quest under its project, with what each one is waiting for.
 - **Stage map and checks**: opening a quest shows its stages as a map with one block per check, and a check opens to its command, its output and its receipt.
+- **A quest's route**: a quest shows the kind of work it was sorted as, and the agent and model each of its stages got with the reason.
+- **Context for each stage**: every stage starts with a recorded pack of the project notes and code that fit it.
+- **The merge train**: verified work lands in order, each piece checked on the tip it will join, and the Command Center lists what is waiting and why.
+- **The decision model**: Settings can let a small model help sort new work, off until you turn it on and allow a project, with a daily cap and a price ceiling.
 
 ### The Command Center
 
-- **One card at a time**: questions from goblins, permission requests from agents, connector calls that need approval and plan reviews wait here one card at a time, opened from the Command Center button in the sidebar, which shows their count.
+- **One card at a time**: questions from goblins, permission requests from agents, connector calls that need approval, plan reviews and high-risk work ready to merge wait here one card at a time, opened from the Command Center button in the sidebar, which shows their count.
 - **Count and notifications**: the window title carries the number of waiting cards, and Settings, Alerts turns on a desktop notification for each new card while the window is in the background.
 
 ### Tiles
@@ -51,6 +55,7 @@ These pictures show sample data from the test fixture controller, captured from 
 - **Launcher and tiles**: Ctrl K, Search in the sidebar or the plus on any tile opens the launcher, and tiles split, resize, maximize and swap by dragging a title or with Alt, Shift and an arrow key.
 - **Goblins and the crew**: a goblin in the sidebar opens its live session as a tile with its own composer, and the Goblin tool in the launcher shows the whole crew as squares.
 - **Terminal, files and Git**: the Terminal tile attaches to a terminal that Herdr Core keeps open, the Files tile browses a project or a quest's worktree, and the Git tile shows changes and diffs and, once a check has passed on the current commit, offers Commit, Ship as a draft pull request, and Merge.
+- **Review in Git**: the Git tile lists a project's commits, keeps your notes on a line of a diff, and saves a small edit you make to a changed file.
 - **Help and the tour**: Help, in Settings or through the launcher's search, holds four ways to start, the five ideas, the keys worth knowing and a field that asks the CEO, and it starts a five-card tour.
 
 ### Agents and keys
@@ -58,6 +63,7 @@ These pictures show sample data from the test fixture controller, captured from 
 - **Agents from the registry**: Settings, Agents, Add an agent installs an agent from the ACP agent registry into a folder of its own, and the engine probes each new agent and gives it no quest until the probe passes.
 - **Agent sign-in**: Sign in uses the methods the agent itself reports, either finishing in a terminal tile that runs the agent's own login or offering the https sign-in address the agent gives to open in your browser.
 - **Provider keys**: a key entered once under Settings, Keys is stored encrypted, is never shown again, and signs in each installed agent that reads that provider's key once a probe with the key passes.
+- **Plan limits**: the Usage tile shows when a plan is at its limit and when it resets, only as its provider reports it.
 
 ### Away
 
@@ -68,12 +74,13 @@ These pictures show sample data from the test fixture controller, captured from 
 
 - **A worktree per quest**: each quest works in its own Git worktree from a fixed base commit, and the engine refuses to clean up a worktree that holds uncommitted changes or a commit that has not landed.
 - **Sandboxed agents**: on Linux and inside Ubuntu on Windows every agent runs inside Bubblewrap with a home of its own, and a chat gets full access to your account only when you grant it.
+- **A goblin's own screen**: on Linux and inside Ubuntu on Windows a goblin can open and use an application on a virtual display of its own, never on yours; watching that display from the app comes next.
 
 ## Getting started on Windows
 
 ### Install
 
-Download `Code-Goblins_2.0.0-1_x64.msi` from the [Releases](https://github.com/fpresta0607/code-goblins-rust-v2/releases) page and run it.
+Download `Code-Goblins_2.0.0-2_x64.msi` from the [Releases](https://github.com/fpresta0607/code-goblins-rust-v2/releases) page and run it.
 Each release also lists a `SHA256SUMS` file to check the download against.
 The installer uses the Microsoft Edge WebView2 runtime already on the machine and does not install it.
 
@@ -143,7 +150,7 @@ What the app offers instead is the agent's own login in a terminal tile, an http
 ## Linux and macOS
 
 **Linux.**
-The release workflow builds a Debian package, `Code-Goblins_2.0.0-1_amd64.deb`, that holds the app, the engine and the web interface.
+The release workflow builds a Debian package, `Code-Goblins_2.0.0-2_amd64.deb`, that holds the app, the engine and the web interface.
 The package does not carry Herdr Core and declares no dependency on it, so the first launch stops at "Herdr Core 0.1.23 is not installed" until you install [Herdr Core 0.1.23](https://github.com/herdrdev/herdr-core#install) or set `GOBLINS_HC` to where it is.
 The first launch on Linux installs nothing else either, so install Git, Bubblewrap, Node.js and npm yourself: agents run inside Bubblewrap, and most of them install from npm.
 On Linux the engine keeps provider keys in the desktop keyring when one answers, and otherwise in its own owner-only encrypted file.
@@ -157,20 +164,14 @@ On a Mac every agent is therefore shown as not ready, installing, probing or sig
 
 ### Built and in review
 
-These are open pull requests into the integration branch, and the merge train's list is merged there; none is in 2.0.0-1.
+These are in open pull requests; none is in 2.0.0-2.
 
-- The decision model, with its Settings controls, its Command Center cards and a price ceiling for per-use keys.
-- The phone's listener, its pairing and the routes a paired phone may use.
-- The context layer: project notes, context packs and context tools.
-- Plan revision from your notes, file saving with history and notes in the Git tile, and upload storage.
-- A goblin's own screen and computer use tools.
+- Cards that run a command for a goblin, finish a sign-in or ask for a key.
 - Backup, restore and safe uninstall of the engine's state.
-- Composer and chat parity with Code Goblins 1, such as timestamps, copy, logos, attachments and the skill list.
+- Files in messages, and a shell mode in the composer.
+- Housekeeping and archiving, with what Goblins holds on disk.
 - Root issues: a failure that recurs across quests filed once as an issue.
 - Scheduled asks, missed-run recovery and recurring work.
-- The merge train and its hold, with landing cards in the Command Center.
-- Retention, housekeeping, archiving and shared caches, with what Goblins holds on disk.
-- Accounts kept in homes of their own, and usage as each provider reports it.
 
 ### Planned
 
@@ -181,13 +182,14 @@ These are open pull requests into the integration branch, and the merge train's 
 - Child quests with limits, and stages that start from the verified work of the stages before them.
 - Stages the engine repeats until their checks pass.
 - Editing playbooks and saving a plan as a playbook.
-- Drafts kept by the engine, conversation search and a shell mode in the composer.
+- Drafts kept by the engine, and conversation search.
 - More Command Center card kinds, number keys and answer history.
 - Rules and skills of your own that every agent reads.
 - Moving a stalled quest to another agent, and permission requests that last across a restart.
 - A network of its own for each sandbox.
+- Watching and taking over a goblin's own screen from the app.
 - The Browser tile's own pinned Chromium, with a profile per project and site approval.
-- Phone notifications and private access over Tailscale.
+- The phone's screens for its new pairing, with notifications and private access over Tailscale.
 - Herdr Core in the Debian package, and a first launch on Linux and macOS that installs what is missing.
 - The in-app updater with rollback, and a tray that keeps the app running after its last window closes.
 - The macOS sandbox, so agents run on a Mac.

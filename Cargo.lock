@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "goblins-core"
-version = "2.0.0-1"
+version = "2.0.0-2"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "goblinsd"
-version = "2.0.0-1"
+version = "2.0.0-2"
 dependencies = [
  "agent-client-protocol",
  "anyhow",

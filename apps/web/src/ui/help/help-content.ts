@@ -90,6 +90,24 @@ export const HELP_KEYS: readonly HelpKey[] = [
 
 export const WHATS_NEW: readonly ReleaseNote[] = [
   {
+    version: "2.0.0-2",
+    date: "2026-12-10",
+    changes: [
+      { title: "Plans you can send back", line: "Your notes and answers go back to the CEO, which proposes the plan again." },
+      { title: "The merge train", line: "Verified work lands in order, and the Command Center shows what it waits for." },
+      { title: "Landing cards", line: "High-risk work that passed its checks waits for your approval before it merges." },
+      { title: "The decision model", line: "Settings can let a small model sort new work, with a daily cap and a price ceiling." },
+      { title: "A quest's route", line: "A quest shows its kind of work and which agent and model each stage got." },
+      { title: "Context for each stage", line: "Every stage starts with the notes and code that fit it, kept on record." },
+      { title: "Edits and notes in Git", line: "The Git tile saves a small edit and keeps your notes on a line of a diff." },
+      { title: "A project's history", line: "The Git tile lists a project's commits and opens each one's changes." },
+      { title: "Plan limits in Usage", line: "Usage shows when a plan is at its limit and when it resets, as its provider says." },
+      { title: "A goblin's own screen", line: "A goblin can open and use an application on a screen of its own, never on yours." },
+      { title: "New release note", line: "The first launch of a new version shows what changed, once." },
+    ],
+    next: ["Live agent qualification", "Cards that run a command", "Files in messages", "Backup and restore", "Storage limits", "The phone's new pairing", "The macOS sandbox"],
+  },
+  {
     version: "2.0.0-1",
     date: "2026-12-09",
     changes: [

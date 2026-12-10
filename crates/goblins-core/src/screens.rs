@@ -200,9 +200,17 @@ impl Screen {
     pub async fn fail(&self, reason: &str) {
         end_with(&self.ended, reason);
         self.close();
-        if let Some(watching) = self.watching.lock().await.take() {
-            let _ = watching.await;
-        }
+        let _ = self.stopped().await;
+    }
+
+    async fn stopped(&self) -> std::result::Result<(), tokio::task::JoinError> {
+        let mut watching = self.watching.lock().await;
+        let Some(task) = watching.as_mut() else {
+            return Ok(());
+        };
+        let stopped = task.await;
+        *watching = None;
+        stopped
     }
 
     pub fn process_id(&self) -> Option<u32> {
@@ -211,9 +219,7 @@ impl Screen {
 
     async fn end(&self) -> Result<()> {
         self.close();
-        if let Some(watching) = self.watching.lock().await.take() {
-            watching.await?;
-        }
+        self.stopped().await?;
         empty_sockets(&self.folder.join(SOCKETS_FOLDER))
     }
 
