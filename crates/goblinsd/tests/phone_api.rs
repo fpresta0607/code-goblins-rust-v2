@@ -1609,7 +1609,9 @@ async fn a_port_held_by_another_program_is_reported_and_retried_only_by_setup() 
 
     let f = f.restart().await;
     let (_, held) = f.owner("GET", "/v2/phone", None).await;
-    drop(holder);
+    std::net::TcpStream::from(std::os::fd::OwnedFd::from(holder.into_std().unwrap()))
+        .shutdown(std::net::Shutdown::Both)
+        .unwrap();
     let (_, still_held) = f.owner("GET", "/v2/phone", None).await;
     let (status, retried) = f
         .owner(
