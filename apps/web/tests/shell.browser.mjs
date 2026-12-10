@@ -828,6 +828,7 @@ try {
   await expect(settings.getByRole("button", { name: "Reset Theme", exact: true })).toHaveCount(0);
   await openSettingsSection(settings, "About");
   await expect(settings.getByRole("button", { name: /^Classic workspace/ })).toBeVisible();
+  await settings.getByRole("button", { name: "Close tile", exact: true }).click();
 
   // Phone width 390: one top bar, one pane, no sidebar and no bottom navigation.
   question.answer = null;

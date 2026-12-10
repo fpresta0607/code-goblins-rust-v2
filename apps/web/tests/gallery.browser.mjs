@@ -382,7 +382,7 @@ async function assertToolsContent(page, label) {
   await assertShown(terminal.getByRole("group", { name: "Terminal: terminals", exact: true }), ["atlas 2", "starting", "Start in", "shop-api"], label);
   await assertNamed(terminal.getByRole("group", { name: "Terminal: no projects", exact: true }), "heading", ["Terminals open here"], label);
   await assertNamed(terminal.getByRole("group", { name: "Terminal: no projects", exact: true }), "button", ["Add project"], label);
-  assert.equal(await terminal.getByRole("group", { name: "Terminal: starting", exact: true }).getByRole("button", { disabled: true }).count(), 2, `${label}: nothing starts twice`);
+  assert.deepEqual(await terminal.getByRole("group", { name: "Terminal: starting", exact: true }).getByRole("button", { disabled: true }).allTextContents(), ["Open terminal"], `${label}: nothing starts twice`);
   const browserStates = page.locator(BROWSER_SECTION);
   const browserState = (name) => browserStates.getByRole("group", { name: `Browser: ${name}`, exact: true });
   await assertShown(browserState("choose a project"), ["Projects", "Atlas"], label);

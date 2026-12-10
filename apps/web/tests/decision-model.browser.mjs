@@ -224,7 +224,7 @@ try {
   await refused;
   await expect(commandCenter.getByRole("alert"), "a stale card's refusal is shown plainly").toHaveText(STALE_CARD);
   await expect(card, "and the list reloads without it").toHaveCount(0);
-  await expect(commandCenter.getByText("Decisions wait here", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByText("Nothing needs you", { exact: true }), "a panel that holds a refusal is not empty").toBeVisible();
   const revisionAfterCards = settingsOf().revision;
   await review("decision-model-card-stale", '[data-feature="command-center"]', commandCenter.getByRole("alert"), openCommandCenter);
 
