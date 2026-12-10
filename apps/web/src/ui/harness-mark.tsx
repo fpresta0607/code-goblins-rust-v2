@@ -5,7 +5,6 @@ import { ProviderLogo } from "./provider-logo";
 
 const AGENT_MARKS = import.meta.glob<string>("../design-system/art/agents/*.svg", { eager: true, query: "?url", import: "default" });
 
-/** An agent's own logo, the service's mark where the harness is a service, and otherwise its first letter. */
 export function HarnessMark({ harness, className }: { harness: string; className?: string }) {
   const key = agentKey(harness);
   const art = AGENT_MARKS[`../design-system/art/agents/${key}.svg`];

@@ -272,6 +272,13 @@
   height: var(--stage-line);
 }
 
+@utility setup-card {
+  max-height: max(var(--setup-floor), calc(100dvh - var(--setup-clearance)));
+  @media (max-width: 760px) {
+    max-height: max(var(--setup-floor), calc(100dvh - var(--setup-clearance-phone)));
+  }
+}
+
 @utility dialogue-frame {
   --step: var(--frame-step);
   padding: 2px;

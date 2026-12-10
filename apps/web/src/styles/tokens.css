@@ -130,6 +130,9 @@
   --pane-nav-width: 232px;
   --route-width: 340px;
   --setup-width: 520px;
+  --setup-floor: 320px;
+  --setup-clearance: 320px;
+  --setup-clearance-phone: 256px;
   --panel-width: 640px;
   --panel-scrim: color-mix(in srgb, var(--color-sunk) 72%, transparent);
   --launcher-width: 440px;

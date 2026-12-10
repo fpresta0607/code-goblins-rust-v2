@@ -1,18 +1,70 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGENT_OVERVIEW, AGENT_SIGNING_IN } from "../gallery/settings-fixtures.ts";
-import type { AgentOverview } from "../settings-api.ts";
-import { ceoRunners, folderProject, isCeoRunning, setupAgents } from "./first-run-cards.ts";
+import { AGENT_SIGNING_IN } from "../gallery/settings-fixtures.ts";
+import type { FolderEntry } from "../folders-api.ts";
+import type { AgentOverview, AvailableAgent, InstalledAgent } from "../settings-api.ts";
+import { ceoRunners, isCeoRunning, recentRepositories, repositories, setupAgents } from "./first-run-cards.ts";
 
-test("the agents card lists installed agents first, then the ones on offer, each in the registry's order", () => {
-  assert.deepEqual(setupAgents(AGENT_OVERVIEW), [
-    { id: "claude-code", name: "Claude Code", harness: "claude-code", status: "signed-in" },
-    { id: "codex", name: "Codex", harness: "codex", status: "signed-in" },
-    { id: "gemini", name: "Gemini CLI", harness: "gemini", status: "found" },
-    { id: "opencode", name: "OpenCode", harness: "opencode", status: "missing" },
-    { id: "goose", name: "Goose", harness: "goose", status: "unavailable", reason: "no build for this platform" },
-    { id: "lantern", name: "Lantern", harness: "lantern", status: "install-failed", reason: "the download stopped" },
-  ]);
+const installed = (id: string, name: string, state: InstalledAgent["state"] = "ready"): InstalledAgent => ({ id, name, version: "1", state, reason: null, sign_in: null });
+const offered = (id: string, name: string, changes: Partial<AvailableAgent> = {}): AvailableAgent => ({
+  id,
+  name,
+  version: "1",
+  state: "not_installed",
+  installable: true,
+  unavailable_reason: null,
+  reason: null,
+  ...changes,
+});
+const ids = (rows: readonly { id: string }[]) => rows.map((row) => row.id);
+
+test("the agents card shows Claude Code, Codex and Pi first whatever their state, then the others on the computer by name", () => {
+  const rows = setupAgents({
+    agents: [installed("zed-agent", "Zed Agent"), installed("codex-acp", "Codex", "needs_sign_in"), installed("amp-acp", "Amp")],
+    available: [offered("pi-acp", "Pi"), offered("claude-acp", "Claude Code")],
+  });
+  assert.deepEqual(
+    rows.shown.map((row) => [row.id, row.status]),
+    [
+      ["claude-acp", "missing"],
+      ["codex-acp", "found"],
+      ["pi-acp", "missing"],
+      ["amp-acp", "signed-in"],
+      ["zed-agent", "signed-in"],
+    ],
+  );
+  assert.deepEqual(rows.more, []);
+});
+
+test("more agents holds every other agent that can be installed here, by name, with no legacy duplicate", () => {
+  const rows = setupAgents({
+    agents: [],
+    available: [
+      offered("opencode-v2", "OpenCode (legacy ID)"),
+      offered("opencode", "OpenCode"),
+      offered("kimi", "Kimi CLI (Legacy)"),
+      offered("kimi-code", "Kimi Code"),
+      offered("harn", "Harn (legacy)"),
+      offered("goose", "goose", { installable: false, unavailable_reason: "the registry archive is neither a .tar.gz nor a .zip file" }),
+      offered("amp-acp", "Amp"),
+    ],
+  });
+  assert.deepEqual(rows.shown, []);
+  assert.deepEqual(ids(rows.more), ["amp-acp", "harn", "kimi-code", "opencode"]);
+});
+
+test("a main agent that cannot be installed here is shown with no way to install it", () => {
+  const rows = setupAgents({ agents: [], available: [offered("claude-acp", "Claude Code", { installable: false, unavailable_reason: "its archive has no published SHA-256" })] });
+  assert.deepEqual(rows.shown, [{ id: "claude-acp", name: "Claude Code", harness: "claude-acp", status: "unavailable" }]);
+});
+
+test("a failure carries its status and none of the engine's words", () => {
+  const rows = setupAgents({
+    agents: [{ ...installed("codex-acp", "Codex", "failed"), reason: { message: "no reply to its probe" } }],
+    available: [offered("amp-acp", "Amp", { state: "failed", reason: { message: "the registry archive does not match its SHA-256" } })],
+  });
+  assert.deepEqual(rows.shown, [{ id: "codex-acp", name: "Codex", harness: "codex-acp", status: "failed" }]);
+  assert.deepEqual(rows.more, [{ id: "amp-acp", name: "Amp", harness: "amp-acp", status: "install-failed" }]);
 });
 
 const INSTALLED_CASES = [
@@ -24,61 +76,51 @@ const INSTALLED_CASES = [
 
 for (const { state, status } of INSTALLED_CASES) {
   test(`an installed agent the engine reports as ${state} is shown as ${status}`, () => {
-    const [row] = setupAgents({ agents: [{ id: "a", name: "A", version: "1", state, reason: null, sign_in: null }], available: [] });
-    assert.equal(row.status, status);
+    assert.equal(setupAgents({ agents: [installed("a", "A", state)], available: [] }).shown[0].status, status);
   });
 }
 
 test("an agent whose login terminal is open is shown signing in, not as one to sign in again", () => {
-  const [row] = setupAgents({ agents: [AGENT_SIGNING_IN], available: [] });
-  assert.equal(row.status, "signing-in");
-});
-
-test("a failure carries the engine's own words, and a blank failure carries none", () => {
-  const rows = setupAgents({
-    agents: [
-      { id: "a", name: "A", version: "1", state: "failed", reason: { message: "no reply to its probe" }, sign_in: null },
-      { id: "b", name: "B", version: "1", state: "failed", reason: { message: "  " }, sign_in: null },
-    ],
-    available: [],
-  });
-  assert.equal(rows[0].reason, "no reply to its probe");
-  assert.equal(rows[1].reason, undefined);
+  assert.equal(setupAgents({ agents: [AGENT_SIGNING_IN], available: [] }).shown[0].status, "signing-in");
 });
 
 test("an empty report is an empty card", () => {
-  assert.deepEqual(setupAgents({ agents: [], available: [] }), []);
+  assert.deepEqual(setupAgents({ agents: [], available: [] }), { shown: [], more: [] });
 });
 
-const FOLDERS: readonly [string, string][] = [
-  ["/home/dana/code/atlas", "atlas"],
-  ["/home/dana/code/shop-api/", "shop-api"],
-  ["C:\\code\\notes site", "notes site"],
-  ["  /srv/app  ", "app"],
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = 100 * DAY;
+const folder = (name: string, changedDaysAgo: number | null): FolderEntry => ({ name, path: `/dev/${name}`, shown: name, changed_at_ms: changedDaysAgo === null ? null : NOW - changedDaysAgo * DAY });
+
+test("only repositories are listed, the most recently changed first", () => {
+  assert.deepEqual(
+    repositories([folder("old", 90), folder("notes", null), folder("new", 1)]).map((entry) => entry.name),
+    ["new", "old"],
+  );
+});
+
+const TICKED_CASES = [
+  { name: "those changed in the last month", changed: [1, 29, 31], expected: ["/dev/0", "/dev/1"] },
+  { name: "the newest when none changed lately", changed: [40, 90], expected: ["/dev/0"] },
+  { name: "nothing when there is no repository", changed: [], expected: [] },
 ];
 
-for (const [path, name] of FOLDERS) {
-  test(`a folder at ${JSON.stringify(path)} is named ${name}`, () => {
-    assert.deepEqual(folderProject(path), { name, cwd: path.trim() });
-  });
-}
-
-for (const path of ["", "   ", "/", "relative/atlas"]) {
-  test(`${JSON.stringify(path)} is not a folder that can be added`, () => {
-    assert.equal(folderProject(path), null);
+for (const { name, changed, expected } of TICKED_CASES) {
+  test(`the repositories ticked to begin with are ${name}`, () => {
+    assert.deepEqual(recentRepositories(repositories(changed.map((days, index) => folder(String(index), days))), NOW), expected);
   });
 }
 
 test("the CEO is offered only the agents the engine reports as ready", () => {
   const overview: AgentOverview = {
     agents: [
-      { id: "claude-acp", name: "Claude Code", version: "1", state: "ready", reason: null, sign_in: null },
-      { id: "codex-acp", name: "Codex", version: "1", state: "needs_sign_in", reason: null, sign_in: null },
-      { id: "pi-acp", name: "Pi", version: "1", state: "installed", reason: null, sign_in: null },
-      { id: "quill", name: "Quill", version: "1", state: "failed", reason: { message: "no reply" }, sign_in: null },
-      { id: "opencode", name: "OpenCode", version: "1", state: "ready", reason: null, sign_in: null },
+      installed("claude-acp", "Claude Code"),
+      installed("codex-acp", "Codex", "needs_sign_in"),
+      installed("pi-acp", "Pi", "installed"),
+      { ...installed("quill", "Quill", "failed"), reason: { message: "no reply" } },
+      installed("opencode", "OpenCode"),
     ],
-    available: [{ id: "goose", name: "Goose", version: "1", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
+    available: [offered("goose", "Goose")],
   };
   assert.deepEqual(ceoRunners(overview), [
     { id: "claude-acp", name: "Claude Code", harness: "claude-acp" },

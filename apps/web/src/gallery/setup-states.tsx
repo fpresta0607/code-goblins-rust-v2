@@ -1,9 +1,8 @@
 import type { ReactNode } from "react";
-import { SetupAgentsCard } from "../ui/cards/setup-agents-card";
 import { ready } from "../ui/loadable";
-import { SETUP_AGENTS, SETUP_AGENTS_EVERY_STATE } from "./card-fixtures";
-import { noop } from "./fixtures";
+import { SETUP_AGENTS_EVERY_STATE } from "./card-fixtures";
 import { GalleryGroup } from "./gallery-group";
+import { SetupAgentsFixture } from "./setup-agents-fixture";
 import { SetupCeoFixture } from "./setup-ceo-fixture";
 import { SetupProjectsFixture } from "./setup-projects-fixture";
 
@@ -20,28 +19,43 @@ export function SetupStates() {
     <GalleryGroup title="Setup: each card in each state">
       <div className="grid items-start gap-6 rounded-surface p-6 ring-1 ring-divider xl:grid-cols-2">
         <SetupState name="every agent state">
-          <SetupAgentsCard agents={ready(SETUP_AGENTS_EVERY_STATE)} onAct={noop} onContinue={noop} />
+          <SetupAgentsFixture agents={ready(SETUP_AGENTS_EVERY_STATE)} />
+        </SetupState>
+        <SetupState name="more agents">
+          <SetupAgentsFixture initialMoreOpen />
         </SetupState>
         <SetupState name="a press failed">
-          <SetupAgentsCard agents={ready(SETUP_AGENTS.slice(1, 3))} failure="The registry could not be reached" onAct={noop} onContinue={noop} />
+          <SetupAgentsFixture failure="Could not install Codex" />
         </SetupState>
         <SetupState name="agents loading">
-          <SetupAgentsCard agents={{ status: "loading" }} onAct={noop} onContinue={noop} />
+          <SetupAgentsFixture agents={{ status: "loading" }} />
         </SetupState>
         <SetupState name="agents not served yet">
-          <SetupAgentsCard agents={{ status: "unavailable" }} onAct={noop} onContinue={noop} />
+          <SetupAgentsFixture agents={{ status: "unavailable" }} />
         </SetupState>
         <SetupState name="no agents found">
-          <SetupAgentsCard agents={ready([])} onAct={noop} onContinue={noop} />
+          <SetupAgentsFixture agents={ready({ shown: [], more: [] })} />
         </SetupState>
-        <SetupState name="no projects yet">
-          <SetupProjectsFixture projects={[]} />
+        <SetupState name="folder found">
+          <SetupProjectsFixture kind="found" />
+        </SetupState>
+        <SetupState name="no folder">
+          <SetupProjectsFixture kind="none" />
+        </SetupState>
+        <SetupState name="folder browser">
+          <SetupProjectsFixture kind="browse" />
+        </SetupState>
+        <SetupState name="repositories">
+          <SetupProjectsFixture kind="repositories" />
+        </SetupState>
+        <SetupState name="empty folder">
+          <SetupProjectsFixture kind="empty" />
+        </SetupState>
+        <SetupState name="a folder not added">
+          <SetupProjectsFixture kind="repositories" failure="Could not add atlas" />
         </SetupState>
         <SetupState name="nothing chosen yet">
           <SetupProjectsFixture />
-        </SetupState>
-        <SetupState name="a folder not added">
-          <SetupProjectsFixture failure="Type the folder's whole path" />
         </SetupState>
         <SetupState name="nothing chosen">
           <SetupCeoFixture initialId={null} />

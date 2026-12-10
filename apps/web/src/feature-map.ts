@@ -10,6 +10,7 @@ export type Width = "desktop" | "phone";
 
 export type FixtureState =
   | "first-run"
+  | "first-run-new"
   | "signing-in"
   | "ready"
   | "crew"
@@ -177,6 +178,10 @@ export type FeatureId =
   | "plan-questions"
   | "first-run"
   | `first-run-${FirstRunStep}`
+  | "first-run-more"
+  | "first-run-folder"
+  | "first-run-browse"
+  | "first-run-repositories"
   | "sign-in-terminal"
   | "sign-in-link"
   | "sign-in-methods"
@@ -520,7 +525,11 @@ export const FEATURES = {
   },
   "first-run": { name: "First run", mark: "home", state: "first-run", reach: ON_HOME },
   "first-run-agents": { name: "Your agents", mark: "first-run-agents", state: "first-run", reach: ON_HOME },
+  "first-run-more": { name: "More agents", mark: "first-run-more", state: "first-run", reach: everywhere([press("More agents", { isNamePrefix: true })]) },
   "first-run-projects": { name: "Your projects", mark: "first-run-projects", state: "first-run", reach: everywhere([CONTINUE]) },
+  "first-run-folder": { name: "Projects folder", mark: "first-run-folder", state: "first-run-new", reach: everywhere([CONTINUE]) },
+  "first-run-browse": { name: "Folder browser", mark: "first-run-browse", state: "first-run-new", reach: everywhere([CONTINUE, press("Choose another")]) },
+  "first-run-repositories": { name: "Repositories", mark: "first-run-repositories", state: "first-run-new", reach: everywhere([CONTINUE, press("Yes")]) },
   "first-run-ceo": {
     name: "Who runs your CEO",
     mark: "first-run-ceo",

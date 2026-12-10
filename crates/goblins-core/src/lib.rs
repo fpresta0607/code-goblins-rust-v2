@@ -29,6 +29,7 @@ pub mod pictures;
 pub mod playbooks;
 pub mod portfolio;
 pub mod portfolio_queue;
+pub mod project_folders;
 pub mod projects;
 pub mod questions;
 mod redis_cache;

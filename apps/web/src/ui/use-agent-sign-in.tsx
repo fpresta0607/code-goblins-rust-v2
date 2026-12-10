@@ -11,9 +11,10 @@ type AgentSignInSources = {
   press: (key: string, send: (operationId: string) => Promise<void>) => void;
   reloadAgents: () => void;
   openTerminal: (sessionId: string) => void;
+  isPlain?: boolean;
 };
 
-export function useAgentSignIn({ client, agents, isBusy, press, reloadAgents, openTerminal }: AgentSignInSources) {
+export function useAgentSignIn({ client, agents, isBusy, press, reloadAgents, openTerminal, isPlain = false }: AgentSignInSources) {
   const [asks, setAsks] = useState<ReadonlyMap<string, SignInAsk>>(() => new Map());
   const latestOpenTerminal = useRef(openTerminal);
   latestOpenTerminal.current = openTerminal;
@@ -42,6 +43,7 @@ export function useAgentSignIn({ client, agents, isBusy, press, reloadAgents, op
           agentId={agent.id}
           agentName={agent.name}
           sessionId={step.sessionId}
+          isPlain={isPlain}
           onOpenTerminal={(sessionId) => latestOpenTerminal.current(sessionId)}
           onSettled={reloadAgents}
         />
@@ -49,7 +51,7 @@ export function useAgentSignIn({ client, agents, isBusy, press, reloadAgents, op
     } else if (step?.kind === "choose") {
       steps[agent.id] = <SignInStep agentName={agent.name} isBusy={isBusy} step={{ kind: "choose", methods: step.methods, onChoose: (methodId) => signIn(agent.id, methodId) }} />;
     } else if (step?.kind === "refused") {
-      steps[agent.id] = <SignInStep agentName={agent.name} isBusy={isBusy} step={{ kind: "refused", reason: step.reason, onSignIn: () => signIn(agent.id) }} />;
+      steps[agent.id] = <SignInStep agentName={agent.name} isBusy={isBusy} step={{ kind: "refused", reason: isPlain ? null : step.reason, onSignIn: () => signIn(agent.id) }} />;
     }
   }
   return { signIn, steps };
