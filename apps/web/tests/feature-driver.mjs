@@ -5,7 +5,7 @@ import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
 import PINNED_TRAIN from "../src/gallery/merge-train.json" with { type: "json" };
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
-import { addShowPicture, addSitePicture, awayStretch, createFixtureController, DECISION_MODEL, fixtureTab, isUnservedRoute, modelCard, origin, phoneDevice, plainPng, QUEST_ROUTE, SAMPLE_SITE_PICTURE, sampleAwayReport, serveDecisionModel, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
+import { addShowPicture, addSitePicture, awayStretch, createFixtureController, DECISION_MODEL, fixtureRun, fixtureSchedule, fixtureTab, isUnservedRoute, modelCard, origin, phoneDevice, plainPng, QUEST_ROUTE, SAMPLE_SITE_PICTURE, sampleAwayReport, serveDecisionModel, servePhone, serveSchedules, serveShows, serveSites } from "./fixture-controller.mjs";
 import { POSSIBLE_MERGE_REMOVAL } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
@@ -765,6 +765,17 @@ export function addPhones(fixture) {
   });
 }
 
+export function addSchedules(fixture) {
+  const hour = 60 * 60_000;
+  const at = Date.now();
+  return serveSchedules(fixture, [
+    fixtureSchedule("nightly-audit", "Nightly audit", { last_run: fixtureRun(at - 2 * hour, "handed", { missed_due_at_ms: [at - 26 * hour, at - 2 * hour], missed_count: 2 }) }),
+    fixtureSchedule("release-notes", "Release notes", { project_id: "studio", timing: { kind: "once", at_ms: at + 72 * hour }, is_paused: true, next_due_at_ms: at + 72 * hour }),
+    fixtureSchedule("migration-check", "Migration check", { timing: { kind: "every", first_at_ms: at - 3 * hour, interval_seconds: 5_400 }, last_run: fixtureRun(at - 3 * hour, "uncertain", { settled_at_ms: null }) }),
+    fixtureSchedule("dependency-review", "Dependency review", { timing: { kind: "every", first_at_ms: at - hour, interval_seconds: 604_800 }, last_run: fixtureRun(at - hour, "failed") }),
+  ]);
+}
+
 export function addQuestWork(fixture) {
   fixture.projects.push({ id: QUEST_PROJECT, name: "Login timeout fix", cwd: "/worktrees/task-login-fix", created_at_ms: 0 });
   const turn = { id: "fix-turn", session_id: "fix-session", state: "completed", text: "Fix the login timeout.", created_at_ms: 5, updated_at_ms: 6 };
@@ -1209,6 +1220,10 @@ const FIXTURE_STATES = {
   "phone-not-running": (fixture) => {
     addCeo(fixture);
     addPhones(fixture).listener.running = false;
+  },
+  schedules: (fixture) => {
+    addCeo(fixture);
+    addSchedules(fixture);
   },
   "new-version": (fixture) => {
     addCeo(fixture);

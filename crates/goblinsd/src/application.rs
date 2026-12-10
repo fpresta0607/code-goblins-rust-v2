@@ -52,6 +52,7 @@ pub struct Application {
     pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
     pub ceo_wake: goblins_core::ceo_wake::CeoWake,
     pub away: goblins_core::away::Away,
+    pub scheduled_asks: goblins_core::scheduled_asks::ScheduledAsks,
     pub questions: goblins_core::questions::QuestionInbox,
     pub mobile: goblins_core::mobile::MobileService,
     pub phone: crate::phone_listener::PhoneListener,
@@ -434,6 +435,8 @@ impl Application {
         bridge.attach_orchestration(orchestration.clone())?;
         let ceo_wake = goblins_core::ceo_wake::CeoWake::open(sessions.store.clone()).await?;
         let away = goblins_core::away::Away::open(sessions.store.clone()).await?;
+        let scheduled_asks =
+            goblins_core::scheduled_asks::ScheduledAsks::open(sessions.store.clone()).await?;
         let speech =
             goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir)
                 .await?;
@@ -450,6 +453,7 @@ impl Application {
             portfolio_queue,
             ceo_wake,
             away,
+            scheduled_asks,
             questions,
             mobile,
             phone: crate::phone_listener::PhoneListener::new(sessions.store.clone()),
@@ -598,6 +602,13 @@ impl Application {
             ("portfolio", self.dispatch_portfolio().await),
             ("away", self.away.tick().await.map_err(anyhow::Error::from)),
             ("decision model", self.decision_model.housekeep().await),
+            (
+                "scheduled asks",
+                self.scheduled_asks
+                    .tick()
+                    .await
+                    .map_err(anyhow::Error::from),
+            ),
             (
                 "attachments",
                 self.attachments.sweep(goblins_core::state::now_ms()).await,

@@ -42,6 +42,7 @@ export type FixtureState =
   | "phone-not-set-up"
   | "phone-running"
   | "phone-not-running"
+  | "schedules"
   | "decision-model"
   | "decision-model-unpriced"
   | "new-version";
@@ -85,6 +86,8 @@ export type FeatureId =
   | "phone-setup"
   | "phone-not-running"
   | "phone-unserved"
+  | "schedule-form"
+  | "schedules-unserved"
   | "settings-decision-model"
   | "settings-decision-model-unpriced"
   | "settings-decision-model-confirm"
@@ -212,6 +215,7 @@ const IN_HELP = everywhere(OPEN_HELP);
 const OPEN_WHATS_NEW = press("What's new", { isNamePrefix: true, within: "settings" });
 const NEXT_CHANGE = press("Next card", { within: "whats-new" });
 const OPEN_PHONE = press("Phone", { isNamePrefix: true, within: "settings" });
+const OPEN_SCHEDULES = searchFor("schedules", press("Schedules Timed asks, repeats", { within: "launcher" }));
 const signInPress = (agent: string): Press => press(`Sign in ${agent}`, { within: "first-run-agents" });
 const SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE: Reach = { desktop: [signInPress("Codex")], phone: [signInPress("Codex"), press("Back")] };
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
@@ -326,6 +330,9 @@ export const FEATURES = {
   "phone-setup": { name: "Phone address", mark: "phone-setup", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE, press("Set address", { within: "phone" })) },
   "phone-not-running": { name: "Phone not running", mark: "phone", state: "phone-not-running", reach: inSettings(OPEN_PHONE) },
   "phone-unserved": { name: "Phone not served", mark: "phone", state: "ready", reach: inSettings(OPEN_PHONE) },
+  schedules: { name: "Schedules", mark: "schedules", state: "schedules", reach: everywhere(OPEN_SCHEDULES) },
+  "schedule-form": { name: "New schedule", mark: "schedule-form", state: "schedules", reach: everywhere([...OPEN_SCHEDULES, press("New schedule", { within: "schedules" })]) },
+  "schedules-unserved": { name: "Schedules not served", mark: "schedules", state: "ready", reach: everywhere(OPEN_SCHEDULES) },
   "settings-decision-model": { name: "Decision model", mark: "settings-decision-model", state: "decision-model", reach: inSettings() },
   "settings-decision-model-unpriced": { name: "Unpriced decision model", mark: "settings-decision-model", state: "decision-model-unpriced", reach: inSettings() },
   "settings-decision-model-confirm": {

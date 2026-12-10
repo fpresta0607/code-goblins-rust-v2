@@ -9,6 +9,7 @@ import { HelpTile } from "./help-tile";
 import { LauncherTile } from "./launcher-tile";
 import { PhoneTile } from "./phone-tile";
 import { QuestsTile } from "./quests-tile";
+import { SchedulesTile } from "./schedules-tile";
 import { SettingsTile } from "./settings-tile";
 import { TerminalTile } from "./terminal-tile";
 import type { Tile } from "./tile-layout";
@@ -30,6 +31,8 @@ export function TileView({ tile }: { tile: Tile }) {
       return <HelpTile tileId={tile.id} />;
     case "phone":
       return <PhoneTile tileId={tile.id} />;
+    case "schedules":
+      return <SchedulesTile tileId={tile.id} />;
     case "usage":
       return <UsageTile tileId={tile.id} chatId={content.chatId} />;
     case "quests":

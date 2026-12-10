@@ -9,6 +9,7 @@ use crate::{
     away::{Record, Stretch, Switch, SwitchLogEntry, Switcher},
     harness::{ChatService, TurnRequest},
     portfolio::CeoBinding,
+    scheduled_asks::{DueAsk, RunState},
     state::{Result as StateResult, Schema, StateError, StateStore},
 };
 use anyhow::Result;
@@ -191,6 +192,7 @@ struct Changes {
     away: Option<Stretch>,
     is_silenced: bool,
     overlaps: Vec<String>,
+    scheduled_asks: Vec<DueAsk>,
 }
 
 pub struct CeoWake(StateStore);
@@ -293,8 +295,12 @@ impl CeoWake {
                 return Ok(());
             }
             self.0
-                .call(|db, _| {
-                    db.execute("UPDATE ceo_wake_v1 SET pending=NULL WHERE singleton=1", [])?;
+                .call(move |db, clock| {
+                    let tx = db.transaction()?;
+                    tx.execute("UPDATE ceo_wake_v1 SET pending=NULL WHERE singleton=1", [])?;
+                    let outcome = hand_over_outcome(&tx, &wake.chat_id, &wake.id)?;
+                    crate::scheduled_asks::settle(&tx, &wake.id, outcome, clock.now_ms())?;
+                    tx.commit()?;
                     Ok(())
                 })
                 .await?;
@@ -371,6 +377,41 @@ pub(crate) fn track_worker_question(
         params![task_id, project_id, question_id],
     )?;
     Ok(())
+}
+
+pub(crate) fn carried_uncertain(db: &Connection) -> StateResult<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT json_extract(w.pending,'$.id') FROM ceo_wake_v1 w
+             JOIN harness_turns t ON t.chat_id=json_extract(w.pending,'$.chat_id')
+               AND t.id=json_extract(w.pending,'$.id')
+             WHERE w.singleton=1 AND json_extract(t.stored,'$.record.state')='uncertain'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn hand_over_outcome(db: &Connection, chat_id: &str, wake_id: &str) -> StateResult<RunState> {
+    let state_of = |table: &str| -> StateResult<Option<String>> {
+        Ok(db
+            .query_row(
+                &format!(
+                    "SELECT json_extract(stored,'$.record.state') FROM {table} WHERE chat_id=?1 AND id=?2"
+                ),
+                params![chat_id, wake_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    };
+    let turn = state_of("harness_turns")?;
+    let queued = state_of("harness_message_queue_v1")?;
+    Ok(match (turn.as_deref(), queued.as_deref()) {
+        (Some("completed"), _) => RunState::Handed,
+        (Some("failed"), _) => RunState::Failed,
+        (Some("cancelled"), _) | (None, Some("cancelled")) => RunState::Cancelled,
+        _ => RunState::Uncertain,
+    })
 }
 
 fn mark_enqueued_while_bound(db: &Connection, chat: &str, wake_id: &str) -> StateResult<()> {
@@ -530,6 +571,9 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             is_enqueued: false,
         })
     };
+    if let Some(wake) = &wake {
+        crate::scheduled_asks::carry(&tx, &changes.scheduled_asks, &wake.id)?;
+    }
     if is_listing_shows {
         tx.execute(
             "UPDATE ceo_wake_shows_v1 SET seq=?1 WHERE singleton=1",
@@ -580,7 +624,11 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
 
 impl Changes {
     fn is_empty(&self) -> bool {
-        self.tasks.is_empty()
+        !self.has_news() && self.scheduled_asks.is_empty()
+    }
+
+    fn has_news(&self) -> bool {
+        !(self.tasks.is_empty()
             && self.unread_messages.is_empty()
             && self.answered_questions.is_empty()
             && self.proposals.is_empty()
@@ -591,7 +639,7 @@ impl Changes {
             && self.landings.is_empty()
             && self.decision_failures.is_empty()
             && self.notes.is_empty()
-            && self.overlaps.is_empty()
+            && self.overlaps.is_empty())
     }
 }
 
@@ -809,6 +857,11 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
             })
         })
         .collect::<StateResult<_>>()?;
+    let scheduled_asks = if matches!(switch, Switch::Unreadable { .. }) {
+        Vec::new()
+    } else {
+        crate::scheduled_asks::waiting(db)?
+    };
     Ok(Changes {
         tasks,
         unread_messages,
@@ -824,6 +877,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         away: switch.away_stretch().cloned(),
         is_silenced: switch.is_silencing_the_owner(),
         overlaps: Vec::new(),
+        scheduled_asks,
     })
 }
 
@@ -910,10 +964,12 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
             switched_by(&stretch.turned_on_by)
         ));
     }
-    lines.extend([
-        String::new(),
-        "What changed since your last wake:".to_owned(),
-    ]);
+    if changes.has_news() {
+        lines.extend([
+            String::new(),
+            "What changed since your last wake:".to_owned(),
+        ]);
+    }
     let mut tools = Vec::new();
     if !changes.away_switches.is_empty() {
         list(
@@ -1126,6 +1182,17 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
                 .into(),
         );
     }
+    if !changes.scheduled_asks.is_empty() {
+        lines.extend([
+            String::new(),
+            "Scheduled asks that came due. Each was saved ahead of time through the owner's authenticated API to be put to you at a set time, and the controller is putting it to you now. A scheduled ask is not a new message from the owner: he did not write it now and may not be present, it switches nothing, it answers no question and it grants no permission. Take up the work it asks for as a standing request, within the rules and permissions you already have:".to_owned(),
+        ]);
+        lines.extend(changes.scheduled_asks.iter().map(scheduled_ask));
+        tools.push(
+            "goblins_ceo_playbook with topic ceo-dispatch for how to propose the work a scheduled ask needs."
+                .into(),
+        );
+    }
     if !shows.is_empty() {
         lines.extend([
             String::new(),
@@ -1142,6 +1209,46 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
     lines.push("Read the detail before you act:".into());
     lines.extend(tools.into_iter().map(|tool| format!("- {tool}")));
     Ok(lines.join("\n"))
+}
+
+fn scheduled_ask(ask: &DueAsk) -> String {
+    let times = ask
+        .missed_due_at_ms
+        .iter()
+        .map(|at_ms| crate::scheduled_asks::utc(*at_ms))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let listed = if ask.missed_count > ask.missed_due_at_ms.len() as i64 {
+        format!("the newest {} are {times}", ask.missed_due_at_ms.len())
+    } else {
+        times
+    };
+    let (noun, own) = if ask.missed_count == 1 {
+        ("due time", "its")
+    } else {
+        ("due times", "their")
+    };
+    let is_late = ask.missed_due_at_ms.last() == Some(&ask.due_at_ms);
+    let missed = match (ask.missed_count, is_late) {
+        (0, _) => String::new(),
+        (1, true) => {
+            " The controller was not running at that time, so it reaches you late.".to_owned()
+        }
+        (count, true) => format!(
+            " The controller was not running at that time, so it reaches you late, and it is the one run for all {count} due times that passed meanwhile: {listed}."
+        ),
+        (count, false) => format!(
+            " It is also the one run for {count} earlier {noun} that passed without a run of {own} own: {listed}."
+        ),
+    };
+    format!(
+        "- Scheduled ask {} {} for project {}, due {}: {}{missed}",
+        ask.schedule_id,
+        quoted(&ask.title),
+        ask.project_id,
+        crate::scheduled_asks::utc(ask.due_at_ms),
+        quoted(&ask.ask)
+    )
 }
 
 fn landing_end(end: &LandingEnd) -> String {

@@ -7,6 +7,7 @@ pub mod decision_api;
 pub mod engine_challenge;
 pub mod environment_api;
 pub mod frame_socket;
+pub mod schedules_api;
 pub mod screens_api;
 pub mod usage_api;
 

@@ -1,7 +1,7 @@
 import type { CrewMember } from "./crew-model.ts";
 import { byRelevance } from "./files-model.ts";
 
-export type LauncherTool = "settings" | "usage" | "help" | "quests" | "files" | "git";
+export type LauncherTool = "settings" | "usage" | "help" | "quests" | "files" | "git" | "schedules";
 export type NamedFileList = { projectId: string; projectName: string; paths: readonly string[] };
 export type FileResult = { projectId: string; projectName: string; path: string };
 export type LauncherResult = { kind: "goblin"; member: CrewMember & { chatId: string } } | { kind: "file"; file: FileResult } | { kind: LauncherTool } | { kind: "away-report" };
@@ -16,6 +16,7 @@ const TOOL_WORDS: readonly { kind: LauncherTool; words: string }[] = [
   { kind: "quests", words: "quests stages checks rules evidence" },
   { kind: "files", words: "files folders pictures images browse" },
   { kind: "git", words: "git changes diff history commits merge ship pull branch" },
+  { kind: "schedules", words: "schedules scheduled asks recurring timed repeat later" },
 ];
 const AWAY_REPORT_WORDS = "away report return decided while you were away";
 

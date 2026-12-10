@@ -480,7 +480,7 @@ const awayDecisionSchema = z.object({
 });
 export type AwayDecision = z.infer<typeof awayDecisionSchema>;
 
-const AWAY_ACT_KINDS: readonly string[] = ["answered_question", "resolved_proposal", "revised_proposal", "delivery", "answered_permission", "decided_connector_call", "message_to_ceo"];
+const AWAY_ACT_KINDS: readonly string[] = ["answered_question", "resolved_proposal", "revised_proposal", "delivery", "answered_permission", "decided_connector_call", "message_to_ceo", "changed_schedule"];
 const knownAwayActSchema = z.discriminatedUnion("kind", [
   z.object({ at_ms: timestamp, kind: z.literal("answered_question"), project_id: id }),
   z.object({ at_ms: timestamp, kind: z.literal("resolved_proposal"), decision: z.enum(["approved", "declined"]) }),
@@ -489,6 +489,7 @@ const knownAwayActSchema = z.discriminatedUnion("kind", [
   z.object({ at_ms: timestamp, kind: z.literal("answered_permission"), chat_id: id, option_index: z.number().int().nonnegative().nullable().optional() }),
   z.object({ at_ms: timestamp, kind: z.literal("decided_connector_call"), project_id: id, server_id: id, approved: z.boolean() }),
   z.object({ at_ms: timestamp, kind: z.literal("message_to_ceo"), chat_id: id, text: z.string() }),
+  z.object({ at_ms: timestamp, kind: z.literal("changed_schedule"), schedule_id: id, title: z.string().min(1), change: z.enum(["created", "edited", "paused", "resumed", "deleted"]) }),
 ]);
 const awayActSchema = z.union([
   knownAwayActSchema,
