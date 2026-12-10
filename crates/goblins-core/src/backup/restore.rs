@@ -49,6 +49,11 @@ pub fn restore(backup: &Path, state_dir: &Path) -> Result<Restored> {
     let _engine_is_stopped = if replaces {
         ensure_private_dir(&state_dir)?;
         let held = lock(&state_dir)?;
+        if let Some(folder) = crate::housekeeping::mounted_in(&state_dir)? {
+            anyhow::bail!(
+                "{folder} in the state directory is mounted from elsewhere, so it could not move with the rest; unmount it, then run the restore again"
+            );
+        }
         finish_interrupted_restore(&state_dir)?;
         Some(held)
     } else {
@@ -217,7 +222,7 @@ fn carry_over(replaced: &Path, state_dir: &Path) -> Result<()> {
         let text = name.to_string_lossy();
         let stays = HELD.contains(&text.as_ref())
             || SIDECARS.contains(&text.as_ref())
-            || [LOCK_FILE, CONNECTION, PENDING].contains(&text.as_ref())
+            || [LOCK_FILE, CONNECTION, PENDING, ARCHIVE].contains(&text.as_ref())
             || text.starts_with(".write-");
         let destination = state_dir.join(&name);
         if !stays && std::fs::symlink_metadata(&destination).is_err() {

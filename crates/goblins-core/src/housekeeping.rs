@@ -394,6 +394,20 @@ fn is_mounted(_parent: &Dir, _folder: &Dir) -> std::io::Result<bool> {
     Ok(false)
 }
 
+pub(crate) fn mounted_in(root: &Path) -> std::io::Result<Option<String>> {
+    let directory = open_root(root)?;
+    for entry in directory.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if entry.file_type()?.is_dir()
+            && is_mounted(&directory, &open_folder(&directory, Path::new(&name))?)?
+        {
+            return Ok(Some(name.to_string_lossy().into_owned()));
+        }
+    }
+    Ok(None)
+}
+
 fn purge_entry(parent: &Dir, name: &Path, spent: &mut Spent) -> std::io::Result<bool> {
     let metadata = match parent.symlink_metadata(name) {
         Ok(metadata) => metadata,

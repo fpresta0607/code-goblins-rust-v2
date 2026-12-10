@@ -556,6 +556,56 @@ async fn the_archived_months_are_backed_up_and_restored_with_the_database() {
 }
 
 #[tokio::test]
+async fn a_month_archived_after_the_backup_stays_with_the_replaced_state() {
+    let fixture = Fixture::with_a_backup().await;
+    archive_month(&fixture.state, "2025-02");
+
+    let restored = backup::restore(&fixture.backup, &fixture.state).unwrap();
+
+    assert!(!fixture.state.join("archive").exists());
+    let kept = restored.previous.unwrap().join("archive/2025-02.sqlite3");
+    assert!(kept.is_file());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn restore_is_refused_while_a_folder_of_the_state_is_mounted() {
+    const ROOT: &str = "GOBLINS_TEST_RESTORE_ROOT";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = Path::new(&root);
+        let refused = backup::restore(&root.join("backup"), &root.join("state")).unwrap_err();
+        assert!(format!("{refused:#}").contains("worktrees"), "{refused:#}");
+        return;
+    }
+    let fixture = Fixture::with_a_backup().await;
+    let mounted = fixture.state.join("worktrees");
+    fs::create_dir_all(&mounted).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("only-copy"), "kept").unwrap();
+    let before = tree(fixture.root.path());
+
+    let run = std::process::Command::new("bwrap")
+        .args(["--dev-bind", "/", "/", "--bind"])
+        .args([outside.path(), &mounted])
+        .arg("--")
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "restore_is_refused_while_a_folder_of_the_state_is_mounted",
+        ])
+        .env(ROOT, fixture.root.path())
+        .output()
+        .unwrap();
+
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+    assert_eq!(tree(fixture.root.path()), before);
+}
+
+#[tokio::test]
 async fn a_backup_is_refused_where_an_archived_month_is_missing_or_is_a_link() {
     for is_link in [false, true] {
         let fixture = Fixture::new();

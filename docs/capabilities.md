@@ -97,7 +97,8 @@ Saved keys are not in a backup.
 The key file, the record of which key store is in use, the engine's connection record, bridge tokens, the turn folders of quests not yet archived with their launch records and transcripts, agent homes with provider sign-ins, the worker identity, worktrees and Herdr's own state are all left out.
 The command prints the names it left out and never prints a value from them.
 Restoring over the state directory the keys were saved in keeps them where they are; restoring anywhere else needs each key saved again.
-A backup is not encrypted, and its database holds project data and chat text, so keep it on a private disk.
+A backup is not encrypted.
+Its database holds project data, chat text, the hashed tokens of paired phones and their push addresses, and its archived months hold the launch records and transcripts of finished quests, so keep it on a private disk.
 
 `goblinsd --state-dir <state> restore --from <backup>` checks the manifest, the exact list of files and every hash before it changes anything, and refuses a damaged or cut-short backup whole.
 It refuses a backup written by a newer build with one reason and one step, a manifest path that leaves the backup, and any link or folder inside the backup.
@@ -105,6 +106,8 @@ It refuses while an engine holds the state directory.
 It builds the restored state beside the existing one, opens the restored database once to prove it opens, and swaps the two directories in one step.
 The replaced state stays beside it under a `before-restore` name until the owner removes it.
 What a backup does not hold is moved across from the replaced state, and the next engine start finishes that move if the restore stopped after the swap.
+Months archived after the backup are the exception: they stay with the replaced state, because the restored database does not know them.
+A restore is refused while a folder of the state directory is mounted from elsewhere.
 
 After a restore the engine starts with quests, cards and once-only decisions as the backup held them.
 A launch, an input or a landing that was in flight when the backup was taken shows as uncertain and is not repeated.
@@ -119,7 +122,7 @@ By default that is the installed engine programs: the `versions` folder, the sel
 With `--remove-data` it also removes the files the backup holds, the engine's lock and connection record, and each managed worktree that the worktree cleanup check clears: nothing unlanded, nothing uncommitted and no ignored files.
 A worktree that a terminal may still be running in stays, because a terminal outlives a stopped engine.
 Every other worktree stays and is listed with its reason, and no branch is removed.
-Keys, sign-ins and transcripts stay because a backup does not hold them, and the owner removes them by removing the state directory.
+Keys, sign-ins and the transcripts of quests not yet archived stay because a backup does not hold them, and the owner removes them by removing the state directory.
 A registered project's files, branches and commits are never changed; Git drops a removed worktree's entry from the Git data of the project it belongs to.
 It refuses while an engine holds the state directory.
 
