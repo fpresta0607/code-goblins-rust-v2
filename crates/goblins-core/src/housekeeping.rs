@@ -357,19 +357,24 @@ impl Spent {
 
 #[cfg(target_os = "linux")]
 fn is_mounted(_parent: &Dir, folder: &Dir) -> std::io::Result<bool> {
+    is_mount_root(folder, c"", libc::AT_EMPTY_PATH)
+}
+
+#[cfg(target_os = "linux")]
+fn is_entry_mounted(parent: &Dir, name: &Path) -> std::io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(name.as_os_str().as_bytes())?;
+    is_mount_root(parent, &name, libc::AT_SYMLINK_NOFOLLOW)
+}
+
+#[cfg(target_os = "linux")]
+fn is_mount_root(at: &Dir, name: &std::ffi::CStr, flags: i32) -> std::io::Result<bool> {
     use std::os::fd::AsRawFd;
     const MOUNT_ROOT: u64 = 0x2000;
     // SAFETY: the descriptor, the path and the zeroed buffer outlive the call.
     let found = unsafe {
         let mut found: libc::statx = std::mem::zeroed();
-        if libc::statx(
-            folder.as_raw_fd(),
-            c"".as_ptr(),
-            libc::AT_EMPTY_PATH,
-            0,
-            &mut found,
-        ) != 0
-        {
+        if libc::statx(at.as_raw_fd(), name.as_ptr(), flags, 0, &mut found) != 0 {
             return Err(std::io::Error::last_os_error());
         }
         found
@@ -389,19 +394,27 @@ fn is_mounted(parent: &Dir, folder: &Dir) -> std::io::Result<bool> {
     Ok(parent.dir_metadata()?.dev() != folder.dir_metadata()?.dev())
 }
 
+#[cfg(all(unix, not(target_os = "linux")))]
+fn is_entry_mounted(parent: &Dir, name: &Path) -> std::io::Result<bool> {
+    use cap_std::fs::MetadataExt;
+    Ok(parent.dir_metadata()?.dev() != parent.symlink_metadata(name)?.dev())
+}
+
 #[cfg(not(unix))]
 fn is_mounted(_parent: &Dir, _folder: &Dir) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+#[cfg(not(unix))]
+fn is_entry_mounted(_parent: &Dir, _name: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
 pub(crate) fn mounted_in(root: &Path) -> std::io::Result<Option<String>> {
     let directory = open_root(root)?;
     for entry in directory.entries()? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if entry.file_type()?.is_dir()
-            && is_mounted(&directory, &open_folder(&directory, Path::new(&name))?)?
-        {
+        let name = entry?.file_name();
+        if is_entry_mounted(&directory, Path::new(&name))? {
             return Ok(Some(name.to_string_lossy().into_owned()));
         }
     }

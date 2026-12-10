@@ -107,7 +107,8 @@ It builds the restored state beside the existing one, opens the restored databas
 The replaced state stays beside it under a `before-restore` name until the owner removes it.
 What a backup does not hold is moved across from the replaced state, and the next engine start finishes that move if the restore stopped after the swap.
 Months archived after the backup are the exception: they stay with the replaced state, because the restored database does not know them.
-A restore is refused while a folder of the state directory is mounted from elsewhere.
+Quests finished after the backup come back as live without their turn folders, so those months hold the only copy of their transcripts: removing the `before-restore` directory loses them.
+A restore is refused while a folder or file of the state directory is mounted from elsewhere.
 
 After a restore the engine starts with quests, cards and once-only decisions as the backup held them.
 A launch, an input or a landing that was in flight when the backup was taken shows as uncertain and is not repeated.

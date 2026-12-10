@@ -569,40 +569,49 @@ async fn a_month_archived_after_the_backup_stays_with_the_replaced_state() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn restore_is_refused_while_a_folder_of_the_state_is_mounted() {
+async fn restore_is_refused_while_a_folder_or_file_of_the_state_is_mounted() {
     const ROOT: &str = "GOBLINS_TEST_RESTORE_ROOT";
     if let Some(root) = std::env::var_os(ROOT) {
         let root = Path::new(&root);
         let refused = backup::restore(&root.join("backup"), &root.join("state")).unwrap_err();
-        assert!(format!("{refused:#}").contains("worktrees"), "{refused:#}");
+        assert!(format!("{refused:#}").contains("mounted"), "{refused:#}");
         return;
     }
-    let fixture = Fixture::with_a_backup().await;
-    let mounted = fixture.state.join("worktrees");
-    fs::create_dir_all(&mounted).unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    fs::write(outside.path().join("only-copy"), "kept").unwrap();
-    let before = tree(fixture.root.path());
+    for is_folder in [true, false] {
+        let fixture = Fixture::with_a_backup().await;
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("only-copy"), "kept").unwrap();
+        let (source, mounted) = if is_folder {
+            let mounted = fixture.state.join("worktrees");
+            fs::create_dir_all(&mounted).unwrap();
+            (outside.path().to_owned(), mounted)
+        } else {
+            let mounted = fixture.state.join("secret-store.json");
+            private(&mounted, b"{}\n");
+            (outside.path().join("only-copy"), mounted)
+        };
+        let before = tree(fixture.root.path());
 
-    let run = std::process::Command::new("bwrap")
-        .args(["--dev-bind", "/", "/", "--bind"])
-        .args([outside.path(), &mounted])
-        .arg("--")
-        .arg(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "restore_is_refused_while_a_folder_of_the_state_is_mounted",
-        ])
-        .env(ROOT, fixture.root.path())
-        .output()
-        .unwrap();
+        let run = std::process::Command::new("bwrap")
+            .args(["--dev-bind", "/", "/", "--bind"])
+            .args([&source, &mounted])
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "restore_is_refused_while_a_folder_or_file_of_the_state_is_mounted",
+            ])
+            .env(ROOT, fixture.root.path())
+            .output()
+            .unwrap();
 
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stdout)
-    );
-    assert_eq!(tree(fixture.root.path()), before);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        assert_eq!(tree(fixture.root.path()), before);
+    }
 }
 
 #[tokio::test]

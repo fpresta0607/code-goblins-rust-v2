@@ -49,9 +49,9 @@ pub fn restore(backup: &Path, state_dir: &Path) -> Result<Restored> {
     let _engine_is_stopped = if replaces {
         ensure_private_dir(&state_dir)?;
         let held = lock(&state_dir)?;
-        if let Some(folder) = crate::housekeeping::mounted_in(&state_dir)? {
+        if let Some(entry) = crate::housekeeping::mounted_in(&state_dir)? {
             anyhow::bail!(
-                "{folder} in the state directory is mounted from elsewhere, so it could not move with the rest; unmount it, then run the restore again"
+                "{entry} in the state directory is mounted from elsewhere, so it could not move with the rest; unmount it, then run the restore again"
             );
         }
         finish_interrupted_restore(&state_dir)?;
