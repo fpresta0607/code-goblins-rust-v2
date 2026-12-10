@@ -4,7 +4,6 @@ use super::{
     text::token,
 };
 use crate::{
-    child_process::BASE_ENVIRONMENT,
     controller::is_executable,
     harness::{ChatLaunch, SandboxMode, chat_launches},
     state::{Result as StateResult, StateError},
@@ -30,6 +29,18 @@ const TEXT_PROGRAMS: [&str; 65] = [
 ];
 const LOADERS: [&str; 3] = ["ld-linux", "ld-musl", "ld.so"];
 const ELEVATORS: [&str; 3] = ["doas", "pkexec", "sudo"];
+const PASSED_VARIABLES: [&str; 10] = [
+    "HOME",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "TERM",
+    "COLORTERM",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+];
 const SCRIPT_LINE_BYTES: u64 = 256;
 const MAX_INTERPRETERS: usize = 4;
 
@@ -49,6 +60,22 @@ fn shown(what: &str, path: &Path) -> Result<(), String> {
         .to_str()
         .ok_or_else(|| format!("{what} must be a UTF-8 path"))?;
     token(what, text, MAX_FOLDER_BYTES).map_err(|error| error.to_string())
+}
+
+/// The environment of a run holds these names and nothing else, so no
+/// variable can steer what the program loads or runs.
+fn environment(search_path: &[PathBuf]) -> Result<BTreeMap<String, String>, String> {
+    let mut environment: BTreeMap<String, String> = PASSED_VARIABLES
+        .into_iter()
+        .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
+        .collect();
+    let search_path = std::env::join_paths(search_path).map_err(|error| error.to_string())?;
+    environment.insert("PATH".into(), search_path.to_string_lossy().into_owned());
+    let runtime = format!("/run/user/{}", unsafe { libc::getuid() });
+    if Path::new(&runtime).is_dir() {
+        environment.insert("XDG_RUNTIME_DIR".into(), runtime);
+    }
+    Ok(environment)
 }
 
 fn takes_text(name: &str) -> bool {
@@ -101,16 +128,10 @@ impl Rule {
         let search_path = self.search_path();
         let program = self.command(argv, &folder, &search_path)?;
         self.arguments(&argv[1..], &folder)?;
-        let mut environment: BTreeMap<String, String> = BASE_ENVIRONMENT
-            .into_iter()
-            .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
-            .collect();
-        let search_path = std::env::join_paths(search_path).map_err(|error| error.to_string())?;
-        environment.insert("PATH".into(), search_path.to_string_lossy().into_owned());
         Ok(Accepted {
             program,
             folder,
-            environment,
+            environment: environment(&search_path)?,
         })
     }
 

@@ -882,6 +882,65 @@ async fn an_argument_under_the_owners_home_is_read_from_there() {
 }
 
 #[tokio::test]
+async fn a_run_gets_only_the_environment_the_engine_builds() {
+    const NAME: &str = "a_run_gets_only_the_environment_the_engine_builds";
+    const STEERING: [&str; 7] = [
+        "PYTHONPATH",
+        "NODE_OPTIONS",
+        "LD_LIBRARY_PATH",
+        "GIT_SSH_COMMAND",
+        "BASH_ENV",
+        "HTTPS_PROXY",
+        "npm_config_userconfig",
+    ];
+    if std::env::var_os("GOBLINS_STEERED").is_none() {
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("GOBLINS_STEERED", "yes")
+            .envs(STEERING.map(|name| (name, "/nowhere")))
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stdout)
+        );
+        return;
+    }
+    let f = Fixture::new().await;
+
+    let card = f
+        .run(
+            limits(60, 4096),
+            "env | cut -d= -f1 | grep -vxE 'PWD|OLDPWD|SHLVL|_' | tr '\\n' ' '",
+        )
+        .await;
+    let names: Vec<&str> = card.lines[0].split(' ').filter(|name| !name.is_empty()).collect();
+
+    assert!(names.contains(&"HOME") && names.contains(&"PATH"), "{names:?}");
+    for name in names {
+        assert!(
+            [
+                "HOME",
+                "PATH",
+                "LANG",
+                "LANGUAGE",
+                "LC_ALL",
+                "LC_CTYPE",
+                "LC_MESSAGES",
+                "TERM",
+                "COLORTERM",
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "XDG_RUNTIME_DIR",
+            ]
+            .contains(&name),
+            "{name} reached the run"
+        );
+    }
+}
+
+#[tokio::test]
 async fn dots_that_are_not_a_parent_folder_are_left_alone() {
     let f = Fixture::new().await;
     let cards = f.cards(limits(60, 4096)).await;
