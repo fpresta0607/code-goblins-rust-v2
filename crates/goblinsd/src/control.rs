@@ -98,6 +98,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::decision_api::routes())
         .merge(crate::environment_api::routes())
         .merge(crate::phone_api::routes())
+        .merge(crate::progress_api::routes())
         .merge(crate::screens_api::routes())
         .merge(crate::usage_api::routes())
 }
@@ -684,6 +685,15 @@ impl IntoResponse for ApiError {
         }
         let status = if self.0.is::<goblins_core::gates::OperationNotFound>() {
             StatusCode::NOT_FOUND
+        } else if let Some(error) = self
+            .0
+            .downcast_ref::<goblins_core::root_issues::FileAgainRefused>()
+        {
+            use goblins_core::root_issues::FileAgainRefused;
+            match error {
+                FileAgainRefused::Unknown(_) => StatusCode::NOT_FOUND,
+                FileAgainRefused::NotAsked { .. } => StatusCode::CONFLICT,
+            }
         } else if self.0.is::<goblins_core::attachments::AttachmentTooLarge>() {
             StatusCode::PAYLOAD_TOO_LARGE
         } else if is_state_conflict(&self.0)

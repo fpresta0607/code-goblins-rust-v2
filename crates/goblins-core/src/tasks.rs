@@ -1803,7 +1803,32 @@ impl TaskService {
                     "failed" => {
                         let signature =
                             digest(&(&gate.command, &gate.environment_digest, &gate.error))?;
-                        let log=self.sessions.read(&gate.session_id,200).await.ok().map(|read|clip(&read.text,32*1024)).unwrap_or_else(||"Verification output is unavailable; inspect the recorded command failure.".into());
+                        let output = self.sessions.read(&gate.session_id, 200).await.ok();
+                        if let Some(output) = &output {
+                            let machine = sysinfo::System::host_name().ok();
+                            crate::root_issues::observe(
+                                &self.store,
+                                &task.record.project_id,
+                                &task.record.id,
+                                &crate::root_issues::Failure {
+                                    check: &gate.command,
+                                    output: &output.text,
+                                    place: crate::root_issues::Place {
+                                        worktree: task
+                                            .record
+                                            .worktree
+                                            .as_ref()
+                                            .map(|worktree| worktree.path.as_path()),
+                                        quest: Some(&task.record.id),
+                                        machine: machine.as_deref(),
+                                    },
+                                },
+                            )
+                            .await?;
+                        }
+                        let log = output.map(|read| clip(&read.text, 32 * 1024)).unwrap_or_else(|| {
+                            "Verification output is unavailable; inspect the recorded command failure.".into()
+                        });
                         self.repair(
                             task,
                             signature,

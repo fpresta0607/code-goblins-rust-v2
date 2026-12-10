@@ -52,6 +52,7 @@ pub struct Application {
     pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
     pub ceo_wake: goblins_core::ceo_wake::CeoWake,
     pub away: goblins_core::away::Away,
+    pub root_issues: goblins_core::root_issues::RootIssues,
     pub questions: goblins_core::questions::QuestionInbox,
     pub mobile: goblins_core::mobile::MobileService,
     pub phone: crate::phone_listener::PhoneListener,
@@ -434,6 +435,13 @@ impl Application {
         bridge.attach_orchestration(orchestration.clone())?;
         let ceo_wake = goblins_core::ceo_wake::CeoWake::open(sessions.store.clone()).await?;
         let away = goblins_core::away::Away::open(sessions.store.clone()).await?;
+        let root_issues = goblins_core::root_issues::RootIssues::open(
+            sessions.store.clone(),
+            projects.clone(),
+            &sessions.state_dir,
+            PathBuf::from(goblins_core::gates::FORGE_PROGRAM),
+        )
+        .await?;
         let speech =
             goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir)
                 .await?;
@@ -450,6 +458,7 @@ impl Application {
             portfolio_queue,
             ceo_wake,
             away,
+            root_issues,
             questions,
             mobile,
             phone: crate::phone_listener::PhoneListener::new(sessions.store.clone()),
@@ -595,6 +604,7 @@ impl Application {
             ("gates", self.gates.tick().await),
             ("tasks", self.tasks.tick().await),
             ("landing", self.tasks.tick_landing().await),
+            ("root issues", self.root_issues.tick().await),
             ("portfolio", self.dispatch_portfolio().await),
             ("away", self.away.tick().await.map_err(anyhow::Error::from)),
             ("decision model", self.decision_model.housekeep().await),

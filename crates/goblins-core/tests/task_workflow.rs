@@ -16,6 +16,7 @@ use goblins_core::{
     portfolio_queue::PortfolioQueue,
     projects::{NoteWriter, ProjectService, RegisterProject, WriteContext},
     resources::{ResourcePolicy, ResourceRequest},
+    root_issues::{Failure, Place, fingerprint},
     session::{SessionService, SessionStartRequest},
     shows::ShowsService,
     tasks::{
@@ -3882,6 +3883,64 @@ async fn a_gate_builds_through_a_tool_store() {
 
     assert_eq!(status, "passed", "{printed}");
     assert!(worktree.join("target/debug/tiny").exists(), "{printed}");
+}
+
+#[tokio::test]
+async fn a_check_that_failed_the_same_way_in_another_quest_is_recorded_as_a_root_issue() {
+    let fixture = Fixture::new().await;
+    fixture.through_implementation().await;
+    let task = fixture.wait_running(TaskStepKind::Verify).await;
+    let gate = fixture
+        .gates
+        .get(
+            &task.worktree_project_id,
+            task.steps.last().unwrap().gate_id.as_deref().unwrap(),
+        )
+        .await
+        .unwrap();
+    let found = fingerprint(&Failure {
+        check: &gate.command,
+        output: "deterministic fixture check failed",
+        place: Place {
+            worktree: task
+                .worktree
+                .as_ref()
+                .map(|worktree| worktree.path.as_path()),
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    let sql = Connection::open(&fixture.database).unwrap();
+    sql.execute(
+        "INSERT INTO quest_failures_v1(project_id,fingerprint,task_id,seen,first_seen_at_ms,last_seen_at_ms)
+         VALUES(?1,?2,'earlier-quest',1,1,1)",
+        params![task.project_id, found.key],
+    )
+    .unwrap();
+
+    fixture.finish_gate(1).await;
+
+    let recorded: Vec<(String, String, String, String)> = sql
+        .prepare(
+            "SELECT project_id,first_task_id,second_task_id,json_extract(filing,'$.state') FROM root_issues_v1",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        recorded,
+        [(
+            task.project_id.clone(),
+            "earlier-quest".to_owned(),
+            "task".to_owned(),
+            "waiting".to_owned()
+        )]
+    );
+    assert_eq!(fixture.active().await.state, TaskState::Repairing);
 }
 
 #[tokio::test]

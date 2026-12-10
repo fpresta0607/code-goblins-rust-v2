@@ -26,8 +26,10 @@ mod sign_in;
 mod update;
 pub(crate) use accounts::{AccountChoice, account_for_new_session};
 pub use accounts::{AccountState, AccountView, AgentAccount, Billing, FIRST_ACCOUNT};
+#[cfg(test)]
+pub(crate) use failure::made_up_value;
 pub use failure::{AgentFailure, FailureCategory, utc_time};
-pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
+pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
 pub use life::{Candidate, CandidateStage, Stage, UpdateOutcome, UpdateRecord, stage};
 use life::{Event, Finding, TurnOutcome};
