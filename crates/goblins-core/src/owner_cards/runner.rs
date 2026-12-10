@@ -16,6 +16,7 @@ use crate::{
 use rusqlite::params;
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     process::Stdio,
     sync::{
         Arc, Mutex,
@@ -239,10 +240,38 @@ impl OwnerCards {
     }
 
     async fn start(&self, row: Row) -> Result<(), CardError> {
+        let search_path = match self.checked(&row).await {
+            Ok(search_path) => search_path,
+            Err(error) => {
+                let reason = match error {
+                    CardError::Invalid(reason) => reason,
+                    other => other.to_string(),
+                };
+                let reason = cleaned(&reason).unwrap_or_default();
+                return self
+                    .end(&row.id, RunEnd::NotStarted { reason }, Vec::new())
+                    .await;
+            }
+        };
         match row.session_id.clone() {
             Some(session_id) => self.start_in_terminal(row, session_id).await,
-            None => self.start_quietly(row).await,
+            None => self.start_quietly(row, search_path).await,
         }
+    }
+
+    /// The press runs what the card showed only while that still holds. The
+    /// search path for the run comes from the same look at the machine.
+    async fn checked(&self, row: &Row) -> Result<Vec<PathBuf>, CardError> {
+        let reach = self.requests.reach(row.asker.chat_id()).await?;
+        let folder = reach.folder(&row.request.folder.to_string_lossy())?;
+        if folder != row.request.folder
+            || reach.program(&row.request.argv, &folder)? != row.request.program
+        {
+            return Err(CardError::Invalid(
+                "the folder or the program is no longer the one the card shows".into(),
+            ));
+        }
+        Ok(reach.search_path())
     }
 
     async fn set_running(&self, id: &str) -> Result<(), CardError> {
@@ -300,12 +329,7 @@ impl OwnerCards {
         }
     }
 
-    async fn start_quietly(&self, row: Row) -> Result<(), CardError> {
-        let search_path = self
-            .requests
-            .reach(row.asker.chat_id())
-            .await?
-            .search_path();
+    async fn start_quietly(&self, row: Row, search_path: Vec<PathBuf>) -> Result<(), CardError> {
         let mut command = crate::agents::async_agent_process(&row.request.program);
         command
             .arg0(&row.request.argv[0])

@@ -424,3 +424,44 @@ async fn a_command_or_folder_with_a_look_alike_letter_is_refused() {
         );
     }
 }
+
+#[tokio::test]
+async fn the_press_checks_the_folder_and_the_program_again() {
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+    let tool = f.root.path().join("tool");
+    symlink("/bin/true", &tool).unwrap();
+    f.converse("moved-program", f.root.path(), "project_readonly");
+    f.converse("later-writer", f.root.path(), "project_readonly");
+    let argv = [tool.to_str().unwrap()];
+    f.request(&cards, "moved-program", &argv, &f.project)
+        .await
+        .unwrap();
+    f.request(&cards, "later-writer", &["/bin/true"], &f.project)
+        .await
+        .unwrap();
+    let waiting = cards.list().await.unwrap();
+
+    fs::remove_file(&tool).unwrap();
+    symlink("/bin/false", &tool).unwrap();
+    f.converse("later-writer", &f.project, "project_write");
+    let mut pressed = Vec::new();
+    for card in &waiting {
+        cards
+            .press(&card.id, &card.digest, "window-a", false)
+            .await
+            .unwrap();
+        cards.finished(&card.id).await;
+        pressed.push(cards.card(&card.id).await.unwrap());
+    }
+
+    assert_eq!(pressed.len(), 2);
+    for card in pressed {
+        assert_eq!(card.state, RunState::Ended);
+        assert!(
+            matches!(&card.end, Some(RunEnd::NotStarted { .. })),
+            "{:?}",
+            card.end
+        );
+    }
+}
