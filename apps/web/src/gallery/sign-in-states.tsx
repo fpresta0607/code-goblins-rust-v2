@@ -45,6 +45,9 @@ export function SignInStates() {
         <SignInState name="a link to open">
           <SetupSignIn status="signing-in" step={LINK} />
         </SignInState>
+        <SignInState name="a link while the agent signs in">
+          <SetupSignIn status="signing-in" step={{ kind: "link", url: SIGN_IN_LINK, failure: "" }} />
+        </SignInState>
         <SignInState name="the link not read">
           <SetupSignIn status="signing-in" step={{ ...PENDING, failure: "The controller returned a response this screen does not understand." }} />
         </SignInState>

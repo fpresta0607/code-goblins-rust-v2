@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createAttachmentStore } from "../chat-attachments";
 import { createDraftStore } from "../chat-drafts";
 import { createDecisionModelClient, type DecisionModel } from "../decision-model-api";
+import { createOwnerCardsClient } from "../owner-cards-api";
 import { createOperationIntents } from "../operation-intents";
 import { ownerToken } from "../owner-session";
 import { createShowsClient } from "../shows-api";
@@ -62,6 +63,7 @@ export function ShellApp() {
   const [commandIntents] = useState(() => createOperationIntents(() => ownerTerminalId(crypto.randomUUID())));
   const [showsClient] = useState(() => createShowsClient(token));
   const [decisionModelClient] = useState(() => createDecisionModelClient(token));
+  const [ownerCardsClient] = useState(() => createOwnerCardsClient(token));
   const [decisionModelVersion, setDecisionModelVersion] = useState(0);
   const invalidateDecisionModel = useCallback(() => setDecisionModelVersion((version) => version + 1), []);
   const decisionModelServed = useRef(false);
@@ -74,7 +76,7 @@ export function ShellApp() {
   const trainProjectIds = useMemo(() => projectChoices(data.projects, data.tasks).projects.map((project) => project.id), [data.projects, data.tasks]);
   const mergeTrains = useMergeTrains(token, trainProjectIds);
   const landings = useMemo(() => landingNeeds(mergeTrains.trains, data.tasks), [mergeTrains.trains, data.tasks]);
-  const decisions = useDecisions(api, intents, decisionModel, landings);
+  const decisions = useDecisions(api, intents, decisionModel, landings, ownerCardsClient);
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
   const dictation = useDictation(api);

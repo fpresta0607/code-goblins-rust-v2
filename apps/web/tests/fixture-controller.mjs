@@ -38,6 +38,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/browsers(\/|$)/,
   /^\/v2\/phone(\/|$)/,
   /^\/v2\/decision-model(\/|$)/,
+  /^\/v2\/cards(\/|$)/,
   /^\/v2\/tasks\/[^/]+\/route$/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
@@ -163,6 +164,41 @@ export const staleSettings = (revision) => `the decision model settings changed 
 
 export function modelCard(id, revision, text, changes, atMs = Date.now()) {
   return { id, at_ms: atMs, digest: digestOf(JSON.stringify([revision, changes, text])), text, changes, revision };
+}
+
+export function signInCard(agentId, agentName, parts = {}) {
+  return { kind: "sign_in", id: `sign-in-${agentId}-default`, agent_id: agentId, agent_name: agentName, account: "default", cause: "not_signed_in", version: "1.0.0", created_at_ms: Date.now() - 120_000, ...parts };
+}
+
+export function keyCard(id, need, parts = {}) {
+  const receives = need.kind === "provider_key" ? `Every agent signed in with ${need.provider_name} receives it, in every project` : `Every ${need.agent_ids.join(" and ")} conversation in Atlas receives it`;
+  return { kind: "key", id, project_id: "atlas", asked_by: { role: "ceo", chat_id: "ceo-chat" }, need, receives, why: "Make the hero image", created_at_ms: Date.now() - 90_000, ...parts };
+}
+
+export function elicitationCard(id, ask, parts = {}) {
+  return { kind: "elicitation", id, agent_id: "gemini", agent_name: "Gemini CLI", account: "default", message: "Enter the code from your browser", ask, created_at_ms: Date.now() - 45_000, ...parts };
+}
+
+export function serveOwnerCards(fixture, cards = []) {
+  fixture.ownerCards = { cards, answers: [], savedSecrets: [] };
+  return fixture.ownerCards;
+}
+
+function answerOwnerCards(model, method, parts, body) {
+  if (method === "GET" && parts.length === 3) return { value: { cards: model.cards } };
+  const index = model.cards.findIndex((card) => card.id === decodeURIComponent(parts[3] ?? ""));
+  const action = parts[4];
+  if (method !== "POST" || parts.length !== 5 || !["decline", "answer"].includes(action)) return { status: 404, error: "no such card route" };
+  if (index < 0) return { status: 404, error: "card does not exist" };
+  const card = model.cards[index];
+  if (action === "decline") {
+    assert.deepEqual(body, {});
+    model.cards.splice(index, 1);
+    return { value: { declined: true } };
+  }
+  model.answers.push({ id: card.id, ...body });
+  model.cards.splice(index, 1);
+  return { value: { answered: true } };
 }
 
 export function serveDecisionModel(fixture, { settings = structuredClone(DECISION_MODEL), decisions = structuredClone(DECISION_MODEL_DECISIONS), cards = [], routes = new Map() } = {}) {
@@ -758,6 +794,7 @@ export function createFixtureController() {
     phone: null,
     whatsNewSeen: packageJson.version,
     decisionModel: null,
+    ownerCards: null,
     launchCodes: new Set(),
     launchAddress,
     sendBrowserFrame,
@@ -991,6 +1028,28 @@ export function createFixtureController() {
         }
         else if (parts[2] === "phone" && fixture.phone) {
           const reply = answerPhone(fixture.phone, method, parts, body);
+          if (reply.error) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: reply.status, json: { error: reply.error } });
+            return;
+          }
+          value = reply.value;
+        }
+        else if (parts[2] === "keys" && parts.length === 4 && method === "POST" && fixture.ownerCards) {
+          assert.deepEqual(Object.keys(body), ["secret"]);
+          fixture.ownerCards.savedSecrets.push({ provider: parts[3], secret: body.secret });
+          fixture.ownerCards.cards = fixture.ownerCards.cards.filter((card) => !(card.kind === "key" && card.need.provider === parts[3]));
+          value = { key: { provider: parts[3], provider_name: parts[3], is_set: true, used_for: [], updated_at_ms: Date.now() } };
+        }
+        else if (parts[2] === "projects" && parts[4] === "environment" && parts.length === 6 && method === "POST" && fixture.ownerCards) {
+          assert.deepEqual(Object.keys(body).sort(), ["agent_ids", "is_secret", "value"]);
+          assert.equal(body.is_secret, true);
+          fixture.ownerCards.savedSecrets.push({ project: parts[3], variable: parts[5], secret: body.value, agent_ids: body.agent_ids });
+          fixture.ownerCards.cards = fixture.ownerCards.cards.filter((card) => !(card.kind === "key" && card.need.variable === parts[5]));
+          value = { variable: { name: parts[5], updated_at_ms: Date.now(), agent_ids: [], is_secret: true } };
+        }
+        else if (parts[2] === "cards" && fixture.ownerCards) {
+          const reply = answerOwnerCards(fixture.ownerCards, method, parts, body);
           if (reply.error) {
             fixture.failedOnPurpose.add(url.href);
             await route.fulfill({ status: reply.status, json: { error: reply.error } });

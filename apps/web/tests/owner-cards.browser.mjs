@@ -1,0 +1,274 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { chromium, expect } from "@playwright/test";
+import { fixtureFor, SIGN_IN_LINK, SIGN_IN_REASON, VIEWPORTS } from "./feature-driver.mjs";
+import { elicitationCard, isUnservedRoute, keyCard, origin, signInCard } from "./fixture-controller.mjs";
+import { inspectUi } from "./inspect-ui.mjs";
+
+const output = process.env.GOBLINS_SCREENSHOT_DIR;
+const CARDS_NOT_UNDERSTOOD = "The controller returned cards this screen does not understand.";
+const DEVICE_ADDRESS = "https://login.example.com/device?user=1";
+const STACKED = String.fromCharCode(0x301, 0x30d, 0x30e, 0x344);
+
+function stubNotifications() {
+  window.testNotifications = [];
+  Document.prototype.hasFocus = () => false;
+  window.Notification = class {
+    static permission = "granted";
+    constructor(title, options) {
+      window.testNotifications.push({ title, body: options.body });
+    }
+    close() {}
+  };
+}
+
+const errors = [];
+const consoleText = [];
+const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
+let shownPage;
+
+const openPage = async (fixture) => {
+  const page = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block", timezoneId: "UTC" });
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    consoleText.push(message.text());
+    if (message.type() !== "error") return;
+    const { url } = message.location();
+    if (isUnservedRoute(url) || fixture.failedOnPurpose.has(url)) return;
+    errors.push(message.text());
+  });
+  await page.addInitScript(stubNotifications);
+  await fixture.install(page);
+  shownPage = page;
+  await page.goto(origin);
+  return page;
+};
+const openCommandCenter = async (page) => {
+  const commandCenter = page.locator('[data-feature="command-center"]');
+  const crew = page.getByRole("complementary", { name: "Crew" });
+  if ((await crew.count()) === 0) await page.getByRole("button", { name: /^Command Center/ }).first().click();
+  else if ((await commandCenter.count()) === 0) await crew.getByRole("button", { name: /^Command Center/ }).click();
+  await commandCenter.waitFor();
+};
+const smallTargets = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('[data-feature="command-center"] button')]
+      .map((button) => ({ button, box: button.getBoundingClientRect() }))
+      .filter(({ box }) => box.width > 0 && (box.width < 44 || box.height < 44))
+      .map(({ button, box }) => `${button.getAttribute("aria-label") ?? button.textContent}:${Math.round(box.width)}x${Math.round(box.height)}`),
+  );
+const review = async (page, name, shown) => {
+  const crew = page.getByRole("complementary", { name: "Crew" });
+  for (const theme of ["night", "light"]) {
+    await page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
+    for (const width of ["desktop", "phone"]) {
+      await page.setViewportSize(VIEWPORTS[width]);
+      await expect(crew).toHaveCount(width === "phone" ? 0 : 1);
+      await openCommandCenter(page);
+      await shown.waitFor();
+      await shown.scrollIntoViewIfNeeded();
+      await page.mouse.move(0, 0);
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
+      });
+      const label = `${name} ${theme} ${width}`;
+      const found = await page.evaluate(inspectUi);
+      for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${label}: ${rule}`);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${label}: no sideways scroll`);
+      if (width === "phone") assert.deepEqual(await smallTargets(page), [], `${label}: touch targets are 44px`);
+      if (output) {
+        await mkdir(output, { recursive: true });
+        await page.screenshot({ path: path.join(output, `${name}-${theme}-${width}.png`), fullPage: true });
+      }
+    }
+  }
+  await page.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+  await page.setViewportSize(VIEWPORTS.desktop);
+  await expect(crew).toHaveCount(1);
+};
+
+try {
+  const signing = fixtureFor("waiting-sign-in");
+  signing.ownerCards.cards.push(signInCard("gemini", "Gemini CLI"), signInCard("lantern", "Lantern"), signInCard("pi", "Pi"));
+  signing.signInLinks.set("lantern", { url: SIGN_IN_LINK, at_ms: Date.now() });
+  const signPage = await openPage(signing);
+  let releaseLantern = () => {};
+  const lanternHeld = new Promise((resolve) => {
+    releaseLantern = resolve;
+  });
+  await signPage.route(`${origin}/v2/agents/lantern/sign-in`, async (route) => {
+    await lanternHeld;
+    await route.fallback();
+  });
+  const signCenter = signPage.locator('[data-feature="command-center"]');
+  const signCard = signCenter.locator('[data-feature="sign-in-card"]');
+  const signCrew = signPage.getByRole("complementary", { name: "Crew" });
+  const signedIn = (agentId) => {
+    signing.ownerCards.cards = signing.ownerCards.cards.filter((candidate) => candidate.agent_id !== agentId);
+  };
+  const signInPosts = () => signing.requests.filter((request) => /^\/v2\/agents\/[^/]+\/sign-in$/.test(request.path));
+  await expect(signPage).toHaveTitle("(4) Goblins");
+  await expect
+    .poll(() => signPage.evaluate(() => window.testNotifications), { message: "each sign-in raises one notification titled by the agent" })
+    .toEqual([{ title: "Codex", body: "Sign-in expired" }, ...["Gemini CLI", "Lantern", "Pi"].map((title) => ({ title, body: "Needs a sign-in" }))]);
+  await signCrew.getByRole("button", { name: /^Command Center/ }).click();
+  await signCard.waitFor();
+  await expect(signCard).toContainText("Codex");
+  await expect(signCard).toContainText("Sign-in expired");
+  await expect(signCard.locator('[data-speaker="Codex"]')).toContainText("Your session expired, run the login first");
+  await signCard.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signPage.locator('[data-feature="terminal"]').first().waitFor();
+  assert.deepEqual(Object.keys(signInPosts().at(-1).body), ["operation_id"]);
+  signing.ownerCards.cards[0] = { ...signing.ownerCards.cards[0], session_id: "agent-sign-in-codex" };
+  await expect(signCard.locator('[data-feature="sign-in-terminal"]')).toContainText("login.example.test");
+  await expect(signCard.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
+  await review(signPage, "sign-in-expired-card", signCard);
+  signedIn("codex");
+  await expect(signPage).toHaveTitle("(3) Goblins");
+  await expect(signCard).toContainText("Gemini CLI");
+  await expect(signCard).not.toContainText("Sign-in expired");
+  await review(signPage, "sign-in-card", signCard);
+  await signCard.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signCard.getByRole("button", { name: "Sign in Gemini CLI with Device code", exact: true }).click();
+  await expect.poll(() => signInPosts().at(-1)?.body.method_id).toBe("device-login");
+  signedIn("gemini");
+  await expect(signCard).toContainText("Lantern");
+  await signCard.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(signCard.locator('[data-feature="sign-in-link"]')).toContainText("login.example.test");
+  await expect(signCard.getByRole("link", { name: "Open login.example.test" })).toHaveAttribute("href", SIGN_IN_LINK);
+  releaseLantern();
+  await expect(signCard.locator('[data-feature="sign-in-link"]')).toHaveCount(0);
+  signedIn("lantern");
+  await expect(signCard).toContainText("Pi");
+  await signCard.getByRole("button", { name: "Sign in", exact: true }).focus();
+  await signPage.keyboard.press("Enter");
+  await expect(signCard).toContainText(SIGN_IN_REASON);
+  signedIn("pi");
+  await expect(signPage).toHaveTitle("Goblins");
+  await expect(signCenter).toContainText("Nothing needs you");
+  await signPage.close();
+
+  const keyed = fixtureFor("waiting-key");
+  keyed.ownerCards.cards.push(keyCard("key-payments", { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: ["claude-code"] }, { asked_by: { role: "goblin", chat_id: "pip-chat" }, why: "Charge the test card", created_at_ms: Date.now() - 30_000 }));
+  const typed = ["hidden", "value", String(Date.now())].join("-");
+  const keyPage = await openPage(keyed);
+  const keyCenter = keyPage.locator('[data-feature="command-center"]');
+  const keyCardShown = keyCenter.locator('[data-feature="key-card"]');
+  await expect(keyPage).toHaveTitle("(2) Goblins");
+  await expect
+    .poll(() => keyPage.evaluate(() => window.testNotifications), { message: "each key card raises one notification titled by its project" })
+    .toEqual([
+      { title: "Atlas", body: "Needs a key" },
+      { title: "Atlas", body: "Needs a key" },
+    ]);
+  await keyPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Command Center/ }).click();
+  await keyCardShown.waitFor();
+  await expect(keyCardShown).toContainText("OpenRouter");
+  await expect(keyCardShown.locator('[data-speaker="CEO"]')).toContainText("Make the hero image");
+  await expect(keyCardShown).toContainText("Every agent signed in with OpenRouter receives it, in every project");
+  await review(keyPage, "key-card", keyCardShown);
+  const field = keyCardShown.getByLabel("Key", { exact: true });
+  await expect(field).toHaveAttribute("type", "password");
+  await field.fill(typed);
+  await keyCardShown.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(keyPage).toHaveTitle("(1) Goblins");
+  await expect(keyCardShown).toContainText("PAYMENTS_SECRET");
+  await review(keyPage, "project-secret-card", keyCardShown);
+  await keyCardShown.getByLabel("Key", { exact: true }).fill(typed);
+  await keyCardShown.getByLabel("Key", { exact: true }).press("Enter");
+  await expect(keyPage).toHaveTitle("Goblins");
+  await expect(keyCenter).toContainText("Nothing needs you");
+  assert.deepEqual(keyed.ownerCards.savedSecrets, [
+    { provider: "openrouter", secret: typed },
+    { project: "atlas", variable: "PAYMENTS_SECRET", secret: typed, agent_ids: ["claude-code"] },
+  ]);
+  const carrying = keyed.requests.filter((request) => JSON.stringify(request.body ?? "").includes(typed)).map((request) => request.path);
+  assert.deepEqual(carrying, ["/v2/keys/openrouter", "/v2/projects/atlas/environment/PAYMENTS_SECRET"]);
+  assert.equal((await keyPage.content()).includes(typed), false);
+  assert.equal(await keyPage.evaluate((value) => JSON.stringify({ ...localStorage }).includes(value) || JSON.stringify({ ...sessionStorage }).includes(value), typed), false);
+  assert.equal(consoleText.some((text) => text.includes(typed)), false);
+  keyed.ownerCards.cards.push(keyCard("key-later", { kind: "provider_key", provider: "openrouter", provider_name: "OpenRouter" }));
+  await keyPage.locator('[data-feature="key-card"]').getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(keyPage.locator('[data-feature="key-card"]')).toHaveCount(0);
+  assert.deepEqual(keyed.requests.filter((request) => request.path === "/v2/cards/key-later/decline").map((request) => request.body), [{}]);
+  await keyPage.close();
+
+  const asked = fixtureFor("waiting-elicitation");
+  asked.ownerCards.cards.push(
+    elicitationCard("ask-address", { kind: "address", url: DEVICE_ADDRESS, host: "login.example.com" }, { message: "Approve this device", created_at_ms: Date.now() - 30_000 }),
+    elicitationCard("ask-refused", { kind: "field", label: "Account" }, { message: "Which account?", created_at_ms: Date.now() - 10_000 }),
+  );
+  const askPage = await openPage(asked);
+  await askPage.context().route("https://login.example.com/**", (route) => route.fulfill({ body: "Approve" }));
+  const askCard = askPage.locator('[data-feature="elicitation-card"]');
+  await askPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Command Center/ }).click();
+  await expect(askCard.locator('[data-speaker="Gemini CLI"]')).toContainText("Enter the code from your browser");
+  const code = ["device", String(Date.now())].join("-");
+  const codeField = askCard.getByLabel("Answer", { exact: true });
+  await expect(codeField).toHaveAttribute("type", "password");
+  await review(askPage, "elicitation-code-card", askCard);
+  await codeField.fill(code);
+  await codeField.press("Enter");
+  await expect(askCard).toContainText("login.example.com");
+  await expect(askCard).toContainText(DEVICE_ADDRESS);
+  await review(askPage, "elicitation-address-card", askCard);
+  assert.equal(asked.requests.filter((request) => request.path.endsWith("/answer")).length, 1, "an address is answered only by the owner's press");
+  const opened = askPage.waitForEvent("popup");
+  await askCard.getByRole("link", { name: "Open login.example.com", exact: true }).click();
+  assert.equal((await opened).url(), DEVICE_ADDRESS);
+  await expect(askCard).toContainText("Which account?");
+  await askCard.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(askPage).toHaveTitle("Goblins");
+  assert.deepEqual(asked.ownerCards.answers, [
+    { id: "ask-code", action: "accept", value: code },
+    { id: "ask-address", action: "accept" },
+    { id: "ask-refused", action: "decline" },
+  ]);
+  assert.deepEqual(asked.requests.filter((request) => JSON.stringify(request.body ?? "").includes(code)).map((request) => request.path), ["/v2/cards/ask-code/answer"]);
+  assert.equal((await askPage.content()).includes(code), false);
+  assert.equal(await askPage.evaluate((value) => JSON.stringify({ ...localStorage }).includes(value) || JSON.stringify({ ...sessionStorage }).includes(value), code), false);
+  assert.equal(consoleText.some((text) => text.includes(code)), false);
+  await askPage.close();
+
+
+  const broken = fixtureFor("waiting-unreadable-card");
+  const brokenPage = await openPage(broken);
+  await openCommandCenter(brokenPage);
+  const brokenCenter = brokenPage.locator('[data-feature="command-center"]');
+  const unreadable = brokenCenter.locator('[data-feature="unreadable-card"]');
+  await expect(unreadable).toContainText("This card cannot be shown");
+  await review(brokenPage, "unreadable-card", unreadable);
+  await unreadable.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(unreadable).toHaveCount(0);
+  assert.deepEqual(broken.ownerCards.answers, [{ id: "ask-unreadable", action: "decline" }]);
+  broken.ownerCards.cards.push(keyCard("key-stacked", { kind: "provider_key", provider: "openrouter", provider_name: "OpenRouter" }, { why: `Make e${STACKED} image` }));
+  await expect(unreadable).toContainText("This card cannot be shown");
+  await expect(brokenCenter).not.toContainText(STACKED);
+  await unreadable.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(unreadable).toHaveCount(0);
+  assert.deepEqual(broken.requests.filter((request) => request.path === "/v2/cards/key-stacked/decline").map((request) => request.body), [{}]);
+  const twice = keyCard("key-twice", { kind: "provider_key", provider: "openrouter", provider_name: "OpenRouter" });
+  broken.ownerCards.cards.push(twice, twice);
+  await expect(brokenCenter.getByText(CARDS_NOT_UNDERSTOOD)).toBeVisible();
+  broken.ownerCards.cards.splice(-2);
+  await expect(brokenCenter.getByText(CARDS_NOT_UNDERSTOOD)).toHaveCount(0);
+  await brokenPage.close();
+
+  const plain = fixtureFor("ready");
+  const before = await openPage(plain);
+  await openCommandCenter(before);
+  await expect(before.locator('[data-feature="command-center"]')).toContainText("Nothing needs you");
+  await expect(before).toHaveTitle("Goblins");
+  await before.close();
+
+  assert.deepEqual(errors, []);
+  console.log("Owner cards browser check passed: an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in, and one whose sign-in expired says so with the agent's words; a key the work needs goes from a masked field straight to the key routes and nowhere else, and can be declined; an agent's request for a code or an address is answered only by the owner, and the code goes to that answer alone; a card that cannot be read says so without hiding the others.");
+} catch (error) {
+  if (output) await shownPage.screenshot({ path: path.join(output, "owner-cards-failure.png"), fullPage: true }).catch(() => {});
+  console.error(await shownPage.locator("body").innerText().catch(() => ""));
+  throw error;
+} finally {
+  await browser.close();
+}
