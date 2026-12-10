@@ -27,7 +27,6 @@ pub const OWNER_QUIET_MS: i64 = 30_000;
 pub const KEPT_AFTER_LAST_VIEWER: Duration = Duration::from_secs(60);
 pub const ONLY_LOCAL_SITES: &str = "Only this project's running local sites open here";
 pub const TABS_FULL: &str = "Close a tab first; four are open";
-const EVERY_NTH_FRAME: u32 = 4;
 const RELOAD_CHECK_EVERY: Duration = Duration::from_secs(2);
 const FRAME_QUALITY: u8 = 70;
 const HEARD_NOTICES: usize = 64;
@@ -441,7 +440,7 @@ impl ProjectView {
         self.cdp
             .call(
                 "Page.startScreencast",
-                json!({"format": "jpeg", "quality": FRAME_QUALITY, "maxWidth": PAGE_WIDTH, "maxHeight": PAGE_HEIGHT, "everyNthFrame": EVERY_NTH_FRAME}),
+                json!({"format": "jpeg", "quality": FRAME_QUALITY, "maxWidth": PAGE_WIDTH, "maxHeight": PAGE_HEIGHT}),
                 Some(&after),
             )
             .await?;

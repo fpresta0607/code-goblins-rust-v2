@@ -78,7 +78,7 @@ while True:
     elif method == 'Page.getNavigationHistory':
         entries = history.get(session, [])
         result = {'currentIndex': len(entries) - 1, 'entries': [{'id': i, 'url': u} for i, u in enumerate(entries)]}
-    elif method == 'Page.startScreencast':
+    elif method == 'Page.startScreencast' and params.get('everyNthFrame', 1) == 1:
         event(session, 'Page.screencastFrame', {'data': frame, 'sessionId': 1, 'metadata': {}})
     elif method == 'Page.captureScreenshot':
         result = {'data': frame}
@@ -654,4 +654,15 @@ async fn the_owner_tabs_outlive_a_viewer_that_reconnects() {
     assert_eq!(tabs[0].address, address);
     assert_eq!(shown.as_deref(), Some(tabs[0].id.as_str()));
     drop(server);
+}
+
+#[tokio::test]
+async fn a_still_page_sends_its_first_frame() {
+    let fixture = Fixture::new().await;
+
+    let (_server, view, _) = open_site(&fixture).await;
+
+    let frame = view.frames().borrow().clone();
+    assert!(frame.is_some(), "a page that draws once is shown once");
+    assert_eq!(fixture.calls("Page.screencastFrameAck").len(), 1);
 }

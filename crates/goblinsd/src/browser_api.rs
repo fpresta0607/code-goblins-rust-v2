@@ -25,6 +25,7 @@ const MAX_INBOUND_BYTES: usize = 4 * 1024;
 const MAX_INBOUND_PER_SECOND: u32 = 250;
 const SEND_LIMIT: Duration = Duration::from_secs(5);
 const PING_EVERY: Duration = Duration::from_secs(15);
+const FRAME_GAP: Duration = Duration::from_millis(1000 / 15);
 
 pub fn routes() -> Router<Control> {
     Router::new()
@@ -217,8 +218,10 @@ async fn serve(socket: WebSocket, app: Arc<Application>, project_id: String) {
     };
     let mut notices = view.notices();
     let mut frames = view.frames();
-    frames.mark_changed();
+    let mut has_frame = frames.borrow().is_some();
     let mut is_awaiting_ack = false;
+    let mut pace = tokio::time::interval(FRAME_GAP);
+    pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut counted_since = tokio::time::Instant::now();
     let mut counted = 0;
     let mut keepalive =
@@ -274,11 +277,15 @@ async fn serve(socket: WebSocket, app: Arc<Application>, project_id: String) {
                 }
                 Err(RecvError::Closed) => break Some("browser_stopped"),
             },
-            changed = frames.changed(), if !is_awaiting_ack => {
+            changed = frames.changed(), if !has_frame => {
                 if changed.is_err() {
                     break Some("browser_stopped");
                 }
+                has_frame = frames.borrow_and_update().is_some();
+            }
+            _ = pace.tick(), if has_frame && !is_awaiting_ack => {
                 let frame = frames.borrow_and_update().clone();
+                has_frame = false;
                 if let Some(frame) = frame {
                     if !send(&mut sink, Message::Binary(frame.as_ref().clone().into())).await {
                         break None;
