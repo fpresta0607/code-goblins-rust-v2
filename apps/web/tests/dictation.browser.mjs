@@ -71,7 +71,7 @@ try {
   await pip.getByText("The refresh timer starts after the token has expired.", { exact: true }).waitFor();
   await pip.getByRole("button", { name: "New tile", exact: true }).click();
   await launcher.getByRole("button", { name: "Command Center", exact: true }).click();
-  await center.getByText("Nothing needs you", { exact: true }).waitFor();
+  await center.getByText("Decisions wait here", { exact: true }).waitFor();
 
   await pip.getByText("The refresh timer starts after the token has expired.", { exact: true }).click();
   await holdShortcut();
@@ -105,7 +105,7 @@ try {
   await expect(ceoField).toHaveValue(HEARD);
   await expect(pipField).toHaveValue(HEARD);
 
-  await center.getByText("Nothing needs you", { exact: true }).click();
+  await center.getByText("Decisions wait here", { exact: true }).click();
   await holdShortcut();
   await expect(ceo.locator("[data-feature='dictation']")).toHaveText("Listening");
   await recordFor();

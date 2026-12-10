@@ -2,10 +2,11 @@ import { useMemo, useState } from "react";
 import { Icon } from "../Icon";
 import { createProjectClient } from "../project-api";
 import { createSettingsClient } from "../settings-api";
+import { emptyPanel } from "../ui/empty-panels";
+import { EmptyState } from "../ui/empty-state";
 import { FileView } from "../ui/files/file-view";
 import { FilesList } from "../ui/files/files-list";
 import { mapLoadable } from "../ui/loadable";
-import { StateLine } from "../ui/state-line";
 import { TwoPane } from "../ui/two-pane";
 import type { Project } from "../workspace-api";
 import { baseName, fileIcon, fileListView, folderOf, ROOT_LABEL, shownDetail } from "./files-model";
@@ -17,7 +18,7 @@ import { useServedPoll } from "./use-served-poll";
 const FILES_POLL_MS = 10_000;
 
 export function FilesBrowser({ tileId, project, path }: { tileId: string; project: Project; path: string | null }) {
-  const { token, tiles } = useShell();
+  const { token, tiles, newQuest } = useShell();
   const settings = useMemo(() => createSettingsClient(token), [token]);
   const client = useMemo(() => createProjectClient(token), [token]);
   const list = useServedPoll((signal) => settings.projectFileList(project.id, signal), FILES_POLL_MS);
@@ -25,6 +26,14 @@ export function FilesBrowser({ tileId, project, path }: { tileId: string; projec
   const [folder, setFolder] = useState(() => (path ? folderOf(path) : ""));
   const [query, setQuery] = useState("");
   const openFile = (filePath: string | null) => tiles.choose(tileId, { kind: "files", projectId: project.id, path: filePath });
+
+  if (path === null && list.state.status === "ready" && list.state.data.paths.length === 0 && !list.staleError) {
+    return (
+      <TileFrame tileId={tileId} data-feature="files" lead={<Icon name="folder" />} name="Files" detail={project.name}>
+        <EmptyState {...emptyPanel("no-files", { "new-quest": newQuest })} onBack={() => tiles.choose(tileId, { kind: "files", projectId: null, path: null })} />
+      </TileFrame>
+    );
+  }
 
   return (
     <TileFrame tileId={tileId} data-feature="files" lead={<Icon name="folder" />} name="Files" detail={project.name}>
@@ -47,9 +56,7 @@ export function FilesBrowser({ tileId, project, path }: { tileId: string; projec
         }
         detail={
           path === null ? (
-            <div className="px-4 pt-2">
-              <StateLine kind="note" text="No file open" />
-            </div>
+            <EmptyState {...emptyPanel("no-file-open")} />
           ) : (
             <FileView
               name={baseName(path)}

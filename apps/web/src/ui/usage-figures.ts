@@ -109,3 +109,7 @@ export function totalSpend(report: UsageReport): { amount: number; currency: str
   const hundredths = amounts.reduce((sum, entry) => sum + Math.round(entry.amount * 100), 0);
   return { amount: hundredths / 100, currency: amounts[0].currency };
 }
+
+export function isNothingUsed(report: UsageReport): boolean {
+  return report.plans.length === 0 && report.keys.length === 0 && !report.actions;
+}

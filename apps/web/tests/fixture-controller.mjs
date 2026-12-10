@@ -84,6 +84,15 @@ export function addShowPicture(fixture, bytes) {
   return { sha256, width, height };
 }
 
+/** Opens a section of a Settings tile, going back to its list first where the tile is narrow. */
+export async function openSettingsSection(settings, name) {
+  const row = settings.getByRole("button", { name: new RegExp(`^${name}(, update waiting)?$`) });
+  const back = settings.getByRole("button", { name: /^Settings\s*Back$/ });
+  await row.or(back).filter({ visible: true }).first().waitFor();
+  if (!(await row.isVisible())) await back.click();
+  await row.click();
+}
+
 export const PHONE_ORIGIN = "https://box.example.ts.net";
 export const PHONE_PORT = 47100;
 export const PAIRING_CODE = "7K3MQ9XD2HRT";

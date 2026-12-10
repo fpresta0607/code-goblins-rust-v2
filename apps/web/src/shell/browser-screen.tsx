@@ -301,6 +301,7 @@ export function BrowserScreen({ client, projectId, openAddress, onOpened, onStat
           />
         }
         hasTab={shown !== null}
+        onNewTab={shownView.ownTabCount < MAX_TABS_EACH ? () => setRefusal(linkRef.current?.newTab() ?? null) : undefined}
         isNarrow={!canControl}
         isInteractive={isInteractive}
         label={pageLabel(address, owner ?? { kind: "you" }, acting)}

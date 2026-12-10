@@ -23,7 +23,7 @@ type CrewSidebarProps = {
 
 /** The crew: the CEO pinned on top, then one plain row per goblin. It collapses to a column of faces. */
 export function CrewSidebar({ isCollapsed, ceoState, ceoDetail, isCeoOpen, crewStatus, onToggleCollapsed, onNewQuest, onOpenCeo }: CrewSidebarProps) {
-  const { crew, waitingCount, tiles, openGoblin, openCommandCenter } = useShell();
+  const { crew, waitingCount, tiles, openGoblin, openCommandCenter, openSettings } = useShell();
   const openChatIds = tiles.tiles.flatMap((tile) => (tile.content.kind === "goblin" ? [tile.content.chatId] : []));
   return (
     <aside aria-label="Crew" data-feature="crew-sidebar" className={joinClasses("flex h-full min-h-0 min-w-0 flex-col gap-1 border-r border-divider bg-sunk", isCollapsed ? "items-center px-1 py-3" : "p-3")}>
@@ -55,7 +55,7 @@ export function CrewSidebar({ isCollapsed, ceoState, ceoDetail, isCeoOpen, crewS
       </div>
       <div className="mt-auto grid gap-1">
         <AwayRow isCollapsed={isCollapsed} data-feature="sidebar-away" />
-        <NavRow icon="settings" label="Settings" isCollapsed={isCollapsed} data-feature="sidebar-settings" onClick={() => tiles.open({ kind: "settings" })} />
+        <NavRow icon="settings" label="Settings" isCollapsed={isCollapsed} data-feature="sidebar-settings" onClick={() => openSettings()} />
       </div>
     </aside>
   );

@@ -7,7 +7,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { CEO_STEP, fixtureFor, WORKSHOP_OPENED_AT } from "./feature-driver.mjs";
-import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { createFixtureController, isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 import { contrastOverWall, failing } from "./wall-contrast.mjs";
 
@@ -605,7 +605,7 @@ try {
   await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("");
   await launcher.getByRole("button", { name: "Command Center", exact: true }).click();
   const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
-  await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
+  await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   await pipTile.getByRole("button", { name: "Maximize", exact: true }).click();
   await expect(commandCenter).toBeHidden();
   await expect(ceo, "a maximized tile takes the CEO's column too").toBeHidden();
@@ -682,7 +682,7 @@ try {
   await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();
   await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
   await commandCenter.getByRole("button", { name: "Run", exact: true }).click();
-  await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
+  await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   assert.deepEqual(fixture.permissionChoice, { option_index: 0 });
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
   await expect(page.locator("aside [data-keycap]")).toHaveCount(0);
@@ -795,13 +795,20 @@ try {
   ];
   await crew.getByRole("button", { name: "Settings", exact: true }).click();
   const settingsList = page.getByRole("region", { name: "Settings", exact: true });
-  for (const line of ["Updates are not reported yet", "Accounts are not reported yet", "Agents are not reported yet", "Keys are not reported yet", "Storage is not reported yet"]) {
-    await settingsList.getByText(line, { exact: true }).waitFor();
+  const reported = [
+    ["Agents", ["Accounts are not reported yet", "Agents are not reported yet"]],
+    ["Keys", ["Keys are not reported yet"]],
+    ["Storage", ["Storage is not reported yet"]],
+    ["CEO", ["claude code"]],
+    ["Playbooks", ["Bug fix"]],
+    ["Connectors", ["Browser tools"]],
+    ["About", ["Updates are not reported yet"]],
+  ];
+  for (const [name, lines] of reported) {
+    await openSettingsSection(settingsList, name);
+    for (const line of lines) await settingsList.getByRole("group", { name, exact: true }).getByText(line, { exact: true }).waitFor();
+    assert.equal(await settingsList.getByText(/[$%]|\d GB/).count(), 0, `${name} shows no figure the engine did not report`);
   }
-  await settingsList.getByRole("group", { name: "CEO", exact: true }).getByText("claude code", { exact: true }).waitFor();
-  await settingsList.getByRole("group", { name: "Playbooks", exact: true }).getByText("Bug fix", { exact: true }).waitFor();
-  await settingsList.getByRole("group", { name: "Connectors", exact: true }).getByText("Browser tools", { exact: true }).waitFor();
-  assert.equal(await settingsList.getByText(/[$%]|\d GB/).count(), 0, "Settings shows no figure the engine did not report");
   await expect(settingsList.getByRole("button", { name: /^Help/ })).toBeVisible();
   await page.mouse.move(0, 0);
   await review("settings-usage");
@@ -809,14 +816,17 @@ try {
   // Both themes: Settings switches the theme and it holds across a reload.
   await crew.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("region", { name: "Settings", exact: true });
+  await openSettingsSection(settings, "General");
   await settings.getByRole("radio", { name: "Light", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   assert.equal(await page.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), LIGHT_CANVAS);
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expect(settings.getByRole("radio", { name: "Light", exact: true })).toHaveAttribute("aria-checked", "true");
-  await settings.getByRole("radio", { name: "Night", exact: true }).click();
-  assert.equal(await page.locator("html").getAttribute("data-theme"), null);
+  await settings.getByRole("button", { name: "Reset Theme", exact: true }).click();
+  assert.equal(await page.locator("html").getAttribute("data-theme"), null, "Reset puts the theme back to night");
+  await expect(settings.getByRole("button", { name: "Reset Theme", exact: true })).toHaveCount(0);
+  await openSettingsSection(settings, "About");
   await expect(settings.getByRole("button", { name: /^Classic workspace/ })).toBeVisible();
 
   // Phone width 390: one top bar, one pane, no sidebar and no bottom navigation.

@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { fixtureFor, proposedCard, VIEWPORTS } from "./feature-driver.mjs";
-import { DECISION_MODEL, isUnservedRoute, modelCard, origin, serveDecisionModel, STALE_CARD, staleSettings } from "./fixture-controller.mjs";
+import { DECISION_MODEL, isUnservedRoute, modelCard, openSettingsSection, origin, serveDecisionModel, STALE_CARD, staleSettings } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -115,11 +115,14 @@ const openLauncher = async () => {
   await launcher.waitFor();
 };
 const openSettings = async () => {
-  if ((await settings.count()) > 0) return;
-  await openLauncher();
-  await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("settings");
-  await launcher.getByRole("button", { name: /^Settings/ }).click();
-  await settings.waitFor();
+  if ((await settings.count()) === 0) {
+    await openLauncher();
+    await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("settings");
+    await launcher.getByRole("button", { name: /^Settings/ }).click();
+    await settings.waitFor();
+  }
+  // Settings opens where it was left, so the list is only gone through the first time.
+  if (!(await settings.getByRole("heading", { name: "Decision model", exact: true }).isVisible())) await openSettingsSection(settings, "Decision model");
 };
 const reopenSettings = async () => {
   if ((await settings.count()) > 0) await settings.getByRole("button", { name: "Close tile", exact: true }).click();
@@ -184,7 +187,7 @@ try {
   await card.getByRole("button", { name: "Apply", exact: true }).click();
   await applied;
   await expect(card, "an applied card leaves").toHaveCount(0);
-  await expect(commandCenter.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByText("Decisions wait here", { exact: true })).toBeVisible();
   assert.deepEqual(writes(), [{ path: "/v2/decision-model/cards/card-widen/apply", body: { digest: proposal.digest } }], "apply sends the card's digest alone");
   assert.equal(settingsOf().daily_cap, 100);
   await expect(project(LEDGER.name), "the open Settings section reads again once a card is applied").toHaveAttribute("aria-checked", "true");
@@ -222,7 +225,7 @@ try {
   await refused;
   await expect(commandCenter.getByRole("alert"), "a stale card's refusal is shown plainly").toHaveText(STALE_CARD);
   await expect(card, "and the list reloads without it").toHaveCount(0);
-  await expect(commandCenter.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByText("Decisions wait here", { exact: true })).toBeVisible();
   const revisionAfterCards = settingsOf().revision;
   await review("decision-model-card-stale", '[data-feature="command-center"]', commandCenter.getByRole("alert"), openCommandCenter);
 
@@ -569,12 +572,12 @@ try {
   await crew.waitFor();
   await reopenSettings();
   assert.equal((await (await unserved).response()).status(), 404, "the older engine does not serve the decision model");
-  await settings.getByText("Keys are not reported yet", { exact: true }).waitFor();
-  await expect(section, "an older engine leaves Settings as it is today").toHaveCount(0);
-  await expect(settings.getByRole("alert"), "with no error").toHaveCount(0);
-  await review("decision-model-older-engine", '[data-feature="settings"]', settings.getByText("Keys are not reported yet", { exact: true }), openSettings);
+  const notReported = section.getByText("The decision model is not reported yet", { exact: true });
+  await notReported.waitFor();
+  await expect(settings.getByRole("alert"), "an older engine is not an error").toHaveCount(0);
+  await review("decision-model-older-engine", '[data-feature="settings"]', notReported, openSettings);
   await openCommandCenter();
-  await expect(commandCenter.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await expect(commandCenter.getByText("Decisions wait here", { exact: true })).toBeVisible();
   await expect(commandCenter.getByRole("alert"), "and the Command Center as it is today").toHaveCount(0);
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
 
@@ -593,7 +596,7 @@ try {
   assert.ok(writes().every((request) => request.path.startsWith("/v2/decision-model")), "only the owner's presses write");
   assert.deepEqual(errors, []);
   console.log(
-    "Decision model browser check passed against the fixture controller: a CEO proposal waits in the Command Center with the engine's exact text and what would change, applied and declined with its digest alone, a stale card refused in the engine's words and the list reloaded, markup in a card drawn as text and a reversing card refused whole; Settings shows the switch, the provider and model with their price, the cap and today's calls with what the engine reports they cost, the ceiling, the last failure, the projects and the last decisions; turning off is one press, turning on and granting say plainly whose briefs go to which provider and send nothing until confirmed, revoking is one press, each request is the exact body, a stale revision is refused in the engine's words and read again, an unpriced model shows no money, a hostile project name is drawn as text or refused whole, and an older engine leaves Settings and the Command Center as they are today; both themes at desktop and phone width.",
+    "Decision model browser check passed against the fixture controller: a CEO proposal waits in the Command Center with the engine's exact text and what would change, applied and declined with its digest alone, a stale card refused in the engine's words and the list reloaded, markup in a card drawn as text and a reversing card refused whole; Settings shows the switch, the provider and model with their price, the cap and today's calls with what the engine reports they cost, the ceiling, the last failure, the projects and the last decisions; turning off is one press, turning on and granting say plainly whose briefs go to which provider and send nothing until confirmed, revoking is one press, each request is the exact body, a stale revision is refused in the engine's words and read again, an unpriced model shows no money, a hostile project name is drawn as text or refused whole, and an older engine says in its section that the decision model is not reported yet and leaves the Command Center as it is; both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {

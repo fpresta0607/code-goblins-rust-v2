@@ -20,7 +20,7 @@ type LiveSettings = {
 /** Settings from the running engine. Data the engine does not serve yet stays "unavailable",
     and a press is sent once under its own operation: a failure is shown, never retried by itself. */
 export function useSettings(client: SettingsClient, openTerminal: (sessionId: string) => void): LiveSettings {
-  const [view, setView] = useState<SettingsView>({ openAccountId: null, isRegistryOpen: false, scope: { kind: "all_projects" } });
+  const [view, setView] = useState<SettingsView>({ openAccountId: null, isMoreAgentsOpen: false, scope: { kind: "all_projects" } });
   const operation = useOperationPress<SettingsSection>();
   const [now, setNow] = useState(() => Date.now());
   const projectId = view.scope.kind === "project" ? view.scope.project_id : null;
@@ -31,7 +31,6 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
   const openAccount = accounts.state.status === "ready" ? accounts.state.data.find((account) => account.id === view.openAccountId) : undefined;
   const models = useLoadable(openAccount ? (signal) => client.agentModels(openAccount.agent_id, openAccount.id, signal) : null, `models:${openAccount?.id ?? ""}`);
   const agents = useLoadable(client.agents, "agents");
-  const registry = useLoadable(view.isRegistryOpen ? client.registryAgents : null, "registry");
   const ceo = useLoadable(client.ceoRunner, "ceo");
   const ceoChoices = useLoadable(client.ceoChoices, "ceo-choices");
   const keys = useLoadable(client.keys, "keys");
@@ -59,7 +58,6 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
     accounts: accounts.reload,
     models: models.reload,
     agents: agents.reload,
-    registry: registry.reload,
     ceo: ceo.reload,
     ceoChoices: ceoChoices.reload,
     keys: keys.reload,
@@ -106,7 +104,7 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
         await client.installAgent(agentId, operationId);
         agents.reload();
       }),
-    onToggleRegistry: () => setView((current) => ({ ...current, isRegistryOpen: !current.isRegistryOpen })),
+    onToggleMoreAgents: () => setView((current) => ({ ...current, isMoreAgentsOpen: !current.isMoreAgentsOpen })),
     onChooseCeo: (choiceId) =>
       press("ceo", `runner:${choiceId}`, async (operationId) => {
         ceoChoices.replace(await client.setCeoRunner(choiceId, operationId));
@@ -140,8 +138,7 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
     isAutoUpdate: mapLoadable(preference.state, (stored) => stored.is_automatic),
     accounts: accounts.state,
     models: models.state,
-    agents: mapLoadable(agents.state, (overview) => overview.agents),
-    registry: registry.state,
+    agents: agents.state,
     ceo: ceo.state,
     ceoChoices: ceoChoices.state,
     keys: keys.state,

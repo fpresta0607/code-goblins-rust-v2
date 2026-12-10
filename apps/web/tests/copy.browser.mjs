@@ -147,13 +147,13 @@ try {
 
   await pip.getByRole("button", { name: "New tile", exact: true }).click();
   await launcher.getByRole("button", { name: "Command Center", exact: true }).click();
-  const nothing = center.getByText("Nothing needs you", { exact: true });
+  const nothing = center.getByText("Decisions wait here", { exact: true });
   await nothing.waitFor();
   await resetClipboard();
   await dragAcross(await firstLineOf(center.locator("header h2")));
   await expectNothingCopied("dragging a tile's title copies nothing");
   await dragAcross(await firstLineOf(nothing));
-  await expectCopied(/needs you/, "a card's text is copied", nothing);
+  await expectCopied(/wait here/, "a card's text is copied", nothing);
 
   await center.getByRole("button", { name: "New tile", exact: true }).click();
   await launcher.getByRole("button", { name: "Files", exact: true }).click();

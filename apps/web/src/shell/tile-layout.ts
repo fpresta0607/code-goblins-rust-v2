@@ -1,3 +1,5 @@
+import { isSettingsSection, type SettingsSectionId } from "../ui/settings-sections.ts";
+
 export type SplitDirection = "right" | "down";
 export type GitSelection = { kind: "change"; path: string } | { kind: "commit"; id: string };
 
@@ -5,9 +7,8 @@ export type TileContent =
   | { kind: "goblin"; chatId: string }
   | { kind: "crew" }
   | { kind: "command-center" }
-  | { kind: "settings" }
+  | { kind: "settings"; section: SettingsSectionId | null }
   | { kind: "help" }
-  | { kind: "phone" }
   | { kind: "usage"; chatId: string | null }
   | { kind: "quests"; questId: string | null }
   | { kind: "terminal"; sessionId: string | null }
@@ -146,7 +147,8 @@ export function isSameSelection(a: GitSelection | null, b: GitSelection | null):
 function readContent(value: unknown): TileContent | null {
   if (!isRecord(value)) return null;
   if (value.kind === "goblin" && typeof value.chatId === "string") return { kind: "goblin", chatId: value.chatId };
-  if (value.kind === "command-center" || value.kind === "settings" || value.kind === "help" || value.kind === "phone" || value.kind === "crew") return { kind: value.kind };
+  if (value.kind === "command-center" || value.kind === "help" || value.kind === "crew") return { kind: value.kind };
+  if (value.kind === "settings") return { kind: "settings", section: isSettingsSection(value.section) ? value.section : null };
   if (value.kind === "usage" && (value.chatId === null || typeof value.chatId === "string")) return { kind: "usage", chatId: value.chatId };
   if (value.kind === "quests" && (value.questId === null || typeof value.questId === "string")) return { kind: "quests", questId: value.questId };
   if (value.kind === "terminal" && (value.sessionId === null || typeof value.sessionId === "string")) return { kind: "terminal", sessionId: value.sessionId };

@@ -1,16 +1,22 @@
 import type { CrewMember } from "./crew-model.ts";
+import { searchSettings, SETTINGS_ENTRIES } from "../ui/settings-search.ts";
+import type { SettingsSectionId } from "../ui/settings-sections.ts";
 import { byRelevance } from "./files-model.ts";
 
-export type LauncherTool = "settings" | "usage" | "help" | "quests" | "files" | "git";
+export type LauncherTool = "usage" | "help" | "quests" | "files" | "git";
 export type NamedFileList = { projectId: string; projectName: string; paths: readonly string[] };
 export type FileResult = { projectId: string; projectName: string; path: string };
-export type LauncherResult = { kind: "goblin"; member: CrewMember & { chatId: string } } | { kind: "file"; file: FileResult } | { kind: LauncherTool } | { kind: "away-report" };
+export type LauncherResult =
+  | { kind: "goblin"; member: CrewMember & { chatId: string } }
+  | { kind: "file"; file: FileResult }
+  | { kind: "settings"; section: SettingsSectionId | null }
+  | { kind: LauncherTool }
+  | { kind: "away-report" };
 
 export const SUGGESTION_COUNT = 3;
 export const FILE_RESULT_COUNT = 5;
 const FILE_SEARCH_MIN_LENGTH = 2;
 const TOOL_WORDS: readonly { kind: LauncherTool; words: string }[] = [
-  { kind: "settings", words: "settings theme night light classic workspace agents accounts keys updates storage playbooks connectors environment" },
   { kind: "usage", words: "usage context spend plans tokens" },
   { kind: "help", words: "help shortcuts keys" },
   { kind: "quests", words: "quests stages checks rules evidence" },
@@ -18,6 +24,7 @@ const TOOL_WORDS: readonly { kind: LauncherTool; words: string }[] = [
   { kind: "git", words: "git changes diff history commits merge ship pull branch" },
 ];
 const AWAY_REPORT_WORDS = "away report return decided while you were away";
+const LAUNCHER_SETTINGS = SETTINGS_ENTRIES.filter((entry) => !entry.isListedElsewhere);
 
 function hasSession(member: CrewMember): member is CrewMember & { chatId: string } {
   return member.chatId !== null;
@@ -44,6 +51,12 @@ export function launcherResults(
       .map(goblin),
     ...files.map((file): LauncherResult => ({ kind: "file", file })),
   ];
+  // "Settings" opens where it was left. A setting's name or synonym opens its section.
+  if ("settings".includes(search)) found.push({ kind: "settings", section: null });
+  else {
+    const [setting] = searchSettings(search, LAUNCHER_SETTINGS);
+    if (setting) found.push({ kind: "settings", section: setting.section });
+  }
   for (const tool of TOOL_WORDS) {
     if (tool.words.includes(search)) found.push({ kind: tool.kind });
   }

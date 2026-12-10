@@ -30,6 +30,7 @@ function isSameContent(a: TileContent, b: TileContent): boolean {
 }
 
 function showsSame(a: TileContent, b: TileContent): boolean {
+  if (a.kind === "settings" && b.kind === "settings") return a.section === b.section;
   if (a.kind === "git" && b.kind === "git") return isSameSelection(a.selection, b.selection);
   if (a.kind === "usage" && b.kind === "usage") return a.chatId === b.chatId;
   if (a.kind === "quests" && b.kind === "quests") return a.questId === b.questId;
@@ -43,6 +44,8 @@ export function useTileArea() {
   // The tile last asked for, and a count that moves even when the same tile is asked for again.
   const [focus, setFocus] = useState<{ tileId: string | null; revision: number }>({ tileId: null, revision: 0 });
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  // Tiles chosen in a launcher, which offer the way back to it while they are empty.
+  const [chosenIds, setChosenIds] = useState<ReadonlySet<string>>(() => new Set());
   const focusBeforeSwap = useRef<{ element: HTMLElement; tileId: string; label: string | null } | null>(null);
   useEffect(() => {
     PREFERENCES.setItem(TILE_LAYOUT_STORAGE_KEY, serializeTileLayout(layout));
@@ -101,13 +104,23 @@ export function useTileArea() {
     choose: (launcherId: string, content: TileContent) => {
       const existing = findTile(layout, (tile) => isSameContent(tile.content, content));
       if (existing) {
-        setLayout({ ...removeTile(layout, launcherId), maximizedId: null });
+        const rest = removeTile(layout, launcherId);
+        setLayout({ ...(content.kind === "settings" ? replaceTileContent(rest, existing.id, content) : rest), maximizedId: null });
         setFocusedId(existing.id);
       } else {
+        if (findTile(layout, (tile) => tile.id === launcherId && tile.content.kind === "launcher")) setChosenIds((current) => new Set(current).add(launcherId));
         setLayout(replaceTileContent(layout, launcherId, content));
         setFocusedId(launcherId);
       }
     },
+    /** The way back to the launcher a tile was chosen in, if it was. */
+    backFrom: (tileId: string) =>
+      chosenIds.has(tileId)
+        ? () => {
+            setLayout(replaceTileContent(layout, tileId, { kind: "launcher", anchorId: null, placement: "right" }));
+            setFocusedId(tileId);
+          }
+        : undefined,
     placeLauncher: (launcher: Tile, anchorId: string | null, placement: SplitDirection) => {
       const moved: Tile = { id: launcher.id, content: { kind: "launcher", anchorId, placement } };
       setLayout(moveTile(layout, moved, anchorId, placement, createId));

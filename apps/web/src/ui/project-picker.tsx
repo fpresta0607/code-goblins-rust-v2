@@ -1,3 +1,5 @@
+import { emptyPanel } from "./empty-panels";
+import { EmptyState } from "./empty-state";
 import { ListGroup } from "./list-group";
 import { PanelBody } from "./panel-body";
 import { ResultRow } from "./result-row";
@@ -8,10 +10,15 @@ export type PickerRow = { id: string; title: string; detail: string };
 type ProjectPickerProps = {
   projects: readonly PickerRow[];
   quests: readonly PickerRow[];
+  /** Absent where a project cannot be added from here. */
+  onAddProject?: () => void;
+  /** Set when this panel was opened from another. */
+  onBack?: () => void;
   onChoose: (id: string) => void;
 };
 
-export function ProjectPicker({ projects, quests, onChoose }: ProjectPickerProps) {
+export function ProjectPicker({ projects, quests, onAddProject, onBack, onChoose }: ProjectPickerProps) {
+  if (projects.length === 0 && quests.length === 0) return <EmptyState {...emptyPanel("projects", { "add-project": onAddProject })} onBack={onBack} />;
   return (
     <PanelBody>
       <ListGroup label="Projects">

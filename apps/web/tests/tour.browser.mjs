@@ -185,7 +185,7 @@ try {
   await expectCard(tour, 1);
   await review(page, "tour-2-quests", tour);
   await tour.getByRole("button", { name: "Open quests", exact: true }).click();
-  await questsTile.getByText("No quests yet", { exact: true }).waitFor();
+  await questsTile.getByText("Quests appear here", { exact: true }).waitFor();
   await expect(ceo.getByRole("group", { name: "Tour", exact: true })).toBeVisible();
   await questsTile.getByRole("button", { name: "Close tile", exact: true }).click();
   await wayOn("Next").dblclick();
@@ -207,7 +207,7 @@ try {
   assert.ok(Math.abs(cardsWayOn.x + cardsWayOn.width - (goblinWayOn.x + goblinWayOn.width)) <= 1, "the way on keeps its place from card to card");
   await review(page, "tour-4-command-center", tour);
   await tour.getByRole("button", { name: "Open cards", exact: true }).click();
-  await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
+  await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   await expect(ceo.getByRole("group", { name: "Tour", exact: true })).toBeVisible();
   await commandCenter.getByRole("button", { name: "Close tile", exact: true }).click();
   await wayOn("Next").click();
@@ -253,7 +253,7 @@ try {
   await review(page, "help", ideas);
 
   await help.getByRole("button", { name: /^Command Center/ }).click();
-  await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
+  await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   await commandCenter.getByRole("button", { name: "Close tile", exact: true }).click();
   await help.getByRole("button", { name: /^Goblins/ }).click();
   await expect(launcher.getByRole("textbox", { name: "Search", exact: true })).toBeFocused();
@@ -263,7 +263,7 @@ try {
   await awayRow.click();
   await closeReport(page);
   await help.getByRole("button", { name: /^Quests/ }).click();
-  await questsTile.getByText("No quests yet", { exact: true }).waitFor();
+  await questsTile.getByText("Quests appear here", { exact: true }).waitFor();
   await questsTile.getByRole("button", { name: "Close tile", exact: true }).click();
   await help.getByRole("button", { name: /^The CEO/ }).click();
   await expect(ceo).toBeVisible();
@@ -302,7 +302,7 @@ try {
     await expectCard(tour, index);
   }
   await tour.getByRole("button", { name: "Open cards", exact: true }).click();
-  await page.getByText("Nothing needs you", { exact: true }).waitFor();
+  await page.getByText("Decisions wait here", { exact: true }).waitFor();
   await expect(tour).toHaveCount(0);
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expectCard(tour, 3);

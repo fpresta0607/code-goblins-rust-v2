@@ -1,67 +1,90 @@
-import { Fragment, type ReactNode } from "react";
-import { Icon } from "../../Icon";
-import type { InstalledAgent, PendingUpdate, RegistryAgent } from "../../settings-api";
-import { availableAgents } from "../agent-detail";
-import { AccountLine } from "../cards/account-line";
+import type { ReactNode } from "react";
+import type { Account, AgentModels, AgentOverview, PendingUpdate } from "../../settings-api";
+import { agentList, type ListedAgent } from "../agent-list";
 import { ListGroup } from "../list-group";
+import { LoadLine } from "../load-line";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
 import { StateLine } from "../state-line";
+import { AccountRow } from "./account-row";
 import { AgentLine } from "./agent-line";
-import { RegistryList } from "./registry-list";
+import { AvailableLine } from "./available-line";
+import { MoreAgents } from "./more-agents";
 
 type AgentsSectionProps = {
-  agents: Loadable<readonly InstalledAgent[]>;
-  registry: Loadable<readonly RegistryAgent[]>;
+  agents: Loadable<AgentOverview>;
+  accounts: Loadable<readonly Account[]>;
+  /** The models of the account that is open. */
+  models: Loadable<AgentModels>;
   /** Pending updates, to offer an agent its own. */
   updates: readonly PendingUpdate[];
-  isRegistryOpen: boolean;
+  openAccountId: string | null;
+  isMoreAgentsOpen: boolean;
   steps?: Readonly<Record<string, ReactNode>>;
   failure?: string;
   isBusy?: boolean;
+  now: number;
+  onOpenAccount: (accountId: string | null) => void;
   onSignIn: (agentId: string) => void;
   onApplyUpdate: (update: PendingUpdate) => void;
   onInstall: (agentId: string) => void;
-  onToggleRegistry: () => void;
+  onToggleMoreAgents: () => void;
   onRetry: () => void;
-  onRetryRegistry: () => void;
+  onRetryAccounts: () => void;
+  onRetryModels: () => void;
 };
 
-/** Installed agents, then the registry they are added from. */
-export function AgentsSection({ agents, registry, updates, isRegistryOpen, steps = {}, failure, isBusy = false, onSignIn, onApplyUpdate, onInstall, onToggleRegistry, onRetry, onRetryRegistry }: AgentsSectionProps) {
-  const installed = agents.status === "ready" ? agents.data : null;
-  return (
-    <ListGroup label="Agents">
-      <Loaded state={agents} unavailable="Agents are not reported yet" onRetry={onRetry}>
-        {(list) =>
-          list.length === 0 ? (
-            <StateLine kind="note" text="No agents installed" />
-          ) : (
-            list.map((agent) => {
-              const update = updates.find((candidate) => candidate.kind === "agent" && candidate.id === agent.id && candidate.state === "ready");
-              return (
-                <Fragment key={agent.id}>
-                  <AgentLine agent={agent} isBusy={isBusy} onSignIn={steps[agent.id] ? undefined : () => onSignIn(agent.id)} onUpdate={update ? () => onApplyUpdate(update) : undefined} />
-                  {steps[agent.id]}
-                </Fragment>
-              );
-            })
-          )
-        }
-      </Loaded>
-      <AccountLine
-        lead={<Icon name="plus" className="mx-1 size-icon-lg text-muted" />}
-        name="Add an agent"
-        detail="from the agent registry"
-        onSelect={onToggleRegistry}
-        isOpen={isRegistryOpen}
+/** Each agent with its accounts beneath it and one action, then the ones that can be added. */
+export function AgentsSection({ agents, accounts, models, updates, openAccountId, isMoreAgentsOpen, steps = {}, failure, isBusy = false, now, ...actions }: AgentsSectionProps) {
+  const known = accounts.status === "ready" ? accounts.data : [];
+  const accountRow = (account: Account) => (
+    <AccountRow
+      key={account.id}
+      account={account}
+      models={models}
+      isOpen={account.id === openAccountId}
+      now={now}
+      onToggle={() => actions.onOpenAccount(account.id === openAccountId ? null : account.id)}
+      isBusy={isBusy}
+      onSignIn={() => actions.onSignIn(account.agent_id)}
+      onRetryModels={actions.onRetryModels}
+    />
+  );
+  const agentRow = (agent: ListedAgent) => {
+    if (agent.available) return <AvailableLine agent={agent.available} isBusy={isBusy} onInstall={() => actions.onInstall(agent.id)} />;
+    const update = updates.find((candidate) => candidate.kind === "agent" && candidate.id === agent.id && candidate.state === "ready");
+    const isSignInOnAccount = agent.accounts.some((account) => account.state === "signed_out");
+    return (
+      <AgentLine
+        agent={agent.installed}
+        isBusy={isBusy}
+        onSignIn={steps[agent.id] || isSignInOnAccount ? undefined : () => actions.onSignIn(agent.id)}
+        onUpdate={update ? () => actions.onApplyUpdate(update) : undefined}
       />
-      {isRegistryOpen && (
-        <Loaded state={registry} unavailable="The registry is not reported yet" onRetry={onRetryRegistry}>
-          {(listings) => <RegistryList agents={availableAgents(listings, installed ?? [])} isBusy={isBusy} onInstall={installed ? onInstall : undefined} />}
-        </Loaded>
-      )}
+    );
+  };
+  return (
+    <>
+      <Loaded state={agents} unavailable="Agents are not reported yet" onRetry={actions.onRetry}>
+        {(overview) => {
+          const list = agentList(overview, known);
+          return (
+            <>
+              {list.agents.map((agent) => (
+                <div key={agent.id} role="group" aria-label={agent.name} data-setting={`agent:${agent.id}`} className="grid gap-1">
+                  {agentRow(agent)}
+                  {steps[agent.id]}
+                  {agent.accounts.length > 0 && <div className="grid gap-1 pl-8">{agent.accounts.map(accountRow)}</div>}
+                </div>
+              ))}
+              {list.otherAccounts.length > 0 && <ListGroup label="Other accounts">{list.otherAccounts.map(accountRow)}</ListGroup>}
+              <MoreAgents agents={list.more} isOpen={isMoreAgentsOpen} isBusy={isBusy} onToggle={actions.onToggleMoreAgents} onInstall={actions.onInstall} />
+            </>
+          );
+        }}
+      </Loaded>
+      {accounts.status !== "ready" && !(accounts.status === "loading" && agents.status === "loading") && <LoadLine state={accounts} unavailable="Accounts are not reported yet" onRetry={actions.onRetryAccounts} />}
       {failure && <StateLine kind="error" text={failure} />}
-    </ListGroup>
+    </>
   );
 }

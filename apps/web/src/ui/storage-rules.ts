@@ -14,6 +14,9 @@ const KIND_LABELS: Readonly<Record<StorageKind, string>> = {
   history: "History",
 };
 
+/** The limit Goblins ships with, from the engine's retention policy. */
+export const DEFAULT_STORAGE_LIMIT_BYTES = 20 * GIGABYTE;
+
 /** The limits the owner steps through for data that can be rebuilt. */
 export const STORAGE_LIMIT_STEPS: readonly number[] = [5, 10, 20, 50, 100].map((gigabytes) => gigabytes * GIGABYTE);
 

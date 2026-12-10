@@ -1,0 +1,77 @@
+import type { Persona } from "./goblin-art";
+
+export type NextStep =
+  | "new-quest"
+  | "classic-workspace"
+  | "add-project"
+  | "pick-project"
+  | "open-terminal"
+  | "new-tab"
+  | "open-crew"
+  | "set-up-phone"
+  | "set-up-ceo"
+  | "add-variable"
+  | "open-connections";
+
+const STEP_LABELS: Readonly<Record<NextStep, string>> = {
+  "new-quest": "New quest",
+  "classic-workspace": "Classic workspace",
+  "add-project": "Add project",
+  "pick-project": "Pick project",
+  "open-terminal": "Open terminal",
+  "new-tab": "New tab",
+  "open-crew": "Open crew",
+  "set-up-phone": "Set up",
+  "set-up-ceo": "Set up",
+  "add-variable": "Add variable",
+  "open-connections": "Open connections",
+};
+
+type EmptyPanel = {
+  persona: Persona;
+  /** What will be here. */
+  title: string;
+  /** The next steps, the first one on offer being the button. */
+  steps: readonly NextStep[];
+};
+
+const PANELS = {
+  crew: { persona: "general", title: "Your crew works here", steps: ["new-quest"] },
+  quests: { persona: "planner", title: "Quests appear here", steps: ["new-quest"] },
+  usage: { persona: "performance", title: "Usage shows here", steps: ["new-quest"] },
+  connections: { persona: "integrations", title: "Connections live here", steps: ["classic-workspace"] },
+  connectors: { persona: "integrations", title: "Connections live here", steps: ["open-connections"] },
+  "command-center": { persona: "ceo", title: "Decisions wait here", steps: [] },
+  "no-file-open": { persona: "navigator", title: "Files open here", steps: [] },
+  "no-files": { persona: "navigator", title: "Files appear here", steps: ["new-quest"] },
+  "nothing-open": { persona: "git", title: "Diffs show here", steps: [] },
+  "no-changes": { persona: "git", title: "Changes show here", steps: [] },
+  terminals: { persona: "operations", title: "Terminals open here", steps: ["add-project", "open-terminal"] },
+  pages: { persona: "researcher", title: "Pages show here", steps: ["new-tab"] },
+  phone: { persona: "accessibility", title: "Your phone connects here", steps: ["set-up-phone"] },
+  projects: { persona: "builder", title: "Projects appear here", steps: ["add-project"] },
+  "project-gone": { persona: "debugger", title: "Project is gone", steps: ["pick-project"] },
+  "goblin-gone": { persona: "debugger", title: "Goblin is gone", steps: ["open-crew"] },
+  ceo: { persona: "ceo", title: "Your CEO answers here", steps: [] },
+  goblin: { persona: "general", title: "Replies show here", steps: [] },
+  "ceo-runner": { persona: "ceo", title: "Your CEO runs here", steps: ["set-up-ceo"] },
+  keys: { persona: "security", title: "Keys live here", steps: [] },
+  variables: { persona: "toolsmith", title: "Variables live here", steps: ["add-variable"] },
+  playbooks: { persona: "documentation", title: "Playbooks save here", steps: [] },
+} as const satisfies Record<string, EmptyPanel>;
+
+export type EmptyPanelId = keyof typeof PANELS;
+
+export type NextSteps = Partial<Record<NextStep, () => void>>;
+
+export type EmptyView = { persona: string; title: string; action?: { label: string; onPress: () => void } };
+
+/** What an empty panel shows. A step nothing can carry out here is left out, so no button is invented. */
+export function emptyPanel(id: EmptyPanelId, handlers: NextSteps = {}): EmptyView {
+  const { persona, title, steps }: EmptyPanel = PANELS[id];
+  for (const step of steps) {
+    const onPress = handlers[step];
+    if (onPress) return { persona, title, action: { label: STEP_LABELS[step], onPress } };
+  }
+  return { persona, title };
+}

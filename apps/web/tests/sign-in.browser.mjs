@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { addSigningInAgents, SIGN_IN_LINK, SIGN_IN_REASON } from "./feature-driver.mjs";
-import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { createFixtureController, isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -232,6 +232,7 @@ try {
   await settingsPage.goto(origin);
   await settingsPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Settings", exact: true }).click();
   const tile = settingsPage.getByRole("region", { name: "Settings", exact: true });
+  await openSettingsSection(tile, "Agents");
   const settingsTerminal = settingsPage.getByRole("region", { name: "Terminal", exact: true });
 
   await check("Settings signs an agent in the same way: its terminal opens beside Settings and the link shows its host", async () => {

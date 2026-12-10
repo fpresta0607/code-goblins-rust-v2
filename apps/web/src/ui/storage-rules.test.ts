@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { STORAGE, STORAGE_FILLING } from "../gallery/settings-fixtures.ts";
 import { storageReportSchema } from "../settings-api.ts";
-import { STORAGE_LIMIT_STEPS, diskWarning, nextStorageLimit, regenerableBytes, storageBars } from "./storage-rules.ts";
+import { DEFAULT_STORAGE_LIMIT_BYTES, STORAGE_LIMIT_STEPS, diskWarning, nextStorageLimit, regenerableBytes, storageBars } from "./storage-rules.ts";
 
 const GIGABYTE = 1_000_000_000;
 
@@ -70,4 +71,11 @@ for (const { from, direction, to } of STEPS) {
 
 test("the limit steps rise from 5 GB to 100 GB", () => {
   assert.deepEqual(STORAGE_LIMIT_STEPS.map((step) => step / GIGABYTE), [5, 10, 20, 50, 100]);
+});
+
+test("the default limit is the one the engine ships with", () => {
+  const policy: unknown = JSON.parse(readFileSync(new URL("../../../../crates/goblins-core/policy/retention.json", import.meta.url), "utf8"));
+  assert.ok(typeof policy === "object" && policy !== null && "regenerable_limit_bytes" in policy);
+  assert.equal(DEFAULT_STORAGE_LIMIT_BYTES, policy.regenerable_limit_bytes);
+  assert.ok(STORAGE_LIMIT_STEPS.includes(DEFAULT_STORAGE_LIMIT_BYTES));
 });

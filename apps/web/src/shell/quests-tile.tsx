@@ -21,7 +21,7 @@ import { useQuestRoute } from "./use-quest-route";
 import { useReloadWhenChanged } from "./use-reload-when-changed";
 
 export function QuestsTile({ tileId, questId }: { tileId: string; questId: string | null }) {
-  const { token, crewSources, tiles } = useShell();
+  const { token, crewSources, tiles, newQuest } = useShell();
   const client = useMemo(() => createSettingsClient(token), [token]);
   const tasksRevision = crewSources.tasks.map((task) => `${task.id}:${task.updated_at_ms}`).join();
   const plans = useLoadable(client.questPlans, "plans");
@@ -71,6 +71,8 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
         openWork={work}
         openRoute={route.route}
         failure={plans.state.status === "error" ? plans.state.message : undefined}
+        steps={{ "new-quest": newQuest }}
+        onBack={tiles.backFrom(tileId)}
         onToggleQuest={(id) => tiles.open({ kind: "quests", questId: id === questId ? null : id }, tileId)}
         onRetryChecks={data.onRetryChecks}
         onRetryRules={data.onRetryRules}

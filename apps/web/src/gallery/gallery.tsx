@@ -6,6 +6,7 @@ import { CommandCenterScene } from "./command-center-scene";
 import { ComposerSection } from "./composer-section";
 import { ConnectionsSection } from "./connections-section";
 import { ControlsSection } from "./controls-section";
+import { EmptyStates } from "./empty-states";
 import { FilesSection } from "./files-section";
 import { FramesSection } from "./frames-section";
 import { GitSection } from "./git-section";
@@ -67,6 +68,7 @@ export function Gallery() {
       <TokensSection />
       <GoblinsSection />
       <ControlsSection />
+      <EmptyStates />
       <FramesSection />
       <StreamSection />
       <StreamDetailSection />

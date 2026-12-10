@@ -85,6 +85,7 @@ export function BrowserState({ detail, line, tab }: BrowserStateProps) {
           acting={tab.acting}
           actions={<TabActions control={tab.control} canControl={tab.canControl} canOpenInMyTab onTake={noop} onRelease={noop} onOpenInMyTab={noop} />}
           hasTab={tab.owner !== null}
+          onNewTab={noop}
           isNarrow={!tab.canControl}
           isInteractive={tab.canControl && canNavigate}
           label={pageLabel(tab.address, tab.owner ?? { kind: "you" }, tab.acting)}
