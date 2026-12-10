@@ -14,8 +14,8 @@ pub use permission::{
 };
 mod sandbox;
 pub(crate) use sandbox::{
-    AgentRun, LINK_OUTBOX, SandboxedCommand, Writable, agent_home, agent_links,
-    upgrade_stored_sandboxes, writable, writable_roots,
+    AgentRun, LINK_OUTBOX, SandboxedCommand, agent_home, agent_links,
+    upgrade_stored_sandboxes, writable_roots,
 };
 pub use sandbox::{Sandbox, SandboxStatus};
 mod service;

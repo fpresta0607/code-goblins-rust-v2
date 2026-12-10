@@ -1,12 +1,12 @@
 use super::{
-    reach::{Reach, Walked},
+    reach::{Reach, Walked, is_name_byte},
     run::MAX_FOLDER_BYTES,
     text::token,
 };
 use crate::{
     child_process::BASE_ENVIRONMENT,
     controller::is_executable,
-    harness::{ChatLaunch, SandboxMode, Writable, chat_launches, writable},
+    harness::{ChatLaunch, SandboxMode, chat_launches},
     state::{Result as StateResult, StateError},
 };
 use rusqlite::Connection;
@@ -14,7 +14,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::Read,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 const SCRIPT_LINE_BYTES: u64 = 256;
@@ -38,17 +38,13 @@ fn shown(what: &str, path: &Path) -> Result<(), String> {
     token(what, text, MAX_FOLDER_BYTES).map_err(|error| error.to_string())
 }
 
-fn settled(path: &Path) -> PathBuf {
-    let mut settled = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                settled.pop();
-            }
-            other => settled.push(other),
-        }
-    }
-    settled
+fn holds_parent_component(argument: &str) -> bool {
+    let bytes = argument.as_bytes();
+    (0..bytes.len()).any(|start| {
+        bytes[start..].starts_with(b"..")
+            && (start == 0 || bytes[start - 1] != b'.')
+            && bytes.get(start + 2).is_none_or(|next| !is_name_byte(*next))
+    })
 }
 
 fn written(path: &Path) -> String {
@@ -95,14 +91,6 @@ impl Rule {
             folder,
             environment,
         })
-    }
-
-    fn asker_writes(&self, path: &Path) -> bool {
-        match writable(self.asker.mode, &self.asker.cwd) {
-            Writable::Everything => true,
-            Writable::Folder(folder) => path.starts_with(folder),
-            Writable::Nothing => false,
-        }
     }
 
     fn folder(&self, named: &str) -> Result<PathBuf, String> {
@@ -212,13 +200,27 @@ impl Rule {
         self.arguments(&words, folder)
     }
 
+    /// A path can be attached to anything in an argument, so every ending of
+    /// it is read as one, from the folder or from the root.
     fn arguments(&self, arguments: &[String], folder: &Path) -> Result<(), String> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         for argument in arguments {
-            let value = argument.split_once('=').map(|(_, value)| value);
-            for named in std::iter::once(argument.as_str()).chain(value) {
-                if self.asker_writes(&settled(&folder.join(named))) {
+            if holds_parent_component(argument) {
+                return Err(format!(
+                    "the argument {argument} holds a .. component, which can reach what an agent writes; write the path in full"
+                ));
+            }
+            for (start, _) in argument.char_indices() {
+                let ending = &argument[start..];
+                let path = match (&home, ending.strip_prefix('~')) {
+                    (Some(home), Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
+                        home.join(rest.trim_start_matches('/'))
+                    }
+                    _ => folder.join(ending),
+                };
+                if matches!(self.reach.walk(&path)?, Walked::Inside) {
                     return Err(format!(
-                        "the asking agent can write what the argument {argument} names, so it could change after the owner reads the card"
+                        "an agent can write what the argument {argument} names, so it could change after the owner reads the card"
                     ));
                 }
             }

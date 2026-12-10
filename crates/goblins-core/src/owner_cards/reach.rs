@@ -5,13 +5,17 @@ use crate::{
 use rusqlite::Connection;
 use std::{
     collections::{HashSet, VecDeque},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io,
-    os::unix::{ffi::OsStringExt, fs::MetadataExt},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::MetadataExt,
+    },
     path::{Component, Path, PathBuf},
 };
 
 const MAX_LINKS: usize = 40;
+const MAX_NAME_BYTES: usize = 256;
 
 type Identity = (u64, u64);
 
@@ -41,6 +45,10 @@ fn identity(found: &fs::Metadata) -> Identity {
 
 fn identity_of(path: &Path) -> Option<Identity> {
     fs::metadata(path).ok().map(|found| identity(&found))
+}
+
+pub(super) fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)
 }
 
 fn is_absent(error: &io::Error) -> bool {
@@ -168,6 +176,22 @@ impl Reach {
             .collect()
     }
 
+    /// Whether a name that does not exist begins with the name of something
+    /// an agent writes and then punctuation, as in a list of paths.
+    fn begins_inside(&self, folder: &Path, name: &OsStr) -> Result<bool, String> {
+        let bytes = name.as_bytes();
+        for end in 1..bytes.len().min(MAX_NAME_BYTES) {
+            if is_name_byte(bytes[end]) {
+                continue;
+            }
+            let first = folder.join(OsStr::from_bytes(&bytes[..end]));
+            if fs::symlink_metadata(&first).is_ok() && matches!(self.walk(&first)?, Walked::Inside) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Walks an absolute path one step at a time, following every link, and
     /// answers whether any step lies in what an agent writes.
     pub(super) fn walk(&self, path: &Path) -> Result<Walked, String> {
@@ -187,6 +211,9 @@ impl Reach {
             let found = match fs::symlink_metadata(&next) {
                 Ok(found) => found,
                 Err(error) if is_absent(&error) => {
+                    if self.begins_inside(&real, &part)? {
+                        return Ok(Walked::Inside);
+                    }
                     missing.push(part);
                     missing.extend(pending.drain(..));
                     break;

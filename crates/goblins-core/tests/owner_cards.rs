@@ -605,6 +605,36 @@ async fn what_an_agent_could_have_changed_is_never_run() {
     fs::create_dir(outer.join("inner")).unwrap();
     f.converse("inner-writer", &outer.join("inner"), "project_write");
 
+    let agent_home = root.join("state/agents/fixture/home/default");
+    fs::create_dir_all(&agent_home).unwrap();
+    fs::write(agent_home.join("Makefile"), recipe("agent-home")).unwrap();
+    let written = |name: &str| {
+        let folder = worktree.join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("Makefile"), recipe(name)).unwrap();
+        executable(&folder.join("job.sh"), &marking(name));
+        folder
+    };
+    let attached = written("attached");
+    let defined = written("two-equals");
+    let delimited = written("delimiter");
+    let linked_list = written("delimited-link");
+    let linked_folder = written("link-in-folder");
+    let process_folder = written("process-link");
+    fs::write(worktree.join("Makefile"), recipe("parent-component")).unwrap();
+    executable(&tools.join("defines"), "#!/bin/sh\nsh \"${1#--define=script=}\"\n");
+    executable(
+        &tools.join("mounts"),
+        "#!/bin/sh\nsh \"$(printf %s \"${1#--mount=}\" | cut -d, -f1)/job.sh\"\n",
+    );
+    linked(&text(&linked_folder), &f.project.join("build"));
+    linked(&text(&linked_list), &f.project.join("volume"));
+    let mut sleeping = std::process::Command::new("sleep")
+        .arg("60")
+        .current_dir(&process_folder)
+        .spawn()
+        .unwrap();
+
     let owned = |argv: &[&str]| argv.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>();
     let attack = |name, argv: &[&str], folder: &Path, refusal| Attack {
         name,
@@ -635,6 +665,47 @@ async fn what_an_agent_could_have_changed_is_never_run() {
         ),
         attack("second-writer", &["make"], &shared, "an agent can write"),
         attack("holds-written", &["make"], &outer, "an agent can write"),
+        attack(
+            "agent-home",
+            &["make", "-f", &text(&agent_home.join("Makefile"))],
+            &f.project,
+            "an agent can write",
+        ),
+        attack(
+            "attached",
+            &["make", &format!("-C{}", text(&attached))],
+            &f.project,
+            "an agent can write",
+        ),
+        attack(
+            "two-equals",
+            &[
+                &text(&tools.join("defines")),
+                &format!("--define=script={}", text(&defined.join("job.sh"))),
+            ],
+            &f.project,
+            "an agent can write",
+        ),
+        attack("parent-component", &["make", "-C../worktree"], &f.project, ".."),
+        attack("link-in-folder", &["make", "-Cbuild"], &f.project, "an agent can write"),
+        attack(
+            "delimiter",
+            &[&text(&tools.join("mounts")), &format!("--mount={},ro", text(&delimited))],
+            &f.project,
+            "an agent can write",
+        ),
+        attack(
+            "delimited-link",
+            &[&text(&tools.join("mounts")), "--mount=volume,ro"],
+            &f.project,
+            "an agent can write",
+        ),
+        attack(
+            "process-link",
+            &["make", &format!("-f/proc/{}/cwd/Makefile", sleeping.id())],
+            &f.project,
+            "/proc",
+        ),
     ];
 
     let mut wrong = Vec::new();
@@ -674,6 +745,9 @@ async fn what_an_agent_could_have_changed_is_never_run() {
             }
         }
     }
+
+    sleeping.kill().unwrap();
+    sleeping.wait().unwrap();
 
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -727,6 +801,52 @@ async fn a_folder_bound_from_inside_what_an_agent_writes_is_still_inside_it() {
             "{asked:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_argument_under_the_owners_home_is_read_from_there() {
+    const NAME: &str = "an_argument_under_the_owners_home_is_read_from_there";
+    if std::env::var_os("GOBLINS_AT_HOME").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("work")).unwrap();
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("GOBLINS_AT_HOME", "yes")
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stdout)
+        );
+        return;
+    }
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    f.converse("worker", &home.join("work"), "project_write");
+
+    let asked = f
+        .request(&cards, "ceo", &["true", "--output=~/work/out"], &f.project)
+        .await;
+
+    assert!(
+        matches!(&asked, Err(CardError::Invalid(said)) if said.contains("an agent can write")),
+        "{asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn dots_that_are_not_a_parent_folder_are_left_alone() {
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+
+    let asked = f
+        .request(&cards, "ceo", &["true", "./...", "main...next", "v1..v2"], &f.project)
+        .await;
+
+    assert!(asked.is_ok(), "{asked:?}");
 }
 
 #[tokio::test]
