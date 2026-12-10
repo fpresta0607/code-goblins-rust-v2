@@ -173,7 +173,15 @@ impl OwnerCards {
         Ok(self.shown(row))
     }
 
-    pub async fn press(&self, id: &str, digest: &str, client: &str) -> Result<RunCard, CardError> {
+    /// `sends_output` is the owner's choice that the asker reads the last
+    /// lines. A terminal's screen never goes back, so it is ignored there.
+    pub async fn press(
+        &self,
+        id: &str,
+        digest: &str,
+        client: &str,
+        sends_output: bool,
+    ) -> Result<RunCard, CardError> {
         if !is_digest(digest) || !is_client(client) {
             return Err(CardError::Invalid(
                 "a press carries the request's digest and the client's id".into(),
@@ -200,6 +208,7 @@ impl OwnerCards {
                             by: PRESSED_BY.into(),
                             client: press_client,
                             at_ms: now,
+                            sends_output: sends_output && !row.request.needs_typing,
                         };
                         let session = row.request.needs_typing.then_some(session_id);
                         tx.execute(

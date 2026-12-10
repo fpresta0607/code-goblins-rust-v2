@@ -6,6 +6,7 @@ import { TextButton } from "../text-button";
 import { TextField } from "../text-field";
 import { CardFoot } from "./card-foot";
 import { CardHeader } from "./card-header";
+import { CheckOption } from "./check-option";
 import { CardPager } from "./card-pager";
 import { FactList, type CardFact } from "./fact-list";
 
@@ -29,14 +30,16 @@ type CommandCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   note?: string;
   pager?: { position: number; total: number; onPositionChange: (position: number) => void };
   isBusy?: boolean;
-  onRun?: () => void;
+  canSendOutput?: boolean;
+  onRun?: (sendsOutput: boolean) => void;
   onDecline?: (note: string) => void;
   onDone?: () => void;
   onTerminal?: () => void;
 };
 
-export function CommandCard({ persona, asker, meta, program, argv, place, folder, why, changes, limit, status, lines, note, pager, isBusy = false, onRun, onDecline, onDone, onTerminal, "data-feature": feature }: CommandCardProps) {
+export function CommandCard({ persona, asker, meta, program, argv, place, folder, why, changes, limit, status, lines, note, pager, isBusy = false, canSendOutput = false, onRun, onDecline, onDone, onTerminal, "data-feature": feature }: CommandCardProps) {
   const [draft, setDraft] = useState("");
+  const [sendsOutput, setSendsOutput] = useState(false);
   const facts: CardFact[] = [
     {
       icon: "folder",
@@ -82,6 +85,7 @@ export function CommandCard({ persona, asker, meta, program, argv, place, folder
           <bdi>{note}</bdi>
         </p>
       )}
+      {onRun && canSendOutput && <CheckOption label="Send output" isChecked={sendsOutput} onToggle={() => setSendsOutput((current) => !current)} />}
       {onDecline && <TextField icon="comment" label="Note" value={draft} onChange={setDraft} />}
       <CardFoot>
         {pager && <CardPager index={pager.position} total={pager.total} onChange={pager.onPositionChange} />}
@@ -93,7 +97,7 @@ export function CommandCard({ persona, asker, meta, program, argv, place, folder
         )}
         <span className="flex-1" />
         {onRun && (
-          <Keycap icon="play" disabled={isBusy} onClick={onRun}>
+          <Keycap icon="play" disabled={isBusy} onClick={() => onRun(sendsOutput)}>
             Run
           </Keycap>
         )}

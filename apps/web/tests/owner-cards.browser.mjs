@@ -148,6 +148,10 @@ try {
   await card.getByRole("button", { name: "Previous card", exact: true }).click();
   assert.deepEqual(await tokens(), ["npm", "run", "build"]);
 
+  const sendOutput = card.getByRole("checkbox", { name: "Send output", exact: true });
+  await expect(sendOutput).not.toBeChecked();
+  await sendOutput.click();
+  await expect(sendOutput).toBeChecked();
   await cardButton("Run").focus();
   await page.keyboard.press("Enter");
   await expect(card).toContainText("Running");
@@ -156,6 +160,7 @@ try {
   assert.equal(press.path, "/v2/cards/run-build/run");
   assert.equal(press.body.digest, cardsOf()[0].digest);
   assert.match(press.body.client, /^window-[0-9a-f-]{36}$/);
+  assert.equal(press.body.send_output, true);
   await expect(page).toHaveTitle("(1) Goblins");
   await expect(cardButton("Run")).toHaveCount(0);
   await review("run-card-running", card);
@@ -169,6 +174,7 @@ try {
 
   await card.waitFor();
   assert.deepEqual(await tokens(), ["gh", "auth", "login", MARKUP]);
+  await expect(sendOutput).toHaveCount(0);
   await cardButton("Run").click();
   await terminals.first().waitFor();
   await expect(card).toContainText("Running in a terminal");

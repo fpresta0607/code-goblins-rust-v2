@@ -19,8 +19,8 @@ export function RunDecisionCard({ decision, pager }: RunDecisionCardProps) {
   const isBusy = decisions.busyId !== null;
   const openTerminal = (sessionId: string) => tiles.open({ kind: "terminal", sessionId });
   const isOver = card.state === "declined" || card.state === "uncertain" || (card.state === "ended" && !isCleanEnd(card));
-  const run = async () => {
-    const pressed = await decisions.runCommand(decision.id, card);
+  const run = async (sendsOutput: boolean) => {
+    const pressed = await decisions.runCommand(decision.id, card, sendsOutput);
     if (pressed?.kind === "run" && pressed.session_id && pressed.state !== "ended") openTerminal(pressed.session_id);
   };
   return (
@@ -41,7 +41,8 @@ export function RunDecisionCard({ decision, pager }: RunDecisionCardProps) {
       note={card.note}
       pager={pager.total > 1 ? pager : undefined}
       isBusy={isBusy}
-      onRun={card.state === "waiting" ? () => void run() : undefined}
+      canSendOutput={!card.needs_typing}
+      onRun={card.state === "waiting" ? (sendsOutput) => void run(sendsOutput) : undefined}
       onDecline={card.state === "waiting" ? (note) => void decisions.declineRun(decision.id, card, note) : undefined}
       onDone={isOver ? () => void decisions.putRunAway(decision.id, card) : undefined}
       onTerminal={sessionId && (card.state === "running" || card.state === "starting" || isOver) ? () => openTerminal(sessionId) : undefined}

@@ -59,6 +59,13 @@ for (const [name, card] of REFUSED) {
   });
 }
 
+test("a pressed card says whether the owner sends its output to the asker", () => {
+  const pressed = run({ state: "running", pressed: { by: "owner", client: "window-a", at_ms: 2, sends_output: true } });
+
+  assert.deepEqual(readCards({ cards: [pressed] }), [pressed]);
+  assert.throws(() => readCards({ cards: [run({ state: "running", pressed: { by: "owner", client: "window-a", at_ms: 2 } })] }), /does not understand/);
+});
+
 test("a reply with two cards of the same id or an unknown field is refused", () => {
   assert.throws(() => readCards({ cards: [RUN, RUN] }), /does not understand/);
   assert.throws(() => readCards({ cards: [], next: 1 }), /does not understand/);

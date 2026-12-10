@@ -213,13 +213,13 @@ function answerOwnerCards(model, method, parts, body) {
   if (index < 0) return { status: 404, error: "card does not exist" };
   const card = model.cards[index];
   const keys = Object.keys(body).sort();
-  const expected = { run: ["client", "digest"], decline: ["digest", "note"], done: ["digest"] }[action];
+  const expected = { run: ["client", "digest", "send_output"], decline: ["digest", "note"], done: ["digest"] }[action];
   if (!expected) return { status: 404, error: "no such card route" };
   assert.deepEqual(keys, expected);
   if (body.digest !== card.digest) return { status: 409, error: "the request pressed is not the request shown" };
   if (action === "run") {
     model.presses.push({ id: card.id, client: body.client });
-    if (card.state === "waiting") model.cards[index] = model.afterRun({ ...card, pressed: { by: "owner", client: body.client, at_ms: Date.now() } });
+    if (card.state === "waiting") model.cards[index] = model.afterRun({ ...card, pressed: { by: "owner", client: body.client, at_ms: Date.now(), sends_output: body.send_output } });
     return { value: { card: model.cards[index] } };
   }
   if (action === "decline") {

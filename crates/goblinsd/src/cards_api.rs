@@ -30,6 +30,8 @@ fn body<T: DeserializeOwned>(bytes: &Bytes) -> ApiResult<T> {
 struct Press {
     digest: String,
     client: String,
+    #[serde(default)]
+    send_output: bool,
 }
 
 #[derive(Deserialize)]
@@ -82,7 +84,11 @@ async fn run(
 ) -> ApiResult<Json<Value>> {
     let press: Press = body(&bytes)?;
     c.app.away.owners_step("Running a command").await?;
-    let card = c.app.cards.press(&id, &press.digest, &press.client).await?;
+    let card = c
+        .app
+        .cards
+        .press(&id, &press.digest, &press.client, press.send_output)
+        .await?;
     Ok(Json(json!({ "card": Card::Run(Box::new(card)) })))
 }
 

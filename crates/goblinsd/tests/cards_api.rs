@@ -291,7 +291,7 @@ async fn a_goblin_asks_and_the_owner_runs_that_exact_request_once() {
         .call(
             "POST",
             &format!("/v2/cards/{id}/run"),
-            Some(json!({"digest":digest,"client":"window-a"})),
+            Some(json!({"digest":digest,"client":"window-a","send_output":true})),
         )
         .await;
     let (second, again) = f
@@ -479,12 +479,9 @@ async fn a_declined_request_never_runs_and_keeps_the_owners_note() {
 #[tokio::test]
 async fn a_command_that_needs_typing_opens_a_terminal_and_keeps_how_it_ended() {
     let f = Fixture::new().await;
-    f.ask(
-        &f.scope("goblin-chat", false),
-        f.request("sign-in", &["/bin/sh", "-c", "read name"], true),
-    )
-    .await
-    .unwrap();
+    let scope = f.scope("goblin-chat", false);
+    let request = f.request("sign-in", &["/bin/sh", "-c", "read name"], true);
+    f.ask(&scope, request.clone()).await.unwrap();
     let card = f.only_card().await;
     let id = card["id"].as_str().unwrap().to_owned();
     let digest = card["digest"].as_str().unwrap().to_owned();
@@ -494,7 +491,7 @@ async fn a_command_that_needs_typing_opens_a_terminal_and_keeps_how_it_ended() {
         .call(
             "POST",
             &format!("/v2/cards/{id}/run"),
-            Some(json!({"digest":digest,"client":"window-a"})),
+            Some(json!({"digest":digest,"client":"window-a","send_output":true})),
         )
         .await;
     let session_id = pressed["card"]["session_id"].as_str().unwrap().to_owned();
@@ -503,8 +500,14 @@ async fn a_command_that_needs_typing_opens_a_terminal_and_keeps_how_it_ended() {
     let terminal = f.runtime()["terminals"][0].clone();
     f.finish_terminals(3).await;
     let ended = f.only_card().await;
+    let answered = f.ask(&scope, request).await.unwrap();
 
     assert_eq!(status, StatusCode::OK, "{pressed}");
+    assert_eq!(
+        answered["lines"],
+        json!([]),
+        "a terminal screen never goes back"
+    );
     assert_eq!(running["state"], "running");
     assert_eq!(running["session_id"], session_id);
     assert_eq!(

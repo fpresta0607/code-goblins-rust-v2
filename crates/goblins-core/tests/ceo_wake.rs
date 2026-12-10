@@ -1472,7 +1472,7 @@ async fn a_command_the_ceo_asked_for_wakes_it_once_with_how_it_ended() {
         .await;
     let card = cards.list().await.unwrap().remove(0);
     cards
-        .press(&card.id, &card.digest, "window-a")
+        .press(&card.id, &card.digest, "window-a", true)
         .await
         .unwrap();
     cards.finished(&card.id).await;

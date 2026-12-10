@@ -72,7 +72,7 @@ const runCardSchema = z
     session_id: id.optional(),
     end: endSchema.optional(),
     note: shown(MAX_NOTE_BYTES).optional(),
-    pressed: z.object({ by: z.literal("owner"), client: id, at_ms: time }).strict().optional(),
+    pressed: z.object({ by: z.literal("owner"), client: id, at_ms: time, sends_output: z.boolean() }).strict().optional(),
     created_at_ms: time,
     updated_at_ms: time,
   })
@@ -160,7 +160,8 @@ export function createOwnerCardsClient(token: string) {
   const request = createRequester(token);
   return {
     cards: async (signal?: AbortSignal) => readCards(await request("/cards", undefined, signal)),
-    run: async (card: RunCard, client: string) => readRunCard(await request(`/cards/${segment(card.id)}/run`, { digest: card.digest, client }), card.id),
+    run: async (card: RunCard, client: string, sendsOutput: boolean) =>
+      readRunCard(await request(`/cards/${segment(card.id)}/run`, { digest: card.digest, client, send_output: sendsOutput }), card.id),
     decline: async (card: RunCard, note: string) => readRunCard(await request(`/cards/${segment(card.id)}/decline`, { digest: card.digest, note: note.trim() }), card.id),
     done: async (card: RunCard) => {
       await request(`/cards/${segment(card.id)}/done`, { digest: card.digest });

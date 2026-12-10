@@ -122,7 +122,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
           decisionModel.invalidate();
         }
       }),
-    runCommand: (id: string, card: RunCard) => answer(id, () => ownerCards.run(card, clientId)),
+    runCommand: (id: string, card: RunCard, sendsOutput: boolean) => answer(id, () => ownerCards.run(card, clientId, sendsOutput)),
     declineRun: (id: string, card: RunCard, note: string) => answer(id, () => ownerCards.decline(card, note)),
     putRunAway: (id: string, card: RunCard) => answer(id, async () => (await ownerCards.done(card), true)),
     approvePlan: (id: string, proposal: PortfolioProposalSummary) => answer(id, () => api.approveProposal(proposal.id)),

@@ -167,7 +167,7 @@ impl Fixture {
     async fn run(&self, limits: RunLimits, script: &str) -> goblins_core::owner_cards::RunCard {
         let cards = self.cards(limits).await;
         let (id, digest) = self.ask(&cards, "check", script).await;
-        cards.press(&id, &digest, "window-a").await.unwrap();
+        cards.press(&id, &digest, "window-a", false).await.unwrap();
         cards.finished(&id).await;
         cards.card(&id).await.unwrap()
     }
@@ -236,7 +236,10 @@ async fn its_last_lines_are_cleaned_and_clipped() {
         ),
     ] {
         let (card_id, digest) = f.ask(&cards, id, &script).await;
-        cards.press(&card_id, &digest, "window-a").await.unwrap();
+        cards
+            .press(&card_id, &digest, "window-a", false)
+            .await
+            .unwrap();
         cards.finished(&card_id).await;
         ended.push(cards.card(&card_id).await.unwrap());
     }
@@ -274,11 +277,14 @@ async fn a_restart_while_a_command_runs_leaves_it_uncertain_and_it_never_runs_ag
             "echo ran >> ran.txt; cat release > /dev/null",
         )
         .await;
-    first.press(&id, &digest, "window-a").await.unwrap();
+    first.press(&id, &digest, "window-a", false).await.unwrap();
 
     let restarted = f.cards(limits(60, 4096)).await;
     let after = restarted.card(&id).await.unwrap();
-    let pressed_again = restarted.press(&id, &digest, "window-b").await.unwrap();
+    let pressed_again = restarted
+        .press(&id, &digest, "window-b", false)
+        .await
+        .unwrap();
     fs::write(&release, b"go").unwrap();
     first.finished(&id).await;
     let later = restarted.card(&id).await.unwrap();
@@ -363,4 +369,25 @@ async fn the_card_shows_the_program_that_runs_and_refuses_one_an_agent_can_write
         Path::new("/bin/sh").canonicalize().unwrap()
     );
     assert_eq!(card.argv, ["sh", "-c", "echo ran"]);
+}
+
+#[tokio::test]
+async fn a_runs_output_stays_on_the_card_unless_the_owner_sends_it() {
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+    let argv = ["sh", "-c", "echo private words"];
+    f.request(&cards, "ceo", &argv, &f.project).await.unwrap();
+    let card = cards.list().await.unwrap().remove(0);
+
+    cards
+        .press(&card.id, &card.digest, "window-a", false)
+        .await
+        .unwrap();
+    cards.finished(&card.id).await;
+    let reply = f.request(&cards, "ceo", &argv, &f.project).await.unwrap();
+    let kept = cards.card(&card.id).await.unwrap();
+
+    assert_eq!(reply.end, Some(RunEnd::Exited { code: 0 }));
+    assert_eq!(reply.lines, Vec::<String>::new());
+    assert_eq!(kept.lines, vec!["private words".to_owned()]);
 }
