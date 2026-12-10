@@ -218,6 +218,11 @@ function answerOwnerCards(model, method, parts, body) {
   if (method !== "POST" || parts.length !== 5) return { status: 404, error: "no such card route" };
   if (index < 0) return { status: 404, error: "card does not exist" };
   const card = model.cards[index];
+  if (action === "decline" && card.kind === "key") {
+    assert.deepEqual(body, {});
+    model.cards.splice(index, 1);
+    return { value: { declined: true } };
+  }
   if (action === "answer") {
     model.answers.push({ id: card.id, ...body });
     model.cards.splice(index, 1);

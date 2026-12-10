@@ -381,6 +381,10 @@ try {
   assert.equal((await keyPage.content()).includes(typed), false);
   assert.equal(await keyPage.evaluate((value) => JSON.stringify({ ...localStorage }).includes(value) || JSON.stringify({ ...sessionStorage }).includes(value), typed), false);
   assert.equal(consoleText.some((text) => text.includes(typed)), false);
+  keyed.ownerCards.cards.push(keyCard("key-later", { kind: "provider_key", provider: "openrouter", provider_name: "OpenRouter" }));
+  await keyPage.locator('[data-feature="key-card"]').getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(keyPage.locator('[data-feature="key-card"]')).toHaveCount(0);
+  assert.deepEqual(keyed.requests.filter((request) => request.path === "/v2/cards/key-later/decline").map((request) => request.body), [{}]);
   await keyPage.close();
   shownPage = page;
 

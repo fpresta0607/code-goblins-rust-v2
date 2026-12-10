@@ -832,6 +832,64 @@ async fn the_owner_declines_a_run_that_waits_or_was_withdrawn() {
 }
 
 #[tokio::test]
+async fn the_owner_declines_a_key_card_and_the_asker_hears_it() {
+    let f = Fixture::new().await;
+    let scope = f.scope("goblin-chat", false);
+    let arguments = json!({"id":"hero","provider":"openrouter","why":"Make an image"});
+    let ask = async || {
+        f.application.bridge.prepare(scope.clone()).await.unwrap();
+        let call = AgentToolCall {
+            name: "goblins_ask_for_key".into(),
+            arguments: arguments.as_object().unwrap().clone(),
+        };
+        f.application.bridge.call(&scope, call).await.unwrap()
+    };
+    ask().await;
+    let card = f.only_card().await;
+    let path = format!("/v2/cards/{}/decline", card["id"].as_str().unwrap());
+
+    let (status, declined) = f.call("POST", &path, Some(json!({}))).await;
+    let (again, _) = f.call("POST", &path, Some(json!({}))).await;
+    let (unknown, _) = f
+        .call("POST", "/v2/cards/key-unknown/decline", Some(json!({})))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{declined}");
+    assert_eq!(again, StatusCode::OK);
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+    assert_eq!(f.cards().await, Vec::<Value>::new());
+    assert_eq!(ask().await["state"], "declined");
+    assert!(f.cards().await.is_empty());
+}
+
+#[tokio::test]
+async fn one_conversation_holds_only_a_few_of_the_key_cards() {
+    let f = Fixture::new().await;
+    let scope = f.scope("goblin-chat", false);
+    f.application.bridge.prepare(scope.clone()).await.unwrap();
+    let ask = async |id: &str| {
+        let arguments = json!({"id":id,"provider":"openrouter","why":"Make an image"});
+        let call = AgentToolCall {
+            name: "goblins_ask_for_key".into(),
+            arguments: arguments.as_object().unwrap().clone(),
+        };
+        f.application.bridge.call(&scope, call).await
+    };
+    for id in ["one", "two", "three"] {
+        ask(id).await.unwrap();
+    }
+
+    let refused = ask("four").await;
+    let card = f.cards().await.remove(0);
+    let path = format!("/v2/cards/{}/decline", card["id"].as_str().unwrap());
+    f.call("POST", &path, Some(json!({}))).await;
+    let after_a_decline = ask("four").await;
+
+    assert!(refused.unwrap_err().to_string().contains("already wait"));
+    assert!(after_a_decline.is_ok(), "{after_a_decline:?}");
+}
+
+#[tokio::test]
 async fn the_list_stays_within_what_the_app_reads_however_many_conversations_ask() {
     let f = Fixture::new().await;
     let worktree = f.root.path().join("worktree");
@@ -871,7 +929,7 @@ async fn the_list_stays_within_what_the_app_reads_however_many_conversations_ask
     decline_all().await;
     ask_eight(&chats[9]).await;
     let mut keys = 0;
-    for scope in &chats[9..] {
+    for scope in &chats {
         f.application.bridge.prepare(scope.clone()).await.unwrap();
         for number in 0..8 {
             let arguments =

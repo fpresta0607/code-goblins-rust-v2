@@ -59,6 +59,7 @@ pub(crate) const SCHEMA: Schema = Schema {
             created_at_ms INTEGER NOT NULL,
             UNIQUE(chat_id,request_id));",
         "ALTER TABLE owner_run_requests_v1 ADD COLUMN delivered_at_ms INTEGER;",
+        "ALTER TABLE owner_key_requests_v1 ADD COLUMN declined_at_ms INTEGER;",
     ],
 };
 

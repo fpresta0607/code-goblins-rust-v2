@@ -221,6 +221,9 @@ export function createOwnerCardsClient(token: string) {
     run: async (card: RunCard, client: string, sendsOutput: boolean) =>
       readRunCard(await request(`/cards/${segment(card.id)}/run`, { digest: card.digest, client, send_output: sendsOutput }), card.id),
     decline: async (card: RunCard, note: string) => readRunCard(await request(`/cards/${segment(card.id)}/decline`, { digest: card.digest, note: note.trim() }), card.id),
+    declineKey: async (card: KeyCard) => {
+      await request(`/cards/${segment(card.id)}/decline`, {});
+    },
     answer: async (card: ElicitationCard, given: ElicitationAnswer) => {
       await request(`/cards/${segment(card.id)}/answer`, given);
     },

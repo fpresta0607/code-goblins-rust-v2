@@ -9,6 +9,7 @@ import { FactList } from "../ui/cards/fact-list";
 import { DialogueFrame } from "../ui/dialogue-frame";
 import { Goblin } from "../ui/goblin";
 import { SecretField } from "../ui/secret-field";
+import { TextButton } from "../ui/text-button";
 import { errorMessage } from "../use-polled";
 import { projectTitle, speakerOf, summarizeDecision } from "./decision-copy";
 import type { DecisionPager } from "./decision-pager";
@@ -61,11 +62,13 @@ export function KeyDecisionCard({ decision, pager }: KeyDecisionCardProps) {
       </div>
       {isSaved ? <StatusLine text="Saved" /> : <SecretField key={field} label="Key" shouldFocus={false} isBusy={isSaving} onSubmit={(secret) => void save(secret)} onCancel={() => setField((current) => current + 1)} />}
       {failure && <StatusLine tone="danger" text={failure} />}
-      {pager.total > 1 && (
-        <CardFoot>
-          <CardPager index={pager.position} total={pager.total} onChange={pager.onPositionChange} />
-        </CardFoot>
-      )}
+      <CardFoot>
+        {pager.total > 1 && <CardPager index={pager.position} total={pager.total} onChange={pager.onPositionChange} />}
+        <span className="flex-1" />
+        <TextButton disabled={isSaving || decisions.busyId !== null} onClick={() => void decisions.declineKey(decision.id, card)}>
+          Decline
+        </TextButton>
+      </CardFoot>
     </DialogueFrame>
   );
 }

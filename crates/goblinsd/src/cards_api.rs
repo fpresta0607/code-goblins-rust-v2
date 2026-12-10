@@ -42,6 +42,7 @@ struct Press {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decline {
+    #[serde(default)]
     digest: String,
     #[serde(default)]
     note: String,
@@ -137,6 +138,10 @@ async fn decline(
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
     let decline: Decline = body(&bytes)?;
+    if id.starts_with("key-") {
+        c.app.cards.keys().decline(&id).await?;
+        return Ok(Json(json!({ "declined": true })));
+    }
     let card = c
         .app
         .cards

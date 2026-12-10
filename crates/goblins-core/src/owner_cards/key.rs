@@ -18,7 +18,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-const MAX_OPEN_PER_CHAT: i64 = 8;
+const MAX_OPEN_PER_CHAT: i64 = 3;
 const MAX_OPEN: i64 = 16;
 
 #[derive(Deserialize)]
@@ -91,6 +91,7 @@ pub struct KeyCard {
 pub enum KeyState {
     Waiting,
     Saved,
+    Declined,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -213,19 +214,19 @@ impl KeyRequests {
         let stored_need = serde_json::to_string(&need)?;
         let why = ask.why;
         let reply_id = request_id.clone();
-        let saved = self
+        let state = self
             .store
             .call(move |db, clock| {
                 let tx = db.transaction()?;
-                let existing: Option<(String, String, String, String, Option<i64>)> = tx
+                let existing: Option<(String, String, String, String, Option<i64>, Option<i64>)> = tx
                     .query_row(
-                        "SELECT asker,need,why,project_id,saved_at_ms FROM owner_key_requests_v1 WHERE id=?1",
+                        "SELECT asker,need,why,project_id,saved_at_ms,declined_at_ms FROM owner_key_requests_v1 WHERE id=?1",
                         [&id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
                     )
                     .optional()?;
-                let saved = match existing {
-                    Some((asker, need, stored_why, project, saved_at_ms)) => {
+                let state = match existing {
+                    Some((asker, need, stored_why, project, saved_at_ms, declined_at_ms)) => {
                         if asker != stored_asker
                             || need != stored_need
                             || stored_why != why
@@ -235,11 +236,15 @@ impl KeyRequests {
                                 "this request id already names a different request".into(),
                             ));
                         }
-                        saved_at_ms.is_some()
+                        match (saved_at_ms, declined_at_ms) {
+                            (Some(_), _) => KeyState::Saved,
+                            (None, Some(_)) => KeyState::Declined,
+                            (None, None) => KeyState::Waiting,
+                        }
                     }
                     None => {
                         let open: i64 = tx.query_row(
-                            "SELECT COUNT(*) FROM owner_key_requests_v1 WHERE chat_id=?1 AND saved_at_ms IS NULL",
+                            "SELECT COUNT(*) FROM owner_key_requests_v1 WHERE chat_id=?1 AND saved_at_ms IS NULL AND declined_at_ms IS NULL",
                             [&chat_id],
                             |row| row.get(0),
                         )?;
@@ -249,7 +254,7 @@ impl KeyRequests {
                             )));
                         }
                         let every_open: i64 = tx.query_row(
-                            "SELECT COUNT(*) FROM owner_key_requests_v1 WHERE saved_at_ms IS NULL",
+                            "SELECT COUNT(*) FROM owner_key_requests_v1 WHERE saved_at_ms IS NULL AND declined_at_ms IS NULL",
                             [],
                             |row| row.get(0),
                         )?;
@@ -263,11 +268,11 @@ impl KeyRequests {
                              VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
                             params![id, chat_id, request_id, stored_asker, stored_need, why, project_id, clock.now_ms()],
                         )?;
-                        false
+                        KeyState::Waiting
                     }
                 };
                 tx.commit()?;
-                Ok(saved)
+                Ok(state)
             })
             .await
             .map_err(|error| match error {
@@ -276,12 +281,25 @@ impl KeyRequests {
             })?;
         Ok(KeyReply {
             id: reply_id,
-            state: if saved {
-                KeyState::Saved
-            } else {
-                KeyState::Waiting
-            },
+            state,
         })
+    }
+
+    pub async fn decline(&self, id: &str) -> Result<(), CardError> {
+        let key = id.to_owned();
+        let found = self
+            .store
+            .call(move |db, clock| {
+                Ok(db.execute(
+                    "UPDATE owner_key_requests_v1 SET declined_at_ms=COALESCE(declined_at_ms,?2) WHERE id=?1",
+                    params![key, clock.now_ms()],
+                )?)
+            })
+            .await?;
+        if found == 0 {
+            return Err(CardError::NotFound(id.into()));
+        }
+        Ok(())
     }
 
     async fn open(&self) -> Result<Vec<OpenKey>, CardError> {
@@ -291,7 +309,7 @@ impl KeyRequests {
                 Ok(db
                     .prepare(
                         "SELECT id,project_id,asker,need,why,created_at_ms FROM owner_key_requests_v1
-                         WHERE saved_at_ms IS NULL ORDER BY created_at_ms,id",
+                         WHERE saved_at_ms IS NULL AND declined_at_ms IS NULL ORDER BY created_at_ms,id",
                     )?
                     .query_map([], |row| {
                         Ok((
