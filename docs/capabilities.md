@@ -59,6 +59,7 @@ This describes the implemented standalone workspace, not every possible feature 
   The capability is advertised only while signing in, so an agent asks nothing during a turn, and a terminal method still takes its code in its own login terminal.
   A sign-in that stops being accepted marks the account signed out and raises the same card with the cause `expired` and the reason the agent gave, cleaned of hidden and direction characters and clipped to one line.
   Cancelling a task closes the cards still waiting from its conversations.
+  A paired phone lists cards, declines them and puts them away, and neither runs a command nor answers an agent.
 - Key cards: the CEO or a goblin asks through the bridge tool `goblins_ask_for_key` for a provider key from the provider catalog or a project secret by its variable name, with why; a goblin asks only for its own project.
   A well-known credential name, listed in `crates/goblins-core/catalog/credential-names.json` for cloud, Git host, package registry, SSH and similar variables, is refused.
   A project secret is saved for the asking conversation's agent together with every agent that already receives that variable, stays for every agent when it was, and the card says which saved value it replaces; a conversation that runs no installed agent cannot ask for one.

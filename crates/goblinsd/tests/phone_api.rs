@@ -957,6 +957,12 @@ async fn every_owner_route_is_classified_for_the_phone() {
         goblinsd::phone::reach("GET", "/v2/not-a-route"),
         Reach::Denied
     );
+    for outside_the_sandbox in ["/v2/cards/{id}/run", "/v2/cards/{id}/answer"] {
+        assert_eq!(
+            goblinsd::phone::reach("POST", outside_the_sandbox),
+            Reach::Denied
+        );
+    }
 }
 
 #[tokio::test]
