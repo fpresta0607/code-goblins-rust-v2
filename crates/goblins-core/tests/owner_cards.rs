@@ -88,7 +88,6 @@ impl Fixture {
         fixture
     }
 
-    /// Records the folder and sandbox mode a conversation launches with.
     fn converse(&self, chat_id: &str, cwd: &Path, mode: &str) {
         let stored = serde_json::json!({"spec":{"executable":"/usr/bin/true","cwd":cwd,"options":{"sandbox":{"mode":mode}}}});
         Connection::open(self.root.path().join("state/state.sqlite3"))

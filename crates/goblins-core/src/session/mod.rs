@@ -163,8 +163,6 @@ impl SessionService {
         self.begin(request, environment, None).await
     }
 
-    /// Cancels a launch that has not happened, and says whether the session
-    /// now never will. One already launched is left as it is.
     pub(crate) async fn withdraw(&self, id: &str, operation_id: &str) -> Result<bool> {
         let _guard = self.operations.lock().await;
         let value = match store::get(&self.store, id).await {

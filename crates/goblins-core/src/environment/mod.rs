@@ -165,7 +165,6 @@ impl EnvironmentService {
     }
 }
 
-/// The installed agent whose folder under `agents_directory` holds the program.
 pub(crate) fn agent_in(agents_directory: &Path, executable: &Path) -> Option<String> {
     let agent = executable
         .strip_prefix(agents_directory)

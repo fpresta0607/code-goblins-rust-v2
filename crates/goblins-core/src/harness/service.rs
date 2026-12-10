@@ -56,7 +56,6 @@ CREATE TABLE harness_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
     ],
 };
 
-/// What a conversation launches with, as the engine recorded it.
 pub(crate) struct ChatLaunch {
     pub executable: PathBuf,
     pub cwd: PathBuf,

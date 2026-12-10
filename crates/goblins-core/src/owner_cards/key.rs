@@ -19,11 +19,8 @@ use std::{
 };
 
 const MAX_OPEN_PER_CHAT: i64 = 8;
-/// Open key requests across every conversation.
 const MAX_OPEN: i64 = 16;
 
-/// Names whose value opens an account or a machine: a goblin never names the
-/// slot for one, and the owner adds it in Settings if a goblin should have it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CredentialNames {
@@ -74,8 +71,6 @@ pub enum KeyNeedView {
     },
     ProjectSecret {
         variable: String,
-        /// Who the value is saved for: the asker's agent, and any the
-        /// variable already reached.
         agent_ids: Vec<String>,
     },
 }
@@ -86,7 +81,6 @@ pub struct KeyCard {
     pub project_id: String,
     pub asked_by: Asker,
     pub need: KeyNeedView,
-    /// Who gets the value once it is saved, as the engine delivers it.
     pub receives: String,
     pub why: String,
     pub created_at_ms: i64,
@@ -326,8 +320,6 @@ impl KeyRequests {
             .collect()
     }
 
-    /// The project's variable of that name, which is delivered over the one
-    /// every project shares.
     async fn stored(
         environment: &EnvironmentService,
         project_id: &str,

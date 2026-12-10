@@ -1,8 +1,3 @@
-//! An agent's request for input while it signs in, as ACP's elicitation
-//! defines it: one field the owner fills, or an address the owner opens. What
-//! the owner types goes back on that agent's own connection and nowhere else:
-//! it is held in memory only, and scrubbed from whatever the agent says after.
-
 use super::{failure::plain, sign_in::https_link};
 use crate::{
     secrets::{Scrubber, SecretValue},
@@ -23,7 +18,6 @@ use std::{
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-/// The most requests one sign-in may have waiting for the owner.
 const MAX_WAITING: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -39,7 +33,6 @@ pub struct ElicitationCard {
     pub agent_id: String,
     pub agent_name: String,
     pub account: String,
-    /// The agent's own words.
     pub message: String,
     pub ask: ElicitationAsk,
     pub created_at_ms: i64,
@@ -71,8 +64,6 @@ impl Elicitations {
             .collect()
     }
 
-    /// Hands the owner's answer to the agent that asked. False when no request
-    /// of that id waits or the answer does not fit what it asked for.
     pub(super) fn answer(&self, id: &str, answer: ElicitationAnswer) -> bool {
         let mut waiting = locked(&self.0);
         let fits = waiting.get(id).is_some_and(|waiting| match &answer {
@@ -87,7 +78,6 @@ impl Elicitations {
     }
 }
 
-/// One sign-in's way to the owner. Its requests leave the list with it.
 pub(super) struct Asking {
     elicitations: Arc<Elicitations>,
     agent_id: String,
@@ -105,7 +95,6 @@ fn words(text: &str) -> String {
     plain(&visible(text))
 }
 
-/// What the request asks for, with the name the answer goes under.
 fn wanted(mode: ElicitationMode) -> Result<(ElicitationAsk, Option<String>), Error> {
     match mode {
         ElicitationMode::Form(form) => {
@@ -156,7 +145,6 @@ impl Asking {
         })
     }
 
-    /// Waits for the owner, and answers as the protocol defines.
     pub(super) async fn ask(
         &self,
         request: CreateElicitationRequest,

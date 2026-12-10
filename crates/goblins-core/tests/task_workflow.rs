@@ -4205,8 +4205,6 @@ async fn a_task_whose_agent_has_every_account_held_waits_and_names_each_until_wh
     assert!(fixture.chats.status(chat).await.unwrap().turns.is_empty());
 }
 
-/// An implement stage whose goblin asked for a run: the stage's turn has
-/// ended, the owner has run the command and the goblin is hearing of it.
 async fn resumed_stage(fixture: &Fixture) -> (TaskRecord, String, TurnRecord, String) {
     fixture.start().await;
     fixture

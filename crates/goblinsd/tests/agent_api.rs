@@ -885,7 +885,6 @@ fn files_holding(folder: &Path, text: &str) -> Vec<PathBuf> {
 }
 
 impl Fixture {
-    /// One press of Sign in, answering the card the agent's request raises.
     async fn sign_in_answering(&self, operation: &str, answer: Value) -> (Value, Value) {
         let press = self.sign_in(json!({"operation_id": operation, "method_id": "login"}));
         tokio::pin!(press);

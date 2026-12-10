@@ -1090,7 +1090,6 @@ impl AgentService {
             .ok_or_else(|| AgentError::NotFound(agent_id.into()))
     }
 
-    /// What agents signing in now wait for the owner to give them.
     pub fn elicitation_cards(&self) -> Vec<ElicitationCard> {
         self.elicitations.cards()
     }

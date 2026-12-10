@@ -150,7 +150,6 @@ impl Fixture {
         fixture
     }
 
-    /// Records the folder a conversation's agent works in and may write.
     fn converse(&self, chat_id: &str, cwd: &Path) {
         let stored = json!({"spec":{"executable":"/usr/bin/true","cwd":cwd,"options":{"sandbox":{"mode":"project_write"}}}});
         Connection::open(self.root.path().join("state/state.sqlite3"))

@@ -1019,7 +1019,6 @@ impl Fixture {
         reply
     }
 
-    /// Records the program a conversation runs, which says whose agent it is.
     fn converse(&self, chat_id: &str, executable: &Path) {
         let stored = json!({"spec":{"executable":executable,"cwd":self.root.path(),"options":{"sandbox":{"mode":"project_readonly"}}}});
         rusqlite::Connection::open(self.root.path().join("state/state.sqlite3"))

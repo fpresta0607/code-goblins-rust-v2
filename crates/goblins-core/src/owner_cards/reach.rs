@@ -1,6 +1,3 @@
-//! What agents can write on this machine, as the sandbox mounts it, so that a
-//! card never runs something an agent can change after the owner read it.
-
 use super::{CardError, run::MAX_FOLDER_BYTES, text::token};
 use crate::{
     controller::{executable_path, is_executable},
@@ -14,7 +11,6 @@ pub(super) struct Reach {
     agent_folders: Vec<PathBuf>,
 }
 
-/// The path as the system would reach it: links resolved as far as it exists.
 fn settled(path: &Path) -> PathBuf {
     let resolved = path.ancestors().find_map(|ancestor| {
         let rest = path.strip_prefix(ancestor).ok()?;
@@ -113,8 +109,6 @@ impl Reach {
         Ok(folder)
     }
 
-    /// The engine's search path without the entries that would let a file an
-    /// agent wrote answer to a program's name.
     pub(super) fn search_path(&self) -> Vec<PathBuf> {
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .filter(|directory| directory.is_absolute() && !self.agents_write(&settled(directory)))

@@ -2413,9 +2413,6 @@ impl TaskService {
         Ok(states)
     }
 
-    /// Has a stage's conversation hear how the commands it asked for ended,
-    /// one turn each, before the stage is over. `None` while the owner has not
-    /// settled one; otherwise the conversation's latest turn.
     async fn hear_runs(
         &self,
         chat_id: &str,
@@ -2452,8 +2449,6 @@ impl TaskService {
             .await?)
     }
 
-    /// Cancels the result turns a conversation still runs and says where each
-    /// of them is.
     async fn stop_result_turns(
         &self,
         chat: &ChatRecord,
@@ -2864,8 +2859,6 @@ fn follow_up_prompt(task: &StoredTask, instruction: &str) -> Result<String> {
     Ok(text)
 }
 
-/// A task's conversations take the turns the task started and the results of
-/// the commands their goblins asked for.
 fn owns_every_turn(task: &StoredTask, chat: &ChatRecord, results: &[String]) -> bool {
     chat.turns.iter().all(|existing| {
         results.contains(&existing.id) || task.actions.iter().any(|action| {

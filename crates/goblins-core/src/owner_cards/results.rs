@@ -1,12 +1,7 @@
-//! A command's end, told to the goblin that asked, in a turn of its own
-//! conversation. A task's stage is resumed by its task, which owns every turn
-//! of it; any other goblin by its conversation's message queue.
-
 use super::run::{COLUMNS, Row, read_row, told};
 use crate::{harness::TurnRequest, state::Result as StateResult};
 use rusqlite::{Connection, params};
 
-/// What a conversation still has to hear about the commands it asked for.
 pub(crate) enum Awaited {
     Nothing,
     OwnersRun,
@@ -56,8 +51,6 @@ pub(crate) fn awaited(db: &Connection, chat_id: &str) -> StateResult<Awaited> {
     })
 }
 
-/// The ends no goblin outside a task has been told yet, with the conversation
-/// each belongs to.
 pub(super) fn due(db: &Connection) -> StateResult<Vec<(String, String, TurnRequest)>> {
     let chats: Vec<String> = db
         .prepare(
@@ -79,7 +72,6 @@ pub(super) fn due(db: &Connection) -> StateResult<Vec<(String, String, TurnReque
     Ok(due)
 }
 
-/// The turns of a conversation that may be a run's result.
 pub(crate) fn result_turns(db: &Connection, chat_id: &str) -> StateResult<Vec<String>> {
     Ok(asked_in(db, chat_id)?
         .iter()

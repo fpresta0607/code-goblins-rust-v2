@@ -54,7 +54,6 @@ export function waitingLine(queue: readonly Decision[]): WaitingLine | null {
   return { text: `${queue.length} cards wait in the Command Center` };
 }
 
-/** Whose words an agent's card carries: the CEO's, or the goblin's by its name. */
 export function speakerOf(askedBy: Asker, sources: CrewSources): { persona: string; name: string } {
   if (askedBy.role === "ceo") return { persona: "ceo", name: "CEO" };
   const member = memberForChat(askedBy.chat_id, sources);

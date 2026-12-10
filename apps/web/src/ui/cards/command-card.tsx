@@ -19,7 +19,6 @@ const STATUS_CLASSES = { working: "text-working", waiting: "text-waiting", dange
 type CommandCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   persona: string;
   asker: string;
-  /** Who wrote why and what it changes. */
   speaker: string;
   meta?: string;
   program: string;

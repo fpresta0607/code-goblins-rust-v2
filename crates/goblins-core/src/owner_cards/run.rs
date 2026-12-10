@@ -23,7 +23,6 @@ pub const MAX_FOLDER_BYTES: usize = 1024;
 pub const MAX_TEXT_BYTES: usize = 240;
 pub const MAX_NOTE_BYTES: usize = 500;
 const MAX_WAITING_PER_CHAT: i64 = 8;
-/// Requests that wait or run, across every conversation.
 const MAX_UNSETTLED: i64 = 32;
 pub(super) const SHOWN_AFTER_IT_ENDS_MS: i64 = 15 * 60 * 1000;
 pub(super) const COLUMNS: &str = "id,chat_id,request_id,asker,request,digest,state,press,session_id,run_end,lines,note,created_at_ms,updated_at_ms";
@@ -78,7 +77,6 @@ pub struct Press {
     pub by: String,
     pub client: String,
     pub at_ms: i64,
-    /// The owner chose on the card that the asker reads the last lines too.
     pub sends_output: bool,
 }
 
@@ -95,7 +93,6 @@ pub enum RunState {
 }
 
 impl RunState {
-    /// Nothing more will happen to the request.
     pub(super) fn is_over(self) -> bool {
         matches!(
             self,
@@ -238,7 +235,6 @@ impl Row {
         }
     }
 
-    /// The lines the asker may read. The card keeps them all for the owner.
     fn sent_lines(&self) -> &[String] {
         match &self.press {
             Some(press) if press.sends_output => &self.lines,
@@ -385,8 +381,6 @@ impl RunRequests {
         Reach::of(&self.store, &self.state_dir, chat_id).await
     }
 
-    /// The reply to an id already asked. Reading it again checks nothing about
-    /// the machine, which may have changed since the owner was shown the card.
     async fn asked(
         &self,
         asker: &Asker,
@@ -547,7 +541,6 @@ fn quoted(text: &str) -> String {
     Value::String(text.to_owned()).to_string()
 }
 
-/// How a request that is over ended.
 fn how(row: &Row) -> String {
     match (&row.state, &row.end) {
         (RunState::Declined | RunState::Closed, None) => match &row.note {
@@ -582,7 +575,6 @@ fn sent_output(row: &Row) -> Option<String> {
     })
 }
 
-/// What the goblin that asked is told.
 pub(super) fn told(row: &Row) -> String {
     let output = sent_output(row).unwrap_or_else(|| " The owner did not send its output.".into());
     format!(
@@ -592,8 +584,6 @@ pub(super) fn told(row: &Row) -> String {
     )
 }
 
-/// The CEO reads the end of its own request, and of a goblin's only that
-/// there was one: the goblin hears it itself.
 fn wake_line(row: &Row) -> String {
     let (asker, rest) = match &row.asker {
         Asker::Ceo { .. } => {

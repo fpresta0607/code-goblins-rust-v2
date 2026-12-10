@@ -670,8 +670,6 @@ fn home_arguments(args: &mut Vec<String>, home: &Path) {
     }
 }
 
-/// What a launch under `mode` in `cwd` may write on this machine. The sandbox
-/// mounts by it and an owner card decides by it, so the two cannot disagree.
 pub(crate) enum Writable<'a> {
     Everything,
     Folder(&'a Path),

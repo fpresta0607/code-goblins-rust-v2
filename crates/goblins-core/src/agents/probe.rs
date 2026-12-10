@@ -314,7 +314,6 @@ async fn converse(
     let mut exchange = Exchange::default();
     // The terminal capability is advertised because sign-in implements it:
     // the method's program is started in a Herdr terminal for the owner.
-    // Elicitation only where there is an owner to ask: while signing in.
     let capabilities = ClientCapabilities::new()
         .auth(AuthCapabilities::new().terminal(true))
         .elicitation(takes_questions.then(|| {
@@ -487,7 +486,6 @@ pub(super) async fn negotiate(
                 let Some(asking) = questions.clone() else {
                     return responder.respond_with_error(Error::method_not_found());
                 };
-                // Waiting for the owner must not stop the agent's other messages.
                 cx.spawn(async move {
                     responder.respond_with_result(
                         asking
@@ -522,8 +520,6 @@ pub(super) async fn negotiate(
             }
         }
     };
-    // What the owner typed is taken out of what the agent says, as its own
-    // keys are.
     let typed = asking.as_deref().map(Asking::scrubber).unwrap_or_default();
     let printed = typed.scrub_edges(
         &launch.owner.scrubber().scrub_edges(

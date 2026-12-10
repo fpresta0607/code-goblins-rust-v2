@@ -79,8 +79,6 @@ async fn answer(
     Ok(Json(json!({ "answered": true })))
 }
 
-/// Questions, sign-ins and keys come first and the runs list ends with those that are
-/// over, so the bound drops only the oldest of those.
 async fn cards(State(c): State<Control>) -> ApiResult<Json<Value>> {
     let mut cards: Vec<Card> = c
         .app

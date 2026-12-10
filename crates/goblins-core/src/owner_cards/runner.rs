@@ -36,12 +36,7 @@ use uuid::Uuid;
 const MAX_CHUNK: u64 = 4096;
 const PRESSED_BY: &str = "owner";
 const MAX_CLIENT_BYTES: usize = 64;
-/// How long output may still arrive after a command exited and its process
-/// group was ended, from a process that left the group.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
-/// A terminal inherits Herdr's environment, so a typed command is started
-/// through this, which keeps only the variables a quiet one is given. Its
-/// arguments are those names, the program's name and then the command.
 const KEEP_ONLY: &str = r#"_goblins_kept=" $1 "
 for _goblins_name in $(compgen -e); do
   [[ $_goblins_kept == *" $_goblins_name "* ]] || unset "$_goblins_name" 2>/dev/null
@@ -89,8 +84,6 @@ fn is_client(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
-/// A typed run whose start was lost is taken out of the queue, so only a new
-/// press can launch it. One that may already have launched stays uncertain.
 async fn withdrawn(
     sessions: &SessionService,
     session_id: &str,
@@ -209,8 +202,6 @@ impl OwnerCards {
         Ok(self.shown(row))
     }
 
-    /// `sends_output` is the owner's choice that the asker reads the last
-    /// lines. A terminal's screen never goes back, so it is ignored there.
     pub async fn press(
         self: &Arc<Self>,
         id: &str,
@@ -223,8 +214,6 @@ impl OwnerCards {
                 "a press carries the request's digest and the client's id".into(),
             ));
         }
-        // A press is a task of its own, so a caller whose connection drops
-        // cannot leave a claimed request that nothing starts.
         let pressing = self.pressing.clone().lock_owned().await;
         let cards = self.clone();
         let (id, digest, client) = (id.to_owned(), digest.to_owned(), client.to_owned());
@@ -316,8 +305,6 @@ impl OwnerCards {
         }
     }
 
-    /// The press runs what the card showed only while that still holds. The
-    /// run's environment, quiet or typed, comes from the same look.
     async fn checked(&self, row: &Row) -> Result<BTreeMap<String, String>, CardError> {
         let reach = self.requests.reach(row.asker.chat_id()).await?;
         let folder = reach.folder(&row.request.folder.to_string_lossy())?;
@@ -419,7 +406,7 @@ impl OwnerCards {
         row: Row,
         environment: BTreeMap<String, String>,
     ) -> Result<(), CardError> {
-        let mut command = tokio::process::Command::new(&row.request.program);
+        let mut command = crate::agents::async_agent_process(&row.request.program);
         command
             .env_clear()
             .envs(&environment)
@@ -550,13 +537,10 @@ impl OwnerCards {
         }
     }
 
-    /// Tells each goblin outside a task how its requests ended, in its own
-    /// conversation, which takes the message at its next safe point.
     pub async fn resume(&self, chats: &ChatService) -> Result<(), CardError> {
         let mut failed = None;
         for (card_id, chat_id, message) in self.store().call(|db, _| due(db)).await? {
             match chats.enqueue(&chat_id, message).await {
-                // A conversation that is gone has nothing left to resume.
                 Ok(_) | Err(HarnessError::NotFound(_)) => {
                     self.store()
                         .call(move |db, clock| mark_delivered(db, &card_id, clock.now_ms()))
@@ -667,7 +651,6 @@ async fn pump(
     }
 }
 
-/// The command runs in a process group of its own, which ends with it.
 fn end_group(group: Option<i32>) {
     if let Some(group) = group {
         unsafe {
@@ -708,7 +691,6 @@ async fn watch(mut child: Child, id: String, limits: RunLimits, live: Live, stor
                 status
             }
             status = child.wait() => {
-                // What it left behind holds the output open until it is ended.
                 end_group(group);
                 if let Ok(read) = tokio::time::timeout(DRAIN_GRACE, output).await {
                     read?;
