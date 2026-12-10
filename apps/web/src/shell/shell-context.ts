@@ -25,6 +25,7 @@ export type Shell = {
   drafts: DraftStore;
   attachments: AttachmentStore;
   intents: OperationIntents;
+  commandIntents: OperationIntents;
   isFresh: boolean;
   refresh: () => void;
   chats: readonly Chat[];

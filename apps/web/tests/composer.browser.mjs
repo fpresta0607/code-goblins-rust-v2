@@ -304,6 +304,19 @@ try {
   await terminal.getByRole("button", { name: "Close tile", exact: true }).click();
   pipChat.live_steering.available = false;
 
+  fixture.sessionStartRefusal = "no job slot is free";
+  await pipField.pressSequentially("!date");
+  await pipField.press("Enter");
+  await pipTile.getByText("no job slot is free", { exact: true }).waitFor();
+  await pipTile.getByRole("button", { name: "Close tile", exact: true }).click();
+  await crew.getByRole("button", { name: /^Login tests/ }).click();
+  await pipField.press("Enter");
+  await expect.poll(() => starts().filter((request) => request.body.argv.at(-1) === "date").length).toBe(2);
+  const [first, again] = starts().filter((request) => request.body.argv.at(-1) === "date").map((request) => request.body.id);
+  assert.equal(again, first, "a command whose tile was closed and reopened keeps its ID");
+  fixture.sessionStartRefusal = null;
+  await pipField.fill("");
+
   const dockRun = ceo.getByRole("button", { name: "Run", exact: true });
   const dockSend = ceo.getByRole("button", { name: "Send", exact: true });
   const isNeverRun = async (words, what) => {
