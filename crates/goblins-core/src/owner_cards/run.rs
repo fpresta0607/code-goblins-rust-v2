@@ -360,29 +360,13 @@ fn validate(ask: &RunAsk) -> Result<(), CardError> {
     Ok(())
 }
 
-/// The whole rule for a run, asked of the record of who writes what as it
-/// stands now. A refusal is `StateError::InvalidInput` with its reason.
-fn accepted(
-    db: &Connection,
-    state_dir: &Path,
-    chat_id: &str,
-    argv: &[String],
-    folder: &str,
-) -> StateResult<Accepted> {
-    Rule::read(db, state_dir, chat_id)?
-        .accept(argv, folder)
-        .map_err(StateError::InvalidInput)
-}
-
-/// The rule asked again for a card, which must still name what it showed.
+/// The whole rule asked again for a card, of the record of who writes what as
+/// it stands now. The card must still name what it showed, and a refusal is
+/// `StateError::InvalidInput` with its reason.
 pub(super) fn recheck(db: &Connection, state_dir: &Path, row: &Row) -> StateResult<Accepted> {
-    let accepted = accepted(
-        db,
-        state_dir,
-        row.asker.chat_id(),
-        &row.request.argv,
-        &row.request.folder.to_string_lossy(),
-    )?;
+    let accepted = Rule::read(db, state_dir, row.asker.chat_id())?
+        .accept(&row.request.argv, &row.request.folder.to_string_lossy())
+        .map_err(StateError::InvalidInput)?;
     if accepted.folder != row.request.folder || accepted.program != row.request.program {
         return Err(StateError::InvalidInput(
             "the folder or the program is no longer the one the card shows".into(),
@@ -453,14 +437,20 @@ impl RunRequests {
         }
         let (chat_id, state_dir) = (asker.chat_id().to_owned(), self.state_dir.clone());
         let (argv, named) = (ask.argv.clone(), ask.folder.clone());
-        let accepted = self
+        let rule = self
             .store
-            .call(move |db, _| accepted(db, &state_dir, &chat_id, &argv, &named))
+            .call(move |db, _| Rule::read(db, &state_dir, &chat_id))
             .await
             .map_err(|error| match error {
                 StateError::InvalidInput(message) => CardError::Invalid(message),
                 other => other.into(),
             })?;
+        // Off the state thread, since an agent chooses how long the arguments
+        // to read are.
+        let accepted = tokio::task::spawn_blocking(move || rule.accept(&argv, &named))
+            .await
+            .map_err(|error| CardError::Other(error.into()))?
+            .map_err(CardError::Invalid)?;
         let folder = accepted.folder;
         let owner = self.projects.owner_of(&folder).await?.ok_or_else(|| {
             CardError::Invalid(
