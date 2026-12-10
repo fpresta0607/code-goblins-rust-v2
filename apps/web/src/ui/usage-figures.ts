@@ -13,8 +13,12 @@ export function isSpent(allowance: Allowance): boolean {
   return allowance.used_ratio >= 1;
 }
 
+function limitText(resetsAtMs: number | undefined, now: number, timeZone?: string): string {
+  return resetsAtMs === undefined ? "limit reached" : `until ${formatReset(resetsAtMs, now, timeZone)}`;
+}
+
 export function allowanceText(allowance: Allowance, now: number, timeZone?: string): string {
-  if (isSpent(allowance)) return allowance.resets_at_ms === undefined ? "limit reached" : `until ${formatReset(allowance.resets_at_ms, now, timeZone)}`;
+  if (isSpent(allowance)) return limitText(allowance.resets_at_ms, now, timeZone);
   const share = formatShare(allowance.used_ratio);
   return allowance.window ? `${share} of ${allowance.window}` : share;
 }
@@ -33,6 +37,10 @@ export function planRows(report: UsageReport, now: number, timeZone?: string): {
   const unsourced: UnsourcedRow[] = [];
   for (const plan of report.plans) {
     const label = plan.identity ?? plan.provider;
+    if (plan.limit !== undefined) {
+      rows.push({ id: plan.account_id, provider: plan.provider, label, value: limitText(plan.resets_at_ms, now, timeZone), ratio: 1, isFull: true });
+      continue;
+    }
     if (plan.used_ratio === undefined) {
       unsourced.push({ id: plan.account_id, provider: plan.provider, label });
       continue;

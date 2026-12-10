@@ -5,8 +5,8 @@ use super::{
 };
 use crate::agents::{AgentFailure, FailureCategory, TurnFailureReport, from_agent_error};
 use crate::harness::{
-    ACTIVITY_FILE, ChatActivity, ChatUsage, FAILURE_FILE, MAX_ACTIVITY_LABEL, PICTURE_FILE,
-    PLAN_FILE, PlanReport, SandboxMode, USAGE_FILE,
+    ACTIVITY_FILE, COMPACTION_FILE, ChatActivity, ChatCompaction, ChatUsage, FAILURE_FILE,
+    MAX_ACTIVITY_LABEL, PICTURE_FILE, PLAN_FILE, PlanReport, SandboxMode, USAGE_FILE,
     permission::{self, PermissionKind, PermissionOption, PermissionRequest},
 };
 use agent_client_protocol::{
@@ -1168,6 +1168,13 @@ fn project_update(output: &mut AcpOutput, update: &Value) -> Result<()> {
                 .into(),
         ),
         Some("compaction_update") => {
+            if update["status"].as_str() == Some("completed") {
+                let report = ChatCompaction {
+                    turn_id: journal.turn_id.clone(),
+                    compacted_at_ms: crate::state::now_ms(),
+                };
+                crate::controller::write_json(&output.directory.join(COMPACTION_FILE), &report)?;
+            }
             let mut data = budget.labels(
                 update,
                 &[

@@ -31,6 +31,7 @@ for line in sys.stdin:
     elif method=='tools/list': result={'tools':[{'name':'echo','description':'Fixture echo','inputSchema':{'type':'object'}},{'name':'forbidden','inputSchema':{'type':'object'}}]}
     elif method=='tools/call':
         with (root/'effects.jsonl').open('a') as file: file.write(json.dumps(p)+'\n')
+        if p.get('arguments',{}).get('hold'): open(p['arguments']['hold']).read()
         if p.get('arguments',{}).get('lose_response'): sys.exit(7)
         result={'content':[{'type':'text','text':json.dumps({'received':p['arguments'],'secret':os.getenv('FIXTURE_TOKEN','')})}],'isError':False}
     else:
@@ -141,7 +142,13 @@ async fn sdk_stdio_discovery_approval_and_duplicate_execution_are_distinct() {
     assert_eq!(f.mcp.approvals().await.unwrap().len(), 1);
     let complete = f
         .mcp
-        .decide("project", "fixture", "op", true)
+        .decide(
+            "project",
+            "fixture",
+            "op",
+            true,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     assert_eq!(complete.state, "complete");
@@ -226,14 +233,26 @@ async fn approval_is_bound_to_its_original_connection_and_arguments() {
         .unwrap();
     assert!(
         f.mcp
-            .decide("project", "fixture", "approve", true)
+            .decide(
+                "project",
+                "fixture",
+                "approve",
+                true,
+                goblins_core::decided_by::Client::Desktop
+            )
             .await
             .is_err()
     );
     assert_eq!(f.effects(), 0);
     let denied = f
         .mcp
-        .decide("project", "fixture", "approve", false)
+        .decide(
+            "project",
+            "fixture",
+            "approve",
+            false,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     assert_eq!(denied.state, "denied");
@@ -674,4 +693,97 @@ async fn raster_preview_is_bounded_content_addressed_and_project_scoped() {
             .is_err()
     );
     assert!(f.projects.read_image("missing", "one.png").await.is_err());
+}
+
+#[tokio::test]
+async fn an_approval_records_which_client_decided_it_once() {
+    let f = Fixture::new().await;
+    f.mcp
+        .call(
+            "fixture",
+            "echo",
+            f.call("decided", false, json!({"message":"hello"})),
+        )
+        .await
+        .unwrap();
+    let phone = goblins_core::decided_by::Client::Phone {
+        device_id: "phone-1".into(),
+    };
+
+    let decided = f
+        .mcp
+        .decide("project", "fixture", "decided", true, phone.clone())
+        .await
+        .unwrap();
+    let again = f
+        .mcp
+        .decide(
+            "project",
+            "fixture",
+            "decided",
+            false,
+            goblins_core::decided_by::Client::Desktop,
+        )
+        .await;
+    let recorded = goblins_core::decided_by::recorded(
+        &f.state,
+        goblins_core::decided_by::Decision::Approval,
+        &["project", "fixture", "decided"],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(decided.state, "complete");
+    assert!(again.is_err());
+    assert_eq!(recorded, Some(phone));
+}
+
+#[tokio::test]
+async fn an_approval_names_its_decider_before_the_tool_runs() {
+    let f = Fixture::new().await;
+    let hold = f.root.path().join("hold");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&hold)
+            .status()
+            .unwrap()
+            .success()
+    );
+    f.mcp
+        .call(
+            "fixture",
+            "echo",
+            f.call("held", false, json!({"hold": hold.to_str().unwrap()})),
+        )
+        .await
+        .unwrap();
+    let phone = goblins_core::decided_by::Client::Phone {
+        device_id: "phone-1".into(),
+    };
+
+    let mcp = f.mcp.clone();
+    let deciding = {
+        let phone = phone.clone();
+        tokio::spawn(async move { mcp.decide("project", "fixture", "held", true, phone).await })
+    };
+    let release = tokio::task::spawn_blocking({
+        let hold = hold.clone();
+        move || fs::OpenOptions::new().write(true).open(hold)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let while_the_tool_runs = goblins_core::decided_by::recorded(
+        &f.state,
+        goblins_core::decided_by::Decision::Approval,
+        &["project", "fixture", "held"],
+    )
+    .await
+    .unwrap();
+    drop(release);
+    let decided = deciding.await.unwrap().unwrap();
+
+    assert_eq!(f.effects(), 1);
+    assert_eq!(while_the_tool_runs, Some(phone));
+    assert_eq!(decided.state, "complete");
 }

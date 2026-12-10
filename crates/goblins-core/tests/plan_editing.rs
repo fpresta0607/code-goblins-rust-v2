@@ -1,9 +1,12 @@
 use goblins_core::{
     away::{Away, Requester},
+    decided_by::Client,
     playbooks::{
         Graph, GraphStage, MAX_SAVED_PLAYBOOKS, SavedPlaybooks, graph_of, instantiate, load_builtin,
     },
-    portfolio_queue::{PlanSpec, PortfolioQueue, ProposalDecision, ProposalStatus},
+    portfolio_queue::{
+        PlanQuestion, PlanSpec, PortfolioQueue, ProposalDecision, ProposalStatus, QuestionOption,
+    },
     state::{StateError, StateStore},
     tasks::TaskStepKind,
 };
@@ -110,7 +113,12 @@ async fn the_owner_edits_a_pending_graph_and_approving_admits_exactly_that_graph
     assert_eq!(f.queue.proposals().await.unwrap()[0].revision, 2);
     let outcome = f
         .queue
-        .resolve(PROPOSAL.into(), ProposalDecision::Approve, Some(2))
+        .resolve(
+            PROPOSAL.into(),
+            ProposalDecision::Approve,
+            Some(2),
+            Client::Desktop,
+        )
         .await
         .unwrap();
     let plan = outcome.plan.unwrap();
@@ -128,6 +136,42 @@ async fn the_owner_edits_a_pending_graph_and_approving_admits_exactly_that_graph
         ]
     );
     assert_eq!(outcome.proposal.spec, edited.spec);
+}
+
+#[tokio::test]
+async fn removing_a_stage_takes_the_question_asked_about_it_out_of_the_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let (queue, _) = Fixture::open(&dir).await;
+    let question = |id: &str, node_id: &str| PlanQuestion {
+        id: id.into(),
+        question: format!("How far should {node_id} go?"),
+        options: ["narrow", "wide"]
+            .map(|option| QuestionOption {
+                id: option.into(),
+                label: option.into(),
+            })
+            .into(),
+        recommended: None,
+        node_id: node_id.into(),
+    };
+    let spec = PlanSpec {
+        questions: vec![question("depth", "review"), question("reach", "fix")],
+        ..bug_fix()
+    };
+    queue
+        .propose(PROPOSAL.into(), CEO.into(), spec.clone())
+        .await
+        .unwrap();
+    let mut graph = graph_of(&spec);
+    graph.stages.retain(|stage| stage.id != "review");
+    for stage in &mut graph.stages {
+        stage.depends_on.retain(|id| id != "review");
+    }
+
+    let edited = queue.edit(PROPOSAL.into(), 1, graph).await.unwrap();
+
+    assert_eq!(edited.revision, 2);
+    assert_eq!(edited.spec.questions, [question("reach", "fix")]);
 }
 
 #[tokio::test]
@@ -150,7 +194,12 @@ async fn an_edit_or_an_answer_against_a_stale_revision_is_refused_and_changes_no
         .unwrap_err();
     let stale_approval = f
         .queue
-        .resolve(PROPOSAL.into(), ProposalDecision::Approve, Some(1))
+        .resolve(
+            PROPOSAL.into(),
+            ProposalDecision::Approve,
+            Some(1),
+            Client::Desktop,
+        )
         .await
         .unwrap_err();
 
@@ -160,7 +209,12 @@ async fn an_edit_or_an_answer_against_a_stale_revision_is_refused_and_changes_no
     assert_eq!(f.queue.proposal(PROPOSAL.into()).await.unwrap(), edited);
     assert!(f.queue.list().await.unwrap().is_empty());
     f.queue
-        .resolve(PROPOSAL.into(), ProposalDecision::Approve, Some(2))
+        .resolve(
+            PROPOSAL.into(),
+            ProposalDecision::Approve,
+            Some(2),
+            Client::Desktop,
+        )
         .await
         .unwrap();
     let answered = f.queue.edit(PROPOSAL.into(), 2, second).await.unwrap_err();

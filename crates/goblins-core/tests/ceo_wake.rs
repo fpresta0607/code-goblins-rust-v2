@@ -377,6 +377,7 @@ impl Fixture {
                 card.question.project_id.clone(),
                 card.question.id.clone(),
                 Answer::Choice { index: 0 },
+                goblins_core::decided_by::Client::Desktop,
             )
             .await
             .unwrap();
@@ -446,6 +447,7 @@ fn plan() -> PlanSpec {
         not_before_ms: None,
         deadline_ms: None,
         repeat: None,
+        questions: Vec::new(),
         nodes: vec![NodeSpec {
             id: "work".into(),
             priority: 0,
@@ -607,6 +609,7 @@ async fn a_goblins_open_question_frees_the_one_builder_slot_until_it_is_answered
             card.question.project_id.clone(),
             card.question.id.clone(),
             Answer::Choice { index: 1 },
+            goblins_core::decided_by::Client::Desktop,
         )
         .await;
     assert!(again.is_err());
@@ -1011,7 +1014,12 @@ async fn an_owner_answer_to_a_proposal_wakes_the_ceo() {
         f.tick().await;
         let before_answer = f.wakes().await.len();
         f.proposals
-            .resolve("proposal-1".into(), decision, None)
+            .resolve(
+                "proposal-1".into(),
+                decision,
+                None,
+                goblins_core::decided_by::Client::Desktop,
+            )
             .await
             .unwrap();
 
@@ -1071,11 +1079,13 @@ async fn test_each_landing_that_ended_or_parked_wakes_the_ceo_once() {
     f.tick().await;
     f.task("notes", "ready");
     f.task("merge", "ready");
+    f.task("unbased", "ready");
     f.sql()
         .execute_batch(&format!(
             "INSERT INTO merge_train_ends_v1(entry_id,task_id,project_id,state,reason) VALUES
                 ('land-notes','notes','{PROJECT}','landed',NULL),
-                ('land-merge','merge','{PROJECT}','uncertain','the merge outcome could not be confirmed')"
+                ('land-merge','merge','{PROJECT}','uncertain','the merge outcome could not be confirmed'),
+                ('land-unbased','unbased','{PROJECT}','landed','the base it was verified on could not be read')"
         ))
         .unwrap();
 
@@ -1091,6 +1101,7 @@ async fn test_each_landing_that_ended_or_parked_wakes_the_ceo_once() {
     for line in [
         r#"- Task notes "Title of notes" in project source landed: its pull request merged on the verified head. Its worktree stays until the owner removes it."#,
         r#"- Task merge "Title of merge" in project source has a landing outcome that could not be confirmed: "the merge outcome could not be confirmed". Nothing is retried, and its project's merge train holds until the owner inspects and removes the entry."#,
+        r#"- Task unbased "Title of unbased" in project source landed: its pull request merged, but "the base it was verified on could not be read". Its worktree stays until the owner removes it."#,
     ] {
         assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
     }
@@ -1246,7 +1257,12 @@ async fn answers_to_what_a_predecessor_asked_and_proposed_reach_the_successor() 
     };
 
     f.proposals
-        .resolve("proposal-1".into(), ProposalDecision::Approve, None)
+        .resolve(
+            "proposal-1".into(),
+            ProposalDecision::Approve,
+            None,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     f.answer_question().await;

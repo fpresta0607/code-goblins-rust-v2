@@ -5,5 +5,7 @@ tool.bwrap=present
 tool.node=present
 tool.npx=present
 tool.openssl=present
+tool.Xvfb=present
+tool.pasta=present
 selection=none
 herdr=missing

@@ -365,8 +365,15 @@ pub fn edited(spec: &PlanSpec, graph: &Graph) -> Result<PlanSpec, GraphRefused> 
             assignment: stored.and_then(|node| node.assignment.clone()),
         });
     }
+    let questions = spec
+        .questions
+        .iter()
+        .filter(|question| nodes.iter().any(|node| node.id == question.node_id))
+        .cloned()
+        .collect();
     Ok(PlanSpec {
         nodes,
+        questions,
         ..spec.clone()
     })
 }
@@ -457,6 +464,7 @@ mod tests {
             deadline_ms: None,
             repeat: None,
             nodes: vec![node("build", &[]), node("check", &["build"])],
+            questions: Vec::new(),
         }
     }
 

@@ -25,6 +25,7 @@ const HOST: &str = "127.0.0.1:32126";
 const OWNER_TOKEN: &str = "playbooks-instance-token";
 const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
 const CHANGED: &str = "the plan changed since it was shown; read it again";
+const REVISING: &str = "the plan is being revised; edit the revision the CEO proposes next";
 const BUILT_IN: &str = "a built-in playbook cannot be renamed, removed or overwritten";
 const BUILT_IN_IDS: [&str; 4] = ["design-work", "bug-fix", "new-feature", "security-review"];
 
@@ -449,6 +450,59 @@ async fn an_edit_that_is_stale_invalid_or_names_an_unregistered_project_is_refus
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn a_plan_being_revised_is_not_edited_and_the_next_edit_starts_from_the_ceos_revision() {
+    let f = Fixture::new().await;
+    let proposal = f.propose("request", "bug-fix").await;
+    let first = f.shown(&proposal).await;
+    let (status, edited) = f.edit(&proposal, 1, &rearranged(&first["graph"])).await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    f.ok(
+        "POST",
+        &format!("/v2/portfolio/proposals/{proposal}/revise"),
+        json!({"operation_id":"notes-1","revision":2,"notes":[
+            {"anchor":{"kind":"part","component_id":"stages","part_id":"fix"},"text":"Split this stage."}
+        ]}),
+    )
+    .await;
+
+    let (status, refused) = f.edit(&proposal, 2, &first["graph"]).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(reason(&refused), REVISING);
+    let revising = f.shown(&proposal).await;
+    assert_eq!(revising["proposal"]["state"], "revising");
+    assert_eq!(revising["graph"], edited["graph"]);
+
+    assert_eq!(f.propose("request", "new-feature").await, proposal);
+    let revised = f.shown(&proposal).await;
+    assert_eq!(revised["proposal"]["revision"], 3);
+    assert_eq!(revised["proposal"]["state"], "pending");
+    let mut wanted = revised["graph"].clone();
+    wanted["rules"] = json!(["Keep the change small."]);
+    let (status, fourth) = f.edit(&proposal, 3, &wanted).await;
+    assert_eq!(status, StatusCode::OK, "{fourth}");
+    assert_eq!(fourth["proposal"]["revision"], 4);
+    assert_eq!(fourth["graph"]["rules"], wanted["rules"]);
+
+    assert_eq!(f.propose("request", "new-feature").await, proposal);
+    assert_eq!(f.shown(&proposal).await, fourth);
+    let (status, first_again) = f
+        .ceo_tool(
+            "goblins_propose_playbook",
+            json!({"id":"request","playbook_id":"bug-fix","project_id":"project","objective":"The retry banner never shows"}),
+        )
+        .await;
+    assert!(!status.is_success(), "{first_again}");
+    assert!(
+        first_again
+            .to_string()
+            .contains("proposal ID already identifies another graph"),
+        "{first_again}"
+    );
+    assert_eq!(f.shown(&proposal).await, fourth);
 }
 
 #[tokio::test]

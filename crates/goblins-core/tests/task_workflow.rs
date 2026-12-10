@@ -249,7 +249,7 @@ impl Fixture {
             kind: HarnessKind::Codex,
             executable: "/bin/true".into(),
             cwd: self.source.clone(),
-            model: None,
+            model: Some("fixture-worker".into()),
             resources: resources(),
             priority: 0,
             environment: Default::default(),
@@ -257,6 +257,7 @@ impl Fixture {
         };
         let mut reviewer = profile.clone();
         reviewer.id = "review-template".into();
+        reviewer.model = Some("fixture-reviewer".into());
         CreateTask {
             id: "task".into(),
             project_id: "source".into(),
@@ -267,6 +268,7 @@ impl Fixture {
             reviewer,
             implementer: None,
             repairer: None,
+            adversary: None,
             skills: Vec::new(),
             routing: Default::default(),
             gate: RunGate {
@@ -493,6 +495,9 @@ impl Fixture {
             profile.executable = agent.clone();
             profile.options.acp_arguments = vec!["task".into()];
         }
+        request.worker.model = None;
+        request.reviewer.model = None;
+        request.reviewer.options.acp_arguments = vec!["task".into(), "review".into()];
         request
     }
     async fn run_stand_in(&self, kind: TaskStepKind) {
@@ -951,6 +956,7 @@ async fn stage_bridges_are_rebound_and_review_cannot_inherit_worker_mutation_too
         ],
     });
     request.reviewer = request.worker.clone();
+    request.reviewer.model = Some("fixture-reviewer".into());
     fixture.tasks.create(request).await.unwrap();
     fixture
         .finish_chat(TaskStepKind::Plan, Some("Plan the isolated work."))
@@ -1222,7 +1228,13 @@ async fn pending_tool_approval_stops_completed_worker_until_explicit_resolution_
     );
     fixture
         .mcp
-        .decide(&project_id, "approval-server", "pending-change", false)
+        .decide(
+            &project_id,
+            "approval-server",
+            "pending-change",
+            false,
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     let task = fixture
@@ -1390,6 +1402,8 @@ send(id=request['id'], result={'stopReason': 'end_turn'})
         profile.executable = "/usr/bin/python3".into();
         profile.options.acp_arguments = vec!["-c".into(), ADAPTER.into(), profile.id.clone()];
     }
+    request.worker.model = None;
+    request.reviewer.model = None;
     request.gate.argv = vec![
         "/usr/bin/python3".into(),
         "-c".into(),
@@ -3871,6 +3885,52 @@ async fn a_gate_builds_through_a_tool_store() {
 }
 
 #[tokio::test]
+async fn a_reviewer_on_the_implementers_harness_and_model_is_refused_at_creation() {
+    let fixture = Fixture::new().await;
+    let mut same_as_worker = fixture.request();
+    same_as_worker.reviewer.model = same_as_worker.worker.model.clone();
+    let mut same_as_implementer = fixture.request();
+    let mut implementer = same_as_implementer.worker.clone();
+    implementer.model = Some("fixture-reviewer".into());
+    same_as_implementer.implementer = Some(implementer);
+
+    let refusals = [
+        fixture.tasks.create(same_as_worker).await.unwrap_err(),
+        fixture.tasks.create(same_as_implementer).await.unwrap_err(),
+    ];
+    let created = fixture.tasks.create(fixture.request()).await;
+
+    for refusal in refusals {
+        assert!(
+            refusal.to_string().contains(
+                "the reviewer must run on a different harness or model than the implementer"
+            ),
+            "{refusal:#}"
+        );
+    }
+    assert!(created.is_ok(), "{created:?}");
+}
+
+#[tokio::test]
+async fn an_adversary_on_the_implementers_agent_is_refused_at_creation() {
+    let fixture = Fixture::new().await;
+    let mut request = fixture.request();
+    let mut adversary = request.worker.clone();
+    adversary.id = "adversary-template".into();
+    adversary.model = None;
+    request.adversary = Some(adversary);
+
+    let refused = fixture.tasks.create(request).await.unwrap_err();
+
+    assert!(
+        refused.to_string().contains(
+            "the adversary must run on a different harness or model than the implementer"
+        ),
+        "{refused:#}"
+    );
+}
+
+#[tokio::test]
 async fn a_review_stage_reads_only_the_notes_the_owner_pinned_and_planning_keeps_its_pack() {
     let fixture = Fixture::new().await;
     fs::create_dir_all(fixture.source.join(".goblins/notes")).unwrap();
@@ -3949,6 +4009,7 @@ async fn a_review_stage_reads_only_the_notes_the_owner_pinned_and_planning_keeps
         ],
     });
     request.reviewer = request.worker.clone();
+    request.reviewer.model = Some("fixture-reviewer".into());
     fixture.tasks.create(request).await.unwrap();
     let stage_scope = |chat: &str| -> BridgeScope {
         let raw: String = Connection::open(&fixture.database)
@@ -4090,4 +4151,54 @@ async fn tool(
             },
         )
         .await
+}
+
+#[tokio::test]
+async fn a_task_whose_agent_has_every_account_held_waits_and_names_each_until_when() {
+    let fixture = Fixture::new().await;
+    let folder = fixture
+        .root
+        .path()
+        .join("state")
+        .canonicalize()
+        .unwrap()
+        .join("agents/stand-in/1.0.0");
+    fs::create_dir_all(&folder).unwrap();
+    let agent = folder.join("acp_agent.py");
+    fs::write(&agent, format!("#!/usr/bin/python3\n{STAND_IN_AGENT}")).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+    let held = json!({
+        "id": "stand-in", "name": "Stand-in", "state": "failed", "version": "1.0.0",
+        "reason": {"category": "usage_limit", "message": "Usage limit reached",
+                   "retry_at_ms": 7_200_000, "at_ms": 0},
+        "updated_at_ms": 0
+    });
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO agent_status(agent_id,record) VALUES('stand-in',?1)",
+            [held.to_string()],
+        )
+        .unwrap();
+    let mut request = fixture.stand_in_request("Plan the change.");
+    for profile in [&mut request.worker, &mut request.reviewer] {
+        profile.executable = agent.clone();
+    }
+
+    fixture.tasks.create(request).await.unwrap();
+    for _ in 0..3 {
+        fixture.tick().await;
+    }
+
+    let task = fixture.active().await;
+    assert_eq!(task.last_error, None);
+    assert_eq!(task.state, TaskState::Planning);
+    assert_eq!(
+        task.waiting_reason.as_deref(),
+        Some(
+            "every account of Stand-in is held: default is at its usage limit until 1970-01-01T02:00:00Z"
+        )
+    );
+    let chat = task.steps.last().unwrap().chat_id.as_deref().unwrap();
+    assert!(fixture.chats.status(chat).await.unwrap().turns.is_empty());
 }

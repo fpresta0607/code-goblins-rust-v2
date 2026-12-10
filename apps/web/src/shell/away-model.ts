@@ -141,6 +141,8 @@ function actLine(act: AwayAct, index: number, names: ReportNames): ReportLine {
       return { id, icon: "question", title: "Answered a question", detail: `${names.project(act.project_id)}, in your name`, goblin: null };
     case "resolved_proposal":
       return { id, icon: "list", title: act.decision === "approved" ? "Approved a plan" : "Declined a plan", detail: "in your name", goblin: null };
+    case "revised_proposal":
+      return { id, icon: "list", title: "Asked for changes to a plan", detail: "in your name", goblin: null };
     case "delivery":
       return { id, icon: act.operation === "merge" ? "merge" : act.operation === "ship" ? "pull-request" : "commit", title: `${toWords(act.operation)} started`, detail: `${names.project(act.project_id)}, in your name`, goblin: null };
     case "answered_permission": {

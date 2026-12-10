@@ -534,6 +534,7 @@ export function addUnpricedDecisionModel(fixture) {
 
 export const TRAIN_RETRY_NOTE = "the host did not answer";
 export const TRAIN_DEADLINE_FROM_NOW_MS = 3 * 60 * 60_000;
+export const TRAIN_HOLD_REASON = "the release is frozen until the demo ends";
 
 export function addMergeTrain(fixture) {
   addQuest(fixture);
@@ -552,6 +553,7 @@ export function addMergeTrain(fixture) {
   atlas.entries.unshift(landing("land-avatar", 2, "avatar", "Avatar upload", "removed", { head: "5e".repeat(20), reason: POSSIBLE_MERGE_REMOVAL }));
   const studio = {
     project_id: "studio",
+    hold: null,
     entries: [
       landing("land-palette", 1, "palette", "Palette contrast", "verifying", { head: "6f".repeat(20), note: TRAIN_RETRY_NOTE, deadline_ms: Date.now() + TRAIN_DEADLINE_FROM_NOW_MS }),
       landing("land-theme", 2, "theme", "Theme switch", "queued"),
@@ -1156,6 +1158,17 @@ const FIXTURE_STATES = {
     addMergeTrain(fixture);
     fixture.away.turnOn();
   },
+  "merge-train-updating": (fixture) => {
+    addCeo(fixture);
+    addMergeTrain(fixture);
+    fixture.trains.delete("atlas");
+    Object.assign(fixture.trains.get("studio").entries[0], { state: "updating", note: null });
+  },
+  "merge-train-held": (fixture) => {
+    addCeo(fixture);
+    addMergeTrain(fixture);
+    fixture.trains.set("studio", { project_id: "studio", hold: { reason: TRAIN_HOLD_REASON, held_at_ms: WORKSHOP_OPENED_AT }, entries: [], open_not_listed: 0 });
+  },
   terminals: (fixture) => {
     addCeo(fixture);
     addTerminal(fixture);
@@ -1217,6 +1230,10 @@ const FIXTURE_STATES = {
   "phone-not-running": (fixture) => {
     addCeo(fixture);
     addPhones(fixture).listener.running = false;
+  },
+  "new-version": (fixture) => {
+    addCeo(fixture);
+    fixture.whatsNewSeen = null;
   },
   "decision-model": (fixture) => {
     addCeo(fixture);

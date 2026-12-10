@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { ApiError } from "./client.ts";
 import PINNED from "./gallery/merge-train.json" with { type: "json" };
@@ -20,13 +21,52 @@ const MAX_DATE_MS = 8_640_000_000_000_000;
 const ENTRY = PINNED.entries[0];
 const withEntry = (change: Record<string, unknown>) => ({ ...PINNED, entries: [{ ...ENTRY, ...change }] });
 const entries = (count: number) => Array.from({ length: count }, (_, index) => ({ ...ENTRY, id: `land-${index}`, position: index + 1 }));
+const HOLD = PINNED.hold;
+const withHold = (change: Record<string, unknown>) => ({ ...PINNED, hold: { ...HOLD, ...change } });
+const NO_HOLD = Object.fromEntries(Object.entries(PINNED).filter(([key]) => key !== "hold"));
+const ENGINE_LANDING = new URL("../../../crates/goblins-core/src/tasks/landing.rs", import.meta.url);
+const ENGINE_ENTRY_STATES = /#\[serde\(rename_all = "snake_case"\)\]\s*pub enum EntryState \{([^}]*)\}/;
+const snakeCase = (name: string) => name.replace(/[A-Z]/g, (letter, at: number) => `${at === 0 ? "" : "_"}${letter.toLowerCase()}`);
+
+test("the reader knows exactly the entry states the engine writes", () => {
+  const variants = readFileSync(ENGINE_LANDING, "utf8").match(ENGINE_ENTRY_STATES)?.[1];
+  assert.ok(variants, "the engine declares its entry states as one enum serialized in snake case");
+  const engine = variants
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "")
+    .map(snakeCase);
+  assert.deepEqual([...ENTRY_STATES].sort(), engine.sort());
+});
 
 test("the pinned reply of a project's train reads whole", () => {
   assert.deepEqual(readTrain(PINNED, "atlas"), PINNED);
 });
 
+test("a held train reads with the engine's reason and the moment it was held", () => {
+  assert.deepEqual(readTrain(PINNED, "atlas").hold, { reason: "the default branch is broken until the release fix lands", held_at_ms: 1_765_280_000_000 });
+});
+
+const NOT_HELD: readonly (readonly [string, unknown])[] = [
+  ["a train with no hold", NO_HOLD],
+  ["a train whose hold is null", { ...PINNED, hold: null }],
+];
+
+for (const [name, value] of NOT_HELD) {
+  test(`${name} reads as not held`, () => {
+    assert.equal(readTrain(value, "atlas").hold, null);
+  });
+}
+
 const ACCEPTED: readonly (readonly [string, unknown])[] = [
   ["an empty train", { project_id: "atlas", entries: [], open_not_listed: 0 }],
+  ["an empty train the engine holds", { project_id: "atlas", hold: HOLD, entries: [], open_not_listed: 0 }],
+  ["a hold reason of exactly 1024 bytes", withHold({ reason: "h".repeat(1024) })],
+  ["a hold reason of 341 three-byte characters", withHold({ reason: "€".repeat(341) })],
+  ["a hold reason of markup, kept as text", withHold({ reason: "<img src=x onerror=alert(1)><b>frozen</b>" })],
+  ["a hold reason with a zero-width space", withHold({ reason: `release${ZERO_WIDTH_SPACE}freeze` })],
+  ["a hold at the first moment", withHold({ held_at_ms: 0 })],
+  ["a hold at the last moment a date can hold", withHold({ held_at_ms: MAX_DATE_MS })],
   ["a train with more open entries than it lists", { ...PINNED, open_not_listed: 3 }],
   ...ENTRY_STATES.map((state): readonly [string, unknown] => [`an entry that is ${state}`, withEntry({ state })]),
   ["an entry the owner landed", withEntry({ lander: "owner" })],
@@ -100,6 +140,31 @@ const REFUSED: readonly (readonly [string, unknown])[] = [
   ["one entry listed twice", { ...PINNED, entries: [ENTRY, ENTRY] }],
   ["two entries at one position", { ...PINNED, entries: [ENTRY, { ...ENTRY, id: "land-other" }] }],
   ["entries out of order", { ...PINNED, entries: [...PINNED.entries].reverse() }],
+  ["a hold with an unknown field", withHold({ held_by: "owner" })],
+  ["a hold without its reason", { ...PINNED, hold: { held_at_ms: HOLD.held_at_ms } }],
+  ["a hold without its moment", { ...PINNED, hold: { reason: HOLD.reason } }],
+  ["a hold that is a word", { ...PINNED, hold: "held" }],
+  ["a hold that is true", { ...PINNED, hold: true }],
+  ["a hold that is a list", { ...PINNED, hold: [HOLD] }],
+  ["a hold reason of 1025 bytes", withHold({ reason: "h".repeat(1025) })],
+  ["a hold reason of 342 three-byte characters", withHold({ reason: "€".repeat(342) })],
+  ["an empty hold reason", withHold({ reason: "" })],
+  ["a blank hold reason", withHold({ reason: "   " })],
+  ["a hold reason that is not text", withHold({ reason: 7 })],
+  ["a hold reason with a line break", withHold({ reason: `frozen${LINE_BREAK}forged` })],
+  ["a hold reason with a NUL", withHold({ reason: `frozen${NUL}` })],
+  ["a hold reason with an escape", withHold({ reason: `${ESCAPE}[31mfrozen` })],
+  ["a hold reason with a C1 control", withHold({ reason: `frozen${NEXT_LINE}now` })],
+  ["a hold reason with a tab", withHold({ reason: `frozen${String.fromCharCode(9)}now` })],
+  ["a hold reason that reverses its own reading", withHold({ reason: `${RIGHT_TO_LEFT_OVERRIDE}nezorf` })],
+  ["a hold reason with a hidden isolate", withHold({ reason: `frozen ${FIRST_STRONG_ISOLATE}now` })],
+  ["a hold reason with a direction mark", withHold({ reason: `frozen ${LEFT_TO_RIGHT_MARK}now` })],
+  ["a negative hold moment", withHold({ held_at_ms: -1 })],
+  ["a hold moment between numbers", withHold({ held_at_ms: 1.5 })],
+  ["a hold moment that is text", withHold({ held_at_ms: "yesterday" })],
+  ["a hold moment that is null", withHold({ held_at_ms: null })],
+  ["a hold moment past the last moment a date can hold", withHold({ held_at_ms: MAX_DATE_MS + 1 })],
+  ["a hold moment at the largest safe integer", withHold({ held_at_ms: Number.MAX_SAFE_INTEGER })],
 ];
 
 for (const [name, value] of REFUSED) {
