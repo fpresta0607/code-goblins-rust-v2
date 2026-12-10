@@ -84,6 +84,7 @@ export function MenuButton<Id extends string>({ label, choices, value, onChoose,
         )}
       >
         {children}
+        {isTitle && <Icon name="chevron-down" className="flex-none text-muted" />}
       </button>
       {isOpen && (
         <span id={menuId} role="menu" aria-label={label} onKeyDown={move} className={joinClasses(MENU_PANEL_CLASSES, "absolute top-full left-0 z-10 mt-1 grid min-w-max gap-1 font-body text-sm font-normal")}>

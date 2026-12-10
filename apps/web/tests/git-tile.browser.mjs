@@ -104,6 +104,17 @@ const review = async (name, section, shown, prepare = async () => {}) => {
       const title = sectionButton(section);
       await expect(title, `${name} ${label}: the section menu is the title`).toBeVisible();
       if (label === "phone") assert.ok((await title.boundingBox()).y < 60, `${name}: on a phone the section menu sits in the top bar`);
+      const chevron = title.locator("svg");
+      await expect(chevron, `${name} ${label}: a chevron marks the title as a menu`).toBeVisible();
+      const [titleBox, chevronBox] = [await title.boundingBox(), await chevron.boundingBox()];
+      assert.ok(chevronBox.x + chevronBox.width > titleBox.x + titleBox.width - 12, `${name} ${label}: the chevron follows the section name`);
+      await chevron.click();
+      const sectionMenu = page.getByRole("menu", { name: "Section", exact: true });
+      await expect(sectionMenu, `${name} ${label}: the chevron opens the section menu`).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(sectionMenu).toHaveCount(0);
+      await expect(title).toBeFocused();
+      await title.blur();
       await page.mouse.move(0, 0);
       await settle();
       const found = await page.evaluate(inspectUi);
