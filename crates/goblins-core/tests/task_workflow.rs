@@ -904,6 +904,23 @@ async fn cancelling_a_queued_gate_prevents_later_dispatch_and_dirty_cleanup_neve
     assert!(fixture.source.join("README.md").exists());
 }
 
+#[tokio::test]
+async fn a_task_id_whose_quest_is_archived_starts_no_second_quest() {
+    let fixture = Fixture::new().await;
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO archive_index_v1(kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts)
+             VALUES('task',?1,'source',0,'2025-01',1,'digest','archived',0,1)",
+            [&fixture.request().id],
+        )
+        .unwrap();
+
+    let refused = fixture.tasks.create(fixture.request()).await.unwrap_err();
+
+    assert!(refused.to_string().contains("archived"), "{refused:#}");
+}
+
 async fn run_a_pass_over_a_landed_quest(fixture: &Fixture) {
     Connection::open(&fixture.database)
         .unwrap()

@@ -1030,6 +1030,14 @@ fn held_before_removal(
         .then_some("it changed after it was verified; it is copied again on a later pass"))
 }
 
+pub(crate) fn is_archived(db: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM archive_index_v1 WHERE kind='task' AND id=?1)",
+        [task_id],
+        |row| row.get(0),
+    )
+}
+
 fn step(db: &mut Connection, root: &Path, cursor: Option<&str>, now_ms: i64) -> Result<Step> {
     if let Some(progress) = in_progress(db)? {
         return continue_unit(db, root, progress);
@@ -1049,9 +1057,13 @@ fn step(db: &mut Connection, root: &Path, cursor: Option<&str>, now_ms: i64) -> 
         return Ok(Step::Finished);
     };
     let members = members(db, &candidate.id)?;
-    let why = match protected_because(db, &members)? {
-        Some(why) => Some(why),
-        None => files_of(root, &members.instances)?.err(),
+    let why = if is_archived(db, &candidate.id)? {
+        Some("an earlier quest with this ID is already archived")
+    } else {
+        match protected_because(db, &members)? {
+            Some(why) => Some(why),
+            None => files_of(root, &members.instances)?.err(),
+        }
     };
     if let Some(why) = why {
         return Ok(Step::Held {
@@ -1787,6 +1799,78 @@ mod tests {
                 Step::Held { why, .. } => panic!("{why}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_reused_quest_id_replaces_nothing_archived_and_holds_up_no_other_quest() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_task(db, &at, "reused", SETTLED, true);
+                anchor(db);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        archive_all(&archive).await;
+        let archived_rows = || -> Vec<u8> {
+            open_month(&root, &month_of(SETTLED))
+                .unwrap()
+                .query_row(
+                    "SELECT body FROM archived_parts_v1 WHERE id='reused' AND part=0",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let before = archived_rows();
+        store
+            .call(move |db, _| {
+                for (id, settled_at_ms) in [("reused", SETTLED + 1), ("other", SETTLED + 2)] {
+                    db.execute(
+                        "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2)",
+                        params![
+                            id,
+                            json!({"record": {
+                                "project_id": "shop",
+                                "state": "ready",
+                                "cleanup": "removed",
+                                "updated_at_ms": settled_at_ms,
+                                "steps": [],
+                            }})
+                            .to_string()
+                        ],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let (mut cursor, mut held) = (None, Vec::new());
+        loop {
+            match archive.step(cursor.clone(), NOW).await.unwrap() {
+                Step::Examined(next) => cursor = Some(next),
+                Step::Working => {}
+                Step::Finished => break,
+                Step::Held {
+                    unit, cursor: next, ..
+                } => {
+                    held.push(unit);
+                    cursor = next.or(cursor);
+                }
+            }
+        }
+
+        assert_eq!(held, ["tasks/reused"]);
+        assert_eq!(archived_rows(), before);
+        assert_eq!(
+            index_state(&store, "other").await.as_deref(),
+            Some("archived")
+        );
     }
 
     #[tokio::test]

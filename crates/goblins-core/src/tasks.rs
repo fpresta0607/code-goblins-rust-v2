@@ -669,6 +669,14 @@ impl TaskService {
             );
             return Ok(previous.record);
         }
+        let id = request.id.clone();
+        ensure!(
+            !self
+                .store
+                .call(move |db, _| Ok(crate::archive::is_archived(db, &id)?))
+                .await?,
+            "task ID belongs to a quest that is already archived; use a new one"
+        );
         let project = self.projects.get(&request.project_id).await?;
         for profile in [&mut request.worker, &mut request.reviewer]
             .into_iter()
