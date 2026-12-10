@@ -4,8 +4,8 @@ use goblins_core::{
     controller::write_json,
     harness::{
         ChatCreateRequest, ChatRecord, ChatService, MessageQueueState, QueueAction,
-        TakeoverRequest, TurnRequest, TurnState, choose_goblin_name, goblin_names,
-        run_interactive, run_wrapper,
+        TakeoverRequest, TurnRequest, TurnState, choose_goblin_name, goblin_names, run_interactive,
+        run_wrapper,
     },
     projects::{ProjectService, RegisterProject},
     resources::ResourcePolicy,
@@ -773,7 +773,11 @@ async fn second_turn_ends(
         .unwrap();
     chats.tick().await.unwrap();
     sessions.tick().await.unwrap();
-    fs::write(root.join("provider.json"), serde_json::to_vec(&provider).unwrap()).unwrap();
+    fs::write(
+        root.join("provider.json"),
+        serde_json::to_vec(&provider).unwrap(),
+    )
+    .unwrap();
     run_wrapper(Path::new(newest_descriptor_path(root).as_str()))
         .await
         .unwrap();
@@ -801,7 +805,10 @@ async fn a_queued_message_never_passes_an_uncertain_turn_even_when_sent_next() {
     let root = tempfile::tempdir().unwrap();
     let (sessions, chats) = services(root.path()).await;
     create(&chats, root.path()).await;
-    chats.turn("chat-one", request("first", "Work")).await.unwrap();
+    chats
+        .turn("chat-one", request("first", "Work"))
+        .await
+        .unwrap();
     chats.tick().await.unwrap();
     sessions.tick().await.unwrap();
     finish(root.path());
@@ -839,7 +846,11 @@ async fn a_queued_message_never_passes_an_uncertain_turn_even_when_sent_next() {
         Some("An earlier invocation is uncertain; reconcile it before continuing.")
     );
     assert_eq!(chats.status("chat-one").await.unwrap().turns.len(), 1);
-    assert_eq!(launched_terminals(root.path()), 1, "nothing was launched again");
+    assert_eq!(
+        launched_terminals(root.path()),
+        1,
+        "nothing was launched again"
+    );
 }
 
 #[tokio::test]
@@ -864,7 +875,11 @@ async fn a_queued_message_waits_after_a_failed_turn_until_the_owner_sends_it_nex
         waiting[0].blocked_reason.as_deref(),
         Some("Previous work needs review. Choose Send next to explicitly resume when safe.")
     );
-    assert_eq!(launched_terminals(root.path()), 2, "a failed turn is not followed by itself");
+    assert_eq!(
+        launched_terminals(root.path()),
+        2,
+        "a failed turn is not followed by itself"
+    );
 
     chats
         .queue_action(
@@ -896,7 +911,11 @@ async fn a_queued_message_waits_after_a_failed_turn_until_the_owner_sends_it_nex
     sessions.tick().await.unwrap();
     chats.tick().await.unwrap();
     sessions.tick().await.unwrap();
-    assert_eq!(launched_terminals(root.path()), 3, "exactly one turn is admitted");
+    assert_eq!(
+        launched_terminals(root.path()),
+        3,
+        "exactly one turn is admitted"
+    );
     let descriptor: Value =
         serde_json::from_slice(&fs::read(newest_descriptor_path(root.path())).unwrap()).unwrap();
     assert_eq!(descriptor["resume_id"], "stable-thread");
@@ -942,8 +961,17 @@ async fn send_next_chosen_while_a_turn_runs_is_no_leave_to_resume_after_it_is_ca
     }
 
     let chat = chats.status("chat-one").await.unwrap();
-    assert_eq!(chat.turns[1].state, TurnState::Cancelled, "{:?}", chat.turns[1]);
-    assert_eq!(chat.turns.len(), 2, "the cancelled turn is not followed by itself");
+    assert_eq!(
+        chat.turns[1].state,
+        TurnState::Cancelled,
+        "{:?}",
+        chat.turns[1]
+    );
+    assert_eq!(
+        chat.turns.len(),
+        2,
+        "the cancelled turn is not followed by itself"
+    );
     assert_eq!(chat.message_queue.len(), 1);
     assert_eq!(chat.message_queue[0].state, MessageQueueState::Pending);
     assert!(chat.message_queue[0].blocked_reason.is_some());
@@ -992,7 +1020,10 @@ async fn an_edit_from_a_second_client_on_an_old_revision_loses_no_text_and_sends
 
     assert_eq!(first.revision, seen_by_both + 1);
     assert!(
-        matches!(second, Err(goblins_core::harness::HarnessError::Conflict(_))),
+        matches!(
+            second,
+            Err(goblins_core::harness::HarnessError::Conflict(_))
+        ),
         "{:?}",
         second.map(|message| message.text)
     );
@@ -1001,7 +1032,11 @@ async fn an_edit_from_a_second_client_on_an_old_revision_loses_no_text_and_sends
     assert_eq!(waiting[0].text, "Words from the phone");
     assert_eq!(waiting[0].revision, seen_by_both + 1);
     assert_eq!(waiting[0].state, MessageQueueState::Pending);
-    assert_eq!(launched_terminals(root.path()), 2, "a conflict sends nothing");
+    assert_eq!(
+        launched_terminals(root.path()),
+        2,
+        "a conflict sends nothing"
+    );
     let empty = chats
         .queue_action(
             "chat-one",
@@ -2727,8 +2762,14 @@ async fn the_engine_knows_whether_an_acp_agent_takes_pictures_only_once_it_has_s
 
     run_usage_turn(root.path(), &sessions, &chats, "first", "t1").await;
 
-    assert_eq!(before, None, "an agent that never connected has said nothing");
-    assert_eq!(chats.takes_pictures("acp-usage").await.unwrap(), Some(false));
+    assert_eq!(
+        before, None,
+        "an agent that never connected has said nothing"
+    );
+    assert_eq!(
+        chats.takes_pictures("acp-usage").await.unwrap(),
+        Some(false)
+    );
     assert_eq!(
         chats.takes_pictures("chat-one").await.unwrap(),
         None,

@@ -40,7 +40,8 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
-const NO_PICTURES: &str = "it does not take pictures, so nothing was sent; remove the picture and send again";
+const NO_PICTURES: &str =
+    "it does not take pictures, so nothing was sent; remove the picture and send again";
 const MAX_FINAL_TEXT: usize = MAX_EVENT_LINE / 8;
 const MAX_EVENT_TEXT: usize = MAX_EVENT_LINE / 8;
 const MAX_LABEL: usize = 1024;

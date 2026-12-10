@@ -2019,7 +2019,13 @@ async fn test_upload_refuses_a_picture_for_an_agent_that_said_it_takes_none() {
     .await;
     let picture = png(3, 2, 0);
     let upload = |operation: &'static str, bytes: Vec<u8>| {
-        f.upload_into("acp", operation, Some("diagram.png"), bytes, Some(OWNER_TOKEN))
+        f.upload_into(
+            "acp",
+            operation,
+            Some("diagram.png"),
+            bytes,
+            Some(OWNER_TOKEN),
+        )
     };
     let (unknown, _) = upload("upload-1", picture.clone()).await;
     f.ok(
@@ -2043,11 +2049,19 @@ async fn test_upload_refuses_a_picture_for_an_agent_that_said_it_takes_none() {
     let (notes, _) = upload("upload-3", b"# Notes\n".to_vec()).await;
     let (ceo, _) = f.upload("upload-4", "diagram.png", png(4, 2, 0)).await;
 
-    assert_eq!(unknown, StatusCode::OK, "an agent that never connected is not refused");
+    assert_eq!(
+        unknown,
+        StatusCode::OK,
+        "an agent that never connected is not refused"
+    );
     assert_eq!(refused, StatusCode::BAD_REQUEST, "{reason}");
     assert_eq!(reason["error"], "this agent does not take pictures");
     assert_eq!(notes, StatusCode::OK, "text still goes to it");
-    assert_eq!(ceo, StatusCode::OK, "a native harness keeps its own transport");
+    assert_eq!(
+        ceo,
+        StatusCode::OK,
+        "a native harness keeps its own transport"
+    );
 }
 
 #[tokio::test]
