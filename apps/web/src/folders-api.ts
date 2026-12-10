@@ -6,7 +6,6 @@ export type Folder = z.infer<typeof folderSchema>;
 
 export const placesSchema = z.object({
   suggested: folderSchema.nullable(),
-  /** The folder the engine makes when there is none. */
   new_folder: folderSchema,
   shortcuts: z.array(folderSchema.extend({ name: z.string().min(1) })),
 });
@@ -14,7 +13,6 @@ export type Places = z.infer<typeof placesSchema>;
 
 const entrySchema = folderSchema.extend({
   name: z.string().min(1),
-  /** Set for a Git repository: when it last changed. */
   changed_at_ms: z.number().int().nonnegative().nullable(),
 });
 export type FolderEntry = z.infer<typeof entrySchema>;

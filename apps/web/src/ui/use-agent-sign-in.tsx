@@ -11,7 +11,6 @@ type AgentSignInSources = {
   press: (key: string, send: (operationId: string) => Promise<void>) => void;
   reloadAgents: () => void;
   openTerminal: (sessionId: string) => void;
-  /** Set where the engine's own words are never shown. */
   isPlain?: boolean;
 };
 

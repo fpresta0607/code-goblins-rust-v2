@@ -753,13 +753,10 @@ impl ProjectService {
         &self.state_dir
     }
 
-    /// This computer's drives and home folders, read the first time they are
-    /// asked for.
     pub fn machine(&self) -> &Machine {
         self.machine.get_or_init(Machine::running)
     }
 
-    /// Stands another computer in for this one, before anything asks.
     pub fn set_machine(&self, machine: Machine) {
         assert!(
             self.machine.set(machine).is_ok(),

@@ -18,7 +18,6 @@ export type ProjectsOfferProps = {
   onBack: () => void;
 };
 
-/** The folder the engine found, or the one it offers to make where there is none. */
 export function ProjectsOffer({ places, isBusy, failure, onYes, onChoose, onCreate, onRetry, onBack }: ProjectsOfferProps) {
   const suggested = places.status === "ready" ? places.data.suggested : null;
   return (

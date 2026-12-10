@@ -151,7 +151,6 @@ try {
   setup.question.answer = { kind: "skip" };
   setup.projects.length = 0;
   const offered = (id, name, changes = {}) => ({ id, name, version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null, ...changes });
-  // As many agents as the registry offers, so the card has more to show than any window holds.
   const REGISTRY_NAMES = [["agoragentic-acp", "Agoragentic"], ["amp-acp", "Amp"], ["antigravity-acp", "Google Antigravity"], ["auggie", "Auggie CLI"], ["autohand", "Autohand Code"], ["bob", "Bob"], ["cline", "Cline"], ["codebuddy-code", "Codebuddy Code"], ["cortex-code", "Cortex Code"], ["corust-agent", "Corust Agent"], ["crow-cli", "crow-cli"], ["cursor", "Cursor"], ["deepagents", "DeepAgents"], ["devin", "Devin"], ["dimcode", "DimCode"], ["dirac", "Dirac"], ["factory-droid", "Factory Droid"], ["fast-agent", "fast-agent"], ["gemini", "Gemini CLI"], ["github-copilot-cli", "GitHub Copilot"], ["gitlab-duo", "GitLab Duo"], ["glm-acp-agent", "GLM Agent"], ["grok-build", "Grok Build"], ["harn", "Harn"], ["junie", "Junie"], ["kilo", "Kilo"], ["kimchi", "Kimchi"], ["kimi-code", "Kimi Code"], ["kiro", "Kiro CLI"], ["minimax-code", "MiniMax Code"], ["minion-code", "Minion Code"], ["mistral-vibe", "Mistral Vibe"], ["muse-code", "Muse Code"], ["nova", "Nova"], ["poolside", "Poolside"], ["qoder", "Qoder CLI"], ["qwen-code", "Qwen Code"], ["sigit", "siGit Code"], ["stakpak", "Stakpak"], ["vtcode", "VT Code"]];
   setup.agents = {
     agents: [
@@ -314,7 +313,6 @@ try {
   assert.equal(setupPosts("/portfolio/ceo/start").length, 2, "the CEO is started again only when the owner presses Start again");
   await setupPage.close();
 
-  // No usual folder anywhere: the card offers to make one, then to start a project in it.
   const bare = createFixtureController();
   bare.permissions = [];
   bare.question.answer = { kind: "skip" };

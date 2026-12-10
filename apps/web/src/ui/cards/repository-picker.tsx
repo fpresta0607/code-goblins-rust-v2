@@ -10,9 +10,7 @@ import { CheckOption } from "./check-option";
 
 export type RepositoryPickerProps = {
   folder: Folder;
-  /** The repositories in the folder that are not projects yet. */
   repositories: Loadable<readonly FolderEntry[]>;
-  /** Set when the folder holds repositories and every one is a project already. */
   isAllAdded: boolean;
   ticked: ReadonlySet<string>;
   newName: string;

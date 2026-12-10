@@ -1,8 +1,3 @@
-//! Where the owner keeps projects: finding that folder, browsing to another,
-//! and starting a project in it. Only folder names leave this module, and the
-//! only things it ever creates are the default projects folder and a new
-//! project's folder with its repository.
-
 use crate::workspace::Repo;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
@@ -34,15 +29,12 @@ const USUAL_FOLDERS: [&str; 12] = [
     "developer",
 ];
 
-/// A Windows drive as the Linux side mounts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drive {
     pub letter: char,
     pub mount: PathBuf,
 }
 
-/// The parts of this computer a project folder can be in. A Windows home and
-/// drives exist only inside WSL.
 #[derive(Debug, Clone)]
 pub struct Machine {
     pub home: PathBuf,
@@ -50,7 +42,6 @@ pub struct Machine {
     pub drives: Vec<Drive>,
 }
 
-/// A folder by the path the engine uses and the name its owner knows it by.
 #[derive(Debug, Clone, Serialize)]
 pub struct Folder {
     pub path: PathBuf,
@@ -67,7 +58,6 @@ pub struct Shortcut {
 #[derive(Debug, Clone, Serialize)]
 pub struct Places {
     pub suggested: Option<Folder>,
-    /// The folder `create_default` makes.
     pub new_folder: Folder,
     pub shortcuts: Vec<Shortcut>,
 }
@@ -77,7 +67,6 @@ pub struct Entry {
     pub name: String,
     pub path: PathBuf,
     pub shown: String,
-    /// Set for a Git repository: when it last changed.
     pub changed_at_ms: Option<u64>,
 }
 
@@ -94,7 +83,6 @@ struct Scan {
     is_truncated: bool,
 }
 
-/// The folders directly inside one, links and hidden folders left out.
 fn scan(folder: &Path, limit: usize, until: Instant) -> std::io::Result<Scan> {
     let mut found = Scan {
         folders: Vec::new(),
@@ -129,8 +117,6 @@ fn modified_ms(path: &Path) -> Option<u64> {
     u64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
-/// When a repository last changed: a commit, a checkout or staging moves one of
-/// these. Nothing is read.
 fn repository_changed_ms(folder: &Path) -> Option<u64> {
     let git = folder.join(".git");
     let git_changed = modified_ms(&git)?;
@@ -157,7 +143,6 @@ fn windows_form(typed: &str) -> Option<(char, &str)> {
         .then_some((letter.to_ascii_uppercase(), rest))
 }
 
-/// `/proc/mounts` writes a space, a tab and a backslash as three octal digits.
 fn unescaped(field: &str) -> String {
     let mut parts = field.split('\\');
     let mut text = parts.next().unwrap_or_default().to_owned();
@@ -203,8 +188,6 @@ fn mounted_drives(mounts: &str) -> Vec<Drive> {
 
 const SHARED_PROFILES: [&str; 4] = ["All Users", "Default", "Default User", "Public"];
 
-/// The signed-in Windows user's folder: what Windows says, else the user whose
-/// programs are on the shared PATH, else the only user there is.
 fn windows_home(
     machine: &Machine,
     user_profile: Option<&str>,
@@ -272,8 +255,6 @@ impl Machine {
         machine
     }
 
-    /// The engine's path for what the owner typed or pasted: `C:\dev`,
-    /// `/mnt/c/dev` or `~/dev`.
     pub fn local(&self, typed: &str) -> Result<PathBuf> {
         let typed = typed.trim().trim_matches('"');
         if let Some((letter, rest)) = windows_form(typed) {
@@ -296,7 +277,6 @@ impl Machine {
         Ok(PathBuf::from(typed))
     }
 
-    /// A path to register, which may be written the Windows way.
     pub fn local_if_windows(&self, path: &Path) -> Result<PathBuf> {
         match path.to_str() {
             Some(text) if windows_form(text).is_some() => self.local(text),
@@ -304,7 +284,6 @@ impl Machine {
         }
     }
 
-    /// The path as its owner knows it: a Windows folder is never shown mounted.
     pub fn shown(&self, path: &Path) -> String {
         let below = |root: &Path| {
             path.strip_prefix(root).ok().map(|rest| {
@@ -361,8 +340,6 @@ impl Machine {
         }
     }
 
-    /// The usual projects folder holding the most repositories, then the one
-    /// used last. Only the usual names are looked at, never a whole drive.
     fn suggested(&self) -> Option<PathBuf> {
         let until = Instant::now() + DISCOVERY_TIME;
         let roots = std::iter::once(&self.home)
@@ -438,7 +415,6 @@ impl Machine {
         Ok(self.folder(path))
     }
 
-    /// A new folder inside `parent` with an empty repository in it.
     pub fn start_project(&self, parent: &str, name: &str) -> Result<Folder> {
         let parent = self.local(parent)?;
         let path = create(&parent, name.trim())?;
@@ -463,8 +439,6 @@ impl Machine {
     }
 }
 
-/// The folder a usual name such as `source/repos` has under one root, whatever
-/// its capitals.
 fn named(top: &Scan, usual: &str, until: Instant) -> Option<PathBuf> {
     let find = |scan: &Scan, wanted: &str| {
         scan.folders
@@ -481,8 +455,6 @@ fn named(top: &Scan, usual: &str, until: Instant) -> Option<PathBuf> {
     }
 }
 
-/// Makes one new folder. A name with a separator, a link in the way or
-/// anything already there is refused.
 fn create(parent: &Path, name: &str) -> Result<PathBuf> {
     ensure!(
         !name.is_empty()

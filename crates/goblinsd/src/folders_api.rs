@@ -1,6 +1,3 @@
-//! The projects folder on the first run: find it, browse to another, and start
-//! a project in it. The owner's alone; a phone is refused all of it.
-
 use crate::control::{ApiResult, Control};
 use anyhow::Result;
 use axum::{
@@ -20,8 +17,6 @@ pub fn routes() -> Router<Control> {
         .route("/v2/project-folders/start", post(start_project))
 }
 
-/// Runs one look at the disk off the request threads: a Windows drive answers
-/// slowly from Linux.
 async fn on_disk<Output: Send + 'static>(
     control: &Control,
     read: impl FnOnce(&Machine) -> Result<Output> + Send + 'static,

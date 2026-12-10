@@ -272,7 +272,6 @@
   height: var(--stage-line);
 }
 
-/* A first-run card never outgrows the window: its list scrolls and its way on stays in view. */
 @utility setup-card {
   max-height: max(var(--setup-floor), calc(100dvh - var(--setup-clearance)));
   @media (max-width: 760px) {

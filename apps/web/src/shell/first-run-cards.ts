@@ -8,7 +8,6 @@ import type { CeoBinding, ChatTurn } from "../workspace-api";
 
 export type FirstRunStep = "agents" | "projects" | "ceo";
 
-/** The agents the card always leads with, in this order. */
 const MAIN_AGENTS: readonly string[] = ["claude-acp", "codex-acp", "pi-acp"];
 const LEGACY_NAME = /\s*\(legacy[^)]*\)$/i;
 const RECENT_MS = 30 * 24 * 60 * 60 * 1000;
@@ -31,14 +30,12 @@ function offeredRow(agent: AvailableAgent): SetupAgent {
 
 const firstWord = (name: string) => name.split(" ")[0].toLowerCase();
 
-/** An agent its publisher keeps only under an old name, while the new one is listed too. */
 function isLegacyDuplicate(agent: { name: string }, listed: readonly { name: string }[]): boolean {
   return LEGACY_NAME.test(agent.name) && listed.some((other) => !LEGACY_NAME.test(other.name) && firstWord(other.name) === firstWord(agent.name));
 }
 
 const byName = (first: SetupAgent, second: SetupAgent) => first.name.localeCompare(second.name, "en", { sensitivity: "base" });
 
-/** `shown` is the card itself; `more` is what waits behind More agents. */
 export type SetupAgents = { shown: SetupAgent[]; more: SetupAgent[] };
 
 export function setupAgents(overview: AgentOverview): SetupAgents {
@@ -56,7 +53,6 @@ export function repositories(folders: readonly FolderEntry[]): FolderEntry[] {
   return folders.filter((folder) => folder.changed_at_ms !== null).sort((first, second) => (second.changed_at_ms ?? 0) - (first.changed_at_ms ?? 0));
 }
 
-/** The repositories ticked to begin with: those changed in the last month, or the newest one. */
 export function recentRepositories(listed: readonly FolderEntry[], now: number): string[] {
   const recent = listed.filter((folder) => now - (folder.changed_at_ms ?? 0) < RECENT_MS);
   return (recent.length > 0 ? recent : listed.slice(0, 1)).map((folder) => folder.path);

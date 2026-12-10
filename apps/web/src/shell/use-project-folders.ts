@@ -26,7 +26,6 @@ type Shown = ProjectsView["kind"];
 
 const UNUSABLE_NAME = /[\\/<>:"|?*]|^\.|\.$/;
 
-/** Sends one step, and says what did not happen in the card's own words. */
 const saying = (words: string, send: (operationId: string) => Promise<unknown>) => async (operationId: string) => {
   try {
     await send(operationId);
@@ -35,7 +34,6 @@ const saying = (words: string, send: (operationId: string) => Promise<unknown>) 
   }
 };
 
-/** The projects card: find the folder, browse to another, and make projects of what is in it. */
 export function useProjectFolders({ token, api, projects, isNeeded, isBusy, failure, selectedId, press, refresh, onSelect, onBack, onContinue }: ProjectFolderSources): ProjectsView {
   const client = useMemo(() => createFolderClient(token), [token]);
   const [chosenView, setView] = useState<Shown | null>(null);
@@ -93,7 +91,6 @@ export function useProjectFolders({ token, api, projects, isNeeded, isBusy, fail
   };
 
   const add = async () => {
-    // The ticks are held as they are, so adding one never changes which others go with it.
     setTicks(ticked);
     const added: string[] = [];
     for (const row of rows.filter((candidate) => ticked.has(candidate.path))) {

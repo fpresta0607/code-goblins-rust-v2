@@ -18,7 +18,6 @@ const gib = 1024 ** 3;
 const windowsFolder = (...parts) => ({ path: ["/mnt/c", ...parts].join("/"), shown: `C:\\${parts.join("\\")}` });
 const entry = (parent, name, changedAt = null) => ({ name, path: `${parent.path}/${name}`, shown: `${parent.shown.replace(/\\$/, "")}\\${name}`, changed_at_ms: changedAt });
 
-/** A Windows computer as the engine reports it from inside WSL: C:\dev holds two repositories changed lately and one left alone. */
 export function createFolders() {
   const day = 24 * 60 * 60 * 1000;
   const [top, dev, home] = [windowsFolder(), windowsFolder("dev"), windowsFolder("Users", "dana")];
@@ -41,7 +40,6 @@ export function createFolders() {
   };
 }
 
-/** The engine's four folder routes. Nothing is returned for a folder that does not exist. */
 function answerFolders(fixture, url, method, body) {
   const { places, contents } = fixture.folders;
   if (url.pathname === "/v2/project-folders" && method === "GET") return places;

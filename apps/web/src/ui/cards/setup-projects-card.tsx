@@ -8,7 +8,6 @@ import { RepositoryPicker, type RepositoryPickerProps } from "./repository-picke
 
 export type SetupProject = { id: string; name: string };
 
-/** Where the card is: offering a folder, browsing to one, listing what is in it, or choosing the CEO's project. */
 export type ProjectsView =
   | ({ kind: "offer" } & ProjectsOfferProps)
   | ({ kind: "browse" } & FolderBrowserProps)

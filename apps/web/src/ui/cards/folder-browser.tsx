@@ -19,7 +19,6 @@ export type FolderBrowserProps = {
   onBack: () => void;
 };
 
-/** A folder picker inside the card, so a path never has to be typed. A typed or pasted one still works. */
 export function FolderBrowser({ contents, shortcuts, typed, failure, onTypedChange, onOpen, onUse, onBack }: FolderBrowserProps) {
   const shown = contents.status === "ready" ? contents.data : null;
   const parent = shown?.parent;
