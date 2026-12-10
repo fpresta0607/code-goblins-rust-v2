@@ -12,7 +12,7 @@ The first run failed in `V2 release validation / linux-candidate` on `test_relea
 The second, run 48452526062, failed in `V2 source qualification / linux` on the second of those tests.
 Both tests are in `crates/goblinsd/tests/screen_routes.rs`, both failed on a wait that ran out, and both passed twice on pull request 63, so they depend on timing; find the cause and fix it, do not re-run until it passes.
 Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract.
-On December 10 the owner trimmed the contract from 68 gates to 44 with the words "trim the fat"; 4 are closed and 40 are open, and `scripts/production-preflight.py` expects the same 44.
+On December 10 the owner trimmed the contract from 68 gates to 44 with the words "trim the fat"; 3 are closed and 41 are open, since the owner reopened F05 later that day, and `scripts/production-preflight.py` expects the same 44.
 The 24 gates that moved after 2.0 are A03, A06, A08, B06, B07, B11, C03, C06, C09, D01, D03, D06, D08, D09, E06, E08, E12, E13, F06, H01, H02, H03, H04 and H09.
 Four gates stayed and were narrowed: A04, B02 (now Claude Code, Codex and Pi), E05 and E07.
 Code already merged for a moved gate stays in the tree and its tests still have to pass; the gate only stops blocking the release.
