@@ -8,6 +8,7 @@ use super::{
     text::{KEPT_LINES, Tail, cleaned, last_lines, plain_line},
 };
 use crate::{
+    child_process::BASE_ENVIRONMENT,
     projects::ProjectService,
     resources::ResourceRequest,
     session::{SessionError, SessionService, SessionStartRequest},
@@ -16,7 +17,6 @@ use crate::{
 use rusqlite::params;
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
     process::Stdio,
     sync::{
         Arc, Mutex,
@@ -37,6 +37,17 @@ const MAX_CLIENT_BYTES: usize = 64;
 /// How long output may still arrive after a command exited and its process
 /// group was ended, from a process that left the group.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
+/// A terminal inherits Herdr's environment, so a typed command is started
+/// through this, which keeps only the variables a quiet one is given. Its
+/// arguments are those names, the program's name and then the command.
+const KEEP_ONLY: &str = r#"_goblins_kept=" $1 "
+for _goblins_name in $(compgen -e); do
+  [[ $_goblins_kept == *" $_goblins_name "* ]] || unset "$_goblins_name" 2>/dev/null
+done
+_goblins_argv0=$2
+shift 2
+exec -a "$_goblins_argv0" "$@""#;
+const TERMINAL_VARIABLES: [&str; 2] = ["TERM", "COLORTERM"];
 
 type Live = Arc<Mutex<BTreeMap<String, Tail>>>;
 
@@ -76,6 +87,21 @@ fn is_client(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
+/// A typed run whose start was lost is taken out of the queue, so only a new
+/// press can launch it. One that may already have launched stays uncertain.
+async fn withdrawn(
+    sessions: &SessionService,
+    session_id: &str,
+    reason: String,
+) -> Result<RunEnd, CardError> {
+    let is_never_launched = sessions.withdraw(session_id, "owner-card-withdraw").await?;
+    Ok(if is_never_launched {
+        RunEnd::NotStarted { reason }
+    } else {
+        RunEnd::Uncertain { reason }
+    })
+}
+
 impl OwnerCards {
     pub async fn open(
         store: StateStore,
@@ -83,34 +109,31 @@ impl OwnerCards {
         sessions: Arc<SessionService>,
         limits: RunLimits,
     ) -> Result<Arc<Self>, CardError> {
-        store
-            .call(|db, clock| {
-                let stranded: Vec<(String, bool)> = db
+        let stranded: Vec<(String, Option<String>)> = store
+            .call(|db, _| {
+                Ok(db
                     .prepare(
-                        "SELECT id,json_extract(request,'$.needs_typing') FROM owner_run_requests_v1
+                        "SELECT id,session_id FROM owner_run_requests_v1
                          WHERE state='starting' OR (state='running' AND json_extract(request,'$.needs_typing')=0)",
                     )?
                     .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect::<rusqlite::Result<_>>()?;
-                for (id, needs_typing) in stranded {
-                    let reason = if needs_typing {
-                        "the engine stopped while the terminal was starting"
-                    } else {
-                        "the engine stopped while the command ran"
-                    };
-                    record_end(
-                        db,
-                        &id,
-                        &RunEnd::Uncertain {
-                            reason: reason.into(),
-                        },
-                        &[],
-                        clock.now_ms(),
-                    )?;
-                }
-                Ok(())
+                    .collect::<rusqlite::Result<_>>()?)
             })
             .await?;
+        for (id, session_id) in stranded {
+            let end = match session_id {
+                Some(session_id) => {
+                    let reason = "the engine stopped while the terminal was starting";
+                    withdrawn(&sessions, &session_id, reason.into()).await?
+                }
+                None => RunEnd::Uncertain {
+                    reason: "the engine stopped while the command ran".into(),
+                },
+            };
+            store
+                .call(move |db, clock| record_end(db, &id, &end, &[], clock.now_ms()))
+                .await?;
+        }
         Ok(Arc::new(Self {
             keys: KeyRequests::new(store.clone(), projects.clone(), &sessions.state_dir),
             requests: RunRequests::new(store, projects, &sessions.state_dir),
@@ -268,8 +291,8 @@ impl OwnerCards {
     }
 
     async fn start(&self, row: Row) -> Result<(), CardError> {
-        let search_path = match self.checked(&row).await {
-            Ok(search_path) => search_path,
+        let environment = match self.checked(&row).await {
+            Ok(environment) => environment,
             Err(error) => {
                 let reason = match error {
                     CardError::Invalid(reason) => reason,
@@ -282,14 +305,14 @@ impl OwnerCards {
             }
         };
         match row.session_id.clone() {
-            Some(session_id) => self.start_in_terminal(row, session_id).await,
-            None => self.start_quietly(row, search_path).await,
+            Some(session_id) => self.start_in_terminal(row, session_id, environment).await,
+            None => self.start_quietly(row, environment).await,
         }
     }
 
     /// The press runs what the card showed only while that still holds. The
-    /// search path for the run comes from the same look at the machine.
-    async fn checked(&self, row: &Row) -> Result<Vec<PathBuf>, CardError> {
+    /// run's environment, quiet or typed, comes from the same look.
+    async fn checked(&self, row: &Row) -> Result<BTreeMap<String, String>, CardError> {
         let reach = self.requests.reach(row.asker.chat_id()).await?;
         let folder = reach.folder(&row.request.folder.to_string_lossy())?;
         if folder != row.request.folder
@@ -299,7 +322,13 @@ impl OwnerCards {
                 "the folder or the program is no longer the one the card shows".into(),
             ));
         }
-        Ok(reach.search_path())
+        let mut environment: BTreeMap<String, String> = BASE_ENVIRONMENT
+            .into_iter()
+            .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
+            .collect();
+        let search_path = std::env::join_paths(reach.search_path()).map_err(anyhow::Error::from)?;
+        environment.insert("PATH".into(), search_path.to_string_lossy().into_owned());
+        Ok(environment)
     }
 
     async fn set_running(&self, id: &str) -> Result<(), CardError> {
@@ -324,25 +353,47 @@ impl OwnerCards {
         Ok(())
     }
 
-    async fn start_in_terminal(&self, row: Row, session_id: String) -> Result<(), CardError> {
-        let mut argv = row.request.argv.clone();
-        argv[0] = row.request.program.to_string_lossy().into_owned();
-        let started = self
+    async fn start_in_terminal(
+        &self,
+        row: Row,
+        session_id: String,
+        environment: BTreeMap<String, String>,
+    ) -> Result<(), CardError> {
+        let kept: Vec<&str> = environment
+            .keys()
+            .map(String::as_str)
+            .chain(TERMINAL_VARIABLES)
+            .collect();
+        let mut argv: Vec<String> = [
+            "/bin/bash",
+            "-p",
+            "-c",
+            KEEP_ONLY,
+            "goblins-run",
+            &kept.join(" "),
+            &row.request.argv[0],
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        argv.push(row.request.program.to_string_lossy().into_owned());
+        argv.extend_from_slice(&row.request.argv[1..]);
+        let request = SessionStartRequest {
+            id: session_id.clone(),
+            cwd: row.request.folder.clone(),
+            argv,
+            resources: ResourceRequest {
+                memory_bytes: 256 * 1024 * 1024,
+                cpu_slots: 1,
+                disk_bytes: 0,
+                ..ResourceRequest::default()
+            },
+            priority: 0,
+        };
+        match self
             .sessions
-            .start(SessionStartRequest {
-                id: session_id,
-                cwd: row.request.folder.clone(),
-                argv,
-                resources: ResourceRequest {
-                    memory_bytes: 256 * 1024 * 1024,
-                    cpu_slots: 1,
-                    disk_bytes: 0,
-                    ..ResourceRequest::default()
-                },
-                priority: 0,
-            })
-            .await;
-        match started {
+            .start_with_environment(request, environment)
+            .await
+        {
             Ok(_) => self.set_running(&row.id).await,
             Err(error @ (SessionError::Invalid(_) | SessionError::Conflict(_))) => {
                 let reason = cleaned(&error.to_string()).unwrap_or_default();
@@ -351,21 +402,23 @@ impl OwnerCards {
             }
             Err(error) => {
                 let reason = cleaned(&error.to_string()).unwrap_or_default();
-                self.end(&row.id, RunEnd::Uncertain { reason }, Vec::new())
-                    .await
+                let end = withdrawn(&self.sessions, &session_id, reason).await?;
+                self.end(&row.id, end, Vec::new()).await
             }
         }
     }
 
-    async fn start_quietly(&self, row: Row, search_path: Vec<PathBuf>) -> Result<(), CardError> {
-        let mut command = crate::agents::async_agent_process(&row.request.program);
+    async fn start_quietly(
+        &self,
+        row: Row,
+        environment: BTreeMap<String, String>,
+    ) -> Result<(), CardError> {
+        let mut command = tokio::process::Command::new(&row.request.program);
         command
+            .env_clear()
+            .envs(&environment)
             .arg0(&row.request.argv[0])
             .args(&row.request.argv[1..])
-            .env(
-                "PATH",
-                std::env::join_paths(search_path).map_err(anyhow::Error::from)?,
-            )
             .current_dir(&row.request.folder)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

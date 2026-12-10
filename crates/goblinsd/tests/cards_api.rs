@@ -7,6 +7,8 @@ use axum::{
 };
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope},
+    owner_cards::{OwnerCards, RunLimits},
+    projects::ProjectService,
     resources::ResourcePolicy,
     session::SessionService,
     workflow::WorkflowService,
@@ -16,6 +18,7 @@ use http_body_util::BodyExt;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -38,6 +41,7 @@ for line in sys.stdin:
     elif method=='terminal.run':
         result={'address':'t'+str(len(state['terminals'])+1),'name':p['name'],'state':'live','argv':p['argv'],'cwd':p['cwd'],'labels':p['labels'],'pid':1000,'exit_code':None,'reason':None,'status':{'state':'idle'},'turn':0,'reported':True}
         state['terminals'].append(result)
+        state.setdefault('environments', []).append(p['env'])
     elif method=='terminal.list':
         result={'terminals':[t for t in state['terminals'] if (p.get('all') or t['state']=='live') and all(t['labels'].get(k)==v for k,v in p.get('labels',{}).items())],'hidden_finished':0,'machines':[]}
     elif method in ['terminal.get','terminal.kill']:
@@ -511,8 +515,13 @@ async fn a_command_that_needs_typing_opens_a_terminal_and_keeps_how_it_ended() {
     assert_eq!(running["state"], "running");
     assert_eq!(running["session_id"], session_id);
     assert_eq!(
-        terminal["argv"],
-        json!([fs::canonicalize("/bin/sh").unwrap(), "-c", "read name"])
+        terminal["argv"].as_array().unwrap()[6..],
+        [
+            json!("/bin/sh"),
+            json!(fs::canonicalize("/bin/sh").unwrap()),
+            json!("-c"),
+            json!("read name")
+        ]
     );
     assert_eq!(terminal["cwd"], json!(f.project.canonicalize().unwrap()));
     assert_eq!(ended["state"], "ended");
@@ -572,4 +581,125 @@ async fn only_the_owner_reads_and_presses_cards_and_never_while_away() {
     assert_eq!(away, StatusCode::OK);
     assert_eq!(while_away, StatusCode::CONFLICT, "{refusal}");
     assert_eq!(f.only_card().await["state"], "waiting");
+}
+
+fn variable_names(listing: &Path) -> BTreeSet<String> {
+    fs::read_to_string(listing)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, _)| name.to_owned())
+        .filter(|name| {
+            !["_", "PWD", "OLDPWD", "SHLVL", "TERM", "COLORTERM"].contains(&name.as_str())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_typed_command_runs_with_the_same_environment_as_a_quiet_one() {
+    let f = Fixture::new().await;
+    let scope = f.scope("goblin-chat", false);
+    for (id, needs_typing) in [("quiet", false), ("typed", true)] {
+        let script = format!("env > {id}.txt");
+        f.ask(&scope, f.request(id, &["sh", "-c", &script], needs_typing))
+            .await
+            .unwrap();
+    }
+    for card in f.cards().await {
+        let id = card["id"].as_str().unwrap();
+        let (status, pressed) = f
+            .call(
+                "POST",
+                &format!("/v2/cards/{id}/run"),
+                Some(json!({"digest":card["digest"],"client":"window-a"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{pressed}");
+        f.application.cards.finished(id).await;
+    }
+    f.service.tick().await.unwrap();
+    let runtime = f.runtime();
+    let terminal = &runtime["terminals"][0];
+    let argv: Vec<&str> = terminal["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|argument| argument.as_str().unwrap())
+        .collect();
+
+    let ran = std::process::Command::new(argv[0])
+        .args(&argv[1..])
+        .current_dir(&f.project)
+        .env_clear()
+        .env("PATH", "/nowhere")
+        .env("ONLY_THE_TERMINAL_HAS_THIS", "1")
+        .envs(
+            runtime["environments"][0]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(name, value)| (name, value.as_str().unwrap())),
+        )
+        .status()
+        .unwrap();
+
+    assert!(ran.success());
+    assert_eq!(
+        variable_names(&f.project.join("typed.txt")),
+        variable_names(&f.project.join("quiet.txt"))
+    );
+    let path_of = |name: &str| {
+        fs::read_to_string(f.project.join(name))
+            .unwrap()
+            .lines()
+            .find(|line| line.starts_with("PATH="))
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(path_of("typed.txt"), path_of("quiet.txt"));
+}
+
+#[tokio::test]
+async fn a_typed_run_the_engine_lost_track_of_never_launches_later() {
+    let f = Fixture::new().await;
+    f.ask(
+        &f.scope("goblin-chat", false),
+        f.request("sign-in", &["/bin/sh", "-c", "read name"], true),
+    )
+    .await
+    .unwrap();
+    let card = f.only_card().await;
+    let id = card["id"].as_str().unwrap().to_owned();
+    f.call(
+        "POST",
+        &format!("/v2/cards/{id}/run"),
+        Some(json!({"digest":card["digest"],"client":"window-a"})),
+    )
+    .await;
+    Connection::open(f.root.path().join("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE owner_run_requests_v1 SET state='starting' WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+    let state = f.root.path().join("state");
+    let projects = ProjectService::open(f.service.store.clone(), state)
+        .await
+        .unwrap();
+
+    OwnerCards::open(
+        f.service.store.clone(),
+        projects,
+        f.service.clone(),
+        RunLimits::default(),
+    )
+    .await
+    .unwrap();
+    f.service.tick().await.unwrap();
+    let after = f.only_card().await;
+
+    assert_eq!(f.runtime()["terminals"], json!([]));
+    assert_eq!(after["state"], "ended");
+    assert_eq!(after["end"]["how"], "not_started", "{after}");
 }

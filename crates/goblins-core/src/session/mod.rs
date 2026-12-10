@@ -152,7 +152,31 @@ impl SessionService {
 
     /// A durable enqueue. Scheduling is owned by tick, never by an HTTP retry.
     pub async fn start(&self, request: SessionStartRequest) -> Result<SessionRecord> {
-        self.begin(request, None).await
+        self.begin(request, BTreeMap::new(), None).await
+    }
+
+    pub(crate) async fn start_with_environment(
+        &self,
+        request: SessionStartRequest,
+        environment: BTreeMap<String, String>,
+    ) -> Result<SessionRecord> {
+        self.begin(request, environment, None).await
+    }
+
+    /// Cancels a launch that has not happened, and says whether the session
+    /// now never will. One already launched is left as it is.
+    pub(crate) async fn withdraw(&self, id: &str, operation_id: &str) -> Result<bool> {
+        let _guard = self.operations.lock().await;
+        let value = match store::get(&self.store, id).await {
+            Ok(value) => value,
+            Err(SessionError::NotFound(_)) => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        if value.record.launch_state != "queued" {
+            return Ok(value.record.launch_state == "cancelled");
+        }
+        store::cancel_queued(&self.store, id, operation_id, &digest(&())?).await?;
+        Ok(true)
     }
 
     pub async fn start_by(
@@ -160,12 +184,13 @@ impl SessionService {
         request: SessionStartRequest,
         client: crate::decided_by::Client,
     ) -> Result<SessionRecord> {
-        self.begin(request, Some(client)).await
+        self.begin(request, BTreeMap::new(), Some(client)).await
     }
 
     async fn begin(
         &self,
         request: SessionStartRequest,
+        environment: BTreeMap<String, String>,
         started_by: Option<crate::decided_by::Client>,
     ) -> Result<SessionRecord> {
         let request = self.normalize_request(request)?;
@@ -225,6 +250,7 @@ impl SessionService {
                 request_digest: digest,
                 launch_id,
                 request,
+                environment,
                 run: None,
                 record: record.clone(),
             },
@@ -399,7 +425,7 @@ impl SessionService {
                 cwd: value.request.cwd.clone(),
                 name: format!("goblins-{}", &value.launch_id[..24]),
                 labels: self.labels(&value),
-                env: BTreeMap::new(),
+                env: value.environment.clone(),
             };
             value.record.core_id = Some(hello.core.id);
             value.record.launch_state = "launching".into();
