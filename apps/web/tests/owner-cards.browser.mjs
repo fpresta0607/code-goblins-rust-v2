@@ -305,7 +305,7 @@ try {
   shownPage = page;
 
   const keyed = fixtureFor("waiting-key");
-  keyed.ownerCards.cards.push(keyCard("key-payments", { kind: "project_secret", variable: "PAYMENTS_SECRET" }, { asked_by: { role: "goblin", chat_id: "pip-chat" }, why: "Charge the test card", created_at_ms: Date.now() - 30_000 }));
+  keyed.ownerCards.cards.push(keyCard("key-payments", { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: ["claude-code"] }, { asked_by: { role: "goblin", chat_id: "pip-chat" }, why: "Charge the test card", created_at_ms: Date.now() - 30_000 }));
   const typed = ["hidden", "value", String(Date.now())].join("-");
   const consoleText = [];
   const keyPage = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block", timezoneId: "UTC" });
@@ -334,6 +334,7 @@ try {
   await keyCardShown.waitFor();
   await expect(keyCardShown).toContainText("OpenRouter");
   await expect(keyCardShown).toContainText("Make the hero image");
+  await expect(keyCardShown).toContainText("Every agent signed in with OpenRouter receives it, in every project");
   for (const theme of ["night", "light"]) {
     await keyPage.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
     for (const width of ["desktop", "phone"]) {
@@ -359,7 +360,7 @@ try {
   await expect(keyCenter).toContainText("Nothing needs you");
   assert.deepEqual(keyed.ownerCards.savedSecrets, [
     { provider: "openrouter", secret: typed },
-    { project: "atlas", variable: "PAYMENTS_SECRET", secret: typed },
+    { project: "atlas", variable: "PAYMENTS_SECRET", secret: typed, agent_ids: ["claude-code"] },
   ]);
   const carrying = keyed.requests.filter((request) => JSON.stringify(request.body ?? "").includes(typed)).map((request) => request.path);
   assert.deepEqual(carrying, ["/v2/keys/openrouter", "/v2/projects/atlas/environment/PAYMENTS_SECRET"]);

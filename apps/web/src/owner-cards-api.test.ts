@@ -134,16 +134,19 @@ const KEY: KeyCard = {
   project_id: "atlas",
   asked_by: { role: "goblin", chat_id: "pip", task_id: "hero" },
   need: { kind: "provider_key", provider: "openrouter", provider_name: "OpenRouter" },
+  receives: "Every agent signed in with OpenRouter receives it, in every project",
   why: "Make the hero image",
   created_at_ms: 9,
 };
 
 test("a key card is read for a provider key and for a project secret", () => {
-  const secret: KeyCard = { ...KEY, id: "key-payments", need: { kind: "project_secret", variable: "PAYMENTS_SECRET" } };
+  const secret: KeyCard = { ...KEY, id: "key-payments", need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: ["claude-code"] } };
   assert.deepEqual(readCards({ cards: [KEY, secret] }), [KEY, secret]);
 });
 
 const KEY_REFUSED: readonly (readonly [string, unknown])[] = [
+  ["no line saying who receives it", { ...KEY, receives: undefined }],
+  ["a secret saved for every agent", { ...KEY, need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: [] } }],
   ["a value", { ...KEY, value: "typed by the goblin" }],
   ["a value inside what it needs", { ...KEY, need: { ...KEY.need, value: "typed by the goblin" } }],
   ["a variable name with a space", { ...KEY, need: { kind: "project_secret", variable: "MY KEY" } }],

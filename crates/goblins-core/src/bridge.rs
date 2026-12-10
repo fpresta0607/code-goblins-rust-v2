@@ -128,7 +128,8 @@ impl BridgeService {
         let shows = crate::shows::ShowsService::new(store.clone(), projects.clone());
         let run_requests =
             crate::owner_cards::RunRequests::new(store.clone(), projects.clone(), state_dir);
-        let key_requests = crate::owner_cards::KeyRequests::new(store.clone(), projects.clone());
+        let key_requests =
+            crate::owner_cards::KeyRequests::new(store.clone(), projects.clone(), state_dir);
         let pictures = crate::pictures::PictureStore::new(store.clone(), state_dir);
         let service = Arc::new(Self {
             questions,
@@ -1256,7 +1257,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_ask_for_key",
-            "Ask the owner for a provider key or a project secret that the work needs and that is not saved. Name provider, a provider catalog id such as openrouter, or variable, the project secret's name, and say why in one short plain line; a goblin's key is for its own project, and the CEO may name project_id. The owner types the value into a masked field that goes straight to the engine's key store: no goblin and not the CEO can read it, answer it or see it in any reply. Keep id stable: repeating the identical call returns waiting or saved, never the value. A different request under the same id is refused.",
+            "Ask the owner for a provider key or a project secret that the work needs and that is not saved. Name provider, a provider catalog id such as openrouter, or variable, the project secret's name, and say why in one short plain line; a goblin's key is for its own project, and the CEO may name project_id. The owner types the value into a masked field that goes straight to the engine's key store, and it never appears in a reply; once saved, the engine delivers it as an environment variable, a project secret to your agent's conversations in that project and a provider key to the agents signed in with that provider, as the card says. A well-known credential name, such as a cloud, Git host, package registry or SSH variable, is refused. Keep id stable: repeating the identical call returns waiting or saved, never the value. A different request under the same id is refused.",
             json!({"id":string(),"provider":string(),"variable":string(),"project_id":string(),"why":string()}),
             vec!["id", "why"],
         ),

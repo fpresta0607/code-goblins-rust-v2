@@ -106,7 +106,7 @@ impl OwnerCards {
             })
             .await?;
         Ok(Arc::new(Self {
-            keys: KeyRequests::new(store.clone(), projects.clone()),
+            keys: KeyRequests::new(store.clone(), projects.clone(), &sessions.state_dir),
             requests: RunRequests::new(store, projects, &sessions.state_dir),
             sessions,
             limits,

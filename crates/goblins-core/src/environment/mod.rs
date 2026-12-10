@@ -161,14 +161,19 @@ impl EnvironmentService {
     }
 
     pub fn agent_of(&self, executable: &Path) -> Option<String> {
-        let agent = executable
-            .strip_prefix(&self.agents_directory)
-            .ok()?
-            .components()
-            .next()?
-            .as_os_str()
-            .to_str()?
-            .to_owned();
-        agent_id(&agent).ok().map(|_| agent)
+        agent_in(&self.agents_directory, executable)
     }
+}
+
+/// The installed agent whose folder under `agents_directory` holds the program.
+pub(crate) fn agent_in(agents_directory: &Path, executable: &Path) -> Option<String> {
+    let agent = executable
+        .strip_prefix(agents_directory)
+        .ok()?
+        .components()
+        .next()?
+        .as_os_str()
+        .to_str()?
+        .to_owned();
+    agent_id(&agent).ok().map(|_| agent)
 }

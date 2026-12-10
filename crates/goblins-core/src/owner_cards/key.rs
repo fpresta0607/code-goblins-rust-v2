@@ -4,16 +4,44 @@ use super::{
     text::plain_line,
 };
 use crate::{
-    environment::{EnvironmentService, Scope, known_provider},
+    environment::{EnvironmentService, Scope, Variable, agent_in, known_provider},
+    harness::chat_launches,
     projects::{ProjectService, validate_id},
     state::{StateError, StateStore},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
 
 const MAX_OPEN_PER_CHAT: i64 = 8;
+
+/// Names whose value opens an account or a machine: a goblin never names the
+/// slot for one, and the owner adds it in Settings if a goblin should have it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CredentialNames {
+    names: Vec<String>,
+    prefixes: Vec<String>,
+}
+
+fn is_credential_name(variable: &str) -> bool {
+    static NAMES: OnceLock<CredentialNames> = OnceLock::new();
+    let listed = NAMES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../catalog/credential-names.json"))
+            .expect("the embedded credential names parse")
+    });
+    let upper = variable.to_ascii_uppercase();
+    listed.names.contains(&upper)
+        || listed
+            .prefixes
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +60,7 @@ pub struct KeyAsk {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum KeyNeed {
     ProviderKey { provider: String },
-    ProjectSecret { variable: String },
+    ProjectSecret { variable: String, agent_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -44,6 +72,9 @@ pub enum KeyNeedView {
     },
     ProjectSecret {
         variable: String,
+        /// Who the value is saved for: the asker's agent, and any the
+        /// variable already reached.
+        agent_ids: Vec<String>,
     },
 }
 
@@ -53,6 +84,8 @@ pub struct KeyCard {
     pub project_id: String,
     pub asked_by: Asker,
     pub need: KeyNeedView,
+    /// Who gets the value once it is saved, as the engine delivers it.
+    pub receives: String,
     pub why: String,
     pub created_at_ms: i64,
 }
@@ -83,6 +116,7 @@ struct OpenKey {
 pub struct KeyRequests {
     store: StateStore,
     projects: Arc<ProjectService>,
+    agents_directory: PathBuf,
 }
 
 fn card_id(chat_id: &str, request_id: &str) -> Result<String, CardError> {
@@ -94,7 +128,7 @@ fn card_id(chat_id: &str, request_id: &str) -> Result<String, CardError> {
     ))
 }
 
-fn need(ask: &KeyAsk) -> Result<KeyNeed, CardError> {
+fn need(ask: &KeyAsk, asker_agent: Option<String>) -> Result<KeyNeed, CardError> {
     match (&ask.provider, &ask.variable) {
         (Some(provider), None) => {
             known_provider(provider).ok_or_else(|| {
@@ -108,8 +142,18 @@ fn need(ask: &KeyAsk) -> Result<KeyNeed, CardError> {
             crate::integrations::variable_name(variable).map_err(|_| {
                 CardError::Invalid("the secret needs a usable variable name".into())
             })?;
+            if is_credential_name(variable) {
+                return Err(CardError::Invalid(format!(
+                    "{variable} is a well-known credential name, which a goblin does not ask for"
+                )));
+            }
             Ok(KeyNeed::ProjectSecret {
                 variable: variable.clone(),
+                agent_id: asker_agent.ok_or_else(|| {
+                    CardError::Invalid(
+                        "a project secret is delivered by agent, and this conversation runs no installed agent to deliver it to".into(),
+                    )
+                })?,
             })
         }
         _ => Err(CardError::Invalid(
@@ -119,8 +163,25 @@ fn need(ask: &KeyAsk) -> Result<KeyNeed, CardError> {
 }
 
 impl KeyRequests {
-    pub fn new(store: StateStore, projects: Arc<ProjectService>) -> Self {
-        Self { store, projects }
+    pub fn new(store: StateStore, projects: Arc<ProjectService>, state_dir: &Path) -> Self {
+        Self {
+            store,
+            projects,
+            agents_directory: state_dir.join("agents"),
+        }
+    }
+
+    async fn agent_of_chat(&self, chat_id: &str) -> Result<Option<String>, CardError> {
+        let chat_id = chat_id.to_owned();
+        let launch = self
+            .store
+            .call(move |db, _| {
+                Ok(chat_launches(db)?
+                    .into_iter()
+                    .find(|(id, _)| *id == chat_id))
+            })
+            .await?;
+        Ok(launch.and_then(|(_, launch)| agent_in(&self.agents_directory, &launch.executable)))
     }
 
     pub async fn ask(
@@ -131,7 +192,7 @@ impl KeyRequests {
     ) -> Result<KeyReply, CardError> {
         validate_id(&ask.id).map_err(|_| CardError::Invalid("invalid request id".into()))?;
         plain_line("why", &ask.why, MAX_TEXT_BYTES)?;
-        let need = need(&ask)?;
+        let need = need(&ask, self.agent_of_chat(asker.chat_id()).await?)?;
         let project_id = match (own_project, ask.project_id.clone()) {
             (Some(own), Some(named)) if own != named => {
                 return Err(CardError::Invalid(
@@ -253,57 +314,97 @@ impl KeyRequests {
             .collect()
     }
 
-    async fn is_saved(environment: &EnvironmentService, key: &OpenKey) -> bool {
-        match &key.need {
-            KeyNeed::ProviderKey { provider } => environment
-                .key(provider)
+    /// The project's variable of that name, which is delivered over the one
+    /// every project shares.
+    async fn stored(
+        environment: &EnvironmentService,
+        project_id: &str,
+        name: &str,
+    ) -> (Option<Variable>, Option<Variable>) {
+        let named = async |scope: Scope| {
+            environment
+                .variables(&scope)
                 .await
-                .is_ok_and(|status| status.is_set),
-            KeyNeed::ProjectSecret { variable } => {
-                for scope in [Scope::Project(key.project_id.clone()), Scope::AllProjects] {
-                    if environment.variables(&scope).await.is_ok_and(|variables| {
-                        variables
-                            .iter()
-                            .any(|stored| &stored.name == variable && stored.is_secret())
-                    }) {
-                        return true;
-                    }
-                }
-                false
-            }
-        }
+                .ok()?
+                .into_iter()
+                .find(|stored| stored.name == name)
+        };
+        (
+            named(Scope::Project(project_id.to_owned())).await,
+            named(Scope::AllProjects).await,
+        )
     }
 
     pub async fn cards(&self, environment: &EnvironmentService) -> Result<Vec<KeyCard>, CardError> {
         let mut cards = Vec::new();
         for key in self.open().await? {
-            if Self::is_saved(environment, &key).await {
-                let id = key.id.clone();
+            let (is_saved, need, receives) = match key.need {
+                KeyNeed::ProviderKey { provider } => {
+                    let is_saved = environment
+                        .key(&provider)
+                        .await
+                        .is_ok_and(|status| status.is_set);
+                    let provider_name = known_provider(&provider)
+                        .map(|known| known.name)
+                        .unwrap_or_else(|| provider.clone());
+                    let receives = format!(
+                        "Every agent signed in with {provider_name} receives it, in every project"
+                    );
+                    let need = KeyNeedView::ProviderKey {
+                        provider,
+                        provider_name,
+                    };
+                    (is_saved, need, receives)
+                }
+                KeyNeed::ProjectSecret { variable, agent_id } => {
+                    let (own, shared) = Self::stored(environment, &key.project_id, &variable).await;
+                    let mut agent_ids: BTreeSet<String> = own
+                        .iter()
+                        .flat_map(|stored| stored.agent_ids.clone())
+                        .collect();
+                    let is_saved = own.or(shared).is_some_and(|stored| {
+                        stored.is_secret() && stored.reaches(Some(&agent_id))
+                    });
+                    agent_ids.insert(agent_id);
+                    let agent_ids: Vec<String> = agent_ids.into_iter().collect();
+                    let project = self
+                        .projects
+                        .get(&key.project_id)
+                        .await
+                        .map(|project| project.name)
+                        .unwrap_or_else(|_| key.project_id.clone());
+                    let receives = format!(
+                        "Every {} conversation in {project} receives it",
+                        agent_ids.join(" and ")
+                    );
+                    (
+                        is_saved,
+                        KeyNeedView::ProjectSecret {
+                            variable,
+                            agent_ids,
+                        },
+                        receives,
+                    )
+                }
+            };
+            if is_saved {
                 self.store
                     .call(move |db, clock| {
                         db.execute(
                             "UPDATE owner_key_requests_v1 SET saved_at_ms=?2 WHERE id=?1 AND saved_at_ms IS NULL",
-                            params![id, clock.now_ms()],
+                            params![key.id, clock.now_ms()],
                         )?;
                         Ok(())
                     })
                     .await?;
                 continue;
             }
-            let need = match key.need {
-                KeyNeed::ProviderKey { provider } => KeyNeedView::ProviderKey {
-                    provider_name: known_provider(&provider)
-                        .map(|known| known.name)
-                        .unwrap_or_else(|| provider.clone()),
-                    provider,
-                },
-                KeyNeed::ProjectSecret { variable } => KeyNeedView::ProjectSecret { variable },
-            };
             cards.push(KeyCard {
                 id: key.id,
                 project_id: key.project_id,
                 asked_by: key.asker,
                 need,
+                receives,
                 why: key.why,
                 created_at_ms: key.created_at_ms,
             });

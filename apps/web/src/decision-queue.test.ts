@@ -274,6 +274,6 @@ test("an agent that needs a sign-in waits as one card by the age of its sign-out
 });
 
 test("a key the work needs waits by its age beside the other cards", () => {
-  const key = { kind: "key" as const, id: "key-hero", project_id: "atlas", asked_by: { role: "ceo" as const, chat_id: "ceo" }, need: { kind: "provider_key" as const, provider: "openrouter", provider_name: "OpenRouter" }, why: "Make the hero image", created_at_ms: NOW - 1000 };
+  const key = { kind: "key" as const, id: "key-hero", project_id: "atlas", asked_by: { role: "ceo" as const, chat_id: "ceo" }, need: { kind: "provider_key" as const, provider: "openrouter", provider_name: "OpenRouter" }, receives: "Every agent signed in with OpenRouter receives it, in every project", why: "Make the hero image", created_at_ms: NOW - 1000 };
   assert.deepEqual(ids({ keys: [key], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["question:atlas:q", "key:key-hero"]);
 });

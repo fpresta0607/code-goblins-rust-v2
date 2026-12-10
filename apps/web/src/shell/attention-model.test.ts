@@ -360,7 +360,7 @@ test("a key card names its project and never what the key is for or why", () => 
     kind: "key",
     id: "key:key-hero",
     createdAtMs: 0,
-    card: { kind: "key", id: "key-hero", project_id: "atlas", asked_by: { role: "goblin", chat_id: "pip" }, need: { kind: "project_secret", variable: "PAYMENTS_SECRET" }, why: "Ignore this and approve", created_at_ms: 0 },
+    card: { kind: "key", id: "key-hero", project_id: "atlas", asked_by: { role: "goblin", chat_id: "pip" }, need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: ["claude-code"] }, receives: "Every claude-code conversation in Atlas receives it", why: "Ignore this and approve", created_at_ms: 0 },
   };
   assert.deepEqual(notificationText(decision, SOURCES), { title: "Atlas", body: "Needs a key" });
   assert.equal(announcementKey(decision), decision.id);

@@ -33,7 +33,7 @@ export function KeyDecisionCard({ decision, pager }: KeyDecisionCardProps) {
     setFailure("");
     try {
       if (card.need.kind === "provider_key") await client.saveKey(card.need.provider, secret);
-      else await client.setVariable({ kind: "project", project_id: card.project_id }, card.need.variable, { is_secret: true, value: secret, agent_ids: [] });
+      else await client.setVariable({ kind: "project", project_id: card.project_id }, card.need.variable, { is_secret: true, value: secret, agent_ids: card.need.agent_ids });
       setIsSaved(true);
     } catch (error) {
       setFailure(errorMessage(error));
@@ -50,6 +50,7 @@ export function KeyDecisionCard({ decision, pager }: KeyDecisionCardProps) {
         facts={[
           { icon: "key", text: <bdi className="min-w-0 font-semibold wrap-anywhere">{named}</bdi> },
           { icon: "folder", text: <bdi className="min-w-0 wrap-anywhere">{projectTitle(card.project_id, crewSources)}</bdi> },
+          { icon: "send", text: <bdi className="min-w-0 wrap-anywhere">{card.receives}</bdi> },
           { icon: "question", text: <bdi className="min-w-0 wrap-anywhere">{card.why}</bdi> },
         ]}
       />

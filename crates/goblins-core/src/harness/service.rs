@@ -58,6 +58,7 @@ CREATE TABLE harness_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
 
 /// What a conversation launches with, as the engine recorded it.
 pub(crate) struct ChatLaunch {
+    pub executable: PathBuf,
     pub cwd: PathBuf,
     pub mode: SandboxMode,
 }
@@ -66,23 +67,27 @@ pub(crate) fn chat_launches(
     db: &rusqlite::Connection,
 ) -> crate::state::Result<Vec<(String, ChatLaunch)>> {
     let mut statement = db.prepare(
-        "SELECT id,json_extract(stored,'$.spec.cwd'),
+        "SELECT id,json_extract(stored,'$.spec.executable'),json_extract(stored,'$.spec.cwd'),
                 json_extract(stored,'$.spec.options.sandbox.mode')
          FROM harness_chats",
     )?;
     let mut rows = statement.query([])?;
     let mut launches = Vec::new();
     while let Some(row) = rows.next()? {
-        let Some(cwd) = row.get::<_, Option<String>>(1)? else {
+        let (Some(executable), Some(cwd)) = (
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ) else {
             continue;
         };
-        let mode = match row.get::<_, Option<String>>(2)? {
+        let mode = match row.get::<_, Option<String>>(3)? {
             Some(mode) => serde_json::from_value(serde_json::Value::String(mode))?,
             None => SandboxMode::default(),
         };
         launches.push((
             row.get(0)?,
             ChatLaunch {
+                executable: executable.into(),
                 cwd: cwd.into(),
                 mode,
             },

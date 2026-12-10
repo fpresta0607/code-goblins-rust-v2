@@ -1019,6 +1019,26 @@ impl Fixture {
         reply
     }
 
+    /// Records the program a conversation runs, which says whose agent it is.
+    fn converse(&self, chat_id: &str, executable: &Path) {
+        let stored = json!({"spec":{"executable":executable,"cwd":self.root.path(),"options":{"sandbox":{"mode":"project_readonly"}}}});
+        rusqlite::Connection::open(self.root.path().join("state/state.sqlite3"))
+            .unwrap()
+            .execute(
+                "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
+                rusqlite::params![chat_id, stored.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn converse_with_the_fixture_agent(&self) {
+        let state = self.root.path().join("state").canonicalize().unwrap();
+        self.converse(
+            "goblin-chat",
+            &state.join("agents/fixture-agent/1.0.0/agent"),
+        );
+    }
+
     async fn register_project(&self) {
         let (status, body) = self
             .call(
@@ -1049,6 +1069,7 @@ impl Fixture {
 async fn a_key_the_work_needs_waits_as_a_card_until_the_owner_saves_it_and_no_one_else_sees_it() {
     let f = Fixture::new(None).await;
     f.register_project().await;
+    f.converse_with_the_fixture_agent();
     let provider = json!({"id":"hero-image","provider":"openrouter","why":"Make the hero image"});
     let secret = json!({"id":"payments","variable":"PAYMENTS_SECRET","why":"Charge the test card"});
 
@@ -1062,11 +1083,23 @@ async fn a_key_the_work_needs_waits_as_a_card_until_the_owner_saves_it_and_no_on
             Some(json!({"secret": ACCEPTED_VALUE})),
         )
         .await;
+    let (saved_for_another, _) = f
+        .call(
+            "POST",
+            "/v2/projects/project/environment/PAYMENTS_SECRET",
+            Some(json!({"is_secret": true, "value": ACCEPTED_VALUE, "agent_ids": ["other-agent"]})),
+        )
+        .await;
+    let still_waiting = f.key_cards().await;
+    let wanted = still_waiting
+        .iter()
+        .find(|card| card["need"]["kind"] == "project_secret")
+        .map(|card| card["need"]["agent_ids"].clone());
     let (saved_secret, _) = f
         .call(
             "POST",
             "/v2/projects/project/environment/PAYMENTS_SECRET",
-            Some(json!({"is_secret": true, "value": ACCEPTED_VALUE, "agent_ids": []})),
+            Some(json!({"is_secret": true, "value": ACCEPTED_VALUE, "agent_ids": wanted.clone()})),
         )
         .await;
     let closed = f.key_cards().await;
@@ -1089,12 +1122,24 @@ async fn a_key_the_work_needs_waits_as_a_card_until_the_owner_saves_it_and_no_on
         key["asked_by"],
         json!({"role":"goblin","chat_id":"goblin-chat"})
     );
-    assert!(
-        waiting
-            .iter()
-            .any(|card| card["need"]
-                == json!({"kind":"project_secret","variable":"PAYMENTS_SECRET"}))
+    assert_eq!(
+        key["receives"],
+        "Every agent signed in with OpenRouter receives it, in every project"
     );
+    let named = waiting
+        .iter()
+        .find(|card| card["need"]["kind"] == "project_secret")
+        .unwrap();
+    assert_eq!(
+        named["need"],
+        json!({"kind":"project_secret","variable":"PAYMENTS_SECRET","agent_ids":["fixture-agent"]})
+    );
+    assert_eq!(
+        named["receives"],
+        "Every fixture-agent conversation in Project receives it"
+    );
+    assert_eq!(saved_for_another, StatusCode::OK);
+    assert_eq!(wanted, Some(json!(["fixture-agent", "other-agent"])));
     assert_eq!(saved_key, StatusCode::OK);
     assert_eq!(saved_secret, StatusCode::OK);
     assert!(closed.is_empty(), "{closed:?}");
@@ -1134,5 +1179,42 @@ async fn a_key_request_that_is_unclear_or_carries_a_value_is_refused() {
         assert!(refusal.is_err(), "{refusal:?}");
     }
     assert!(read_only.is_err());
+    assert!(f.key_cards().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_key_request_for_a_credential_or_for_no_one_agent_is_refused() {
+    let f = Fixture::new(None).await;
+    f.register_project().await;
+    let ask =
+        |variable: &str| json!({"id":variable,"variable":variable,"why":"The deploy needs it"});
+
+    let unrecorded = f.ask_for_key(false, ask("PAYMENTS_SECRET")).await;
+    f.converse("goblin-chat", Path::new("/usr/bin/true"));
+    let of_no_agent = f.ask_for_key(false, ask("PAYMENTS_SECRET")).await;
+    let mut credentials = Vec::new();
+    for variable in [
+        "GITHUB_TOKEN",
+        "gh_token",
+        "AWS_SECRET_ACCESS_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "NPM_TOKEN",
+        "CARGO_REGISTRIES_PRIVATE_TOKEN",
+        "SSH_AUTH_SOCK",
+        "GIT_SSH_COMMAND",
+    ] {
+        credentials.push((variable, f.ask_for_key(false, ask(variable)).await));
+    }
+
+    assert!(unrecorded.is_err(), "{unrecorded:?}");
+    assert!(of_no_agent.is_err(), "{of_no_agent:?}");
+    for (variable, refused) in credentials {
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("credential name")),
+            "{variable}: {refused:?}"
+        );
+    }
     assert!(f.key_cards().await.is_empty());
 }

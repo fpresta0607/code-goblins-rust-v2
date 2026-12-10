@@ -197,7 +197,8 @@ export function signInCard(agentId, agentName, parts = {}) {
 }
 
 export function keyCard(id, need, parts = {}) {
-  return { kind: "key", id, project_id: "atlas", asked_by: { role: "ceo", chat_id: "ceo-chat" }, need, why: "Make the hero image", created_at_ms: Date.now() - 90_000, ...parts };
+  const receives = need.kind === "provider_key" ? `Every agent signed in with ${need.provider_name} receives it, in every project` : `Every ${need.agent_ids.join(" and ")} conversation in Atlas receives it`;
+  return { kind: "key", id, project_id: "atlas", asked_by: { role: "ceo", chat_id: "ceo-chat" }, need, receives, why: "Make the hero image", created_at_ms: Date.now() - 90_000, ...parts };
 }
 
 export function serveOwnerCards(fixture, cards = []) {
@@ -1069,7 +1070,7 @@ export function createFixtureController() {
         else if (parts[2] === "projects" && parts[4] === "environment" && parts.length === 6 && method === "POST" && fixture.ownerCards) {
           assert.deepEqual(Object.keys(body).sort(), ["agent_ids", "is_secret", "value"]);
           assert.equal(body.is_secret, true);
-          fixture.ownerCards.savedSecrets.push({ project: parts[3], variable: parts[5], secret: body.value });
+          fixture.ownerCards.savedSecrets.push({ project: parts[3], variable: parts[5], secret: body.value, agent_ids: body.agent_ids });
           fixture.ownerCards.cards = fixture.ownerCards.cards.filter((card) => !(card.kind === "key" && card.need.variable === parts[5]));
           value = { variable: { name: parts[5], updated_at_ms: Date.now(), agent_ids: [], is_secret: true } };
         }
