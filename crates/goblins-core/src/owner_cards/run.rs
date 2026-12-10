@@ -562,6 +562,33 @@ impl RunRequests {
     }
 }
 
+/// Closes the cards still waiting from a task's conversations, whose answers
+/// nothing would hear any more.
+pub(crate) fn close_for_task(
+    db: &Connection,
+    task_id: &str,
+    chat_ids: &[String],
+    now: i64,
+) -> StateResult<()> {
+    let from_the_task = "(json_extract(asker,'$.task_id')=?1 OR chat_id IN (SELECT value FROM json_each(?2)))";
+    let chats = serde_json::to_string(chat_ids)?;
+    db.execute(
+        &format!(
+            "UPDATE owner_run_requests_v1 SET state='closed',delivered_at_ms=?3,updated_at_ms=?3
+             WHERE state='waiting' AND {from_the_task}"
+        ),
+        params![task_id, chats, now],
+    )?;
+    db.execute(
+        &format!(
+            "UPDATE owner_key_requests_v1 SET declined_at_ms=?3
+             WHERE saved_at_ms IS NULL AND declined_at_ms IS NULL AND {from_the_task}"
+        ),
+        params![task_id, chats, now],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn wake_lines(db: &Connection, after: i64, through: i64) -> StateResult<Vec<String>> {
     let mut statement = db.prepare(&format!(
         "SELECT {} FROM owner_run_ends_v1 e JOIN owner_run_requests_v1 r ON r.id=e.card_id

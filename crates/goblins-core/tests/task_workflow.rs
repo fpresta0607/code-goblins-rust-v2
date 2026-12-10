@@ -4261,6 +4261,46 @@ async fn resumed_stage(fixture: &Fixture) -> (TaskRecord, String, TurnRecord, St
 }
 
 #[tokio::test]
+async fn cancelling_a_task_closes_the_cards_its_conversations_asked_for() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Inspect and implement."))
+        .await;
+    let task = fixture.wait_running(TaskStepKind::Implement).await;
+    let chat_id = task.steps.last().unwrap().chat_id.clone().unwrap();
+    let scope = BridgeScope {
+        chat_id: chat_id.clone(),
+        project_id: task.worktree_project_id.clone(),
+        server_ids: BTreeSet::new(),
+        browser_ids: BTreeSet::new(),
+        read_only: false,
+    };
+    fixture.bridge.prepare(scope.clone()).await.unwrap();
+    let run = json!({"id":"publish","argv":["/bin/echo","published"],"folder":fixture.source,"needs_typing":false,"why":"Publish","changes":"Nothing"});
+    let key = json!({"id":"hero","provider":"openrouter","why":"Make an image"});
+    agent_tool(&fixture, &scope, "goblins_run_request", run.clone())
+        .await
+        .unwrap();
+    agent_tool(&fixture, &scope, "goblins_ask_for_key", key.clone())
+        .await
+        .unwrap();
+
+    fixture.tasks.cancel("task").await.unwrap();
+    for _ in 0..3 {
+        fixture.tick().await;
+    }
+
+    let run = agent_tool(&fixture, &scope, "goblins_run_request", run).await;
+    let key = agent_tool(&fixture, &scope, "goblins_ask_for_key", key).await;
+    let chat = fixture.chats.status(&chat_id).await.unwrap();
+    assert_eq!(run.unwrap()["state"], "closed");
+    assert_eq!(key.unwrap()["state"], "declined");
+    assert_eq!(chat.turns.len(), 1, "{:?}", chat.turns);
+    assert!(chat.message_queue.is_empty(), "{:?}", chat.message_queue);
+}
+
+#[tokio::test]
 async fn a_stage_waits_for_the_owners_run_and_hears_it_before_the_task_moves_on() {
     let fixture = Fixture::new().await;
     let (waiting, chat_id, turn, address) = resumed_stage(&fixture).await;
