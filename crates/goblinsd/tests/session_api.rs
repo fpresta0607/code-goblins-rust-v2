@@ -2437,3 +2437,349 @@ async fn the_ceo_proposes_a_playbook_through_the_same_owner_review_path_as_a_gra
         5
     );
 }
+
+const AGUI_TURN: &str = "fixture-run";
+
+async fn admit_agui_turn(f: &Fixture) -> PathBuf {
+    f.register().await;
+    let (_, catalog) = f.call("GET", "/v2/catalog", None).await;
+    let profile = json!({"id":"codex","label":"Codex","vendor":"codex","enabled":true,
+        "protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat"]});
+    let document =
+        json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}});
+    assert!(
+        f.call("POST", "/v2/catalog", Some(document))
+            .await
+            .0
+            .is_success()
+    );
+    let chat = json!({"id":"agent","project_id":"project","selection":{"mode":"explicit","profile_id":"codex"},
+        "resources":{"memory_bytes":1024*1024,"cpu_slots":1,"disk_bytes":0,"max_processes":8,"enforcement":"admission_only"}});
+    assert!(f.call("POST", "/v2/chats", Some(chat)).await.0.is_success());
+    let input = json!({"threadId":"agent","runId":AGUI_TURN,
+        "messages":[{"id":"this","role":"user","content":"Current prompt"}]});
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v2/agui")
+        .header("Host", "127.0.0.1:32123")
+        .header("Origin", "http://127.0.0.1:32123")
+        .header("X-Goblins-Token", "test-instance-token")
+        .header("Content-Type", "application/json")
+        .body(Body::from(input.to_string()))
+        .unwrap();
+    assert_eq!(
+        f.app.clone().oneshot(request).await.unwrap().status(),
+        StatusCode::OK
+    );
+    f.application.chats.tick().await.unwrap();
+    f.service.tick().await.unwrap();
+    let session = f.application.chats.status("agent").await.unwrap().turns[0]
+        .session_id
+        .clone();
+    let name = session.strip_prefix("chat-").unwrap();
+    fs::read_dir(f.root.path().join("state/chats"))
+        .unwrap()
+        .map(|chat| chat.unwrap().path().join(name))
+        .find(|turn| turn.is_dir())
+        .unwrap()
+}
+
+fn private_file(path: PathBuf, text: String) {
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn write_journal(directory: &std::path::Path, rows: &[Value]) {
+    let text = rows.iter().map(|row| format!("{row}\n")).collect();
+    private_file(directory.join("events.jsonl"), text);
+}
+
+fn journal_row(seq: u64, kind: &str, text: Option<&str>, data: Value) -> Value {
+    json!({"seq":seq,"turn_id":AGUI_TURN,"kind":kind,"text":text,"data":data,"created_at_ms":seq})
+}
+
+async fn complete_agui_turn(f: &Fixture, directory: &std::path::Path) {
+    let receipt = json!({"version":1,"turn_id":AGUI_TURN,"state":"completed",
+        "provider_session_id":null,"exit_code":0,"error":null});
+    private_file(directory.join("result.json"), receipt.to_string());
+    f.finish_sessions(0).await;
+    f.application.chats.tick().await.unwrap();
+    let chat = f.application.chats.status("agent").await.unwrap();
+    assert_eq!(json!(chat.turns[0].state), "completed");
+}
+
+fn observe_agui(last_event: Option<&str>) -> Request<Body> {
+    let mut request = Request::builder()
+        .uri(format!("/v2/chats/agent/turns/{AGUI_TURN}/agui"))
+        .header("Host", "127.0.0.1:32123")
+        .header("Origin", "http://127.0.0.1:32123")
+        .header("X-Goblins-Token", "test-instance-token")
+        .header("Accept", "text/event-stream");
+    if let Some(last_event) = last_event {
+        request = request.header("Last-Event-ID", last_event);
+    }
+    request.body(Body::empty()).unwrap()
+}
+
+struct SseFrames {
+    body: Body,
+    buffer: String,
+}
+
+impl SseFrames {
+    async fn open(f: &Fixture, last_event: Option<&str>) -> Self {
+        let response = f
+            .app
+            .clone()
+            .oneshot(observe_agui(last_event))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        Self {
+            body: response.into_body(),
+            buffer: String::new(),
+        }
+    }
+
+    async fn next(&mut self) -> Option<(Option<u64>, Value)> {
+        loop {
+            if let Some(end) = self.buffer.find("\n\n") {
+                let frame = self.buffer.drain(..end + 2).collect::<String>();
+                let mut id = None;
+                let mut data = None;
+                for line in frame.lines() {
+                    if let Some(value) = line.strip_prefix("id: ") {
+                        id = Some(value.parse().unwrap());
+                    } else if let Some(value) = line.strip_prefix("data: ") {
+                        data = Some(serde_json::from_str(value).unwrap());
+                    }
+                }
+                match data {
+                    Some(data) => return Some((id, data)),
+                    None => continue,
+                }
+            }
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(20), self.body.frame())
+                .await
+                .expect("the stream stalled")?
+                .unwrap();
+            if let Ok(data) = frame.into_data() {
+                self.buffer.push_str(std::str::from_utf8(&data).unwrap());
+            }
+        }
+    }
+
+    async fn rest(mut self) -> Vec<(Option<u64>, Value)> {
+        let mut frames = Vec::new();
+        while let Some(frame) = self.next().await {
+            frames.push(frame);
+        }
+        frames
+    }
+}
+
+fn carried_row(event: &Value) -> Option<u64> {
+    if event["type"] == "RAW" {
+        return event["event"]["seq"].as_u64();
+    }
+    event["rawEvent"]["seq"].as_u64()
+}
+
+#[tokio::test]
+async fn agui_reconnect_resumes_after_last_event_id_and_replays_no_row() {
+    let f = Fixture::new().await;
+    let directory = admit_agui_turn(&f).await;
+    let rows = vec![
+        journal_row(1, "text_delta", Some("Reading "), json!({})),
+        journal_row(2, "text_delta", Some("the notes."), json!({})),
+        journal_row(
+            3,
+            "tool_start",
+            None,
+            json!({"id":"t1","name":"Read notes","kind":"read","status":"in_progress"}),
+        ),
+        journal_row(
+            4,
+            "tool_end",
+            None,
+            json!({"id":"t1","status":"completed","content":[{"type":"text","text":"3 notes"}]}),
+        ),
+        journal_row(
+            5,
+            "subagent",
+            None,
+            json!({"session_id":"child","title":"Helper","state":"running"}),
+        ),
+        journal_row(
+            6,
+            "permission_requested",
+            None,
+            json!({"id":"p1","title":"Run tests"}),
+        ),
+        journal_row(
+            7,
+            "permission_response",
+            None,
+            json!({"id":"p1","option_index":0,"disposition":"selection_prepared"}),
+        ),
+        journal_row(
+            8,
+            "agent_plan",
+            None,
+            json!({"entries":[{"content":"Read","status":"completed"}]}),
+        ),
+        journal_row(9, "text_delta", Some("All "), json!({})),
+        journal_row(10, "text_delta", Some("done."), json!({})),
+        journal_row(11, "message", Some("All done."), json!({})),
+        journal_row(12, "usage", None, json!({"input_tokens":3})),
+    ];
+    write_journal(&directory, &rows);
+    complete_agui_turn(&f, &directory).await;
+
+    let whole = SseFrames::open(&f, None).await.rest().await;
+    assert_eq!(
+        whole[0].1,
+        json!({"type":"RUN_STARTED","threadId":"agent","runId":AGUI_TURN})
+    );
+    assert_eq!(whole[1].1["type"], "STATE_SNAPSHOT");
+    assert_eq!(
+        whole.last().unwrap().1,
+        json!({"type":"RUN_FINISHED","threadId":"agent","runId":AGUI_TURN,"outcome":{"type":"success"}})
+    );
+    for (id, event) in &whole {
+        assert_eq!(
+            *id,
+            carried_row(event),
+            "only the event that carries a row names it"
+        );
+    }
+    let carried = whole.iter().filter_map(|(id, _)| *id).collect::<Vec<_>>();
+    assert_eq!(carried, (1..=12).collect::<Vec<_>>());
+    let types = whole
+        .iter()
+        .map(|(_, event)| event["type"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    for kind in [
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "TOOL_CALL_RESULT",
+        "ACTIVITY_SNAPSHOT",
+        "STATE_DELTA",
+        "RAW",
+    ] {
+        assert!(types.contains(&kind), "{kind} is streamed");
+    }
+    let messages = whole
+        .iter()
+        .filter(|(_, event)| event["type"] == "TEXT_MESSAGE_START")
+        .map(|(_, event)| event["messageId"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        ["agent:fixture-run:text:1", "agent:fixture-run:text:9"]
+    );
+    let subagent = whole
+        .iter()
+        .find(|(_, event)| event["activityType"] == "subagent")
+        .unwrap();
+    assert_eq!(subagent.1["subagentRunId"], "child");
+
+    for after in [1_u64, 2, 3, 6, 10, 11] {
+        let resumed = SseFrames::open(&f, Some(&after.to_string()))
+            .await
+            .rest()
+            .await;
+        let opening = if matches!(after, 1 | 2 | 10) { 3 } else { 2 };
+        assert_eq!(resumed[0].1["type"], "RUN_STARTED");
+        assert_eq!(resumed[1].1["type"], "STATE_SNAPSHOT");
+        let next = whole.iter().position(|(id, _)| *id == Some(after)).unwrap() + 1;
+        assert_eq!(
+            resumed[opening..],
+            whole[next..],
+            "a reconnect after row {after} continues with the same events and repeats none"
+        );
+    }
+
+    for invalid in ["13", "seven", "-1"] {
+        let response = f
+            .app
+            .clone()
+            .oneshot(observe_agui(Some(invalid)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
+    }
+    let mut unsigned = observe_agui(None);
+    unsigned.headers_mut().remove("X-Goblins-Token");
+    assert_eq!(
+        f.app.clone().oneshot(unsigned).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn agui_permission_interrupt_ends_the_run_and_a_reconnect_waits_for_the_answer() {
+    let f = Fixture::new().await;
+    let directory = admit_agui_turn(&f).await;
+    let mut rows = vec![
+        journal_row(1, "text_delta", Some("Checking"), json!({})),
+        journal_row(
+            2,
+            "permission_requested",
+            None,
+            json!({"id":"p1","title":"Run tests"}),
+        ),
+    ];
+    write_journal(&directory, &rows);
+
+    let interrupted = SseFrames::open(&f, None).await.rest().await;
+    let (finish, before) = interrupted.split_last().unwrap();
+    assert_eq!(
+        finish.1["outcome"],
+        json!({"type":"interrupt","interrupts":[{"id":"p1","reason":"tool_approval","message":"Run tests"}]})
+    );
+    assert_eq!(
+        before.last().unwrap().1,
+        json!({"type":"TEXT_MESSAGE_END","messageId":"agent:fixture-run:text:1"}),
+        "the run closes its message before it stops to ask"
+    );
+
+    let mut resumed = SseFrames::open(&f, Some("2")).await;
+    let mut opening = Vec::new();
+    for _ in 0..3 {
+        opening.push(resumed.next().await.unwrap().1["type"].clone());
+    }
+    assert_eq!(
+        opening,
+        ["RUN_STARTED", "STATE_SNAPSHOT", "TEXT_MESSAGE_START"]
+    );
+    rows.push(journal_row(
+        3,
+        "permission_response",
+        None,
+        json!({"id":"p1","option_index":0,"disposition":"selection_prepared"}),
+    ));
+    rows.push(journal_row(4, "text_delta", Some(" again"), json!({})));
+    write_journal(&directory, &rows);
+    complete_agui_turn(&f, &directory).await;
+    let rest = resumed.rest().await;
+    let carried = rest.iter().filter_map(|(id, _)| *id).collect::<Vec<_>>();
+    assert_eq!(
+        carried,
+        [3, 4],
+        "the reconnect waited instead of asking again"
+    );
+    assert!(
+        rest.iter()
+            .all(|(_, event)| event["outcome"]["type"] != "interrupt")
+    );
+    let answered = rest.iter().find(|(id, _)| *id == Some(3)).unwrap();
+    assert_eq!(answered.1["content"]["state"], "answered");
+    let appended = rest.iter().find(|(id, _)| *id == Some(4)).unwrap();
+    assert_eq!(appended.1["messageId"], "agent:fixture-run:text:1");
+    assert_eq!(rest.last().unwrap().1["outcome"]["type"], "success");
+}

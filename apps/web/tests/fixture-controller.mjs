@@ -774,6 +774,7 @@ export function createFixtureController() {
     // unless isScriptingTurns says every journal comes from this map.
     turnEvents: new Map(),
     isScriptingTurns: false,
+    observations: [],
     proposals: [],
     proposalSpecs: new Map(),
     isServingRevisions: false,
@@ -1410,13 +1411,16 @@ export function createFixtureController() {
           ];
           const all = fixture.turnEvents.get(parts[5]) ?? (fixture.isScriptingTurns ? [] : stock);
           if (parts.at(-1)==="agui") {
-            const after=Number(url.searchParams.get("journal_after"));
-            const frames=[
-              {type:"RUN_STARTED",threadId:parts[3],runId:parts[5]},
-              {type:"CUSTOM",name:"goblins.journal_ready",value:{version:1,threadId:parts[3],runId:parts[5],after}},
-              {type:"CUSTOM",name:"goblins.journal_page",value:{threadId:parts[3],runId:parts[5],rows:all.filter(event=>event.seq>after).slice(0,1)}},
-            ].filter(frame=>frame.name!=="goblins.journal_page"||frame.value.rows.length);
-            await route.fulfill({contentType:"text/event-stream",body:frames.map(frame=>"data: "+JSON.stringify(frame)+"\n\n").join("")});
+            const after=Number(request.headers()["last-event-id"] ?? 0);
+            fixture.observations.push({turn:parts[5],after});
+            const row=all.find(event=>event.seq===after+1);
+            const messageId=`${parts[3]}:${parts[5]}:text:${row?.seq}`;
+            const frames=[{type:"RUN_STARTED",threadId:parts[3],runId:parts[5]}];
+            if (row?.kind==="text_delta"&&row.text) frames.push(
+              {type:"TEXT_MESSAGE_START",messageId,role:"assistant"},
+              {id:row.seq,type:"TEXT_MESSAGE_CONTENT",messageId,delta:row.text,rawEvent:row});
+            else if (row) frames.push({id:row.seq,type:"RAW",source:"goblins.journal",event:row});
+            await route.fulfill({contentType:"text/event-stream",body:frames.map(({id,...frame})=>(id?`id: ${id}\n`:"")+"data: "+JSON.stringify(frame)+"\n\n").join("")});
             return;
           }
           value = {
