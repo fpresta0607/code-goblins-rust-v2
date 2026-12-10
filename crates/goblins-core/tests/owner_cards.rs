@@ -120,6 +120,7 @@ impl Fixture {
                     why: "Check the build".into(),
                     changes: "Nothing".into(),
                 },
+                "project",
                 None,
             )
             .await
@@ -153,6 +154,7 @@ impl Fixture {
                     why: "Check the build".into(),
                     changes: "Nothing outside the folder".into(),
                 },
+                "project",
                 None,
             )
             .await
@@ -332,6 +334,46 @@ async fn a_folder_the_asking_agent_can_write_is_refused() {
         );
     }
     assert!(cards.list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_command_that_needs_no_project_runs_from_the_system_folder() {
+    let fixture = Fixture::new().await;
+    fixture.converse("worker", &fixture.project, "project_write");
+    fs::write(fixture.project.join("notes"), "changed later").unwrap();
+    let cards = fixture.cards(RunLimits::default()).await;
+    let system = Path::new("/usr");
+    for (argv, folder) in [
+        (vec!["/bin/pwd"], fixture.project.as_path()),
+        (vec!["/bin/pwd"], Path::new("/usr/bin")),
+        (
+            vec!["/bin/cat", &text(&fixture.project.join("notes"))],
+            system,
+        ),
+        (vec!["/bin/sh", "-c", "pwd"], system),
+    ] {
+        fixture
+            .request(&cards, "ceo", &argv, folder)
+            .await
+            .unwrap_err();
+    }
+    fixture
+        .request(&cards, "ceo", &["/bin/pwd"], system)
+        .await
+        .unwrap();
+    let card = cards.list().await.unwrap().remove(0);
+    assert_eq!(
+        (card.project_id.as_str(), card.folder.as_str()),
+        ("project", "/usr")
+    );
+    cards
+        .press(&card.id, &card.digest, "window-a", false)
+        .await
+        .unwrap();
+    cards.finished(&card.id).await;
+    let ended = cards.card(&card.id).await.unwrap();
+    assert_eq!(ended.end, Some(RunEnd::Exited { code: 0 }));
+    assert_eq!(ended.lines, ["/usr"]);
 }
 
 #[tokio::test]
@@ -884,6 +926,7 @@ async fn what_an_agent_could_have_changed_is_never_run() {
                     why: "Check the build".into(),
                     changes: "Nothing".into(),
                 },
+                "project",
                 None,
             )
             .await;

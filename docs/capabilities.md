@@ -34,7 +34,7 @@ This describes the implemented standalone workspace, not every possible feature 
   What limits a stolen phone is its expiry, revocation and the tailnet.
   Its web side and live Tailscale and physical phone qualification remain open.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
-- Run requests: the CEO or a goblin asks through the bridge tool `goblins_run_request` for one command to be run as the owner, as an argument list in a registered project or one of its worktrees, with why and what it changes.
+- Run requests: the CEO or a goblin asks through the bridge tool `goblins_run_request` for one command to be run as the owner, as an argument list in a registered project or one of its worktrees, or in `/usr` when it needs no project file, with why and what it changes.
   A run is refused unless no agent could have changed any part of what runs.
   The folders agents write are the engine's state folder, the folder of every conversation past or present that is not read-only, every folder a gate has run in and every managed worktree, derived beside the sandbox mounts, and a path is inside one when walking it step by step meets it by device and inode.
   The program is a bare name on the search path or an absolute path, its typed path, links, target and script interpreters are outside those folders, and it starts under its resolved file's own name.

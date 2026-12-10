@@ -17,6 +17,7 @@ use std::{
     time::Duration,
 };
 
+pub(super) const SYSTEM_FOLDER: &str = "/usr";
 pub const MAX_ARGUMENTS: usize = 32;
 pub const MAX_ARGUMENT_BYTES: usize = 1024;
 pub const MAX_FOLDER_BYTES: usize = 1024;
@@ -425,6 +426,7 @@ impl RunRequests {
         &self,
         asker: Asker,
         ask: RunAsk,
+        asking_project: &str,
         allowed_projects: Option<Vec<String>>,
     ) -> Result<RunReply, CardError> {
         validate(&ask)?;
@@ -447,11 +449,15 @@ impl RunRequests {
             .map_err(|error| CardError::Other(error.into()))?
             .map_err(CardError::Invalid)?;
         let folder = accepted.folder;
-        let owner = self.projects.owner_of(&folder).await?.ok_or_else(|| {
-            CardError::Invalid(
-                "the folder is not a registered project or one of its worktrees".into(),
-            )
-        })?;
+        let owner = if folder == Path::new(SYSTEM_FOLDER) {
+            asking_project.to_owned()
+        } else {
+            self.projects.owner_of(&folder).await?.ok_or_else(|| {
+                CardError::Invalid(format!(
+                    "the folder is not a registered project, one of its worktrees or {SYSTEM_FOLDER}"
+                ))
+            })?
+        };
         let lookup = owner.clone();
         let project_id = self
             .store

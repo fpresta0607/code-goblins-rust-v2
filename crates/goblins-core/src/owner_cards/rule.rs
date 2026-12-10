@@ -1,6 +1,6 @@
 use super::{
     reach::{Reach, Walked, is_name_byte},
-    run::MAX_FOLDER_BYTES,
+    run::{MAX_FOLDER_BYTES, SYSTEM_FOLDER},
     text::token,
 };
 use crate::{
@@ -206,7 +206,7 @@ impl Rule {
     fn folder(&self, named: &str) -> Result<PathBuf, String> {
         let Walked::Outside(folder) = self.reach.walk(Path::new(named))? else {
             return Err(format!(
-                "an agent can write the folder {named}, so what runs there could change after the owner reads the card; name a folder no agent writes"
+                "an agent can write the folder {named}, so what runs there could change after the owner reads the card; name a folder no agent writes, or {SYSTEM_FOLDER} for a command that needs no project file"
             ));
         };
         if !folder.is_dir() {
