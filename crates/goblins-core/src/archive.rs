@@ -920,36 +920,40 @@ fn delete(
             |row| row.get(0),
         )
         .optional()?;
-    match recorded {
-        Some(month) if month == through_month => {}
-        Some(_) => {
+    let (months, units) = match recorded {
+        Some(month) if month != through_month => {
             return Err(ArchiveError::Conflict(format!(
                 "the operation {operation_id} already deleted through another month"
             )));
         }
-        None => {}
-    }
-    let months: Vec<String> = {
-        let mut statement = db.prepare(
-            "SELECT DISTINCT month FROM archive_index_v1 WHERE month<=?1 AND state='archived' ORDER BY month",
-        )?;
-        statement
-            .query_map([through_month], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?
+        // A repeat takes nothing archived since: it only removes the files a
+        // stopped deletion left with no quest in them.
+        Some(_) => (month_files(root, through_month)?, 0),
+        None => {
+            let months: Vec<String> = {
+                let mut statement = db.prepare(
+                    "SELECT DISTINCT month FROM archive_index_v1 WHERE month<=?1 AND state='archived' ORDER BY month",
+                )?;
+                statement
+                    .query_map([through_month], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            let mut units = 0u64;
+            let tx = db.transaction()?;
+            for month in &months {
+                units += tx.execute(
+                    "DELETE FROM archive_index_v1 WHERE month=?1 AND state='archived'",
+                    [month],
+                )? as u64;
+            }
+            tx.execute(
+                "INSERT INTO archive_deletions_v1(operation_id,through_month,deleted_at_ms) VALUES(?1,?2,?3)",
+                params![operation_id, through_month, now_ms],
+            )?;
+            tx.commit()?;
+            (months, units)
+        }
     };
-    let mut units = 0u64;
-    let tx = db.transaction()?;
-    for month in &months {
-        units += tx.execute(
-            "DELETE FROM archive_index_v1 WHERE month=?1 AND state='archived'",
-            [month],
-        )? as u64;
-    }
-    tx.execute(
-        "INSERT OR IGNORE INTO archive_deletions_v1(operation_id,through_month,deleted_at_ms) VALUES(?1,?2,?3)",
-        params![operation_id, through_month, now_ms],
-    )?;
-    tx.commit()?;
     for month in &months {
         let remaining: i64 = db.query_row(
             "SELECT count(*) FROM archive_index_v1 WHERE month=?1",
@@ -957,16 +961,7 @@ fn delete(
             |row| row.get(0),
         )?;
         if remaining == 0 {
-            let file = month_file(root, month)?;
-            let relative = file
-                .strip_prefix(root)
-                .ok()
-                .and_then(Path::to_str)
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    ArchiveError::Invalid("the archive month lies outside the state folder".into())
-                })?;
-            purge(root, &relative)?;
+            purge(root, &format!("{FOLDER}/{month}.sqlite3"))?;
         }
     }
     Ok(Deleted {
@@ -974,6 +969,26 @@ fn delete(
         months,
         units,
     })
+}
+
+fn month_files(root: &Path, through_month: &str) -> Result<Vec<String>> {
+    let entries = match std::fs::read_dir(root.join(FOLDER)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut months = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        if let Some(month) = name.to_str().and_then(|name| name.strip_suffix(".sqlite3"))
+            && is_month(month)
+            && month <= through_month
+        {
+            months.push(month.to_owned());
+        }
+    }
+    months.sort();
+    Ok(months)
 }
 
 /// The index row goes first: a stop between the two deletes leaves unused
@@ -1757,6 +1772,53 @@ mod tests {
             assert_eq!(live_rows(&store, "quest").await, before, "{unlike}");
             assert_eq!(std::fs::read_dir(&turn).unwrap().count(), kept, "{unlike}");
         }
+    }
+
+    async fn archive_all(archive: &Archive) {
+        let mut cursor = None;
+        loop {
+            match archive.step(cursor.clone(), NOW).await.unwrap() {
+                Step::Examined(next) => cursor = Some(next),
+                Step::Working => {}
+                Step::Finished => break,
+                Step::Held { why, .. } => panic!("{why}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repeated_deletion_removes_nothing_archived_since_and_finishes_a_cut_off_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_task(db, &at, "first", SETTLED, true);
+                anchor(db);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        archive_all(&archive).await;
+        archive.delete("forget", "2025-01", NOW).await.unwrap();
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_task(db, &at, "later", SETTLED + 1, true);
+                anchor_again(db);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        archive_all(&archive).await;
+        let old_month = root.join("archive/2024-12.sqlite3");
+        std::fs::write(&old_month, "left by a deletion that stopped").unwrap();
+
+        archive.delete("forget", "2025-01", NOW).await.unwrap();
+
+        assert!(archive.read("task", "later").await.is_ok());
+        assert!(!old_month.exists());
     }
 
     #[tokio::test]
