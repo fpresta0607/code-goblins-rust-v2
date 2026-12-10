@@ -192,6 +192,73 @@ async fn backup_writes_a_verified_copy_and_says_how_keys_are_handled() {
     }
 }
 
+/// Records what the program asks the disk to keep, because an uninstall
+/// removes the originals right after.
+#[cfg(target_os = "linux")]
+const SYNC_LOG: &str = r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int fsync(int fd) {
+    char link[64], path[4096];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t length = readlink(link, path, sizeof path - 1);
+    if (length > 0) {
+        path[length] = '\n';
+        int log = open(getenv("SYNC_LOG"), O_WRONLY | O_APPEND | O_CREAT, 0600);
+        if (write(log, path, length + 1) < 0) abort();
+        close(log);
+    }
+    return ((int (*)(int))dlsym(RTLD_NEXT, "fsync"))(fd);
+}
+"#;
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_backup_and_every_folder_in_it_are_on_the_disk_when_it_returns() {
+    let fixture = Fixture::new().await;
+    private(&fixture.state.join("archive/2025-01.sqlite3"), b"");
+    let shim = fixture.root.path().join("sync-log.so");
+    private(&fixture.root.path().join("sync-log.c"), SYNC_LOG.as_bytes());
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(&shim)
+        .arg(fixture.root.path().join("sync-log.c"))
+        .arg("-ldl")
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let log = fixture.root.path().join("synced");
+
+    let ran = Command::new(env!("CARGO_BIN_EXE_goblinsd"))
+        .arg("--state-dir")
+        .arg(&fixture.state)
+        .arg("backup")
+        .arg("--to")
+        .arg(&fixture.backup)
+        .env("LD_PRELOAD", &shim)
+        .env("SYNC_LOG", &log)
+        .output()
+        .unwrap();
+
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let synced = fs::read_to_string(log).unwrap();
+    for folder in [
+        fixture.backup.join("archive"),
+        fixture.backup.clone(),
+        fixture.backup.parent().unwrap().to_owned(),
+    ] {
+        assert!(
+            synced.lines().any(|line| Path::new(line) == folder),
+            "{} was not synced:\n{synced}",
+            folder.display()
+        );
+    }
+}
+
 #[tokio::test]
 async fn backup_fails_without_writing_over_a_path_that_exists() {
     let fixture = Fixture::new().await;

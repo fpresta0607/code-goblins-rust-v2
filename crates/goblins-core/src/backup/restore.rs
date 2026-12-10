@@ -1,4 +1,4 @@
-use super::{DATABASE, HELD, Manifest, SIDECARS, copy_measured, is_plain_name, verify};
+use super::{ARCHIVE, DATABASE, HELD, Manifest, SIDECARS, copy_measured, is_plain_name, verify};
 use crate::{
     controller::{Held, LOCK_FILE, StateLock, ensure_private_dir, private_dir, write_json},
     state,
@@ -177,6 +177,10 @@ fn stage(backup: &Path, manifest: &Manifest, staging: &Path) -> Result<StateLock
     )?;
     withdraw_access(&staging.join(DATABASE))?;
     let lock = StateLock::take(staging)?;
+    let archive = staging.join(ARCHIVE);
+    if archive.is_dir() {
+        File::open(archive)?.sync_all()?;
+    }
     File::open(staging)?.sync_all()?;
     Ok(lock)
 }

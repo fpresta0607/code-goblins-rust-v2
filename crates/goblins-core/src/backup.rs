@@ -75,7 +75,10 @@ pub fn write(state_dir: &Path, destination: &Path) -> Result<Written> {
         .mode(0o700)
         .create(&directory)
         .with_context(|| format!("create the backup directory {}", directory.display()))?;
-    match fill(&state_dir, &directory) {
+    match fill(&state_dir, &directory).and_then(|manifest| {
+        sync_folders(&directory)?;
+        Ok(manifest)
+    }) {
         Ok(manifest) => Ok(Written {
             left_out: left_out(&state_dir)?,
             directory,
@@ -243,6 +246,19 @@ fn new_directory(destination: &Path) -> Result<PathBuf> {
         )
     })?;
     Ok(parent.join(name))
+}
+
+/// An uninstall removes the originals next, so every name in the backup must
+/// be on the disk, not only the bytes of each file.
+fn sync_folders(directory: &Path) -> Result<()> {
+    let archive = directory.join(ARCHIVE);
+    let parent = directory.parent().context("the backup has no parent folder")?;
+    for folder in [archive.as_path(), directory, parent] {
+        if folder.is_dir() {
+            File::open(folder)?.sync_all()?;
+        }
+    }
+    Ok(())
 }
 
 fn fill(state_dir: &Path, directory: &Path) -> Result<Manifest> {
