@@ -6,9 +6,7 @@ import { PROPOSAL_STAGE_ROWS } from "./card-fixtures";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
-import { PlanEditorStates } from "./plan-editor-fixture";
 import { PlanReviewStates } from "./plan-review-states";
-import { StateGrid } from "./state-grid";
 
 const AXES = ["coding", "reasoning", "speed", "cost", "context", "tools"];
 
@@ -41,10 +39,6 @@ export function PlanSection() {
       </GalleryGroup>
 
       <PlanReviewStates />
-
-      <StateGrid title="Plan editor: as proposed, and a stage added and refused">
-        <PlanEditorStates />
-      </StateGrid>
     </GallerySection>
   );
 }

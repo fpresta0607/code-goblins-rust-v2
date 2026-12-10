@@ -14,7 +14,6 @@
 import { z } from "zod";
 import { createRequester } from "./client.ts";
 import { assignmentSchema, waitsForSchema } from "./overlap-api.ts";
-import { STAGE_ROLES } from "./plan-graph.ts";
 
 const id = z.string().min(1);
 const timestamp = z.number().int().nonnegative();
@@ -389,11 +388,10 @@ export const playbookSchema = z.object({
     z.object({
       id,
       title: z.string().min(1),
-      role: z.enum(STAGE_ROLES),
+      role: z.enum(["plan", "implement", "verify", "repair", "review"]),
       connectors: z.array(z.object({ id, is_optional: z.boolean(), fallback: z.string() })),
     }),
   ),
-  is_builtin: z.boolean().optional(),
 });
 export type Playbook = z.infer<typeof playbookSchema>;
 

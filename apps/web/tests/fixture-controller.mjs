@@ -425,8 +425,6 @@ function createAway() {
   return away;
 }
 
-const CHANGED_SINCE_SHOWN = "the plan changed since it was shown; read it again";
-
 export function isUnservedRoute(address) {
   if (!URL.canParse(address)) return false;
   const { pathname } = new URL(address);
@@ -719,7 +717,6 @@ export function createFixtureController() {
     isScriptingTurns: false,
     proposals: [],
     proposalSpecs: new Map(),
-    proposalGraphs: new Map(),
     isServingRevisions: false,
     plans: [],
     wake: { pending_id: null, is_enqueued: false, last_error: null },
@@ -1040,73 +1037,14 @@ export function createFixtureController() {
           summary.resolved_at_ms = Date.now();
           value = { proposal: { id: summary.id, state: summary.state, revision: summary.revision } };
         }
-        else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts[5] === "graph" && method === "POST" && fixture.proposalGraphs.has(parts[4])) {
-          const summary = fixture.proposals.find(p => p.id === parts[4]);
-          assert.ok(summary, "only a listed proposal can be edited");
-          assert.deepEqual(Object.keys(body).sort(), ["graph", "revision"], "an edit travels with the revision it was made on");
-          if (summary.state !== "pending" || body.revision !== summary.revision) {
-            fixture.failedOnPurpose.add(url.href);
-            await route.fulfill({ status: 409, json: { error: CHANGED_SINCE_SHOWN } });
-            return;
-          }
-          const blank = body.graph.stages.findIndex(stage => !stage.title.trim() || !stage.instruction.trim());
-          if (blank >= 0) {
-            fixture.failedOnPurpose.add(url.href);
-            await route.fulfill({ status: 400, json: { error: `invalid state: stage ${blank + 1} needs a title and an instruction` } });
-            return;
-          }
-          const spec = fixture.proposalSpecs.get(summary.id);
-          const template = spec.nodes[0].task;
-          spec.nodes = body.graph.stages.map(stage => ({
-            id: stage.id,
-            depends_on: stage.depends_on,
-            task: { ...template, project_id: stage.project_id, title: stage.title, instruction: stage.instruction },
-          }));
-          fixture.proposalGraphs.set(summary.id, body.graph);
-          summary.revision += 1;
-          summary.node_count = spec.nodes.length;
-          summary.project_ids = [...new Set(body.graph.stages.map(stage => stage.project_id))];
-          const { plan_id: _planId, title: _title, node_count: _count, project_ids: _projects, ...recorded } = summary;
-          value = { proposal: { ...recorded, spec }, graph: body.graph };
-        }
-        else if (url.pathname === "/v2/playbooks" && method === "POST") {
-          const summary = fixture.proposals.find(p => p.id === body.proposal_id);
-          assert.ok(summary, "only a listed proposal is saved as a playbook");
-          assert.deepEqual(Object.keys(body).sort(), ["name", "proposal_id", "revision"], "a playbook is saved from the revision shown");
-          const taken = fixture.playbooks.find(playbook => playbook.title.toLowerCase() === body.name.trim().toLowerCase());
-          if (body.revision !== summary.revision || taken) {
-            fixture.failedOnPurpose.add(url.href);
-            await route.fulfill(
-              taken
-                ? { status: 400, json: { error: taken.is_builtin ? "invalid state: a built-in playbook cannot be renamed, removed or overwritten" : `invalid state: a playbook named ${JSON.stringify(taken.title)} already exists; rename or remove it first` } }
-                : { status: 409, json: { error: CHANGED_SINCE_SHOWN } },
-            );
-            return;
-          }
-          const graph = fixture.proposalGraphs.get(summary.id);
-          const playbook = {
-            id: `saved-${fixture.playbooks.length + 1}`,
-            title: body.name.trim(),
-            when_to_use: `The owner saved this playbook from the plan ${JSON.stringify(summary.title)}.`,
-            default_tier: "standard",
-            rules: graph.rules,
-            stages: graph.stages.map(stage => ({ id: stage.id, title: stage.title, role: stage.role, connectors: [] })),
-            is_builtin: false,
-          };
-          fixture.playbooks.push(playbook);
-          value = { playbook };
-        }
         else if (parts[2] === "portfolio" && parts[3] === "proposals" && parts.length === 6 && method === "POST" && !isUnservedRoute(url.href)) {
           const summary = fixture.proposals.find(p => p.id === parts[4]);
           assert.ok(summary, "only a listed proposal can be answered");
           assert.ok(["approve", "decline"].includes(parts[5]));
           const answer = parts[5] === "approve" ? "approved" : "declined";
-          assert.deepEqual(Object.keys(body).filter(key => key !== "revision" && (answer === "approved" || key !== "note")), [], "an answer carries the revision shown, and a decline its note");
-          if (answer === "declined" && body.note !== undefined) assert.ok(typeof body.note === "string" && body.note.trim() && Buffer.byteLength(body.note) <= 512, "a decline note is 1 to 512 bytes");
-          if (body.revision !== undefined && summary.state === "pending" && body.revision !== summary.revision) {
-            fixture.failedOnPurpose.add(url.href);
-            await route.fulfill({ status: 409, json: { error: CHANGED_SINCE_SHOWN } });
-            return;
+          if (answer === "declined") {
+            assert.deepEqual(Object.keys(body).filter(key => key !== "note"), [], "a decline carries only a note");
+            if (body.note !== undefined) assert.ok(typeof body.note === "string" && body.note.trim() && Buffer.byteLength(body.note) <= 512, "a decline note is 1 to 512 bytes");
           }
           if (summary.state !== "pending" && summary.state !== answer) {
             await route.fulfill({ status: 400, json: { error: `proposal was already ${summary.state}` } });
@@ -1728,7 +1666,7 @@ export function createFixtureController() {
           const summary = fixture.proposals.find(p => p.id === parts[4]);
           assert.ok(summary, "a proposal must be listed before it is opened");
           const { plan_id: _planId, title: _title, node_count: _count, project_ids: _projects, ...recorded } = summary;
-          value = { proposal: { ...recorded, spec: fixture.proposalSpecs.get(summary.id) }, ...(fixture.proposalGraphs.has(summary.id) ? { graph: fixture.proposalGraphs.get(summary.id) } : {}) };
+          value = { proposal: { ...recorded, spec: fixture.proposalSpecs.get(summary.id) } };
         }
         else if (url.pathname === "/v2/dispatch/quotas") value = { accounts: [] };
         else if (url.pathname === "/v2/mobile/devices") value = { origin: null, devices: [] };
