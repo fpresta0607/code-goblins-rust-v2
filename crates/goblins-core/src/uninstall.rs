@@ -276,6 +276,7 @@ async fn data(stopped: &Stopped, plan: &mut Plan) -> Result<()> {
         }
     }
     let managed = state_dir.join(WORKTREES);
+    let terminals = live_terminals(&stopped.store).await?;
     let mut recorded = Vec::new();
     for worktree in stopped.projects.managed_worktrees().await? {
         let is_there = std::fs::symlink_metadata(&worktree.path).is_ok();
@@ -283,6 +284,13 @@ async fn data(stopped: &Stopped, plan: &mut Plan) -> Result<()> {
             continue;
         }
         recorded.push(worktree.path.clone());
+        if terminals.iter().any(|cwd| cwd.starts_with(&worktree.path)) {
+            plan.keeps.push(Keep {
+                path: worktree.path,
+                why: "a terminal may still be running in it".into(),
+            });
+            continue;
+        }
         let hold = stopped
             .projects
             .worktree_hold(&worktree.project_id, &worktree.id)
@@ -323,6 +331,24 @@ async fn data(stopped: &Stopped, plan: &mut Plan) -> Result<()> {
         }
     }
     Ok(())
+}
+
+async fn live_terminals(store: &StateStore) -> Result<Vec<PathBuf>> {
+    Ok(store
+        .call(|db, _| {
+            let mut statement = db.prepare(
+                "SELECT json_extract(data,'$.record.cwd') FROM sessions
+                 WHERE json_extract(data,'$.record.reservation_held')
+                    OR json_extract(data,'$.record.launch_state') NOT IN ('finished','cancelled')
+                    OR EXISTS(SELECT 1 FROM session_operations o
+                              WHERE o.session_id=sessions.id AND o.state IN ('pending','uncertain'))",
+            )?;
+            let found = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(found.into_iter().map(PathBuf::from).collect())
+        })
+        .await?)
 }
 
 fn installed(install_dir: &Path, state_dir: &Path, registered: &[PathBuf]) -> Result<PathBuf> {

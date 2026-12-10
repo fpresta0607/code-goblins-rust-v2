@@ -114,6 +114,7 @@ A restore keeps the installation identity in the backup; a clone that gives a co
 With `--backup <new path> --confirm` it writes a backup, verifies it, and only then removes what it listed.
 By default that is the installed engine programs: the `versions` folder, the selection record, the installer's lock and the unpacked Herdr Core in the install directory, named with `--install-dir` or found when the command runs from an installed engine.
 With `--remove-data` it also removes the files the backup holds, the engine's lock and connection record, and each managed worktree that the worktree cleanup check clears: nothing unlanded, nothing uncommitted and no ignored files.
+A worktree that a terminal may still be running in stays, because a terminal outlives a stopped engine.
 Every other worktree stays and is listed with its reason, and no branch is removed.
 Keys, sign-ins and transcripts stay because a backup does not hold them, and the owner removes them by removing the state directory.
 A registered project's files, branches and commits are never changed; Git drops a removed worktree's entry from the Git data of the project it belongs to.

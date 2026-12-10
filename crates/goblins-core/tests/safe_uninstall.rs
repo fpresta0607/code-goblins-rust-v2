@@ -8,6 +8,7 @@ use goblins_core::{
     state::StateStore,
     uninstall::{self, Request},
 };
+use rusqlite::Connection;
 use std::{
     collections::BTreeSet,
     fs,
@@ -397,6 +398,37 @@ async fn untracked_work_is_kept_in_a_repository_that_hides_untracked_files_from_
             .iter()
             .any(|keep| keep.path == fixture.worktree("uncommitted"))
     );
+}
+
+#[tokio::test]
+async fn a_worktree_a_terminal_may_still_run_in_is_kept() {
+    let fixture = Fixture::new().await;
+    let inside = fixture.worktree("clear").join("web");
+    Connection::open(fixture.state.join(backup::DATABASE))
+        .unwrap()
+        .execute(
+            "INSERT INTO sessions(id,request_digest,priority,created_at_ms,data) VALUES('live','digest',0,0,?1)",
+            [serde_json::json!({"record": {
+                "cwd": inside,
+                "launch_state": "running",
+                "reservation_held": true,
+                "updated_at_ms": 1,
+            }})
+            .to_string()],
+        )
+        .unwrap();
+
+    let done = uninstall::run(&fixture.request(true), &fixture.backup)
+        .await
+        .unwrap();
+
+    assert!(fixture.worktree("clear").join("README.md").exists());
+    let kept = done
+        .kept
+        .iter()
+        .find(|keep| keep.path == fixture.worktree("clear"))
+        .unwrap();
+    assert_eq!(kept.why, "a terminal may still be running in it");
 }
 
 #[tokio::test]
