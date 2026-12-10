@@ -1,0 +1,925 @@
+//! The owner's tabs on a project's running local sites, drawn as frames in the
+//! Browser tile. A tab follows a goblin's landed edits by reloading itself,
+//! never within 30 seconds of the owner's own input and never on a page that
+//! keeps a socket to its own origin, which updates itself.
+
+use crate::{
+    browser::{Cdp, Event, Lease},
+    sites::{Site, SiteService, StarterKind, loopback_address},
+};
+use anyhow::{Context, Result};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicI64, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{broadcast, watch},
+    task::JoinHandle,
+};
+
+pub const PAGE_WIDTH: u32 = 1280;
+pub const PAGE_HEIGHT: u32 = 800;
+pub const MAX_OWNER_TABS: usize = 4;
+pub const MAX_FRAME_BYTES: usize = 512 * 1024;
+pub const OWNER_QUIET_MS: i64 = 30_000;
+pub const KEPT_AFTER_LAST_VIEWER: Duration = Duration::from_secs(60);
+pub const ONLY_LOCAL_SITES: &str = "Only this project's running local sites open here";
+pub const TABS_FULL: &str = "Close a tab first; four are open";
+const FRAME_GAP: Duration = Duration::from_millis(1000 / 15);
+const RELOAD_CHECK_EVERY: Duration = Duration::from_secs(2);
+const FRAME_QUALITY: u8 = 70;
+const HEARD_NOTICES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TabView {
+    pub id: String,
+    pub owner: &'static str,
+    pub chat_id: Option<String>,
+    pub title: String,
+    pub address: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Notice {
+    Ready {
+        width: u32,
+        height: u32,
+    },
+    Tabs {
+        tabs: Vec<TabView>,
+        shown: Option<String>,
+    },
+    Page {
+        tab: String,
+        address: String,
+        can_back: bool,
+        can_forward: bool,
+        local: Option<bool>,
+        started_by_chat_id: Option<String>,
+    },
+    Refused {
+        address: String,
+        reason: String,
+    },
+    Closed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoTo {
+    Back,
+    Forward,
+    Reload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerAction {
+    Down,
+    Up,
+    Move,
+    Wheel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerButton {
+    None,
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pointer {
+    pub action: PointerAction,
+    pub x: u32,
+    pub y: u32,
+    pub button: PointerButton,
+    pub clicks: u8,
+    pub delta_x: i32,
+    pub delta_y: i32,
+    pub modifiers: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyAction {
+    Down,
+    Up,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Key {
+    pub action: KeyAction,
+    pub key: String,
+    pub code: String,
+    pub text: String,
+    pub modifiers: u8,
+}
+
+struct Tab {
+    id: String,
+    target: String,
+    session: String,
+    address: String,
+    title: String,
+    can_back: bool,
+    can_forward: bool,
+    site: Option<Site>,
+    own_sockets: BTreeMap<String, String>,
+    seen: Option<Seen>,
+}
+
+/// The edits mark and folder digest a tab last saw.
+type Seen = ((i64, i64), String);
+
+impl Tab {
+    fn view(&self) -> TabView {
+        TabView {
+            id: self.id.clone(),
+            owner: "you",
+            chat_id: None,
+            title: self.title.clone(),
+            address: self.address.clone(),
+        }
+    }
+
+    fn page(&self) -> Notice {
+        Notice::Page {
+            tab: self.id.clone(),
+            address: self.address.clone(),
+            can_back: self.can_back,
+            can_forward: self.can_forward,
+            local: loopback_address(&self.address)
+                .ok()
+                .map(|_| self.site.is_some()),
+            started_by_chat_id: self
+                .site
+                .as_ref()
+                .filter(|site| site.started_by.kind == StarterKind::Goblin)
+                .map(|site| site.started_by.id.clone()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Tabs {
+    open: Vec<Tab>,
+    shown: Option<String>,
+}
+
+impl Tabs {
+    fn notice(&self) -> Notice {
+        Notice::Tabs {
+            tabs: self.open.iter().map(Tab::view).collect(),
+            shown: self.shown.clone(),
+        }
+    }
+
+    fn shown(&self) -> Option<&Tab> {
+        self.open
+            .iter()
+            .find(|tab| Some(&tab.id) == self.shown.as_ref())
+    }
+
+    fn by_session(&mut self, session: &str) -> Option<&mut Tab> {
+        self.open.iter_mut().find(|tab| tab.session == session)
+    }
+}
+
+/// One project's tabs, shared by every Browser tile that shows the project.
+pub struct ProjectView {
+    project_id: String,
+    sites: Arc<SiteService>,
+    cdp: Arc<Cdp>,
+    _lease: Lease,
+    context: String,
+    tabs: tokio::sync::Mutex<Tabs>,
+    notices: broadcast::Sender<Notice>,
+    frames: watch::Sender<Option<Arc<Vec<u8>>>>,
+    last_input_ms: AtomicI64,
+    next_tab: AtomicU64,
+    following: tokio::sync::Mutex<()>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Drop for ProjectView {
+    fn drop(&mut self) {
+        for task in self
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+        {
+            task.abort();
+        }
+        let cdp = self.cdp.clone();
+        let context = self.context.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = cdp
+                    .call(
+                        "Target.disposeBrowserContext",
+                        json!({"browserContextId": context}),
+                        None,
+                    )
+                    .await;
+            });
+        }
+    }
+}
+
+impl ProjectView {
+    pub fn project_id(&self) -> &str {
+        &self.project_id
+    }
+
+    /// What a viewer that just arrived needs before any frame.
+    pub async fn opening(&self) -> Vec<Notice> {
+        let tabs = self.tabs.lock().await;
+        let mut notices = vec![
+            Notice::Ready {
+                width: PAGE_WIDTH,
+                height: PAGE_HEIGHT,
+            },
+            tabs.notice(),
+        ];
+        notices.extend(tabs.open.iter().map(Tab::page));
+        notices
+    }
+
+    pub fn notices(&self) -> broadcast::Receiver<Notice> {
+        self.notices.subscribe()
+    }
+
+    pub fn frames(&self) -> watch::Receiver<Option<Arc<Vec<u8>>>> {
+        self.frames.subscribe()
+    }
+
+    fn said_by_owner(&self) {
+        self.last_input_ms
+            .store(self.sites.now_ms(), Ordering::Relaxed);
+    }
+
+    async fn local_site(&self, address: &str) -> Result<Site, String> {
+        loopback_address(address).map_err(|_| ONLY_LOCAL_SITES.to_owned())?;
+        match self.sites.site_at(&self.project_id, address).await {
+            Ok(Some(site)) => Ok(site),
+            Ok(None) => Err(ONLY_LOCAL_SITES.into()),
+            Err(error) => Err(format!("{error:#}")),
+        }
+    }
+
+    /// Opens a tab of the owner's, on a running site of this project when an
+    /// address is given; a refusal says why in one plain line.
+    pub async fn new_tab(&self, address: Option<&str>) -> Result<(), String> {
+        let site = match address {
+            Some(address) => Some(self.local_site(address).await?),
+            None => None,
+        };
+        if self.tabs.lock().await.open.len() >= MAX_OWNER_TABS {
+            return Err(TABS_FULL.into());
+        }
+        let opened = self
+            .open_target()
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        let id = format!("t{}", self.next_tab.fetch_add(1, Ordering::Relaxed));
+        {
+            let mut tabs = self.tabs.lock().await;
+            tabs.open.push(Tab {
+                id: id.clone(),
+                target: opened.0,
+                session: opened.1.clone(),
+                address: String::new(),
+                title: String::new(),
+                can_back: false,
+                can_forward: false,
+                site: None,
+                own_sockets: BTreeMap::new(),
+                seen: None,
+            });
+        }
+        self.show(&id).await.map_err(|error| format!("{error:#}"))?;
+        if let (Some(site), Some(address)) = (site, address) {
+            self.navigate(&opened.1, address, site).await?;
+        }
+        Ok(())
+    }
+
+    async fn open_target(&self) -> Result<(String, String)> {
+        let target = self
+            .cdp
+            .call(
+                "Target.createTarget",
+                json!({"url": "about:blank", "browserContextId": self.context}),
+                None,
+            )
+            .await?["targetId"]
+            .as_str()
+            .context("the browser gave no page")?
+            .to_owned();
+        let session = self
+            .cdp
+            .call(
+                "Target.attachToTarget",
+                json!({"targetId": target, "flatten": true}),
+                None,
+            )
+            .await?["sessionId"]
+            .as_str()
+            .context("the browser gave no page session")?
+            .to_owned();
+        let page = Some(session.as_str());
+        self.cdp.call("Page.enable", json!({}), page).await?;
+        self.cdp.call("Network.enable", json!({}), page).await?;
+        self.cdp
+            .call(
+                "Emulation.setDeviceMetricsOverride",
+                json!({"width": PAGE_WIDTH, "height": PAGE_HEIGHT, "deviceScaleFactor": 1, "mobile": false}),
+                page,
+            )
+            .await?;
+        Ok((target, session))
+    }
+
+    async fn navigate(&self, session: &str, address: &str, site: Site) -> Result<(), String> {
+        if let Some(tab) = self.tabs.lock().await.by_session(session) {
+            tab.site = Some(site);
+            tab.seen = None;
+        }
+        self.cdp
+            .call("Page.navigate", json!({"url": address}), Some(session))
+            .await
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    /// Takes the shown tab to another address of this project's sites.
+    pub async fn open(&self, address: &str) -> Result<(), String> {
+        let site = self.local_site(address).await?;
+        let Some(session) = self
+            .tabs
+            .lock()
+            .await
+            .shown()
+            .map(|tab| tab.session.clone())
+        else {
+            return self.new_tab(Some(address)).await;
+        };
+        self.said_by_owner();
+        self.navigate(&session, address, site).await
+    }
+
+    pub async fn go(&self, to: GoTo) -> Result<()> {
+        let Some(session) = self
+            .tabs
+            .lock()
+            .await
+            .shown()
+            .map(|tab| tab.session.clone())
+        else {
+            return Ok(());
+        };
+        self.said_by_owner();
+        let page = Some(session.as_str());
+        if to == GoTo::Reload {
+            self.cdp.call("Page.reload", json!({}), page).await?;
+            return Ok(());
+        }
+        let history = self
+            .cdp
+            .call("Page.getNavigationHistory", json!({}), page)
+            .await?;
+        let current = history["currentIndex"].as_i64().unwrap_or_default();
+        let wanted = if to == GoTo::Back {
+            current - 1
+        } else {
+            current + 1
+        };
+        let entry = usize::try_from(wanted)
+            .ok()
+            .and_then(|index| history["entries"].get(index))
+            .and_then(|entry| entry["id"].as_i64());
+        if let Some(entry) = entry {
+            self.cdp
+                .call(
+                    "Page.navigateToHistoryEntry",
+                    json!({"entryId": entry}),
+                    page,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Shows a tab: its frames go to every viewer and the others stop.
+    pub async fn show(&self, id: &str) -> Result<()> {
+        let (before, after) = {
+            let mut tabs = self.tabs.lock().await;
+            let Some(after) = tabs
+                .open
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| tab.session.clone())
+            else {
+                return Ok(());
+            };
+            let before = tabs.shown().map(|tab| tab.session.clone());
+            tabs.shown = Some(id.to_owned());
+            let _ = self.notices.send(tabs.notice());
+            (before, after)
+        };
+        if let Some(before) = before.filter(|before| *before != after) {
+            let _ = self
+                .cdp
+                .call("Page.stopScreencast", json!({}), Some(&before))
+                .await;
+        }
+        self.frames.send_replace(None);
+        self.cdp
+            .call(
+                "Page.startScreencast",
+                json!({"format": "jpeg", "quality": FRAME_QUALITY, "maxWidth": PAGE_WIDTH, "maxHeight": PAGE_HEIGHT}),
+                Some(&after),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn close(&self, id: &str) -> Result<()> {
+        let (target, next) = {
+            let mut tabs = self.tabs.lock().await;
+            let Some(index) = tabs.open.iter().position(|tab| tab.id == id) else {
+                return Ok(());
+            };
+            let closed = tabs.open.remove(index);
+            let next = if tabs.shown.as_deref() == Some(id) {
+                tabs.shown = None;
+                tabs.open.last().map(|tab| tab.id.clone())
+            } else {
+                None
+            };
+            let _ = self.notices.send(tabs.notice());
+            (closed.target, next)
+        };
+        let _ = self
+            .cdp
+            .call("Target.closeTarget", json!({"targetId": target}), None)
+            .await;
+        if let Some(next) = next {
+            self.show(&next).await?;
+        } else if self.tabs.lock().await.shown.is_none() {
+            self.frames.send_replace(None);
+        }
+        Ok(())
+    }
+
+    pub async fn pointer(&self, pointer: Pointer) -> Result<()> {
+        let Some(session) = self
+            .tabs
+            .lock()
+            .await
+            .shown()
+            .map(|tab| tab.session.clone())
+        else {
+            return Ok(());
+        };
+        if pointer.action != PointerAction::Move {
+            self.said_by_owner();
+        }
+        let kind = match pointer.action {
+            PointerAction::Down => "mousePressed",
+            PointerAction::Up => "mouseReleased",
+            PointerAction::Move => "mouseMoved",
+            PointerAction::Wheel => "mouseWheel",
+        };
+        let button = match pointer.button {
+            PointerButton::None => "none",
+            PointerButton::Left => "left",
+            PointerButton::Middle => "middle",
+            PointerButton::Right => "right",
+        };
+        self.cdp
+            .call(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": kind,
+                    "x": pointer.x.min(PAGE_WIDTH - 1),
+                    "y": pointer.y.min(PAGE_HEIGHT - 1),
+                    "button": button,
+                    "clickCount": pointer.clicks.min(3),
+                    "deltaX": pointer.delta_x,
+                    "deltaY": pointer.delta_y,
+                    "modifiers": pointer.modifiers & 15,
+                }),
+                Some(&session),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn key(&self, key: Key) -> Result<()> {
+        let Some(session) = self
+            .tabs
+            .lock()
+            .await
+            .shown()
+            .map(|tab| tab.session.clone())
+        else {
+            return Ok(());
+        };
+        self.said_by_owner();
+        let kind = match (key.action, key.text.is_empty()) {
+            (KeyAction::Up, _) => "keyUp",
+            (KeyAction::Down, true) => "rawKeyDown",
+            (KeyAction::Down, false) => "keyDown",
+        };
+        let mut event = json!({
+            "type": kind,
+            "key": key.key,
+            "code": key.code,
+            "modifiers": key.modifiers & 15,
+        });
+        if key.action == KeyAction::Down && !key.text.is_empty() {
+            event["text"] = key.text.into();
+        }
+        if let Some(code) = virtual_key(&event["key"]) {
+            event["windowsVirtualKeyCode"] = code.into();
+        }
+        self.cdp
+            .call("Input.dispatchKeyEvent", event, Some(&session))
+            .await?;
+        Ok(())
+    }
+
+    async fn heard(&self, event: Event) -> Result<()> {
+        let Some(session) = event.session_id.as_deref() else {
+            return Ok(());
+        };
+        match event.method.as_str() {
+            "Page.screencastFrame" => {
+                let is_shown = self
+                    .tabs
+                    .lock()
+                    .await
+                    .shown()
+                    .is_some_and(|tab| tab.session == session);
+                let frame = event.params["data"]
+                    .as_str()
+                    .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+                    .filter(|frame| frame.len() <= MAX_FRAME_BYTES);
+                if is_shown && let Some(frame) = frame {
+                    self.frames.send_replace(Some(Arc::new(frame)));
+                }
+                tokio::time::sleep(FRAME_GAP).await;
+                self.cdp
+                    .call(
+                        "Page.screencastFrameAck",
+                        json!({"sessionId": event.params["sessionId"]}),
+                        Some(session),
+                    )
+                    .await?;
+            }
+            "Page.frameNavigated" if event.params["frame"]["parentId"].is_null() => {
+                let address = event.params["frame"]["url"].as_str().unwrap_or_default();
+                self.arrived(session, address).await?;
+            }
+            "Page.navigatedWithinDocument" => {
+                let address = event.params["url"].as_str().unwrap_or_default();
+                self.arrived(session, address).await?;
+            }
+            "Network.webSocketCreated" => {
+                let mut tabs = self.tabs.lock().await;
+                if let Some(tab) = tabs.by_session(session) {
+                    let address = event.params["url"].as_str().unwrap_or_default();
+                    if same_host_and_port(address, &tab.address) {
+                        tab.own_sockets.insert(
+                            event.params["requestId"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .into(),
+                            address.into(),
+                        );
+                    }
+                }
+            }
+            "Network.webSocketClosed" => {
+                if let Some(tab) = self.tabs.lock().await.by_session(session) {
+                    tab.own_sockets
+                        .remove(event.params["requestId"].as_str().unwrap_or_default());
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn retitled(&self, target: &str, title: &str) {
+        let mut tabs = self.tabs.lock().await;
+        let Some(tab) = tabs.open.iter_mut().find(|tab| tab.target == target) else {
+            return;
+        };
+        let title: String = title
+            .chars()
+            .filter(|character| !character.is_control())
+            .take(256)
+            .collect();
+        if tab.title != title {
+            tab.title = title;
+            let _ = self.notices.send(tabs.notice());
+        }
+    }
+
+    async fn arrived(&self, session: &str, address: &str) -> Result<()> {
+        let history = self
+            .cdp
+            .call("Page.getNavigationHistory", json!({}), Some(session))
+            .await?;
+        let current = history["currentIndex"].as_i64().unwrap_or_default();
+        let entries = history["entries"].as_array().map_or(0, Vec::len) as i64;
+        let site = self
+            .sites
+            .site_at(&self.project_id, address)
+            .await
+            .unwrap_or_default();
+        let mut tabs = self.tabs.lock().await;
+        let Some(tab) = tabs.by_session(session) else {
+            return Ok(());
+        };
+        if !same_host_and_port(&tab.address, address) {
+            tab.own_sockets.clear();
+            tab.seen = None;
+        }
+        tab.address = address.chars().take(4096).collect();
+        tab.can_back = current > 0;
+        tab.can_forward = current + 1 < entries;
+        tab.site = site;
+        let page = tab.page();
+        let _ = self.notices.send(tabs.notice());
+        let _ = self.notices.send(page);
+        Ok(())
+    }
+
+    /// Reloads each tab whose site's folder changed after a goblin's turn
+    /// there ended or a quest landed in the project.
+    pub async fn follow_edits(&self) -> Result<()> {
+        let _following = self.following.lock().await;
+        let watched: Vec<(String, Site, Option<Seen>, bool)> = self
+            .tabs
+            .lock()
+            .await
+            .open
+            .iter()
+            .filter_map(|tab| {
+                tab.site.clone().map(|site| {
+                    (
+                        tab.session.clone(),
+                        site,
+                        tab.seen.clone(),
+                        !tab.own_sockets.is_empty(),
+                    )
+                })
+            })
+            .collect();
+        for (session, site, seen, keeps_socket) in watched {
+            let mark = self.sites.edits_mark(&site).await?;
+            if seen.as_ref().is_some_and(|(seen, _)| *seen == mark) {
+                continue;
+            }
+            let is_quiet =
+                self.sites.now_ms() - self.last_input_ms.load(Ordering::Relaxed) >= OWNER_QUIET_MS;
+            if seen.is_some() && !is_quiet {
+                continue;
+            }
+            let digest = self.sites.folder_digest(&site).await?;
+            let changed = seen.as_ref().is_some_and(|(_, before)| *before != digest);
+            if let Some(tab) = self.tabs.lock().await.by_session(&session) {
+                tab.seen = Some((mark, digest));
+            }
+            if changed && !keeps_socket {
+                self.cdp
+                    .call("Page.reload", json!({}), Some(&session))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn same_host_and_port(left: &str, right: &str) -> bool {
+    match (url::Url::parse(left), url::Url::parse(right)) {
+        (Ok(left), Ok(right)) => {
+            left.host() == right.host()
+                && left.port_or_known_default() == right.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
+fn virtual_key(key: &Value) -> Option<u32> {
+    Some(match key.as_str()? {
+        "Backspace" => 8,
+        "Tab" => 9,
+        "Enter" => 13,
+        "Escape" => 27,
+        "PageUp" => 33,
+        "PageDown" => 34,
+        "End" => 35,
+        "Home" => 36,
+        "ArrowLeft" => 37,
+        "ArrowUp" => 38,
+        "ArrowRight" => 39,
+        "ArrowDown" => 40,
+        "Delete" => 46,
+        _ => return None,
+    })
+}
+
+struct Kept {
+    view: Arc<ProjectView>,
+    viewers: usize,
+    generation: u64,
+}
+
+type Views = Arc<tokio::sync::Mutex<BTreeMap<String, Kept>>>;
+
+/// A viewer's hold on a project's tabs; the tabs stay a minute after the last
+/// viewer lets go, so a tile that reconnects finds them where they were.
+pub struct Viewing {
+    view: Arc<ProjectView>,
+    views: Views,
+}
+
+impl std::ops::Deref for Viewing {
+    type Target = ProjectView;
+    fn deref(&self) -> &ProjectView {
+        &self.view
+    }
+}
+
+impl Drop for Viewing {
+    fn drop(&mut self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let views = self.views.clone();
+        let view = self.view.clone();
+        runtime.spawn(async move {
+            let project_id = view.project_id.clone();
+            let generation = {
+                let mut views = views.lock().await;
+                let Some(kept) = views
+                    .get_mut(&project_id)
+                    .filter(|kept| Arc::ptr_eq(&kept.view, &view))
+                else {
+                    return;
+                };
+                kept.viewers -= 1;
+                kept.generation += 1;
+                if kept.viewers > 0 {
+                    return;
+                }
+                kept.generation
+            };
+            tokio::time::sleep(KEPT_AFTER_LAST_VIEWER).await;
+            let mut views = views.lock().await;
+            if views
+                .get(&project_id)
+                .is_some_and(|kept| kept.viewers == 0 && kept.generation == generation)
+            {
+                views.remove(&project_id);
+            }
+        });
+    }
+}
+
+/// The project views that are open, so every tile on a project shares its tabs.
+pub struct SiteTabs {
+    sites: Arc<SiteService>,
+    views: Views,
+}
+
+impl SiteTabs {
+    pub fn new(sites: Arc<SiteService>) -> Self {
+        Self {
+            sites,
+            views: Views::default(),
+        }
+    }
+
+    pub async fn view(&self, project_id: &str) -> Result<Viewing> {
+        let mut views = self.views.lock().await;
+        if let Some(kept) = views.get_mut(project_id)
+            && !kept.view.cdp.is_closed()
+        {
+            kept.viewers += 1;
+            kept.generation += 1;
+            return Ok(Viewing {
+                view: kept.view.clone(),
+                views: self.views.clone(),
+            });
+        }
+        let (cdp, lease) = self.sites.chromium().lease().await?;
+        let context = cdp
+            .call(
+                "Target.createBrowserContext",
+                json!({"disposeOnDetach": true}),
+                None,
+            )
+            .await?["browserContextId"]
+            .as_str()
+            .context("the browser gave no context")?
+            .to_owned();
+        let (notices, _) = broadcast::channel(HEARD_NOTICES);
+        let (frames, _) = watch::channel(None);
+        let view = Arc::new(ProjectView {
+            project_id: project_id.to_owned(),
+            sites: self.sites.clone(),
+            cdp: cdp.clone(),
+            _lease: lease,
+            context,
+            tabs: tokio::sync::Mutex::new(Tabs::default()),
+            notices,
+            frames,
+            last_input_ms: AtomicI64::new(0),
+            next_tab: AtomicU64::new(1),
+            following: tokio::sync::Mutex::new(()),
+            tasks: Mutex::new(Vec::new()),
+        });
+        let mut heard = cdp.events();
+        let listening = Arc::downgrade(&view);
+        let listen = tokio::spawn(async move {
+            loop {
+                let event = match heard.recv().await {
+                    Ok(event) => event,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                let Some(view) = listening.upgrade() else {
+                    break;
+                };
+                if event.method == "Target.targetInfoChanged" {
+                    let info = &event.params["targetInfo"];
+                    view.retitled(
+                        info["targetId"].as_str().unwrap_or_default(),
+                        info["title"].as_str().unwrap_or_default(),
+                    )
+                    .await;
+                } else if view.heard(event).await.is_err() && view.cdp.is_closed() {
+                    let _ = view.notices.send(Notice::Closed {
+                        reason: "the browser stopped".into(),
+                    });
+                    break;
+                }
+            }
+        });
+        let following = Arc::downgrade(&view);
+        let follow = tokio::spawn(async move {
+            let mut said = String::new();
+            loop {
+                tokio::time::sleep(RELOAD_CHECK_EVERY).await;
+                let Some(view) = following.upgrade() else {
+                    break;
+                };
+                let failure = match view.follow_edits().await {
+                    Ok(()) => String::new(),
+                    Err(error) => format!("{error:#}"),
+                };
+                if !failure.is_empty() && failure != said {
+                    eprintln!("browser reload check for {}: {failure}", view.project_id);
+                }
+                said = failure;
+            }
+        });
+        view.tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend([listen, follow]);
+        views.insert(
+            project_id.to_owned(),
+            Kept {
+                view: view.clone(),
+                viewers: 1,
+                generation: 0,
+            },
+        );
+        Ok(Viewing {
+            view,
+            views: self.views.clone(),
+        })
+    }
+}

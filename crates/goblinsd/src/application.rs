@@ -77,6 +77,10 @@ pub struct Application {
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) screen_tickets: crate::frame_socket::Tickets<String>,
     pub(crate) screen_viewers: crate::frame_socket::Viewers<String>,
+    pub sites: Arc<goblins_core::sites::SiteService>,
+    pub site_tabs: goblins_core::site_tabs::SiteTabs,
+    pub(crate) browser_tickets: crate::frame_socket::Tickets<String>,
+    pub(crate) browser_viewers: crate::frame_socket::Viewers<String>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
@@ -460,7 +464,15 @@ impl Application {
             )
             .await?,
         );
+        let sites = goblins_core::sites::SiteService::new(
+            sessions.store.clone(),
+            sessions.clone(),
+            projects.clone(),
+            goblins_core::browser::Chromium::from_environment(),
+        );
         Ok(Arc::new(Self {
+            site_tabs: goblins_core::site_tabs::SiteTabs::new(sites.clone()),
+            sites,
             projects,
             portfolio,
             portfolio_queue,
@@ -494,6 +506,11 @@ impl Application {
             tickets: Mutex::new(BTreeMap::new()),
             screen_tickets: crate::frame_socket::Tickets::default(),
             screen_viewers: crate::frame_socket::Viewers::new(
+                crate::frame_socket::VIEWERS_PER_TARGET,
+                crate::frame_socket::VIEWERS,
+            ),
+            browser_tickets: crate::frame_socket::Tickets::default(),
+            browser_viewers: crate::frame_socket::Viewers::new(
                 crate::frame_socket::VIEWERS_PER_TARGET,
                 crate::frame_socket::VIEWERS,
             ),
