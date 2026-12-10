@@ -30,6 +30,8 @@ const text = z.string().refine((value) => isBlankOrPlain(value, MAX_TEXT_BYTES))
 const bounded = (maxBytes: number) => z.string().refine((value) => byteLength(value) <= maxBytes);
 const state = z.enum(ENTRY_STATES);
 const lander = z.enum(["owner", "ceo"]);
+const pullRequestUrl = z.string().refine((address) => address.startsWith("https://") && isPlainLine(address, MAX_TEXT_BYTES));
+export const TRAIN_CHECKS = ["passed", "failed", "pending"] as const;
 
 const trainEntrySchema = z
   .object({
@@ -43,6 +45,8 @@ const trainEntrySchema = z
     reason: text.nullable(),
     note: text.nullable(),
     deadline_ms: time.nullable(),
+    pull_request_url: pullRequestUrl.nullable(),
+    checks: z.enum(TRAIN_CHECKS),
   })
   .strict();
 export type TrainEntry = z.infer<typeof trainEntrySchema> & { has_possible_merge?: boolean };

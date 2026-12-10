@@ -528,7 +528,7 @@ export function addMergeTrain(fixture) {
     quest("palette", "studio", "Palette contrast"),
     quest("theme", "studio", "Theme switch"),
   );
-  const landing = (id, position, task_id, title, state, parts = {}) => ({ id, position, task_id, title, state, lander: "ceo", head: null, reason: null, note: null, deadline_ms: null, ...parts });
+  const landing = (id, position, task_id, title, state, parts = {}) => ({ id, position, task_id, title, state, lander: "ceo", head: null, reason: null, note: null, deadline_ms: null, pull_request_url: null, checks: "pending", ...parts });
   const atlas = structuredClone(PINNED_TRAIN);
   atlas.entries.unshift(landing("land-avatar", 2, "avatar", "Avatar upload", "removed", { head: "5e".repeat(20), reason: POSSIBLE_MERGE_REMOVAL }));
   const studio = {
