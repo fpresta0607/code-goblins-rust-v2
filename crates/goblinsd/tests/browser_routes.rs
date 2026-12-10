@@ -247,12 +247,36 @@ async fn a_ticket_needs_a_registered_project_and_the_local_origin() {
     assert_eq!(without_origin, 403);
 }
 
-#[tokio::test]
-async fn the_socket_opens_once_per_ticket_and_says_when_no_browser_is_set_up() {
+#[test]
+fn the_socket_opens_once_per_ticket_and_says_when_no_browser_is_set_up() {
+    const CHILD: &str = "GOBLINS_BROWSER_ROUTES_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(the_socket_says_when_no_browser_is_set_up());
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "the_socket_opens_once_per_ticket_and_says_when_no_browser_is_set_up",
+            "--nocapture",
+        ])
+        .env_remove(CHROMIUM_VARIABLE)
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        std::env::var_os(CHROMIUM_VARIABLE).is_none(),
-        "this test runs without a browser set up"
+        output.status.success() && stdout.contains("1 passed"),
+        "the engine without a browser failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
+}
+
+async fn the_socket_says_when_no_browser_is_set_up() {
     let fixture = Fixture::new().await;
     let (_, reply) = fixture.ticket("atlas", true).await;
     let ticket = reply["ticket"].as_str().unwrap();
