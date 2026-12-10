@@ -418,10 +418,10 @@ pub(crate) struct AgentRun<'a> {
 
 fn tool_arguments(args: &mut Vec<String>, tools: &ToolMounts, path_front: &[&str]) {
     for folder in &tools.folders {
-        bind(args, folder, folder, false);
+        bind(args, folder, folder);
     }
     for hidden in &tools.hidden {
-        bind(args, Path::new("/dev/null"), hidden, false);
+        bind(args, Path::new("/dev/null"), hidden);
     }
     for (name, value) in &tools.variables {
         args.extend([
@@ -452,7 +452,7 @@ fn bind_file(args: &mut Vec<String>, file: &Path, tools: &ToolMounts) {
         .any(|system| file.starts_with(system))
         || tools.folders.iter().any(|folder| file.starts_with(folder));
     if !is_visible {
-        bind(args, file, file, false);
+        bind(args, file, file);
     }
 }
 
@@ -463,7 +463,7 @@ fn git_arguments(args: &mut Vec<String>, cwd: &Path) -> Result<()> {
             "a project whose .git is a link cannot run in the sandbox".into(),
         )),
         Ok(_) => {
-            bind(args, &git, &git, false);
+            bind(args, &git, &git);
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -519,12 +519,12 @@ impl Sandbox {
                 .into_iter()
                 .filter(|name| !name.to_ascii_uppercase().contains("PROXY")),
         );
-        bind(&mut args, cwd, cwd, true);
+        bind_writable(&mut args, cwd, cwd);
         git_arguments(&mut args, cwd)?;
         for path in &readable {
-            bind(&mut args, path, path, false);
+            bind(&mut args, path, path);
         }
-        bind(&mut args, &home, &home, true);
+        bind_writable(&mut args, &home, &home);
         home_arguments(&mut args, &home);
         tool_arguments(&mut args, tools, &[]);
         args.extend([
@@ -561,13 +561,11 @@ impl Sandbox {
         let mut args = base_arguments(SandboxNetwork::Shared, !is_terminal);
         environment_arguments(&mut args, crate::child_process::BASE_ENVIRONMENT);
         inner_environment(&mut args, environment)?;
-        bind(&mut args, version, version, false);
-        bind(&mut args, &home, &home, true);
+        bind(&mut args, version, version);
+        bind_writable(&mut args, &home, &home);
         bind_file(&mut args, opener, tools);
+        bind_writable(&mut args, &links, Path::new(LINK_OUTBOX));
         args.extend([
-            "--bind".into(),
-            links.to_string_lossy().into_owned(),
-            LINK_OUTBOX.into(),
             "--symlink".into(),
             opener.to_string_lossy().into_owned(),
             OPENER.into(),
@@ -611,11 +609,10 @@ impl Sandbox {
         ] {
             args.extend(["--setenv".into(), name.into(), value.into()]);
         }
-        bind(
+        bind_writable(
             &mut args,
             sockets,
             Path::new(crate::screens::SCREEN_SOCKETS),
-            true,
         );
         bind_file(&mut args, Path::new(first), &ToolMounts::default());
         args.extend(["--chdir".into(), "/tmp".into(), "--".into(), first.clone()]);
@@ -641,7 +638,7 @@ impl Sandbox {
         let executable = self.program()?;
         let mut args = base_arguments(SandboxNetwork::Shared, true);
         environment_arguments(&mut args, crate::child_process::BASE_ENVIRONMENT);
-        bind(&mut args, staging, staging, true);
+        bind_writable(&mut args, staging, staging);
         bind_file(&mut args, npm, tools);
         args.extend(["--dir".into(), INSTALL_HOME.into()]);
         home_arguments(&mut args, Path::new(INSTALL_HOME));
@@ -682,6 +679,26 @@ pub(crate) fn writable(mode: SandboxMode, cwd: &Path) -> Writable<'_> {
         SandboxMode::ProjectWrite => Writable::Folder(cwd),
         SandboxMode::ProjectReadonly => Writable::Nothing,
     }
+}
+
+/// Every host folder a sandboxed agent has or had read-write. Each launch here
+/// mounts read-write only inside the state folder, its conversation's folder or
+/// a gate's folder.
+pub(crate) fn writable_roots(
+    db: &rusqlite::Connection,
+    state: &Path,
+) -> crate::state::Result<Vec<PathBuf>> {
+    let mut roots = vec![state.to_owned()];
+    for (_, launch) in super::service::chat_launches(db)? {
+        match writable(launch.mode, &launch.cwd) {
+            Writable::Folder(folder) => roots.push(folder.to_owned()),
+            Writable::Everything => roots.push(launch.cwd.clone()),
+            Writable::Nothing => {}
+        }
+    }
+    roots.extend(crate::gates::checked_folders(db)?);
+    roots.extend(crate::projects::managed_worktree_folders(db)?);
+    Ok(roots)
 }
 
 pub(super) fn validate(policy: &SandboxPolicy, cwd: &Path) -> Result<()> {
@@ -864,7 +881,7 @@ pub(super) fn prepare(
     }
     let home = match agent_home {
         Some(home) => {
-            bind(&mut args, home, home, true);
+            bind_writable(&mut args, home, home);
             home.clone()
         }
         None => {
@@ -885,12 +902,10 @@ pub(super) fn prepare(
         }
     };
     home_arguments(&mut args, &home);
-    bind(
-        &mut args,
-        &d.cwd,
-        &d.cwd,
-        matches!(writable(policy.mode, &d.cwd), Writable::Folder(_)),
-    );
+    match writable(policy.mode, &d.cwd) {
+        Writable::Folder(_) => bind_writable(&mut args, &d.cwd, &d.cwd),
+        Writable::Everything | Writable::Nothing => bind(&mut args, &d.cwd, &d.cwd),
+    }
     git_arguments(&mut args, &d.cwd)?;
     tool_arguments(&mut args, tools, &[]);
     if let Some(sockets) = screen {
@@ -905,16 +920,16 @@ pub(super) fn prepare(
         bind_file(&mut args, file, tools);
     }
     if let Some(config) = &d.options.claude_mcp_config {
-        bind(&mut args, config, config, false);
+        bind(&mut args, config, config);
     }
     for path in readable {
-        bind(&mut args, path, path, false);
+        bind(&mut args, path, path);
     }
     if d.kind == HarnessKind::Pi {
         let sessions = d.pi_session_file.parent().ok_or_else(|| {
             HarnessError::Invalid("Pi session needs a dedicated directory".into())
         })?;
-        bind(&mut args, sessions, sessions, true);
+        bind_writable(&mut args, sessions, sessions);
     }
     args.extend(["--chdir".into(), d.cwd.to_string_lossy().into_owned()]);
     let program = std::iter::once(d.executable.to_string_lossy().into_owned())
@@ -972,19 +987,14 @@ fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> 
         "/etc/alternatives",
     ] {
         if Path::new(path).exists() {
-            bind(&mut args, Path::new(path), Path::new(path), false);
+            bind(&mut args, Path::new(path), Path::new(path));
         }
     }
     args
 }
 
 fn screen_arguments(args: &mut Vec<String>, sockets: &Path, display: u16) {
-    bind(
-        args,
-        sockets,
-        Path::new(crate::screens::SCREEN_SOCKETS),
-        false,
-    );
+    bind(args, sockets, Path::new(crate::screens::SCREEN_SOCKETS));
     args.extend([
         "--setenv".into(),
         "DISPLAY".into(),
@@ -992,9 +1002,17 @@ fn screen_arguments(args: &mut Vec<String>, sockets: &Path, display: u16) {
     ]);
 }
 
-fn bind(args: &mut Vec<String>, source: &Path, target: &Path, writable: bool) {
+fn bind(args: &mut Vec<String>, source: &Path, target: &Path) {
+    mount(args, "--ro-bind", source, target);
+}
+
+fn bind_writable(args: &mut Vec<String>, source: &Path, target: &Path) {
+    mount(args, "--bind", source, target);
+}
+
+fn mount(args: &mut Vec<String>, kind: &str, source: &Path, target: &Path) {
     args.extend([
-        if writable { "--bind" } else { "--ro-bind" }.into(),
+        kind.into(),
         source.to_string_lossy().into_owned(),
         target.to_string_lossy().into_owned(),
     ]);
@@ -1352,7 +1370,6 @@ mod tests {
             &mut arguments,
             windows_program,
             Path::new("/tmp/program.exe"),
-            false,
         );
         arguments.extend([
             "--".into(),
@@ -1495,11 +1512,10 @@ mod tests {
         let sockets = root.path().join("x11");
         std::fs::create_dir(&sockets).unwrap();
         let mut server = base_arguments(SandboxNetwork::Disabled, true);
-        bind(
+        bind_writable(
             &mut server,
             &sockets,
             Path::new(crate::screens::SCREEN_SOCKETS),
-            true,
         );
         server.extend(
             [
@@ -1567,6 +1583,142 @@ mod tests {
             reached_without_the_file,
             Some(0),
             "an X client reached a display through the held name"
+        );
+    }
+
+    fn written(args: &[String]) -> Vec<PathBuf> {
+        args.windows(2)
+            .filter(|pair| pair[0] == "--bind")
+            .map(|pair| PathBuf::from(&pair[1]))
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn every_folder_a_sandbox_mounts_read_write_is_a_writable_root() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let state = base.join("state");
+        let [project, gated, staging, sockets] =
+            ["project", "gated", "state/agents/staging", "state/screens/one"].map(|name| {
+                let folder = base.join(name);
+                std::fs::create_dir_all(&folder).unwrap();
+                folder
+            });
+        let store = crate::state::StateStore::open(state.join("state.sqlite3")).unwrap();
+        let projects = crate::projects::ProjectService::open(store.clone(), state.clone())
+            .await
+            .unwrap();
+        let sandbox = Sandbox::start_looking("linux", Path::new("bwrap"), base.clone(), || Seen {
+            sockets: Some(String::new()),
+            listeners: String::new(),
+        })
+        .await;
+        let tools = ToolMounts::default();
+        let environment = BTreeMap::new();
+        let bridge = state.join("bridges/chat/bridge.json");
+        let agents = state.join("agents");
+
+        let gate = sandbox
+            .gate_launch(&projects, &state, "gated", &gated, &["true".into()], &tools)
+            .await
+            .unwrap();
+        let agent = sandbox
+            .agent_launch(
+                &agents,
+                Path::new("/usr/bin/true"),
+                &tools,
+                AgentRun {
+                    is_terminal: false,
+                    agent: "fixture",
+                    account: "default",
+                    version: &agents,
+                    program: Path::new("/usr/bin/true"),
+                    arguments: &[],
+                    environment: &environment,
+                },
+            )
+            .unwrap()
+            .args;
+        let screen = sandbox
+            .screen_launch(&sockets, &["/usr/bin/true".into()], 4400, 800, 600)
+            .unwrap();
+        let install = sandbox
+            .install_launch(&staging, Path::new("/usr/bin/true"), Vec::new(), &tools)
+            .unwrap()
+            .args;
+        let turn = prepare(
+            &LaunchDescriptor {
+                version: 1,
+                interactive: false,
+                turn_id: "turn".into(),
+                kind: HarnessKind::Pi,
+                executable: "/usr/bin/true".into(),
+                cwd: project.clone(),
+                text: "text".into(),
+                model: None,
+                resume_id: None,
+                pi_session_file: state.join("chats/one/pi-state/session.jsonl"),
+                environment: ChildEnvironment::default(),
+                delivered: crate::environment::Delivery::default(),
+                options: HarnessOptions::default(),
+                containment: Containment::Bubblewrap {
+                    program: "/usr/bin/bwrap".into(),
+                    readable: vec![bridge],
+                    home: Some(agent_home(&agents, "fixture", "default")),
+                    tools: tools.clone(),
+                    screen: Some(sockets.clone()),
+                },
+            },
+            Vec::new(),
+            &[],
+        )
+        .unwrap()
+        .args;
+        let chat = serde_json::json!({"spec":{"executable":"/usr/bin/true","cwd":project,"options":{"sandbox":{"mode":"project_write"}}}});
+        let checked = serde_json::json!({"request":{"cwd":gated}});
+        let roots = store
+            .call(move |db, _| {
+                db.execute(
+                    "INSERT INTO harness_chats(id,stored) VALUES('chat',?1)",
+                    [chat.to_string()],
+                )?;
+                db.execute(
+                    "INSERT INTO gates_v1(project_id,id,data) VALUES('gated','check',?1)",
+                    [checked.to_string()],
+                )?;
+                writable_roots(db, &state)
+            })
+            .await
+            .unwrap();
+
+        let mounted: Vec<PathBuf> = [gate, agent, screen, install, turn]
+            .iter()
+            .flat_map(|args| written(args))
+            .collect();
+        assert!(mounted.len() >= 8, "{mounted:?}");
+        for folder in mounted {
+            assert!(
+                roots.iter().any(|root| folder.starts_with(root)),
+                "{folder:?} is mounted read-write and no writable root covers it: {roots:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_write_mount_is_made_only_where_the_launches_are_checked() {
+        let (source, _) = include_str!("sandbox.rs")
+            .split_once("#[cfg(test)]\nmod tests")
+            .unwrap();
+
+        assert_eq!(source.matches("\"--bind\"").count(), 1);
+        for other in ["--dev-bind", "--bind-try", "--overlay", "--bind-fd"] {
+            assert!(!source.contains(other), "{other}");
+        }
+        assert_eq!(
+            source.matches("bind_writable(").count(),
+            1 + 9,
+            "a new read-write mount: add its launch to the test above and its folder to writable_roots"
         );
     }
 

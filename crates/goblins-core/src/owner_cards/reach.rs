@@ -1,7 +1,7 @@
 use super::{CardError, run::MAX_FOLDER_BYTES, text::token};
 use crate::{
     controller::{executable_path, is_executable},
-    harness::{ChatLaunch, Writable, chat_launches, writable},
+    harness::{ChatLaunch, Writable, chat_launches, writable, writable_roots},
     state::StateStore,
 };
 use std::path::{Component, Path, PathBuf};
@@ -42,26 +42,21 @@ impl Reach {
         state_dir: &Path,
         chat_id: &str,
     ) -> Result<Self, CardError> {
-        let (launches, projects) = store
-            .call(|db, _| {
+        let state_dir = state_dir.to_owned();
+        let (launches, agent_folders) = store
+            .call(move |db, _| {
+                let mut folders = writable_roots(db, &state_dir)?;
                 let projects = db
                     .prepare("SELECT cwd FROM projects_v1")?
                     .query_map([], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok((chat_launches(db)?, projects))
+                folders.extend(projects.into_iter().map(PathBuf::from));
+                Ok((chat_launches(db)?, folders))
             })
             .await?;
-        let mut agent_folders = vec![state_dir.to_owned()];
-        agent_folders.extend(projects.into_iter().map(PathBuf::from));
-        let mut asker = None;
-        for (id, launch) in launches {
-            if let Writable::Folder(folder) = writable(launch.mode, &launch.cwd) {
-                agent_folders.push(folder.to_owned());
-            }
-            if id == chat_id {
-                asker = Some(launch);
-            }
-        }
+        let asker = launches
+            .into_iter()
+            .find_map(|(id, launch)| (id == chat_id).then_some(launch));
         Ok(Self {
             asker: asker.ok_or_else(|| {
                 CardError::Invalid(

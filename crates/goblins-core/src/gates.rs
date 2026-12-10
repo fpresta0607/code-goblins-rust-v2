@@ -142,6 +142,16 @@ pub(crate) fn gh_command(cwd: &Path) -> Command {
     command
 }
 
+pub(crate) fn checked_folders(
+    db: &rusqlite::Connection,
+) -> crate::state::Result<Vec<std::path::PathBuf>> {
+    Ok(db
+        .prepare("SELECT json_extract(data,'$.request.cwd') FROM gates_v1")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .map(|folder| folder.map(Into::into))
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub struct GateService {
     store: StateStore,
     sessions: Arc<SessionService>,

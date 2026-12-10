@@ -133,6 +133,16 @@ pub struct IgnoredFilesKept {
     pub count: usize,
 }
 
+pub(crate) fn managed_worktree_folders(
+    db: &rusqlite::Connection,
+) -> crate::state::Result<Vec<PathBuf>> {
+    Ok(db
+        .prepare("SELECT json_extract(data,'$.path') FROM managed_worktrees_v1")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .map(|folder| folder.map(Into::into))
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
