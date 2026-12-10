@@ -25,6 +25,7 @@ This describes the implemented standalone workspace, not every possible feature 
 - Bubblewrap for every agent on Linux by default, mounts taken only from the engine's own records, and a home per agent; full access only with the owner's grant for a chat.
 - Content-bound gate receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through established Git/`gh` commands.
 - Owner-authorized portfolio task graphs with dependency ordering, deadlines, bounded recurrence and durable dispatch claims.
+- One CEO wake lists the tasks that finished or stopped grouped by project, each project's name once, in a stable order. A goblin's open question to the owner holds its task in the plan: the slot goes to the next eligible task and the held one shows that reason until the question is answered, the stage that asked is over or the task is cancelled. The engine does not pause or resume the goblin's session for this, and whether a live CEO reports to the owner in one message grouped by project is its own conduct under its guidance, not something the engine enforces.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
 - The owner's own paired phone, on a second loopback listener that it reaches only through Tailscale Serve inside the tailnet.
   A paired phone can start any command and type in any terminal, and a terminal is the owner's shell.
