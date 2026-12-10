@@ -144,6 +144,8 @@ Pull request 63 is at `3fc2518` with all eight branches and every local check pa
 The website pull request is open in the website repository as number 93, for the owner to approve; it is not merged or deployed.
 The weekly allowance stood at 94 percent at 23:15 UTC with six days to the reset and no usage credits, so no new worker is started.
 The fix round for pull request 64, the elicitation card and the second pre-release wait for the reset or for his word on credits.
+Pull request 63 then merged into the integration branch as `343a5a6`, after its linux check job's limit was raised from forty to sixty minutes because the combined tests pass in about forty-seven; pull requests 49, 47, 50, 57, 60 and 61 closed as merged with it.
+The next step is the pull request from the integration branch to `main`, opened right after this line was written; merging it, the version change to `2.0.0-2`, the tag and the second pre-release have not started.
 Near 17:10 Central on December 9 the pre-release `v2.0.0-1` was published on GitHub as a pre-release, on the owner's word.
 Told that the draft had to stay a draft because its Mac app is signed under a person's name, and that nothing was on the website, he wrote: "I don't care if it's under a different name. Or if it's signed under a person's name, that's fine for now. fix any remaining owkr".
 So a pre-release whose Mac app is signed by a person may be published until he says otherwise; its notes now say who signed the Mac app instead of "Do not publish", and the release workflow still writes the old sentence, which is edited at publishing or changed in the workflow.
