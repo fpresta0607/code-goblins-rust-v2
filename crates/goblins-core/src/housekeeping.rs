@@ -1457,6 +1457,30 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_purge_follows_no_link_in_its_path_and_none_below_it() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let state = root.path();
+        std::fs::create_dir_all(state.join("kept/unit")).unwrap();
+        std::fs::write(state.join("kept/unit/only-copy"), "kept").unwrap();
+        std::fs::write(outside.path().join("only-copy"), "kept").unwrap();
+        std::fs::create_dir_all(state.join("trash/unit")).unwrap();
+        std::os::unix::fs::symlink("kept", state.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), state.join("trash/unit/out")).unwrap();
+
+        let through = purge(state, "link/unit");
+        let up = purge(state, "trash/../kept");
+        let below = purge(state, "trash/unit").unwrap();
+
+        assert!(through.is_err(), "{through:?}");
+        assert!(up.is_err(), "{up:?}");
+        assert_eq!(below, Outcome::Done);
+        assert!(state.join("kept/unit/only-copy").exists());
+        assert!(outside.path().join("only-copy").exists());
+    }
+
     fn tree(root: &Path, files: usize, bytes: usize) {
         let mut folder = root.to_path_buf();
         for index in 0..files {
