@@ -2165,6 +2165,33 @@ async fn test_queue_keeps_attachments() {
 }
 
 #[tokio::test]
+async fn test_a_chat_goes_on_after_files_it_sent_earlier_are_lost() {
+    let f = Fixture::new().await;
+    let picture = f.uploaded("upload-1", "diagram.png", &png(3, 2, 0)).await;
+    let notes = f.uploaded("upload-2", "notes.md", b"# Notes\n").await;
+    let kept = f.uploaded("upload-3", "kept.png", &png(4, 2, 0)).await;
+    let (status, queued) = f.queue_files("message-1", &[&picture, &notes, &kept]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    assert_eq!(f.launched_files("message-1").await.len(), 3);
+    f.settle_turn("ceo", "message-1", "Read.").await;
+    f.tick().await;
+    fs::remove_file(f.stored_attachment(&picture)).unwrap();
+    fs::remove_file(f.stored_attachment(&notes)).unwrap();
+
+    f.ok(
+        "POST",
+        "/v2/chats/ceo/turns",
+        json!({"id":"turn-2","text":"And again"}),
+    )
+    .await;
+    let earlier = f.launched_files("turn-2").await;
+
+    assert_eq!(earlier.len(), 1, "{earlier:?}");
+    assert_eq!(earlier[0]["id"], kept);
+    assert_eq!(earlier[0]["media_type"], "image/png");
+}
+
+#[tokio::test]
 async fn test_queue_forgets_the_files_of_a_cancelled_message() {
     let f = Fixture::new().await;
     let notes = f.uploaded("upload-1", "notes.md", b"# Notes\n").await;

@@ -31,6 +31,7 @@ const MAX_PROJECT_FILES: i64 = 500;
 const MAX_NAME_BYTES: usize = 255;
 const UNUSED_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_MESSAGE_FILES: usize = 8;
+const PNG_START: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const SANDBOX_FOLDER: &str = "/tmp/goblins-attachments";
 
 #[derive(Debug, thiserror::Error)]
@@ -245,6 +246,9 @@ pub(crate) async fn sent_files(
     let root = state_dir.join("attachments");
     let files = tokio::task::spawn_blocking(move || {
         rows.into_iter()
+            .filter(|(project_id, id, .., is_current)| {
+                *is_current || root.join(project_id).join(id).is_file()
+            })
             .map(|(project_id, id, name, kind, is_current)| {
                 let mut file = SentFile {
                     source: root.join(project_id).join(&id),
@@ -255,7 +259,11 @@ pub(crate) async fn sent_files(
                     is_current,
                 };
                 if kind == AttachmentKind::Image.name() {
-                    let (media_type, ..) = raster(&file.picture_bytes()?)?;
+                    let media_type = if is_current {
+                        raster(&file.picture_bytes()?)?.0
+                    } else {
+                        earlier_picture_type(&file.source)?
+                    };
                     file.media_type = Some(media_type.to_owned());
                 }
                 Ok(file)
@@ -265,6 +273,17 @@ pub(crate) async fn sent_files(
     .await
     .map_err(anyhow::Error::from)??;
     Ok(files)
+}
+
+fn earlier_picture_type(source: &Path) -> Result<&'static str> {
+    use std::io::Read;
+    let mut start = [0; PNG_START.len()];
+    std::fs::File::open(source)?.read_exact(&mut start)?;
+    Ok(if start == *PNG_START {
+        "image/png"
+    } else {
+        "image/jpeg"
+    })
 }
 
 fn remove_unheld(root: &Path, held: &BTreeSet<(String, String)>) -> Result<()> {
