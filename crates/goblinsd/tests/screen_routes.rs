@@ -726,6 +726,29 @@ async fn test_the_owner_ends_one_quests_screen() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_stopping_a_screen_waits_for_its_process_after_a_dropped_failure() {
+    let f = Fixture::new().await;
+    let screens = f.application.computer.screens();
+    let screen = screens.running("quest-1").await.unwrap();
+    let process = PathBuf::from(format!("/proc/{}", screen.process_id().unwrap()));
+    let was_running = process.exists();
+    let failing = tokio::time::timeout(Duration::ZERO, screen.fail("the frame failed")).await;
+
+    let has_stopped = screens.stop("quest-1").await.unwrap();
+
+    assert!(was_running);
+    assert!(
+        failing.is_err(),
+        "the failure finished before it was dropped"
+    );
+    assert!(has_stopped);
+    assert!(
+        !process.exists(),
+        "the screen was stopped while its process still ran"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_the_actions_list_shows_a_record_that_made_room_as_no_longer_kept() {
     let f = Fixture::new().await;
     let mut database =
