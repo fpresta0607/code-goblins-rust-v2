@@ -29,6 +29,7 @@ export type FixtureState =
   | "merge-train-away"
   | "merge-train-held"
   | "merge-train-updating"
+  | "git-hosting"
   | "terminals"
   | "connectors"
   | "files"
@@ -158,6 +159,10 @@ export type FeatureId =
   | "git-new-file"
   | "git-history"
   | "git-delivery"
+  | "git-pull-requests"
+  | "git-merge-train"
+  | "git-issues"
+  | "pull-request-page"
   | "browser-page"
   | "browser-control"
   | "browser-refused"
@@ -193,7 +198,7 @@ export type FeatureId =
   | `help-idea-${IdeaId}`
   | "gallery";
 
-type Press = { kind: "press"; role: "button" | "radio"; name: string; isNamePrefix?: boolean; within?: FeatureId };
+type Press = { kind: "press"; role: "button" | "radio" | "menuitemradio"; name: string; isNamePrefix?: boolean; within?: FeatureId };
 
 export type Step =
   | { kind: "open"; address: string }
@@ -260,7 +265,8 @@ const OPEN_FILES: readonly Step[] = [NEW_TILE, press("Files", { within: "launche
 const IN_ATLAS_FILES: readonly Step[] = [...OPEN_FILES, press("Atlas", { isNamePrefix: true, within: "files" })];
 const OPEN_GIT: readonly Step[] = [NEW_TILE, press("Git", { within: "launcher" })];
 const OPEN_CREW: readonly Step[] = [NEW_TILE, press("Goblin", { within: "launcher" })];
-const IN_QUEST_GIT: readonly Step[] = [...OPEN_GIT, press("Login timeout fix", { isNamePrefix: true, within: "git" })];
+const gitSection = (name: string): readonly Step[] => [press("Section: Pull requests"), { kind: "press", role: "menuitemradio", name }];
+const IN_QUEST_GIT: readonly Step[] = [...OPEN_GIT, ...gitSection("Changes"), press("Login timeout fix", { isNamePrefix: true, within: "git" })];
 const OPEN_BROWSER: readonly Step[] = [NEW_TILE, press("Browser", { within: "launcher" })];
 const browserOf = (project: string): readonly Step[] => [...OPEN_BROWSER, press(project, { isNamePrefix: true, within: "browser" })];
 const IN_CONTROL: readonly Step[] = [...browserOf("Atlas"), press("Take control", { within: "browser" })];
@@ -480,6 +486,15 @@ export const FEATURES = {
   "git-new-file": { name: "New file diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("refresh.rs", { isNamePrefix: true, within: "git" })]) },
   "git-history": { name: "History", mark: "git-history", state: "git", reach: everywhere(IN_QUEST_GIT) },
   "git-delivery": { name: "Commit", mark: "git-delivery", state: "git", reach: everywhere(IN_QUEST_GIT) },
+  "git-pull-requests": { name: "Pull requests", mark: "git-pull-requests", state: "git-hosting", reach: everywhere(OPEN_GIT) },
+  "pull-request-page": {
+    name: "Pull request page",
+    mark: "pull-request-page",
+    state: "git-hosting",
+    reach: everywhere([...OPEN_GIT, press("Stream the export", { isNamePrefix: true, within: "git-pull-requests" })]),
+  },
+  "git-merge-train": { name: "Merge train section", mark: "merge-train", state: "git-hosting", reach: everywhere([...OPEN_GIT, ...gitSection("Merge train")]) },
+  "git-issues": { name: "Issues", mark: "git-issues", state: "git-hosting", reach: everywhere([...OPEN_GIT, ...gitSection("Issues")]) },
   browser: { name: "Browser", mark: "browser", state: "browsers", reach: everywhere(OPEN_BROWSER) },
   "browser-page": { name: "Live page", mark: "browser-page", state: "browsers", reach: everywhere(browserOf("Atlas")) },
   "browser-control": { name: "Browser control", mark: "browser-control", state: "browsers", reach: { desktop: IN_CONTROL } },

@@ -75,6 +75,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/tasks\/[^/]+\/edits$/,
   /^\/v2\/portfolio\/overlaps\/[^/]+\/decide$/,
   /^\/v2\/merge-train(\/|$)/,
+  /^\/v2\/git\//,
   /^\/v2\/projects\/[^/]+\/rules$/,
   /^\/v2\/projects\/[^/]+\/history(\/|$)/,
   /^\/v2\/projects\/[^/]+\/permissions$/,
@@ -350,9 +351,11 @@ export const PLAIN_TRAIN_REMOVAL = "the owner removed it from the merge train";
 export const POSSIBLE_MERGE_REMOVAL = "the owner removed it while a push or a merge of its pull request may have happened; inspect the pull request before landing the task again";
 const REMOVABLE_LANDINGS = new Set(["queued", "verifying", "requested", "uncertain", "awaiting_owner"]);
 
+const LISTED_ONLY = ["pull_request_url", "checks"];
+
 function storedLanding(projectId, entry, hasPossibleMerge) {
   return {
-    ...entry,
+    ...Object.fromEntries(Object.entries(entry).filter(([key]) => !LISTED_ONLY.includes(key))),
     project_id: projectId,
     worktree_project_id: `task-${entry.task_id}`,
     branch: `goblins/${entry.task_id}`,
@@ -790,6 +793,7 @@ export function createFixtureController() {
     edits: new Map(),
     overlapRefusals: new Map(),
     trains: null,
+    gitHosting: null,
     possibleMerges: new Set(),
     isServingFiles: true,
     away: createAway(),
@@ -1671,7 +1675,27 @@ export function createFixtureController() {
         else if (parts[2] === "tasks" && parts[4] === "checks" && parts.length === 5 && method === "GET" && fixture.questChecks.has(parts[3])) value = fixture.questChecks.get(parts[3]);
         else if (parts[2] === "projects" && parts[4] === "rules" && parts.length === 5 && method === "GET" && fixture.rules.has(parts[3])) value = { rules: fixture.rules.get(parts[3]) };
         else if (parts[2] === "tasks" && parts[4] === "edits" && parts.length === 5 && method === "GET" && fixture.edits.has(decodeURIComponent(parts[3]))) value = fixture.edits.get(decodeURIComponent(parts[3]));
-        else if (parts[2] === "merge-train" && parts.length === 3 && method === "GET" && fixture.trains) {
+        else if (parts[2] === "git" && fixture.gitHosting) {
+          const hosting = fixture.gitHosting;
+          const listing = hosting.listing;
+          const failure = hosting.routeFailures.get(url.pathname);
+          if (failure) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: failure[0], json: { error: failure[1] } });
+            return;
+          }
+          if (url.pathname === "/v2/git/pull-requests" && method === "GET") value = { pull_requests: listing.pull_requests, fetched_at_ms: listing.fetched_at_ms, error: listing.error };
+          else if (url.pathname === "/v2/git/issues" && method === "GET") value = { issues: listing.issues, fetched_at_ms: listing.fetched_at_ms, error: listing.error };
+          else if (url.pathname === "/v2/git/refresh" && method === "POST") {
+            assert.deepEqual(body, {}, "a refresh carries nothing");
+            hosting.refreshes += 1;
+            hosting.listing = hosting.afterRefresh ?? listing;
+            value = hosting.listing;
+          } else if (parts[3] === "pull-requests" && parts.length === 6 && method === "GET") {
+            const key = `${decodeURIComponent(parts[4])}/${parts[5]}`;
+            value = hosting.pages.get(key) ?? { page: null, fetched_at_ms: null, error: "GitHub has no such pull request" };
+          } else throw new Error(`Unexpected fixture API: ${method} ${url.pathname}`);
+        } else if (parts[2] === "merge-train" && parts.length === 3 && method === "GET" && fixture.trains) {
           assert.deepEqual([...url.searchParams.keys()], ["project"], "a train is asked for by its project alone");
           const projectId = url.searchParams.get("project");
           assert.ok(projects.some((project) => project.id === projectId), "only a registered project's train is read");

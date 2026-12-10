@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
+import GIT_HOSTING from "../src/gallery/git-hosting.json" with { type: "json" };
 import PINNED_TRAIN from "../src/gallery/merge-train.json" with { type: "json" };
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
 import { addShowPicture, addSitePicture, awayStretch, createFixtureController, DECISION_MODEL, fixtureTab, isUnservedRoute, modelCard, origin, phoneDevice, plainPng, QUEST_ROUTE, SAMPLE_SITE_PICTURE, sampleAwayReport, serveDecisionModel, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
@@ -545,6 +546,45 @@ export function addMergeTrain(fixture) {
     ["studio", studio],
   ]);
   fixture.possibleMerges.add("land-search");
+}
+
+export const PULL_REQUEST_DIFF = [
+  "diff --git a/src/export.rs b/src/export.rs",
+  "--- a/src/export.rs",
+  "+++ b/src/export.rs",
+  "@@ -10,4 +10,5 @@ pub fn export(rows: &[Row]) -> Result<()> {",
+  "     let mut out = File::create(path)?;",
+  "-    out.write_all(&render(rows))?;",
+  "+    for chunk in rows.chunks(CHUNK_ROWS) {",
+  "+        out.write_all(&render(chunk))?;",
+  "+    }",
+  "     Ok(())",
+  "",
+].join("\n");
+
+export function pullRequestPage(row, parts = {}) {
+  return {
+    page: {
+      row,
+      body: "Streams the export in chunks, so a file over a gigabyte no longer holds the whole response in memory.\n\n- Writes each chunk as it is rendered\n- Keeps the file format unchanged",
+      head: "4f".repeat(20),
+      checks: [
+        { name: "test", result: "passed", url: "https://github.com/acme/atlas/actions/runs/10" },
+        { name: "lint", result: "passed", url: null },
+        { name: "deploy preview", result: "pending", url: null },
+      ],
+      comments: [{ author: "outside-dev", body: "Tried it on the 2 GB sample and it finishes.", created_at: "2026-12-09T11:20:00Z", url: "https://github.com/acme/atlas/pull/48#issuecomment-1" }],
+      diff: PULL_REQUEST_DIFF,
+      ...parts,
+    },
+    fetched_at_ms: GIT_HOSTING.fetched_at_ms,
+    error: null,
+  };
+}
+
+export function addGitHosting(fixture) {
+  const listing = structuredClone(GIT_HOSTING);
+  fixture.gitHosting = { listing, afterRefresh: null, refreshes: 0, routeFailures: new Map(), pages: new Map([["atlas/48", pullRequestPage(listing.pull_requests[0])]]) };
 }
 
 function addTerminal(fixture) {
@@ -1154,6 +1194,11 @@ const FIXTURE_STATES = {
     addCeo(fixture);
     addMergeTrain(fixture);
     fixture.trains.set("studio", { project_id: "studio", hold: { reason: TRAIN_HOLD_REASON, held_at_ms: WORKSHOP_OPENED_AT }, entries: [], open_not_listed: 0 });
+  },
+  "git-hosting": (fixture) => {
+    addCeo(fixture);
+    addMergeTrain(fixture);
+    addGitHosting(fixture);
   },
   terminals: (fixture) => {
     addCeo(fixture);

@@ -311,13 +311,17 @@ try {
     { name: "command-center", tool: "Command Center", line: "Decisions wait here", button: null },
     { name: "terminals", tool: "Terminal", line: "Terminals open here", button: "Open terminal" },
     { name: "files", tool: "Files", project: "Atlas", line: "Files open here", button: null, isDetailPane: true },
-    { name: "git", tool: "Git", project: "Atlas", line: "Changes show here", button: null, isDetailPane: true },
+    { name: "git", tool: "Git", section: "Changes", project: "Atlas", line: "Changes show here", button: null, isDetailPane: true },
   ];
   for (const panel of PANELS) {
     await empty.setViewportSize(DESKTOP);
     await openLauncher();
     await launch.getByRole("button", { name: panel.tool, exact: true }).click();
     const tile = empty.locator("[data-tile-id]");
+    if (panel.section) {
+      await tile.getByRole("button", { name: "Section: Pull requests", exact: true }).click();
+      await empty.getByRole("menuitemradio", { name: panel.section, exact: true }).click();
+    }
     if (panel.project) await tile.getByRole("button", { name: new RegExp(`^${panel.project} `) }).click();
     await expectEmpty(tile, panel.line, panel.button);
     await bothThemes(empty, `empty-${panel.name}-desktop`);
