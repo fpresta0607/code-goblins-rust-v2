@@ -967,17 +967,51 @@ fn delete(
     })
 }
 
+/// The index row goes first: a stop between the two deletes leaves unused
+/// parts behind, never a unit whose copy is gone.
 fn abandon(db: &Connection, root: &Path, progress: &Progress) -> Result<()> {
+    db.execute(
+        "DELETE FROM archive_index_v1 WHERE kind='task' AND id=?1",
+        [&progress.id],
+    )?;
     let archive = open_month(root, &progress.month)?;
     archive.execute(
         "DELETE FROM archived_parts_v1 WHERE kind='task' AND id=?1",
         [&progress.id],
     )?;
-    db.execute(
-        "DELETE FROM archive_index_v1 WHERE kind='task' AND id=?1",
-        [&progress.id],
-    )?;
     Ok(())
+}
+
+/// Why the unit's rows may not leave now, asked in the transaction that
+/// removes them: verification ran in earlier actions.
+fn held_before_removal(
+    db: &Connection,
+    root: &Path,
+    progress: &Progress,
+    members: &Members,
+    chunks: usize,
+) -> Result<Option<&'static str>> {
+    if let Some(why) = protected_because(db, members)? {
+        return Ok(Some(why));
+    }
+    let archive = open_month(root, &progress.month)?;
+    let parts: i64 = archive.query_row(
+        "SELECT count(*) FROM archived_parts_v1 WHERE kind='task' AND id=?1 AND part<?2",
+        params![progress.id, progress.parts],
+        |row| row.get(0),
+    )?;
+    let stored: Option<String> = archive
+        .query_row(
+            "SELECT sha256 FROM archived_parts_v1 WHERE kind='task' AND id=?1 AND part=0",
+            [&progress.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let live = digest(&serde_json::to_vec(&rows(db, members)?)?);
+    let is_copied =
+        parts == progress.parts && progress.parts == chunks as i64 + 1 && stored == Some(live);
+    Ok((!is_copied)
+        .then_some("it changed after it was verified; it is copied again on a later pass"))
 }
 
 fn step(db: &mut Connection, root: &Path, cursor: Option<&str>, now_ms: i64) -> Result<Step> {
@@ -1111,6 +1145,15 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
         }
         "removing" => {
             let tx = db.transaction()?;
+            if let Some(why) = held_before_removal(&tx, root, &progress, &members, chunks.len())? {
+                drop(tx);
+                abandon(db, root, &progress)?;
+                return Ok(Step::Held {
+                    unit: format!("tasks/{}", progress.id),
+                    cursor: None,
+                    why: why.to_owned(),
+                });
+            }
             let removed = remove_rows(&tx, &members).and_then(|()| {
                 tx.execute(
                     "UPDATE archive_index_v1 SET state='purging',next_part=0 WHERE kind='task' AND id=?1",
@@ -1288,6 +1331,14 @@ mod tests {
         .unwrap();
         db.execute(
             "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('anchor','turn-1',1,'{\"record\":{\"state\":\"completed\",\"updated_at_ms\":0}}')",
+            [],
+        )
+        .unwrap();
+    }
+
+    fn anchor_again(db: &Connection) {
+        db.execute(
+            "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('anchor','turn-2',2,'{\"record\":{\"state\":\"completed\",\"updated_at_ms\":0}}')",
             [],
         )
         .unwrap();
@@ -1561,6 +1612,74 @@ mod tests {
                     .map(Vec::len),
                 Some(1)
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn rows_leave_only_while_they_still_equal_a_copy_that_is_still_there() {
+        for what_changed in [
+            "a turn was added",
+            "the month lost its copy",
+            "an operation became uncertain",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().canonicalize().unwrap();
+            let (store, archive) = opened(&root);
+            let at = root.clone();
+            store
+                .call(move |db, _| {
+                    insert_task(db, &at, "quest", SETTLED, true);
+                    anchor(db);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let mut cursor = None;
+            while index_state(&store, "quest").await.as_deref() != Some("removing") {
+                if let Step::Examined(next) = archive.step(cursor.clone(), NOW).await.unwrap() {
+                    cursor = Some(next);
+                }
+            }
+            match what_changed {
+                "a turn was added" => {
+                    store
+                        .call(|db, _| {
+                            db.execute(
+                                "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('chat-quest','turn-2',2,'{\"record\":{\"state\":\"completed\",\"updated_at_ms\":0}}')",
+                                [],
+                            )?;
+                            anchor_again(db);
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                }
+                "the month lost its copy" => {
+                    open_month(&root, &month_of(SETTLED))
+                        .unwrap()
+                        .execute("DELETE FROM archived_parts_v1", [])
+                        .unwrap();
+                }
+                _ => {
+                    store
+                        .call(|db, _| {
+                            db.execute(
+                                "INSERT INTO session_operations(session_id,operation_id,kind,digest,state) VALUES('session-quest','op','send','d','uncertain')",
+                                [],
+                            )?;
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                }
+            }
+            let before = live_rows(&store, "quest").await;
+
+            let step = archive.step(cursor, NOW).await.unwrap();
+
+            assert!(matches!(step, Step::Held { .. }), "{what_changed}: {step:?}");
+            assert_eq!(live_rows(&store, "quest").await, before, "{what_changed}");
+            assert_eq!(index_state(&store, "quest").await, None, "{what_changed}");
         }
     }
 
