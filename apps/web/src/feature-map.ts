@@ -353,7 +353,7 @@ export const FEATURES = {
   "settings-notifications": { name: "Notifications row", mark: "settings-notifications", state: "ready", reach: inSection("Alerts") },
   "settings-general": { name: "General settings", mark: "settings-general", state: "ready", reach: inSection("General") },
   "settings-agents": { name: "Agents settings", mark: "settings-agents", state: "signing-in", reach: inSection("Agents") },
-  "settings-more-agents": { name: "More agents", mark: "settings-agents", state: "signing-in", reach: inSection("Agents", press("More agents", { within: "settings-agents" })) },
+  "settings-more-agents": { name: "More agents settings",mark: "settings-agents", state: "signing-in", reach: inSection("Agents", press("More agents", { within: "settings-agents" })) },
   "settings-search": { name: "Settings search", mark: "settings", state: "ready", reach: inSettings({ kind: "type", field: "Search settings", text: "theme" }) },
   "settings-ceo": { name: "CEO settings", mark: "settings-ceo", state: "ready", reach: inSection("CEO") },
   "settings-keys": { name: "Keys", mark: "settings-keys", state: "ready", reach: inSection("Keys") },
