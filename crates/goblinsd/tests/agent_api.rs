@@ -959,7 +959,7 @@ async fn a_code_the_agent_asks_for_waits_as_a_card_and_goes_only_to_it() {
     assert_eq!(card["message"], "Enter the code from your browser");
     assert_eq!(
         card["ask"],
-        json!({"kind": "field", "label": "Sign-in code"})
+        json!({"kind": "field", "title": "Sign-in code", "receives": "Fixture Agent receives what you type"})
     );
     for outcome in [&cancelled, &declined, &refused] {
         assert_eq!(outcome["outcome"], "not_signed_in", "{outcome}");
@@ -1018,7 +1018,7 @@ async fn an_address_the_agent_asks_to_open_is_shown_with_its_host_and_only_over_
 }
 
 #[tokio::test]
-async fn a_field_with_no_name_to_show_still_has_a_label() {
+async fn a_field_with_no_name_to_show_says_only_who_receives_it() {
     let f = Fixture::new(json!([asking_agent(json!({
         "mode": "form",
         "message": "Enter the code",
@@ -1031,7 +1031,10 @@ async fn a_field_with_no_name_to_show_still_has_a_label() {
         .sign_in_answering("press-2", json!({"action": "cancel"}))
         .await;
 
-    assert_eq!(card["ask"], json!({"kind": "field", "label": "Answer"}));
+    assert_eq!(
+        card["ask"],
+        json!({"kind": "field", "receives": "Fixture Agent receives what you type"})
+    );
 }
 
 #[tokio::test]

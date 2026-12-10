@@ -33,6 +33,8 @@ pub enum CardError {
     Invalid(String),
     #[error("card does not exist: {0}")]
     NotFound(String),
+    #[error("{0}")]
+    Conflict(String),
     #[error(transparent)]
     State(#[from] StateError),
     #[error(transparent)]

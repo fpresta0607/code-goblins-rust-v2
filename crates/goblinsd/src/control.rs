@@ -744,6 +744,7 @@ impl IntoResponse for ApiError {
             match error {
                 CardError::Invalid(_) => StatusCode::BAD_REQUEST,
                 CardError::NotFound(_) => StatusCode::NOT_FOUND,
+                CardError::Conflict(_) => StatusCode::CONFLICT,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             }
         } else if let Some(error) = self.0.downcast_ref::<goblins_core::harness::HarnessError>() {

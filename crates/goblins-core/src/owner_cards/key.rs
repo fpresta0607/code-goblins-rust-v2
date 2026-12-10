@@ -2,7 +2,7 @@ use super::{CardError, text::plain_line};
 use crate::{
     environment::{EnvironmentService, Scope, Variable, agent_in, known_provider},
     harness::chat_executable,
-    integrations::{variable_loads_code, variable_name},
+    integrations::{sensitive_variable_name, variable_loads_code, variable_name},
     projects::{ProjectService, validate_id},
     state::{Result as StateResult, StateError, StateStore},
 };
@@ -158,6 +158,11 @@ fn need(ask: &KeyAsk, asker_agent: Option<String>) -> Result<KeyNeed, CardError>
             variable_name(variable).map_err(|_| {
                 CardError::Invalid("the secret needs a usable variable name".into())
             })?;
+            if !sensitive_variable_name(variable) {
+                return Err(CardError::Invalid(format!(
+                    "{variable} does not name a secret, and a goblin asks the owner only for a key, token, password or similar secret"
+                )));
+            }
             if is_credential_name(variable) {
                 return Err(CardError::Invalid(format!(
                     "{variable} is a well-known credential name, which a goblin does not ask for"
@@ -309,19 +314,34 @@ impl KeyRequests {
 
     pub async fn decline(&self, id: &str) -> Result<(), CardError> {
         let key = id.to_owned();
-        let found = self
+        let saved: Option<bool> = self
             .store
             .call(move |db, clock| {
-                Ok(db.execute(
-                    "UPDATE owner_key_requests_v1 SET declined_at_ms=COALESCE(declined_at_ms,?2) WHERE id=?1",
-                    params![key, clock.now_ms()],
-                )?)
+                let tx = db.transaction()?;
+                let saved = tx
+                    .query_row(
+                        "SELECT saved_at_ms IS NOT NULL FROM owner_key_requests_v1 WHERE id=?1",
+                        [&key],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if saved == Some(false) {
+                    tx.execute(
+                        "UPDATE owner_key_requests_v1 SET declined_at_ms=COALESCE(declined_at_ms,?2) WHERE id=?1",
+                        params![key, clock.now_ms()],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(saved)
             })
             .await?;
-        if found == 0 {
-            return Err(CardError::NotFound(id.into()));
+        match saved {
+            None => Err(CardError::NotFound(id.into())),
+            Some(true) => Err(CardError::Conflict(
+                "the key is already saved, so the request can no longer be declined".into(),
+            )),
+            Some(false) => Ok(()),
         }
-        Ok(())
     }
 
     async fn open(&self) -> Result<Vec<OpenKey>, CardError> {
@@ -482,4 +502,72 @@ pub(crate) fn close_for_task(
         params![task_id, serde_json::to_string(chat_ids)?, now],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secret(variable: &str) -> Result<KeyNeed, CardError> {
+        need(
+            &KeyAsk {
+                id: "ask".into(),
+                provider: None,
+                variable: Some(variable.into()),
+                project_id: None,
+                why: "The build needs it".into(),
+            },
+            Some("claude-code".into()),
+        )
+    }
+
+    #[test]
+    fn a_goblin_asks_only_for_a_secret_that_changes_no_program_trust_or_identity() {
+        let not_a_secret = "does not name a secret";
+        let loads_code = "cannot be saved";
+        let refused = [
+            ("RUSTFLAGS", not_a_secret),
+            ("GOFLAGS", not_a_secret),
+            ("CC", not_a_secret),
+            ("CXX", not_a_secret),
+            ("MAKEFLAGS", not_a_secret),
+            ("ZDOTDIR", not_a_secret),
+            ("HTTPS_PROXY", not_a_secret),
+            ("ALL_PROXY", not_a_secret),
+            ("PIP_INDEX_URL", not_a_secret),
+            ("UV_INDEX_URL", not_a_secret),
+            ("REQUESTS_CA_BUNDLE", not_a_secret),
+            ("CURL_CA_BUNDLE", not_a_secret),
+            ("COMSPEC", not_a_secret),
+            ("PSModulePath", not_a_secret),
+            ("NODE_OPTIONS", not_a_secret),
+            ("GIT_SSH_COMMAND", not_a_secret),
+            ("SSL_CERT_FILE", loads_code),
+            ("ssl_cert_file", loads_code),
+            ("SSL_CERT_DIR", loads_code),
+            ("PRIVATE_CA_BUNDLE", loads_code),
+            ("AUTH_CAINFO", loads_code),
+            ("CERT_CAPATH", loads_code),
+            ("AUTH_AGENT_SOCK", loads_code),
+            ("SSH_AUTH_SOCK", "well-known credential"),
+        ];
+
+        for (variable, reason) in refused {
+            let asked = secret(variable);
+
+            assert!(
+                matches!(&asked, Err(CardError::Invalid(message)) if message.contains(reason)),
+                "{variable}: {asked:?}"
+            );
+        }
+        for variable in ["OPENROUTER_API_KEY", "STRIPE_SECRET_KEY", "DATABASE_DSN"] {
+            assert_eq!(
+                secret(variable).unwrap(),
+                KeyNeed::ProjectSecret {
+                    variable: variable.into(),
+                    agent_id: "claude-code".into(),
+                }
+            );
+        }
+    }
 }

@@ -68,7 +68,7 @@ const isHttpsOf = (url: string, host: string) => {
 };
 
 const askSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("field"), label: line }).strict(),
+  z.object({ kind: z.literal("field"), title: line.optional(), receives: line }).strict(),
   z.object({ kind: z.literal("address"), url: z.string().refine((url) => isPlainLine(url, MAX_ADDRESS_BYTES)), host: line }).strict(),
 ]);
 

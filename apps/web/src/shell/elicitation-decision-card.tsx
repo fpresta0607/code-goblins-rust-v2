@@ -22,6 +22,7 @@ export function ElicitationDecisionCard({ decision, pager }: ElicitationDecision
   const { decisions } = useShell();
   const [field, setField] = useState(0);
   const { card } = decision;
+  const title = card.ask.kind === "field" ? card.ask.title : undefined;
   const isBusy = decisions.busyId !== null;
   const answer = (given: ElicitationAnswer) => {
     setField((current) => current + 1);
@@ -30,15 +31,24 @@ export function ElicitationDecisionCard({ decision, pager }: ElicitationDecision
   return (
     <DialogueFrame data-feature="elicitation-card">
       <CardHeader persona="general" state="waiting" title={card.agent_name} meta={formatAge(decision.createdAtMs, Date.now())} />
-      {card.message && (
+      {(card.message || title) && (
         <div data-speaker={card.agent_name}>
-          <AccountLine harness={card.agent_id} name={<bdi>{card.agent_name}</bdi>} detail={<bdi className="block wrap-anywhere">{card.message}</bdi>} />
+          <AccountLine
+            harness={card.agent_id}
+            name={<bdi>{card.agent_name}</bdi>}
+            detail={
+              <>
+                {card.message && <span className="block wrap-anywhere">“<bdi>{card.message}</bdi>”</span>}
+                {title && <span className="block wrap-anywhere">“<bdi>{title}</bdi>”</span>}
+              </>
+            }
+          />
         </div>
       )}
       {card.ask.kind === "field" ? (
         <>
-          <FactList facts={[{ icon: "edit", text: <bdi className="min-w-0 wrap-anywhere">{card.ask.label}</bdi> }]} />
-          <SecretField key={field} label="Answer" shouldFocus={false} isBusy={isBusy} onSubmit={(value) => answer({ action: "accept", value })} onCancel={() => answer({ action: "cancel" })} />
+          <FactList facts={[{ icon: "send", text: <bdi className="min-w-0 wrap-anywhere">{card.ask.receives}</bdi> }]} />
+          <SecretField key={field} label="Sign-in answer" shouldFocus={false} isBusy={isBusy} onSubmit={(value) => answer({ action: "accept", value })} onCancel={() => answer({ action: "cancel" })} />
         </>
       ) : (
         <>

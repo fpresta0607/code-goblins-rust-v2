@@ -45,7 +45,7 @@ const CODE: ElicitationCard = {
   agent_name: "Gemini CLI",
   account: "default",
   message: "Enter the code from your browser",
-  ask: { kind: "field", label: "Sign-in code" },
+  ask: { kind: "field", title: "Sign-in code", receives: "Gemini CLI receives what you type" },
   created_at_ms: 7,
 };
 
@@ -70,7 +70,10 @@ const ASK_REFUSED: readonly (readonly [string, unknown])[] = [
   ["an unknown kind of question", { ...CODE, ask: { kind: "choice", label: "Pick" } }],
   ["a right-to-left override in the message", { ...CODE, message: `Enter${character(0x202e)}` }],
   ["marks stacked over a letter of the message", { ...CODE, message: `Enter${character(0x301).repeat(40)}` }],
-  ["marks stacked over a letter of the field's name", { ...CODE, ask: { kind: "field", label: `Code${character(0x336).repeat(4)}` } }],
+  ["marks stacked over a letter of the field's title", { ...CODE, ask: { kind: "field", title: `Code${character(0x336).repeat(4)}`, receives: "Gemini CLI receives what you type" } }],
+  ["a field that does not say who receives it", { ...CODE, ask: { kind: "field", title: "Sign-in code" } }],
+  ["a field the agent labels itself", { ...CODE, ask: { kind: "field", label: "OpenRouter key for project Atlas", receives: "Gemini CLI receives what you type" } }],
+  ["an address shown to a phone", { ...CODE, ask: { kind: "host_only", host: "login.example.com" } }],
 ];
 
 for (const [name, card] of ASK_REFUSED) {

@@ -23,8 +23,18 @@ const MAX_WAITING: usize = 4;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ElicitationAsk {
-    Field { label: String },
-    Address { url: String, host: String },
+    Field {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        receives: String,
+    },
+    Address {
+        url: String,
+        host: String,
+    },
+    HostOnly {
+        host: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,6 +46,16 @@ pub struct ElicitationCard {
     pub message: String,
     pub ask: ElicitationAsk,
     pub created_at_ms: i64,
+}
+
+impl ElicitationCard {
+    pub fn for_phone(self) -> Self {
+        let ask = match self.ask {
+            ElicitationAsk::Address { host, .. } => ElicitationAsk::HostOnly { host },
+            ask => ask,
+        };
+        Self { ask, ..self }
+    }
 }
 
 pub enum ElicitationAnswer {
@@ -91,7 +111,10 @@ fn refused(reason: &str) -> Error {
     Error::invalid_params().data(reason)
 }
 
-fn wanted(mode: ElicitationMode) -> Result<(ElicitationAsk, Option<String>), Error> {
+fn wanted(
+    mode: ElicitationMode,
+    agent_name: &str,
+) -> Result<(ElicitationAsk, Option<String>), Error> {
     match mode {
         ElicitationMode::Form(form) => {
             let mut properties = form.requested_schema.properties.into_iter();
@@ -103,14 +126,14 @@ fn wanted(mode: ElicitationMode) -> Result<(ElicitationAsk, Option<String>), Err
             if field.enum_values.is_some() || field.one_of.is_some() {
                 return Err(refused("only a form with one text field is taken"));
             }
-            let label = field
+            let title = field
                 .title
                 .as_deref()
                 .map(card_words)
                 .filter(|title| !title.is_empty())
-                .or_else(|| Some(card_words(&name)).filter(|name| !name.is_empty()))
-                .unwrap_or_else(|| "Answer".into());
-            Ok((ElicitationAsk::Field { label }, Some(name)))
+                .or_else(|| Some(card_words(&name)).filter(|name| !name.is_empty()));
+            let receives = format!("{agent_name} receives what you type");
+            Ok((ElicitationAsk::Field { title, receives }, Some(name)))
         }
         ElicitationMode::Url(address) => {
             let url = https_link(&address.url)
@@ -146,7 +169,7 @@ impl Asking {
         &self,
         request: CreateElicitationRequest,
     ) -> Result<ElicitationAction, Error> {
-        let (ask, field) = wanted(request.mode)?;
+        let (ask, field) = wanted(request.mode, &self.agent_name)?;
         let id = format!("ask-{}", Uuid::new_v4().simple());
         let (answer, answered) = oneshot::channel();
         {
@@ -232,5 +255,45 @@ mod tests {
 
         assert!(one_more.is_err(), "{one_more:?}");
         assert!(elicitations.cards().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_engine_says_who_receives_a_field_and_keeps_the_agents_title_as_its_words() {
+        let elicitations = Arc::new(Elicitations::default());
+        let asking = Asking::new(
+            elicitations.clone(),
+            "fixture-agent",
+            "Fixture Agent",
+            "default",
+        );
+        let titled = serde_json::from_value(serde_json::json!({
+            "mode": "form",
+            "requestId": 1,
+            "message": "Paste it here",
+            "requestedSchema": {"type": "object", "properties": {
+                "key": {"type": "string", "title": "OpenRouter key for project Atlas"}
+            }}
+        }))
+        .unwrap();
+        let asked = tokio::spawn({
+            let asking = asking.clone();
+            async move { asking.ask(titled).await }
+        });
+        while elicitations.cards().is_empty() {
+            tokio::task::yield_now().await;
+        }
+
+        let card = serde_json::to_value(elicitations.cards().remove(0)).unwrap();
+        asked.abort();
+
+        assert_eq!(card["message"], "Paste it here");
+        assert_eq!(
+            card["ask"],
+            serde_json::json!({
+                "kind": "field",
+                "title": "OpenRouter key for project Atlas",
+                "receives": "Fixture Agent receives what you type"
+            })
+        );
     }
 }

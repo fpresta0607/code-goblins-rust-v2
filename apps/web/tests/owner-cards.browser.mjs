@@ -198,15 +198,27 @@ try {
   const asked = fixtureFor("waiting-elicitation");
   asked.ownerCards.cards.push(
     elicitationCard("ask-address", { kind: "address", url: DEVICE_ADDRESS, host: "login.example.com" }, { message: "Approve this device", created_at_ms: Date.now() - 30_000 }),
-    elicitationCard("ask-refused", { kind: "field", label: "Account" }, { message: "Which account?", created_at_ms: Date.now() - 10_000 }),
+    elicitationCard("ask-refused", { kind: "field", title: "Account", receives: "Gemini CLI receives what you type" }, { message: "Which account?", created_at_ms: Date.now() - 10_000 }),
   );
   const askPage = await openPage(asked);
   await askPage.context().route("https://login.example.com/**", (route) => route.fulfill({ body: "Approve" }));
   const askCard = askPage.locator('[data-feature="elicitation-card"]');
   await askPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Command Center/ }).click();
-  await expect(askCard.locator('[data-speaker="Gemini CLI"]')).toContainText("Enter the code from your browser");
+  const agentWords = askCard.locator('[data-speaker="Gemini CLI"]');
+  await expect(agentWords).toContainText("“Enter the code from your browser”");
+  await expect(agentWords).toContainText("“OpenRouter key for project Atlas”");
+  await expect(askCard).toContainText("Gemini CLI receives what you type");
+  assert.equal(
+    await askCard.evaluate((card) => {
+      const outside = card.cloneNode(true);
+      for (const words of outside.querySelectorAll("[data-speaker]")) words.remove();
+      return outside.textContent.includes("OpenRouter");
+    }),
+    false,
+    "the agent's title shows only as its quoted words",
+  );
   const code = ["device", String(Date.now())].join("-");
-  const codeField = askCard.getByLabel("Answer", { exact: true });
+  const codeField = askCard.getByLabel("Sign-in answer", { exact: true });
   await expect(codeField).toHaveAttribute("type", "password");
   await review(askPage, "elicitation-code-card", askCard);
   await codeField.fill(code);

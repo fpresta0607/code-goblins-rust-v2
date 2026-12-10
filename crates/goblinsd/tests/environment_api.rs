@@ -1200,7 +1200,6 @@ async fn a_key_request_for_a_credential_or_for_no_one_agent_is_refused() {
         "NPM_TOKEN",
         "CARGO_REGISTRIES_PRIVATE_TOKEN",
         "SSH_AUTH_SOCK",
-        "GIT_SSH_COMMAND",
     ] {
         credentials.push((variable, f.ask_for_key(false, ask(variable)).await));
     }

@@ -1224,11 +1224,11 @@ const FIXTURE_STATES = {
   },
   "waiting-unreadable-card": (fixture) => {
     addCeo(fixture);
-    serveOwnerCards(fixture, [elicitationCard("ask-unreadable", { kind: "field", label: "Sign-in code" }, { message: `Enter${String.fromCharCode(0x2065)} the code` })]);
+    serveOwnerCards(fixture, [elicitationCard("ask-unreadable", { kind: "field", title: "Sign-in code", receives: "Gemini CLI receives what you type" }, { message: `Enter${String.fromCharCode(0x2065)} the code` })]);
   },
   "waiting-elicitation": (fixture) => {
     addCeo(fixture);
-    serveOwnerCards(fixture, [elicitationCard("ask-code", { kind: "field", label: "Sign-in code" })]);
+    serveOwnerCards(fixture, [elicitationCard("ask-code", { kind: "field", title: "OpenRouter key for project Atlas", receives: "Gemini CLI receives what you type" })]);
   },
   "waiting-key": (fixture) => {
     addCeo(fixture);

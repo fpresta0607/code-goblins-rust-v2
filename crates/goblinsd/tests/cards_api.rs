@@ -265,6 +265,49 @@ async fn the_owner_declines_a_key_card_and_the_asker_hears_it() {
 }
 
 #[tokio::test]
+async fn the_owner_cannot_decline_a_key_card_while_away() {
+    let f = Fixture::new().await;
+    f.ask(image_key("hero")).await.unwrap();
+    let card = f.cards().await.remove(0);
+    let (away, _) = f.call("POST", "/v2/away/on", None).await;
+
+    let (status, refusal) = f.decline(&card).await;
+
+    assert_eq!(away, StatusCode::OK);
+    assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+    assert_eq!(f.cards().await, [card]);
+}
+
+#[tokio::test]
+async fn a_key_request_already_saved_cannot_be_declined() {
+    let f = Fixture::new().await;
+    f.ask(image_key("hero")).await.unwrap();
+    let card = f.cards().await.remove(0);
+    let id = card["id"].as_str().unwrap();
+    let state = Connection::open(f.root.path().join("state/state.sqlite3")).unwrap();
+    state
+        .execute(
+            "UPDATE owner_key_requests_v1 SET saved_at_ms=1 WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+
+    let (status, refusal) = f.decline(&card).await;
+    let declined_at: Option<i64> = state
+        .query_row(
+            "SELECT declined_at_ms FROM owner_key_requests_v1 WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let asked_again = f.ask(image_key("hero")).await.unwrap();
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+    assert_eq!(declined_at, None);
+    assert_eq!(asked_again["state"], "saved");
+}
+
+#[tokio::test]
 async fn one_conversation_holds_only_a_few_of_the_key_cards() {
     let f = Fixture::new().await;
     for id in ["one", "two", "three"] {
@@ -306,23 +349,24 @@ async fn open_key_cards_are_capped_for_the_whole_engine() {
 async fn saving_a_project_secret_keeps_it_for_every_agent_that_had_it() {
     let f = Fixture::new().await;
     f.converse_with_an_installed_agent();
-    for (path, agents) in [
-        (
-            "/v2/projects/project/environment/FOR_EVERY_AGENT",
-            json!([]),
-        ),
-        ("/v2/environment/SHARED_WITH_ANOTHER", json!(["codex"])),
+    for path in [
+        "/v2/projects/project/environment/PROJECT_SIGNING_KEY",
+        "/v2/environment/SHARED_SIGNING_KEY",
     ] {
         let (status, saved) = f
             .call(
                 "POST",
                 path,
-                Some(json!({"is_secret":false,"value":"plain","agent_ids":agents})),
+                Some(json!({"is_secret":true,"value":"held-for-codex","agent_ids":["codex"]})),
             )
             .await;
         assert!(status.is_success(), "{saved}");
     }
-    for name in ["FOR_EVERY_AGENT", "SHARED_WITH_ANOTHER", "NOT_SAVED_YET"] {
+    for name in [
+        "PROJECT_SIGNING_KEY",
+        "SHARED_SIGNING_KEY",
+        "NEW_SIGNING_KEY",
+    ] {
         f.ask(json!({"id":name,"variable":name,"why":"Charge a test card"}))
             .await
             .unwrap();
@@ -346,17 +390,17 @@ async fn saving_a_project_secret_keeps_it_for_every_agent_that_had_it() {
         cards,
         [
             (
-                "FOR_EVERY_AGENT".into(),
-                json!([]),
-                "Every conversation in Project receives it, in place of the value saved for this project".into()
-            ),
-            (
-                "NOT_SAVED_YET".into(),
+                "NEW_SIGNING_KEY".into(),
                 json!(["claude-code"]),
                 "Every claude-code conversation in Project receives it".into()
             ),
             (
-                "SHARED_WITH_ANOTHER".into(),
+                "PROJECT_SIGNING_KEY".into(),
+                json!(["claude-code", "codex"]),
+                "Every claude-code and codex conversation in Project receives it, in place of the value saved for this project".into()
+            ),
+            (
+                "SHARED_SIGNING_KEY".into(),
                 json!(["claude-code", "codex"]),
                 "Every claude-code and codex conversation in Project receives it, in place of the value all projects share".into()
             ),
@@ -370,12 +414,11 @@ async fn a_name_that_can_never_be_saved_raises_no_card() {
     f.converse_with_an_installed_agent();
 
     for name in [
-        "NODE_OPTIONS",
-        "node_options",
-        "PATH",
-        "BASH_ENV",
-        "LD_PRELOAD",
-        "GIT_CONFIG_GLOBAL",
+        "SSL_CERT_FILE",
+        "ssl_cert_file",
+        "GIT_CONFIG_KEY_0",
+        "LD_PRELOAD_TOKEN",
+        "PRIVATE_CA_BUNDLE",
     ] {
         let refused = f
             .ask(json!({"id":name,"variable":name,"why":"The build needs it"}))

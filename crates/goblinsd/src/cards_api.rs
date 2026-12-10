@@ -1,6 +1,9 @@
-use crate::control::{ApiError, ApiResult, Control};
+use crate::{
+    control::{ApiError, ApiResult, Control},
+    phone::PhoneCaller,
+};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{Path, State},
     routing::{get, post},
@@ -58,12 +61,17 @@ async fn answer(
     Ok(Json(json!({ "answered": true })))
 }
 
-async fn cards(State(c): State<Control>) -> ApiResult<Json<Value>> {
+async fn cards(
+    State(c): State<Control>,
+    phone: Option<Extension<PhoneCaller>>,
+) -> ApiResult<Json<Value>> {
+    let is_phone = phone.is_some();
     let mut cards: Vec<Card> = c
         .app
         .agents
         .elicitation_cards()
         .into_iter()
+        .map(|card| if is_phone { card.for_phone() } else { card })
         .map(Card::Elicitation)
         .collect();
     cards.extend(
@@ -92,6 +100,7 @@ async fn decline(
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
     body::<Nothing>(&bytes)?;
+    c.app.away.owners_step("Declining a key request").await?;
     c.app.key_requests.decline(&id).await?;
     Ok(Json(json!({ "declined": true })))
 }
