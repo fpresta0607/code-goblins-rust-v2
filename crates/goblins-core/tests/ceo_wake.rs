@@ -1825,7 +1825,7 @@ async fn a_store_written_without_command_runs_gains_their_wake_cursor() {
     drop(StateStore::open(&database).unwrap());
     let stored = Connection::open(&database).unwrap();
     stored
-        .execute_batch("DROP TABLE ceo_wake_runs_v1; UPDATE ceo_wake_schema SET version=5")
+        .execute_batch("DROP TABLE ceo_wake_runs_v1; UPDATE ceo_wake_schema SET version=6")
         .unwrap();
 
     drop(StateStore::open(&database).unwrap());

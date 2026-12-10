@@ -1658,6 +1658,7 @@ mod tests {
                 interactive: false,
                 turn_id: "turn".into(),
                 kind: HarnessKind::Pi,
+                attachments: Vec::new(),
                 executable: "/usr/bin/true".into(),
                 cwd: project.clone(),
                 text: "text".into(),
