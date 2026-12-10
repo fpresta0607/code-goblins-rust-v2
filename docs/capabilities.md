@@ -36,7 +36,7 @@ This describes the implemented standalone workspace, not every possible feature 
   A run is refused unless no agent could have changed any part of what runs.
   The folders agents write are the engine's state folder, the folder of every conversation past or present that is not read-only, every folder a gate has run in and every managed worktree, derived beside the sandbox mounts, and a path is inside one when walking it step by step meets it by device and inode.
   The program is a bare name on the search path or an absolute path, its typed path, links, target and script interpreters are outside those folders, and it starts under its resolved file's own name.
-  The folder is outside them and holds none, no argument holds a `..` component or leads into one from any position in it, and shells, launchers, interpreters and Windows programs are refused.
+  The folder is outside them and holds none, no argument holds a `..` component, a `$` or an encoded `file:` address, or leads into one from any position in it, read from the folder, the root, home or any folder another argument names, and shells, launchers, interpreters and Windows programs are refused.
   `sudo`, `doas` and `pkexec` take the program right after them, which passes the same checks.
   The command gets only `HOME`, the checked `PATH`, language, terminal and display variables and the user's runtime folder.
   The card says that files the command reads are not checked.

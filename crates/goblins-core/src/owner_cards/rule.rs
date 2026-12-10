@@ -99,6 +99,7 @@ pub(super) const PASSED_VARIABLES: [&str; 10] = [
     "DISPLAY",
     "WAYLAND_DISPLAY",
 ];
+const MAX_NAMED_FOLDERS: usize = 32;
 const SCRIPT_LINE_BYTES: u64 = 256;
 const MAX_INTERPRETERS: usize = 4;
 
@@ -134,6 +135,22 @@ fn environment(search_path: &[PathBuf]) -> Result<BTreeMap<String, String>, Stri
         environment.insert("XDG_RUNTIME_DIR".into(), runtime);
     }
     Ok(environment)
+}
+
+/// Where a leading `~` or `~owner` leads, as programs read it.
+fn home_path(ending: &str) -> Option<PathBuf> {
+    let after = ending.strip_prefix('~')?;
+    let (user, rest) = after.split_once('/').unwrap_or((after, ""));
+    let is_owner = user.is_empty() || std::env::var("USER").is_ok_and(|owner| owner == user);
+    let home = std::env::var_os("HOME")?;
+    is_owner.then(|| PathBuf::from(home).join(rest.trim_start_matches('/')))
+}
+
+/// A `$` can name a variable and a `file:` address can spell letters as
+/// numbers, and either becomes a path only inside the program.
+fn is_expanded_by_programs(argument: &str) -> bool {
+    argument.contains('$')
+        || (argument.contains('%') && argument.to_ascii_lowercase().contains("file:"))
 }
 
 fn takes_text(name: &str) -> bool {
@@ -342,29 +359,48 @@ impl Rule {
     }
 
     /// A path can be attached to anything in an argument, so every ending of
-    /// it is read as one, from the folder or from the root.
+    /// it is read as one: from the folder, from the root, from home, and from
+    /// every folder the arguments themselves name, which a program may move to.
     fn arguments(&self, arguments: &[String], folder: &Path) -> Result<(), String> {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
         for argument in arguments {
             if holds_parent_component(argument) {
                 return Err(format!(
                     "the argument {argument} holds a .. component, which can reach what an agent writes; write the path in full"
                 ));
             }
-            for (start, _) in argument.char_indices() {
-                let ending = &argument[start..];
-                let path = match (&home, ending.strip_prefix('~')) {
-                    (Some(home), Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
-                        home.join(rest.trim_start_matches('/'))
+            if is_expanded_by_programs(argument) {
+                return Err(format!(
+                    "a program may expand the argument {argument} into a path no check can see; write the path in full"
+                ));
+            }
+        }
+        let mut bases = vec![folder.to_owned()];
+        let mut next = 0;
+        while let Some(base) = bases.get(next).cloned() {
+            for argument in arguments {
+                for (start, _) in argument.char_indices() {
+                    let ending = &argument[start..];
+                    let at_home = home_path(ending);
+                    if next > 0 && (at_home.is_some() || ending.starts_with('/')) {
+                        continue;
                     }
-                    _ => folder.join(ending),
-                };
-                if matches!(self.reach.walk(&path)?, Walked::Inside) {
-                    return Err(format!(
-                        "an agent can write what the argument {argument} names, so it could change after the owner reads the card"
-                    ));
+                    let path = at_home.unwrap_or_else(|| base.join(ending));
+                    let Walked::Outside(real) = self.reach.walk(&path)? else {
+                        return Err(format!(
+                            "an agent can write what the argument {argument} names, so it could change after the owner reads the card"
+                        ));
+                    };
+                    if real.join(".").is_dir() && !bases.contains(&real) {
+                        if bases.len() == MAX_NAMED_FOLDERS {
+                            return Err(
+                                "the arguments name too many folders to check each against the others".into(),
+                            );
+                        }
+                        bases.push(real);
+                    }
                 }
             }
+            next += 1;
         }
         Ok(())
     }

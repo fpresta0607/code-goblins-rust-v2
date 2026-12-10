@@ -834,6 +834,24 @@ async fn what_an_agent_could_have_changed_is_never_run() {
             "sudo",
         ),
         attack(
+            "from-another-folder",
+            &["make", &format!("-C{}", text(&root)), "-f", "worktree/Makefile"],
+            &f.project,
+            "an agent can write",
+        ),
+        attack(
+            "expanded",
+            &["true", "--prefix=${HOME}/worktree"],
+            &f.project,
+            "expand",
+        ),
+        attack(
+            "encoded-address",
+            &["true", "file:///tmp/%77orktree"],
+            &f.project,
+            "expand",
+        ),
+        attack(
             "windows-program",
             &["/mnt/c/Windows/System32/whoami.exe"],
             &f.project,
@@ -967,14 +985,17 @@ async fn an_argument_under_the_owners_home_is_read_from_there() {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     f.converse("worker", &home.join("work"), "project_write");
 
-    let asked = f
-        .request(&cards, "ceo", &["true", "--output=~/work/out"], &f.project)
-        .await;
+    let named = format!("~{}/work/out", std::env::var("USER").unwrap());
+    for argument in ["--output=~/work/out", &named] {
+        let asked = f
+            .request(&cards, "ceo", &["true", argument], &f.project)
+            .await;
 
-    assert!(
-        matches!(&asked, Err(CardError::Invalid(said)) if said.contains("an agent can write")),
-        "{asked:?}"
-    );
+        assert!(
+            matches!(&asked, Err(CardError::Invalid(said)) if said.contains("an agent can write")),
+            "{argument}: {asked:?}"
+        );
+    }
 }
 
 #[tokio::test]
