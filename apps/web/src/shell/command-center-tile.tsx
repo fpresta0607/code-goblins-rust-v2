@@ -38,6 +38,7 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
     !decisions.error &&
     !leftFailure &&
     !decisions.modelError &&
+    !decisions.cardsError &&
     trainGroups(mergeTrains.trains, crewSources.tasks, String, Date.now()).length === 0;
 
   return (
