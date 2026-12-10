@@ -178,7 +178,6 @@ test("a file name with a control character has no header form", () => {
 
 type FakeTree = { [name: string]: string | FakeTree | null };
 
-/** A folder entry as a browser gives it for a drop, read in batches of two. */
 function folder(fullPath: string, tree: FakeTree, renamed: Record<string, string> = {}): FolderEntry {
   const name = fullPath.split("/").at(-1) ?? "";
   const entries = Object.entries(tree).map(([child, content]): FolderEntry => {

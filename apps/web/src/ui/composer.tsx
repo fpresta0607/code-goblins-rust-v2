@@ -53,7 +53,6 @@ type ComposerProps = {
   onDraftChange: (draft: string, source?: DraftSource) => void;
   onModeSwitch?: () => void;
   attachments?: ComposerAttachments;
-  /** What the composer says about messages that wait in the queue. */
   queueNote?: string | null;
   onDictate?: () => void;
   dictationPhase?: DictationPhase;

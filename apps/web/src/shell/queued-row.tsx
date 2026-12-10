@@ -14,8 +14,7 @@ type QueuedRowProps = {
   onCancel: () => void;
 };
 
-/** A message waiting for the current turn to reach a safe boundary. An open
- * edit is saved only by Save, over the revision it was made from. */
+/** A message waiting for the current turn to reach a safe boundary. */
 export function QueuedRow({ message, isBusy, edit, onEdit, onSave, onSendNext, onCancel }: QueuedRowProps) {
   const [isOpen, setIsOpen] = useState(false);
   const isEditing = edit !== undefined;

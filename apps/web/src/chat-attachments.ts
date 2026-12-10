@@ -130,10 +130,6 @@ export function takenFiles(items: ArrayLike<TakenItem>): { files: File[]; folder
 
 const isPlainPart = (part: string) => part !== "" && part !== "." && part !== ".." && !part.includes("\\");
 
-/** A dropped folder's files, each named by its path from the folder. The walk
- * stops once the folder holds more than `room` files, and a folder that names
- * anything outside itself, or holds anything that is not a plain file or
- * folder, is refused whole. */
 export async function folderFiles(folder: FolderEntry, room: number): Promise<FolderRead> {
   const refused = (refusal: string): FolderRead => ({ files: [], refusal });
   const files: NamedFile[] = [];

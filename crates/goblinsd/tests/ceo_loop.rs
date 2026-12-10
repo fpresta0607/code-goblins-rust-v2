@@ -278,7 +278,6 @@ impl Fixture {
         .await;
     }
 
-    /// Settles a turn whose journal holds these events, numbered in order.
     async fn settle_turn_with(&self, chat_id: &str, turn_id: &str, events: &[Value]) {
         let mut launched = None;
         for _ in 0..20 {

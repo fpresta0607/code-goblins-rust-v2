@@ -299,7 +299,6 @@ enum Trouble {
     /// The error a request to the agent ended with.
     Agent(Error),
     TimedOut,
-    /// A picture was attached and the agent did not advertise picture input.
     NoPictures,
 }
 

@@ -8,7 +8,6 @@ export const STORED_DRAFT_LENGTH = 10_000;
 
 type StoredDraft = readonly [chatId: string, text: string];
 
-/** An open edit of a queued message, and the revision it was opened from. */
 export type QueuedEdit = { text: string; revision: number };
 type StoredEdit = readonly [chatId: string, messageId: string, text: string, revision: number];
 
@@ -83,7 +82,6 @@ export function createDraftStore(storage: PreferenceStorage) {
       storeDraft(storage, chatId, text);
       notify();
     },
-    /** The open edits of a conversation's queued messages, by message ID. */
     readEdits(chatId: string): ReadonlyMap<string, QueuedEdit> {
       return edits.get(chatId) ?? NO_EDITS;
     },

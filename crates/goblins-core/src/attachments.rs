@@ -106,7 +106,6 @@ fn is_digest(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// Whether an upload would be kept as a picture.
 pub fn is_picture(bytes: &[u8]) -> bool {
     raster(bytes).is_ok()
 }

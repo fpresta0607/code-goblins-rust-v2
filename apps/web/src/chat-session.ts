@@ -37,8 +37,6 @@ export function sendNowTarget(chat: Chat | undefined): string | null {
   return turn?.state === "running" && steering?.available && steering.turn_id === turn.id ? turn.id : null;
 }
 
-/** What the composer says about messages that wait: how many are queued, and,
- * while a turn is under way, that the agent takes no message during it. */
 export function queueLine(chat: Chat | undefined): string | null {
   const count = pendingMessages(chat).length;
   const queued = count === 0 ? null : count === 1 ? "1 message queued" : `${count} messages queued`;

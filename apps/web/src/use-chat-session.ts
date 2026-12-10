@@ -170,9 +170,6 @@ export function useChatSession({ api, chat, isConnected, drafts, attachments, in
     });
   };
 
-  /** Saves an edit only over the revision it was made from. When the message
-   * changed on another screen meanwhile, the words move to the composer and
-   * nothing is sent. */
   const saveEdit = (message: QueuedMessage) => {
     const edit = edits.get(message.id);
     const text = edit?.text.trim();

@@ -120,7 +120,6 @@ const review = async (name, again = async () => {}) => {
   await expect(crew).toHaveCount(1);
 };
 
-// The goblin's own pane on a phone, in both themes, checked against the design rules.
 const reviewPhonePane = async (name, again = async () => {}) => {
   for (const theme of ["night", "light"]) {
     await setTheme(theme);

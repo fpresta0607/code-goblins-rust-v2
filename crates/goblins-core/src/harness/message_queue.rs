@@ -10,7 +10,6 @@ use crate::{
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 
-/// The capabilities an ACP agent advertises come at the start of a turn's journal.
 const ADVERTISED_EVENTS: usize = 16;
 const ADVERTISED_TURNS: usize = 8;
 
@@ -119,9 +118,6 @@ pub(super) fn mark_dispatched(
 }
 
 impl ChatService {
-    /// Whether the conversation's ACP agent advertised picture input the last
-    /// time it connected. None for a native harness, which has its own
-    /// transport, and for an ACP agent that has not connected yet.
     pub async fn takes_pictures(&self, chat: &str) -> Result<Option<bool>> {
         let stored = load_chat(&self.store, chat)
             .await?

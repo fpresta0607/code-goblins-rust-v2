@@ -761,7 +761,6 @@ fn request(id: &str, text: &str) -> TurnRequest {
     }
 }
 
-/// Starts turn `second` after the completed `first` and runs its provider with `provider`.
 async fn second_turn_ends(
     root: &Path,
     provider: Value,

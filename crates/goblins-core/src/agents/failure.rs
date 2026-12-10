@@ -18,7 +18,6 @@ pub enum FailureCategory {
     NoAnswer,
     InstallFailed,
     NoSandbox,
-    /// The message holds something the agent did not advertise it takes.
     Unsupported,
     Other,
 }
