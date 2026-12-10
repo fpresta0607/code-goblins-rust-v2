@@ -11,6 +11,7 @@
 //! session setup with no prompt. What it reported is kept per version, and
 //! `ready` is only ever the finding of a probe that passed.
 
+mod accounts;
 mod archive;
 mod failure;
 mod install;
@@ -23,7 +24,9 @@ mod probe;
 mod programs;
 mod sign_in;
 mod update;
-pub use failure::{AgentFailure, FailureCategory};
+pub(crate) use accounts::{AccountChoice, account_for_new_session};
+pub use accounts::{AccountState, AccountView, AgentAccount, Billing, FIRST_ACCOUNT};
+pub use failure::{AgentFailure, FailureCategory, utc_time};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
 pub use life::{Candidate, CandidateStage, Stage, UpdateOutcome, UpdateRecord, stage};
@@ -38,8 +41,10 @@ pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
 pub(crate) use probe::{agent_process, async_agent_process};
-pub(crate) use programs::{CurrentProgram, current_program};
-pub use sign_in::{PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link};
+pub(crate) use programs::{CurrentProgram, current_program, installed_folder};
+pub use sign_in::{
+    AccountSignInLink, PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link,
+};
 
 use crate::{
     controller::private_dir,
@@ -77,6 +82,7 @@ pub(crate) const SCHEMA: Schema = Schema {
                          CREATE TABLE IF NOT EXISTS agent_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,agent_id TEXT NOT NULL,version TEXT,kind TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),created_at_ms INTEGER NOT NULL);
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_update BEFORE UPDATE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
+        "CREATE TABLE IF NOT EXISTS agent_accounts(agent_id TEXT NOT NULL,account_id TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,account_id));",
     ],
 };
 const MAX_REGISTRY: u64 = 4 * 1024 * 1024;
@@ -271,7 +277,7 @@ pub struct AgentService {
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
     mutations: Mutex<()>,
-    agents_signing_in: Mutex<BTreeSet<String>>,
+    accounts_signing_in: Mutex<BTreeSet<(String, String)>>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
     turns_seen_until: Mutex<TurnPosition>,
@@ -367,7 +373,7 @@ impl AgentService {
             directory,
             config,
             mutations: Mutex::new(()),
-            agents_signing_in: Mutex::new(BTreeSet::new()),
+            accounts_signing_in: Mutex::new(BTreeSet::new()),
             registry: Mutex::new(None),
             turns_seen_until: Mutex::new(TurnPosition::default()),
         };
@@ -429,11 +435,21 @@ impl AgentService {
                     "the agent has not passed a probe yet".into()
                 }
             };
-            let ready = record.is_some() && life::routable(&status) && refusal.is_none();
-            let reason = refusal
-                .as_ref()
-                .map(|refusal| format!("the agent cannot run in its sandbox: {refusal}"))
-                .unwrap_or(reason);
+            let held = accounts::held_by_its_account(&status);
+            let named = if held {
+                self.named_accounts(&status.id).await?
+            } else {
+                Vec::new()
+            };
+            let through_another_account = named.iter().any(AgentAccount::is_available);
+            let ready = record.is_some()
+                && (life::routable(&status) || through_another_account)
+                && refusal.is_none();
+            let reason = match &refusal {
+                Some(refusal) => format!("the agent cannot run in its sandbox: {refusal}"),
+                None if held && !through_another_account => accounts::held_reason(&status, &named),
+                None => reason,
+            };
             readiness.insert(
                 status.id,
                 AgentReadiness {
@@ -487,12 +503,16 @@ impl AgentService {
     async fn probe_locked(&self, agent_id: &str) -> Result<AgentStatus> {
         let (status, record) = self.active(agent_id).await?;
         let outcome = self.negotiate(&record, None).await?;
-        if outcome.state() == AgentState::NeedsSignIn
-            && let Some(signed) = self.sign_in_with_stored_keys(&status, &record).await?
-        {
-            return Ok(signed);
-        }
-        self.probed(record, outcome).await
+        let signed = match outcome.state() {
+            AgentState::NeedsSignIn => self.sign_in_with_stored_keys(&status, &record).await?,
+            _ => None,
+        };
+        let probed = match signed {
+            Some(signed) => signed,
+            None => self.probed(record.clone(), outcome).await?,
+        };
+        self.check_held_accounts(&record).await?;
+        Ok(probed)
     }
 
     /// An agent's status and the install record of the version it runs.
@@ -525,7 +545,8 @@ impl AgentService {
         record: &InstallRecord,
         authenticate: Option<(&str, Duration)>,
     ) -> Result<probe::Negotiation> {
-        self.negotiate_with(record, authenticate, None).await
+        self.negotiate_with(record, authenticate, None, FIRST_ACCOUNT)
+            .await
     }
 
     async fn negotiate_with(
@@ -533,6 +554,20 @@ impl AgentService {
         record: &InstallRecord,
         authenticate: Option<(&str, Duration)>,
         candidate_key: Option<&str>,
+        account: &str,
+    ) -> Result<probe::Negotiation> {
+        let negotiation = self
+            .run_negotiation(record, authenticate, candidate_key, account)
+            .await?;
+        Ok(negotiation.recorded_at(self.store.now_ms()))
+    }
+
+    async fn run_negotiation(
+        &self,
+        record: &InstallRecord,
+        authenticate: Option<(&str, Duration)>,
+        candidate_key: Option<&str>,
+        account: &str,
     ) -> Result<probe::Negotiation> {
         self.sandboxed()?;
         let Some(program) = record
@@ -577,16 +612,17 @@ impl AgentService {
             crate::harness::AgentRun {
                 is_terminal: false,
                 agent: &record.agent_id,
+                account,
                 version: &record.directory,
                 program,
                 arguments: &record.arguments,
                 environment: &record.environment,
             },
         )?;
-        let cwd = crate::harness::agent_home(&self.directory, &record.agent_id);
+        let cwd = crate::harness::agent_home(&self.directory, &record.agent_id, account);
         let owner = self
             .environment
-            .agent_environment(&record.agent_id, candidate_key)
+            .agent_environment(&record.agent_id, candidate_key, account == FIRST_ACCOUNT)
             .await?;
         let mut negotiation = probe::negotiate(
             &probe::Launch {
@@ -615,7 +651,7 @@ impl AgentService {
         if record.digest.is_none() {
             record.digest = outcome.digest.clone();
         }
-        record.probed_at_ms = Some(now_ms());
+        record.probed_at_ms = Some(self.store.now_ms());
         self.save_install(&record, "probe", json!({"state": outcome.state()}))
             .await?;
         if let Some(failure) = outcome.failure() {

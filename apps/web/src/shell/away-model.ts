@@ -5,6 +5,7 @@ import type { CardFact } from "../ui/cards/fact-list";
 import type { DecisionLine } from "../ui/cards/decision-row";
 import type { ReportGoblin, ReportLine } from "../ui/cards/report-row";
 import type { ComposerMode } from "../ui/composer-mode.ts";
+import { entryTitle } from "./merge-train-model.ts";
 import type { PreferenceStorage } from "./preferences.ts";
 
 export type AwayPress = "on" | "off";
@@ -140,6 +141,8 @@ function actLine(act: AwayAct, index: number, names: ReportNames): ReportLine {
       return { id, icon: "question", title: "Answered a question", detail: `${names.project(act.project_id)}, in your name`, goblin: null };
     case "resolved_proposal":
       return { id, icon: "list", title: act.decision === "approved" ? "Approved a plan" : "Declined a plan", detail: "in your name", goblin: null };
+    case "revised_proposal":
+      return { id, icon: "list", title: "Asked for changes to a plan", detail: "in your name", goblin: null };
     case "delivery":
       return { id, icon: act.operation === "merge" ? "merge" : act.operation === "ship" ? "pull-request" : "commit", title: `${toWords(act.operation)} started`, detail: `${names.project(act.project_id)}, in your name`, goblin: null };
     case "answered_permission": {
@@ -166,7 +169,7 @@ function needLine(need: AwayNeed, index: number, names: ReportNames): ReportLine
       return { id, icon: "key", title: firstLine(need.what), detail: said(CEO_GOBLIN, REASON_WORDS[need.why]), goblin: CEO_GOBLIN };
     case "landing": {
       const goblin = names.goblinForTask(need.task_id);
-      return { id, icon: "merge", title: need.title || need.task_id, detail: said(goblin, names.project(need.project_id), "waiting to land"), goblin };
+      return { id, icon: "merge", title: entryTitle(need), detail: said(goblin, names.project(need.project_id), "waiting to land"), goblin };
     }
     case "permission": {
       const goblin = names.goblinForChat(need.chat_id);
@@ -176,7 +179,7 @@ function needLine(need: AwayNeed, index: number, names: ReportNames): ReportLine
       return { id, icon: "plug", title: toWords(need.tool), detail: said(null, toWords(need.server_id), "call to approve"), goblin: null };
     case "merge_train": {
       const goblin = names.goblinForTask(need.task_id);
-      return { id, icon: "merge", title: need.title || need.task_id, detail: said(goblin, names.project(need.project_id), TRAIN_WORDS[need.state]), goblin };
+      return { id, icon: "merge", title: entryTitle(need), detail: said(goblin, names.project(need.project_id), TRAIN_WORDS[need.state]), goblin };
     }
   }
 }

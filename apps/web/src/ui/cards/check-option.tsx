@@ -1,8 +1,9 @@
+import type { ReactNode } from "react";
 import { Icon } from "../../Icon";
 import { joinClasses } from "../join-classes";
 
 type CheckOptionProps = {
-  label: string;
+  label: ReactNode;
   hint?: string;
   isChecked: boolean;
   onToggle: () => void;

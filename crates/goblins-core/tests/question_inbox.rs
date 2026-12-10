@@ -33,7 +33,14 @@ async fn decisions_are_scoped_immutable_and_recoverable() {
             .await
             .is_err()
     );
-    let answer = |value| inbox.answer(card.project_id.clone(), card.id.clone(), value);
+    let answer = |value| {
+        inbox.answer(
+            card.project_id.clone(),
+            card.id.clone(),
+            value,
+            goblins_core::decided_by::Client::Desktop,
+        )
+    };
     assert!(answer(Answer::Choice { index: 1 }).await.is_err());
     let (a, b) = tokio::join!(answer(Answer::Choice { index: 0 }), answer(Answer::Skip));
     assert_ne!(a.is_ok(), b.is_ok());
@@ -86,7 +93,12 @@ async fn annotated_decisions_are_atomic_and_recoverable() {
     };
     assert!(
         inbox
-            .answer("one".into(), "design".into(), invalid)
+            .answer(
+                "one".into(),
+                "design".into(),
+                invalid,
+                goblins_core::decided_by::Client::Desktop
+            )
             .await
             .is_err()
     );
@@ -96,7 +108,12 @@ async fn annotated_decisions_are_atomic_and_recoverable() {
     };
     assert!(
         inbox
-            .answer("one".into(), "design".into(), nested)
+            .answer(
+                "one".into(),
+                "design".into(),
+                nested,
+                goblins_core::decided_by::Client::Desktop
+            )
             .await
             .is_err()
     );
@@ -108,22 +125,42 @@ async fn annotated_decisions_are_atomic_and_recoverable() {
             .is_none()
     );
     inbox
-        .answer("one".into(), "design".into(), answer.clone())
+        .answer(
+            "one".into(),
+            "design".into(),
+            answer.clone(),
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     inbox
-        .answer("one".into(), "design".into(), answer.clone())
+        .answer(
+            "one".into(),
+            "design".into(),
+            answer.clone(),
+            goblins_core::decided_by::Client::Desktop,
+        )
         .await
         .unwrap();
     assert!(
         inbox
-            .answer("one".into(), "design".into(), Answer::Skip)
+            .answer(
+                "one".into(),
+                "design".into(),
+                Answer::Skip,
+                goblins_core::decided_by::Client::Desktop
+            )
             .await
             .is_err()
     );
     assert!(
         inbox
-            .answer("two".into(), "design".into(), answer.clone())
+            .answer(
+                "two".into(),
+                "design".into(),
+                answer.clone(),
+                goblins_core::decided_by::Client::Desktop
+            )
             .await
             .is_err()
     );

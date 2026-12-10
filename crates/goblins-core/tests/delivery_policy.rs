@@ -1,6 +1,8 @@
 use goblins_core::{
+    checking::CheckingTier,
     delivery_policy::{
-        DispatchPolicy, TaskClass, available_skills, classify, freeze_skills, validate_skills,
+        Assessment, DispatchPolicy, TaskClass, available_skills, classify, freeze_skills,
+        validate_skills,
     },
     integrations::{HarnessProtocol, HarnessVendor, RouteCandidate},
     tasks::TaskStepKind,
@@ -43,11 +45,11 @@ fn candidate(id: &str, vendor: HarnessVendor, eligible: bool) -> RouteCandidate 
 fn classifies_ask_without_generated_boilerplate() {
     assert_eq!(
         classify(
-            "Rename a button\n## Constraints\nDo not touch billing\n## Verification\nSecurity scan"
+            "Rename a button to Save\n## Constraints\nDo not touch billing\n## Verification\nSecurity scan"
         ),
         TaskClass::Mechanical
     );
-    assert_eq!(classify("Implement authentication"), TaskClass::Deep);
+    assert_eq!(classify("Implement authentication"), TaskClass::Security);
     assert_eq!(classify("Fix broken display"), TaskClass::Debug);
     assert_eq!(
         classify("Add a dashboard using `docs/architecture.md`"),
@@ -61,6 +63,50 @@ fn classifies_ask_without_generated_boilerplate() {
     );
 }
 #[test]
+fn a_class_named_lane_wins_and_escalation_wins_over_it() {
+    let mut p = policy();
+    let review = p.lanes["verify"].clone();
+    let security = p.lanes["alternate"].clone();
+    p.lanes.insert("review".into(), review);
+    p.lanes.insert("security".into(), security);
+    p.validate().unwrap();
+    let deep_review = Assessment {
+        is_deep_work: true,
+        ..Assessment::of(TaskClass::Review)
+    };
+    let narrow_fix = Assessment {
+        is_narrow: true,
+        ..Assessment::of(TaskClass::Debug)
+    };
+
+    let wanted = [
+        p.wanted(Assessment::of(TaskClass::Review)),
+        p.wanted(Assessment::of(TaskClass::Security)),
+        p.wanted(deep_review),
+        p.wanted(Assessment::of(TaskClass::Debug)),
+        p.wanted(Assessment::of(TaskClass::Mechanical)),
+        p.wanted(narrow_fix),
+        p.wanted(Assessment {
+            is_narrow: true,
+            ..Assessment::of(TaskClass::Build)
+        }),
+    ];
+
+    assert_eq!(
+        wanted,
+        ["review", "deep", "deep", "build", "small", "small", "build"]
+    );
+    assert_eq!(
+        p.lead_order(Assessment::of(TaskClass::Security)),
+        ["deep", "alternate"]
+    );
+    assert_eq!(
+        p.lead_order(Assessment::of(TaskClass::Review)),
+        ["review", "build", "deep"]
+    );
+}
+
+#[test]
 fn routes_on_fresh_model_specific_allowance_and_fails_closed() {
     let p = policy();
     p.validate().unwrap();
@@ -69,12 +115,22 @@ fn routes_on_fresh_model_specific_allowance_and_fails_closed() {
         candidate("claude", HarnessVendor::ClaudeCode, true),
     ];
     let choice = p
-        .choose(&p.lead_order(TaskClass::Build), &c, 2000, &[])
+        .choose(
+            &p.lead_order(Assessment::of(TaskClass::Build)),
+            &c,
+            2000,
+            &[],
+        )
         .unwrap();
     assert_eq!(choice.selected, "alternate");
     assert!(choice.notes.iter().any(|n| n.contains("reserve")));
     let stale = p
-        .choose(&p.lead_order(TaskClass::Build), &c, 400_000, &[])
+        .choose(
+            &p.lead_order(Assessment::of(TaskClass::Build)),
+            &c,
+            400_000,
+            &[],
+        )
         .unwrap();
     assert_eq!(stale.selected, "build");
     assert!(stale.notes.iter().any(|n| n.contains("unknown or stale")));
@@ -83,13 +139,64 @@ fn routes_on_fresh_model_specific_allowance_and_fails_closed() {
         candidate("claude", HarnessVendor::ClaudeCode, false),
     ];
     assert!(
-        p.choose(&p.lead_order(TaskClass::Deep), &unavailable, 2000, &[])
-            .is_err()
+        p.choose(
+            &p.lead_order(Assessment::of(TaskClass::Architecture)),
+            &unavailable,
+            2000,
+            &[]
+        )
+        .is_err()
     );
     assert_eq!(
-        p.lead_order(TaskClass::Deep),
+        p.lead_order(Assessment::of(TaskClass::Architecture)),
         vec!["deep".to_owned(), "alternate".to_owned()]
     );
+}
+#[test]
+fn the_adversary_comes_from_the_escalation_lane_and_its_fallbacks() {
+    let p = policy();
+    let both = [
+        candidate("codex", HarnessVendor::Codex, true),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+    let only_claude = [
+        candidate("codex", HarnessVendor::Codex, false),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+
+    let strongest = p.choose(&p.adversary_order(), &both, 400_000, &[]).unwrap();
+    let fallback = p
+        .choose(&p.adversary_order(), &only_claude, 400_000, &[])
+        .unwrap();
+
+    assert_eq!(p.adversary_order(), ["deep", "alternate"]);
+    assert_eq!(strongest.selected, "deep");
+    assert_eq!(fallback.selected, "alternate");
+}
+#[test]
+fn the_adversary_is_never_the_implementers_model() {
+    let p = policy();
+    let both = [
+        candidate("codex", HarnessVendor::Codex, true),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+    let deep_work = Assessment::of(TaskClass::Architecture);
+    let lead = p
+        .choose(&p.lead_order(deep_work), &both, 400_000, &[])
+        .unwrap();
+
+    let adversary = p
+        .choose(
+            &p.adversary_order(),
+            &both,
+            400_000,
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+
+    assert_eq!(deep_work.class.minimum_tier(), CheckingTier::Deep);
+    assert_eq!(lead.selected, "deep");
+    assert_eq!(adversary.selected, "alternate");
 }
 #[test]
 fn independent_review_excludes_a_writing_model() {
@@ -99,7 +206,12 @@ fn independent_review_excludes_a_writing_model() {
         candidate("claude", HarnessVendor::ClaudeCode, true),
     ];
     let lead = p
-        .choose(&p.lead_order(TaskClass::Build), &c, 400_000, &[])
+        .choose(
+            &p.lead_order(Assessment::of(TaskClass::Build)),
+            &c,
+            400_000,
+            &[],
+        )
         .unwrap();
     let writer = p
         .choose(
@@ -175,7 +287,12 @@ fn same_model_rotates_across_explicit_account_pool_before_other_models() {
         candidate("claude", HarnessVendor::ClaudeCode, true),
     ];
     let choice = p
-        .choose(&p.lead_order(TaskClass::Build), &c, 2000, &[])
+        .choose(
+            &p.lead_order(Assessment::of(TaskClass::Build)),
+            &c,
+            2000,
+            &[],
+        )
         .unwrap();
     assert_eq!(choice.selected, "build");
     assert_eq!(choice.profile_id, "codex-secondary");
@@ -188,17 +305,27 @@ fn same_model_rotates_across_explicit_account_pool_before_other_models() {
     );
     p.require_fresh_quota = true;
     assert!(
-        p.choose(&p.lead_order(TaskClass::Build), &c, 2000, &[])
-            .is_err()
+        p.choose(
+            &p.lead_order(Assessment::of(TaskClass::Build)),
+            &c,
+            2000,
+            &[]
+        )
+        .is_err()
     );
     let mut allowance = p.quota[1].clone();
     allowance.profile_id = "codex-secondary".into();
     allowance.remaining_percent = 80;
     p.quota.push(allowance);
     assert_eq!(
-        p.choose(&p.lead_order(TaskClass::Build), &c, 2000, &[])
-            .unwrap()
-            .profile_id,
+        p.choose(
+            &p.lead_order(Assessment::of(TaskClass::Build)),
+            &c,
+            2000,
+            &[]
+        )
+        .unwrap()
+        .profile_id,
         "codex-secondary"
     );
 }

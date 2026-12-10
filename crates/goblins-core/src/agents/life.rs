@@ -101,7 +101,7 @@ pub(crate) fn fault_of_the_version(failure: &AgentFailure) -> bool {
     )
 }
 
-fn names_the_account(failure: &AgentFailure) -> bool {
+pub(super) fn names_the_account(failure: &AgentFailure) -> bool {
     matches!(
         failure.category,
         FailureCategory::NotSignedIn | FailureCategory::UsageLimit

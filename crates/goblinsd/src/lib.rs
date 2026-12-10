@@ -3,13 +3,23 @@ pub mod control;
 pub mod api;
 pub mod application;
 pub mod away_api;
+pub mod decision_api;
 pub mod engine_challenge;
 pub mod environment_api;
+pub mod frame_socket;
+pub mod screens_api;
+pub mod usage_api;
 
 pub mod acp_registry;
 pub mod setup;
 
 pub mod mobile;
+pub mod phone;
+pub mod phone_api;
+mod phone_limit;
+pub mod phone_listener;
+mod phone_server;
+pub mod phone_sessions;
 pub mod worker;
 
 pub mod acp_qualification;

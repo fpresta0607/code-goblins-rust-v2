@@ -3,6 +3,8 @@ import { ListGroup } from "../list-group";
 import { Loaded } from "../loaded";
 import { PanelBody } from "../panel-body";
 import { StateLine } from "../state-line";
+import type { Loadable } from "../loadable";
+import type { QuestRouteView } from "../quest-route-rules";
 import type { QuestWorkView } from "./edit-types";
 import { QuestDetail } from "./quest-detail";
 import type { QuestDetailView, QuestGroupView } from "./quest-types";
@@ -13,6 +15,7 @@ type QuestsPanelProps = {
   openQuestId: string | null;
   openQuest: QuestDetailView | null;
   openWork: QuestWorkView | null;
+  openRoute: Loadable<QuestRouteView> | null;
   failure?: string;
   initialCheckId?: string;
   onToggleQuest: (id: string) => void;
@@ -21,9 +24,10 @@ type QuestsPanelProps = {
   onOpenQuest: (taskId: string) => void;
   onDecideOverlap: (overlapId: string, continues: string, reason: string) => void;
   onRetryEdits: () => void;
+  onRetryRoute: () => void;
 };
 
-export function QuestsPanel({ groups, openQuestId, openQuest, openWork, failure, initialCheckId, onToggleQuest, onRetryChecks, onRetryRules, onOpenQuest, onDecideOverlap, onRetryEdits }: QuestsPanelProps) {
+export function QuestsPanel({ groups, openQuestId, openQuest, openWork, openRoute, failure, initialCheckId, onToggleQuest, onRetryChecks, onRetryRules, onOpenQuest, onDecideOverlap, onRetryEdits, onRetryRoute }: QuestsPanelProps) {
   const questRows = (group: QuestGroupView) =>
     group.quests.flatMap((quest) => {
       const isOpen = quest.id === openQuestId;
@@ -45,11 +49,13 @@ export function QuestsPanel({ groups, openQuestId, openQuest, openWork, failure,
           key={`${quest.id}:detail`}
           quest={openQuest}
           work={openWork}
+          route={openRoute}
           initialCheckId={initialCheckId}
           onRetryChecks={onRetryChecks}
           onOpenQuest={onOpenQuest}
           onDecideOverlap={onDecideOverlap}
           onRetryEdits={onRetryEdits}
+          onRetryRoute={onRetryRoute}
         />
       );
       return isOpen && detail ? [row, detail] : [row];

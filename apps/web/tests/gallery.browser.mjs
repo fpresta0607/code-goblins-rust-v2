@@ -35,6 +35,7 @@ const BROWSER_SECTION = 'section[aria-labelledby="browser-heading"]';
 const CONNECTIONS_SECTION = 'section[aria-labelledby="connections-heading"]';
 const FILES_SECTION = 'section[aria-labelledby="files-heading"]';
 const GIT_SECTION = 'section[aria-labelledby="git-heading"]';
+const MERGE_TRAIN_SECTION = 'section[aria-labelledby="merge-train-heading"]';
 /** A fictional key. It must never leave the field it is typed into. */
 const TYPED_SECRET = "example-value-typed-in-the-test";
 
@@ -460,6 +461,63 @@ async function assertOverlapContent(page, label) {
   assert.equal(await state("older engine").getByText("Changes", { exact: true }).count(), 0, `${label}: an older engine leaves the card as it is`);
 }
 
+async function assertTrainContent(page, label) {
+  const section = page.locator(MERGE_TRAIN_SECTION);
+  const state = (name) => section.getByRole("group", { name: `Command Center: ${name}`, exact: true });
+  const card = (name) => section.getByRole("group", { name, exact: true });
+  await assertShown(state("engine reply"), ["Merge train", "Atlas", "Waiting for you, position 5", "Uncertain, position 6", "Queued, position 7", "Failed, position 4", "Landed, position 3"], label);
+  await assertNamed(state("engine reply"), "button", ["Sign-in session expiry", "Search ranking", "Docs update", "Export speed", "Login timeout fix", "Remove Sign-in session expiry", "Remove Search ranking", "Remove Docs update"], label);
+  assert.equal(await state("engine reply").getByRole("button", { name: /^Remove (?:Export speed|Login timeout fix)$/ }).count(), 0, `${label}: a failed or landed entry offers no removal`);
+  const held = (name) => state(name).locator('[data-feature="merge-train-held"]');
+  assert.equal(await held("engine reply").textContent(), "Train held since Dec 9, 2025, 11:33 AM: the default branch is broken until the release fix lands", `${label}: a held train says since when and the engine's reason`);
+  assert.equal(await held("engine reply").locator("bdi").textContent(), "the default branch is broken until the release fix lands", `${label}: the engine's reason sits in its own bdi`);
+  assert.ok(await held("engine reply").evaluate((line) => line.previousElementSibling?.tagName === "H3"), `${label}: the hold heads its project's group`);
+  assert.equal(await held("held, no entries").textContent(), "Train held since Dec 9, 2026, 9:00 AM: the release is frozen until the demo ends", `${label}: a held train with no entries still shows its group`);
+  await assertShown(state("held, no entries"), ["Studio"], label);
+  assert.equal(await held("every state").count(), 0, `${label}: a train that is not held says nothing of a hold`);
+  await assertShown(
+    state("every state"),
+    [
+      "Committing, deadline 12:45 PM, position 3",
+      "Verifying, deadline 11:00 PM, position 1",
+      "Updating, deadline 12:40 PM, position 1",
+      "Pushing, deadline 12:30 PM, position 1",
+      "Merging, deadline 12:50 PM, position 1",
+      "In merge queue, deadline 8:00 AM, position 1",
+      "Queued, position 4",
+      "Removed, position 1",
+      "Removed, may have merged, position 2",
+      "2 more on the train",
+      "Retrying: the host did not answer",
+    ],
+    label,
+  );
+  await assertNamed(state("every state"), "button", ["Remove Font loading", "Remove Reduced motion", "Remove Card spacing"], label);
+  assert.equal(await state("every state").getByRole("button", { name: /^Remove (?:Palette contrast|Token rename|Icon sprite|Theme switch|Readme refresh|Avatar upload)$/ }).count(), 0, `${label}: a step that may be acting, or an ended entry, offers no removal`);
+  assert.equal(await state("every state").getByRole("group", { name: "Token rename", exact: true }).getByRole("img", { name: "working", exact: true }).count(), 1, `${label}: an updating entry wears the working mark`);
+  const prominent = state("every state").locator('[data-feature="merge-train-possible-merge"]');
+  assert.equal(await prominent.count(), 1, `${label}: only the removal that may have merged is set apart`);
+  assert.ok((await prominent.textContent()).includes("may have happened; inspect the pull request"), `${label}: in the engine's sentence`);
+  assert.ok(await state("removing").getByRole("status").filter({ hasText: "Removing" }).isVisible(), `${label}: a removal on its way says so`);
+  assert.equal(await state("removing").getByRole("button", { name: "Remove Docs update", exact: true }).count(), 0, `${label}: and cannot be sent twice`);
+  assert.ok((await state("removal refused").getByRole("alert").textContent()).includes("the owner turns Away off first"), `${label}: a refusal is shown in the engine's words`);
+  await assertShown(state("unreadable"), ["The controller returned a merge train this screen does not understand."], label);
+  await assertNamed(state("unreadable"), "button", ["Retry"], label);
+  assert.ok((await state("out of date").getByRole("alert").textContent()).startsWith("Possibly out of date: The controller returned"), `${label}: a train whose read failed keeps its rows and says it may be out of date`);
+  await assertShown(state("out of date"), ["Waiting for you, position 5", "Landed, position 3"], label);
+  assert.equal(await state("out of date").getByRole("button", { name: /^Remove/ }).count(), 0, `${label}: and offers no removal until a fresh read`);
+  for (const name of ["Waits for your approval: Sign-in session expiry", "Landing to inspect: Search ranking", "May have merged: Avatar upload", "Did not land: Export speed"]) {
+    await assertNamed(card(name), "button", ["Open quest"], label);
+  }
+  await assertNamed(card("Waits for your approval: Sign-in session expiry"), "button", ["Remove Sign-in session expiry", "Next card"], label);
+  assert.equal(await card("Did not land: Export speed").getByRole("button", { name: /^Remove/ }).count(), 0, `${label}: a failed landing offers no removal`);
+  assert.equal(await card("May have merged: Avatar upload").locator('[data-feature="merge-train-possible-merge"]').count(), 1, `${label}: the card sets the possible merge apart`);
+  assert.ok(await card("Landing card: removing").getByRole("status").filter({ hasText: "Removing" }).isVisible(), `${label}: a card removing says so`);
+  assert.ok((await card("Landing card: refused").getByRole("alert").textContent()).includes("the owner turns Away off first"), `${label}: a card shows the refusal`);
+  assert.ok((await card("Landing card: out of date").getByRole("alert").textContent()).startsWith("Possibly out of date: "), `${label}: a card from a train whose read failed says so`);
+  assert.equal(await card("Landing card: out of date").getByRole("button", { name: /^Remove/ }).count(), 0, `${label}: and offers no removal`);
+}
+
 const SERVED_TODAY = {
   "/v2/playbooks": { playbooks: [{ id: "bug-fix", title: "Bug fix", when_to_use: "", default_tier: "standard", rules: [], stages: [{ id: "fix", title: "Fix the root cause", role: "implement", connectors: [] }] }] },
   "/v2/catalog": {
@@ -552,6 +610,7 @@ try {
     await assertSettingsContent(page, theme);
     await assertToolsContent(page, theme);
     await assertOverlapContent(page, theme);
+    await assertTrainContent(page, theme);
     await assertSignInContent(page, theme);
   }
   await assertSettingsBehavior(page, consoleLines);
@@ -575,6 +634,9 @@ try {
     }
     await assertToolsContent(phone, label);
     await assertOverlapContent(phone, label);
+    assert.deepEqual(await phone.evaluate(overflowing, MERGE_TRAIN_SECTION), [], `${label}: no merge train state reaches past the edge`);
+    await assertClean(phone, MERGE_TRAIN_SECTION, label);
+    await assertTrainContent(phone, label);
     await assertSettingsContent(phone, label);
     await assertSignInContent(phone, label);
   }

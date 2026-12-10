@@ -13,7 +13,7 @@ use crate::{
     controller::{Controller, executable_path, private_dir},
     herdr::{self, Herdr, ListRequest, RunRequest, SubscribeRequest, Terminal},
     resources::{self, EnforcementMode, ResourceMonitor, ResourcePolicy, ResourceRequest},
-    state::{StateStore, now_ms},
+    state::{Clock, StateStore, SystemClock, now_ms},
     worker_ledger::WorkerLedger,
 };
 use serde::Serialize;
@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Mutex;
-use types::StoredSession;
+use types::{SavingFolders, StoredSession};
 use uuid::Uuid;
 
 pub struct SessionService {
@@ -40,6 +40,7 @@ pub struct SessionService {
     monitor: Mutex<ResourceMonitor>,
     operations: Mutex<()>,
     scheduler: Mutex<()>,
+    saving: SavingFolders,
 }
 
 impl SessionService {
@@ -49,9 +50,26 @@ impl SessionService {
         hc_session: &str,
         policy: ResourcePolicy,
     ) -> Result<Arc<Self>> {
+        Self::open_with_clock(
+            state_dir,
+            hc_path,
+            hc_session,
+            policy,
+            Arc::new(SystemClock),
+        )
+        .await
+    }
+
+    pub async fn open_with_clock(
+        state_dir: &Path,
+        hc_path: &Path,
+        hc_session: &str,
+        policy: ResourcePolicy,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Arc<Self>> {
         policy.validate()?;
         let controller = Controller::open(state_dir)?;
-        let store = StateStore::open(controller.state_dir.join("state.sqlite3"))?;
+        let store = StateStore::open_with_clock(controller.state_dir.join("state.sqlite3"), clock)?;
         let workers = WorkerLedger::open(store.clone()).await?;
         let hc_path = executable_path(
             hc_path,
@@ -75,7 +93,20 @@ impl SessionService {
             monitor: Mutex::new(ResourceMonitor::new()),
             operations: Mutex::new(()),
             scheduler: Mutex::new(()),
+            saving: SavingFolders::default(),
         }))
+    }
+
+    pub async fn mark_saving(&self, folder: &Path) -> SavingMark {
+        let _guard = self.operations.lock().await;
+        self.saving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(folder.to_path_buf());
+        SavingMark {
+            folders: self.saving.clone(),
+            folder: folder.to_path_buf(),
+        }
     }
 
     /// Validate and resolve launch paths once before a higher-level coordinator
@@ -121,6 +152,22 @@ impl SessionService {
 
     /// A durable enqueue. Scheduling is owned by tick, never by an HTTP retry.
     pub async fn start(&self, request: SessionStartRequest) -> Result<SessionRecord> {
+        self.begin(request, None).await
+    }
+
+    pub async fn start_by(
+        &self,
+        request: SessionStartRequest,
+        client: crate::decided_by::Client,
+    ) -> Result<SessionRecord> {
+        self.begin(request, Some(client)).await
+    }
+
+    async fn begin(
+        &self,
+        request: SessionStartRequest,
+        started_by: Option<crate::decided_by::Client>,
+    ) -> Result<SessionRecord> {
         let request = self.normalize_request(request)?;
         // Check required enforcement before accepting work; a missing boundary
         // cannot be silently downgraded to a monitoring-only reservation.
@@ -142,6 +189,17 @@ impl SessionService {
             }
             Err(SessionError::NotFound(_)) => {}
             Err(error) => return Err(error),
+        }
+        if self
+            .saving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|folder| request.cwd.starts_with(folder))
+        {
+            return Err(SessionError::Conflict(
+                "a file is being saved in this folder; start the session after the save".into(),
+            ));
         }
         let now = now_ms();
         let record = SessionRecord {
@@ -170,6 +228,7 @@ impl SessionService {
                 run: None,
                 record: record.clone(),
             },
+            started_by,
         )
         .await?;
         Ok(record)
