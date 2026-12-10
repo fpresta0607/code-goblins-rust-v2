@@ -13,7 +13,6 @@ import type {
   Playbook,
   ProjectRef,
   ProviderKey,
-  RegistryAgent,
   SignInMethod,
   StorageReport,
   UpdatesReport,
@@ -125,15 +124,6 @@ export const AVAILABLE_AGENTS: readonly AvailableAgent[] = [
 ];
 
 export const AGENT_OVERVIEW: AgentOverview = { agents: AGENTS.slice(0, 3), available: [...AVAILABLE_AGENTS] };
-
-export const REGISTRY: readonly RegistryAgent[] = [
-  { id: "claude-code", name: "Claude Code", version: "2.1.228", description: "" },
-  { id: "codex", name: "Codex", version: "0.148.0", description: "" },
-  { id: "gemini", name: "Gemini CLI", version: "0.9.1", description: "" },
-  { id: "lantern", name: "Lantern", version: "0.4.1", description: "" },
-  { id: "pi", name: "Pi", version: "1.4.0", description: "" },
-  { id: "quill", name: "Quill", version: "1.2.0", description: "" },
-];
 
 const DANA_ANTHROPIC: Account = {
   id: "anthropic-dana",

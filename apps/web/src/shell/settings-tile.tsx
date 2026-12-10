@@ -1,67 +1,59 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "../Icon";
-import type { Theme } from "../theme";
-import { AccountLine } from "../ui/cards/account-line";
-import { CheckOption } from "../ui/cards/check-option";
-import { RadioOption } from "../ui/cards/radio-option";
-import { ListGroup } from "../ui/list-group";
 import { failureMessage } from "../ui/loadable";
+import { AboutLinks } from "../ui/settings/about-links";
+import { GeneralSection } from "../ui/settings/general-section";
 import { NotificationsRow, type NotificationsState } from "../ui/settings/notifications-row";
 import { SettingsLive } from "../ui/settings/settings-live";
-import { StateLine } from "../ui/state-line";
+import { persistSettingsSection, type SettingsSectionId } from "../ui/settings-sections";
 import { DecisionModelSettings } from "./decision-model-settings";
+import { PhoneSettings } from "./phone-settings";
+import { PREFERENCES } from "./preferences";
 import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 
-const THEMES: readonly { theme: Theme; label: string }[] = [
-  { theme: "night", label: "Night" },
-  { theme: "light", label: "Light" },
-];
-
-/** Settings on the running engine, then what the shell itself owns: the theme, notifications, shows, What's New, Help and the way to the classic workspace. */
-export function SettingsTile({ tileId }: { tileId: string }) {
-  const { token, theme, setTheme, tiles, shows, showsClient, refresh, whatsNew } = useShell();
+/** Settings on the running engine, with what the shell itself owns put into their sections. */
+export function SettingsTile({ tileId, section }: { tileId: string; section: SettingsSectionId | null }) {
+  const { token, theme, setTheme, tiles, shows, showsClient, refresh, whatsNew, setUpCeo } = useShell();
   const [notifications, setNotifications] = useState<NotificationsState>(() => ("Notification" in window ? Notification.permission : "unsupported"));
   const [showsFailure, setShowsFailure] = useState("");
   const setQuiet = (quiet: boolean) => {
     setShowsFailure("");
     showsClient.setQuiet(quiet).then(refresh, (error: unknown) => setShowsFailure(failureMessage(error)));
   };
+  useEffect(() => {
+    if (section !== null) persistSettingsSection(section, PREFERENCES);
+  }, [section]);
+  const showSection = (next: SettingsSectionId | null) => {
+    persistSettingsSection(next, PREFERENCES);
+    tiles.open({ kind: "settings", section: next }, tileId);
+  };
+
   return (
     <TileFrame tileId={tileId} data-feature="settings" lead={<Icon name="settings" />} name="Settings">
-      <SettingsLive token={token} onOpenTerminal={(sessionId) => tiles.open({ kind: "terminal", sessionId }, tileId)} decisionModel={<DecisionModelSettings />}>
-        <ListGroup label="Theme">
-          <div role="radiogroup" aria-label="Theme" className="grid gap-1">
-            {THEMES.map((option) => (
-              <RadioOption key={option.theme} label={option.label} isChecked={theme === option.theme} onSelect={() => setTheme(option.theme)} />
-            ))}
-          </div>
-        </ListGroup>
-        <ListGroup label="Alerts" data-feature="settings-notifications">
-          <NotificationsRow state={notifications} onTurnOn={() => void Notification.requestPermission().then(setNotifications)} />
-        </ListGroup>
-        {shows && (
-          <ListGroup label="Shows">
-            <CheckOption label="Quiet shows" hint="goblin work in the CEO's chat" isChecked={shows.isQuiet} onToggle={() => setQuiet(!shows.isQuiet)} />
-            {showsFailure && <StateLine kind="error" text={showsFailure} />}
-          </ListGroup>
-        )}
-        <ListGroup label="More">
-          {whatsNew.note && (
-            <AccountLine lead={<Icon name="sparkle" className="mx-1 size-icon-lg text-muted" />} name="What's new" detail={`Goblins ${whatsNew.note.version}`} onSelect={whatsNew.open} />
-          )}
-          <AccountLine lead={<Icon name="phone" className="mx-1 size-icon-lg text-muted" />} name="Phone" detail="pairing, devices" onSelect={() => tiles.open({ kind: "phone" }, tileId)} />
-          <AccountLine lead={<Icon name="spark" className="mx-1 size-icon-lg text-muted" />} name="Help" detail="ways to start, keys" onSelect={() => tiles.open({ kind: "help" }, tileId)} />
-          <AccountLine
-            lead={<Icon name="external" className="mx-1 size-icon-lg text-muted" />}
-            name="Classic workspace"
-            detail="terminal, files, Git, connections, quests"
-            onSelect={() => {
-              window.location.hash = "#legacy";
-            }}
-          />
-        </ListGroup>
-      </SettingsLive>
+      <SettingsLive
+        token={token}
+        section={section}
+        onSectionChange={showSection}
+        onOpenTerminal={(sessionId) => tiles.open({ kind: "terminal", sessionId }, tileId)}
+        steps={{ "set-up-ceo": setUpCeo, "open-connections": () => tiles.open({ kind: "connections", connectorId: null }, tileId) }}
+        slots={{
+          general: <GeneralSection theme={theme} onThemeChange={setTheme} isQuiet={shows?.isQuiet ?? null} failure={showsFailure} onQuietChange={setQuiet} />,
+          alerts: <NotificationsRow state={notifications} onTurnOn={() => void Notification.requestPermission().then(setNotifications)} />,
+          "decision-model": <DecisionModelSettings />,
+          phone: <PhoneSettings />,
+          about: (
+            <AboutLinks
+              releaseVersion={whatsNew.note?.version ?? null}
+              onWhatsNew={whatsNew.open}
+              onHelp={() => tiles.open({ kind: "help" }, tileId)}
+              onClassicWorkspace={() => {
+                window.location.hash = "#legacy";
+              }}
+            />
+          ),
+        }}
+      />
     </TileFrame>
   );
 }

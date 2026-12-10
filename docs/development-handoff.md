@@ -1,4 +1,4 @@
-# Current handoff: December 10, 2026
+# Current handoff: December 10, 2026, evening
 
 This section is the place to start for anyone, human or agent, who picks this work up.
 The sections below it are older checkpoints and are kept for history; where they disagree with this section, this section is right.
@@ -6,56 +6,84 @@ The sections below it are older checkpoints and are kept for history; where they
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed; its tip is the commit that carries this text.
-`main` is at `ca59b55`, which is the tag `v2.0.0-1`, published on GitHub as a pre-release with signed installers.
-Pull request 65 takes the integration branch to `main` and is not merged: a screen test failed in each of its two runs, in a different job each time.
-The first run failed in `V2 release validation / linux-candidate` on `test_releasing_or_closing_lets_go_of_every_held_key_and_button` and `test_a_failed_lift_ends_the_screen_instead_of_handing_back_held_keys`.
-The second, run 48452526062, failed in `V2 source qualification / linux` on the second of those tests.
-Both tests are in `crates/goblinsd/tests/screen_routes.rs`, both failed on a wait that ran out, and both passed twice on pull request 63, so they depend on timing; find the cause and fix it, do not re-run until it passes.
+`main` is at `5a8ec4f`, the merge of pull request 65, and carries the tag `v2.0.0-2`.
+Code Goblins 2.0.0-2 is published on GitHub as a pre-release with installers for Windows, macOS and Linux; the Windows installer is signed by the company, and the release notes say who signed the Mac app.
+2.0.0-2 has not yet been installed on a clean computer or run with live agent accounts.
+The product page at goblins.siqstack.com installs 2.0.0-2 on all three systems and describes V2 with V2 screenshots, from website pull requests 93 and 94, merged and live; its caption says it is an early pre-release.
+Pull requests 51 (backup and uninstall, carrying the retention work of 58), 54 (composer and chat parity) and 62 (the grouped wake) are merged into the integration branch.
+Pull requests 55 (root issues) and 56 (scheduled asks) stay open and unreviewed, because their gates moved after 2.0.
+Pull request 64 (`wip/owner-cards`) failed its third security review and will not merge; "Decisions of December 10" says why.
 Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract.
-On December 10 the owner trimmed the contract from 68 gates to 44 with the words "trim the fat"; 3 are closed and 41 are open, since the owner reopened F05 later that day, and `scripts/production-preflight.py` expects the same 44.
+The contract has 44 gates for 2.0: C02, G02 and G05 are closed and 41 are open, and `scripts/production-preflight.py` expects the same 44.
 The 24 gates that moved after 2.0 are A03, A06, A08, B06, B07, B11, C03, C06, C09, D01, D03, D06, D08, D09, E06, E08, E12, E13, F06, H01, H02, H03, H04 and H09.
 Four gates stayed and were narrowed: A04, B02 (now Claude Code, Codex and Pi), E05 and E07.
 Code already merged for a moved gate stays in the tree and its tests still have to pass; the gate only stops blocking the release.
 The gate audit and the remaining-work list further down were written before the trim, so skip their entries for those 24 gates.
 The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
-His bar for the product: he tells the CEO what he wants, it gets built, and he is asked only when he is needed, always in the chat.
-V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in a folder named `Code Goblins kept` in his Windows user folder.
+The owner's bar for the product: tell the CEO what is wanted, it gets built, and the owner is asked only when needed, always in the chat.
+V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in a folder named `Code Goblins kept` in the owner's Windows user folder.
+
+## Decisions of December 10
+
+The owner tried 2.0.0-2 and called its first run and Settings a mess.
+The owner then said "You should literally just adopt from t3 code", and "It may need to be rebuilt into Rust, but at least the concept and designs and layouts of how things are presented and flows."
+So V2 keeps its Rust engine and React app and takes each screen's flow and layout from T3 Code, which is MIT licensed, in the Goblins look; `DESIGN.md` records the changed bullets.
+The owner also asked for the main agents first with real logos and the rest behind "More agents", for the app to find or create the projects folder and offer a folder browser instead of a typed path, and for an empty panel to be a centred goblin, one large line and one button.
+Asked "should V2 ask before running a command the way T3 does, instead of our own card that keeps failing its security review?", the owner answered "yes".
+So the run card of pull request 64 is dropped: an agent asks through its own permission request, the owner picks Allow once, Allow in this chat or Decline, and each chat has one mode, Supervised, Auto-accept edits or Full access.
+The sandbox stays on by default, and working outside it is a choice made for one chat.
+On T3's settings the owner said "there's a lot of good stuff": every setting gets one plain line, a default for all projects and an override for one, and Settings shows a setting only when the engine or the app acts on it.
+The first settings to bring over, after the new Settings page: default agent and model, the permission mode, goblins running at once and memory kept free, Enter or Ctrl+Enter to send, queue or interrupt, text size and chat width, confirmations, and the shortcuts list.
+Shown T3's pull requests page on a phone, the owner said "Pull requests and issues page is awesome", then "Use it for the git prs merge trains and issues tile" and "All grouped into git".
+So the Git tile becomes four sections under its title menu, Pull requests across all projects, Merge train, Issues and Changes, laid out after T3's page; pull request 73 records it in `DESIGN.md`.
+
+## Work in progress, not yet pushed
+
+Three workers build the owner's December 10 changes, each in its own worktree on a local branch from the integration tip:
+
+- `feat/first-run-setup`: the agents card, with the main agents first, a real logo for every agent and More agents, and the projects card, with new owner-only engine routes that find the projects folder, browse folders, create Projects and start a project; a Windows path such as `C:\dev` is accepted under WSL.
+- `feat/settings-sections`: Settings in grouped sections with a search field and one section at a time, the setting row with its line and reset, and one shared empty state for every empty panel; web only, and it already carries the logo commit of the branch above.
+- `feat/owner-step-cards`: the sign-in, renewed sign-in, elicitation, key and unreadable cards of pull request 64, without the run card; its first commit records the command decision in `DESIGN.md`.
+
+The three were started on one Claude account, stopped when it reached its weekly limit, and were restarted on the second account from their unsaved work.
+`docs/settings-rows` holds two `DESIGN.md` commits that the first two branches already carry, so it needs no pull request of its own.
+A read-only scoping of the permission modes is done, and settled three points by following T3 and the contract as written.
+Plan stays a separate read-only chat mode, as in T3, which keeps B10; a request waits as long as its turn runs instead of 300 seconds, which keeps B09; and the sandbox setting stays separate from the asking mode, with the internal `FullAccess` sandbox value renamed so Full access means only "never asks".
+C08 also needs the composer's `!` shell mode, the owner's own command run under the chat's sandbox and recorded, which is not the dropped run card.
+The modes start after `feat/owner-step-cards` merges, because they share its decision queue, attention model, Command Center, harness service, application routes, fixture controller and ACP fixture.
 
 ## What to do next, in order
 
-1. Make pull request 65 pass by fixing the cause of the failing screen tests, then merge it to `main`; the owner's standing word is that finished, reviewed and green work merges to `main` without asking.
-2. Build the second pre-release: wait for both runs on `main`, set the version to `2.0.0-2`, add the What's New entry and the README list for that build, tag `v2.0.0-2` on `main`, approve the signing steps of that run in the `release` environment, and publish it as a pre-release.
-   The version lives in eight places: `Cargo.toml`, `Cargo.lock`, `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/src-tauri/Cargo.lock`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/web/package.json`, `apps/web/package-lock.json` and `apps/web/src/ui/help/help-content.ts`.
-   A Mac app signed by a person is allowed in a pre-release until the owner says otherwise; the release notes say who signed it.
-3. Run the fix round for pull request 64 (`wip/owner-cards`), which failed its security review: the findings and the fix for each are in the block dated 22:49 UTC under "Work in flight", together with two more changes owed there, elicitation handling and resuming the asking goblin directly.
-   It needs a second security review before it merges.
-4. Review and merge the cloud pull requests whose gates stayed: 51 (backup and uninstall, H08), 62 (the grouped wake of A02; its playbook editing moved after 2.0) and 54 (composer and chat parity; check each item against the trimmed list first).
-5. Leave the cloud pull requests whose gates moved, 55 (root issues, A08) and 56 (scheduled asks, A06), unreviewed until after 2.0.
+1. When each worker reports, check its screenshots against `DESIGN.md` and the owner's notes, scan, push, open its pull request into `feat/v2-integration` and merge it when green.
+   Merge `feat/first-run-setup` first, because the settings branch carries its logo commit.
+   Then close pull request 64 with a note naming the branch that replaced it.
+2. Build the permission modes from the scoping report: three modes per chat, a request from outside the sandbox shown instead of refused, Allow once, Allow in this chat and Decline, and answers that survive a restart; this is where B09, B10 and C08 close.
+3. Build the Git tile of pull request 73 after `feat/settings-sections` merges, because that branch changes `git-tile.tsx` and `git-browser.tsx`; it can run beside the permission modes, which touch other files.
+4. Bring the first group of T3 settings into the new Settings page, each only once the engine or the app acts on it.
+5. Show the owner pictures of the new first run and Settings, then build 2.0.0-3 the way 2.0.0-2 was built; the version lives in `Cargo.toml`, `Cargo.lock`, `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/src-tauri/Cargo.lock`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/web/package.json`, `apps/web/package-lock.json` and `apps/web/src/ui/help/help-content.ts`.
+   Tell the owner exactly what becomes public, and publish only after the owner's yes.
 6. Then close the open gates in the order of the audit, skipping the 24 that moved.
 7. The stable 2.0 and the installer on the website (H12) need all 44 gates closed; before anything becomes public, tell the owner exactly what it is.
 
 ## Waiting on the owner
 
-Pull request 93 in the website repository adds the pre-release download to the product page; it is for him to approve and is not merged or deployed.
-Seven cloud task cards were offered and never started (A07, B09, C09, A01, B02, B01 and C01); C09 has since moved after 2.0.
-Three questions were asked and not answered, and are not to be asked again unless he raises them: the 35 contract rewordings, the fine or coarse grid for the light wall, and three ideas taken from another open-source control plane.
-Two V1 leftovers were kept because they are the only copies of work: the commit bundles in `Code Goblins kept` and the local `no-mistakes` checkout, which has branches on no remote; he was told and has not said to delete them.
-A fresh orchestrator session was offered and never ran; when he tried, the desktop app could not create its worktree, and the repository's own Git link was found healthy.
+Seven cloud task cards were offered and never started (A07, B09, C09, A01, B02, B01 and C01); C09 has since moved after 2.0, and B09 is now part of the permission modes.
+Three questions were asked and not answered, and are not to be asked again unless the owner raises them: the 35 contract rewordings, the fine or coarse grid for the light wall, and three ideas taken from another open-source control plane.
+Two V1 leftovers were kept because they are the only copies of work: the commit bundles in `Code Goblins kept` and the local `no-mistakes` checkout, which has branches on no remote; the owner was told and has not said to delete them.
 
 ## How to work here
 
-The weekly plan allowance was at 98 percent early on December 10 UTC and resets on December 16 at 09:00 UTC; there are no usage credits.
-Cloud sessions draw on the same allowance, send no note when they end, and cannot be listed or stopped from a local session.
+The owner has two Claude plans; the first reached its weekly limit on December 10 and resets on December 15 at 15:00 UTC, and the work continues on the second.
+When one account is out, start new workers on the other; a running worker does not move by itself.
+Cloud sessions draw on the same allowances, send no note when they end, and cannot be listed or stopped from a local session.
 Give every worker and reviewer an explicit cheaper model; one that inherits the orchestrator's model costs several times more.
 Start small workers with tight briefs instead of resuming a worker that carries a large context.
 Each engine pull request adds a store module and routes to the same files, so merge related branches as one combined train, not one at a time.
 The linux check job takes about 47 minutes on a combined train, and its limit is 60.
 Before every push run the range scan, read its count, and push in a separate command.
-The owner's machine was cleaned on December 9 and 10.
-Every Ubuntu build folder is gone, so each worker needs a fresh one.
-The second drive letter no longer exists.
-The Windows Playwright browsers and build caches were deleted and are downloaded again on first use.
-The system drive has over 500 GB free.
+Every Ubuntu build folder was removed in the cleanup of December 9 and 10, so each worker makes a fresh one.
+Ubuntu has about 11 GB of memory: one Rust build or browser suite at a time per worker, and no more than three building workers at once.
+The repository's main checkout is on an older branch with uncommitted changes that are not part of this work; leave it alone and work in the worktrees.
 
 ## Merged and verified on the integration branch
 

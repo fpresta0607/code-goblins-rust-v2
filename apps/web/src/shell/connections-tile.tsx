@@ -30,6 +30,12 @@ export function ConnectionsTile({ tileId, connectorId }: { tileId: string; conne
         connectors={connectors}
         openId={connectorId}
         failure={data.value ? data.error : ""}
+        steps={{
+          "classic-workspace": () => {
+            window.location.hash = "#legacy";
+          },
+        }}
+        onBack={tiles.backFrom(tileId)}
         onToggle={(id) => tiles.open({ kind: "connections", connectorId: id === connectorId ? null : id }, tileId)}
         onRetry={data.refresh}
         onOpenWaiting={openCommandCenter}

@@ -10,7 +10,7 @@ type UsageStateTileProps = { detail: string; usage: Loadable<UsageReport>; conte
 export function UsageStateTile({ detail, usage, contexts, openChatId }: UsageStateTileProps) {
   return (
     <StateTile isBare icon="gauge" name="Usage" detail={detail}>
-      <UsagePanel usage={usage} contexts={contexts} now={FIXTURE_NOW} openChatId={openChatId} onCompact={noop} onRetryUsage={noop} onRetryContexts={noop} />
+      <UsagePanel usage={usage} contexts={contexts} now={FIXTURE_NOW} openChatId={openChatId} steps={{ "new-quest": noop }} onCompact={noop} onRetryUsage={noop} onRetryContexts={noop} />
     </StateTile>
   );
 }

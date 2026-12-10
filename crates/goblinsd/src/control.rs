@@ -97,6 +97,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::away_api::routes())
         .merge(crate::decision_api::routes())
         .merge(crate::environment_api::routes())
+        .merge(crate::folders_api::routes())
         .merge(crate::phone_api::routes())
         .merge(crate::screens_api::routes())
         .merge(crate::sites_api::routes())

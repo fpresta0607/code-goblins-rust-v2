@@ -34,9 +34,3 @@ export function agentDetail(agent: InstalledAgent): string {
   if (agent.state === "failed" && reason) parts.push(reason);
   return parts.join(", ");
 }
-
-/** Registry agents that are not installed yet, by name. */
-export function availableAgents<Listing extends { id: string; name: string }>(registry: readonly Listing[], installed: readonly { id: string }[]): Listing[] {
-  const installedIds = new Set(installed.map((agent) => agent.id));
-  return registry.filter((listing) => !installedIds.has(listing.id)).sort((left, right) => left.name.localeCompare(right.name));
-}

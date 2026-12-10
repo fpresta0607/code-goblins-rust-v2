@@ -1,12 +1,9 @@
 import { Goblin } from "../ui/goblin";
-import { ready } from "../ui/loadable";
 import { PixelHeading } from "../ui/pixel-heading";
-import { SetupAgentsCard } from "../ui/cards/setup-agents-card";
 import { Wall } from "../ui/wall";
 import { AppWindow } from "./app-window";
-import { SETUP_AGENTS } from "./card-fixtures";
 import { FirstLaunchSidebar } from "./first-launch-sidebar";
-import { noop } from "./fixtures";
+import { SetupAgentsFixture } from "./setup-agents-fixture";
 
 export function FirstLaunchScene() {
   return (
@@ -20,7 +17,7 @@ export function FirstLaunchScene() {
             Welcome to the workshop
           </PixelHeading>
         </div>
-        <SetupAgentsCard agents={ready(SETUP_AGENTS)} onAct={noop} onContinue={noop} />
+        <SetupAgentsFixture />
       </div>
     </AppWindow>
   );
