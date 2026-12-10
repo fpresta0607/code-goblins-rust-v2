@@ -3,6 +3,7 @@ mod restore;
 pub use restore::{Restored, finish_interrupted_restore, restore};
 
 use crate::{
+    archive::{FOLDER as ARCHIVE, is_month},
     controller::{LOCK_FILE, ensure_private_dir, write_private},
     state::{self, APPLICATION_ID},
 };
@@ -106,12 +107,12 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
     let mut listed = BTreeSet::new();
     for entry in &manifest.files {
         ensure!(
-            is_plain_name(&entry.path),
+            is_plain_path(&entry.path),
             "the backup's manifest names a path outside the backup: {:?}",
             entry.path
         );
         ensure!(
-            HELD.contains(&entry.path.as_str()),
+            HELD.contains(&entry.path.as_str()) || is_archived_month(&entry.path),
             "the backup's manifest names {}, which this build does not restore",
             entry.path
         );
@@ -122,19 +123,25 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
         );
     }
     ensure!(listed.contains(DATABASE), "the backup holds no database");
-    for entry in std::fs::read_dir(&directory)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let metadata = std::fs::symlink_metadata(entry.path())?;
-        ensure!(
-            metadata.is_file() && metadata.nlink() == 1,
-            "the backup holds {name}, which is not a plain file of its own; links and folders inside a backup are refused"
-        );
-        ensure!(
-            name == MANIFEST || listed.contains(name.as_ref()),
-            "the backup holds {name}, which its manifest does not list"
-        );
+    let mut folders = vec![String::new()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(directory.join(&folder))? {
+            let entry = entry?;
+            let name = format!("{folder}{}", entry.file_name().to_string_lossy());
+            let metadata = std::fs::symlink_metadata(entry.path())?;
+            if name == ARCHIVE && metadata.is_dir() {
+                folders.push(format!("{ARCHIVE}/"));
+                continue;
+            }
+            ensure!(
+                metadata.is_file() && metadata.nlink() == 1,
+                "the backup holds {name}, which is not a plain file of its own; links and folders inside a backup are refused"
+            );
+            ensure!(
+                name == MANIFEST || listed.contains(name.as_str()),
+                "the backup holds {name}, which its manifest does not list"
+            );
+        }
     }
     for entry in &manifest.files {
         let Some((bytes, sha256)) = measure(&directory.join(&entry.path))? else {
@@ -241,6 +248,9 @@ fn new_directory(destination: &Path) -> Result<PathBuf> {
 fn fill(state_dir: &Path, directory: &Path) -> Result<Manifest> {
     let schema = copy_database(&state_dir.join(DATABASE), &directory.join(DATABASE))?;
     let mut files = vec![entry(directory, DATABASE)?];
+    for path in copy_archive(state_dir, directory)? {
+        files.push(entry(directory, &path)?);
+    }
     for name in [IDENTITY, POLICY] {
         if let Some(bytes) = read_plain(&state_dir.join(name), MAX_SMALL_FILE)? {
             write_private(&directory.join(name), &bytes)?;
@@ -264,20 +274,101 @@ fn fill(state_dir: &Path, directory: &Path) -> Result<Manifest> {
 }
 
 fn copy_database(source: &Path, destination: &Path) -> Result<BTreeMap<String, i64>> {
-    let live = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    live.busy_timeout(Duration::from_secs(5))?;
+    let live = open_live(source)?;
     ensure!(
         state::is_engine_database(&live)?,
         "{} is not a Goblins state database",
         source.display()
     );
+    let copy = copy_open(&live, destination)?;
+    let schema = state::recorded_versions(&copy)?;
+    close(copy, destination)?;
+    Ok(schema)
+}
+
+/// Copied after the database, so a quest archived in between is in both.
+fn copy_archive(state_dir: &Path, directory: &Path) -> Result<Vec<String>> {
+    let source = state_dir.join(ARCHIVE);
+    let mut copied = Vec::new();
+    match std::fs::symlink_metadata(&source) {
+        Ok(found) => ensure!(found.is_dir(), "{} is not a folder", source.display()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    for name in archive_months(&source)? {
+        let path = format!("{ARCHIVE}/{name}");
+        if copied.is_empty() {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(directory.join(ARCHIVE))?;
+        }
+        let month = source.join(&name);
+        ensure!(
+            std::fs::symlink_metadata(&month)?.is_file(),
+            "{} is not a plain file",
+            month.display()
+        );
+        let destination = directory.join(&path);
+        close(copy_open(&open_live(&month)?, &destination)?, &destination)?;
+        copied.push(path);
+    }
+    let database =
+        Connection::open_with_flags(directory.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let is_indexed: bool = database.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='archive_index_v1')",
+        [],
+        |row| row.get(0),
+    )?;
+    if is_indexed {
+        let mut statement = database.prepare("SELECT DISTINCT month FROM archive_index_v1")?;
+        for month in statement.query_map([], |row| row.get::<_, String>(0))? {
+            let month = month?;
+            ensure!(
+                copied.contains(&format!("{ARCHIVE}/{month}.sqlite3")),
+                "the archive of {month} is missing, so the backup would not hold the quests archived in it"
+            );
+        }
+    }
+    Ok(copied)
+}
+
+fn archive_months(folder: &Path) -> Result<Vec<String>> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.strip_suffix(".sqlite3").is_some_and(is_month) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn is_archived_month(path: &str) -> bool {
+    path.split_once('/').is_some_and(|(folder, name)| {
+        folder == ARCHIVE && name.strip_suffix(".sqlite3").is_some_and(is_month)
+    })
+}
+
+fn open_live(source: &Path) -> Result<Connection> {
+    let live = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    live.busy_timeout(Duration::from_secs(5))?;
+    Ok(live)
+}
+
+fn copy_open(live: &Connection, destination: &Path) -> Result<Connection> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(destination)?;
     let mut copy = Connection::open(destination)?;
-    let copied = Backup::new(&live, &mut copy)?.step(-1)?;
+    let copied = Backup::new(live, &mut copy)?.step(-1)?;
     ensure!(
         copied == StepResult::Done,
         "the state database was busy and could not be copied in one pass; run the backup again"
@@ -287,12 +378,16 @@ fn copy_database(source: &Path, destination: &Path) -> Result<BTreeMap<String, i
     let check: String = copy.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     ensure!(
         mode.eq_ignore_ascii_case("delete") && check == "ok",
-        "the copy of the state database failed its integrity check"
+        "the copy of {} failed its integrity check",
+        destination.display()
     );
-    let schema = state::recorded_versions(&copy)?;
+    Ok(copy)
+}
+
+fn close(copy: Connection, destination: &Path) -> Result<()> {
     copy.close().map_err(|(_, error)| error)?;
     File::open(destination)?.sync_all()?;
-    Ok(schema)
+    Ok(())
 }
 
 fn entry(directory: &Path, name: &str) -> Result<Entry> {
@@ -310,6 +405,7 @@ fn left_out(state_dir: &Path) -> Result<Vec<String>> {
     for entry in std::fs::read_dir(state_dir)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
         let part_of_the_copy = HELD.contains(&name.as_str())
+            || name == ARCHIVE
             || SIDECARS.contains(&name.as_str())
             || name == LOCK_FILE
             || name.starts_with(".write-");
@@ -319,6 +415,10 @@ fn left_out(state_dir: &Path) -> Result<Vec<String>> {
     }
     names.sort();
     Ok(names)
+}
+
+fn is_plain_path(path: &str) -> bool {
+    path.split('/').all(is_plain_name)
 }
 
 fn is_plain_name(name: &str) -> bool {

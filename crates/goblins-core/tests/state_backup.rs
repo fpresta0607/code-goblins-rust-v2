@@ -478,6 +478,75 @@ async fn restore_creates_a_state_directory_that_does_not_exist_yet() {
     assert_eq!(engine.inbox.cards().await.unwrap().len(), 2);
 }
 
+fn archive_month(state: &Path, month: &str) {
+    let path = state.join("archive").join(format!("{month}.sqlite3"));
+    private(&path, b"");
+    Connection::open(path)
+        .unwrap()
+        .execute_batch("CREATE TABLE unit(id TEXT); INSERT INTO unit VALUES('quest-old');")
+        .unwrap();
+}
+
+fn name_in_the_archive_index(state: &Path, month: &str) {
+    Connection::open(state.join(backup::DATABASE))
+        .unwrap()
+        .execute(
+            "INSERT INTO archive_index_v1(kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts)
+             VALUES('task','quest-old','one',0,?1,1,'digest','archived',0,0)",
+            [month],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_archived_months_are_backed_up_and_restored_with_the_database() {
+    let fixture = Fixture::new();
+    engine(&fixture.state).await.stop().await;
+    archive_month(&fixture.state, "2025-01");
+    name_in_the_archive_index(&fixture.state, "2025-01");
+    let elsewhere = fixture.root.path().join("elsewhere/state");
+
+    let written = backup::write(&fixture.state, &fixture.backup).unwrap();
+    backup::restore(&fixture.backup, &elsewhere).unwrap();
+
+    assert!(!written.left_out.contains(&"archive".to_owned()));
+    assert_eq!(mode(&fixture.backup.join("archive")), 0o700);
+    assert_eq!(mode(&fixture.backup.join("archive/2025-01.sqlite3")), 0o600);
+    assert_eq!(mode(&elsewhere.join("archive")), 0o700);
+    let kept: String = Connection::open(elsewhere.join("archive/2025-01.sqlite3"))
+        .unwrap()
+        .query_row("SELECT id FROM unit", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, "quest-old");
+}
+
+#[tokio::test]
+async fn a_backup_is_refused_where_an_archived_month_is_missing_or_is_a_link() {
+    for is_link in [false, true] {
+        let fixture = Fixture::new();
+        engine(&fixture.state).await.stop().await;
+        name_in_the_archive_index(&fixture.state, "2025-01");
+        if is_link {
+            let outside = fixture.root.path().join("outside");
+            archive_month(&outside, "2025-01");
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(fixture.state.join("archive"))
+                .unwrap();
+            std::os::unix::fs::symlink(
+                outside.join("archive/2025-01.sqlite3"),
+                fixture.state.join("archive/2025-01.sqlite3"),
+            )
+            .unwrap();
+        }
+
+        let refused = backup::write(&fixture.state, &fixture.backup);
+
+        assert!(refused.is_err(), "is_link {is_link}");
+        assert!(!fixture.backup.exists(), "is_link {is_link}");
+    }
+}
+
 #[tokio::test]
 async fn restore_is_refused_while_an_engine_holds_the_state_directory() {
     let fixture = Fixture::with_a_backup().await;

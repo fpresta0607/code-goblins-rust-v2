@@ -269,6 +269,7 @@ async fn data(stopped: &Stopped, plan: &mut Plan) -> Result<()> {
                     "secrets" | "secret-store.json" => "saved keys; a backup does not hold them",
                     "agents" => "agent programs and provider sign-ins; a backup does not hold them",
                     "chats" => "transcripts; a backup does not hold them",
+                    "archive" => "archived quests; the backup holds a copy and these stay",
                     _ => "a backup does not hold it",
                 }
                 .into(),

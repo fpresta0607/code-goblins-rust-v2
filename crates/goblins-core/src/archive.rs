@@ -78,7 +78,7 @@ pub(crate) const MONTH_SCHEMA: Schema = Schema {
             body BLOB NOT NULL,
             PRIMARY KEY(kind,id,part));"],
 };
-const FOLDER: &str = "archive";
+pub(crate) const FOLDER: &str = "archive";
 const CHUNK_BYTES: u64 = 8 * 1024 * 1024;
 const MONTH_BYTES: usize = 7;
 
@@ -155,7 +155,7 @@ pub fn month_of(at_ms: i64) -> String {
     format!("{year:04}-{month:02}")
 }
 
-fn is_month(text: &str) -> bool {
+pub(crate) fn is_month(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == MONTH_BYTES
         && bytes[4] == b'-'

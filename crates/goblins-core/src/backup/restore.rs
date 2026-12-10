@@ -1,6 +1,6 @@
 use super::{DATABASE, HELD, Manifest, SIDECARS, copy_measured, is_plain_name, verify};
 use crate::{
-    controller::{Held, LOCK_FILE, StateLock, ensure_private_dir, write_json},
+    controller::{Held, LOCK_FILE, StateLock, ensure_private_dir, private_dir, write_json},
     state,
 };
 use anyhow::{Context, Result, ensure};
@@ -159,6 +159,9 @@ fn lock(state_dir: &Path) -> Result<StateLock> {
 
 fn stage(backup: &Path, manifest: &Manifest, staging: &Path) -> Result<StateLock> {
     for entry in &manifest.files {
+        if let Some(folder) = Path::new(&entry.path).parent() {
+            private_dir(&staging.join(folder))?;
+        }
         let copied = copy_measured(&backup.join(&entry.path), &staging.join(&entry.path))?;
         ensure!(
             copied == Some((entry.bytes, entry.sha256.clone())),

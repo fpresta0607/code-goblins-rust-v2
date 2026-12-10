@@ -88,11 +88,13 @@ The merge train verifies a task on the default branch's tip it fetched last, and
 
 `goblinsd --state-dir <state> backup --to <new path>` writes a backup whether the engine is running or stopped.
 It holds a copy of the database taken through SQLite's online backup, the installation identity and the dispatch policy.
+It holds a copy of each archived month too, because an archived quest's records and turn files are in no other place.
+A month the database names and the archive folder lacks refuses the backup.
 `manifest.json` beside them records the backup format version, every module's schema version, and the size and SHA-256 of each file.
 The backup directory and its files are readable by the owner only, and a path that already exists is refused.
 
 Saved keys are not in a backup.
-The key file, the record of which key store is in use, the engine's connection record, bridge tokens, turn folders with their launch records and transcripts, agent homes with provider sign-ins, the worker identity, worktrees and Herdr's own state are all left out.
+The key file, the record of which key store is in use, the engine's connection record, bridge tokens, the turn folders of quests not yet archived with their launch records and transcripts, agent homes with provider sign-ins, the worker identity, worktrees and Herdr's own state are all left out.
 The command prints the names it left out and never prints a value from them.
 Restoring over the state directory the keys were saved in keeps them where they are; restoring anywhere else needs each key saved again.
 A backup is not encrypted, and its database holds project data and chat text, so keep it on a private disk.
