@@ -234,6 +234,7 @@ export const usageReportSchema = z.object({
       identity: z.string().min(1).optional(),
       window: z.string().min(1).optional(),
       used_ratio: z.number().min(0).optional(),
+      limit: z.object({ message: z.string().min(1), reached_at_ms: timestamp }).optional(),
       resets_at_ms: timestamp.optional(),
     }),
   ),
@@ -479,10 +480,11 @@ const awayDecisionSchema = z.object({
 });
 export type AwayDecision = z.infer<typeof awayDecisionSchema>;
 
-const AWAY_ACT_KINDS: readonly string[] = ["answered_question", "resolved_proposal", "delivery", "answered_permission", "decided_connector_call", "message_to_ceo"];
+const AWAY_ACT_KINDS: readonly string[] = ["answered_question", "resolved_proposal", "revised_proposal", "delivery", "answered_permission", "decided_connector_call", "message_to_ceo"];
 const knownAwayActSchema = z.discriminatedUnion("kind", [
   z.object({ at_ms: timestamp, kind: z.literal("answered_question"), project_id: id }),
   z.object({ at_ms: timestamp, kind: z.literal("resolved_proposal"), decision: z.enum(["approved", "declined"]) }),
+  z.object({ at_ms: timestamp, kind: z.literal("revised_proposal") }),
   z.object({ at_ms: timestamp, kind: z.literal("delivery"), operation: z.string().min(1), project_id: id }),
   z.object({ at_ms: timestamp, kind: z.literal("answered_permission"), chat_id: id, option_index: z.number().int().nonnegative().nullable().optional() }),
   z.object({ at_ms: timestamp, kind: z.literal("decided_connector_call"), project_id: id, server_id: id, approved: z.boolean() }),

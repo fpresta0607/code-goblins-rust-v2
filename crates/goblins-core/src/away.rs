@@ -338,18 +338,22 @@ fn is_owner_turn(turn_id: &str) -> bool {
     !turn_id.starts_with(WAKE_ID_PREFIX) && turn_id != CEO_STARTUP_TURN_ID
 }
 
-fn owners_message(
+pub(crate) struct OwnersMessage {
+    pub(crate) chat_id: String,
+    pub(crate) turn_id: String,
+    pub(crate) words: String,
+}
+
+pub(crate) fn owners_newest_message(
     db: &Connection,
     quoted: &str,
-    is_turning_on: bool,
-) -> Result<Switcher, AwayError> {
+    turns_seen: i64,
+    is_used: impl Fn(&str, &str) -> rusqlite::Result<bool>,
+) -> Result<OwnersMessage, AwayError> {
     let words = owner_words(quoted)?;
     let chat_id = ceo_chat(db)?.ok_or(Refusal::NotTheOwnersSwitch)?;
     let mut statement = db.prepare(
-        "SELECT t.id,json_extract(t.stored,'$.record.text'),
-            t.rowid>COALESCE((SELECT turns_seen FROM away_switch_log_v1 ORDER BY seq DESC LIMIT 1),0)
-            AND NOT EXISTS(SELECT 1 FROM away_owner_messages_v1 m WHERE m.chat_id=t.chat_id AND m.turn_id=t.id)
-         FROM harness_turns t WHERE t.chat_id=?1 ORDER BY t.rowid DESC",
+        "SELECT id,json_extract(stored,'$.record.text'),rowid FROM harness_turns WHERE chat_id=?1 ORDER BY rowid DESC",
     )?;
     let mut rows = statement.query([&chat_id])?;
     let newest = loop {
@@ -361,28 +365,55 @@ fn owners_message(
             break Some((
                 turn_id,
                 row.get::<_, Option<String>>(1)?,
-                row.get::<_, bool>(2)?,
+                row.get::<_, i64>(2)?,
             ));
         }
     };
-    let Some((turn_id, Some(text), true)) = newest else {
+    let Some((turn_id, Some(text), rowid)) = newest else {
         return Err(Refusal::OwnerWordsNotFound.into());
     };
-    if owner_words(&text).as_ref() != Ok(&words) {
+    if rowid <= turns_seen
+        || is_used(&chat_id, &turn_id)?
+        || owner_words(&text).as_ref() != Ok(&words)
+    {
         return Err(Refusal::OwnerWordsNotFound.into());
     }
+    Ok(OwnersMessage {
+        chat_id,
+        turn_id,
+        words,
+    })
+}
+
+fn owners_message(
+    db: &Connection,
+    quoted: &str,
+    is_turning_on: bool,
+) -> Result<Switcher, AwayError> {
+    let turns_seen: i64 = db.query_row(
+        "SELECT COALESCE((SELECT turns_seen FROM away_switch_log_v1 ORDER BY seq DESC LIMIT 1),0)",
+        [],
+        |row| row.get(0),
+    )?;
+    let message = owners_newest_message(db, quoted, turns_seen, |chat_id, turn_id| {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM away_owner_messages_v1 WHERE chat_id=?1 AND turn_id=?2)",
+            params![chat_id, turn_id],
+            |row| row.get(0),
+        )
+    })?;
     let mode_word = match is_turning_on {
         true => Some(
-            mode_word(&words)
+            mode_word(&message.words)
                 .ok_or(Refusal::NotAnAskForAway)?
                 .to_owned(),
         ),
         false => None,
     };
     Ok(Switcher::CeoAtOwnersMessage {
-        chat_id,
-        turn_id,
-        owner_words: words,
+        chat_id: message.chat_id,
+        turn_id: message.turn_id,
+        owner_words: message.words,
         mode_word,
     })
 }
@@ -653,7 +684,11 @@ pub(crate) fn record_landing(
     now: i64,
 ) -> Result<i64, AwayError> {
     request.validate()?;
-    let stretch = read_switch(db)?.ceo_may_decide()?.clone();
+    let switch = read_switch(db)?;
+    let stretch = match &switch {
+        Switch::TurningOff { stretch, .. } => stretch.clone(),
+        switch => switch.ceo_may_decide()?.clone(),
+    };
     Ok(record_once(
         db,
         &stretch,
@@ -760,7 +795,7 @@ fn decide_proposal(
     } else {
         ProposalDecision::Decline { note: None }
     };
-    crate::portfolio_queue::resolve_in(db, proposal_id, &decision, now)?;
+    crate::portfolio_queue::resolve_in(db, proposal_id, &decision, None, now)?;
     Ok(())
 }
 

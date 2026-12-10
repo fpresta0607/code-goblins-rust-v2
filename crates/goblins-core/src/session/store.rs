@@ -119,7 +119,11 @@ pub(super) async fn acknowledge_operation(
     }).await?)
 }
 
-pub(super) async fn insert(store: &StateStore, value: &StoredSession) -> Result<()> {
+pub(super) async fn insert(
+    store: &StateStore,
+    value: &StoredSession,
+    started_by: Option<crate::decided_by::Client>,
+) -> Result<()> {
     let value = value.clone();
     store.call(move |connection,clock| {
         let tx=connection.transaction()?;
@@ -127,6 +131,9 @@ pub(super) async fn insert(store: &StateStore, value: &StoredSession) -> Result<
             params![value.record.id,value.request_digest,value.record.priority,value.record.created_at_ms,serde_json::to_string(&value)?])?;
         tx.execute("INSERT INTO session_events(session_id,kind,payload,created_at_ms) VALUES(?1,'session.queued',?2,?3)",
             params![value.record.id,serde_json::to_string(&value.record)?,clock.now_ms()])?;
+        if let Some(client) = &started_by {
+            crate::decided_by::record_start(&tx, &value.record.id, client, clock.now_ms())?;
+        }
         tx.commit()?;
         Ok(())
     }).await?;

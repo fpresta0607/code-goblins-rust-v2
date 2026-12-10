@@ -319,6 +319,18 @@ impl RulesFile {
     }
 }
 
+impl RulesFile {
+    pub(crate) fn fixes(&self, path: &str) -> bool {
+        let work = Cell::new(MAX_RULE_MATCH_WORK);
+        self.rules.iter().any(|rule| match rule {
+            Rule::FixedFiles { files, .. } => {
+                any_covers(&self.expand(files), path, &work).unwrap_or(false)
+            }
+            _ => false,
+        })
+    }
+}
+
 fn any_covers(patterns: &[&str], path: &str, work: &Cell<u64>) -> Option<bool> {
     for pattern in patterns {
         if covers_within(pattern, path, work)? {

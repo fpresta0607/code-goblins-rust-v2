@@ -85,11 +85,15 @@ struct StoredTurn {
     #[serde(default)]
     activity: Option<ChatActivity>,
     #[serde(default)]
+    compaction: Option<ChatCompaction>,
+    #[serde(default)]
     has_shown_plan: bool,
     #[serde(default)]
     pictures_shown: usize,
     #[serde(default)]
     program: Option<PathBuf>,
+    #[serde(default)]
+    account: TurnAccount,
     #[serde(default)]
     edits_recorded: usize,
 }
@@ -357,6 +361,10 @@ impl ChatService {
 
     pub async fn create(&self, request: ChatCreateRequest) -> Result<ChatRecord> {
         self.create_inner(request, ChatRole::Goblin).await
+    }
+
+    pub(crate) fn environment(&self) -> Option<&Arc<EnvironmentService>> {
+        self.environment.get()
     }
 
     /// Atomically register a new chat and the singleton CEO binding. A failed
@@ -631,12 +639,24 @@ impl ChatService {
             self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
                 .await?;
         }
+        let account = match options.sandbox.mode {
+            SandboxMode::FullAccess => TurnAccount::NoAccount,
+            _ => {
+                self.account_for(&executable, turns.last(), resume_id.is_some())
+                    .await?
+            }
+        };
+        let installed_folder = self.installed_folder(&executable).await?;
         let containment = super::sandbox::contain(
             &self.sandbox,
             &self.projects,
             &self.sessions.state_dir,
             &chat.spec.cwd,
-            &executable,
+            super::sandbox::LaunchedProgram {
+                executable: &executable,
+                account: account.home(),
+                installed_folder: installed_folder.as_deref(),
+            },
             &options,
             self.tool_mounts().await?,
         )
@@ -644,7 +664,7 @@ impl ChatService {
         let delivered = match (chat.spec.kind, self.environment.get()) {
             (HarnessKind::Acp, Some(delivery)) => {
                 delivery
-                    .session_delivery(&executable, &chat.spec.cwd)
+                    .session_delivery(&executable, &chat.spec.cwd, !account.is_named())
                     .await?
             }
             _ => Delivery::default(),
@@ -707,9 +727,11 @@ impl ChatService {
             cancel_operation: None,
             usage: None,
             activity: None,
+            compaction: None,
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
+            account,
             edits_recorded: 0,
         };
         chat.updated_at_ms = now;
@@ -795,16 +817,25 @@ impl ChatService {
         self.ensure_quiescent(turns.iter().chain(&takeovers))
             .await?;
         let provider_session_id=turns.last().and_then(|v|v.record.provider_session_id.clone()).ok_or_else(||HarnessError::Conflict("interactive takeover requires a confirmed provider session ID from a completed structured invocation".into()))?;
+        let account = turns
+            .last()
+            .map(|turn| turn.account.clone())
+            .unwrap_or_default();
         if chat.spec.options.sandbox.mode == SandboxMode::FullAccess {
             self.live_grant(chat_id, Some(&chat.instance_id), &chat.spec.cwd)
                 .await?;
         }
+        let installed_folder = self.installed_folder(&chat.spec.executable).await?;
         let containment = super::sandbox::contain(
             &self.sandbox,
             &self.projects,
             &self.sessions.state_dir,
             &chat.spec.cwd,
-            &chat.spec.executable,
+            super::sandbox::LaunchedProgram {
+                executable: &chat.spec.executable,
+                account: account.home(),
+                installed_folder: installed_folder.as_deref(),
+            },
             &chat.spec.options,
             self.tool_mounts().await?,
         )
@@ -868,9 +899,11 @@ impl ChatService {
             cancel_operation: None,
             usage: None,
             activity: None,
+            compaction: None,
             has_shown_plan: false,
             pictures_shown: 0,
             program: Some(descriptor.executable.clone()),
+            account,
             edits_recorded: 0,
         };
         chat.updated_at_ms = now;
@@ -1098,6 +1131,7 @@ impl ChatService {
         turn_id: &str,
         request_id: &str,
         decision: super::PermissionDecision,
+        client: crate::decided_by::Client,
     ) -> Result<super::PermissionDecision> {
         self.store
             .call(|db, _| crate::away::require_readable(db))
@@ -1122,20 +1156,28 @@ impl ChatService {
         let active = turn.record.state == TurnState::Running
             && turn.cancel_operation.is_none()
             && !turn.interactive;
-        let is_new = super::permission::decision(&turn.directory, request_id)?.is_none();
-        let answered =
-            super::permission::answer(&turn.directory, turn_id, request_id, decision, active)?;
-        if is_new {
-            let act = crate::away::Act::AnsweredPermission {
-                chat_id: chat_id.to_owned(),
-                turn_id: turn_id.to_owned(),
-                request_id: request_id.to_owned(),
-                option_index: answered.option_index,
-            };
-            self.store
-                .call(move |db, clock| crate::away::record_act(db, &act, clock.now_ms()))
-                .await?;
+        if let Some(existing) =
+            super::permission::check(&turn.directory, turn_id, request_id, &decision, active)?
+        {
+            return Ok(existing);
         }
+        crate::decided_by::record_before_effect(
+            &self.store,
+            crate::decided_by::Decision::Permission,
+            &[chat_id, turn_id, request_id],
+            client,
+        )
+        .await?;
+        let answered = super::permission::write(&turn.directory, request_id, decision)?;
+        let act = crate::away::Act::AnsweredPermission {
+            chat_id: chat_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            request_id: request_id.to_owned(),
+            option_index: answered.option_index,
+        };
+        self.store
+            .call(move |db, clock| crate::away::record_act(db, &act, clock.now_ms()))
+            .await?;
         Ok(answered)
     }
 
@@ -1217,6 +1259,44 @@ impl ChatService {
         .await?)
     }
 
+    async fn installed_folder(&self, executable: &Path) -> Result<Option<PathBuf>> {
+        let Ok(agents) = self.sessions.state_dir.join("agents").canonicalize() else {
+            return Ok(None);
+        };
+        Ok(crate::agents::installed_folder(&self.store, &agents, executable).await?)
+    }
+
+    async fn account_for(
+        &self,
+        executable: &Path,
+        last: Option<&StoredTurn>,
+        resuming: bool,
+    ) -> Result<TurnAccount> {
+        let Ok(agents) = self.sessions.state_dir.join("agents").canonicalize() else {
+            return Ok(TurnAccount::NoAccount);
+        };
+        let Some(agent) = executable
+            .strip_prefix(&agents)
+            .ok()
+            .and_then(|inside| inside.components().next())
+            .and_then(|part| part.as_os_str().to_str())
+        else {
+            return Ok(TurnAccount::NoAccount);
+        };
+        if resuming {
+            return Ok(TurnAccount::Account(
+                last.map_or(crate::agents::FIRST_ACCOUNT, |turn| turn.account.home())
+                    .to_owned(),
+            ));
+        }
+        match crate::agents::account_for_new_session(&self.store, agent.to_owned()).await? {
+            crate::agents::AccountChoice::Free(account) => Ok(TurnAccount::Account(account)),
+            crate::agents::AccountChoice::EveryAccountHeld(reason) => {
+                Err(HarnessError::AccountsHeld(reason))
+            }
+        }
+    }
+
     async fn turn_rows(
         &self,
         condition: &'static str,
@@ -1261,6 +1341,7 @@ impl ChatService {
                     },
                     record: turn.record,
                     program: program.into(),
+                    account: turn.account,
                 })
             })
             .collect()
@@ -1317,6 +1398,7 @@ impl ChatService {
                 position: row.position,
                 turn_id: row.record.id,
                 executable: row.program,
+                account: row.account,
                 failure: row.record.failure,
             })
             .collect())
@@ -1474,6 +1556,16 @@ impl ChatService {
                 ));
             }
             turn.activity = Some(activity);
+        }
+        let compaction_path = turn.directory.join(super::COMPACTION_FILE);
+        if compaction_path.exists() {
+            let compaction: ChatCompaction = wrapper::read_private(&compaction_path, 4096)?;
+            if compaction.turn_id != turn.record.id {
+                return Err(HarnessError::Conflict(
+                    "compaction report belongs to another turn".into(),
+                ));
+            }
+            turn.compaction = Some(compaction);
         }
         let plan_path = turn.directory.join(super::PLAN_FILE);
         if !turn.has_shown_plan && plan_path.exists() {
@@ -1728,6 +1820,10 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         .iter()
         .rev()
         .find_map(|turn| turn.activity.clone());
+    let compaction = executions
+        .iter()
+        .rev()
+        .find_map(|turn| turn.compaction.clone());
     let turns = executions.into_iter().map(|turn| turn.record).collect();
     let takeovers = load_takeovers(store, &chat.spec.id)
         .await?
@@ -1748,6 +1844,7 @@ async fn record(store: &StateStore, chat: StoredChat) -> Result<ChatRecord> {
         model: chat.spec.model,
         usage,
         activity,
+        compaction,
         turns,
         takeovers,
         message_queue,

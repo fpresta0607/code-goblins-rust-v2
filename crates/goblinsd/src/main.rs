@@ -21,6 +21,7 @@ const MAX_CONNECTION_RECORD_BYTES: u64 = 64 * 1024;
 const NO_ENGINE: &str = "no running controller; start goblinsd serve first";
 
 mod commands;
+mod decide_command;
 mod key_client;
 mod proven_engine;
 mod worker_client;
@@ -72,10 +73,10 @@ enum Command {
         /// Built apps/web directory containing index.html.
         #[arg(long)]
         ui_dist: Option<PathBuf>,
-        /// Optional separate phone gateway; must be loopback behind an HTTPS proxy.
+        /// Phone listener address for this run, in place of the one saved in Settings; loopback behind an HTTPS proxy.
         #[arg(long, requires = "mobile_origin")]
         mobile_listen: Option<SocketAddr>,
-        /// Exact public HTTPS origin of the separate mobile gateway.
+        /// Exact HTTPS origin the phone opens, for this run, in place of the one saved in Settings.
         #[arg(long, requires = "mobile_listen")]
         mobile_origin: Option<String>,
         /// Separate worker gateway, on loopback behind a trusted HTTPS proxy.
@@ -117,6 +118,37 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         argv: Vec<String>,
     },
+    #[command(
+        about = "Ask an installed agent to read a picture a tool returns, and record whether it can"
+    )]
+    AcpQualifyPictures {
+        #[arg(long, default_value_t = 120)]
+        timeout_seconds: u64,
+        #[arg(long)]
+        allow_provider_call: bool,
+        #[arg(long, requires = "agent_version")]
+        agent: Option<String>,
+        #[arg(long, requires = "agent")]
+        agent_version: Option<String>,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        argv: Vec<String>,
+    },
+    #[command(hide = true)]
+    InternalPictureTool {
+        #[arg(long)]
+        digits_file: PathBuf,
+        #[arg(long)]
+        served_file: PathBuf,
+    },
+    #[command(about = "Serve a goblin screen inside its sandbox")]
+    Screen {
+        #[arg(long)]
+        display: u16,
+        #[arg(long)]
+        width: u16,
+        #[arg(long)]
+        height: u16,
+    },
     /// Inspect actual runtime capabilities and routing without calling a model.
     Doctor,
     /// Show which dependencies are found, whether a CEO is assigned and how many projects exist.
@@ -145,6 +177,25 @@ enum Command {
     Away {
         #[command(subcommand)]
         command: commands::AwayCommand,
+    },
+    #[command(about = "Measure the decision model against a labelled set within a money budget")]
+    Decide {
+        #[command(subcommand)]
+        command: decide_command::DecideCommand,
+    },
+    #[command(
+        about = "Import a V1 routing table and its decide block into the running engine; without --apply it is a dry run that names every V1 key not carried, the model's price and the projects it would grant"
+    )]
+    V1Import {
+        #[arg(long)]
+        from: PathBuf,
+        #[arg(long, help = "Write the routing table and the decision model settings")]
+        apply: bool,
+        #[arg(
+            long,
+            help = "Apply even a V1 model over the price ceiling or with no listed price; it still runs above a ceiling only once the owner chooses it in Settings"
+        )]
+        allow_unbounded_model: bool,
     },
     #[command(about = "Save a provider key from a terminal, without opening Home")]
     Key {
@@ -340,6 +391,56 @@ async fn main() -> Result<()> {
                     .await?,
             );
         }
+        Command::AcpQualifyPictures {
+            timeout_seconds,
+            allow_provider_call,
+            agent,
+            agent_version,
+            argv,
+        } => {
+            ensure!(
+                *allow_provider_call,
+                "qualification requires --allow-provider-call; the adapter may use a provider allowance"
+            );
+            let report =
+                goblinsd::acp_qualification::qualify_tool_pictures(argv, *timeout_seconds).await?;
+            if let (Some(agent), Some(version)) = (agent, agent_version) {
+                let state_dir = args
+                    .state_dir
+                    .as_deref()
+                    .context("recording a qualification needs --state-dir")?;
+                call(
+                    state_dir,
+                    "POST",
+                    &format!("/v2/agents/{}/tool-pictures", safe_id(agent)?),
+                    Some(json!({
+                        "version": version,
+                        "passes": report["tool_pictures"]["passes"] == true,
+                    })),
+                )
+                .await?;
+            }
+            return show(report);
+        }
+        Command::InternalPictureTool {
+            digits_file,
+            served_file,
+        } => {
+            return goblins_core::qualification_picture::serve(digits_file, served_file).await;
+        }
+        Command::Screen {
+            display,
+            width,
+            height,
+        } => {
+            if let Err(error) =
+                goblins_core::screen_connector::serve(*display, *width, *height).await
+            {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         Command::InternalHarnessRun { descriptor } => {
             let code = goblins_core::harness::run_wrapper(descriptor).await?;
             std::process::exit(code);
@@ -384,6 +485,9 @@ async fn main() -> Result<()> {
         | Command::AcpRegistry
         | Command::AcpProbe { .. }
         | Command::AcpQualify { .. }
+        | Command::AcpQualifyPictures { .. }
+        | Command::InternalPictureTool { .. }
+        | Command::Screen { .. }
         | Command::Mcp { .. } => unreachable!(),
         Command::Serve {
             listen,
@@ -433,6 +537,12 @@ async fn main() -> Result<()> {
         Command::Agent { command } => commands::agent(&state_dir, command).await?,
         Command::Question { command } => commands::question(&state_dir, command).await?,
         Command::Away { command } => commands::away(&state_dir, command).await?,
+        Command::Decide { command } => decide_command::decide(&state_dir, command).await?,
+        Command::V1Import {
+            from,
+            apply,
+            allow_unbounded_model,
+        } => decide_command::v1_import(&state_dir, &from, apply, allow_unbounded_model).await?,
         Command::Key { command } => key_client::key(&state_dir, command).await?,
         Command::Project { command } => commands::project(&state_dir, command).await?,
         Command::Catalog { command } => commands::catalog(&state_dir, command).await?,

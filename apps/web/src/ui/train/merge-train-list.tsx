@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { ListGroup } from "../list-group";
 import { StateLine } from "../state-line";
+import { TrainHold } from "./train-hold";
 import { TrainRow } from "./train-row";
 import type { RemovalState, TrainGroupView, TrainRowView } from "./train-types";
 
@@ -35,6 +36,7 @@ export function MergeTrainList({ groups, removal, onOpenQuest, onRemove, onRetry
             <StateLine kind="error" text={group.content.message} onRetry={onRetry} />
           ) : (
             <>
+              {group.content.hold && <TrainHold hold={group.content.hold} />}
               {group.content.outOfDate && <StateLine kind="error" text={group.content.outOfDate} onRetry={onRetry} />}
               {group.content.open.map(trainRow)}
               {group.content.moreOpen > 0 && <StateLine kind="note" text={`${group.content.moreOpen} more on the train`} />}

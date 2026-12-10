@@ -4,10 +4,10 @@
 //! event and, when it means the agent cannot work, reflected in its state.
 
 use super::{
-    AgentFailure, AgentService, AgentState, AgentStatus, Event, FailureCategory, Result,
-    TurnOutcome, life, safe_id,
+    AgentFailure, AgentService, AgentState, AgentStatus, Event, FIRST_ACCOUNT, FailureCategory,
+    Result, TurnOutcome, life, safe_id,
 };
-use crate::harness::FinishedTurn;
+use crate::harness::{FinishedTurn, TurnAccount};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -84,6 +84,9 @@ impl AgentService {
             data["chat_id"] = turn.position.chat_id.clone().into();
             data["turn_id"] = turn.turn_id.clone().into();
             data["finished_at_ms"] = turn.position.updated_at_ms.into();
+            if let TurnAccount::Account(account) = &turn.account {
+                data["account"] = account.clone().into();
+            }
         }
         let (agent_id, version) = (agent_id.to_owned(), version.to_owned());
         let turn = turn.map(|turn| (turn.position.chat_id.clone(), turn.turn_id.clone()));
@@ -138,7 +141,7 @@ impl AgentService {
             let Some(status) = self.load_status(&agent_id).await? else {
                 continue;
             };
-            let outcome = match &turn.failure {
+            let (outcome, probed_since) = match &turn.failure {
                 Some(failure) => {
                     let probed_since = self
                         .install_record(&agent_id, &version)
@@ -147,13 +150,25 @@ impl AgentService {
                         .is_some_and(|probed| probed > failure.at_ms);
                     self.journal_failure(&agent_id, &version, failure, Some(&turn))
                         .await?;
-                    if probed_since {
+                    (TurnOutcome::Failed(failure.clone()), probed_since)
+                }
+                None => (TurnOutcome::Completed, false),
+            };
+            let names_the_account = turn.failure.as_ref().is_some_and(life::names_the_account);
+            match &turn.account {
+                TurnAccount::NoAccount if names_the_account => continue,
+                TurnAccount::Account(account) if account != FIRST_ACCOUNT => {
+                    self.account_turn_ended(&agent_id, account, turn.failure.as_ref())
+                        .await?;
+                    if names_the_account {
                         continue;
                     }
-                    TurnOutcome::Failed(failure.clone())
                 }
-                None => TurnOutcome::Completed,
-            };
+                _ => {}
+            }
+            if probed_since {
+                continue;
+            }
             self.record_event(
                 &agent_id,
                 &status.name,
@@ -189,6 +204,9 @@ impl AgentService {
             return Ok(());
         };
         let mut failed = self.observe_turns().await.err();
+        if let Err(error) = self.release_passed_limits().await {
+            failed.get_or_insert(error);
+        }
         for status in self.statuses().await? {
             if let Err(error) = self.look_after(&status).await {
                 failed.get_or_insert(error);

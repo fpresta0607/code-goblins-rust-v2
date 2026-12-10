@@ -3,11 +3,12 @@
 use crate::{
     application::{CreateChat, TaskRequest, TerminalTicket},
     control::{ApiResult, Control},
+    phone::{ArrivedOnPhone, PhoneCaller},
 };
 use anyhow::{Context, ensure};
 use aws_lc_rs::hmac;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{
         DefaultBodyLimit, Path, Query, State, WebSocketUpgrade,
@@ -18,17 +19,18 @@ use axum::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
     bridge::AgentToolCall,
-    gates::{CommitRequest, MergeRequest, RunGate, ShipRequest},
+    decided_by::{self, Client, Decision},
+    gates::{CommitRequest, MergeRequest, RunGate, SaveFile, ShipRequest},
     harness::{QueueAction, TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
-    portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus},
-    projects::{RegisterProject, WriteContext},
+    portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
+    projects::{AddNote, NoteWriter, RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
     worker_ledger::{EnrollmentTicket, WorkerEnrollment},
 };
@@ -39,9 +41,12 @@ use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const LAUNCH_BODY_LIMIT: usize = 256;
+const MAX_DESKTOP_TICKETS: usize = 128;
+const MAX_PHONE_TICKETS: usize = 16;
 const ENGINE_PROOF_CONTEXT: &[u8] = b"goblins-engine-proof:";
 
 pub fn routes() -> Router<Control> {
@@ -67,6 +72,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agents/{id}/update", post(update_agent))
         .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
         .route("/v2/agents/{id}/sign-in-link", get(sign_in_link))
+        .route("/v2/agents/{id}/tool-pictures", post(record_tool_pictures))
         .route("/v2/tool-stores", get(tool_stores).post(add_tool_store))
         .route("/v2/tool-stores/remove", post(remove_tool_store))
         .route("/v2/acp/permissions", get(acp_permissions))
@@ -88,6 +94,10 @@ pub fn routes() -> Router<Control> {
         .route(
             "/v2/portfolio/proposals/{id}/decline",
             post(decline_portfolio_proposal),
+        )
+        .route(
+            "/v2/portfolio/proposals/{id}/revise",
+            post(revise_portfolio_proposal),
         )
         .route(
             "/v2/portfolio/plans",
@@ -117,6 +127,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/projects/{id}/task-skills", get(task_skills))
         .route("/v2/tasks/{id}", get(task))
         .route("/v2/tasks/{id}/checks", get(task_checks))
+        .route("/v2/tasks/{id}/context", get(task_context))
         .route("/v2/tasks/{id}/edits", get(task_edits))
         .route("/v2/projects/{id}/rules", get(project_rules))
         .route(
@@ -128,6 +139,11 @@ pub fn routes() -> Router<Control> {
         .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
         .route("/v2/tasks/{id}/land", post(land_task))
         .route("/v2/merge-train", get(merge_train))
+        .route("/v2/projects/{id}/merge-train/hold", post(hold_merge_train))
+        .route(
+            "/v2/projects/{id}/merge-train/release",
+            post(release_merge_train),
+        )
         .route("/v2/merge-train/{id}", get(merge_train_entry))
         .route(
             "/v2/merge-train/{id}/remove",
@@ -152,9 +168,16 @@ pub fn routes() -> Router<Control> {
             post(revoke_quick_connect_worker),
         )
         .route("/v2/projects/{id}/files", get(files))
-        .route("/v2/projects/{id}/file", get(file))
+        .route("/v2/projects/{id}/file", get(file).post(save_file))
+        .route("/v2/projects/{id}/permissions", get(project_permissions))
         .route("/v2/projects/{id}/image", get(project_image))
         .route("/v2/projects/{id}/changes", get(changes))
+        .route("/v2/projects/{id}/history", get(history))
+        .route("/v2/projects/{id}/history/{commit}", get(commit_diff))
+        .route(
+            "/v2/projects/{id}/notes",
+            get(project_notes).post(add_project_note),
+        )
         .route(
             "/v2/projects/{id}/repository-index",
             get(search_repository_index).post(refresh_repository_index),
@@ -171,6 +194,7 @@ pub fn routes() -> Router<Control> {
             "/v2/projects/{id}/context",
             get(context).post(write_context),
         )
+        .route("/v2/projects/{id}/context/{note}", delete(delete_context))
         .route(
             "/v2/projects/{id}/worktrees",
             get(worktrees).post(create_worktree),
@@ -186,6 +210,14 @@ pub fn routes() -> Router<Control> {
         .route("/v2/chats", get(chats).post(create_chat))
         .route("/v2/chats/{id}", get(chat))
         .route("/v2/chats/{id}/full-access", post(grant_full_access))
+        .route(
+            "/v2/chats/{id}/attachments/{key}",
+            get(attachment_picture)
+                .post(upload_attachment)
+                .layer(DefaultBodyLimit::max(
+                    goblins_core::attachments::MAX_FILE_BYTES,
+                )),
+        )
         .route("/v2/chats/{id}/turns", post(turn))
         .route("/v2/chats/{id}/queue", post(queue_message))
         .route("/v2/chats/{id}/queue/{message}", post(queue_action))
@@ -438,21 +470,22 @@ async fn sign_in_agent(
     Json(request): Json<SignInAgent>,
 ) -> ApiResult<Json<Value>> {
     c.app.away.owners_step("Signing an agent in").await?;
-    if request.account_id.is_some() {
-        return Err(goblins_core::agents::AgentError::Unsupported(
-            "an agent is signed in as one account in this build, so account_id is not accepted"
-                .into(),
-        )
-        .into());
-    }
     let agents = c.app.agents.clone();
+    let account = request
+        .account_id
+        .unwrap_or_else(|| goblins_core::agents::FIRST_ACCOUNT.to_owned());
     let signed = tokio::spawn(async move {
         agents
-            .sign_in(&id, &request.operation_id, request.method_id.as_deref())
+            .sign_in_account(
+                &id,
+                &account,
+                &request.operation_id,
+                request.method_id.as_deref(),
+            )
             .await
     })
     .await??;
-    Ok(Json(json!({
+    let mut reply = json!({
         "agent": signed.agent,
         "sign_in": {
             "outcome": signed.outcome,
@@ -460,7 +493,11 @@ async fn sign_in_agent(
             "session_id": signed.session_id
         },
         "methods": signed.methods
-    })))
+    });
+    if let Some(account) = signed.account {
+        reply["account"] = json!({"id": account.id, "state": account.state});
+    }
+    Ok(Json(reply))
 }
 
 async fn sign_in_link(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
@@ -476,10 +513,23 @@ async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {
 async fn decide_acp_permission(
     State(c): State<Control>,
     Path((id, turn, request)): Path<(String, String, String)>,
+    Extension(client): Extension<Client>,
     Json(decision): Json<goblins_core::harness::PermissionDecision>,
 ) -> ApiResult<Json<Value>> {
+    let decision = c
+        .app
+        .chats
+        .decide_permission(&id, &turn, &request, decision, client)
+        .await?;
+    let decided_by = decided_by::recorded(
+        &c.sessions.store,
+        Decision::Permission,
+        &[&id, &turn, &request],
+    )
+    .await?;
     Ok(Json(json!({
-        "decision":c.app.chats.decide_permission(&id,&turn,&request,decision).await?,
+        "decision":decision,
+        "decided_by":decided_by,
         "provider_execution_confirmed":false
     })))
 }
@@ -613,10 +663,23 @@ async fn portfolio_proposal(
         json!({"proposal": c.app.portfolio_queue.proposal(id).await?}),
     ))
 }
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ApproveProposal {
+    #[serde(default)]
+    revision: Option<u32>,
+}
 async fn approve_portfolio_proposal(
     State(c): State<Control>,
     Path(id): Path<String>,
+    Extension(client): Extension<Client>,
+    body: Bytes,
 ) -> ApiResult<Json<Value>> {
+    let request: ApproveProposal = if body.is_empty() {
+        ApproveProposal::default()
+    } else {
+        serde_json::from_slice(&body).context("invalid approval")?
+    };
     let proposal = c.app.portfolio_queue.proposal(id.clone()).await?;
     if proposal.status == ProposalStatus::Pending {
         validate_task_templates(&c, &proposal.spec).await?;
@@ -624,7 +687,7 @@ async fn approve_portfolio_proposal(
     Ok(Json(serde_json::to_value(
         c.app
             .portfolio_queue
-            .resolve(id, ProposalDecision::Approve)
+            .resolve(id, ProposalDecision::Approve, request.revision, client)
             .await?,
     )?))
 }
@@ -633,18 +696,35 @@ async fn approve_portfolio_proposal(
 struct DeclineProposal {
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    revision: Option<u32>,
 }
 async fn decline_portfolio_proposal(
     State(c): State<Control>,
     Path(id): Path<String>,
+    Extension(client): Extension<Client>,
     Json(r): Json<DeclineProposal>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(
         c.app
             .portfolio_queue
-            .resolve(id, ProposalDecision::Decline { note: r.note })
+            .resolve(
+                id,
+                ProposalDecision::Decline { note: r.note },
+                r.revision,
+                client,
+            )
             .await?,
     )?))
+}
+async fn revise_portfolio_proposal(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<ReviseRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"proposal": c.app.portfolio_queue.revise(&c.app.chats, id, r).await?}),
+    ))
 }
 async fn portfolio_plans(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"plans": c.app.portfolio_queue.list().await?})))
@@ -742,7 +822,7 @@ async fn revoke_worker(
 
 async fn mobile_devices(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"origin": c.app.mobile_origin.get(), "devices": c.app.mobile.list().await?}),
+        json!({"origin": c.app.phone.settings().map(|settings| settings.origin().to_owned()), "devices": c.app.mobile.list().await?}),
     ))
 }
 async fn mobile_pairing(
@@ -752,9 +832,11 @@ async fn mobile_pairing(
     c.app.away.owners_step("Pairing a phone").await?;
     let origin = c
         .app
-        .mobile_origin
-        .get()
-        .context("mobile gateway is not configured")?;
+        .phone
+        .settings()
+        .context("mobile gateway is not configured")?
+        .origin()
+        .to_owned();
     for project in &request.project_ids {
         c.app.projects.get(project).await?;
     }
@@ -769,9 +851,11 @@ async fn mobile_ceo_pairing(
     c.app.away.owners_step("Pairing a phone").await?;
     let origin = c
         .app
-        .mobile_origin
-        .get()
-        .context("mobile gateway is not configured")?;
+        .phone
+        .settings()
+        .context("mobile gateway is not configured")?
+        .origin()
+        .to_owned();
     let ceo = c.app.portfolio.ceo().await?.context("assign a CEO first")?;
     if !request.project_ids.contains(&ceo.project_id) {
         return Err(anyhow::anyhow!("include the CEO home project in the device grants").into());
@@ -906,10 +990,11 @@ async fn ask_question(
 async fn answer_question(
     State(c): State<Control>,
     Path((project, id)): Path<(String, String)>,
+    Extension(client): Extension<Client>,
     Json(answer): Json<goblins_core::questions::Answer>,
 ) -> ApiResult<Json<Value>> {
-    c.app.questions.answer(project, id, answer).await?;
-    Ok(Json(json!({"recorded":true})))
+    let decided_by = c.app.questions.answer(project, id, answer, client).await?;
+    Ok(Json(json!({"recorded":true,"decided_by":decided_by})))
 }
 
 async fn projects(State(c): State<Control>) -> ApiResult<Json<Value>> {
@@ -973,6 +1058,46 @@ async fn changes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<
         c.app.projects.changes(&id).await?,
     )?))
 }
+async fn save_file(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<SaveFile>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"file": c.app.gates.save_file(&id, r).await?})))
+}
+async fn project_permissions(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"can_edit_files": c.app.gates.can_edit_files(&id).await?}),
+    ))
+}
+async fn history(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.history(&id).await?,
+    )?))
+}
+async fn commit_diff(
+    State(c): State<Control>,
+    Path((id, commit)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.projects.commit_diff(&id, &commit).await?,
+    )?))
+}
+async fn project_notes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"notes": c.app.projects.notes(&id).await?})))
+}
+async fn add_project_note(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<AddNote>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"note": c.app.projects.add_note(&id, r).await?}),
+    ))
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RepositoryQuery {
@@ -1023,7 +1148,15 @@ async fn write_context(
     Json(r): Json<WriteContext>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"entry":c.app.projects.put_context(&id,r).await?}),
+        json!({"entry":c.app.tasks.write_note(&id,r,NoteWriter::Owner).await?}),
+    ))
+}
+async fn delete_context(
+    State(c): State<Control>,
+    Path((id, note)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"removed":c.app.projects.delete_context(&id,&note,NoteWriter::Owner).await?}),
     ))
 }
 #[derive(Deserialize)]
@@ -1165,6 +1298,53 @@ async fn grant_full_access(
 }
 async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"chat":c.app.chats.status(&id).await?})))
+}
+async fn chat_project(c: &Control, chat_id: &str) -> anyhow::Result<String> {
+    let chat = c.app.chats.status(chat_id).await?;
+    c.app
+        .projects
+        .owner_of(&chat.cwd)
+        .await?
+        .context("this chat's folder belongs to no registered project")
+}
+async fn upload_attachment(
+    State(c): State<Control>,
+    Path((id, operation)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let name = headers
+        .get("x-goblins-file-name")
+        .context("X-Goblins-File-Name names the upload")?;
+    let name = std::str::from_utf8(name.as_bytes())?;
+    let project = chat_project(&c, &id).await?;
+    Ok(Json(json!({
+        "attachment": c.app.attachments.upload(&id, &project, &operation, name, &body).await?
+    })))
+}
+async fn attachment_picture(
+    State(c): State<Control>,
+    Path((id, sha256)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let project = chat_project(&c, &id).await?;
+    let Some(picture) = c.app.attachments.picture(&id, &project, &sha256).await? else {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"this chat has no attachment with that digest"})),
+        )
+            .into_response());
+    };
+    Ok((
+        [
+            ("content-type", picture.media_type.to_owned()),
+            ("x-goblins-sha256", sha256),
+            ("x-goblins-image-width", picture.width.to_string()),
+            ("x-goblins-image-height", picture.height.to_string()),
+            ("content-disposition", "inline".to_owned()),
+        ],
+        picture.bytes,
+    )
+        .into_response())
 }
 async fn turn(
     State(c): State<Control>,
@@ -1310,7 +1490,7 @@ async fn approvals(State(c): State<Control>) -> ApiResult<Json<Value>> {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Decision {
+struct ApprovalDecision {
     project_id: String,
     server_id: String,
     approve: bool,
@@ -1318,14 +1498,24 @@ struct Decision {
 async fn decide(
     State(c): State<Control>,
     Path(id): Path<String>,
-    Json(r): Json<Decision>,
+    Extension(client): Extension<Client>,
+    Json(r): Json<ApprovalDecision>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(serde_json::to_value(
+    let mut decided = serde_json::to_value(
         c.app
             .mcp
-            .decide(&r.project_id, &r.server_id, &id, r.approve)
+            .decide(&r.project_id, &r.server_id, &id, r.approve, client)
             .await?,
-    )?))
+    )?;
+    decided["decided_by"] = serde_json::to_value(
+        decided_by::recorded(
+            &c.sessions.store,
+            Decision::Approval,
+            &[&r.project_id, &r.server_id, &id],
+        )
+        .await?,
+    )?;
+    Ok(Json(decided))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1357,6 +1547,27 @@ async fn browser(
             .await?,
     )?))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolPictures {
+    version: String,
+    passes: bool,
+}
+
+async fn record_tool_pictures(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<ToolPictures>,
+) -> ApiResult<Json<Value>> {
+    c.app
+        .computer
+        .record_tool_pictures(&id, &r.version, r.passes)
+        .await?;
+    Ok(Json(
+        json!({"agent_id": id, "version": r.version, "passes": r.passes}),
+    ))
+}
+
 async fn agent_tool(
     State(c): State<Control>,
     headers: HeaderMap,
@@ -1548,6 +1759,7 @@ struct TicketRequest {
 async fn terminal_ticket(
     State(c): State<Control>,
     Path(id): Path<String>,
+    phone: Option<Extension<PhoneCaller>>,
     Json(r): Json<TicketRequest>,
 ) -> ApiResult<Json<Value>> {
     ensure_dimensions(r.cols, r.rows)?;
@@ -1555,9 +1767,19 @@ async fn terminal_ticket(
     let _ = c.sessions.terminal_target(&id).await?;
     let observe = r.observe || !session.unresolved_operations.is_empty();
     let ticket = Uuid::new_v4().simple().to_string();
+    let is_phone = phone.is_some();
+    let budget = if is_phone {
+        MAX_PHONE_TICKETS
+    } else {
+        MAX_DESKTOP_TICKETS
+    };
     let mut tickets = c.app.tickets.lock().await;
     tickets.retain(|_, ticket| ticket.expires > Instant::now());
-    if tickets.len() >= 128 {
+    let pending = tickets
+        .values()
+        .filter(|ticket| ticket.phone.is_some() == is_phone)
+        .count();
+    if pending >= budget {
         return Err(anyhow::anyhow!("too many pending terminal attachments").into());
     }
     tickets.insert(
@@ -1568,6 +1790,7 @@ async fn terminal_ticket(
             observe,
             cols: r.cols,
             rows: r.rows,
+            phone: phone.map(|Extension(PhoneCaller(device))| device),
         },
     );
     Ok(Json(
@@ -1585,6 +1808,7 @@ fn ensure_dimensions(cols: u16, rows: u16) -> anyhow::Result<()> {
 async fn terminal_ws(
     State(c): State<Control>,
     Path(id): Path<String>,
+    arrived_on_phone: Option<Extension<ArrivedOnPhone>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
@@ -1611,6 +1835,23 @@ async fn terminal_ws(
             anyhow::anyhow!("terminal ticket expired or belongs to another session").into(),
         );
     }
+    if ticket.phone.is_some() != arrived_on_phone.is_some() {
+        return Err(anyhow::anyhow!("terminal ticket was issued to another client").into());
+    }
+    let listener_stopped = arrived_on_phone
+        .map(|Extension(ArrivedOnPhone(stopped))| stopped)
+        .unwrap_or_default();
+    let ended = match &ticket.phone {
+        Some(phone) => c.app.phone_sessions.hold(phone),
+        None => CancellationToken::new(),
+    };
+    let activity = ticket.phone.map(|phone| PhoneActivity {
+        app: c.app.clone(),
+        device_id: phone.id,
+    });
+    if ended.is_cancelled() {
+        return Err(anyhow::anyhow!("terminal ticket belongs to a revoked phone").into());
+    }
     let session = c.sessions.status(&id).await?;
     let observe = ticket.observe || !session.unresolved_operations.is_empty();
     let (herdr, identity) = c.sessions.terminal_target(&id).await?;
@@ -1620,17 +1861,44 @@ async fn terminal_ws(
         .protocols(["goblins-terminal"])
         .max_message_size(128 * 1024)
         .max_frame_size(128 * 1024)
-        .on_upgrade(move |socket| terminal_socket(socket, reader, writer)))
+        .on_upgrade(move |socket| {
+            terminal_socket(socket, reader, writer, [ended, listener_stopped], activity)
+        }))
+}
+
+struct PhoneActivity {
+    app: std::sync::Arc<crate::application::Application>,
+    device_id: String,
+}
+
+impl PhoneActivity {
+    async fn note(&self) {
+        if self.app.phone_sessions.touched(&self.device_id)
+            && let Err(error) = self.app.phone_devices.touch(self.device_id.clone()).await
+        {
+            eprintln!("phone last seen: {error}");
+        }
+    }
+}
+
+async fn noted(activity: &Option<PhoneActivity>) {
+    if let Some(activity) = activity {
+        activity.note().await;
+    }
 }
 
 async fn terminal_socket(
     socket: WebSocket,
     mut reader: terminal::TerminalReader,
     writer: terminal::TerminalWriter,
+    [ended, listener_stopped]: [CancellationToken; 2],
+    activity: Option<PhoneActivity>,
 ) {
     let (mut sink, mut source) = socket.split();
     loop {
         let next = tokio::select! {
+            _ = ended.cancelled() => None,
+            _ = listener_stopped.cancelled() => None,
             output=reader.next()=>match output {
                 Ok(Some(TerminalOutput::Data(bytes)))=>Some(Message::Binary(bytes.into())),
                 Ok(Some(TerminalOutput::Notice(notice)))=>Some(Message::Text(serde_json::to_string(&notice).unwrap_or_default().into())),
@@ -1639,13 +1907,14 @@ async fn terminal_socket(
             input=source.next()=>{
                 match input {
                     Some(Ok(Message::Text(text)))=>{
+                        noted(&activity).await;
                         let Ok(input)=serde_json::from_str::<TerminalInput>(&text) else {break};
                         let closes=matches!(input,TerminalInput::Close);
                         if writer.send(input).await.is_err()||closes {break;}
                         continue;
                     },
-                    Some(Ok(Message::Ping(data)))=>Some(Message::Pong(data)),
-                    Some(Ok(Message::Pong(_)))=>continue,
+                    Some(Ok(Message::Ping(data)))=>{noted(&activity).await; Some(Message::Pong(data))},
+                    Some(Ok(Message::Pong(_)))=>{noted(&activity).await; continue},
                     _=>None,
                 }
             }
@@ -1673,6 +1942,11 @@ async fn task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Jso
 }
 async fn task_checks(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(c.app.tasks.checks(&id).await?)?))
+}
+async fn task_context(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(
+        c.app.tasks.context_packs(&id).await?,
+    )?))
 }
 async fn task_edits(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     c.app.tasks.get(&id).await?;
@@ -1760,6 +2034,27 @@ async fn merge_train(
     Ok(Json(serde_json::to_value(
         c.app.tasks.train(&q.project).await?,
     )?))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoldRequest {
+    reason: String,
+}
+async fn hold_merge_train(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<HoldRequest>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"hold": c.app.tasks.hold_train(&id, &request.reason).await?}),
+    ))
+}
+async fn release_merge_train(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.app.tasks.release_train(&id).await?;
+    Ok(Json(json!({"hold": null})))
 }
 async fn merge_train_entry(
     State(c): State<Control>,

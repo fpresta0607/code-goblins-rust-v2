@@ -28,7 +28,7 @@ import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
 import { PREFERENCES } from "./preferences";
-import { IDEA_TARGETS, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
+import { IDEA_TARGETS, isTourShown, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
 import { useShellData, type ShellData } from "./use-shell-data";
 import { useCopyOnSelect } from "./use-copy-on-select";
 import { useDictation } from "./use-dictation";
@@ -79,7 +79,6 @@ export function ShellApp() {
   const copied = useCopyOnSelect();
   const isPhone = usePhone();
   const away = useAway(token);
-  const whatsNew = useWhatsNew();
   const [tour, setTour] = useState<TourState>(() => readTour(PREFERENCES));
   const [theme, setThemeState] = useState<Theme>(() => {
     const stored = readTheme(localStorage);
@@ -149,6 +148,9 @@ export function ShellApp() {
   );
   const crew = useMemo(() => buildCrew(crewSources), [crewSources]);
   const ceoChat = chats.find((chat) => chat.id === ceo?.chat_id);
+  const isWhatsNewHeld =
+    !data.isLoaded || decisions.isLoading || decisions.error !== "" || queue.length > 0 || away.mode !== "ask" || away.report !== null || !isCeoRunning(ceo, ceoChat) || isTourShown(tour);
+  const whatsNew = useWhatsNew(isWhatsNewHeld);
   const moveTour = (event: TourEvent) => setTour((current) => nextTourState(current, event));
   const firstRun = useFirstRun({
     token,

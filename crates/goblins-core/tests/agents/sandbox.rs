@@ -751,3 +751,47 @@ async fn the_engines_git_runs_no_diff_driver_that_an_agent_names_in_gitattribute
     assert!(!textconv.exists());
     assert!(!external.exists());
 }
+
+#[tokio::test]
+async fn a_program_in_an_agents_home_or_link_folder_is_never_run_contained() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    let agent = fixture.folder("fixture-agent", "1.0.0");
+    let agent = agent.parent().unwrap();
+
+    for (chat, folder) in [
+        ("chat-home", agent.join("home/default")),
+        ("chat-links", agent.join("links/default")),
+        ("chat-elsewhere", agent.join("9.9.9")),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("planted");
+        fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let request: ChatCreateRequest = serde_json::from_value(json!({
+            "id": chat, "kind": "acp", "executable": program, "cwd": fixture.project(),
+            "options": {"timeout_seconds": 10}
+        }))
+        .unwrap();
+        fixture.chats.create(request).await.unwrap();
+
+        let refused = fixture
+            .chats
+            .turn(
+                chat,
+                TurnRequest {
+                    id: "turn-1".into(),
+                    text: "Work".into(),
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(
+                refused,
+                Err(goblins_core::harness::HarnessError::Invalid(_))
+            ),
+            "{chat}: {refused:?}"
+        );
+        assert!(fixture.chats.status(chat).await.unwrap().turns.is_empty());
+    }
+}
