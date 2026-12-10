@@ -104,27 +104,66 @@ export function roomFor(rows: readonly DraftAttachment[], count: number): number
   return Math.max(0, Math.min(count, MAX_ATTACHMENTS - rows.length));
 }
 
-type TakenItem = { kind: string; getAsFile: () => File | null; webkitGetAsEntry: () => { isDirectory: boolean } | null };
+export type FolderEntry = Pick<FileSystemEntry, "isFile" | "isDirectory" | "name" | "fullPath"> & {
+  createReader?: () => { readEntries: (found: (entries: FolderEntry[]) => void, failed: (error: unknown) => void) => void };
+  file?: (found: (file: File) => void, failed: (error: unknown) => void) => void;
+};
+type TakenItem = { kind: string; getAsFile: () => File | null; webkitGetAsEntry: () => FolderEntry | null };
+export type NamedFile = { file: File; name: string };
+export type FolderRead = { files: NamedFile[]; refusal: string | null };
 
-export function takenFiles(items: ArrayLike<TakenItem>): { files: File[]; hasFolder: boolean } {
+export function takenFiles(items: ArrayLike<TakenItem>): { files: File[]; folders: FolderEntry[] } {
   const files: File[] = [];
-  let hasFolder = false;
+  const folders: FolderEntry[] = [];
   for (const item of Array.from(items)) {
     if (item.kind !== "file") continue;
-    if (item.webkitGetAsEntry()?.isDirectory) {
-      hasFolder = true;
+    const entry = item.webkitGetAsEntry();
+    if (entry?.isDirectory) {
+      folders.push(entry);
       continue;
     }
     const file = item.getAsFile();
     if (file) files.push(file);
   }
-  return { files, hasFolder };
+  return { files, folders };
 }
 
-export function takable<Item extends { size: number }>(files: readonly Item[], hasFolder: boolean): { files: Item[]; notice: AttachmentNotice | null } {
+const isPlainPart = (part: string) => part !== "" && part !== "." && part !== ".." && !part.includes("\\");
+
+/** A dropped folder's files, each named by its path from the folder. The walk
+ * stops once the folder holds more than `room` files, and a folder that names
+ * anything outside itself, or holds anything that is not a plain file or
+ * folder, is refused whole. */
+export async function folderFiles(folder: FolderEntry, room: number): Promise<FolderRead> {
+  const refused = (refusal: string): FolderRead => ({ files: [], refusal });
+  const files: NamedFile[] = [];
+  const folders = [folder];
+  for (let index = 0; index < folders.length; index++) {
+    const reader = folders[index].createReader?.();
+    if (!reader) return refused("the folder could not be read");
+    for (;;) {
+      const batch = await new Promise<FolderEntry[]>((found, failed) => reader.readEntries(found, failed));
+      if (batch.length === 0) break;
+      for (const entry of batch) {
+        const inside = entry.fullPath.startsWith(`${folder.fullPath}/`) ? entry.fullPath.slice(folder.fullPath.length + 1) : "";
+        if (!inside.split("/").every(isPlainPart)) return refused("a folder's files must stay inside it");
+        if (entry.isDirectory) folders.push(entry);
+        else if (entry.isFile && entry.file) {
+          if (files.length === room) return refused(`only ${room} more files fit, and the folder holds more`);
+          const read = entry.file;
+          const file = await new Promise<File>((found, failed) => read(found, failed));
+          if (file.size > MAX_FILE_BYTES) return refused("a file is at most 20 MiB");
+          files.push({ file, name: `${folder.name}/${inside}` });
+        } else return refused("the folder holds a link or something else that is not a file");
+      }
+    }
+  }
+  return files.length === 0 ? refused("the folder holds no files") : { files, refusal: null };
+}
+
+export function takable<Item extends { size: number }>(files: readonly Item[]): { files: Item[]; notice: AttachmentNotice | null } {
   const small = files.filter((file) => file.size <= MAX_FILE_BYTES);
-  const refused = hasFolder ? "attach a folder's files, not the folder" : small.length < files.length ? "a file is at most 20 MiB" : null;
-  return { files: small, notice: refused ? { text: `Not added: ${refused}`, tone: "danger" } : null };
+  return { files: small, notice: small.length < files.length ? { text: "Not added: a file is at most 20 MiB", tone: "danger" } : null };
 }
 
 export function isLongPaste(text: string): boolean {

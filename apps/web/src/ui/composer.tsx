@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
-import { pasteAction, takenFiles, type AttachmentNotice, type DraftAttachment } from "../chat-attachments";
+import { pasteAction, takenFiles, type AttachmentNotice, type DraftAttachment, type FolderEntry } from "../chat-attachments";
 import type { DraftSource } from "../chat-drafts";
 import type { DictationPhase } from "../dictation";
 import { COMMAND_MARK } from "../shell-command";
@@ -25,7 +25,7 @@ export type ComposerAttachments = {
   rows: readonly DraftAttachment[];
   notice: AttachmentNotice | null;
   canAdd: boolean;
-  onAdd: (files: readonly File[], hasFolder?: boolean) => void;
+  onAdd: (files: readonly File[], folders?: readonly FolderEntry[]) => void;
   onPasteText: (text: string) => void;
   onRemove: (key: string) => void;
 };
@@ -53,6 +53,8 @@ type ComposerProps = {
   onDraftChange: (draft: string, source?: DraftSource) => void;
   onModeSwitch?: () => void;
   attachments?: ComposerAttachments;
+  /** What the composer says about messages that wait in the queue. */
+  queueNote?: string | null;
   onDictate?: () => void;
   dictationPhase?: DictationPhase;
   onSend: () => void;
@@ -104,6 +106,7 @@ export function Composer({
   onDraftChange,
   onModeSwitch,
   attachments,
+  queueNote,
   onDictate,
   dictationPhase = "idle",
   onSend,
@@ -244,7 +247,7 @@ export function Composer({
         if (action === "leave" || (isCommand && action === "keep-as-file")) return;
         event.preventDefault();
         const pasted = takenFiles(clip.items);
-        if (action === "attach") attachments.onAdd(pasted.files, pasted.hasFolder);
+        if (action === "attach") attachments.onAdd(pasted.files, pasted.folders);
         else attachments.onPasteText(text);
       }}
       className={joinClasses(
@@ -268,7 +271,7 @@ export function Composer({
       event.preventDefault();
       setIsDropTarget(false);
       const dropped = takenFiles(event.dataTransfer.items);
-      attachments?.onAdd(dropped.files, dropped.hasFolder);
+      attachments?.onAdd(dropped.files, dropped.folders);
     },
   };
   const attachButton = (isLarge: boolean) => <IconButton isLarge={isLarge} isStrong icon="attach" label="Attach" disabled={!attachments?.canAdd} onClick={() => pickerRef.current?.click()} />;
@@ -287,6 +290,11 @@ export function Composer({
       <AttachmentList rows={attachments.rows} notice={attachments.notice} onRemove={attachments.onRemove} />
       {isDropTarget && <span aria-hidden="true" className="tile-drop pointer-events-none absolute inset-0 rounded-surface" />}
     </>
+  );
+  const note = queueNote && (
+    <p role="status" className="px-1 text-sm wrap-anywhere text-muted">
+      {queueNote}
+    </p>
   );
   const menuPanel = menu && (
     <div className="absolute inset-x-0 bottom-full z-10 mb-2">
@@ -312,6 +320,7 @@ export function Composer({
       <div data-mode={mode} {...dropHandlers} className={joinClasses("relative grid gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}>
         {menuPanel}
         {attached}
+        {note}
         <div className="flex min-w-0 items-center gap-1">
           {attachButton(false)}
           {field}
@@ -340,6 +349,7 @@ export function Composer({
     >
       {menuPanel}
       {attached}
+      {note}
       {field}
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-2">

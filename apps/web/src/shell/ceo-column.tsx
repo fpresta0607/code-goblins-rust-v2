@@ -75,6 +75,9 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
                 key={message.id}
                 message={message}
                 isBusy={session.isBusy}
+                edit={session.editOf(message)}
+                onEdit={(text) => session.editQueued(message, text)}
+                onSave={() => session.saveEdit(message)}
                 onSendNext={() => session.actOnQueued(message, "send_next")}
                 onCancel={() => session.actOnQueued(message, "cancel")}
               />
@@ -102,6 +105,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
           onDraftChange={session.setDraft}
           onModeSwitch={away.switchMode}
           attachments={session.attached}
+          queueNote={session.queueLine}
           onSend={session.send}
           onSendNow={session.canSendNow ? session.sendNow : undefined}
           onStop={session.canStop ? session.stop : undefined}

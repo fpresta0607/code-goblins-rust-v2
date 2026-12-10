@@ -88,12 +88,19 @@ const pipField = pipTile.getByRole("textbox", { name: "Message Builder", exact: 
 const files = page.getByRole("listbox", { name: "Files", exact: true });
 
 const setTheme = (theme) => page.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
-const review = async (name) => {
+const settle = () =>
+  page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
+    await Promise.all(document.getAnimations().filter((animation) => animation instanceof CSSTransition).map((animation) => animation.finished.catch(() => {})));
+  });
+const review = async (name, again = async () => {}) => {
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
     for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
       await page.setViewportSize(viewport);
       await expect(crew).toHaveCount(label === "phone" ? 0 : 1);
+      await again(label);
       await page.evaluate(async () => {
         await document.fonts.ready;
         await Promise.all(Array.from(document.images, (image) => image.decode().catch(() => {})));
@@ -111,6 +118,30 @@ const review = async (name) => {
   await setTheme("night");
   await page.setViewportSize(DESKTOP);
   await expect(crew).toHaveCount(1);
+};
+
+// The goblin's own pane on a phone, in both themes, checked against the design rules.
+const reviewPhonePane = async (name, again = async () => {}) => {
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme);
+    await page.setViewportSize(PHONE);
+    await expect(crew).toHaveCount(0);
+    const banner = page.getByRole("banner");
+    await banner.waitFor();
+    if (!(await banner.textContent()).includes("Login tests")) await page.getByRole("button", { name: /^Login tests,/ }).click();
+    await expect(banner).toContainText("Login tests");
+    await again("pane");
+    await page.mouse.move(0, 0);
+    await settle();
+    const found = await page.evaluate(inspectUi);
+    for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${name} ${theme} phone pane: ${rule}`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} ${theme} phone pane: no sideways scroll`);
+    if (output) await page.screenshot({ path: path.join(output, `${name}-${theme}-phone-pane.png`) });
+  }
+  await setTheme("night");
+  await page.setViewportSize(DESKTOP);
+  await expect(crew).toHaveCount(1);
+  await pipTile.waitFor();
 };
 
 try {
@@ -206,8 +237,10 @@ try {
   await pipTile.getByText("Taken into the turn", { exact: true }).waitFor();
   await pipField.fill("And the refresh race");
   await sendNow.waitFor();
+  await expect(pipTile.getByText(/takes no message|not taking a message/), "an agent that takes a message now is not said to refuse one").toHaveCount(0);
   await page.mouse.move(0, 0);
   await review("send-now");
+  await reviewPhonePane("send-now");
   await pipField.press("Enter");
   await pipTile.getByRole("button", { name: /^Queued/ }).waitFor();
   assert.deepEqual(posts("/chats/pip-chat/queue").map((request) => request.body.text), ["And the refresh race"], "Enter still queues");
@@ -219,6 +252,86 @@ try {
   await expect(pipField).toHaveValue("");
   assert.equal(posts("/chats/pip-chat/queue").length, 2);
   assert.equal(posts("/steer").length, 1, "without live steering the key sends through the queue");
+
+  const line = (tile, text) => tile.getByText(text, { exact: true });
+  await line(pipTile, "2 messages queued: the agent is not taking a message right now").waitFor();
+  const steering = pipChat.live_steering;
+  delete pipChat.live_steering;
+  await line(pipTile, "2 messages queued: this agent takes no message during a turn").waitFor();
+  await pipField.fill("Check the logout path too");
+  await expect(sendNow, "an agent that advertises no input during a turn is never offered send now").toHaveCount(0);
+  await expect(pipTile.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+  await page.mouse.move(0, 0);
+  await review("send-now-not-offered");
+  await reviewPhonePane("send-now-not-offered");
+  await pipField.fill("");
+  pipChat.live_steering = steering;
+
+  const [raceMessage, stopMessage] = pipChat.message_queue;
+  const queuedRow = (tile, text) => tile.getByRole("button", { name: new RegExp(`^Queued\\s*${text}`) });
+  const editor = (tile) => tile.getByRole("textbox", { name: "Queued message", exact: true });
+  await queuedRow(pipTile, "And the refresh race").click();
+  await pipTile.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(editor(pipTile)).toHaveValue("And the refresh race");
+  await editor(pipTile).fill("And the refresh race, after a reload");
+  await page.mouse.move(0, 0);
+  await review("queued-edit");
+  await reviewPhonePane("queued-edit");
+  await page.reload();
+  await expect(editor(pipTile), "an open edit survives a reload").toHaveValue("And the refresh race, after a reload");
+  await pipTile.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor(pipTile)).toHaveCount(0);
+  assert.deepEqual(posts(`/chats/pip-chat/queue/${raceMessage.id}`).map((request) => request.body), [{ action: "edit", expected_revision: 1, text: "And the refresh race, after a reload" }]);
+  await queuedRow(pipTile, "And the refresh race, after a reload").waitFor();
+  await expect(pipTile.getByRole("button", { name: "Edit", exact: true }), "a saved edit closes its row").toHaveCount(0);
+
+  const other = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
+  other.on("pageerror", (error) => errors.push(`other: ${error.message}`));
+  other.on("console", (message) => {
+    if (message.type() === "error" && !isUnservedRoute(message.location().url) && !fixture.failedOnPurpose.has(message.location().url)) errors.push(`other: ${message.text()}`);
+  });
+  await fixture.install(other);
+  await other.goto(origin);
+  await other.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Login tests/ }).click();
+  const otherTile = other.getByRole("region", { name: "Login tests", exact: true });
+  const enqueued = () => posts("/chats/pip-chat/queue").length;
+  const enqueuedBeforeConflict = enqueued();
+  await queuedRow(pipTile, "Then stop").click();
+  await pipTile.getByRole("button", { name: "Edit", exact: true }).click();
+  await editor(pipTile).fill("Then stop, from the desk");
+  await queuedRow(otherTile, "Then stop").click();
+  await otherTile.getByRole("button", { name: "Edit", exact: true }).click();
+  await editor(otherTile).fill("Then stop, from the other screen");
+  await otherTile.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => stopMessage.text).toBe("Then stop, from the other screen");
+  await queuedRow(pipTile, "Then stop, from the other screen").waitFor();
+  await expect(editor(pipTile), "a change on another screen leaves an open edit alone").toHaveValue("Then stop, from the desk");
+  await pipTile.getByRole("button", { name: "Save", exact: true }).click();
+  await line(pipTile, "Not saved because the message changed on another screen; your words are in the field below").waitFor();
+  await expect(pipField).toHaveValue("Then stop, from the desk");
+  assert.equal(stopMessage.text, "Then stop, from the other screen", "the other screen's words stand");
+  assert.equal(stopMessage.revision, 2);
+  assert.equal(enqueued(), enqueuedBeforeConflict, "a conflict sends nothing by itself");
+  await page.mouse.move(0, 0);
+  await review("queued-conflict");
+  await reviewPhonePane("queued-conflict");
+  await page.reload();
+  await expect(pipField, "the kept words survive a reload").toHaveValue("Then stop, from the desk");
+  await pipField.fill("");
+  await queuedRow(pipTile, "Then stop, from the other screen").click();
+  await pipTile.getByRole("button", { name: "Edit", exact: true }).click();
+  await editor(pipTile).fill("Stop once the suite is green");
+  await otherTile.getByRole("button", { name: "Cancel", exact: true }).click();
+  await line(pipTile, "The message left the queue on another screen; your edit is in the field below").waitFor();
+  await expect(pipField).toHaveValue("Stop once the suite is green");
+  await expect(editor(pipTile)).toHaveCount(0);
+  assert.equal(enqueued(), enqueuedBeforeConflict, "an edit whose message left the queue sends nothing by itself");
+  await line(pipTile, "1 message queued: the agent is not taking a message right now").waitFor();
+  await other.close();
+  await pipField.fill("");
+  await page.mouse.move(0, 0);
+  await review("queued-line");
+  await reviewPhonePane("queued-line");
 
   fileReads.length = 0;
   await pipField.fill("Look at @ma");
@@ -438,17 +551,55 @@ try {
   });
   await pipField.dispatchEvent("drop", { dataTransfer: tooLarge });
   await pipTile.getByRole("alert").getByText("Not added: a file is at most 20 MiB", { exact: true }).waitFor();
-  await pipField.evaluate((field) => {
-    const data = new DataTransfer();
-    data.items.add(new File([], "src"));
-    const entry = DataTransferItem.prototype.webkitGetAsEntry;
-    DataTransferItem.prototype.webkitGetAsEntry = () => ({ isDirectory: true });
-    field.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
-    DataTransferItem.prototype.webkitGetAsEntry = entry;
-  });
-  await pipTile.getByRole("alert").getByText("Not added: attach a folder's files, not the folder", { exact: true }).waitFor();
+  const dropFolder = (tree, moved = {}) =>
+    pipField.evaluate(
+      (field, { tree, moved }) => {
+        const entryOf = (fullPath, content) => {
+          const name = fullPath.split("/").at(-1);
+          const path = moved[fullPath] ?? fullPath;
+          if (content === null) return { isFile: false, isDirectory: false, name, fullPath: path };
+          if (typeof content === "string") return { isFile: true, isDirectory: false, name, fullPath: path, file: (found) => found(new File([content], name)) };
+          const children = Object.entries(content).map(([child, inner]) => entryOf(`${fullPath}/${child}`, inner));
+          return {
+            isFile: false,
+            isDirectory: true,
+            name,
+            fullPath: path,
+            createReader: () => {
+              let isRead = false;
+              return { readEntries: (found) => found(isRead ? [] : ((isRead = true), children)) };
+            },
+          };
+        };
+        const data = new DataTransfer();
+        data.items.add(new File([], "src"));
+        const entry = DataTransferItem.prototype.webkitGetAsEntry;
+        DataTransferItem.prototype.webkitGetAsEntry = () => entryOf("/src", tree);
+        field.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+        DataTransferItem.prototype.webkitGetAsEntry = entry;
+      },
+      { tree, moved },
+    );
+  await dropFolder({ "a.rs": "a", "b.rs": "b", "c.rs": "c", "d.rs": "d", "e.rs": "e" });
+  await pipTile.getByRole("alert").getByText("Not added: only 4 more files fit, and the folder holds more", { exact: true }).waitFor();
+  await dropFolder({ "main.rs": "fn main() {}" }, { "/src/main.rs": "/src/../outside.txt" });
+  await pipTile.getByRole("alert").getByText("Not added: a folder's files must stay inside it", { exact: true }).waitFor();
+  await dropFolder({ "main.rs": "fn main() {}", current: null });
+  await pipTile.getByRole("alert").getByText("Not added: the folder holds a link or something else that is not a file", { exact: true }).waitFor();
   await expect(attached).toHaveCount(4);
   assert.equal(fixture.attachmentUploads.length, uploadsBeforeRefusals, "a refused file or folder is never uploaded");
+  await dropFolder({ "main.rs": "fn main() {}", lib: { "login.rs": "pub fn login() {}" } });
+  await expect(attached).toHaveCount(6);
+  await expect(attached.nth(4)).toHaveText(/^src\/main\.rs\s*12 B$/);
+  await expect(attached.nth(5)).toHaveText(/^src\/lib\/login\.rs\s*17 B$/);
+  await expect(pipTile.getByRole("alert")).toHaveCount(0);
+  assert.deepEqual(fixture.attachmentUploads.slice(-2).map((upload) => [upload.name, upload.text, upload.chat]), [["src/main.rs", "fn main() {}", "pip-chat"], ["src/lib/login.rs", "pub fn login() {}", "pip-chat"]], "a folder arrives as its files, each named by its path inside it");
+  await page.mouse.move(0, 0);
+  await review("folder-dropped");
+  await reviewPhonePane("folder-dropped");
+  await pipTile.getByRole("button", { name: "Remove src/main.rs", exact: true }).click();
+  await pipTile.getByRole("button", { name: "Remove src/lib/login.rs", exact: true }).click();
+  await expect(attached).toHaveCount(4);
   pipChat.live_steering.available = true;
   await pipField.fill("Read these before the next run");
   await expect(pipTile.getByRole("button", { name: "Send", exact: true }), "a message with files takes the queue, which carries them").toBeEnabled();
@@ -492,6 +643,24 @@ try {
   for (let index = 1; index <= MAX_ATTACHMENTS; index++) await pipTile.getByRole("button", { name: `Remove page-${index}.txt`, exact: true }).click();
   await expect(attached).toHaveCount(0);
   assert.deepEqual(await storedAttachments(), []);
+
+  fixture.chatsTakingNoPictures.add("pip-chat");
+  await choose([{ name: "screen.png", mimeType: "image/png", buffer: Buffer.from([...PICTURE, 2]) }]);
+  await pipTile.getByText("Not added: this agent does not take pictures", { exact: true }).waitFor();
+  await expect(attached).toHaveCount(0);
+  const refusePicture = async (label) => {
+    if (label === "phone") return;
+    const pane = label === "pane" ? page : pipTile;
+    const choosing = page.waitForEvent("filechooser");
+    await pane.getByRole("button", { name: "Attach", exact: true }).click();
+    await (await choosing).setFiles([{ name: "screen.png", mimeType: "image/png", buffer: Buffer.from([...PICTURE, 2]) }]);
+    await pane.getByText("Not added: this agent does not take pictures", { exact: true }).waitFor();
+    await page.mouse.move(0, 0);
+  };
+  await page.mouse.move(0, 0);
+  await review("picture-refused", refusePicture);
+  await reviewPhonePane("picture-refused", refusePicture);
+  fixture.chatsTakingNoPictures.delete("pip-chat");
 
   fixture.attachmentRefusal = "the file is larger than 20 MiB";
   await choose([{ name: "video.mov", mimeType: "video/quicktime", buffer: Buffer.from([0, 1, 2]) }]);
@@ -570,7 +739,7 @@ try {
   assert.equal(posts("/chats/ceo-chat/queue").at(-1).body.text, "Ask @Pip to rerun the suite", "a goblin mention reaches the CEO as the goblin's name in the text");
 
   assert.deepEqual(errors, []);
-  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, the interrupt key, a command run in a terminal, files attached by the picker, a paste and a drop, a long paste kept as a file, send now through live steering, and file and goblin mentions, in both themes at desktop and phone width.");
+  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, the interrupt key, a command run in a terminal, files attached by the picker, a paste and a drop, a long paste kept as a file, a folder dropped as its files, a picture refused for an agent that takes none, send now through live steering and the line that says when a message queues instead, a queued message edited and an edit that met another screen's change kept in the field without sending, and file and goblin mentions, in both themes at desktop and phone width.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

@@ -37,6 +37,17 @@ export function sendNowTarget(chat: Chat | undefined): string | null {
   return turn?.state === "running" && steering?.available && steering.turn_id === turn.id ? turn.id : null;
 }
 
+/** What the composer says about messages that wait: how many are queued, and,
+ * while a turn is under way, that the agent takes no message during it. */
+export function queueLine(chat: Chat | undefined): string | null {
+  const count = pendingMessages(chat).length;
+  const queued = count === 0 ? null : count === 1 ? "1 message queued" : `${count} messages queued`;
+  const turn = findActiveTurn(chat);
+  if (!turn || turn.state === "uncertain" || sendNowTarget(chat) !== null) return queued;
+  const reason = chat?.live_steering?.turn_id === turn.id ? "the agent is not taking a message right now" : "this agent takes no message during a turn";
+  return `${queued ?? "A message waits for this turn to end"}: ${reason}`;
+}
+
 const STEER_STATES_BY_URGENCY: readonly SteeringOperation["state"][] = ["uncertain", "rejected", "not_sent", "pending", "accepted"];
 
 export function steerOutcome(chat: Chat | undefined): SteeringOperation["state"] | null {

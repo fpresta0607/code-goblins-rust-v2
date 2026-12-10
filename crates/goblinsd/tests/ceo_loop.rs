@@ -270,6 +270,16 @@ impl Fixture {
     /// Ends a launched turn the way a finished wrapper does: a private receipt
     /// with the final message, and a terminal that exited. The caller ticks.
     async fn settle_turn(&self, chat_id: &str, turn_id: &str, message: &str) {
+        self.settle_turn_with(
+            chat_id,
+            turn_id,
+            &[json!({"kind":"message","text":message,"data":{}})],
+        )
+        .await;
+    }
+
+    /// Settles a turn whose journal holds these events, numbered in order.
+    async fn settle_turn_with(&self, chat_id: &str, turn_id: &str, events: &[Value]) {
         let mut launched = None;
         for _ in 0..20 {
             self.tick().await;
@@ -298,8 +308,21 @@ impl Fixture {
         )
         .unwrap();
         let journal = directory.join("events.jsonl");
-        let event = json!({"seq":1,"turn_id":turn_id,"kind":"message","text":message,"data":{},"created_at_ms":0});
-        fs::write(&journal, format!("{event}\n")).unwrap();
+        let lines: String = events
+            .iter()
+            .zip(1..)
+            .map(|(event, seq)| {
+                let mut event = event.clone();
+                event["seq"] = json!(seq);
+                event["turn_id"] = json!(turn_id);
+                event["created_at_ms"] = json!(0);
+                if event.get("text").is_none() {
+                    event["text"] = Value::Null;
+                }
+                format!("{event}\n")
+            })
+            .collect();
+        fs::write(&journal, lines).unwrap();
         fs::set_permissions(journal, fs::Permissions::from_mode(0o600)).unwrap();
         self.exit_terminal(&address);
     }
@@ -1706,9 +1729,20 @@ impl Fixture {
         bytes: Vec<u8>,
         token: Option<&str>,
     ) -> (StatusCode, Value) {
+        self.upload_into("ceo", operation, name, bytes, token).await
+    }
+
+    async fn upload_into(
+        &self,
+        chat: &str,
+        operation: &str,
+        name: Option<&str>,
+        bytes: Vec<u8>,
+        token: Option<&str>,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method("POST")
-            .uri(format!("/v2/chats/ceo/attachments/{operation}"))
+            .uri(format!("/v2/chats/{chat}/attachments/{operation}"))
             .header("Host", HOST)
             .header("Origin", format!("http://{HOST}"))
             .header("Content-Type", "application/octet-stream");
@@ -1962,6 +1996,58 @@ async fn test_upload_repeat_returns_same_attachment() {
     assert_eq!(repeated, first);
     assert_eq!(other, StatusCode::CONFLICT, "{refused}");
     assert!(!f.stored_attachment(&digest_of(b"# Other\n")).exists());
+}
+
+#[tokio::test]
+async fn test_upload_refuses_a_picture_for_an_agent_that_said_it_takes_none() {
+    let f = Fixture::new().await;
+    let catalog = f.call("GET", "/v2/catalog", None).await.1;
+    let mut harnesses = catalog["document"]["harnesses"].as_array().unwrap().clone();
+    harnesses.push(json!({"id":"fixture-acp","label":"Fixture ACP","enabled":true,"vendor":"custom","protocol":"acp","executable":"/bin/echo",
+        "arguments":[{"kind":"literal","value":"--acp"}],"capabilities":["structured_chat","streaming","resume"]}));
+    f.ok(
+        "POST",
+        "/v2/catalog",
+        json!({"expected_revision":catalog["revision"],"document":{"harnesses":harnesses}}),
+    )
+    .await;
+    f.ok(
+        "POST",
+        "/v2/chats",
+        json!({"id":"acp","project_id":"project","selection":{"mode":"explicit","profile_id":"fixture-acp"},"resources":small_resources()}),
+    )
+    .await;
+    let picture = png(3, 2, 0);
+    let upload = |operation: &'static str, bytes: Vec<u8>| {
+        f.upload_into("acp", operation, Some("diagram.png"), bytes, Some(OWNER_TOKEN))
+    };
+    let (unknown, _) = upload("upload-1", picture.clone()).await;
+    f.ok(
+        "POST",
+        "/v2/chats/acp/turns",
+        json!({"id":"turn-1","text":"Look"}),
+    )
+    .await;
+    f.settle_turn_with(
+        "acp",
+        "turn-1",
+        &[
+            json!({"kind":"acp_capabilities","data":{"protocol_version":1,"prompt_image":false}}),
+            json!({"kind":"message","text":"Looked.","data":{}}),
+        ],
+    )
+    .await;
+    f.tick().await;
+
+    let (refused, reason) = upload("upload-2", png(4, 2, 0)).await;
+    let (notes, _) = upload("upload-3", b"# Notes\n".to_vec()).await;
+    let (ceo, _) = f.upload("upload-4", "diagram.png", png(4, 2, 0)).await;
+
+    assert_eq!(unknown, StatusCode::OK, "an agent that never connected is not refused");
+    assert_eq!(refused, StatusCode::BAD_REQUEST, "{reason}");
+    assert_eq!(reason["error"], "this agent does not take pictures");
+    assert_eq!(notes, StatusCode::OK, "text still goes to it");
+    assert_eq!(ceo, StatusCode::OK, "a native harness keeps its own transport");
 }
 
 #[tokio::test]
