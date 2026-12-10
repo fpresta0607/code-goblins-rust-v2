@@ -156,7 +156,7 @@ try {
   await expect(signCard).toContainText(SIGN_IN_REASON);
   signedIn("pi");
   await expect(signPage).toHaveTitle("Goblins");
-  await expect(signCenter).toContainText("Nothing needs you");
+  await expect(signCenter.getByText("Decisions wait here", { exact: true }), "once the last sign-in is done the Command Center is empty").toBeVisible();
   await signPage.close();
 
   const keyed = fixtureFor("waiting-key");
@@ -188,7 +188,7 @@ try {
   await keyCardShown.getByLabel("Key", { exact: true }).fill(typed);
   await keyCardShown.getByLabel("Key", { exact: true }).press("Enter");
   await expect(keyPage).toHaveTitle("Goblins");
-  await expect(keyCenter).toContainText("Nothing needs you");
+  await expect(keyCenter.getByText("Decisions wait here", { exact: true })).toBeVisible();
   assert.deepEqual(keyed.ownerCards.savedSecrets, [
     { provider: "openrouter", secret: typed },
     { project: "atlas", variable: "PAYMENTS_SECRET", secret: typed, agent_ids: ["claude-code"] },
@@ -280,7 +280,7 @@ try {
   const plain = fixtureFor("ready");
   const before = await openPage(plain);
   await openCommandCenter(before);
-  await expect(before.locator('[data-feature="command-center"]')).toContainText("Nothing needs you");
+  await expect(before.locator('[data-feature="command-center"]').getByText("Decisions wait here", { exact: true })).toBeVisible();
   await expect(before).toHaveTitle("Goblins");
   await before.close();
 
