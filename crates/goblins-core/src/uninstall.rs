@@ -1,6 +1,7 @@
 use crate::{
     backup::{self, DATABASE, IDENTITY, POLICY},
     controller::{Controller, Held, LOCK_FILE},
+    housekeeping::{Outcome, purge},
     projects::ProjectService,
     state::StateStore,
 };
@@ -410,7 +411,16 @@ fn delete(removal: &Removal) -> Result<()> {
     let is_folder =
         std::fs::symlink_metadata(&removal.path).is_ok_and(|metadata| metadata.is_dir());
     if is_folder {
-        return gone(std::fs::remove_dir_all(&removal.path));
+        let parent = removal.path.parent().context("the folder has no parent")?;
+        let name = removal
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("the folder has no name")?;
+        while purge(parent, name).with_context(|| format!("remove {}", removal.path.display()))?
+            == Outcome::More
+        {}
+        return Ok(());
     }
     gone(std::fs::remove_file(&removal.path))?;
     if removal.kind == Kind::Database {

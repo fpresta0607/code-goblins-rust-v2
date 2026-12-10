@@ -355,6 +355,48 @@ impl Spent {
     }
 }
 
+/// A bind mount of the same disk has its parent's device number, so Linux is
+/// asked whether the folder is the root of a mount.
+#[cfg(target_os = "linux")]
+fn is_mounted(_parent: &Dir, folder: &Dir) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    const MOUNT_ROOT: u64 = 0x2000;
+    // SAFETY: statx writes only into the zeroed buffer it is given, and the
+    // descriptor and the empty path outlive the call.
+    let found = unsafe {
+        let mut found: libc::statx = std::mem::zeroed();
+        if libc::statx(
+            folder.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            0,
+            &mut found,
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        found
+    };
+    if found.stx_attributes_mask & MOUNT_ROOT == 0 {
+        return Err(std::io::Error::new(
+            ErrorKind::Unsupported,
+            "this kernel cannot say whether a folder is mounted, so no folder is removed",
+        ));
+    }
+    Ok(found.stx_attributes & MOUNT_ROOT != 0)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn is_mounted(parent: &Dir, folder: &Dir) -> std::io::Result<bool> {
+    use cap_std::fs::MetadataExt;
+    Ok(parent.dir_metadata()?.dev() != folder.dir_metadata()?.dev())
+}
+
+#[cfg(not(unix))]
+fn is_mounted(_parent: &Dir, _folder: &Dir) -> std::io::Result<bool> {
+    Ok(false)
+}
+
 fn purge_entry(parent: &Dir, name: &Path, spent: &mut Spent) -> std::io::Result<bool> {
     let metadata = match parent.symlink_metadata(name) {
         Ok(metadata) => metadata,
@@ -373,6 +415,12 @@ fn purge_entry(parent: &Dir, name: &Path, spent: &mut Spent) -> std::io::Result<
         return Ok(true);
     }
     let folder = open_folder(parent, name)?;
+    if is_mounted(parent, &folder)? {
+        return Err(std::io::Error::other(format!(
+            "{} is a mounted folder, so nothing in it is removed",
+            name.display()
+        )));
+    }
     for entry in folder.entries()? {
         if spent.is_exhausted() {
             return Ok(false);
@@ -1370,6 +1418,42 @@ mod tests {
                 ("4", kept),
                 ("5", kept),
             ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_purge_never_reaches_into_a_folder_mounted_below_it() {
+        const ROOT: &str = "GOBLINS_TEST_PURGE_ROOT";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let purged = purge(Path::new(&root), "trash/unit");
+            assert!(purged.is_err(), "{purged:?}");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let mounted = root.path().join("trash/unit/mounted");
+        std::fs::create_dir_all(&mounted).unwrap();
+        std::fs::write(outside.path().join("only-copy"), "kept").unwrap();
+
+        let run = std::process::Command::new("bwrap")
+            .args(["--dev-bind", "/", "/", "--bind"])
+            .args([outside.path(), &mounted])
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "housekeeping::tests::a_purge_never_reaches_into_a_folder_mounted_below_it",
+            ])
+            .env(ROOT, root.path())
+            .output()
+            .unwrap();
+
+        assert!(outside.path().join("only-copy").exists());
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stdout)
         );
     }
 
