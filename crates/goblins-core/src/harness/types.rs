@@ -268,6 +268,8 @@ pub struct QueuedMessage {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub blocked_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -485,6 +487,33 @@ pub(super) struct LaunchDescriptor {
     pub delivered: crate::environment::Delivery,
     pub options: HarnessOptions,
     pub containment: Containment,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::attachments::SentFile>,
+}
+
+impl LaunchDescriptor {
+    pub(super) fn attached_path(&self, file: &crate::attachments::SentFile) -> PathBuf {
+        file.path_for_agent(!matches!(self.containment, Containment::Uncontained))
+    }
+
+    pub(super) fn text_with_attachments(&self) -> String {
+        let listed: String = self
+            .attachments
+            .iter()
+            .filter(|file| file.is_current)
+            .map(|file| {
+                format!(
+                    "\n- {}: {}",
+                    serde_json::Value::String(file.name.clone()),
+                    self.attached_path(file).display()
+                )
+            })
+            .collect();
+        if listed.is_empty() {
+            return self.text.clone();
+        }
+        format!("{}\n\nAttached files, read-only:{listed}", self.text)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

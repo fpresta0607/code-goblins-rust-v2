@@ -18,8 +18,18 @@ pub(super) struct StoredMessage {
     explicit_resume: bool,
 }
 
-pub(super) fn validate_message(request: &TurnRequest) -> Result<()> {
+pub(super) fn message_digest(request: &TurnRequest, attachments: &[String]) -> Result<String> {
+    if attachments.is_empty() {
+        digest(request)
+    } else {
+        digest(&(request, attachments))
+    }
+}
+
+pub(super) fn validate_message(request: &TurnRequest, attachments: &[String]) -> Result<()> {
     validate_id(&request.id)?;
+    crate::attachments::check_message_files(attachments)
+        .map_err(|refused| HarnessError::Invalid(refused.to_string()))?;
     if request.text.trim().is_empty()
         || request.text.len() > MAX_PROMPT
         || request.text.contains('\0')
@@ -109,6 +119,16 @@ impl ChatService {
         self.enqueue_guarded(chat, request, |_| Ok(())).await
     }
 
+    pub async fn enqueue_with_attachments(
+        &self,
+        chat: &str,
+        request: TurnRequest,
+        attachments: Vec<String>,
+    ) -> Result<QueuedMessage> {
+        self.enqueue_message(chat, request, attachments, |_| Ok(()))
+            .await
+    }
+
     pub(crate) async fn enqueue_guarded<F>(
         &self,
         chat: &str,
@@ -118,12 +138,25 @@ impl ChatService {
     where
         F: FnOnce(&rusqlite::Connection) -> crate::state::Result<()> + Send + 'static,
     {
-        validate_message(&request)?;
-        let original_digest = digest(&request)?;
+        self.enqueue_message(chat, request, Vec::new(), guard).await
+    }
+
+    async fn enqueue_message<F>(
+        &self,
+        chat: &str,
+        request: TurnRequest,
+        attachments: Vec<String>,
+        guard: F,
+    ) -> Result<QueuedMessage>
+    where
+        F: FnOnce(&rusqlite::Connection) -> crate::state::Result<()> + Send + 'static,
+    {
+        validate_message(&request, &attachments)?;
+        let original_digest = message_digest(&request, &attachments)?;
         let _guard = self.operations.lock().await;
-        if load_chat(&self.store, chat).await?.is_none() {
-            return Err(HarnessError::NotFound(chat.into()));
-        }
+        let stored_chat = load_chat(&self.store, chat)
+            .await?
+            .ok_or_else(|| HarnessError::NotFound(chat.into()))?;
         let messages = load_queue(&self.store, chat).await?;
         if let Some(previous) = messages.iter().find(|m| m.record.id == request.id) {
             if previous.original_digest != original_digest {
@@ -156,6 +189,20 @@ impl ChatService {
                 "conversation queue capacity reached".into(),
             ));
         }
+        let project = match attachments.is_empty() {
+            true => None,
+            false => Some(
+                self.projects
+                    .owner_of(&stored_chat.spec.cwd)
+                    .await?
+                    .ok_or_else(|| {
+                        HarnessError::Invalid(
+                            "this conversation's folder belongs to no registered project, so it takes no files"
+                                .into(),
+                        )
+                    })?,
+            ),
+        };
         let now = now_ms();
         let message = StoredMessage {
             record: QueuedMessage {
@@ -167,6 +214,7 @@ impl ChatService {
                 created_at_ms: now,
                 updated_at_ms: now,
                 blocked_reason: None,
+                attachments,
             },
             original_digest,
             ordinal: messages.iter().map(|m| m.ordinal).max().unwrap_or(-1) + 1,
@@ -178,6 +226,15 @@ impl ChatService {
             .call(move |db, _| {
                 let tx = db.transaction()?;
                 guard(&tx)?;
+                if let Some(project) = &project {
+                    crate::attachments::use_in(
+                        &tx,
+                        project,
+                        &chat,
+                        &saved.record.id,
+                        &saved.record.attachments,
+                    )?;
+                }
                 tx.execute(
                     "INSERT INTO harness_message_queue_v1(chat_id,id,ordinal,stored) VALUES(?1,?2,?3,?4)",
                     params![chat, saved.record.id, saved.ordinal, serde_json::to_string(&saved)?],
@@ -223,10 +280,13 @@ impl ChatService {
         }
         match action {
             QueueAction::Edit { text, .. } => {
-                validate_message(&TurnRequest {
-                    id: id.into(),
-                    text: text.clone(),
-                })?;
+                validate_message(
+                    &TurnRequest {
+                        id: id.into(),
+                        text: text.clone(),
+                    },
+                    &item.record.attachments,
+                )?;
                 item.record.text = text;
             }
             QueueAction::Cancel { .. } => item.record.state = MessageQueueState::Cancelled,
@@ -255,7 +315,15 @@ impl ChatService {
         let chat = chat.to_owned();
         let saved = item.clone();
         self.store
-            .call(move |db, _| replace(db, &chat, &saved, revision))
+            .call(move |db, _| {
+                let tx = db.transaction()?;
+                replace(&tx, &chat, &saved, revision)?;
+                if saved.record.state == MessageQueueState::Cancelled {
+                    crate::attachments::release_in(&tx, &chat, &saved.record.id)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
             .await?;
         Ok(item.record)
     }
@@ -305,8 +373,9 @@ impl ChatService {
                 id: item.record.id.clone(),
                 text: item.record.text.clone(),
             };
+            let attachments = item.record.attachments.clone();
             match self
-                .turn_locked(chat, request, false, Some(item.clone()))
+                .turn_locked(chat, request, attachments, false, Some(item.clone()))
                 .await
             {
                 Ok(_) => return Ok(()),

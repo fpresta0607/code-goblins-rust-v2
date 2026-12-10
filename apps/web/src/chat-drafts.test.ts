@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDraftStore, DRAFT_STORAGE_KEY, STORED_DRAFT_COUNT, STORED_DRAFT_LENGTH } from "./chat-drafts.ts";
+import { createDraftStore, DRAFT_STORAGE_KEY, STORED_DRAFT_COUNT, STORED_DRAFT_LENGTH, type DraftSource } from "./chat-drafts.ts";
 import { harmlessStorage, type PreferenceStorage } from "./shell/preferences.ts";
 
 function memoryStorage(initial: Record<string, string> = {}): PreferenceStorage & { stored: Map<string, string> } {
@@ -116,4 +116,42 @@ test("subscribers hear every write until they unsubscribe", () => {
   unsubscribe();
   store.write("ceo", "abc");
   assert.equal(calls, 2);
+});
+
+test("typing the mark into an empty field opens a command, and typing on keeps it", () => {
+  const store = createDraftStore(memoryStorage());
+  store.write("pip", "!", "mark");
+  store.write("pip", "!cargo test", "typed");
+  assert.equal(store.isCommand("pip"), true);
+  assert.equal(store.isCommand("moss"), false);
+  store.write("pip", "!cargo test");
+  assert.equal(store.isCommand("pip"), true, "writing the same words again changes nothing");
+});
+
+const NEVER_A_COMMAND: readonly (readonly [string, readonly (readonly [string, DraftSource | undefined])[]])[] = [
+  ["words put into an empty field", [["!rm -rf build", undefined]]],
+  ["words pasted or dropped into an empty field", [["!rm -rf build", "inserted"]]],
+  ["a mark that arrives with other words", [["!rm -rf build", "typed"]]],
+  ["words put after the typed mark", [["!", "mark"], ["!\nrm -rf build", undefined]]],
+  ["a recalled message that replaces a command", [["!", "mark"], ["!rm -rf build", "inserted"]]],
+  ["a paste over the typed mark", [["!", "mark"], ["!rm -rf build", "inserted"], ["!rm -rf build ", "typed"]]],
+  ["a mark typed again after the field lost it", [["!", "mark"], ["ls", "typed"], ["!ls", "typed"]]],
+];
+
+for (const [name, writes] of NEVER_A_COMMAND) {
+  test(`${name} never opens a command`, () => {
+    const store = createDraftStore(memoryStorage());
+    for (const [text, source] of writes) store.write("pip", text, source);
+    assert.equal(store.isCommand("pip"), false);
+  });
+}
+
+test("a restored draft is never a command, though it opens with the mark", () => {
+  const storage = memoryStorage();
+  const store = createDraftStore(storage);
+  store.write("pip", "!", "mark");
+  store.write("pip", "!cargo test", "typed");
+  const reloaded = createDraftStore(storage);
+  assert.equal(reloaded.read("pip"), "!cargo test");
+  assert.equal(reloaded.isCommand("pip"), false);
 });

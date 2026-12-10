@@ -724,7 +724,9 @@ async fn an_approved_task_reaching_ready_wakes_the_ceo_exactly_once_across_resta
         .as_str()
         .unwrap()
         .to_owned();
-    let ready = format!("Task {task_id} \"Build the fixture feature\" in project project is ready");
+    let ready = format!(
+        "- Project \"Project\" (project):\n  - Task {task_id} \"Build the fixture feature\" is ready"
+    );
     f.handle_wake().await;
     f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
         .await;
@@ -2046,4 +2048,229 @@ async fn test_unused_upload_swept_after_a_day() {
         f.attachment(&digest_of(&picture)).await.0,
         StatusCode::NOT_FOUND
     );
+}
+
+impl Fixture {
+    async fn uploaded(&self, operation: &str, name: &str, bytes: &[u8]) -> String {
+        let (status, uploaded) = self.upload(operation, name, bytes.to_vec()).await;
+        assert_eq!(status, StatusCode::OK, "{uploaded}");
+        uploaded["attachment"]["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn queue_files(&self, message: &str, attachments: &[&String]) -> (StatusCode, Value) {
+        self.call(
+            "POST",
+            "/v2/chats/ceo/queue",
+            Some(json!({"id":message,"text":"Read these","attachments":attachments})),
+        )
+        .await
+    }
+
+    async fn launched_files(&self, turn_id: &str) -> Vec<Value> {
+        for _ in 0..20 {
+            self.tick().await;
+            let launched = fs::read_dir(self.root.path().join("state/chats"))
+                .unwrap()
+                .flat_map(|chat| fs::read_dir(chat.unwrap().path()).unwrap())
+                .filter_map(|turn| fs::read(turn.unwrap().path().join("launch.json")).ok())
+                .map(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap())
+                .find(|descriptor| descriptor["turn_id"] == turn_id);
+            if let Some(descriptor) = launched {
+                return descriptor["attachments"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+            }
+        }
+        panic!("the turn {turn_id} was never launched");
+    }
+
+    async fn sweep_long_after(&self) {
+        self.application
+            .attachments
+            .sweep(goblins_core::state::now_ms() + 2 * DAY_MS)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn test_queue_keeps_attachments() {
+    let f = Fixture::new().await;
+    let picture = f.uploaded("upload-1", "diagram.png", &png(3, 2, 0)).await;
+    let notes = f.uploaded("upload-2", "notes.md", b"# Notes\n").await;
+    let unused = f.uploaded("upload-3", "spare.md", b"# Spare\n").await;
+
+    let (status, queued) = f.queue_files("message-1", &[&picture, &notes]).await;
+    let (again, repeated) = f.queue_files("message-1", &[&picture, &notes]).await;
+    let (other, refused) = f.queue_files("message-1", &[&picture]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    assert_eq!((again, &repeated), (StatusCode::ACCEPTED, &queued));
+    assert_eq!(other, StatusCode::CONFLICT, "{refused}");
+
+    let f = f.restart().await;
+    f.sweep_long_after().await;
+
+    let chat = f.application.chats.status("ceo").await.unwrap();
+    assert_eq!(
+        chat.message_queue[0].attachments,
+        [picture.clone(), notes.clone()]
+    );
+    assert!(f.stored_attachment(&picture).exists());
+    assert!(f.stored_attachment(&notes).exists());
+    assert!(
+        !f.stored_attachment(&unused).exists(),
+        "an unused upload is still swept"
+    );
+
+    let files = f.launched_files("message-1").await;
+    f.sweep_long_after().await;
+
+    let given: Vec<_> = files
+        .iter()
+        .map(|file| {
+            (
+                file["id"].as_str().unwrap(),
+                file["name"].as_str().unwrap(),
+                file["media_type"].as_str(),
+                file["is_current"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        given,
+        [
+            (picture.as_str(), "diagram.png", Some("image/png"), true),
+            (notes.as_str(), "notes.md", Some("text/plain"), true),
+        ]
+    );
+    assert!(
+        f.stored_attachment(&picture).exists(),
+        "a sent file is kept"
+    );
+
+    f.settle_turn("ceo", "message-1", "Read.").await;
+    f.tick().await;
+    f.ok(
+        "POST",
+        "/v2/chats/ceo/turns",
+        json!({"id":"turn-2","text":"And again"}),
+    )
+    .await;
+    let earlier = f.launched_files("turn-2").await;
+
+    assert_eq!(earlier.len(), 2, "{earlier:?}");
+    assert!(
+        earlier.iter().all(|file| file["is_current"] == false),
+        "{earlier:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_a_chat_goes_on_after_files_it_sent_earlier_are_lost() {
+    let f = Fixture::new().await;
+    let picture = f.uploaded("upload-1", "diagram.png", &png(3, 2, 0)).await;
+    let notes = f.uploaded("upload-2", "notes.md", b"# Notes\n").await;
+    let kept = f.uploaded("upload-3", "kept.png", &png(4, 2, 0)).await;
+    let (status, queued) = f.queue_files("message-1", &[&picture, &notes, &kept]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    assert_eq!(f.launched_files("message-1").await.len(), 3);
+    f.settle_turn("ceo", "message-1", "Read.").await;
+    f.tick().await;
+    fs::remove_file(f.stored_attachment(&picture)).unwrap();
+    fs::remove_file(f.stored_attachment(&notes)).unwrap();
+
+    f.ok(
+        "POST",
+        "/v2/chats/ceo/turns",
+        json!({"id":"turn-2","text":"And again"}),
+    )
+    .await;
+    let earlier = f.launched_files("turn-2").await;
+
+    assert_eq!(earlier.len(), 1, "{earlier:?}");
+    assert_eq!(earlier[0]["id"], kept);
+    assert_eq!(earlier[0]["media_type"], "image/png");
+}
+
+#[tokio::test]
+async fn test_queue_forgets_the_files_of_a_cancelled_message() {
+    let f = Fixture::new().await;
+    let notes = f.uploaded("upload-1", "notes.md", b"# Notes\n").await;
+    let (status, queued) = f.queue_files("message-1", &[&notes]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+
+    f.ok(
+        "POST",
+        "/v2/chats/ceo/queue/message-1",
+        json!({"action":"cancel","expected_revision":1}),
+    )
+    .await;
+    f.sweep_long_after().await;
+
+    assert!(!f.stored_attachment(&notes).exists());
+}
+
+#[tokio::test]
+async fn test_queue_refuses_unknown_attachment() {
+    let f = Fixture::new().await;
+    let notes = f.uploaded("upload-1", "notes.md", b"# Notes\n").await;
+    let mut nine = Vec::new();
+    for number in 0..9 {
+        nine.push(
+            f.uploaded(&format!("upload-{}", number + 2), "n.md", &[b'a' + number])
+                .await,
+        );
+    }
+
+    for attachments in [
+        vec!["0".repeat(64)],
+        vec!["not-a-digest".to_owned()],
+        vec![notes.clone(), notes.clone()],
+        nine,
+    ] {
+        for route in ["queue", "turns"] {
+            let (status, refused) = f
+                .call(
+                    "POST",
+                    &format!("/v2/chats/ceo/{route}"),
+                    Some(json!({"id":"message-1","text":"Read these","attachments":attachments})),
+                )
+                .await;
+
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{route} {attachments:?}: {refused}"
+            );
+        }
+    }
+    let chat = f.application.chats.status("ceo").await.unwrap();
+    assert!(chat.message_queue.is_empty() && chat.turns.is_empty());
+}
+
+#[tokio::test]
+async fn test_turn_refuses_attachment_from_other_project() {
+    let f = Fixture::new().await;
+    let elsewhere = f
+        .application
+        .attachments
+        .upload("ceo", "other", "upload-1", "notes.md", b"# Theirs\n")
+        .await
+        .unwrap()
+        .id;
+
+    for route in ["queue", "turns"] {
+        let (status, refused) = f
+            .call(
+                "POST",
+                &format!("/v2/chats/ceo/{route}"),
+                Some(json!({"id":"message-1","text":"Read this","attachments":[elsewhere]})),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {refused}");
+    }
+    let chat = f.application.chats.status("ceo").await.unwrap();
+    assert!(chat.message_queue.is_empty() && chat.turns.is_empty());
 }

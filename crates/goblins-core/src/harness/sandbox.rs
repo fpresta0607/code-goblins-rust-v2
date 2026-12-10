@@ -905,6 +905,9 @@ pub(super) fn prepare(
     }
     git_arguments(&mut args, &d.cwd)?;
     tool_arguments(&mut args, tools, &[]);
+    for file in &d.attachments {
+        bind(&mut args, &file.source, &d.attached_path(file));
+    }
     if let Some(sockets) = screen {
         screen_arguments(&mut args, sockets, crate::screens::GOBLIN_DISPLAY);
     }

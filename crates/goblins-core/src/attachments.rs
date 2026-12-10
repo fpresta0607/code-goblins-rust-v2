@@ -4,8 +4,8 @@ use crate::{
     state::{Schema, StateError, StateStore},
 };
 use anyhow::{Context, Result, ensure};
-use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -19,6 +19,8 @@ pub(crate) const SCHEMA: Schema = Schema {
         "CREATE TABLE IF NOT EXISTS chat_attachments_v1(chat_id TEXT NOT NULL,operation_id TEXT NOT NULL,project_id TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('image','text','file')),bytes INTEGER NOT NULL CHECK(bytes>0),width INTEGER,height INTEGER,created_at_ms INTEGER NOT NULL,PRIMARY KEY(chat_id,operation_id));
          CREATE INDEX IF NOT EXISTS chat_attachments_by_digest_v1 ON chat_attachments_v1(project_id,id);
          CREATE INDEX IF NOT EXISTS chat_attachments_by_age_v1 ON chat_attachments_v1(created_at_ms);",
+        "CREATE TABLE IF NOT EXISTS chat_attachment_uses_v1(project_id TEXT NOT NULL,id TEXT NOT NULL,chat_id TEXT NOT NULL,message_id TEXT NOT NULL,PRIMARY KEY(project_id,id,chat_id,message_id));
+         CREATE INDEX IF NOT EXISTS chat_attachment_uses_by_message_v1 ON chat_attachment_uses_v1(chat_id,message_id);",
     ],
 };
 
@@ -28,6 +30,9 @@ const MAX_PROJECT_BYTES: i64 = 256 * 1024 * 1024;
 const MAX_PROJECT_FILES: i64 = 500;
 const MAX_NAME_BYTES: usize = 255;
 const UNUSED_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
+const MAX_MESSAGE_FILES: usize = 8;
+const PNG_START: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const SANDBOX_FOLDER: &str = "/tmp/goblins-attachments";
 
 #[derive(Debug, thiserror::Error)]
 #[error("an attachment holds at most 20 MiB, and a picture at most 8 MiB")]
@@ -112,6 +117,173 @@ fn kind_of(bytes: &[u8]) -> Result<(AttachmentKind, Option<(u32, u32)>)> {
         return Ok((AttachmentKind::Text, None));
     }
     Ok((AttachmentKind::File, None))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SentFile {
+    pub source: PathBuf,
+    pub id: String,
+    pub name: String,
+    pub media_type: Option<String>,
+    pub is_current: bool,
+}
+
+impl SentFile {
+    pub fn path_for_agent(&self, is_contained: bool) -> PathBuf {
+        if !is_contained {
+            return self.source.clone();
+        }
+        let extension = match self.media_type.as_deref() {
+            Some("image/png") => ".png",
+            Some("image/jpeg") => ".jpg",
+            Some("text/plain") => ".txt",
+            _ => "",
+        };
+        Path::new(SANDBOX_FOLDER).join(format!("{}{extension}", self.id))
+    }
+
+    pub fn picture_bytes(&self) -> Result<Vec<u8>> {
+        let bytes = crate::harness::read_private_bytes(&self.source, MAX_PICTURE_BYTES)?;
+        ensure!(
+            hex::encode(Sha256::digest(&bytes)) == self.id,
+            "the stored attachment no longer matches its digest"
+        );
+        Ok(bytes)
+    }
+}
+
+pub(crate) fn check_message_files(ids: &[String]) -> Result<()> {
+    let distinct: BTreeSet<&String> = ids.iter().collect();
+    ensure!(
+        ids.len() <= MAX_MESSAGE_FILES
+            && distinct.len() == ids.len()
+            && ids.iter().all(|id| is_digest(id)),
+        "a message names at most 8 different attachments, each by its SHA-256 digest"
+    );
+    Ok(())
+}
+
+fn find_in(db: &Connection, project_id: &str, id: &str) -> crate::state::Result<(String, String)> {
+    db.query_row(
+        "SELECT name,kind FROM chat_attachments_v1 WHERE project_id=?1 AND id=?2 ORDER BY created_at_ms LIMIT 1",
+        params![project_id, id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()?
+    .ok_or_else(|| {
+        StateError::InvalidInput(
+            "the message names a file that is not an upload of this conversation's project; attach it again"
+                .into(),
+        )
+    })
+}
+
+pub(crate) fn use_in(
+    db: &Connection,
+    project_id: &str,
+    chat_id: &str,
+    message_id: &str,
+    ids: &[String],
+) -> crate::state::Result<()> {
+    for id in ids {
+        find_in(db, project_id, id)?;
+        db.execute(
+            "INSERT OR IGNORE INTO chat_attachment_uses_v1(project_id,id,chat_id,message_id) VALUES(?1,?2,?3,?4)",
+            params![project_id, id, chat_id, message_id],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn release_in(
+    db: &Connection,
+    chat_id: &str,
+    message_id: &str,
+) -> crate::state::Result<()> {
+    db.execute(
+        "DELETE FROM chat_attachment_uses_v1 WHERE chat_id=?1 AND message_id=?2",
+        params![chat_id, message_id],
+    )?;
+    Ok(())
+}
+
+pub(crate) async fn sent_files(
+    store: &StateStore,
+    state_dir: &Path,
+    chat_id: &str,
+    project_id: Option<String>,
+    current: Vec<String>,
+) -> crate::harness::Result<Vec<SentFile>> {
+    let chat_id = chat_id.to_owned();
+    let rows = store
+        .call(move |db, _| {
+            let mut rows: Vec<(String, String, String, String, bool)> = db
+                .prepare(
+                    "SELECT u.project_id,u.id,a.name,a.kind FROM chat_attachment_uses_v1 u
+                     JOIN harness_turns t ON t.chat_id=u.chat_id AND t.id=u.message_id
+                     JOIN chat_attachments_v1 a ON a.project_id=u.project_id AND a.id=u.id
+                     WHERE u.chat_id=?1 GROUP BY u.project_id,u.id ORDER BY u.id",
+                )?
+                .query_map([&chat_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, false))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            rows.retain(|row| !current.contains(&row.1));
+            for id in current {
+                let project_id = project_id.as_deref().ok_or_else(|| {
+                    StateError::InvalidInput(
+                        "this conversation's folder belongs to no registered project, so it takes no files"
+                            .into(),
+                    )
+                })?;
+                let (name, kind) = find_in(db, project_id, &id)?;
+                rows.push((project_id.to_owned(), id, name, kind, true));
+            }
+            Ok(rows)
+        })
+        .await?;
+    let root = state_dir.join("attachments");
+    let files = tokio::task::spawn_blocking(move || {
+        rows.into_iter()
+            .filter(|(project_id, id, .., is_current)| {
+                *is_current || root.join(project_id).join(id).is_file()
+            })
+            .map(|(project_id, id, name, kind, is_current)| {
+                let mut file = SentFile {
+                    source: root.join(project_id).join(&id),
+                    id,
+                    name,
+                    media_type: (kind == AttachmentKind::Text.name())
+                        .then(|| "text/plain".to_owned()),
+                    is_current,
+                };
+                if kind == AttachmentKind::Image.name() {
+                    let media_type = if is_current {
+                        raster(&file.picture_bytes()?)?.0
+                    } else {
+                        earlier_picture_type(&file.source)?
+                    };
+                    file.media_type = Some(media_type.to_owned());
+                }
+                Ok(file)
+            })
+            .collect::<Result<Vec<_>>>()
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(files)
+}
+
+fn earlier_picture_type(source: &Path) -> Result<&'static str> {
+    use std::io::Read;
+    let mut start = [0; PNG_START.len()];
+    std::fs::File::open(source)?.read_exact(&mut start)?;
+    Ok(if start == *PNG_START {
+        "image/png"
+    } else {
+        "image/jpeg"
+    })
 }
 
 fn remove_unheld(root: &Path, held: &BTreeSet<(String, String)>) -> Result<()> {
@@ -351,7 +523,10 @@ impl AttachmentService {
                 let tx = db.transaction()?;
                 let swept = tx
                     .prepare(
-                        "DELETE FROM chat_attachments_v1 WHERE created_at_ms<?1 RETURNING project_id,id",
+                        "DELETE FROM chat_attachments_v1 WHERE created_at_ms<?1 AND NOT EXISTS(
+                             SELECT 1 FROM chat_attachment_uses_v1 u
+                             WHERE u.project_id=chat_attachments_v1.project_id AND u.id=chat_attachments_v1.id)
+                         RETURNING project_id,id",
                     )?
                     .query_map([cutoff], |row| Ok((row.get(0)?, row.get(1)?)))?
                     .collect::<rusqlite::Result<Vec<(String, String)>>>()?;

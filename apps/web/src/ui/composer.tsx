@@ -1,6 +1,10 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { pasteAction, takenFiles, type AttachmentNotice, type DraftAttachment } from "../chat-attachments";
+import type { DraftSource } from "../chat-drafts";
 import type { DictationPhase } from "../dictation";
-import { escapeAction, isSendNowKey } from "./composer-keys";
+import { COMMAND_MARK } from "../shell-command";
+import { AttachmentList } from "./attachment-list";
+import { escapeAction, isInterruptKey, isSendNowKey } from "./composer-keys";
 import { isModeShortcut, type ComposerMode } from "./composer-mode";
 import { insertMention, mentionAt, mentionItems, type MentionToken } from "./file-mentions";
 import { GlyphKey } from "./glyph-key";
@@ -17,6 +21,14 @@ import { SlashMenu, type SlashItem } from "./slash-menu";
 
 export type ComposerSlash = { items: readonly SlashItem[]; onPick: (id: string) => void };
 export type ComposerMention = { files: Loadable<readonly string[]>; goblins: readonly MentionGoblin[]; onRetry: () => void };
+export type ComposerAttachments = {
+  rows: readonly DraftAttachment[];
+  notice: AttachmentNotice | null;
+  canAdd: boolean;
+  onAdd: (files: readonly File[], hasFolder?: boolean) => void;
+  onPasteText: (text: string) => void;
+  onRemove: (key: string) => void;
+};
 
 type OpenMenu =
   | { kind: "slash"; items: readonly SlashItem[] }
@@ -32,14 +44,15 @@ type ComposerProps = {
   variant: "hero" | "dock";
   mode: ComposerMode;
   draft: string;
+  isCommand?: boolean;
   placeholder: string;
   canSend?: boolean;
   slash?: ComposerSlash;
   mention?: ComposerMention;
   history?: readonly string[];
-  onDraftChange: (draft: string) => void;
+  onDraftChange: (draft: string, source?: DraftSource) => void;
   onModeSwitch?: () => void;
-  onAttach?: () => void;
+  attachments?: ComposerAttachments;
   onDictate?: () => void;
   dictationPhase?: DictationPhase;
   onSend: () => void;
@@ -70,10 +83,19 @@ const HERO_EDGES: Readonly<Record<ComposerMode, string>> = {
 
 const hasModifier = (event: KeyboardEvent) => event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
 
+const TYPING_INPUTS: readonly string[] = ["insertText", "insertCompositionText"];
+
+function draftSource(text: string, event: Event, isPasteAtStart: boolean): DraftSource {
+  if (!(event instanceof InputEvent) || event.inputType === "insertFromDrop") return "inserted";
+  if (event.inputType === "insertFromPaste" && isPasteAtStart) return "inserted";
+  return text === COMMAND_MARK && event.data === COMMAND_MARK && TYPING_INPUTS.includes(event.inputType) ? "mark" : "typed";
+}
+
 export function Composer({
   variant,
   mode,
   draft,
+  isCommand = false,
   placeholder,
   canSend = true,
   slash,
@@ -81,7 +103,7 @@ export function Composer({
   history = NO_HISTORY,
   onDraftChange,
   onModeSwitch,
-  onAttach,
+  attachments,
   onDictate,
   dictationPhase = "idle",
   onSend,
@@ -91,7 +113,10 @@ export function Composer({
 }: ComposerProps) {
   const menuId = useId();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const pickerRef = useRef<HTMLInputElement>(null);
+  const [isDropTarget, setIsDropTarget] = useState(false);
   const caretAfterDraft = useRef<number | null>(null);
+  const isPasteAtStart = useRef(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [caret, setCaret] = useState(draft.length);
   const [walk, setWalk] = useState<RecallWalk | null>(null);
@@ -108,7 +133,7 @@ export function Composer({
   const slashItems = slash?.items ?? [];
   const isShowingRecalled = walk?.shown === draft;
   const menu: OpenMenu | null =
-    draft === draftWithMenuClosed || isShowingRecalled
+    isCommand || draft === draftWithMenuClosed || isShowingRecalled
       ? null
       : slashItems.length > 0
         ? { kind: "slash", items: slashItems }
@@ -121,7 +146,7 @@ export function Composer({
   const controlledIds = listIds.filter((listId) => listId !== false).join(" ");
   const active = menuItems.at(Math.min(activeIndex, menuItems.length - 1));
   const isHero = variant === "hero";
-  const keyKind = sendKeyKind(draft, onStop !== undefined, onSendNow !== undefined);
+  const keyKind = sendKeyKind(draft, onStop !== undefined, onSendNow !== undefined, isCommand);
   const isListening = dictationPhase === "starting" || dictationPhase === "listening";
   const dictate = (isLarge: boolean) => (
     <IconButton
@@ -177,6 +202,9 @@ export function Composer({
       if (action === "stop") onStop?.();
     } else if (active && handleMenuKey(event, active)) {
       event.preventDefault();
+    } else if (onStop && isInterruptKey(event, { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd })) {
+      event.preventDefault();
+      onStop();
     } else if (isModeShortcut(event)) {
       event.preventDefault();
       onModeSwitch?.();
@@ -186,7 +214,7 @@ export function Composer({
     } else if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       if (canSend) onSend();
-    } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !hasModifier(event) && !menu) {
+    } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !hasModifier(event) && !menu && !isCommand) {
       recallMessage(event);
     }
   };
@@ -203,15 +231,62 @@ export function Composer({
       onChange={(event) => {
         setActiveIndex(0);
         setCaret(event.target.selectionStart);
-        onDraftChange(event.target.value);
+        onDraftChange(event.target.value, draftSource(event.target.value, event.nativeEvent, isPasteAtStart.current));
       }}
       onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
       onKeyDown={handleKeyDown}
+      onPaste={(event) => {
+        isPasteAtStart.current = event.currentTarget.selectionStart === 0;
+        if (!attachments?.canAdd) return;
+        const clip = event.clipboardData;
+        const text = clip.getData("text/plain");
+        const action = pasteAction({ fileCount: clip.files.length, text, hasMarkup: clip.types.includes("text/html") });
+        if (action === "leave" || (isCommand && action === "keep-as-file")) return;
+        event.preventDefault();
+        const pasted = takenFiles(clip.items);
+        if (action === "attach") attachments.onAdd(pasted.files, pasted.hasFolder);
+        else attachments.onPasteText(text);
+      }}
       className={joinClasses(
         "block field-sizing-content max-h-portrait-hero w-full resize-none bg-transparent p-1 text-text outline-none placeholder:text-muted",
         isHero ? "min-h-composer-input text-lg" : "flex-1 text-md",
       )}
     />
+  );
+  const carriesFiles = (event: DragEvent) => attachments?.canAdd === true && event.dataTransfer.types.includes("Files");
+  const dropHandlers = {
+    onDragOver: (event: DragEvent<HTMLDivElement>) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      setIsDropTarget(true);
+    },
+    onDragLeave: (event: DragEvent<HTMLDivElement>) => {
+      if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setIsDropTarget(false);
+    },
+    onDrop: (event: DragEvent<HTMLDivElement>) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      setIsDropTarget(false);
+      const dropped = takenFiles(event.dataTransfer.items);
+      attachments?.onAdd(dropped.files, dropped.hasFolder);
+    },
+  };
+  const attachButton = (isLarge: boolean) => <IconButton isLarge={isLarge} isStrong icon="attach" label="Attach" disabled={!attachments?.canAdd} onClick={() => pickerRef.current?.click()} />;
+  const attached = attachments && (
+    <>
+      <input
+        ref={pickerRef}
+        type="file"
+        multiple
+        hidden
+        onChange={(event) => {
+          attachments.onAdd(Array.from(event.target.files ?? []));
+          event.target.value = "";
+        }}
+      />
+      <AttachmentList rows={attachments.rows} notice={attachments.notice} onRemove={attachments.onRemove} />
+      {isDropTarget && <span aria-hidden="true" className="tile-drop pointer-events-none absolute inset-0 rounded-surface" />}
+    </>
   );
   const menuPanel = menu && (
     <div className="absolute inset-x-0 bottom-full z-10 mb-2">
@@ -234,19 +309,21 @@ export function Composer({
 
   if (!isHero) {
     return (
-      <div
-        data-mode={mode}
-        className={joinClasses("relative flex items-center gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}
-      >
+      <div data-mode={mode} {...dropHandlers} className={joinClasses("relative grid gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}>
         {menuPanel}
-        <IconButton isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
-        {field}
-        {dictate(false)}
-        {keyKind === "now" ? (
-          <GlyphKey data-feature="send-now" glyph="now" label={SEND_KEY_LABELS.now} onClick={onSendNow} />
-        ) : (
-          <GlyphKey glyph={keyKind} label={SEND_KEY_LABELS[keyKind]} disabled={keyKind === "send" && !canSend} onClick={keyKind === "stop" ? onStop : onSend} />
-        )}
+        {attached}
+        <div className="flex min-w-0 items-center gap-1">
+          {attachButton(false)}
+          {field}
+          {dictate(false)}
+          {keyKind === "now" ? (
+            <GlyphKey data-feature="send-now" glyph="now" label={SEND_KEY_LABELS.now} onClick={onSendNow} />
+          ) : keyKind === "run" ? (
+            <GlyphKey data-feature="shell-mode" glyph="run" label={SEND_KEY_LABELS.run} disabled={!canSend} onClick={onSend} />
+          ) : (
+            <GlyphKey glyph={keyKind} label={SEND_KEY_LABELS[keyKind]} disabled={keyKind === "send" && !canSend} onClick={keyKind === "stop" ? onStop : onSend} />
+          )}
+        </div>
       </div>
     );
   }
@@ -255,23 +332,31 @@ export function Composer({
   return (
     <div
       data-mode={mode}
+      {...dropHandlers}
       className={joinClasses(
         "relative grid w-composer max-w-full gap-2 rounded-surface border-2 px-4 pt-4 pb-3",
         HERO_EDGES[mode],
       )}
     >
       {menuPanel}
+      {attached}
       {field}
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-2">
-          <IconButton isLarge isStrong icon="attach" label="Attach" disabled={!onAttach} onClick={onAttach} />
+          {attachButton(true)}
           <ModeButton isLarge mode={mode} onClick={onModeSwitch} />
         </span>
         <span className="flex flex-none items-center gap-2">
           {dictate(true)}
-          <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
-            {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
-          </Keycap>
+          {keyKind === "run" ? (
+            <Keycap data-feature="shell-mode" isLarge icon="terminal" disabled={!canSend} onClick={onSend}>
+              {SEND_KEY_LABELS.run}
+            </Keycap>
+          ) : (
+            <Keycap isLarge icon="send" disabled={!isHeroSendNow && !canSend} onClick={isHeroSendNow ? onSendNow : onSend}>
+              {SEND_KEY_LABELS[isHeroSendNow ? "now" : "send"]}
+            </Keycap>
+          )}
         </span>
       </div>
     </div>

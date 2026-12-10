@@ -71,6 +71,8 @@ export type FeatureId =
   | "dictation"
   | "copied"
   | "send-now"
+  | "shell-mode"
+  | "attachments"
   | "command-center-button"
   | "alert"
   | "crew-faces"
@@ -179,7 +181,13 @@ export type FeatureId =
 
 type Press = { kind: "press"; role: "button" | "radio"; name: string; isNamePrefix?: boolean; within?: FeatureId };
 
-export type Step = { kind: "open"; address: string } | Press | { kind: "type"; field: string; text: string; isSent?: boolean } | { kind: "drag"; tile: string; over: string } | { kind: "select"; text: string };
+export type Step =
+  | { kind: "open"; address: string }
+  | Press
+  | { kind: "type"; field: string; text: string; isSent?: boolean }
+  | { kind: "attach"; field: string; file: string }
+  | { kind: "drag"; tile: string; over: string }
+  | { kind: "select"; text: string };
 
 export type Reach = { desktop: readonly Step[]; phone?: readonly Step[] } | { desktop?: readonly Step[]; phone: readonly Step[] };
 
@@ -286,6 +294,8 @@ export const FEATURES = {
     },
   },
   "goblin-mentions": { name: "Goblin mentions", mark: "goblin-mentions", state: "crew", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Ask @" }]) },
+  "shell-mode": { name: "Shell command", mark: "shell-mode", state: "ready", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "!cargo test" }]) },
+  attachments: { name: "Attached files", mark: "attachments", state: "ready", reach: everywhere([{ kind: "attach", field: "Tell the CEO what to build", file: "notes.md" }]) },
   "send-now": {
     name: "Send now",
     mark: "send-now",

@@ -1,3 +1,4 @@
+import { COMMAND_MARK } from "./shell-command.ts";
 import type { PreferenceStorage } from "./shell/preferences.ts";
 
 export const DRAFT_STORAGE_KEY = "goblins-drafts";
@@ -5,6 +6,8 @@ export const STORED_DRAFT_COUNT = 30;
 export const STORED_DRAFT_LENGTH = 10_000;
 
 type StoredDraft = readonly [chatId: string, text: string];
+
+export type DraftSource = "mark" | "typed" | "inserted";
 
 function isStoredDraft(value: unknown): value is StoredDraft {
   return Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && typeof value[1] === "string";
@@ -32,12 +35,19 @@ function storeDraft(storage: PreferenceStorage, chatId: string, text: string): v
  * device, a reload: a draft survives closing a tile, moving to the chat, or reloading. */
 export function createDraftStore(storage: PreferenceStorage) {
   const drafts = new Map<string, string>(readStoredDrafts(storage));
+  const commands = new Set<string>();
   const listeners = new Set<() => void>();
   return {
     read(chatId: string): string {
       return drafts.get(chatId) ?? "";
     },
-    write(chatId: string, text: string): void {
+    isCommand(chatId: string): boolean {
+      return commands.has(chatId);
+    },
+    write(chatId: string, text: string, source: DraftSource = "inserted"): void {
+      const keepsCommand = commands.has(chatId) && (source === "typed" || text === drafts.get(chatId));
+      if (text.startsWith(COMMAND_MARK) && (source === "mark" || keepsCommand)) commands.add(chatId);
+      else commands.delete(chatId);
       if (text) drafts.set(chatId, text);
       else drafts.delete(chatId);
       storeDraft(storage, chatId, text);
