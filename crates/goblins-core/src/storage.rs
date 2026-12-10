@@ -494,7 +494,7 @@ impl Known {
         let mut programs = Vec::new();
         for table in ["harness_turns", "harness_takeovers"] {
             let mut statement = db.prepare(&format!(
-                "SELECT json_extract(c.stored,'$.spec.executable')
+                "SELECT COALESCE(json_extract(t.stored,'$.program'),json_extract(c.stored,'$.spec.executable'))
                  FROM {table} t JOIN harness_chats c ON c.id=t.chat_id
                  WHERE json_extract(t.stored,'$.record.state') NOT IN ('completed','failed','cancelled')"
             ))?;
@@ -939,6 +939,33 @@ mod tests {
         walk.totals
             .get(&(kind, project.to_owned()))
             .map_or(0, |tally| tally.bytes)
+    }
+
+    #[tokio::test]
+    async fn the_program_a_running_turn_started_with_is_in_use_beside_its_chats_newer_one() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("state.sqlite3")).unwrap();
+        let state = root.path().to_path_buf();
+
+        let programs = store
+            .call(move |db, _| {
+                db.execute(
+                    "INSERT INTO harness_chats(id,stored) VALUES('chat','{\"spec\":{\"executable\":\"/agents/a/2/agent\"}}')",
+                    [],
+                )?;
+                db.execute(
+                    "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('chat','turn',1,'{\"program\":\"/agents/a/1/agent\",\"record\":{\"state\":\"running\",\"updated_at_ms\":0}}')",
+                    [],
+                )?;
+                Ok(Known::load(db, &state)?.programs)
+            })
+            .await
+            .unwrap();
+
+        assert!(
+            programs.contains(&PathBuf::from("/agents/a/1/agent")),
+            "{programs:?}"
+        );
     }
 
     #[test]
