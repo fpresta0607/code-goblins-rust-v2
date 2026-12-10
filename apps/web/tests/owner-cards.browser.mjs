@@ -348,6 +348,7 @@ try {
   }
   await keyPage.evaluate(() => document.documentElement.removeAttribute("data-theme"));
   await keyPage.setViewportSize(VIEWPORTS.desktop);
+  await expect(keyPage.getByRole("complementary", { name: "Crew" })).toHaveCount(1);
   const field = keyCardShown.getByLabel("Key", { exact: true });
   await expect(field).toHaveAttribute("type", "password");
   await field.fill(typed);
