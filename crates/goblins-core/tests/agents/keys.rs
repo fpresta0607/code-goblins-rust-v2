@@ -92,7 +92,7 @@ impl Fixture {
         serde_json::from_str(launches.lines().last().unwrap()).unwrap()
     }
 
-    async fn save_key(&self, value: &str) {
+    pub(super) async fn save_key(&self, value: &str) {
         self.environment
             .save_key("openrouter", &SecretValue::new(value.into()).unwrap())
             .await

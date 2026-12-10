@@ -164,6 +164,34 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let march_based = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * march_based + 2) / 5 + 1;
+    let month = if march_based < 10 {
+        march_based + 3
+    } else {
+        march_based - 9
+    };
+    (era * 400 + year_of_era + i64::from(month <= 2), month, day)
+}
+
+pub fn utc_time(at_ms: i64) -> String {
+    let (year, month, day) = civil_from_days(at_ms.div_euclid(86_400_000));
+    let second = at_ms.rem_euclid(86_400_000) / 1_000;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        second / 3_600,
+        second / 60 % 60,
+        second % 60
+    )
+}
+
 /// An RFC 3339 timestamp at the start of `text`, as Unix milliseconds.
 fn rfc3339(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();
@@ -551,6 +579,20 @@ pub(crate) fn made_up_value(index: u64, length: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_written_in_utc_reads_back_to_the_same_second() {
+        for (at_ms, written) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (8_200_000, "1970-01-01T02:16:40Z"),
+            (951_868_799_999, "2000-02-29T23:59:59Z"),
+            (951_868_800_000, "2000-03-01T00:00:00Z"),
+            (1_798_761_599_999, "2026-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(utc_time(at_ms), written, "{at_ms}");
+            assert_eq!(rfc3339(written), Some(at_ms - at_ms % 1_000), "{written}");
+        }
+    }
 
     fn base64url(text: &str) -> String {
         let symbols: Vec<char> = ('A'..='Z')

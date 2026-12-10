@@ -17,7 +17,7 @@ pub use pulse::TurnPulse;
 pub(crate) use pulse::{PULSE_FILE, Pulse};
 mod sandbox;
 pub(crate) use sandbox::{
-    AgentRun, LINK_OUTBOX, SandboxedCommand, agent_home, upgrade_stored_sandboxes,
+    AgentRun, LINK_OUTBOX, SandboxedCommand, agent_home, agent_links, upgrade_stored_sandboxes,
 };
 pub use sandbox::{Sandbox, SandboxStatus};
 mod service;
@@ -42,6 +42,7 @@ pub(crate) const USAGE_FILE: &str = "usage.json";
 /// Written by the ACP wrapper when a turn failed for a reason it can state.
 pub(crate) const FAILURE_FILE: &str = "failure.json";
 pub(crate) const ACTIVITY_FILE: &str = "activity.json";
+pub(crate) const COMPACTION_FILE: &str = "compaction.json";
 pub(crate) const PLAN_FILE: &str = "plan.json";
 pub(crate) const PICTURE_FILE: &str = "picture-";
 pub(crate) const MAX_ACTIVITY_LABEL: usize = 120;

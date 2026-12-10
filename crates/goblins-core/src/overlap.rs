@@ -26,7 +26,7 @@ pub use record::{FileEdits, QuestEdits, ReportedFile, quest_edits};
 pub(crate) use record::{bind_session, observe_boundary, record_reported};
 pub use regions::{LineRange, MARGIN_LINES, Region, Touched, parse_hunks, regions_close};
 pub use reported::{EDITS_FILE, EditsReport, MAX_REPORT_BYTES, ReportedEdits};
-pub(crate) use text::quoted;
+pub(crate) use text::{is_plain_line, quoted};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "overlap",

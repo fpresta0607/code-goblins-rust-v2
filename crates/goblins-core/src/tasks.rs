@@ -40,9 +40,10 @@ use uuid::Uuid;
 mod landing;
 mod packing;
 pub(crate) use landing::SCHEMA as LANDING_SCHEMA;
+pub(crate) use landing::read_hold;
 pub use landing::{
-    Due, Entry, EntryState, Event as LandingEvent, LandRequest, Lander, LandingRefused, Train,
-    TrainEntry, due, next as next_landing,
+    Due, Entry, EntryState, Event as LandingEvent, Hold, LandRequest, Lander, LandingRefused,
+    Train, TrainEntry, due, next as next_landing,
 };
 
 pub(crate) const SCHEMA: Schema = Schema {
@@ -152,6 +153,8 @@ pub struct CreateTask {
     pub implementer: Option<ChatCreateRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repairer: Option<ChatCreateRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adversary: Option<ChatCreateRequest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<FrozenSkill>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -373,7 +376,7 @@ impl TaskState {
         Self::Reviewing,
         Self::Cancelling,
     ];
-    fn active(self) -> bool {
+    pub(crate) fn active(self) -> bool {
         Self::ACTIVE.contains(&self)
     }
 }
@@ -671,6 +674,7 @@ impl TaskService {
             .into_iter()
             .chain(request.implementer.iter_mut())
             .chain(request.repairer.iter_mut())
+            .chain(request.adversary.iter_mut())
         {
             ensure!(
                 profile.cwd.canonicalize()? == project.cwd,
@@ -687,11 +691,28 @@ impl TaskService {
                 bridge.command = executable_path(&bridge.command, &project.cwd)?;
             }
         }
+        let implementer = request.implementer.as_ref().unwrap_or(&request.worker);
         ensure!(
-            request.reviewer.options.claude_mcp_config.is_none(),
-            "independent review cannot inherit an unmanaged MCP configuration"
+            !is_same_agent(&request.reviewer, implementer),
+            "the reviewer must run on a different harness or model than the implementer"
         );
-        restrict_review(&mut request.reviewer);
+        ensure!(
+            !request
+                .adversary
+                .as_ref()
+                .is_some_and(|adversary| is_same_agent(adversary, implementer)),
+            "the adversary must run on a different harness or model than the implementer"
+        );
+        for reviewer in [&mut request.reviewer]
+            .into_iter()
+            .chain(request.adversary.iter_mut())
+        {
+            ensure!(
+                reviewer.options.claude_mcp_config.is_none(),
+                "independent review cannot inherit an unmanaged MCP configuration"
+            );
+            restrict_review(reviewer);
+        }
         ensure!(
             !request.gate.argv.is_empty(),
             "a deterministic verification command is required"
@@ -833,11 +854,43 @@ impl TaskService {
             .into_iter()
             .map(|gate| (gate.id.clone(), gate))
             .collect();
+        let landing = match self.latest_landing(id).await? {
+            Some(entry) => {
+                let decision =
+                    entry
+                        .gate_id
+                        .as_ref()
+                        .zip(entry.head.as_ref())
+                        .map(|(gate_id, head)| {
+                            rules::critical_merge_digest(
+                                &entry.project_id,
+                                &entry.task_id,
+                                gate_id,
+                                head,
+                            )
+                        });
+                let is_approved = match &decision {
+                    Some(decision) => self
+                        .rule_decisions
+                        .approved(&entry.project_id)
+                        .await?
+                        .contains(decision),
+                    None => false,
+                };
+                Some(task_checks::Landing {
+                    entry,
+                    decision,
+                    is_approved,
+                })
+            }
+            None => None,
+        };
         Ok(task_checks::report(
             tier,
             &task.record.steps,
             &written,
             &gates,
+            landing.as_ref(),
         ))
     }
 
@@ -1587,7 +1640,13 @@ impl TaskService {
                     owns_every_turn(task, &chat),
                     "another turn was added to a task-owned stage; inspect it before continuing"
                 );
-                let result = self.chats.turn(&chat.id, turn).await?;
+                let result = match self.chats.turn(&chat.id, turn).await {
+                    Err(HarnessError::AccountsHeld(reason)) => {
+                        task.record.waiting_reason = Some(reason);
+                        return Ok(());
+                    }
+                    started => started?,
+                };
                 task.record.steps[index].state = turn_state(result.state);
                 match result.state {
                     TurnState::Queued => {
@@ -1710,10 +1769,9 @@ impl TaskService {
                             approved: &approved,
                         })
                         .await?;
-                        let mut checks = outcome.checks;
+                        let checks = outcome.checks;
                         if let Some(checking) = &mut task.record.checking {
                             checking.raise(outcome.decision, &gate.id);
-                            checks.extend(task_checks::tier_checks(checking.tier));
                         }
                         self.check_store
                             .write(
@@ -1830,22 +1888,7 @@ impl TaskService {
         );
         let id = stage_id(task, kind);
         let is_review = kind.is_review();
-        let mut request = match kind {
-            _ if is_review => task.spec.reviewer.clone(),
-            TaskStepKind::Implement => task
-                .spec
-                .implementer
-                .as_ref()
-                .unwrap_or(&task.spec.worker)
-                .clone(),
-            TaskStepKind::Repair => task
-                .spec
-                .repairer
-                .as_ref()
-                .unwrap_or(&task.spec.worker)
-                .clone(),
-            _ => task.spec.worker.clone(),
-        };
+        let mut request = stage_template(&task.spec, kind).clone();
         let source_chat = request.id.clone();
         request.id = id.clone();
         request.title = Some(format!(
@@ -2778,6 +2821,23 @@ fn session_context(chat: &ChatRecord) -> Option<SessionContext> {
         })
 }
 
+fn is_same_agent(first: &ChatCreateRequest, second: &ChatCreateRequest) -> bool {
+    first.kind == second.kind
+        && first.executable == second.executable
+        && first.options.acp_arguments == second.options.acp_arguments
+        && (first.model.is_none() || second.model.is_none() || first.model == second.model)
+}
+
+fn stage_template(spec: &CreateTask, kind: TaskStepKind) -> &ChatCreateRequest {
+    match kind {
+        TaskStepKind::AdversarialTest => spec.adversary.as_ref().unwrap_or(&spec.reviewer),
+        _ if kind.is_review() => &spec.reviewer,
+        TaskStepKind::Implement => spec.implementer.as_ref().unwrap_or(&spec.worker),
+        TaskStepKind::Repair => spec.repairer.as_ref().unwrap_or(&spec.worker),
+        _ => &spec.worker,
+    }
+}
+
 fn sql_states(states: &[TaskState]) -> Result<String> {
     let mut names = Vec::new();
     for state in states {
@@ -2788,4 +2848,100 @@ fn sql_states(states: &[TaskState]) -> Result<String> {
         ));
     }
     Ok(names.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template(id: &str) -> ChatCreateRequest {
+        ChatCreateRequest {
+            id: id.into(),
+            title: None,
+            kind: HarnessKind::Codex,
+            executable: "/bin/true".into(),
+            cwd: "/".into(),
+            model: Some(id.into()),
+            resources: Default::default(),
+            priority: 0,
+            environment: Default::default(),
+            options: Default::default(),
+        }
+    }
+
+    #[test]
+    fn an_agent_is_the_same_on_one_harness_unless_both_name_different_models() {
+        let with_model = |model: Option<&str>| ChatCreateRequest {
+            model: model.map(Into::into),
+            ..template("agent")
+        };
+        let mut other_executable = with_model(None);
+        other_executable.executable = "/bin/false".into();
+        let mut other_arguments = with_model(None);
+        other_arguments.options.acp_arguments = vec!["--review".into()];
+        let cases = [
+            (with_model(Some("a")), with_model(Some("a")), true),
+            (with_model(Some("a")), with_model(Some("b")), false),
+            (with_model(None), with_model(Some("b")), true),
+            (with_model(Some("a")), with_model(None), true),
+            (with_model(None), with_model(None), true),
+            (with_model(None), other_executable, false),
+            (with_model(None), other_arguments, false),
+        ];
+        for (first, second, is_same) in cases {
+            assert_eq!(
+                is_same_agent(&first, &second),
+                is_same,
+                "{:?} {:?}",
+                first.model,
+                second.model
+            );
+        }
+    }
+
+    #[test]
+    fn each_stage_runs_on_its_own_template_and_the_adversary_on_the_escalation_one() {
+        let mut spec = CreateTask {
+            id: "task".into(),
+            project_id: "project".into(),
+            title: "Task".into(),
+            instruction: "Do it.".into(),
+            base: default_base(),
+            worker: template("worker"),
+            reviewer: template("reviewer"),
+            implementer: Some(template("implementer")),
+            repairer: Some(template("repairer")),
+            adversary: Some(template("adversary")),
+            skills: Vec::new(),
+            routing: BTreeMap::new(),
+            gate: RunGate {
+                id: "verify".into(),
+                argv: vec!["/bin/true".into()],
+                resources: Default::default(),
+                priority: 0,
+                environment_digest: "digest".into(),
+            },
+            repair_budget: RepairBudget::default(),
+            tiering: TierRequest::default(),
+        };
+        let cases = [
+            (TaskStepKind::Plan, "worker"),
+            (TaskStepKind::Implement, "implementer"),
+            (TaskStepKind::Repair, "repairer"),
+            (TaskStepKind::Review, "reviewer"),
+            (TaskStepKind::ProductTest, "reviewer"),
+            (TaskStepKind::SecurityReview, "reviewer"),
+            (TaskStepKind::AdversarialTest, "adversary"),
+        ];
+        for (kind, id) in cases {
+            assert_eq!(stage_template(&spec, kind).id, id, "{kind:?}");
+        }
+
+        spec.adversary = None;
+
+        assert_eq!(
+            stage_template(&spec, TaskStepKind::AdversarialTest).id,
+            "reviewer"
+        );
+    }
 }

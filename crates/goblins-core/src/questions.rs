@@ -1,5 +1,8 @@
 //! Owner questions are immutable once created. Answers do not grant tool permissions.
-use crate::state::{Result, Schema, StateError, StateStore};
+use crate::{
+    decided_by::{self, Client, Decision},
+    state::{Result, Schema, StateError, StateStore},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +57,7 @@ pub struct Card {
     pub answer: Option<Answer>,
     pub created_at_ms: i64,
     pub answered_at_ms: Option<i64>,
+    pub decided_by: Option<Client>,
 }
 
 pub struct QuestionInbox(StateStore);
@@ -190,23 +194,37 @@ impl QuestionInbox {
             .await
     }
 
-    pub async fn answer(&self, project: String, id: String, answer: Answer) -> Result<()> {
+    pub async fn answer(
+        &self,
+        project: String,
+        id: String,
+        answer: Answer,
+        client: Client,
+    ) -> Result<Option<Client>> {
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 crate::away::require_readable(&tx)?;
                 if answer_in(&tx, &project, &id, &answer, clock.now_ms())? {
+                    decided_by::record(
+                        &tx,
+                        Decision::Question,
+                        &[&project, &id],
+                        &client,
+                        clock.now_ms(),
+                    )?;
                     crate::away::record_act(
                         &tx,
                         &crate::away::Act::AnsweredQuestion {
-                            project_id: project,
-                            question_id: id,
+                            project_id: project.clone(),
+                            question_id: id.clone(),
                         },
                         clock.now_ms(),
                     )?;
                 }
+                let decided = decided_by::read(&tx, Decision::Question, &[&project, &id])?;
                 tx.commit()?;
-                Ok(())
+                Ok(decided)
             })
             .await
     }
@@ -243,9 +261,14 @@ impl QuestionInbox {
                 if routed_to_ceo.contains(&(question.project_id.clone(), question.id.clone())) {
                     continue;
                 }
+                let decided_by = decided_by::read(
+                    db,
+                    Decision::Question,
+                    &[&question.project_id, &question.id],
+                )?;
                 cards.push(Card { question,
                     answer: answer.as_deref().map(serde_json::from_str).transpose()?,
-                    created_at_ms: row.get(2)?, answered_at_ms: row.get(3)? });
+                    created_at_ms: row.get(2)?, answered_at_ms: row.get(3)?, decided_by });
             }
             Ok(cards)
         }).await

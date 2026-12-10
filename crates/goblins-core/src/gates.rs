@@ -2,8 +2,10 @@
 //! A zero exit is accepted only while the actual worktree fingerprint is fresh.
 
 mod delivery;
+mod train;
 pub(crate) use delivery::SCHEMA as DELIVERY_SCHEMA;
-pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest};
+pub use delivery::{CommitRecord, CommitRequest, MergeRecord, MergeRequest, SaveFile};
+pub use train::{UpdateRecord, UpdateRequest, train_git_version};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "gates",
@@ -30,6 +32,15 @@ pub struct CriticalMergeRefused {
     pub reason: String,
     pub head: String,
     pub sha256: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the merge train of project {project_id} is held by the owner ({reason}), so nothing in it merges until he releases it"
+)]
+pub struct MergeHeld {
+    pub project_id: String,
+    pub reason: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -183,7 +194,7 @@ impl GateService {
             }
             Ok(())
         }).await?;
-        delivery::initialize(&store).await?;
+        delivery::initialize(&store, &projects).await?;
         Ok(Arc::new(Self {
             store,
             sessions,
@@ -776,19 +787,25 @@ impl GateService {
             .await?;
         Ok(())
     }
-    async fn ensure_writers_idle(&self, cwd: &PathBuf, except: Option<&str>) -> Result<()> {
-        for session in self.sessions.list().await? {
-            if session.cwd == *cwd
+    async fn has_active_writer(&self, cwd: &PathBuf, except: Option<&str>) -> Result<bool> {
+        Ok(self.sessions.list().await?.iter().any(|session| {
+            session.cwd.starts_with(cwd)
                 && Some(session.id.as_str()) != except
                 && (session.reservation_held
                     || ["queued", "running", "uncertain"].contains(&session.launch_state.as_str()))
-            {
-                bail!(
-                    "wait for project sessions to finish or use an isolated worktree before verification/shipping"
-                );
-            }
+        }))
+    }
+    async fn ensure_writers_idle(&self, cwd: &PathBuf, except: Option<&str>) -> Result<()> {
+        if self.has_active_writer(cwd, except).await? {
+            bail!(
+                "wait for project sessions to finish or use an isolated worktree before verification/shipping"
+            );
         }
         Ok(())
+    }
+    pub async fn can_edit_files(&self, project_id: &str) -> Result<bool> {
+        let project = self.projects.get(project_id).await?;
+        Ok(!self.has_active_writer(&project.cwd, None).await?)
     }
     async fn stored(&self, project_id: &str, id: &str) -> Result<Option<StoredGate>> {
         Ok(self
