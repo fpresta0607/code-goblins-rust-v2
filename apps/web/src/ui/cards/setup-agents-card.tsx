@@ -68,14 +68,14 @@ export function SetupAgentsCard({
     >
       <CardHeader persona="ceo" title="First, your agents" meta="1 of 3" />
       {isMoreOpen && (
-        <div className="flex items-center gap-2">
+        <div data-feature="first-run-more" className="flex items-center gap-2">
           <IconButton icon="back" label="Back" onClick={close} />
           <div className="min-w-0 flex-1">
             <TextField autoFocus icon="search" label="Search agents" value={query} onChange={onQueryChange} />
           </div>
         </div>
       )}
-      <div data-feature={isMoreOpen ? "first-run-more" : undefined} className="-m-1 grid min-h-0 content-start overflow-y-auto p-1">
+      <div className="-m-1 grid min-h-0 content-start overflow-y-auto p-1">
         <Loaded state={agents} unavailable="Agents are not reported yet" onRetry={onRetry}>
           {({ shown, more }) => {
             if (isMoreOpen) {
