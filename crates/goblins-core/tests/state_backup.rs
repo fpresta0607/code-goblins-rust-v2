@@ -3,6 +3,7 @@
 use goblins_core::{
     backup::{self, Manifest},
     controller::Controller,
+    decided_by::Client,
     questions::{Answer, Question, QuestionInbox},
     state::StateStore,
 };
@@ -142,7 +143,12 @@ impl Fixture {
         engine.inbox.ask(card("second")).await.unwrap();
         engine
             .inbox
-            .answer("one".into(), "first".into(), Answer::Choice { index: 1 })
+            .answer(
+                "one".into(),
+                "first".into(),
+                Answer::Choice { index: 1 },
+                Client::Desktop,
+            )
             .await
             .unwrap();
         private(&fixture.state.join(backup::POLICY), b"{\"fixture\":true}\n");
@@ -375,7 +381,7 @@ async fn restore_swaps_the_backup_in_and_keeps_the_replaced_state_beside_it() {
     let later = engine(&fixture.state).await;
     later
         .inbox
-        .answer("one".into(), "second".into(), Answer::Skip)
+        .answer("one".into(), "second".into(), Answer::Skip, Client::Desktop)
         .await
         .unwrap();
     later.inbox.ask(card("third")).await.unwrap();
@@ -442,7 +448,12 @@ async fn restore_swaps_the_backup_in_and_keeps_the_replaced_state_beside_it() {
     assert!(
         engine
             .inbox
-            .answer("one".into(), "first".into(), Answer::Choice { index: 0 })
+            .answer(
+                "one".into(),
+                "first".into(),
+                Answer::Choice { index: 0 },
+                Client::Desktop,
+            )
             .await
             .is_err(),
         "a decision made before the backup stays made"

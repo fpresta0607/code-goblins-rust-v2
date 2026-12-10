@@ -2,6 +2,7 @@
 
 use goblins_core::{
     backup,
+    decided_by::Client,
     gates::{GateService, MergeRecord, MergeRequest},
     harness::{ChatService, Sandbox},
     portfolio_queue::{NodeSpec, PlanSpec, PortfolioQueue},
@@ -214,6 +215,7 @@ fn quests(id: &str) -> PlanSpec {
         deadline_ms: None,
         repeat: None,
         nodes: vec![quest("first", 100), quest("second", 50)],
+        questions: Vec::new(),
     }
 }
 
@@ -250,6 +252,7 @@ fn record_a_merge_sent_without_its_reply(state: &Path) {
         error: None,
         fence: 0,
         created_at_ms: 1,
+        merged_onto: None,
     };
     Connection::open(state.join(backup::DATABASE))
         .unwrap()
@@ -277,7 +280,12 @@ async fn a_restored_engine_shows_what_the_backup_held_and_repeats_nothing_that_m
     engine.cards.ask(card("open")).await.unwrap();
     engine
         .cards
-        .answer("one".into(), "decided".into(), Answer::Choice { index: 1 })
+        .answer(
+            "one".into(),
+            "decided".into(),
+            Answer::Choice { index: 1 },
+            Client::Desktop,
+        )
         .await
         .unwrap();
     let rule = hex::encode(Sha256::digest(b"a rule the owner approved once"));
@@ -329,7 +337,7 @@ async fn a_restored_engine_shows_what_the_backup_held_and_repeats_nothing_that_m
         .unwrap();
     later
         .cards
-        .answer("one".into(), "open".into(), Answer::Skip)
+        .answer("one".into(), "open".into(), Answer::Skip, Client::Desktop)
         .await
         .unwrap();
     assert_ne!(later.seen_by_the_owner().await, at_backup_time);
@@ -354,7 +362,12 @@ async fn a_restored_engine_shows_what_the_backup_held_and_repeats_nothing_that_m
     assert!(
         restored
             .cards
-            .answer("one".into(), "decided".into(), Answer::Choice { index: 0 })
+            .answer(
+                "one".into(),
+                "decided".into(),
+                Answer::Choice { index: 0 },
+                Client::Desktop
+            )
             .await
             .is_err(),
         "a once-only decision made before the backup cannot be made again"
