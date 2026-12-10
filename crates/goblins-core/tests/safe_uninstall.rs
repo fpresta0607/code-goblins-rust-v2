@@ -377,6 +377,29 @@ async fn uninstall_backs_up_first_then_removes_what_the_backup_holds_and_clear_w
 }
 
 #[tokio::test]
+async fn untracked_work_is_kept_in_a_repository_that_hides_untracked_files_from_status() {
+    let fixture = Fixture::new().await;
+    git(
+        &fixture.project,
+        &["config", "status.showUntrackedFiles", "no"],
+    );
+
+    let done = uninstall::run(&fixture.request(true), &fixture.backup)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(fixture.worktree("uncommitted").join("draft.txt")).unwrap(),
+        "unsaved\n"
+    );
+    assert!(
+        done.kept
+            .iter()
+            .any(|keep| keep.path == fixture.worktree("uncommitted"))
+    );
+}
+
+#[tokio::test]
 async fn uninstall_is_refused_while_an_engine_runs_or_where_it_could_remove_the_wrong_thing() {
     let fixture = Fixture::new().await;
     let before = paths(fixture.root.path());

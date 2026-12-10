@@ -404,6 +404,8 @@ impl Repo {
                 "core.hooksPath=/dev/null",
                 "-c",
                 "diff.ignoreSubmodules=all",
+                "-c",
+                "status.showUntrackedFiles=normal",
             ])
             .arg("-C")
             .arg(&self.work_tree)
