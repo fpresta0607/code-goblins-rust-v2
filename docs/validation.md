@@ -119,7 +119,7 @@ The delivery package records its source commit and checksums. Source and history
 ## Limits and practical meaning
 
 A gate that passed in the sandbox proves only what the project's own check scripts say: the sandbox protects the host and does not stop an agent from editing what the gate runs, so a project that wants a trustworthy gate lists its check scripts under a `fixed_files` rule.
-The sandbox shares the network, so loopback services and abstract sockets stay reachable from it; on macOS, Goblins 2.0.0-1 launches an agent only under the owner's recorded full-access grant, because the sandbox for macOS is not built yet, which `test_macos_without_a_sandbox_refuses_every_launch` checks on Linux through the platform answer for the target name `macos`; and nested user namespaces, a home shared by all chats of one agent and the missing disk quota remain open.
+The sandbox shares the network, so loopback services and abstract sockets stay reachable from it; on macOS, Goblins 2.0 launches an agent only under the owner's recorded full-access grant, because the sandbox for macOS is not built yet, which `test_macos_without_a_sandbox_refuses_every_launch` checks on Linux through the platform answer for the target name `macos`; and nested user namespaces, a home shared by all chats of one agent and the missing disk quota remain open.
 
 A successful process exit, a fresh deterministic gate, an accepted independent review, a PR, and an observed merge remain distinct states. The application implements all of those stages; the strength of a project's verification command and an independent review still determines the strength of its result.
 
