@@ -4332,3 +4332,30 @@ async fn a_task_whose_agent_has_every_account_held_waits_and_names_each_until_wh
     let chat = task.steps.last().unwrap().chat_id.as_deref().unwrap();
     assert!(fixture.chats.status(chat).await.unwrap().turns.is_empty());
 }
+
+#[tokio::test]
+async fn cancelling_a_task_closes_the_cards_its_conversations_asked_for() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Inspect and implement."))
+        .await;
+    let task = fixture.wait_running(TaskStepKind::Implement).await;
+    let scope = BridgeScope {
+        chat_id: task.steps.last().unwrap().chat_id.clone().unwrap(),
+        project_id: task.worktree_project_id.clone(),
+        server_ids: BTreeSet::new(),
+        browser_ids: BTreeSet::new(),
+        read_only: false,
+    };
+    fixture.bridge.prepare(scope.clone()).await.unwrap();
+    let key = json!({"id":"hero","provider":"openrouter","why":"Make an image"});
+    agent_tool(&fixture, &scope, "goblins_ask_for_key", key.clone())
+        .await
+        .unwrap();
+
+    fixture.tasks.cancel("task").await.unwrap();
+
+    let key = agent_tool(&fixture, &scope, "goblins_ask_for_key", key).await;
+    assert_eq!(key.unwrap()["state"], "declined");
+}

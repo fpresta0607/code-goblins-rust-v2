@@ -48,9 +48,9 @@ pub struct AccountSignInLink {
     pub link: SignInLink,
 }
 
-fn https_link(text: &str) -> Option<String> {
+pub(super) fn https_link(text: &str) -> Option<String> {
     let url = url::Url::parse(text).ok()?;
-    (text.len() <= MAX_LINK && super::install::https_url(&url).is_ok()).then(|| url.into())
+    (url.as_str().len() <= MAX_LINK && super::install::https_url(&url).is_ok()).then(|| url.into())
 }
 
 pub fn hand_out_link(text: &str) -> Result<()> {

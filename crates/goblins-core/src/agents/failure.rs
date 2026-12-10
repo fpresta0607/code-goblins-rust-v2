@@ -526,9 +526,10 @@ fn introduces_a_secret(word: &str) -> bool {
 
 fn one_line(words: impl Iterator<Item = String>) -> String {
     let line = words.collect::<Vec<_>>().join(" ");
+    let line = crate::shows::STACKED_MARKS.replace_all(&line, "$1");
     match line.char_indices().nth(MAX_MESSAGE) {
         Some((end, _)) => format!("{}...", &line[..end]),
-        None => line,
+        None => line.into_owned(),
     }
 }
 

@@ -965,6 +965,8 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
     f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
     let named = [
+        ("POST", "/v2/cards/{id}/decline"),
+        ("POST", "/v2/cards/{id}/answer"),
         ("GET", "/v2/keys"),
         ("POST", "/v2/keys/{provider}"),
         ("POST", "/v2/keys/{provider}/remove"),
@@ -1020,6 +1022,7 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
     let (allowed, _, _) = f
         .phone("GET", "/v2/questions", &phone.credential(), None)
         .await;
+    let (sees_cards, _, cards) = f.phone("GET", "/v2/cards", &phone.credential(), None).await;
     let (_, listed) = f.owner("GET", "/v2/phone", None).await;
 
     for (method, path) in named {
@@ -1034,6 +1037,8 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         assert_eq!(with_token, StatusCode::FORBIDDEN, "{method} {path}");
     }
     assert_eq!(allowed, StatusCode::OK);
+    assert_eq!(sees_cards, StatusCode::OK);
+    assert_eq!(json_of(&cards), json!({"cards": []}));
     assert_eq!(listed["devices"].as_array().unwrap().len(), 1);
     f.application.phone.stop().await;
 }
