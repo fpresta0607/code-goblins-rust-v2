@@ -105,7 +105,7 @@ impl Drop for Server {
 }
 
 fn serve(folder: &Path, count: usize) -> (Server, Vec<u16>) {
-    let one = "python3 -u -m http.server 0 --bind 127.0.0.1 &";
+    let one = r#"python3 -u -m http.server 0 --bind 127.0.0.1 | { IFS= read -r line; echo "$line"; cat >/dev/null; } &"#;
     let script = format!("{} wait", one.repeat(count));
     let mut child = Command::new("sh")
         .args(["-c", &script])
