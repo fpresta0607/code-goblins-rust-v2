@@ -175,16 +175,15 @@ pub fn loopback_address(address: &str) -> Result<url::Url> {
 }
 
 fn address_of(listeners: &[Listener]) -> String {
-    let port = listeners[0].port;
-    let answers_v4 = listeners.iter().any(|listener| match listener.ip {
-        IpAddr::V4(_) => true,
-        IpAddr::V6(ip) => ip.is_unspecified() || ip.to_ipv4_mapped().is_some(),
-    });
-    if answers_v4 {
-        format!("http://127.0.0.1:{port}/")
-    } else {
-        format!("http://[::1]:{port}/")
-    }
+    let dialed = listeners
+        .iter()
+        .filter_map(|listener| kernel::dialed(listener.ip))
+        .find(IpAddr::is_ipv4)
+        .unwrap_or(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST));
+    format!(
+        "http://{}/",
+        std::net::SocketAddr::new(dialed, listeners[0].port)
+    )
 }
 
 fn site_id(root: &Root, port: u16) -> String {
@@ -355,9 +354,10 @@ impl SiteService {
             tokio::task::spawn_blocking(move || kernel::scan(reader.as_ref(), &pids, engine))
                 .await?;
         known.scanned_at_ms = Some(now);
-        let Ok(owned) = scanned else {
-            return Ok(());
-        };
+        let owned = scanned.unwrap_or_else(|over| {
+            eprintln!("local sites: the scan passed its {over:?} cap, so no site is listed");
+            Vec::new()
+        });
         let mut found: BTreeMap<(usize, u16), Vec<Listener>> = BTreeMap::new();
         for owned in owned {
             found
@@ -842,7 +842,26 @@ mod tests {
             address_of(&[listener("::1"), listener("127.0.0.1")]),
             "http://127.0.0.1:5173/"
         );
-        assert_eq!(address_of(&[listener("::")]), "http://127.0.0.1:5173/");
+        assert_eq!(address_of(&[listener("::")]), "http://[::1]:5173/");
+        assert_eq!(address_of(&[listener("0.0.0.0")]), "http://127.0.0.1:5173/");
+    }
+
+    #[test]
+    fn a_v6_only_wildcard_is_dialed_on_its_own_loopback_not_the_engine_port() {
+        use kernel::tests::{ENGINE, Recorded, tcp};
+        let kernel = Recorded::default();
+        kernel.file("/proc/net/tcp", &tcp(&[("0100007F:1F90", "0A", 100)]));
+        kernel.file(
+            "/proc/net/tcp6",
+            &tcp(&[("00000000000000000000000000000000:1F90", "0A", 200)]),
+        );
+        kernel.process(ENGINE, 1, &[100]);
+        kernel.process(10, 1, &[200]);
+
+        let owned = kernel::scan(&kernel, &[10], ENGINE).unwrap();
+        let listeners: Vec<Listener> = owned.iter().map(|owned| owned.listener).collect();
+
+        assert_eq!(address_of(&listeners), "http://[::1]:8080/");
     }
 
     #[test]

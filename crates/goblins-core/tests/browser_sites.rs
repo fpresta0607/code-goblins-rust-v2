@@ -9,21 +9,25 @@ use goblins_core::{
         Notice, ONLY_LOCAL_SITES, OWNER_QUIET_MS, Pointer, PointerAction, PointerButton, SiteTabs,
         Viewing,
     },
-    sites::{Root, SiteService, StartedBy, StarterKind, goblins_of},
+    sites::{
+        Root, SiteService, StartedBy, StarterKind, goblins_of,
+        kernel::{Kernel, MAX_PROCESSES, Proc},
+    },
     state::Clock,
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{self, BufRead, BufReader},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicI64, AtomicU32, Ordering},
     },
+    time::Duration,
 };
 use tempfile::TempDir;
 
@@ -33,16 +37,39 @@ const STAND_IN: &str = r#"#!/usr/bin/python3
 import base64, json, os, sys
 from pathlib import Path
 log = Path(__file__).with_name('calls.jsonl')
+Path(__file__).with_name('arguments.json').write_text(json.dumps(sys.argv[1:]))
 incoming = os.fdopen(3, 'rb', buffering=0)
 outgoing = os.fdopen(4, 'wb', buffering=0)
 picture = bytes([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08]) + (400).to_bytes(2, 'big') + (640).to_bytes(2, 'big') + bytes([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9])
 frame = base64.b64encode(picture).decode()
 history = {}
+fetching = set()
+paused = {}
 count = 0
 def send(message):
     outgoing.write(json.dumps(message).encode() + b'\0')
 def event(session, method, params):
     send({'method': method, 'params': params, 'sessionId': session})
+def arrive(session, url):
+    history.setdefault(session, []).append(url)
+    if url.endswith('/live'):
+        event(session, 'Network.webSocketCreated', {'requestId': 'w1', 'url': 'ws' + url[4:]})
+    event(session, 'Page.frameNavigated', {'frame': {'id': 'f', 'url': url}})
+    event(session, 'Page.loadEventFired', {})
+    if url.endswith('/wander'):
+        request(session, 'http://127.0.0.1:9/')
+    if url.endswith('/flood'):
+        moved = url[:-len('flood')] + 'moved'
+        history[session].append(moved)
+        event(session, 'Page.frameNavigated', {'frame': {'id': 'f', 'url': moved}})
+        for _ in range(2000):
+            event(session, 'Network.dataReceived', {})
+def request(session, url):
+    if session not in fetching:
+        arrive(session, url)
+        return
+    paused['r%d' % count] = (session, url)
+    event(session, 'Fetch.requestPaused', {'requestId': 'r%d' % count, 'request': {'url': url}, 'resourceType': 'Document', 'frameId': 'f'})
 def read():
     data = b''
     while True:
@@ -68,13 +95,14 @@ while True:
     elif method == 'Target.attachToTarget':
         result = {'sessionId': 'S' + params['targetId'][1:]}
     elif method == 'Page.navigate':
-        url = params['url']
-        history.setdefault(session, []).append(url)
-        if url.endswith('/live'):
-            event(session, 'Network.webSocketCreated', {'requestId': 'w1', 'url': 'ws' + url[4:]})
-        event(session, 'Page.frameNavigated', {'frame': {'id': 'f', 'url': url}})
-        event(session, 'Page.loadEventFired', {})
+        request(session, params['url'])
         result = {'frameId': 'f'}
+    elif method == 'Fetch.enable':
+        fetching.add(session)
+    elif method == 'Fetch.continueRequest':
+        arrive(*paused.pop(params['requestId']))
+    elif method == 'Fetch.failRequest':
+        paused.pop(params['requestId'])
     elif method == 'Page.getNavigationHistory':
         entries = history.get(session, [])
         result = {'currentIndex': len(entries) - 1, 'entries': [{'id': i, 'url': u} for i, u in enumerate(entries)]}
@@ -139,8 +167,47 @@ struct Fixture {
     stand_in: PathBuf,
 }
 
+const CROWD_FROM_PID: u32 = 5_000_000;
+
+#[derive(Default)]
+struct Crowded {
+    under: AtomicU32,
+}
+
+impl Kernel for Crowded {
+    fn read(&self, path: &Path) -> io::Result<String> {
+        let under = self.under.load(Ordering::SeqCst);
+        let crowd = path
+            .strip_prefix("/proc")
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .and_then(|pid| pid.as_os_str().to_str()?.parse::<u32>().ok())
+            .filter(|pid| under != 0 && *pid >= CROWD_FROM_PID);
+        match crowd {
+            Some(pid) => Ok(format!("{pid} (node) S {under} 1 1 0 -1")),
+            None => Proc.read(path),
+        }
+    }
+    fn entries(&self, path: &Path) -> io::Result<Vec<String>> {
+        let mut names = Proc.entries(path)?;
+        if self.under.load(Ordering::SeqCst) != 0 && path == Path::new("/proc") {
+            names.extend(
+                (CROWD_FROM_PID..CROWD_FROM_PID + MAX_PROCESSES as u32).map(|pid| pid.to_string()),
+            );
+        }
+        Ok(names)
+    }
+    fn link(&self, path: &Path) -> io::Result<PathBuf> {
+        Proc.link(path)
+    }
+}
+
 impl Fixture {
     async fn new() -> Self {
+        Self::with_kernel(Arc::new(Proc)).await
+    }
+
+    async fn with_kernel(kernel: Arc<dyn Kernel>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let peer = root.path().join("hc-fixture");
         fs::write(&peer, HERDR).unwrap();
@@ -170,11 +237,12 @@ impl Fixture {
         let projects = ProjectService::open(sessions.store.clone(), sessions.state_dir.clone())
             .await
             .unwrap();
-        let sites = SiteService::new(
+        let sites = SiteService::with_kernel(
             sessions.store.clone(),
             sessions.clone(),
             projects.clone(),
             Chromium::new(Some(stand_in.clone())),
+            kernel,
         );
         Self {
             tabs: SiteTabs::new(sites.clone()),
@@ -654,6 +722,126 @@ async fn the_owner_tabs_outlive_a_viewer_that_reconnects() {
     assert_eq!(tabs[0].address, address);
     assert_eq!(shown.as_deref(), Some(tabs[0].id.as_str()));
     drop(server);
+}
+
+#[tokio::test]
+async fn owner_tabs_keep_request_bodies_out_of_browser_events() {
+    let fixture = Fixture::new().await;
+
+    let (_server, _view, _) = open_site(&fixture).await;
+
+    let enabled = fixture.calls("Network.enable");
+    assert_eq!(enabled.len(), 1);
+    assert_eq!(enabled[0]["params"]["maxPostDataSize"], 0);
+}
+
+#[tokio::test]
+async fn a_page_cannot_take_the_owner_tab_off_the_project_sites() {
+    let fixture = Fixture::new().await;
+    let (_server, view, address) = open_site(&fixture).await;
+    let mut notices = view.notices();
+    let wander = format!("{address}wander");
+
+    view.open(&wander).await.unwrap();
+
+    loop {
+        match notices.recv().await.unwrap() {
+            Notice::Refused { address, reason } if address == "http://127.0.0.1:9/" => {
+                assert_eq!(reason, ONLY_LOCAL_SITES);
+                break;
+            }
+            Notice::Page { address, .. } => {
+                assert_ne!(
+                    address, "http://127.0.0.1:9/",
+                    "the tab followed the page away"
+                );
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(fixture.calls("Fetch.failRequest").len(), 1);
+    let opening = view.opening().await;
+    let Some(Notice::Tabs { tabs, .. }) = opening.get(1) else {
+        panic!("no tabs notice: {opening:?}");
+    };
+    assert_eq!(tabs[0].address, wander);
+}
+
+#[tokio::test]
+async fn the_tabs_read_their_pages_again_after_missing_browser_events() {
+    let fixture = Fixture::new().await;
+    let (_server, view, address) = open_site(&fixture).await;
+    let mut notices = view.notices();
+    let moved = format!("{address}moved");
+
+    view.open(&format!("{address}flood")).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), page_shown(&mut notices, &moved))
+        .await
+        .expect("the tab never learned where its page went while events were missed");
+}
+
+#[tokio::test]
+async fn the_browser_sends_link_local_addresses_through_the_unreachable_proxy() {
+    let fixture = Fixture::new().await;
+
+    let (_server, _view, _) = open_site(&fixture).await;
+
+    let arguments: Vec<String> = serde_json::from_slice(
+        &fs::read(fixture.stand_in.with_file_name("arguments.json")).unwrap(),
+    )
+    .unwrap();
+    for wanted in [
+        "--proxy-server=http://127.0.0.1:9",
+        "--proxy-bypass-list=<-loopback>;127.0.0.1;[::1]",
+    ] {
+        assert!(
+            arguments.iter().any(|argument| argument == wanted),
+            "{wanted}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_scan_over_its_cap_lists_nothing() {
+    let kernel = Arc::new(Crowded::default());
+    let fixture = Fixture::with_kernel(kernel.clone()).await;
+    let folder = fixture.project("atlas").await;
+    let (server, _) = serve(&folder, 1);
+    fixture.session("dev-server", &folder, &server).await;
+    assert_eq!(fixture.sites.list(None).await.unwrap().sites.len(), 1);
+
+    kernel.under.store(server.0.id(), Ordering::SeqCst);
+    fixture.later(5_000);
+    let crowded = fixture.sites.list(None).await.unwrap();
+
+    assert!(
+        crowded.sites.is_empty(),
+        "a scan that could not finish lists nothing"
+    );
+}
+
+#[tokio::test]
+async fn two_tabs_opened_at_once_never_pass_four() {
+    let fixture = Fixture::new().await;
+    let (_server, view, _) = open_site(&fixture).await;
+    view.new_tab(None).await.unwrap();
+    view.new_tab(None).await.unwrap();
+
+    let (first, second) = tokio::join!(view.new_tab(None), view.new_tab(None));
+
+    assert_eq!(
+        [first.is_ok(), second.is_ok()]
+            .iter()
+            .filter(|opened| **opened)
+            .count(),
+        1
+    );
+    let opening = view.opening().await;
+    let Some(Notice::Tabs { tabs, .. }) = opening.get(1) else {
+        panic!("no tabs notice: {opening:?}");
+    };
+    assert_eq!(tabs.len(), 4);
 }
 
 #[tokio::test]

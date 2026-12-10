@@ -60,7 +60,7 @@ pub fn listeners(text: &str, is_v6: bool) -> BTreeMap<u64, Listener> {
             let (address, port) = fields.get(1)?.split_once(':')?;
             let ip = if is_v6 { v6(address)? } else { v4(address)? };
             let inode = fields.get(9)?.parse().ok().filter(|inode| *inode != 0)?;
-            is_local(ip).then_some((
+            dialed(ip).is_some().then_some((
                 inode,
                 Listener {
                     ip,
@@ -87,14 +87,18 @@ fn v6(hex: &str) -> Option<IpAddr> {
     Some(IpAddr::V6(Ipv6Addr::from(bytes)))
 }
 
-fn is_local(ip: IpAddr) -> bool {
+/// The loopback address the browser dials to reach a listener on `ip`, for
+/// the only four addresses a site may listen on; each wildcard is reached on
+/// its own family's loopback.
+pub fn dialed(ip: IpAddr) -> Option<IpAddr> {
     match ip {
-        IpAddr::V4(ip) => ip.is_loopback() || ip.is_unspecified(),
-        IpAddr::V6(ip) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback())
+        IpAddr::V4(ip) if ip == Ipv4Addr::LOCALHOST || ip.is_unspecified() => {
+            Some(Ipv4Addr::LOCALHOST.into())
         }
+        IpAddr::V6(ip) if ip == Ipv6Addr::LOCALHOST || ip.is_unspecified() => {
+            Some(Ipv6Addr::LOCALHOST.into())
+        }
+        _ => None,
     }
 }
 
@@ -133,12 +137,10 @@ pub fn scan(kernel: &dyn Kernel, roots: &[u32], engine: u32) -> Result<Vec<Owned
         }
     }
     let engine_folder = proc.join(engine.to_string()).join("fd");
-    for inode in sockets(kernel, &engine_folder)
+    let engine: BTreeSet<u64> = sockets(kernel, &engine_folder)
         .take(MAX_DESCRIPTORS)
         .flatten()
-    {
-        listening.remove(&inode);
-    }
+        .collect();
     if listening.is_empty() || roots.is_empty() {
         return Ok(Vec::new());
     }
@@ -158,7 +160,7 @@ pub fn scan(kernel: &dyn Kernel, roots: &[u32], engine: u32) -> Result<Vec<Owned
             children.entry(parent).or_default().push(pid);
         }
     }
-    let mut owned = Vec::new();
+    let mut owners: BTreeMap<u64, usize> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut processes = 0;
     let mut descriptors = 0;
@@ -179,13 +181,35 @@ pub fn scan(kernel: &dyn Kernel, roots: &[u32], engine: u32) -> Result<Vec<Owned
                 if descriptors > MAX_DESCRIPTORS {
                     return Err(OverCap::Descriptors);
                 }
-                if let Some(&listener) = inode.and_then(|inode| listening.get(&inode)) {
-                    owned.push(Owned { root, listener });
+                if let Some(inode) =
+                    inode.filter(|inode| listening.contains_key(inode) && !engine.contains(inode))
+                {
+                    owners.entry(inode).or_insert(root);
                 }
             }
         }
     }
-    Ok(owned)
+    Ok(owners
+        .iter()
+        .map(|(inode, &root)| {
+            (
+                inode,
+                Owned {
+                    root,
+                    listener: listening[inode],
+                },
+            )
+        })
+        .filter(|(inode, owned)| {
+            !listening.iter().any(|(other, heard)| {
+                other != *inode
+                    && heard.port == owned.listener.port
+                    && dialed(heard.ip) == dialed(owned.listener.ip)
+                    && owners.get(other) != Some(&owned.root)
+            })
+        })
+        .map(|(_, owned)| owned)
+        .collect())
 }
 
 #[cfg(test)]
@@ -311,7 +335,10 @@ pub(crate) mod tests {
         let found = listeners(&text, true);
 
         assert_eq!(found[&21].ip, "::1".parse::<IpAddr>().unwrap());
-        assert_eq!(found[&22].port, 5174);
+        assert!(
+            !found.contains_key(&22),
+            "a mapped address is not one the browser dials"
+        );
         assert!(!found.contains_key(&23), "a global address is never local");
     }
 
@@ -393,6 +420,41 @@ pub(crate) mod tests {
             owned.is_empty(),
             "a listener the engine holds is the engine's even under a session"
         );
+    }
+
+    #[test]
+    fn listener_on_another_loopback_address_is_not_listed() {
+        let kernel = Recorded::default();
+        kernel.file(
+            "/proc/net/tcp",
+            &tcp(&[("0100007F:1F90", "0A", 100), ("0200007F:1F90", "0A", 200)]),
+        );
+        kernel.process(ENGINE, 1, &[100]);
+        kernel.process(10, 1, &[200]);
+
+        let owned = scan(&kernel, &[10], ENGINE).unwrap();
+
+        assert!(
+            owned.is_empty(),
+            "127.0.0.2 is not where the browser dials, and 127.0.0.1 is the engine's"
+        );
+    }
+
+    #[test]
+    fn a_port_another_process_answers_on_where_the_browser_dials_is_not_listed() {
+        for (holder, holder_parent) in [(ENGINE, 1), (30, 1)] {
+            let kernel = Recorded::default();
+            kernel.file(
+                "/proc/net/tcp",
+                &tcp(&[("00000000:1F90", "0A", 100), ("0100007F:1F90", "0A", 200)]),
+            );
+            kernel.process(10, 1, &[100]);
+            kernel.process(holder, holder_parent, &[200]);
+
+            let owned = scan(&kernel, &[10], ENGINE).unwrap();
+
+            assert!(owned.is_empty(), "127.0.0.1 is held by {holder}");
+        }
     }
 
     #[test]

@@ -9,7 +9,10 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{
+        AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+        BufReader,
+    },
     sync::{broadcast, oneshot, watch},
 };
 
@@ -128,8 +131,18 @@ async fn listen(
             .await;
         match read {
             Ok(0) | Err(_) => break,
-            Ok(_) if buffer.last() != Some(&0) => break,
-            Ok(_) => {}
+            Ok(_) if buffer.last() == Some(&0) => {}
+            Ok(read) if read > MAX_MESSAGE_BYTES => {
+                if !skip_past_end(&mut reader).await {
+                    break;
+                }
+                eprintln!(
+                    "the browser sent a message over {} MiB; it was dropped",
+                    MAX_MESSAGE_BYTES / 1024 / 1024
+                );
+                continue;
+            }
+            Ok(_) => break,
         }
         buffer.pop();
         let Ok(message) = serde_json::from_slice::<Value>(&buffer) else {
@@ -169,6 +182,21 @@ async fn listen(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
+}
+
+async fn skip_past_end(reader: &mut (impl AsyncBufRead + Unpin)) -> bool {
+    loop {
+        let chunk = match reader.fill_buf().await {
+            Ok(chunk) if !chunk.is_empty() => chunk,
+            _ => return false,
+        };
+        if let Some(end) = chunk.iter().position(|byte| *byte == 0) {
+            reader.consume(end + 1);
+            return true;
+        }
+        let length = chunk.len();
+        reader.consume(length);
+    }
 }
 
 #[cfg(test)]
@@ -211,6 +239,46 @@ mod tests {
         let event = heard.recv().await.unwrap();
         assert_eq!(event.method, "Page.loadEventFired");
         assert_eq!(event.session_id.as_deref(), Some("s1"));
+    }
+
+    #[tokio::test]
+    async fn an_oversize_message_is_dropped_and_the_pipe_stays_open() {
+        let (engine, browser) = tokio::io::duplex(1 << 16);
+        let (engine_read, engine_write) = tokio::io::split(engine);
+        let cdp = Cdp::new(engine_read, engine_write);
+        let (mut browser_read, mut browser_write) = tokio::io::split(browser);
+        tokio::spawn(async move {
+            let mut asked = Vec::new();
+            loop {
+                let mut byte = [0u8];
+                browser_read.read_exact(&mut byte).await.unwrap();
+                if byte[0] == 0 {
+                    break;
+                }
+                asked.push(byte[0]);
+            }
+            let asked: Value = serde_json::from_slice(&asked).unwrap();
+            let mut oversize =
+                br#"{"method":"Network.requestWillBeSent","params":{"postData":""#.to_vec();
+            oversize.resize(MAX_MESSAGE_BYTES + 1024, b'x');
+            oversize.extend(b"\"}}\0");
+            browser_write.write_all(&oversize).await.unwrap();
+            let mut answer =
+                serde_json::to_vec(&json!({"id": asked["id"], "result": {"still": "open"}}))
+                    .unwrap();
+            answer.push(0);
+            browser_write.write_all(&answer).await.unwrap();
+            let mut rest = Vec::new();
+            browser_read.read_to_end(&mut rest).await.unwrap();
+        });
+
+        let answer = cdp
+            .call("Browser.getVersion", json!({}), None)
+            .await
+            .unwrap();
+
+        assert_eq!(answer["still"], "open");
+        assert!(!cdp.is_closed());
     }
 
     #[tokio::test]

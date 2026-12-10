@@ -279,20 +279,20 @@ impl ProjectView {
             Some(address) => Some(self.local_site(address).await?),
             None => None,
         };
-        if self.tabs.lock().await.open.len() >= MAX_OWNER_TABS {
-            return Err(TABS_FULL.into());
-        }
-        let opened = self
-            .open_target()
-            .await
-            .map_err(|error| format!("{error:#}"))?;
         let id = format!("t{}", self.next_tab.fetch_add(1, Ordering::Relaxed));
-        {
+        let session = {
             let mut tabs = self.tabs.lock().await;
+            if tabs.open.len() >= MAX_OWNER_TABS {
+                return Err(TABS_FULL.into());
+            }
+            let (target, session) = self
+                .open_target()
+                .await
+                .map_err(|error| format!("{error:#}"))?;
             tabs.open.push(Tab {
                 id: id.clone(),
-                target: opened.0,
-                session: opened.1.clone(),
+                target,
+                session: session.clone(),
                 address: String::new(),
                 title: String::new(),
                 can_back: false,
@@ -301,10 +301,11 @@ impl ProjectView {
                 own_sockets: BTreeMap::new(),
                 seen: None,
             });
-        }
+            session
+        };
         self.show(&id).await.map_err(|error| format!("{error:#}"))?;
         if let (Some(site), Some(address)) = (site, address) {
-            self.navigate(&opened.1, address, site).await?;
+            self.navigate(&session, address, site).await?;
         }
         Ok(())
     }
@@ -334,7 +335,16 @@ impl ProjectView {
             .to_owned();
         let page = Some(session.as_str());
         self.cdp.call("Page.enable", json!({}), page).await?;
-        self.cdp.call("Network.enable", json!({}), page).await?;
+        self.cdp
+            .call("Network.enable", json!({"maxPostDataSize": 0}), page)
+            .await?;
+        self.cdp
+            .call(
+                "Fetch.enable",
+                json!({"patterns": [{"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]}),
+                page,
+            )
+            .await?;
         self.cdp
             .call(
                 "Emulation.setDeviceMetricsOverride",
@@ -609,7 +619,53 @@ impl ProjectView {
                         .remove(event.params["requestId"].as_str().unwrap_or_default());
                 }
             }
+            "Fetch.requestPaused" => {
+                if self.tabs.lock().await.by_session(session).is_none() {
+                    return Ok(());
+                }
+                let address = event.params["request"]["url"].as_str().unwrap_or_default();
+                let mut answer = json!({"requestId": event.params["requestId"]});
+                if self.local_site(address).await.is_ok() {
+                    self.cdp
+                        .call("Fetch.continueRequest", answer, Some(session))
+                        .await?;
+                } else {
+                    answer["errorReason"] = "BlockedByClient".into();
+                    self.cdp
+                        .call("Fetch.failRequest", answer, Some(session))
+                        .await?;
+                    let _ = self.notices.send(Notice::Refused {
+                        address: address.chars().take(4096).collect(),
+                        reason: ONLY_LOCAL_SITES.into(),
+                    });
+                }
+            }
             _ => {}
+        }
+        Ok(())
+    }
+
+    async fn reread(&self) -> Result<()> {
+        let sessions: Vec<String> = self
+            .tabs
+            .lock()
+            .await
+            .open
+            .iter()
+            .map(|tab| tab.session.clone())
+            .collect();
+        for session in sessions {
+            let history = self
+                .cdp
+                .call("Page.getNavigationHistory", json!({}), Some(&session))
+                .await?;
+            let current = usize::try_from(history["currentIndex"].as_i64().unwrap_or_default())
+                .unwrap_or_default();
+            let address = history["entries"][current]["url"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            self.arrived(&session, &address).await?;
         }
         Ok(())
     }
@@ -854,6 +910,11 @@ impl SiteTabs {
                     Ok(event) => event,
                     Err(broadcast::error::RecvError::Lagged(missed)) => {
                         eprintln!("browser tabs missed {missed} browser events");
+                        if let Some(view) = listening.upgrade()
+                            && let Err(error) = view.reread().await
+                        {
+                            eprintln!("browser tabs: {error:#}");
+                        }
                         continue;
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
