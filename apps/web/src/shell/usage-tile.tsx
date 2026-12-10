@@ -8,7 +8,7 @@ import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 
 export function UsageTile({ tileId, chatId }: { tileId: string; chatId: string | null }) {
-  const { token, chats, crewSources } = useShell();
+  const { token, chats, crewSources, tiles, newQuest } = useShell();
   const contexts = useMemo(
     () =>
       chats.flatMap((chat) => {
@@ -20,7 +20,7 @@ export function UsageTile({ tileId, chatId }: { tileId: string; chatId: string |
   );
   return (
     <TileFrame tileId={tileId} data-feature="usage" lead={<Icon name="gauge" />} name="Usage" detail={monthName(monthOf(Date.now()))}>
-      <UsageLive token={token} chatContexts={contexts} openChatId={chatId ?? undefined} />
+      <UsageLive token={token} chatContexts={contexts} openChatId={chatId ?? undefined} steps={{ "new-quest": newQuest }} onBack={tiles.backFrom(tileId)} />
     </TileFrame>
   );
 }

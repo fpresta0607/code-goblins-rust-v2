@@ -2,12 +2,13 @@ import { useMemo } from "react";
 import { Icon } from "../Icon";
 import { createProjectClient } from "../project-api";
 import { ChangeDetail } from "../ui/git/change-detail";
+import { emptyPanel } from "../ui/empty-panels";
+import { EmptyState } from "../ui/empty-state";
 import { CommitDetail } from "../ui/git/commit-detail";
 import { DeliveryForm } from "../ui/git/delivery-form";
 import { GitList } from "../ui/git/git-list";
 import type { DiffLine } from "../ui/git/git-types";
 import { mapLoadable, ready, type Loadable } from "../ui/loadable";
-import { StateLine } from "../ui/state-line";
 import { TwoPane } from "../ui/two-pane";
 import { useLoadable } from "../ui/use-loadable";
 import type { Project } from "../workspace-api";
@@ -116,9 +117,7 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
           ) : commit ? (
             <CommitDetail row={historyRow(commit, Date.now(), chats)} files={mapLoadable(commitDiff.state, (found) => fileDiffViews(parseDiff(found.diff)))} onRetry={commitDiff.reload} />
           ) : (
-            <div className="px-4 pt-2">
-              <StateLine kind="note" text="Nothing open" />
-            </div>
+            <EmptyState {...emptyPanel(changes && views.length === 0 ? "no-changes" : "nothing-open")} />
           )
         }
       />

@@ -1,17 +1,16 @@
 import type {
   Account,
   AgentModels,
+  AgentOverview,
   CeoChoice,
   CeoRunner,
   Connector,
   EnvironmentRequest,
   EnvironmentScope,
-  InstalledAgent,
   PendingUpdate,
   Playbook,
   ProjectRef,
   ProviderKey,
-  RegistryAgent,
   ScopedVariable,
   StorageReport,
   UpdatesReport,
@@ -30,8 +29,7 @@ export type SettingsData = {
   accounts: Loadable<readonly Account[]>;
   /** The models of the account that is open. */
   models: Loadable<AgentModels>;
-  agents: Loadable<readonly InstalledAgent[]>;
-  registry: Loadable<readonly RegistryAgent[]>;
+  agents: Loadable<AgentOverview>;
   ceo: Loadable<CeoRunner | null>;
   ceoChoices: Loadable<readonly CeoChoice[]>;
   keys: Loadable<readonly ProviderKey[]>;
@@ -47,7 +45,7 @@ export type SettingsSection = keyof SettingsData;
 /** What the last failed press said, under the section it was made in. */
 export type SettingsFailures = Partial<Record<SettingsSection, string>>;
 
-export type SettingsView = { openAccountId: string | null; isRegistryOpen: boolean; scope: EnvironmentScope };
+export type SettingsView = { openAccountId: string | null; isMoreAgentsOpen: boolean; scope: EnvironmentScope };
 
 export type SettingsActions = {
   onRetry: (section: SettingsSection) => void;
@@ -57,7 +55,7 @@ export type SettingsActions = {
   onOpenAccount: (accountId: string | null) => void;
   onSignInAgent: (agentId: string) => void;
   onInstallAgent: (agentId: string) => void;
-  onToggleRegistry: () => void;
+  onToggleMoreAgents: () => void;
   onChooseCeo: (choiceId: string) => void;
   /** Rejects with the reason when the key was not saved. */
   onSaveKey: (provider: string, secret: string) => Promise<void>;

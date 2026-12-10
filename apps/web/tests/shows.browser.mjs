@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { addShowsWork, CEO_LINES, RETRY_EXPLAIN, showRecord, WAITING_CREW } from "./feature-driver.mjs";
-import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { createFixtureController, isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -313,6 +313,7 @@ try {
   if ((await opened.count()) > 0) await opened.getByRole("button", { name: "Close tile", exact: true }).click();
 
   await page.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Settings", exact: true }).click();
+  await openSettingsSection(page.getByRole("region", { name: "Settings", exact: true }), "General");
   const quiet = page.getByRole("checkbox", { name: /^Quiet shows/ });
   await expect(quiet).toHaveAttribute("aria-checked", "false");
   await quiet.click();
@@ -334,6 +335,7 @@ try {
   assert.equal(showsReads.length - readsBeforeUnserved, 1, "an engine that does not serve shows is asked once, not on every poll");
   await expect(shows).toHaveCount(0);
   await page.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("region", { name: "Settings", exact: true }).getByRole("group", { name: "Theme", exact: true }).waitFor();
   await expect(page.getByRole("checkbox", { name: /^Quiet shows/ })).toHaveCount(0);
 
   assert.deepEqual(errors, []);

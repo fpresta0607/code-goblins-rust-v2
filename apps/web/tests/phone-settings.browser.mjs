@@ -193,6 +193,17 @@ try {
   await expect(tile.getByRole("button", { name: /^(Set address|Change|Pair phone|Revoke|Hide code|Retry)/ })).toHaveCount(0);
   await review("phone-unserved");
 
+  servePhone(fixture, { origin: null, devices: [] });
+  const unused = tile.getByRole("heading", { name: "Your phone connects here", exact: true });
+  await unused.waitFor({ timeout: 10_000 });
+  await expect(tile.getByRole("button"), "with nothing set up there is one button").toHaveText(["Set up"]);
+  await review("phone-empty");
+  await pressWithKeyboard(button("Set up"));
+  await form.waitFor();
+  await expect(group("Tailnet")).toBeVisible();
+  await pressWithKeyboard(button("Back"));
+  await unused.waitFor();
+
   servePhone(fixture, { origin: null, devices: [phoneDevice("phone-0", HOSTILE_LABEL, { status: "expired", push: false })] });
   await tile.getByText("Not set up", { exact: true }).waitFor({ timeout: 10_000 });
   await expect(tile.getByText("port 47100", { exact: true })).toBeVisible();
@@ -286,10 +297,10 @@ try {
   await expectCodeGone(GROUPED_CODE, PAIRING_CODE);
 
   await pair("Desk phone");
-  await pressWithKeyboard(button("Close tile"));
+  await pressWithKeyboard(settings.getByRole("button", { name: "Close tile", exact: true }));
   await expect(tile).toHaveCount(0);
   assert.ok(!(await page.locator("body").evaluate((body) => body.innerHTML)).includes(GROUPED_CODE), "closing the tile clears the code");
-  await pressWithKeyboard(settings.getByRole("button", { name: /^Phone/ }));
+  await pressWithKeyboard(crew.getByRole("button", { name: "Settings", exact: true }));
   await tile.getByText("Running", { exact: true }).waitFor();
   await expect(pairingView, "a reopened tile does not bring the code back").toHaveCount(0);
   await expect(button("Pair phone")).toBeVisible();
@@ -359,7 +370,7 @@ try {
   assert.equal(await page.evaluate(() => "phoneOwned" in window), false);
   assert.deepEqual(errors, []);
   console.log(
-    `Phone settings browser check passed in ${engine} against the fixture controller: not reported yet with no control, not set up, an address refused in the page and by the engine, running, the tailscale command copied on select, a code shown in groups with its address, picture and expiry and kept only in the tile, copied on select without announcing it, cleared when used, when it expires, when hidden and when the tile closes, a picture carrying a script drawn inert under the engine's content security policy, a refused pairing, a label drawn as text, a refused and a done revoke, not running, a failed read, keyboard, reduced motion, both themes at desktop and phone width.`,
+    `Phone settings browser check passed in ${engine} against the fixture controller: not reported yet with no control, one button with nothing set up, not set up, an address refused in the page and by the engine, running, the tailscale command copied on select, a code shown in groups with its address, picture and expiry and kept only in the tile, copied on select without announcing it, cleared when used, when it expires, when hidden and when the tile closes, a picture carrying a script drawn inert under the engine's content security policy, a refused pairing, a label drawn as text, a refused and a done revoke, not running, a failed read, keyboard, reduced motion, both themes at desktop and phone width.`,
   );
 } catch (error) {
   if (output) {

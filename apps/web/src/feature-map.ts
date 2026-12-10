@@ -10,6 +10,7 @@ export type Width = "desktop" | "phone";
 
 export type FixtureState =
   | "first-run"
+  | "first-run-new"
   | "signing-in"
   | "ready"
   | "crew"
@@ -82,6 +83,20 @@ export type FeatureId =
   | "sidebar-away"
   | "sidebar-settings"
   | "settings-notifications"
+  | "settings-general"
+  | "settings-agents"
+  | "settings-more-agents"
+  | "settings-search"
+  | "settings-ceo"
+  | "settings-keys"
+  | "settings-variables"
+  | "settings-connectors"
+  | "settings-playbooks"
+  | "settings-phone"
+  | "settings-storage"
+  | "settings-about"
+  | "empty-state"
+  | "phone"
   | "phone-pairing"
   | "phone-not-set-up"
   | "phone-setup"
@@ -163,6 +178,10 @@ export type FeatureId =
   | "plan-questions"
   | "first-run"
   | `first-run-${FirstRunStep}`
+  | "first-run-more"
+  | "first-run-folder"
+  | "first-run-browse"
+  | "first-run-repositories"
   | "sign-in-terminal"
   | "sign-in-link"
   | "sign-in-methods"
@@ -217,9 +236,11 @@ const inSettings = (...steps: readonly Step[]): Reach => ({
   phone: [...searchFor("settings", press("Settings", { isNamePrefix: true, within: "launcher" })), ...steps],
 });
 const IN_HELP = everywhere(OPEN_HELP);
+const section = (name: string): Press => press(name, { isNamePrefix: true, within: "settings" });
+const inSection = (name: string, ...steps: readonly Step[]): Reach => inSettings(section(name), ...steps);
 const OPEN_WHATS_NEW = press("What's new", { isNamePrefix: true, within: "settings" });
 const NEXT_CHANGE = press("Next card", { within: "whats-new" });
-const OPEN_PHONE = press("Phone", { isNamePrefix: true, within: "settings" });
+const OPEN_PHONE = section("Phone");
 const signInPress = (agent: string): Press => press(`Sign in ${agent}`, { within: "first-run-agents" });
 const SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE: Reach = { desktop: [signInPress("Codex")], phone: [signInPress("Codex"), press("Back")] };
 const FINISH_FIRST_RUN: readonly Step[] = [CONTINUE, { kind: "press", role: "radio", name: "Atlas", isNamePrefix: true }, CONTINUE, { kind: "press", role: "radio", name: "Claude Code" }, press("Start")];
@@ -329,28 +350,41 @@ export const FEATURES = {
   },
   "command-center": { name: "Command Center", mark: "command-center", state: "ready", reach: { desktop: [press("Command Center", { within: "crew-sidebar" })], phone: [press("Command Center")] } },
   settings: { name: "Settings", mark: "settings", state: "ready", reach: inSettings() },
-  "settings-notifications": { name: "Notifications row", mark: "settings-notifications", state: "ready", reach: inSettings() },
+  "settings-notifications": { name: "Notifications row", mark: "settings-notifications", state: "ready", reach: inSection("Alerts") },
+  "settings-general": { name: "General settings", mark: "settings-general", state: "ready", reach: inSection("General") },
+  "settings-agents": { name: "Agents settings", mark: "settings-agents", state: "signing-in", reach: inSection("Agents") },
+  "settings-more-agents": { name: "More agents settings",mark: "settings-agents", state: "signing-in", reach: inSection("Agents", press("More agents", { within: "settings-agents" })) },
+  "settings-search": { name: "Settings search", mark: "settings", state: "ready", reach: inSettings({ kind: "type", field: "Search settings", text: "theme" }) },
+  "settings-ceo": { name: "CEO settings", mark: "settings-ceo", state: "ready", reach: inSection("CEO") },
+  "settings-keys": { name: "Keys", mark: "settings-keys", state: "ready", reach: inSection("Keys") },
+  "settings-variables": { name: "Variables", mark: "settings-variables", state: "ready", reach: inSection("Variables") },
+  "settings-connectors": { name: "Connectors settings", mark: "settings-connectors", state: "ready", reach: inSection("Connectors") },
+  "settings-playbooks": { name: "Playbooks", mark: "settings-playbooks", state: "ready", reach: inSection("Playbooks") },
+  "settings-phone": { name: "Phone section", mark: "settings-phone", state: "phone-running", reach: inSection("Phone") },
+  "settings-storage": { name: "Storage settings", mark: "settings-storage", state: "ready", reach: inSection("Storage") },
+  "settings-about": { name: "About", mark: "settings-about", state: "ready", reach: inSection("About") },
+  "empty-state": { name: "Empty panel", mark: "empty-state", state: "ready", reach: everywhere(OPEN_CREW) },
   phone: { name: "Phone", mark: "phone", state: "phone-running", reach: inSettings(OPEN_PHONE) },
   "phone-pairing": { name: "Pairing code", mark: "phone-pairing", state: "phone-running", reach: inSettings(OPEN_PHONE, press("Pair phone", { within: "phone" })) },
   "phone-not-set-up": { name: "Phone not set up", mark: "phone", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE) },
-  "phone-setup": { name: "Phone address", mark: "phone-setup", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE, press("Set address", { within: "phone" })) },
+  "phone-setup": { name: "Phone address", mark: "phone-setup", state: "phone-not-set-up", reach: inSettings(OPEN_PHONE, press("Set up", { within: "phone" })) },
   "phone-not-running": { name: "Phone not running", mark: "phone", state: "phone-not-running", reach: inSettings(OPEN_PHONE) },
   "phone-unserved": { name: "Phone not served", mark: "phone", state: "ready", reach: inSettings(OPEN_PHONE) },
-  "settings-decision-model": { name: "Decision model", mark: "settings-decision-model", state: "decision-model", reach: inSettings() },
-  "settings-decision-model-unpriced": { name: "Unpriced decision model", mark: "settings-decision-model", state: "decision-model-unpriced", reach: inSettings() },
+  "settings-decision-model": { name: "Decision model", mark: "settings-decision-model", state: "decision-model", reach: inSection("Decision model") },
+  "settings-decision-model-unpriced": { name: "Unpriced decision model", mark: "settings-decision-model", state: "decision-model-unpriced", reach: inSection("Decision model") },
   "settings-decision-model-confirm": {
     name: "Briefs confirmation",
     mark: "settings-decision-model-confirm",
     state: "decision-model-unpriced",
-    reach: inSettings(press("Turn on decision model", { within: "settings" })),
+    reach: inSection("Decision model", press("Turn on decision model", { within: "settings" })),
   },
-  "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSettings(OPEN_WHATS_NEW) },
-  "whats-new-change": { name: "What's New next change", mark: "whats-new", state: "ready", reach: inSettings(OPEN_WHATS_NEW, NEXT_CHANGE) },
+  "whats-new": { name: "What's New", mark: "whats-new", state: "ready", reach: inSection("About", OPEN_WHATS_NEW) },
+  "whats-new-change": { name: "What's New next change", mark: "whats-new", state: "ready", reach: inSection("About", OPEN_WHATS_NEW, NEXT_CHANGE) },
   "whats-new-next": {
     name: "What's New coming next",
     mark: "whats-new",
     state: "ready",
-    reach: inSettings(OPEN_WHATS_NEW, ...Array.from({ length: notePages(WHATS_NEW[0]) - 1 }, () => NEXT_CHANGE)),
+    reach: inSection("About", OPEN_WHATS_NEW, ...Array.from({ length: notePages(WHATS_NEW[0]) - 1 }, () => NEXT_CHANGE)),
   },
   "whats-new-first-open": { name: "What's New on a new version", mark: "whats-new", state: "new-version", reach: ON_HOME },
   help: { name: "Help", mark: "help", state: "ready", reach: IN_HELP },
@@ -491,7 +525,11 @@ export const FEATURES = {
   },
   "first-run": { name: "First run", mark: "home", state: "first-run", reach: ON_HOME },
   "first-run-agents": { name: "Your agents", mark: "first-run-agents", state: "first-run", reach: ON_HOME },
+  "first-run-more": { name: "More agents", mark: "first-run-more", state: "first-run", reach: everywhere([press("More agents", { isNamePrefix: true })]) },
   "first-run-projects": { name: "Your projects", mark: "first-run-projects", state: "first-run", reach: everywhere([CONTINUE]) },
+  "first-run-folder": { name: "Projects folder", mark: "first-run-folder", state: "first-run-new", reach: everywhere([CONTINUE]) },
+  "first-run-browse": { name: "Folder browser", mark: "first-run-browse", state: "first-run-new", reach: everywhere([CONTINUE, press("Choose another")]) },
+  "first-run-repositories": { name: "Repositories", mark: "first-run-repositories", state: "first-run-new", reach: everywhere([CONTINUE, press("Yes")]) },
   "first-run-ceo": {
     name: "Who runs your CEO",
     mark: "first-run-ceo",

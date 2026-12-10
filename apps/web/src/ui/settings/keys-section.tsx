@@ -1,5 +1,6 @@
 import type { ProviderKey } from "../../settings-api";
-import { ListGroup } from "../list-group";
+import { EmptyState } from "../empty-state";
+import { emptyPanel } from "../empty-panels";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
 import { StateLine } from "../state-line";
@@ -16,26 +17,24 @@ type KeysSectionProps = {
 };
 
 export function KeysSection({ keys, failure, openProvider, onSave, onRemove, onRetry }: KeysSectionProps) {
+  if (keys.status === "ready" && keys.data.length === 0 && !failure) return <EmptyState {...emptyPanel("keys")} />;
   return (
-    <ListGroup label="Keys">
+    <>
       <Loaded state={keys} unavailable="Keys are not reported yet" onRetry={onRetry}>
         {(list) =>
-          list.length === 0 ? (
-            <StateLine kind="note" text="No keys needed yet" />
-          ) : (
-            list.map((providerKey) => (
+          list.map((providerKey) => (
+            <div key={providerKey.provider} data-setting={`key:${providerKey.provider}`}>
               <KeyRow
-                key={providerKey.provider}
                 providerKey={providerKey}
                 isEntryOpen={providerKey.provider === openProvider}
                 onSave={(secret) => onSave(providerKey.provider, secret)}
                 onRemove={() => onRemove(providerKey.provider)}
               />
-            ))
-          )
+            </div>
+          ))
         }
       </Loaded>
       {failure && <StateLine kind="error" text={failure} />}
-    </ListGroup>
+    </>
   );
 }
