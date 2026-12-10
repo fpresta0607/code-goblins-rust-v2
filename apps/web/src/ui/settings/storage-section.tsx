@@ -8,7 +8,7 @@ import { ListGroup } from "../list-group";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
 import { StateLine } from "../state-line";
-import { nextStorageLimit, regenerableBytes, storageBars } from "../storage-rules";
+import { diskWarning, nextStorageLimit, regenerableBytes, storageBars } from "../storage-rules";
 import { BarList } from "../stream/bar-list";
 import { TextButton } from "../text-button";
 
@@ -30,9 +30,12 @@ export function StorageSection({ storage, failure, onSetLimit, onClear, onRetry 
           const regenerable = regenerableBytes(report);
           const lower = nextStorageLimit(report.regenerable_limit_bytes, "down");
           const higher = nextStorageLimit(report.regenerable_limit_bytes, "up");
+          const warning = diskWarning(report);
           return (
             <>
               <BarList isWide label={`Disk use: ${bars.map((bar) => `${bar.label} ${bar.value}`).join(", ")}`} bars={bars} />
+              {warning?.isFull && <StateLine kind="error" text={warning.label} />}
+              {warning && !warning.isFull && <StateLine kind="note" text={warning.label} />}
               <AccountLine
                 lead={<Icon name="gauge" className="mx-1 size-icon-lg text-muted" />}
                 name={`${formatSize(report.regenerable_limit_bytes)} limit`}

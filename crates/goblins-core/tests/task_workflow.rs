@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use goblins_core::retention::DAY_MS;
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     checking::CheckingTier,
@@ -9,6 +10,7 @@ use goblins_core::{
     harness::{
         ChatCreateRequest, ChatService, HarnessKind, choose_goblin_name, goblin_names, run_wrapper,
     },
+    housekeeping::Housekeeping,
     integrations::IntegrationService,
     mcp::{McpCallRequest, McpService},
     orchestration::Orchestration,
@@ -18,6 +20,8 @@ use goblins_core::{
     resources::{ResourcePolicy, ResourceRequest},
     session::{SessionService, SessionStartRequest},
     shows::ShowsService,
+    state::now_ms,
+    storage::Storage,
     tasks::{
         CleanupState, CreateTask, FollowUp, FollowUpRoute, RepairBudget, ResumeTask, ReviewVerdict,
         TaskRecord, TaskService, TaskState, TaskStepKind,
@@ -898,6 +902,132 @@ async fn cancelling_a_queued_gate_prevents_later_dispatch_and_dirty_cleanup_neve
     assert_eq!(task.cleanup, CleanupState::Removed);
     assert!(!path.exists());
     assert!(fixture.source.join("README.md").exists());
+}
+
+#[tokio::test]
+async fn a_task_id_whose_quest_is_archived_starts_no_second_quest() {
+    let fixture = Fixture::new().await;
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO archive_index_v1(kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts)
+             VALUES('task',?1,'source',0,'2025-01',1,'digest','archived',0,1)",
+            [&fixture.request().id],
+        )
+        .unwrap();
+
+    let refused = fixture.tasks.create(fixture.request()).await.unwrap_err();
+
+    assert!(refused.to_string().contains("archived"), "{refused:#}");
+}
+
+async fn run_a_pass_over_a_landed_quest(fixture: &Fixture) {
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO merge_train_v1(id,project_id,position,task_id,state,data)
+             VALUES('entry','source',1,'task','landed','{}')",
+            [],
+        )
+        .unwrap();
+    let state_dir = fixture.sessions.state_dir.canonicalize().unwrap();
+    let ten_days_on = now_ms() + 10 * DAY_MS;
+    Storage::open(fixture.sessions.store.clone(), &state_dir, 0)
+        .await
+        .unwrap()
+        .tick(ten_days_on)
+        .await
+        .unwrap();
+    let housekeeping = Housekeeping::new(
+        fixture.sessions.store.clone(),
+        &state_dir,
+        fixture.projects.clone(),
+        fixture.tasks.clone(),
+    );
+    for _ in 0..40 {
+        housekeeping.tick(ten_days_on).await.unwrap();
+    }
+}
+
+fn with_a_build_folder(fixture: &Fixture, worktree: &Path) {
+    fs::write(fixture.source.join(".git/info/exclude"), "target/\n").unwrap();
+    fs::create_dir_all(worktree.join("target/debug")).unwrap();
+    fs::write(worktree.join("target/debug/app"), "built\n").unwrap();
+}
+
+#[tokio::test]
+async fn housekeeping_removes_a_landed_worktree_with_its_build_folder() {
+    let fixture = Fixture::new().await;
+    let path = fixture.ready().await.worktree.unwrap().path;
+    with_a_build_folder(&fixture, &path);
+
+    run_a_pass_over_a_landed_quest(&fixture).await;
+
+    assert!(!path.exists());
+    assert_eq!(fixture.active().await.cleanup, CleanupState::Removed);
+}
+
+#[tokio::test]
+async fn housekeeping_leaves_the_build_folder_of_a_worktree_it_may_not_remove() {
+    for holding in [
+        "an uncommitted file",
+        "an unlanded commit",
+        "another ignored file",
+        "a terminal running in a folder of it",
+    ] {
+        let fixture = Fixture::new().await;
+        let path = fixture.ready().await.worktree.unwrap().path;
+        with_a_build_folder(&fixture, &path);
+        match holding {
+            "an uncommitted file" => fs::write(path.join("draft.txt"), "unsaved\n").unwrap(),
+            "an unlanded commit" => {
+                fs::write(path.join("more.txt"), "more\n").unwrap();
+                git(&path, &["add", "more.txt"]);
+                git(
+                    &path,
+                    &[
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid",
+                        "-c",
+                        "commit.gpgsign=false",
+                        "commit",
+                        "-qm",
+                        "more",
+                    ],
+                );
+            }
+            "another ignored file" => {
+                fs::write(fixture.source.join(".git/info/exclude"), "target/\n*.log\n").unwrap();
+                fs::write(path.join("notes.log"), "only copy\n").unwrap();
+            }
+            _ => {
+                fs::create_dir(path.join("web")).unwrap();
+                fixture
+                    .sessions
+                    .start(SessionStartRequest {
+                        id: "terminal".into(),
+                        cwd: path.join("web"),
+                        argv: vec!["/bin/true".into()],
+                        resources: resources(),
+                        priority: 0,
+                    })
+                    .await
+                    .unwrap();
+                fixture.sessions.tick().await.unwrap();
+            }
+        }
+
+        run_a_pass_over_a_landed_quest(&fixture).await;
+
+        assert!(path.join("target/debug/app").exists(), "{holding}");
+        assert_ne!(
+            fixture.active().await.cleanup,
+            CleanupState::Removed,
+            "{holding}"
+        );
+    }
 }
 
 #[tokio::test]

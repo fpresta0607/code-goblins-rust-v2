@@ -282,10 +282,20 @@ export const storageReportSchema = z.object({
       kind: z.enum(["worktrees", "build_caches", "package_stores", "agents", "logs", "history"]),
       bytes: z.number().int().min(0),
       is_regenerable: z.boolean(),
+      regenerable_bytes: z.number().int().min(0).optional(),
     }),
   ),
   regenerable_limit_bytes: z.number().int().positive(),
   measured_at_ms: timestamp,
+  reclaimable_bytes: z.number().int().min(0).optional(),
+  disk: z
+    .object({
+      free_bytes: z.number().int().min(0).nullable(),
+      floor_bytes: z.number().int().min(0),
+      level: z.enum(["ok", "warn", "hold", "unknown"]),
+    })
+    .optional(),
+  held: z.array(z.object({ what: z.string().min(1), why: z.string().min(1) })).optional(),
 });
 export type StorageReport = z.infer<typeof storageReportSchema>;
 
@@ -609,11 +619,11 @@ export function createSettingsClient(token: string) {
     compactContext: async (chatId: string, operation_id: string) =>
       (await write(z.object({ context: goblinContextSchema }), `/chats/${segment(chatId)}/compact`, { operation_id })).context,
 
-    /** Proposed. GET /v2/storage */
+    /** Exists. GET /v2/storage */
     storage: (signal?: AbortSignal) => read(storageReportSchema, "/storage", signal),
-    /** Proposed. POST /v2/storage/limit {regenerable_limit_bytes} */
+    /** Exists. POST /v2/storage/limit {regenerable_limit_bytes} */
     setStorageLimit: (regenerable_limit_bytes: number) => write(storageReportSchema, "/storage/limit", { regenerable_limit_bytes }),
-    /** Proposed. POST /v2/storage/clear {operation_id}. Clears regenerable data only. */
+    /** Exists. POST /v2/storage/clear {operation_id}. Clears regenerable data only. */
     clearStorage: (operation_id: string) => write(storageReportSchema, "/storage/clear", { operation_id }),
 
     /** Proposed. GET /v2/environment, or GET /v2/projects/{id}/environment */

@@ -179,6 +179,41 @@ impl ResourceMonitor {
 // volume when an excluded network mount is nested beneath it. Device identity
 // also handles macOS APFS firmlinks whose displayed paths are outside the
 // underlying data volume's mount-point prefix.
+pub const WARN_FLOOR_MULTIPLE: u64 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskLevel {
+    Ok,
+    Warn,
+    Hold,
+    Unknown,
+}
+
+pub fn disk_level(free_bytes: Option<u64>, floor_bytes: u64) -> DiskLevel {
+    match free_bytes {
+        None => DiskLevel::Unknown,
+        Some(free) if free < floor_bytes => DiskLevel::Hold,
+        Some(free) if free < floor_bytes.saturating_mul(WARN_FLOOR_MULTIPLE) => DiskLevel::Warn,
+        Some(_) => DiskLevel::Ok,
+    }
+}
+
+pub fn free_bytes_at(path: &Path) -> Option<u64> {
+    let path = path.canonicalize().ok()?;
+    let disks = Disks::new_with_refreshed_list().ok()?;
+    disks
+        .iter()
+        .filter(|disk| matches_filesystem(&path, disk.mount_point()))
+        .max_by_key(|disk| {
+            (
+                path.starts_with(disk.mount_point()),
+                disk.mount_point().components().count(),
+            )
+        })
+        .map(|disk| disk.available_space())
+}
+
 fn matches_filesystem(path: &Path, mount: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -820,4 +855,47 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod disk_level_tests {
+    use super::*;
+
+    #[test]
+    fn disk_level_over_every_threshold() {
+        for floor in [0, 1, GIB, 7 * GIB] {
+            let warn_below = floor * WARN_FLOOR_MULTIPLE;
+            let mut cases = vec![(None, DiskLevel::Unknown), (Some(u64::MAX), DiskLevel::Ok)];
+            if floor > 0 {
+                cases.extend([
+                    (Some(0), DiskLevel::Hold),
+                    (Some(floor - 1), DiskLevel::Hold),
+                    (Some(floor), DiskLevel::Warn),
+                    (Some(warn_below - 1), DiskLevel::Warn),
+                    (Some(warn_below), DiskLevel::Ok),
+                    (Some(warn_below + 1), DiskLevel::Ok),
+                ]);
+            } else {
+                cases.push((Some(0), DiskLevel::Ok));
+            }
+            for (free, level) in cases {
+                assert_eq!(
+                    disk_level(free, floor),
+                    level,
+                    "free {free:?} floor {floor}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_free_space_of_the_state_folder_is_read_from_its_own_disk() {
+        let folder = tempfile::tempdir().unwrap();
+
+        let free = free_bytes_at(folder.path());
+        let missing = free_bytes_at(&folder.path().join("absent"));
+
+        assert!(free.is_some_and(|bytes| bytes > 0), "{free:?}");
+        assert_eq!(missing, None);
+    }
 }

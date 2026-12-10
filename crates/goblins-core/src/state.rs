@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{
         Arc,
@@ -15,9 +16,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
-const APPLICATION_ID: i64 = 0x47424832;
+pub(crate) const APPLICATION_ID: i64 = 0x47424832;
+const WAL_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+pub const PAGES_PER_UPKEEP: i64 = 256;
 
 pub(crate) struct Schema {
     pub(crate) module: &'static str,
@@ -69,7 +72,7 @@ const SESSIONS: Schema = Schema {
     ],
 };
 
-const SCHEMAS: [&Schema; 37] = [
+const SCHEMAS: [&Schema; 41] = [
     &crate::projects::SCHEMA,
     &crate::repository_index::SCHEMA,
     &crate::semantic_index::SCHEMA,
@@ -107,6 +110,10 @@ const SCHEMAS: [&Schema; 37] = [
     &crate::speech::SCHEMA,
     &crate::workflow::SCHEMA,
     &crate::attachments::SCHEMA,
+    &crate::retention::SCHEMA,
+    &crate::storage::SCHEMA,
+    &crate::housekeeping::SCHEMA,
+    &crate::archive::SCHEMA,
 ];
 
 pub type Result<T> = std::result::Result<T, StateError>;
@@ -161,6 +168,7 @@ pub struct StateStore {
     clock: Arc<dyn Clock>,
     steps: Arc<AtomicU64>,
     rows_written: Arc<AtomicU64>,
+    closed: watch::Receiver<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,6 +193,7 @@ impl StateStore {
         let counted = steps.clone();
         let rows_written = Arc::new(AtomicU64::new(0));
         let written = rows_written.clone();
+        let (close, closed) = watch::channel(false);
         let writer_clock = clock.clone();
         std::thread::Builder::new()
             .name("goblins-state-writer".into())
@@ -215,6 +224,8 @@ impl StateStore {
                     job(&mut connection, writer_clock.as_ref());
                     written.store(connection.total_changes(), Ordering::Relaxed);
                 }
+                drop(connection);
+                let _ = close.send(true);
             })?;
         receive_ready.recv().map_err(|_| StateError::Closed)??;
         Ok(Self {
@@ -222,7 +233,15 @@ impl StateStore {
             clock,
             steps,
             rows_written,
+            closed,
         })
+    }
+
+    pub fn when_closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut closed = self.closed.clone();
+        async move {
+            let _ = closed.wait_for(|closed| *closed).await;
+        }
     }
 
     pub fn now_ms(&self) -> i64 {
@@ -235,6 +254,20 @@ impl StateStore {
 
     pub fn rows_written(&self) -> u64 {
         self.rows_written.load(Ordering::Relaxed)
+    }
+
+    pub async fn upkeep(&self, is_idle: bool) -> Result<()> {
+        self.call(move |db, _| {
+            let mut statement =
+                db.prepare(&format!("PRAGMA incremental_vacuum({PAGES_PER_UPKEEP})"))?;
+            let mut rows = statement.query([])?;
+            while rows.next()?.is_some() {}
+            if is_idle {
+                db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn call<T, F>(&self, operation: F) -> Result<T>
@@ -269,6 +302,55 @@ impl StateStore {
             }).collect()
         }).await
     }
+}
+
+fn every_schema() -> impl Iterator<Item = &'static Schema> {
+    std::iter::once(&SESSIONS).chain(SCHEMAS)
+}
+
+pub(crate) fn known_version(module: &str) -> Option<usize> {
+    every_schema()
+        .find(|schema| schema.module == module)
+        .map(|schema| schema.migrations.len())
+}
+
+pub(crate) fn recorded_versions(connection: &Connection) -> Result<BTreeMap<String, i64>> {
+    every_schema()
+        .map(|schema| Ok((schema.module.to_owned(), recorded(connection, schema)?)))
+        .collect()
+}
+
+fn recorded(connection: &Connection, schema: &Schema) -> Result<i64> {
+    if schema.module == SESSIONS.module {
+        return Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?);
+    }
+    let table = format!("{}_schema", schema.module);
+    let present: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [&table],
+        |row| row.get(0),
+    )?;
+    if !present {
+        return Ok(0);
+    }
+    Ok(connection
+        .query_row(
+            &format!("SELECT version FROM {table} WHERE singleton=1"),
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+pub(crate) fn is_engine_database(connection: &Connection) -> Result<bool> {
+    let application_id: i64 =
+        connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    Ok(application_id == APPLICATION_ID)
+}
+
+pub(crate) fn migrate_at(path: &Path) -> Result<()> {
+    initialize(path).map(drop)
 }
 
 fn pending(schema: &Schema, recorded: i64) -> Result<&'static [&'static str]> {
@@ -343,7 +425,11 @@ fn initialize(path: &Path) -> Result<Connection> {
             return Err(StateError::ForeignDatabase);
         }
     }
+    if application_id == 0 {
+        connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
     connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.pragma_update(None, "journal_size_limit", WAL_LIMIT_BYTES)?;
     let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(StateError::InvalidInput(
@@ -364,6 +450,11 @@ fn initialize(path: &Path) -> Result<Connection> {
         migrate(&tx, schema)?;
     }
     tx.commit()?;
+    let auto_vacuum: i64 = connection.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
+    if auto_vacuum == 0 && has_room_to_vacuum(path) {
+        connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        connection.execute_batch("VACUUM")?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -380,10 +471,55 @@ fn initialize(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
+fn has_room_to_vacuum(path: &Path) -> bool {
+    let Ok(size) = std::fs::metadata(path).map(|found| found.len()) else {
+        return false;
+    };
+    let Some(folder) = path.parent().and_then(|folder| folder.canonicalize().ok()) else {
+        return false;
+    };
+    let Ok(disks) = sysinfo::Disks::new_with_refreshed_list() else {
+        return false;
+    };
+    disks
+        .iter()
+        .filter(|disk| folder.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().components().count())
+        .is_some_and(|disk| disk.available_space() >= size.saturating_mul(2))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn a_new_file_vacuums_in_steps_and_an_old_one_is_converted_at_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        let mode = |store: StateStore| async move {
+            store
+                .call(|db, _| {
+                    Ok(db.pragma_query_value(None, "auto_vacuum", |row| row.get::<_, i64>(0))?)
+                })
+                .await
+                .unwrap()
+        };
+        let fresh = mode(StateStore::open(&path).unwrap()).await;
+        {
+            let raw = Connection::open(&path).unwrap();
+            raw.pragma_update(None, "auto_vacuum", "NONE").unwrap();
+            raw.execute_batch("VACUUM").unwrap();
+            let old: i64 = raw
+                .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+                .unwrap();
+            assert_eq!(old, 0);
+        }
+
+        let converted = mode(StateStore::open(&path).unwrap()).await;
+
+        assert_eq!(fresh, 2);
+        assert_eq!(converted, 2);
+    }
 
     const FIXTURE: Schema = Schema {
         module: "fixture",
@@ -406,10 +542,6 @@ mod tests {
         "task_checks",
     ];
     const TABLES_MIGRATE_CREATES_FOR_VERSIONS: usize = 1;
-
-    fn every_schema() -> impl Iterator<Item = &'static Schema> {
-        std::iter::once(&SESSIONS).chain(SCHEMAS)
-    }
 
     fn recorded_version(connection: &Connection, schema: &Schema) -> i64 {
         if schema.module == SESSIONS.module {
@@ -607,6 +739,7 @@ mod tests {
     #[test]
     fn every_table_the_engine_creates_comes_from_a_registered_migration() {
         let in_migrations: usize = every_schema()
+            .chain(std::iter::once(&crate::archive::MONTH_SCHEMA))
             .flat_map(|schema| schema.migrations)
             .map(|sql| tables_created(sql))
             .sum();

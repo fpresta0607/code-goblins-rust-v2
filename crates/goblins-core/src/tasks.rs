@@ -669,6 +669,14 @@ impl TaskService {
             );
             return Ok(previous.record);
         }
+        let id = request.id.clone();
+        ensure!(
+            !self
+                .store
+                .call(move |db, _| Ok(crate::archive::is_archived(db, &id)?))
+                .await?,
+            "task ID belongs to a quest that is already archived; use a new one"
+        );
         let project = self.projects.get(&request.project_id).await?;
         for profile in [&mut request.worker, &mut request.reviewer]
             .into_iter()
@@ -1036,6 +1044,22 @@ impl TaskService {
         }
         self.save(&task, "task.cleanup_progress").await?;
         Ok(task.record)
+    }
+
+    pub(crate) async fn cleanup_hold(
+        &self,
+        id: &str,
+        build_folders: &[&str],
+    ) -> Result<Option<crate::projects::WorktreeHold>> {
+        let _guard = self.operations.lock().await;
+        let task = self.load(id).await?;
+        let Some(worktree) = &task.record.worktree else {
+            return Ok(None);
+        };
+        self.ensure_idle(&worktree.path).await?;
+        self.projects
+            .worktree_hold(&task.record.project_id, &worktree.id, build_folders)
+            .await
     }
 
     /// Explicit human continuation. This never resumes an uncertain task or
@@ -2273,7 +2297,7 @@ impl TaskService {
 
     async fn ensure_idle(&self, cwd: &Path) -> Result<()> {
         for session in self.sessions.list().await? {
-            if session.cwd == cwd
+            if session.cwd.starts_with(cwd)
                 && (session.reservation_held
                     || !session.unresolved_operations.is_empty()
                     || matches!(

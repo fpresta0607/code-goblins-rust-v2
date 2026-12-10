@@ -72,6 +72,8 @@ pub struct Application {
     pub speech: goblins_core::speech::SpeechService,
     pub attachments: goblins_core::attachments::AttachmentService,
     pub computer: Arc<goblins_core::computer::ComputerService>,
+    pub storage: Arc<goblins_core::storage::Storage>,
+    pub housekeeping: goblins_core::housekeeping::Housekeeping,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) screen_tickets: crate::frame_socket::Tickets<String>,
     pub(crate) screen_viewers: crate::frame_socket::Viewers<String>,
@@ -433,6 +435,12 @@ impl Application {
         );
         bridge.attach_orchestration(orchestration.clone())?;
         let ceo_wake = goblins_core::ceo_wake::CeoWake::open(sessions.store.clone()).await?;
+        let housekeeping = goblins_core::housekeeping::Housekeeping::new(
+            sessions.store.clone(),
+            &sessions.state_dir.canonicalize()?,
+            projects.clone(),
+            tasks.clone(),
+        );
         let away = goblins_core::away::Away::open(sessions.store.clone()).await?;
         let speech =
             goblins_core::speech::SpeechService::open(sessions.store.clone(), &sessions.state_dir)
@@ -444,6 +452,14 @@ impl Application {
             &sessions.state_dir,
         )
         .await?;
+        let storage = Arc::new(
+            goblins_core::storage::Storage::open(
+                sessions.store.clone(),
+                &sessions.state_dir,
+                sessions.resources().await?.policy.disk_floor_bytes,
+            )
+            .await?,
+        );
         Ok(Arc::new(Self {
             projects,
             portfolio,
@@ -470,6 +486,8 @@ impl Application {
             speech,
             attachments,
             computer,
+            storage,
+            housekeeping,
             executable,
             dispatch_policy_path,
             decision_model,
@@ -609,6 +627,20 @@ impl Application {
                     Ok(ceo) => self.ceo_wake.tick(&self.chats, ceo.as_ref()).await,
                     Err(error) => Err(error.into()),
                 },
+            ),
+            (
+                "storage",
+                self.storage
+                    .tick(goblins_core::state::now_ms())
+                    .await
+                    .map_err(anyhow::Error::from),
+            ),
+            (
+                "housekeeping",
+                self.housekeeping
+                    .tick(goblins_core::state::now_ms())
+                    .await
+                    .map_err(anyhow::Error::from),
             ),
         ];
         let failures = steps

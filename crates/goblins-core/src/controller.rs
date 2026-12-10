@@ -1,6 +1,6 @@
 //! Private local state and the exclusive owner of an execution environment.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
     fs::{File, OpenOptions},
@@ -12,10 +12,16 @@ use uuid::Uuid;
 pub struct Controller {
     pub state_dir: PathBuf,
     pub installation_id: String,
-    _lock: File,
+    _lock: StateLock,
 }
 
-impl Drop for Controller {
+pub struct StateLock(File);
+
+#[derive(Debug, thiserror::Error)]
+#[error("another Goblins controller owns this state directory: {0}")]
+pub struct Held(#[source] std::io::Error);
+
+impl Drop for StateLock {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
@@ -25,30 +31,37 @@ impl Drop for Controller {
             // this controller's ownership instead of waiting for that child.
             // SAFETY: the descriptor is valid until its File field is dropped.
             unsafe {
-                libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
+                libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
             }
         }
     }
 }
 
-impl Controller {
-    pub fn open(path: &Path) -> Result<Self> {
-        ensure!(cfg!(unix), "run Goblins in Linux, macOS, or Windows WSL2");
-        private_dir(path)?;
-        let state_dir = path.canonicalize()?;
-        let lock = private_file(&state_dir.join("controller.lock"), false)?;
+impl StateLock {
+    pub fn take(state_dir: &Path) -> Result<Self> {
+        let lock = private_file(&state_dir.join(LOCK_FILE), false)?;
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
             // SAFETY: the descriptor remains open for the lifetime of Controller.
             let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
-                bail!(
-                    "another Goblins controller owns this state directory: {}",
-                    std::io::Error::last_os_error()
-                );
+                return Err(Held(std::io::Error::last_os_error()).into());
             }
         }
+        Ok(Self(lock))
+    }
+}
+
+pub const LOCK_FILE: &str = "controller.lock";
+
+impl Controller {
+    pub fn open(path: &Path) -> Result<Self> {
+        ensure!(cfg!(unix), "run Goblins in Linux, macOS, or Windows WSL2");
+        private_dir(path)?;
+        let state_dir = path.canonicalize()?;
+        let lock = StateLock::take(&state_dir)?;
+        crate::backup::finish_interrupted_restore(&state_dir)?;
         let identity_path = state_dir.join("installation.json");
         let installation_id = if identity_path.exists() {
             let value: String = serde_json::from_slice(&std::fs::read(&identity_path)?)?;
@@ -102,7 +115,7 @@ pub fn ensure_private_dir(path: &Path) -> Result<()> {
         );
     }
     #[cfg(not(unix))]
-    bail!(
+    anyhow::bail!(
         "private state requires Linux, macOS, or WSL2: {}",
         path.display()
     );
