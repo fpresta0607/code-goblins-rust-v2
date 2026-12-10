@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod attachments;
 pub mod away;
+pub mod backup;
 mod ceo_playbook;
 pub mod ceo_wake;
 pub mod child_process;
@@ -42,6 +43,7 @@ pub mod task_checks;
 mod task_messages;
 pub mod tasks;
 pub mod terminal;
+pub mod uninstall;
 pub mod v1_import;
 pub mod workflow;
 pub mod workspace;

@@ -32,6 +32,7 @@ This describes the implemented standalone workspace, not every possible feature 
   What limits a stolen phone is its expiry, revocation and the tailnet.
   Its web side and live Tailscale and physical phone qualification remain open.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
+- State backup, restore and a safe uninstall from the command line; see [state backup, restore and uninstall](#state-backup-restore-and-uninstall).
 
 ## Execution ownership
 
@@ -82,6 +83,48 @@ A task's Ready state means its recorded checks and independent review passed for
 
 Git commits, pushes, PRs, ready transitions, and merge requests are explicit user actions. A commit invalidates a receipt for the old HEAD. GitHub owns repository rules and any required merge queue. Persistent auto-merge for future commits is rejected. A requested/queued merge is not shown as a completed merge.
 The merge train verifies a task on the default branch's tip it fetched last, and another merge can land between that fetch and the forge's merge; the engine then reads the base the forge merged onto from the merge commit and reports verified work on an unverified base on the entry and to the CEO, and requiring branches to be up to date before merging on the forge closes that window.
+
+## State backup, restore and uninstall
+
+`goblinsd --state-dir <state> backup --to <new path>` writes a backup whether the engine is running or stopped.
+It holds a copy of the database taken through SQLite's online backup, the installation identity and the dispatch policy.
+`manifest.json` beside them records the backup format version, every module's schema version, and the size and SHA-256 of each file.
+The backup directory and its files are readable by the owner only, and a path that already exists is refused.
+
+Saved keys are not in a backup.
+The key file, the record of which key store is in use, the engine's connection record, bridge tokens, turn folders with their launch records and transcripts, agent homes with provider sign-ins, the worker identity, worktrees and Herdr's own state are all left out.
+The command prints the names it left out and never prints a value from them.
+Restoring over the state directory the keys were saved in keeps them where they are; restoring anywhere else needs each key saved again.
+A backup is not encrypted, and its database holds project data and chat text, so keep it on a private disk.
+
+`goblinsd --state-dir <state> restore --from <backup>` checks the manifest, the exact list of files and every hash before it changes anything, and refuses a damaged or cut-short backup whole.
+It refuses a backup written by a newer build with one reason and one step, a manifest path that leaves the backup, and any link or folder inside the backup.
+It refuses while an engine holds the state directory.
+It builds the restored state beside the existing one, opens the restored database once to prove it opens, and swaps the two directories in one step.
+The replaced state stays beside it under a `before-restore` name until the owner removes it.
+What a backup does not hold is moved across from the replaced state, and the next engine start finishes that move if the restore stopped after the swap.
+
+After a restore the engine starts with quests, cards and once-only decisions as the backup held them.
+A launch, an input or a landing that was in flight when the backup was taken shows as uncertain and is not repeated.
+A restore returns the engine to the moment of the backup, so work that was still waiting to start then starts after the restore, even where the engine ran it after the backup was taken.
+Take the backup with the engine stopped when that matters.
+A restore keeps the installation identity in the backup; a clone that gives a copy a new identity is not built.
+
+`goblinsd --state-dir <state> uninstall` lists what it would remove and what it keeps, and removes nothing.
+With `--backup <new path> --confirm` it writes a backup, verifies it, and only then removes what it listed.
+By default that is the installed engine programs: the `versions` folder, the selection record, the installer's lock and the unpacked Herdr Core in the install directory, named with `--install-dir` or found when the command runs from an installed engine.
+With `--remove-data` it also removes the files the backup holds, the engine's lock and connection record, and each managed worktree that the worktree cleanup check clears: nothing unlanded, nothing uncommitted and no ignored files.
+Every other worktree stays and is listed with its reason, and no branch is removed.
+Keys, sign-ins and transcripts stay because a backup does not hold them, and the owner removes them by removing the state directory.
+A registered project's files, branches and commits are never changed; Git drops a removed worktree's entry from the Git data of the project it belongs to.
+It refuses while an engine holds the state directory.
+
+These commands were run by automated tests on Linux in temporary directories.
+No uninstall or restore was run on a real macOS machine or inside WSL on a real Windows machine.
+The one-step directory swap on macOS is compiled and was not run.
+The Windows installer's own removal does not call `goblinsd uninstall` and removes nothing inside WSL, and no registered service exists for an uninstall to remove.
+The uninstall is the only caller of the backup today.
+The engine's other deletions remove one record at the owner's explicit request or trim indexes it can rebuild, and none of them takes a backup first.
 
 ## Platform status
 
