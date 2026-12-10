@@ -18,6 +18,7 @@ use goblins_core::{
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
+    github_reads::GitHubReads,
     harness::{
         ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, Sandbox, SandboxPolicy,
     },
@@ -81,6 +82,7 @@ pub struct Application {
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
     pub decision_model: Arc<DecisionService>,
+    pub github: GitHubReads,
 }
 
 pub(crate) struct TerminalTicket {
@@ -461,6 +463,7 @@ impl Application {
             .await?,
         );
         Ok(Arc::new(Self {
+            github: GitHubReads::new(sessions.store.clone(), projects.clone()),
             projects,
             portfolio,
             portfolio_queue,
