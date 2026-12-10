@@ -23,6 +23,15 @@ The adapter follows the pinned `api/types.rs`, terminal records, and `schema/REA
 Herdr's runtime source is not vendored into Goblins.
 The `hc` executable is supplied independently.
 
+## Agent Client Protocol registry
+
+Repository: https://github.com/agentclientprotocol/registry
+
+License: Apache-2.0, kept in `apps/web/src/design-system/art/ACP-REGISTRY-LICENSE.txt`.
+Pinned source commit: `60104176bc6df15e12f1488c98bab4c1a51712bc`.
+The agent marks under `apps/web/src/design-system/art/agents` are copied unmodified.
+`apps/web/NOTICE.md` records them.
+
 ## Other dependencies
 
 Rust dependencies are pinned by `Cargo.lock`.

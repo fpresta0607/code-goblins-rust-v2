@@ -647,3 +647,13 @@ test("connectors come from the catalog with missing fields defaulted", async () 
     assert.deepEqual(await createSettingsClient("token").connectors(), [{ id: "github", label: "GitHub", enabled: false, allowed_tools: [] }]);
   });
 });
+
+test("agents are read under the names their owner gives them", () => {
+  const read = agentOverviewSchema.parse({
+    agents: [{ id: "claude-acp", name: "Claude Agent", version: "1", state: "ready", reason: null, sign_in: null }],
+    available: [{ id: "pi-acp", name: "pi ACP", version: "1", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
+  });
+
+  assert.deepEqual([...read.agents, ...read.available].map((agent) => agent.name), ["Claude Code", "Pi"]);
+  assert.equal(registryAgentSchema.parse({ id: "claude-acp", name: "Claude Agent", version: "1", description: "" }).name, "Claude Code");
+});
