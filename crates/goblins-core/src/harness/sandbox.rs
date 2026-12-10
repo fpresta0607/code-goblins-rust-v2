@@ -681,9 +681,6 @@ pub(crate) fn writable(mode: SandboxMode, cwd: &Path) -> Writable<'_> {
     }
 }
 
-/// Every host folder a sandboxed agent has or had read-write. Each launch here
-/// mounts read-write only inside the state folder, its conversation's folder or
-/// a gate's folder.
 pub(crate) fn writable_roots(
     db: &rusqlite::Connection,
     state: &Path,

@@ -391,7 +391,6 @@ impl KeyRequests {
                     let is_saved = held.as_ref().is_some_and(|stored| {
                         stored.is_secret() && stored.reaches(Some(&agent_id))
                     });
-                    // No agent named means every agent, and saving keeps it so.
                     let agent_ids: Vec<String> = match held {
                         Some(stored) if stored.agent_ids.is_empty() => Vec::new(),
                         held => held

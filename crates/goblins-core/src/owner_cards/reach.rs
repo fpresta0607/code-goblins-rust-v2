@@ -30,8 +30,6 @@ pub(super) enum Walked {
     Outside(PathBuf),
 }
 
-/// What the agents can write, known by device and inode, so that no link, mount
-/// or other spelling of a path hides that it lies there.
 pub(super) struct Reach {
     roots: HashSet<Identity>,
     around_roots: HashSet<Identity>,
@@ -132,8 +130,6 @@ impl Reach {
         identity_of(path).is_some_and(|found| self.roots.contains(&found))
     }
 
-    /// Whether anything an agent writes lies in this folder, by its place or
-    /// by a mount.
     pub(super) fn holds_a_root(&self, folder: &Path) -> bool {
         identity_of(folder).is_some_and(|found| self.around_roots.contains(&found))
             || self
@@ -147,8 +143,6 @@ impl Reach {
                 })
     }
 
-    /// The same file as seen through another mount of its filesystem, where a
-    /// folder bound from inside a root shows the root above it again.
     fn other_spellings(&self, real: &Path) -> Vec<PathBuf> {
         let Some(mount) = self
             .mounts
@@ -176,8 +170,6 @@ impl Reach {
             .collect()
     }
 
-    /// Whether a name that does not exist begins with the name of something
-    /// an agent writes and then punctuation, as in a list of paths.
     fn begins_inside(&self, folder: &Path, name: &OsStr) -> Result<bool, String> {
         let bytes = name.as_bytes();
         for end in 1..bytes.len().min(MAX_NAME_BYTES) {
@@ -193,8 +185,6 @@ impl Reach {
         Ok(false)
     }
 
-    /// Walks an absolute path one step at a time, following every link, and
-    /// answers whether any step lies in what an agent writes.
     pub(super) fn walk(&self, path: &Path) -> Result<Walked, String> {
         let mut pending: VecDeque<OsString> = parts(path).collect();
         let mut real = PathBuf::from("/");

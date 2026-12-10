@@ -155,10 +155,6 @@ impl SessionService {
         self.begin(request, None).await
     }
 
-    /// Starts a terminal at once or not at all, so nothing of it waits in the
-    /// queue to run later. `prepare` is asked right before the launch for the
-    /// environment, which is not saved, and may still refuse. An error means
-    /// nothing was started.
     pub(crate) async fn start_now(
         &self,
         request: SessionStartRequest,
@@ -217,8 +213,6 @@ impl SessionService {
             labels: self.labels(&value),
             env: environment,
         };
-        // The record keeps the launch without its environment, which is only
-        // what the terminal is started with.
         value.run = Some(RunRequest {
             env: BTreeMap::new(),
             ..run.clone()
@@ -228,8 +222,6 @@ impl SessionService {
                 "a remote worker holds the writer reservation of this folder".into(),
             ));
         }
-        // The terminal may exist from here on, so what cannot be recorded now
-        // is left for reconciliation and never reported as not started.
         let _ = self.launch(&mut value, &run).await;
         Ok(value.record)
     }

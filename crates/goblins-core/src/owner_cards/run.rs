@@ -360,9 +360,6 @@ fn validate(ask: &RunAsk) -> Result<(), CardError> {
     Ok(())
 }
 
-/// The whole rule asked again for a card, of the record of who writes what as
-/// it stands now. The card must still name what it showed, and a refusal is
-/// `StateError::InvalidInput` with its reason.
 pub(super) fn recheck(db: &Connection, state_dir: &Path, row: &Row) -> StateResult<Accepted> {
     let accepted = Rule::read(db, state_dir, row.asker.chat_id())?
         .accept(&row.request.argv, &row.request.folder.to_string_lossy())
@@ -445,8 +442,6 @@ impl RunRequests {
                 StateError::InvalidInput(message) => CardError::Invalid(message),
                 other => other.into(),
             })?;
-        // Off the state thread, since an agent chooses how long the arguments
-        // to read are.
         let accepted = tokio::task::spawn_blocking(move || rule.accept(&argv, &named))
             .await
             .map_err(|error| CardError::Other(error.into()))?
@@ -552,8 +547,6 @@ impl RunRequests {
     }
 }
 
-/// Closes the cards still waiting from a task's conversations, whose answers
-/// nothing would hear any more.
 pub(crate) fn close_for_task(
     db: &Connection,
     task_id: &str,

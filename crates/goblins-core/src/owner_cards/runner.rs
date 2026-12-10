@@ -69,8 +69,6 @@ pub struct OwnerCards {
     pressing: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// Leads a command's process group and ends the whole group when the engine is
-/// gone, which closes the pipe it reads.
 fn group_holder() -> std::io::Result<Child> {
     crate::agents::async_agent_process("/bin/sh")
         .args(["-c", "read -r _; kill -s KILL 0"])
@@ -147,8 +145,6 @@ impl OwnerCards {
         sessions: Arc<SessionService>,
         limits: RunLimits,
     ) -> Result<Arc<Self>, CardError> {
-        // A card still starting never started, and a terminal run is recorded
-        // as a session before it is launched.
         store
             .call(|db, clock| {
                 let stranded: Vec<(String, bool)> = db
@@ -330,8 +326,6 @@ impl OwnerCards {
         self.card(id).await
     }
 
-    /// Asks the rule again at the press, then once more in the step that
-    /// starts the command.
     async fn start(&self, row: Row) -> Result<(), CardError> {
         let state_dir = self.requests.state_dir().to_owned();
         let pressed = row.clone();
@@ -425,8 +419,6 @@ impl OwnerCards {
         let state_dir = self.requests.state_dir().to_owned();
         let runtime = tokio::runtime::Handle::current();
         let id = row.id.clone();
-        // The record's own thread asks the rule and starts the process, so no
-        // change to who writes what falls between the two.
         let started = self
             .store()
             .call(move |db, clock| {
@@ -483,7 +475,6 @@ impl OwnerCards {
             plain_line("the note", &note, MAX_NOTE_BYTES)?;
         }
         let (key, presented) = (id.to_owned(), digest.to_owned());
-        // With no press under way, a card still starting never started.
         let _pressing = self.pressing.lock().await;
         let refusal = self
             .store()

@@ -147,7 +147,6 @@ export type ElicitationAnswer = { action: "accept"; value?: string } | { action:
 
 const cardSchema = z.union([runCardSchema, signInCardSchema, keyCardSchema, elicitationCardSchema]);
 
-/** A listed card this screen cannot show, with what it takes to turn it down. */
 export type UnreadableCard = {
   kind: "unreadable";
   id: string;

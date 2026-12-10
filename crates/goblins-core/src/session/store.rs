@@ -140,7 +140,6 @@ pub(super) async fn insert(
     Ok(())
 }
 
-/// Records a launch that is about to happen, with no queued state before it.
 pub(super) async fn insert_launching(store: &StateStore, value: &StoredSession) -> Result<bool> {
     let value = value.clone();
     Ok(store

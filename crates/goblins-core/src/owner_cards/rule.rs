@@ -16,8 +16,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Shells, launchers and interpreters, which run text they are handed, where
-/// a path can be built that no check sees.
 const TEXT_PROGRAMS: [&str; 65] = [
     "ash",
     "bash",
@@ -121,8 +119,6 @@ fn shown(what: &str, path: &Path) -> Result<(), String> {
     token(what, text, MAX_FOLDER_BYTES).map_err(|error| error.to_string())
 }
 
-/// The environment of a run holds these names and nothing else, so no
-/// variable can steer what the program loads or runs.
 fn environment(search_path: &[PathBuf]) -> Result<BTreeMap<String, String>, String> {
     let mut environment: BTreeMap<String, String> = PASSED_VARIABLES
         .into_iter()
@@ -137,7 +133,6 @@ fn environment(search_path: &[PathBuf]) -> Result<BTreeMap<String, String>, Stri
     Ok(environment)
 }
 
-/// Where a leading `~` or `~owner` leads, as programs read it.
 fn home_path(ending: &str) -> Option<PathBuf> {
     let after = ending.strip_prefix('~')?;
     let (user, rest) = after.split_once('/').unwrap_or((after, ""));
@@ -146,8 +141,6 @@ fn home_path(ending: &str) -> Option<PathBuf> {
     is_owner.then(|| PathBuf::from(home).join(rest.trim_start_matches('/')))
 }
 
-/// A `$` can name a variable and a `file:` address can spell letters as
-/// numbers, and either becomes a path only inside the program.
 fn is_expanded_by_programs(argument: &str) -> bool {
     argument.contains('$')
         || (argument.contains('%') && argument.to_ascii_lowercase().contains("file:"))
@@ -244,8 +237,6 @@ impl Rule {
         }
     }
 
-    /// The program a command starts, and for one that starts another as an
-    /// administrator, that other one too.
     fn command(
         &self,
         argv: &[String],
@@ -306,8 +297,6 @@ impl Rule {
         Ok(program)
     }
 
-    /// A script runs the interpreter its first line names, which has to pass the
-    /// same checks as the program.
     fn interpreters(
         &self,
         program: &Path,
@@ -358,9 +347,6 @@ impl Rule {
         self.arguments(&words, folder)
     }
 
-    /// A path can be attached to anything in an argument, so every ending of
-    /// it is read as one: from the folder, from the root, from home, and from
-    /// every folder the arguments themselves name, which a program may move to.
     fn arguments(&self, arguments: &[String], folder: &Path) -> Result<(), String> {
         for argument in arguments {
             if holds_parent_component(argument) {

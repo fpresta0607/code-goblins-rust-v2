@@ -835,7 +835,12 @@ async fn what_an_agent_could_have_changed_is_never_run() {
         ),
         attack(
             "from-another-folder",
-            &["make", &format!("-C{}", text(&root)), "-f", "worktree/Makefile"],
+            &[
+                "make",
+                &format!("-C{}", text(&root)),
+                "-f",
+                "worktree/Makefile",
+            ],
             &f.project,
             "an agent can write",
         ),
