@@ -10,11 +10,12 @@ type AccountLineProps = Pick<HTMLAttributes<HTMLElement>, "data-feature"> & {
   onSelect?: () => void;
   /** Set on a line that opens what is beneath it. */
   isOpen?: boolean;
+  autoFocus?: boolean;
 } & ({ harness: string; lead?: never } | { lead: ReactNode; harness?: never });
 
 const LINE_CLASSES = "flex min-h-control-lg items-center gap-3";
 
-export function AccountLine({ harness, lead, name, detail, children, onSelect, isOpen, "data-feature": feature }: AccountLineProps) {
+export function AccountLine({ harness, lead, name, detail, children, onSelect, isOpen, autoFocus, "data-feature": feature }: AccountLineProps) {
   const content = (
     <>
       {harness === undefined ? lead : <HarnessMark harness={harness} className="mx-1 size-icon-lg" />}
@@ -32,6 +33,7 @@ export function AccountLine({ harness, lead, name, detail, children, onSelect, i
       type="button"
       data-feature={feature}
       onClick={onSelect}
+      autoFocus={autoFocus}
       aria-expanded={isOpen}
       className={joinClasses(LINE_CLASSES, "-mx-2 rounded-control px-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none", isOpen && "bg-tint")}
     >

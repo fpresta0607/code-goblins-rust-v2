@@ -14,6 +14,54 @@ const root = path.resolve(import.meta.dirname, "../dist");
 export const origin = "http://127.0.0.1:49000";
 export const OWNER_TOKEN = "browser-test-token";
 const gib = 1024 ** 3;
+
+const windowsFolder = (...parts) => ({ path: ["/mnt/c", ...parts].join("/"), shown: `C:\\${parts.join("\\")}` });
+const entry = (parent, name, changedAt = null) => ({ name, path: `${parent.path}/${name}`, shown: `${parent.shown.replace(/\\$/, "")}\\${name}`, changed_at_ms: changedAt });
+
+/** A Windows computer as the engine reports it from inside WSL: C:\dev holds two repositories changed lately and one left alone. */
+export function createFolders() {
+  const day = 24 * 60 * 60 * 1000;
+  const [top, dev, home] = [windowsFolder(), windowsFolder("dev"), windowsFolder("Users", "dana")];
+  const contents = new Map();
+  const add = (folder, parent, folders) => contents.set(folder.path, { folder, parent, folders, is_truncated: false });
+  add(top, null, [entry(top, "dev"), entry(top, "empty"), entry(top, "Users")]);
+  add(dev, top, [entry(dev, "atlas", Date.now() - day), entry(dev, "notes"), entry(dev, "old-site", Date.now() - 200 * day), entry(dev, "shop-api", Date.now() - 2 * day)]);
+  add(windowsFolder("empty"), top, []);
+  add(home, windowsFolder("Users"), []);
+  return {
+    places: {
+      suggested: dev,
+      new_folder: windowsFolder("Users", "dana", "Projects"),
+      shortcuts: [
+        { name: "Home", ...home },
+        { name: "C:", ...top },
+      ],
+    },
+    contents,
+  };
+}
+
+/** The engine's four folder routes. Nothing is returned for a folder that does not exist. */
+function answerFolders(fixture, url, method, body) {
+  const { places, contents } = fixture.folders;
+  if (url.pathname === "/v2/project-folders" && method === "GET") return places;
+  if (url.pathname === "/v2/project-folders/contents" && method === "GET") {
+    const asked = url.searchParams.get("path").toLowerCase();
+    return [...contents.values()].find((held) => held.folder.path.toLowerCase() === asked || held.folder.shown.toLowerCase() === asked);
+  }
+  if (url.pathname === "/v2/project-folders/default" && method === "POST") {
+    const made = places.new_folder;
+    places.suggested = made;
+    contents.set(made.path, { folder: made, parent: null, folders: [], is_truncated: false });
+    return { folder: made };
+  }
+  assert.equal(url.pathname, "/v2/project-folders/start");
+  assert.deepEqual(Object.keys(body).sort(), ["folder", "name"], "a project is started by its folder and name alone");
+  const held = contents.get(body.folder);
+  const made = entry(held.folder, body.name, Date.now());
+  held.folders.push(made);
+  return { folder: { path: made.path, shown: made.shown } };
+}
 const UNSERVED_ROUTES = [
   /^\/v2\/updates(\/|$)/,
   /^\/v2\/agents(\/|$)/,
@@ -729,6 +777,7 @@ export function createFixtureController() {
     playbooks: [],
     updates: null,
     agents: null,
+    folders: createFolders(),
     gates,
     questChecks: new Map(),
     rules: new Map(),
@@ -1131,6 +1180,13 @@ export function createFixtureController() {
           if (body.reset_repair_budget)
             task.repair_epoch = (task.repair_epoch || 0) + 1;
           value = { task };
+        } else if (parts[2] === "project-folders") {
+          value = answerFolders(fixture, url, method, body);
+          if (value === undefined) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 400, json: { error: "that folder does not exist" } });
+            return;
+          }
         } else if (url.pathname === "/v2/projects" && method === "GET")
           value = { projects };
         else if (url.pathname === "/v2/projects" && method === "POST") {
