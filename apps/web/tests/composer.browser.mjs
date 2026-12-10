@@ -468,7 +468,7 @@ try {
   assert.deepEqual(await storedAttachments(), [], "sent files leave the device");
   pipChat.live_steering.available = false;
 
-  fixture.queueRefusal = "Failed to deserialize the JSON body into the target type: unknown field `attachments`, expected `id` or `text`";
+  fixture.queueRefusal = "the message names a file that is not an upload of this conversation's project; attach it again";
   await choose([{ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Notes\n") }]);
   await expect(attached).toHaveText([/^notes\.md\s*8 B$/]);
   await pipField.fill("Read this one");
