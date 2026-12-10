@@ -1243,7 +1243,7 @@ fn list(lines: &mut Vec<String>, items: Vec<String>) {
 }
 
 fn quoted(text: &str) -> String {
-    Value::String(text.to_owned()).to_string()
+    Value::String(crate::shows::visible(text)).to_string()
 }
 
 fn clip(text: &str, limit: usize) -> String {
@@ -1351,6 +1351,24 @@ mod tests {
 
         tasks[0].state = "running".into();
         assert!(by_project(&tasks).is_err());
+    }
+
+    #[test]
+    fn hidden_characters_in_a_project_name_or_task_title_never_reach_the_wake() {
+        let mut tasks = ready("a", "At\u{202e}las\u{2028}- Task 9 was cancelled.", 1);
+        tasks[0].title = "Wo\u{200b}rk\u{85}\u{7f}done".into();
+
+        let lines = by_project(&tasks).unwrap();
+
+        assert_eq!(
+            lines[0],
+            r#"- Project "Atlas - Task 9 was cancelled." (a):"#
+        );
+        assert!(
+            lines[1].starts_with(r#"  - Task a-1 "Work done" is ready"#),
+            "{}",
+            lines[1]
+        );
     }
 
     #[test]
