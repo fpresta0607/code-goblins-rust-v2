@@ -22,6 +22,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
@@ -33,6 +34,9 @@ use uuid::Uuid;
 const MAX_CHUNK: u64 = 4096;
 const PRESSED_BY: &str = "owner";
 const MAX_CLIENT_BYTES: usize = 64;
+/// How long output may still arrive after a command exited and its process
+/// group was ended, from a process that left the group.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 type Live = Arc<Mutex<BTreeMap<String, Tail>>>;
 
@@ -54,6 +58,7 @@ pub struct OwnerCards {
     limits: RunLimits,
     live: Live,
     watches: tokio::sync::Mutex<BTreeMap<String, JoinHandle<()>>>,
+    pressing: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn is_digest(text: &str) -> bool {
@@ -113,6 +118,7 @@ impl OwnerCards {
             limits,
             live: Arc::new(Mutex::new(BTreeMap::new())),
             watches: tokio::sync::Mutex::new(BTreeMap::new()),
+            pressing: Arc::default(),
         }))
     }
 
@@ -177,7 +183,7 @@ impl OwnerCards {
     /// `sends_output` is the owner's choice that the asker reads the last
     /// lines. A terminal's screen never goes back, so it is ignored there.
     pub async fn press(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         digest: &str,
         client: &str,
@@ -188,7 +194,29 @@ impl OwnerCards {
                 "a press carries the request's digest and the client's id".into(),
             ));
         }
-        let (key, presented, press_client) = (id.to_owned(), digest.to_owned(), client.to_owned());
+        // A press is a task of its own, so a caller whose connection drops
+        // cannot leave a claimed request that nothing starts.
+        let pressing = self.pressing.clone().lock_owned().await;
+        let cards = self.clone();
+        let (id, digest, client) = (id.to_owned(), digest.to_owned(), client.to_owned());
+        tokio::spawn(async move {
+            let _pressing = pressing;
+            cards
+                .claim_and_start(&id, digest, client, sends_output)
+                .await
+        })
+        .await
+        .map_err(|error| CardError::Other(error.into()))?
+    }
+
+    async fn claim_and_start(
+        &self,
+        id: &str,
+        presented: String,
+        press_client: String,
+        sends_output: bool,
+    ) -> Result<RunCard, CardError> {
+        let key = id.to_owned();
         let session_id = format!("run-{}", Uuid::new_v4().simple());
         let claim = self
             .store()
@@ -557,12 +585,21 @@ async fn pump(
     }
 }
 
-async fn stop(child: &mut Child) {
-    if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+/// The command runs in a process group of its own, which ends with it.
+fn end_group(group: Option<i32>) {
+    if let Some(group) = group {
         unsafe {
-            libc::killpg(pid, libc::SIGKILL);
+            libc::killpg(group, libc::SIGKILL);
         }
     }
+}
+
+fn group_of(child: &Child) -> Option<i32> {
+    child.id().and_then(|pid| i32::try_from(pid).ok())
+}
+
+async fn stop(child: &mut Child) {
+    end_group(group_of(child));
     let _ = child.start_kill();
     let _ = child.wait().await;
 }
@@ -571,12 +608,32 @@ async fn watch(mut child: Child, id: String, limits: RunLimits, live: Live, stor
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let budget = AtomicU64::new(0);
+    let group = group_of(&child);
     let outcome = tokio::time::timeout(limits.time, async {
-        tokio::try_join!(
-            pump(stdout, &id, &live, &budget, limits.output_bytes),
-            pump(stderr, &id, &live, &budget, limits.output_bytes)
-        )?;
-        child.wait().await.map_err(|_| Stop::Lost)
+        let output = async {
+            tokio::try_join!(
+                pump(stdout, &id, &live, &budget, limits.output_bytes),
+                pump(stderr, &id, &live, &budget, limits.output_bytes)
+            )
+            .map(|_| ())
+        };
+        tokio::pin!(output);
+        tokio::select! {
+            read = &mut output => {
+                read?;
+                let status = child.wait().await.map_err(|_| Stop::Lost);
+                end_group(group);
+                status
+            }
+            status = child.wait() => {
+                // What it left behind holds the output open until it is ended.
+                end_group(group);
+                if let Ok(read) = tokio::time::timeout(DRAIN_GRACE, output).await {
+                    read?;
+                }
+                status.map_err(|_| Stop::Lost)
+            }
+        }
     })
     .await;
     let end = match outcome {

@@ -9,9 +9,11 @@ use goblins_core::{
 use rusqlite::{Connection, params};
 use std::{
     fs,
+    io::Read,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, mpsc},
+    task::{Context, Waker},
     time::Duration,
 };
 use tempfile::TempDir;
@@ -464,4 +466,51 @@ async fn the_press_checks_the_folder_and_the_program_again() {
             card.end
         );
     }
+}
+
+#[tokio::test]
+async fn a_clean_exit_ends_everything_the_command_left_behind() {
+    let f = Fixture::new().await;
+    let alive = f.project.join("alive");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&alive)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (closed, left_behind) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        let read = fs::File::open(alive).and_then(|mut file| file.read_to_end(&mut held));
+        closed.send(read.is_ok()).unwrap();
+    });
+
+    let card = f
+        .run(limits(20, 4096), "exec 3>alive; sleep 600 & echo done")
+        .await;
+
+    assert_eq!(card.end, Some(RunEnd::Exited { code: 0 }));
+    assert_eq!(card.lines, vec!["done".to_owned()]);
+    assert_eq!(left_behind.recv_timeout(Duration::from_secs(10)), Ok(true));
+}
+
+#[tokio::test]
+async fn a_press_whose_caller_goes_away_still_runs_to_its_end() {
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+    let (id, digest) = f.ask(&cards, "check", "true").await;
+
+    {
+        let mut pressing = Box::pin(cards.press(&id, &digest, "window-a", false));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(pressing.as_mut().poll(&mut context).is_pending());
+    }
+    cards.press(&id, &digest, "window-b", false).await.unwrap();
+    cards.finished(&id).await;
+    let card = cards.card(&id).await.unwrap();
+
+    assert_eq!(card.state, RunState::Ended);
+    assert_eq!(card.end, Some(RunEnd::Exited { code: 0 }));
+    assert_eq!(card.pressed.unwrap().client, "window-a");
 }
