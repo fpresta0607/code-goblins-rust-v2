@@ -1476,11 +1476,14 @@ async fn a_command_the_ceo_asked_for_wakes_it_once_with_how_it_ended() {
     )
     .await
     .unwrap();
+    let check = f.root.path().join("check-the-build");
+    fs::write(&check, "#!/bin/sh\necho checked\nexit 2\n").unwrap();
+    fs::set_permissions(&check, fs::Permissions::from_mode(0o700)).unwrap();
     let asked = f
         .tool(
             &f.ceo_scope(),
             "goblins_run_request",
-            json!({"id":"check","argv":["/bin/sh","-c","echo checked; exit 2"],"folder":elsewhere,"needs_typing":false,"why":"Check the build","changes":"Nothing"}),
+            json!({"id":"check","argv":[check],"folder":elsewhere,"needs_typing":false,"why":"Check the build","changes":"Nothing"}),
         )
         .await;
     let card = cards.list().await.unwrap().remove(0);
@@ -1589,21 +1592,32 @@ async fn a_goblin_hears_its_own_run_and_the_ceo_only_that_it_happened() {
         )
         .await
         .unwrap();
+    let projects = ProjectService::open(f.sessions.store.clone(), f.root.path().join("state"))
+        .await
+        .unwrap();
+    let site = f.root.path().join("site");
+    fs::create_dir(&site).unwrap();
+    projects
+        .register(RegisterProject {
+            id: "site".into(),
+            name: "Site".into(),
+            cwd: site.clone(),
+        })
+        .await
+        .unwrap();
     let scope = BridgeScope {
         chat_id: "goblin".into(),
+        project_id: "site".into(),
         ..f.ceo_scope()
     };
     f.bridge.prepare(scope.clone()).await.unwrap();
     f.tool(
         &scope,
         "goblins_run_request",
-        json!({"id":"publish","argv":["/bin/echo","published"],"folder":f.root.path().join(PROJECT),"needs_typing":false,"why":"Publish","changes":"Nothing"}),
+        json!({"id":"publish","argv":["/bin/echo","published"],"folder":site,"needs_typing":false,"why":"Publish","changes":"Nothing"}),
     )
     .await;
     f.complete_turn_in("goblin", "start").await;
-    let projects = ProjectService::open(f.sessions.store.clone(), f.root.path().join("state"))
-        .await
-        .unwrap();
     let cards = OwnerCards::open(
         f.sessions.store.clone(),
         projects,

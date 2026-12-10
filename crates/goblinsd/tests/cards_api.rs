@@ -215,6 +215,15 @@ impl Fixture {
             .await
     }
 
+    fn tool(&self, name: &str, body: &str) -> String {
+        let folder = self.root.path().join("tools");
+        fs::create_dir_all(&folder).unwrap();
+        let tool = folder.join(name);
+        fs::write(&tool, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        tool.to_string_lossy().into_owned()
+    }
+
     fn request(&self, id: &str, argv: &[&str], needs_typing: bool) -> Value {
         json!({"id":id,"argv":argv,"folder":self.project,"needs_typing":needs_typing,"why":"Build the site","changes":"Writes the dist folder"})
     }
@@ -252,15 +261,8 @@ impl Fixture {
 async fn a_goblin_asks_and_the_owner_runs_that_exact_request_once() {
     let f = Fixture::new().await;
     let scope = f.scope("goblin-chat", false);
-    let request = f.request(
-        "build",
-        &[
-            "/bin/sh",
-            "-c",
-            "echo started; echo ran >> ran.txt; echo done",
-        ],
-        false,
-    );
+    let build = f.tool("build", "echo started; echo ran >> ran.txt; echo done");
+    let request = f.request("build", &[&build], false);
 
     let asked = f.ask(&scope, request.clone()).await.unwrap();
     let card = f.only_card().await;
@@ -268,14 +270,7 @@ async fn a_goblin_asks_and_the_owner_runs_that_exact_request_once() {
     assert_eq!(asked["state"], "waiting");
     assert_eq!(card["kind"], "run");
     assert_eq!(card["state"], "waiting");
-    assert_eq!(
-        card["argv"],
-        json!([
-            "/bin/sh",
-            "-c",
-            "echo started; echo ran >> ran.txt; echo done"
-        ])
-    );
+    assert_eq!(card["argv"], json!([build]));
     assert_eq!(
         card["asked_by"],
         json!({"role":"goblin","chat_id":"goblin-chat"})
@@ -430,9 +425,10 @@ async fn a_disguised_or_out_of_place_request_is_refused_at_the_tool() {
 #[tokio::test]
 async fn a_declined_request_never_runs_and_keeps_the_owners_note() {
     let f = Fixture::new().await;
+    let build = f.tool("build", "echo ran > ran.txt");
     f.ask(
         &f.scope("goblin-chat", false),
-        f.request("build", &["/bin/sh", "-c", "echo ran > ran.txt"], false),
+        f.request("build", &[&build], false),
     )
     .await
     .unwrap();
@@ -483,7 +479,8 @@ async fn a_declined_request_never_runs_and_keeps_the_owners_note() {
 async fn a_command_that_needs_typing_opens_a_terminal_and_keeps_how_it_ended() {
     let f = Fixture::new().await;
     let scope = f.scope("goblin-chat", false);
-    let request = f.request("sign-in", &["/bin/sh", "-c", "read name"], true);
+    let sign_in = f.tool("sign-in", "read name");
+    let request = f.request("sign-in", &[&sign_in, "now"], true);
     f.ask(&scope, request.clone()).await.unwrap();
     let card = f.only_card().await;
     let id = card["id"].as_str().unwrap().to_owned();
@@ -516,10 +513,9 @@ async fn a_command_that_needs_typing_opens_a_terminal_and_keeps_how_it_ended() {
     assert_eq!(
         terminal["argv"].as_array().unwrap()[6..],
         [
-            json!("dash"),
-            json!(fs::canonicalize("/bin/sh").unwrap()),
-            json!("-c"),
-            json!("read name")
+            json!("sign-in"),
+            json!(fs::canonicalize(&sign_in).unwrap()),
+            json!("now")
         ]
     );
     assert_eq!(terminal["cwd"], json!(f.project.canonicalize().unwrap()));
@@ -598,9 +594,10 @@ fn variable_names(listing: &Path) -> BTreeSet<String> {
 async fn a_typed_command_runs_with_the_same_environment_as_a_quiet_one() {
     let f = Fixture::new().await;
     let scope = f.scope("goblin-chat", false);
+    let listing = f.tool("listing", "env > \"$1\"");
     for (id, needs_typing) in [("quiet", false), ("typed", true)] {
-        let script = format!("env > {id}.txt");
-        f.ask(&scope, f.request(id, &["sh", "-c", &script], needs_typing))
+        let file = format!("{id}.txt");
+        f.ask(&scope, f.request(id, &[&listing, &file], needs_typing))
             .await
             .unwrap();
     }
@@ -661,9 +658,10 @@ async fn a_typed_command_runs_with_the_same_environment_as_a_quiet_one() {
 #[tokio::test]
 async fn a_typed_run_the_engine_lost_track_of_never_launches_later() {
     let f = Fixture::new().await;
+    let sign_in = f.tool("sign-in", "read name");
     f.ask(
         &f.scope("goblin-chat", false),
-        f.request("sign-in", &["/bin/sh", "-c", "read name"], true),
+        f.request("sign-in", &[&sign_in], true),
     )
     .await
     .unwrap();

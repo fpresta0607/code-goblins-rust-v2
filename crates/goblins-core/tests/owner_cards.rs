@@ -137,6 +137,8 @@ impl Fixture {
     }
 
     async fn ask(&self, cards: &OwnerCards, id: &str, script: &str) -> (String, String) {
+        let tool = self.root.path().join("tools").join(id);
+        executable(&tool, &format!("#!/bin/sh\n{script}\n"));
         cards
             .requests()
             .ask(
@@ -145,7 +147,7 @@ impl Fixture {
                 },
                 RunAsk {
                     id: id.into(),
-                    argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+                    argv: vec![text(&tool)],
                     folder: self.project.to_string_lossy().into_owned(),
                     needs_typing: false,
                     why: "Check the build".into(),
@@ -348,8 +350,8 @@ async fn the_card_shows_the_program_that_runs_and_refuses_one_an_agent_can_write
     for argv in [
         vec![planted.to_str().unwrap()],
         vec![link.to_str().unwrap()],
-        vec!["/bin/sh", "../worktree/job.sh"],
-        vec!["/bin/sh", worktree.join("job.sh").to_str().unwrap()],
+        vec!["/bin/cat", "../worktree/job.sh"],
+        vec!["/bin/cat", worktree.join("job.sh").to_str().unwrap()],
         vec!["/bin/cat", "--number=../worktree/later.txt"],
     ] {
         let asked = f.request(&cards, "worker", &argv, &f.project).await;
@@ -359,23 +361,23 @@ async fn the_card_shows_the_program_that_runs_and_refuses_one_an_agent_can_write
             "{argv:?}: {asked:?}"
         );
     }
-    f.request(&cards, "worker", &["sh", "-c", "echo ran"], &f.project)
+    f.request(&cards, "worker", &["echo", "ran"], &f.project)
         .await
         .unwrap();
     let card = cards.list().await.unwrap().remove(0);
 
     assert_eq!(
         PathBuf::from(&card.program),
-        Path::new("/bin/sh").canonicalize().unwrap()
+        Path::new("/usr/bin/echo").canonicalize().unwrap()
     );
-    assert_eq!(card.argv, ["sh", "-c", "echo ran"]);
+    assert_eq!(card.argv, ["echo", "ran"]);
 }
 
 #[tokio::test]
 async fn a_runs_output_stays_on_the_card_unless_the_owner_sends_it() {
     let f = Fixture::new().await;
     let cards = f.cards(limits(60, 4096)).await;
-    let argv = ["sh", "-c", "echo private words"];
+    let argv = ["echo", "private words"];
     f.request(&cards, "ceo", &argv, &f.project).await.unwrap();
     let card = cards.list().await.unwrap().remove(0);
 
@@ -627,6 +629,7 @@ async fn what_an_agent_could_have_changed_is_never_run() {
         &tools.join("mounts"),
         "#!/bin/sh\nsh \"$(printf %s \"${1#--mount=}\" | cut -d, -f1)/job.sh\"\n",
     );
+    linked("/bin/sh", &tools.join("build"));
     linked(&text(&linked_folder), &f.project.join("build"));
     linked(&text(&linked_list), &f.project.join("volume"));
     let mut sleeping = std::process::Command::new("sleep")
@@ -706,10 +709,51 @@ async fn what_an_agent_could_have_changed_is_never_run() {
             &f.project,
             "/proc",
         ),
+        attack(
+            "renamed-shell",
+            &[
+                &text(&tools.join("build")),
+                "-c",
+                &format!(": > \"$(printf '{}')\"", text(&markers.join("renamed-shell"))),
+            ],
+            &f.project,
+            "command as text",
+        ),
+        attack(
+            "interpreter-text",
+            &["python3", "-c", &planted("interpreter-text")],
+            &f.project,
+            "command as text",
+        ),
+        attack(
+            "launcher",
+            &["env", "touch", &text(&markers.join("launcher"))],
+            &f.project,
+            "command as text",
+        ),
+        attack("elevated-shell", &["sudo", "bash", "-c", "true"], &f.project, "command as text"),
+        attack("elevated-launcher", &["sudo", "env", "true"], &f.project, "command as text"),
+        attack("elevated-option", &["sudo", "-s", "true"], &f.project, "sudo"),
+        attack(
+            "elevated-variable",
+            &["sudo", "BASH_ENV=true", "true"],
+            &f.project,
+            "sudo",
+        ),
+        attack(
+            "windows-program",
+            &["/mnt/c/Windows/System32/whoami.exe"],
+            &f.project,
+            "Windows",
+        ),
     ];
 
     let mut wrong = Vec::new();
     for attack in attacks {
+        if attack.name == "windows-program" && !Path::new(&attack.argv[0]).is_file() {
+            eprintln!("no Windows folder here, so no Windows program is asked for");
+            continue;
+        }
         let asked = cards
             .requests()
             .ask(

@@ -17,6 +17,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Shells, launchers and interpreters, which run text they are handed, where
+/// a path can be built that no check sees.
+const TEXT_PROGRAMS: [&str; 65] = [
+    "ash", "bash", "busybox", "csh", "dash", "fish", "ksh", "mksh", "rbash", "sh", "tcsh",
+    "toybox", "zsh", "chroot", "chrt", "env", "find", "flock", "gdb", "ionice", "ltrace", "nice",
+    "nohup", "nsenter", "parallel", "runuser", "screen", "script", "setpriv", "setsid", "ssh",
+    "stdbuf", "strace", "su", "systemd-run", "taskset", "time", "timeout", "tmux", "unshare",
+    "watch", "xargs", "awk", "bun", "cmd", "deno", "expect", "gawk", "lua", "luajit", "mawk",
+    "nawk", "node", "nodejs", "perl", "php", "powershell", "pwsh", "pypy", "python", "rscript",
+    "ruby", "sed", "tclsh", "wish",
+];
+const LOADERS: [&str; 3] = ["ld-linux", "ld-musl", "ld.so"];
+const ELEVATORS: [&str; 3] = ["doas", "pkexec", "sudo"];
 const SCRIPT_LINE_BYTES: u64 = 256;
 const MAX_INTERPRETERS: usize = 4;
 
@@ -36,6 +49,14 @@ fn shown(what: &str, path: &Path) -> Result<(), String> {
         .to_str()
         .ok_or_else(|| format!("{what} must be a UTF-8 path"))?;
     token(what, text, MAX_FOLDER_BYTES).map_err(|error| error.to_string())
+}
+
+fn takes_text(name: &str) -> bool {
+    let family = name
+        .strip_suffix(".exe")
+        .unwrap_or(name)
+        .trim_end_matches(|last: char| last.is_ascii_digit() || last == '.' || last == '-');
+    TEXT_PROGRAMS.contains(&family) || LOADERS.iter().any(|loader| name.starts_with(loader))
 }
 
 fn holds_parent_component(argument: &str) -> bool {
@@ -78,7 +99,7 @@ impl Rule {
         }
         let folder = self.folder(folder)?;
         let search_path = self.search_path();
-        let program = self.program(&argv[0], &folder, &search_path)?;
+        let program = self.command(argv, &folder, &search_path)?;
         self.arguments(&argv[1..], &folder)?;
         let mut environment: BTreeMap<String, String> = BASE_ENVIRONMENT
             .into_iter()
@@ -127,6 +148,41 @@ impl Rule {
         }
     }
 
+    /// The program a command starts, and for one that starts another as an
+    /// administrator, that other one too.
+    fn command(
+        &self,
+        argv: &[String],
+        folder: &Path,
+        search_path: &[PathBuf],
+    ) -> Result<PathBuf, String> {
+        let program = self.program(&argv[0], folder, search_path)?;
+        let names: Vec<String> = [Path::new(&argv[0]), &program]
+            .iter()
+            .filter_map(|path| path.file_name())
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .collect();
+        if names.iter().any(|name| takes_text(name)) {
+            return Err(format!(
+                "{} takes a command as text, which can build a path no check can see; run the program itself",
+                argv[0]
+            ));
+        }
+        if names.iter().any(|name| ELEVATORS.contains(&name.as_str())) {
+            if argv
+                .get(1)
+                .is_none_or(|next| next.starts_with('-') || next.contains('='))
+            {
+                return Err(format!(
+                    "{} runs here only with the program right after it, with no options and no variables",
+                    argv[0]
+                ));
+            }
+            self.command(&argv[1..], folder, search_path)?;
+        }
+        Ok(program)
+    }
+
     fn program(
         &self,
         typed: &str,
@@ -172,6 +228,12 @@ impl Rule {
                     program.display()
                 )
             })?;
+        if head.starts_with(b"MZ") {
+            return Err(format!(
+                "{} is a Windows program, which names files in ways these checks cannot read",
+                program.display()
+            ));
+        }
         let Some(line) = head.strip_prefix(b"#!") else {
             return Ok(());
         };
