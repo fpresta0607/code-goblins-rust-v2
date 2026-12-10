@@ -1038,8 +1038,6 @@ impl TaskService {
         Ok(task.record)
     }
 
-    /// Why `cleanup` could not remove the worktree even with its build folders
-    /// cleared, asked before anything in it is deleted.
     pub(crate) async fn cleanup_hold(
         &self,
         id: &str,

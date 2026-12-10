@@ -185,8 +185,6 @@ fn stage(backup: &Path, manifest: &Manifest, staging: &Path) -> Result<StateLock
     Ok(lock)
 }
 
-/// A backup does not know what was revoked after it was taken, so nothing it
-/// paired or enrolled is let back in.
 fn withdraw_access(database: &Path) -> Result<()> {
     let database = Connection::open(database)?;
     database.execute_batch(

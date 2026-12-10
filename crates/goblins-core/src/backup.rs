@@ -248,8 +248,6 @@ fn new_directory(destination: &Path) -> Result<PathBuf> {
     Ok(parent.join(name))
 }
 
-/// An uninstall removes the originals next, so every name in the backup must
-/// be on the disk, not only the bytes of each file.
 fn sync_folders(directory: &Path) -> Result<()> {
     let archive = directory.join(ARCHIVE);
     let parent = directory
@@ -304,7 +302,6 @@ fn copy_database(source: &Path, destination: &Path) -> Result<BTreeMap<String, i
     Ok(schema)
 }
 
-/// Copied after the database, so a quest archived in between is in both.
 fn copy_archive(state_dir: &Path, directory: &Path) -> Result<Vec<String>> {
     let source = state_dir.join(ARCHIVE);
     let mut copied = Vec::new();

@@ -2061,8 +2061,6 @@ impl ProjectService {
         }
         Ok(record)
     }
-    /// What stops a worktree from being removed once its wholly ignored
-    /// `build_folders` are cleared.
     pub async fn worktree_hold(
         &self,
         project_id: &str,

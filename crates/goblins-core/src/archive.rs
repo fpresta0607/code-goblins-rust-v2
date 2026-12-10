@@ -517,8 +517,6 @@ struct Chunk {
     length: u64,
 }
 
-/// A unit's files, or why they cannot all be copied. Its folders are removed
-/// whole, so a file left out of the list would be destroyed.
 type Files = std::result::Result<Vec<(String, u64)>, &'static str>;
 
 fn files_of(root: &Path, instances: &[String]) -> std::io::Result<Files> {
@@ -926,8 +924,6 @@ fn delete(
                 "the operation {operation_id} already deleted through another month"
             )));
         }
-        // A repeat takes nothing archived since: it only removes the files a
-        // stopped deletion left with no quest in them.
         Some(_) => (month_files(root, through_month)?, 0),
         None => {
             let months: Vec<String> = {
@@ -991,8 +987,6 @@ fn month_files(root: &Path, through_month: &str) -> Result<Vec<String>> {
     Ok(months)
 }
 
-/// The index row goes first: a stop between the two deletes leaves unused
-/// parts behind, never a unit whose copy is gone.
 fn abandon(db: &Connection, root: &Path, progress: &Progress) -> Result<()> {
     db.execute(
         "DELETE FROM archive_index_v1 WHERE kind='task' AND id=?1",
@@ -1006,8 +1000,6 @@ fn abandon(db: &Connection, root: &Path, progress: &Progress) -> Result<()> {
     Ok(())
 }
 
-/// Why the unit's rows may not leave now, asked in the transaction that
-/// removes them: verification ran in earlier actions.
 fn held_before_removal(
     db: &Connection,
     root: &Path,

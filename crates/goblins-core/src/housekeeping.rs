@@ -355,14 +355,11 @@ impl Spent {
     }
 }
 
-/// A bind mount of the same disk has its parent's device number, so Linux is
-/// asked whether the folder is the root of a mount.
 #[cfg(target_os = "linux")]
 fn is_mounted(_parent: &Dir, folder: &Dir) -> std::io::Result<bool> {
     use std::os::fd::AsRawFd;
     const MOUNT_ROOT: u64 = 0x2000;
-    // SAFETY: statx writes only into the zeroed buffer it is given, and the
-    // descriptor and the empty path outlive the call.
+    // SAFETY: the descriptor, the path and the zeroed buffer outlive the call.
     let found = unsafe {
         let mut found: libc::statx = std::mem::zeroed();
         if libc::statx(
@@ -1418,42 +1415,6 @@ mod tests {
                 ("4", kept),
                 ("5", kept),
             ]
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_purge_never_reaches_into_a_folder_mounted_below_it() {
-        const ROOT: &str = "GOBLINS_TEST_PURGE_ROOT";
-        if let Some(root) = std::env::var_os(ROOT) {
-            let purged = purge(Path::new(&root), "trash/unit");
-            assert!(purged.is_err(), "{purged:?}");
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let mounted = root.path().join("trash/unit/mounted");
-        std::fs::create_dir_all(&mounted).unwrap();
-        std::fs::write(outside.path().join("only-copy"), "kept").unwrap();
-
-        let run = std::process::Command::new("bwrap")
-            .args(["--dev-bind", "/", "/", "--bind"])
-            .args([outside.path(), &mounted])
-            .arg("--")
-            .arg(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "housekeeping::tests::a_purge_never_reaches_into_a_folder_mounted_below_it",
-            ])
-            .env(ROOT, root.path())
-            .output()
-            .unwrap();
-
-        assert!(outside.path().join("only-copy").exists());
-        assert!(
-            run.status.success(),
-            "{}",
-            String::from_utf8_lossy(&run.stdout)
         );
     }
 

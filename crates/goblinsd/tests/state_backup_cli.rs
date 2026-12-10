@@ -192,8 +192,6 @@ async fn backup_writes_a_verified_copy_and_says_how_keys_are_handled() {
     }
 }
 
-/// Records what the program asks the disk to keep, because an uninstall
-/// removes the originals right after.
 #[cfg(target_os = "linux")]
 const SYNC_LOG: &str = r#"
 #define _GNU_SOURCE
