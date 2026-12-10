@@ -373,6 +373,23 @@ try {
   assert.deepEqual(await storedAttachments(), [], "sent files leave the device");
   pipChat.live_steering.available = false;
 
+  fixture.queueRefusal = "Failed to deserialize the JSON body into the target type: unknown field `attachments`, expected `id` or `text`";
+  await choose([{ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Notes\n") }]);
+  await expect(attached).toHaveText([/^notes\.md\s*8 B$/]);
+  await pipField.fill("Read this one");
+  await pipField.press("Enter");
+  await pipTile.getByText(fixture.queueRefusal, { exact: true }).waitFor();
+  await expect(attached, "a message the queue refuses keeps its files").toHaveText([/^notes\.md/]);
+  await expect(pipField, "and its words").toHaveValue("Read this one");
+  const refusedMessage = posts("/chats/pip-chat/queue").at(-1).body;
+  fixture.queueRefusal = null;
+  await pipField.press("Enter");
+  await expect(attached).toHaveCount(0);
+  await expect(pipField).toHaveValue("");
+  const repeatedMessage = posts("/chats/pip-chat/queue").at(-1).body;
+  assert.equal(repeatedMessage.id, refusedMessage.id, "the same message sent again keeps its operation ID");
+  assert.deepEqual(repeatedMessage.attachments, refusedMessage.attachments);
+
   await choose(Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, index) => ({ name: `page-${index + 1}.txt`, mimeType: "text/plain", buffer: Buffer.from(`page ${index + 1}`) })));
   await expect(attached).toHaveCount(MAX_ATTACHMENTS);
   await pipTile.getByText("8 files at most", { exact: true }).waitFor();

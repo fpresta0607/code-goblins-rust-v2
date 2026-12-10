@@ -708,6 +708,7 @@ export function createFixtureController() {
     isServingAttachments: true,
     attachmentRefusal: null,
     attachmentUploads: [],
+    queueRefusal: null,
     failedOnPurpose: new Set(),
     head: "abc123def456",
     // ACP permission requests still waiting, and the last decision posted for one.
@@ -1226,6 +1227,11 @@ export function createFixtureController() {
         } else if (parts[2] === "chats" && parts[4] === "queue" && method === "POST") {
           const chat = chats.find(c => c.id === parts[3]);
           chat.message_queue ||= [];
+          if (parts.length === 5 && fixture.queueRefusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 422, contentType: "text/plain", body: fixture.queueRefusal });
+            return;
+          }
           if (parts.length === 5) {
             for (const id of body.attachments ?? []) assert.ok(fixture.attachmentUploads.some((upload) => upload.id === id && upload.chat === chat.id), "a message names only files uploaded to its own conversation");
             const message = {id:body.id,text:body.text,state:"pending",revision:1,priority:0,created_at_ms:0,updated_at_ms:0};
