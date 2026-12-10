@@ -82,6 +82,13 @@ fn tree(root: &Path) -> BTreeMap<String, String> {
     seen
 }
 
+fn questions_version(database: &Path) -> i64 {
+    Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row("SELECT version FROM questions_schema", [], |row| row.get(0))
+        .unwrap()
+}
+
 fn holds_card(database: &Path, id: &str) -> bool {
     Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .and_then(|connection| {
@@ -264,7 +271,7 @@ async fn a_backup_of_a_running_state_is_a_consistent_copy_under_a_hashed_manifes
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     assert_eq!(manifest.schema["sessions"], sessions);
-    assert_eq!(manifest.schema["questions"], 1);
+    assert_eq!(manifest.schema["questions"], questions_version(&copy));
     assert!(manifest.schema.len() > 20);
     let listed: Vec<&str> = manifest
         .files
@@ -763,6 +770,7 @@ async fn paths_that_leave_the_backup_and_links_inside_it_are_refused() {
 #[tokio::test]
 async fn a_backup_from_a_newer_schema_or_format_is_refused_with_one_reason_and_one_step() {
     let fixture = Fixture::with_a_backup().await;
+    let known = questions_version(&fixture.backup.join(backup::DATABASE));
     Connection::open(fixture.backup.join(backup::DATABASE))
         .unwrap()
         .execute("UPDATE questions_schema SET version=99", [])
@@ -771,7 +779,9 @@ async fn a_backup_from_a_newer_schema_or_format_is_refused_with_one_reason_and_o
     fixture.rewrite_manifest(|manifest| manifest["schema"]["questions"] = json!(99));
     assert_eq!(
         fixture.refused(),
-        "this backup was written by a newer Goblins: its questions tables are at version 99, and this build knows versions up to 1; restore it with the build that wrote it or a newer one"
+        format!(
+            "this backup was written by a newer Goblins: its questions tables are at version 99, and this build knows versions up to {known}; restore it with the build that wrote it or a newer one"
+        )
     );
 
     let fixture = Fixture::with_a_backup().await;
