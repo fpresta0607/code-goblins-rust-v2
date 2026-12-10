@@ -1,146 +1,217 @@
-use super::{CardError, run::MAX_FOLDER_BYTES, text::token};
 use crate::{
-    controller::{executable_path, is_executable},
-    harness::{ChatLaunch, Writable, chat_launches, writable, writable_roots},
-    state::StateStore,
+    harness::writable_roots,
+    state::{Result as StateResult, StateError},
 };
-use std::path::{Component, Path, PathBuf};
+use rusqlite::Connection;
+use std::{
+    collections::{HashSet, VecDeque},
+    ffi::OsString,
+    fs, io,
+    os::unix::{ffi::OsStringExt, fs::MetadataExt},
+    path::{Component, Path, PathBuf},
+};
 
+const MAX_LINKS: usize = 40;
+
+type Identity = (u64, u64);
+
+struct Mount {
+    device: String,
+    root: PathBuf,
+    point: PathBuf,
+}
+
+pub(super) enum Walked {
+    Inside,
+    Outside(PathBuf),
+}
+
+/// What the agents can write, known by device and inode, so that no link, mount
+/// or other spelling of a path hides that it lies there.
 pub(super) struct Reach {
-    asker: ChatLaunch,
-    agent_folders: Vec<PathBuf>,
+    roots: HashSet<Identity>,
+    mounts: Vec<Mount>,
+    proc_device: u64,
 }
 
-fn settled(path: &Path) -> PathBuf {
-    let resolved = path.ancestors().find_map(|ancestor| {
-        let rest = path.strip_prefix(ancestor).ok()?;
-        Some(ancestor.canonicalize().ok()?.join(rest))
-    });
-    let mut settled = PathBuf::new();
-    for component in resolved.as_deref().unwrap_or(path).components() {
-        match component {
-            Component::ParentDir => {
-                settled.pop();
-            }
-            Component::CurDir => {}
-            other => settled.push(other),
+fn identity(found: &fs::Metadata) -> Identity {
+    (found.dev(), found.ino())
+}
+
+fn identity_of(path: &Path) -> Option<Identity> {
+    fs::metadata(path).ok().map(|found| identity(&found))
+}
+
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ENAMETOOLONG)
+    )
+}
+
+fn parts(path: &Path) -> impl DoubleEndedIterator<Item = OsString> {
+    path.components().filter_map(|component| match component {
+        Component::Normal(name) => Some(name.to_owned()),
+        Component::ParentDir => Some("..".into()),
+        Component::RootDir | Component::CurDir | Component::Prefix(_) => None,
+    })
+}
+
+fn unescaped(field: &str) -> PathBuf {
+    let mut bytes = Vec::new();
+    let mut rest = field.bytes();
+    while let Some(byte) = rest.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
         }
+        let octal: Vec<u8> = rest.by_ref().take(3).collect();
+        let value = std::str::from_utf8(&octal)
+            .ok()
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        bytes.push(value.unwrap_or(byte));
     }
-    settled
+    OsString::from_vec(bytes).into()
 }
 
-fn shown(what: &str, path: &Path) -> Result<(), CardError> {
-    let text = path
-        .to_str()
-        .ok_or_else(|| CardError::Invalid(format!("{what} must be a UTF-8 path")))?;
-    token(what, text, MAX_FOLDER_BYTES)
+fn mounts() -> io::Result<Vec<Mount>> {
+    Ok(fs::read_to_string("/proc/self/mountinfo")?
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(' ').skip(2);
+            Some(Mount {
+                device: fields.next()?.to_owned(),
+                root: unescaped(fields.next()?),
+                point: unescaped(fields.next()?),
+            })
+        })
+        .collect())
 }
 
 impl Reach {
-    pub(super) async fn of(
-        store: &StateStore,
-        state_dir: &Path,
-        chat_id: &str,
-    ) -> Result<Self, CardError> {
-        let state_dir = state_dir.to_owned();
-        let (launches, agent_folders) = store
-            .call(move |db, _| {
-                let mut folders = writable_roots(db, &state_dir)?;
-                let projects = db
-                    .prepare("SELECT cwd FROM projects_v1")?
-                    .query_map([], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                folders.extend(projects.into_iter().map(PathBuf::from));
-                Ok((chat_launches(db)?, folders))
-            })
-            .await?;
-        let asker = launches
-            .into_iter()
-            .find_map(|(id, launch)| (id == chat_id).then_some(launch));
+    pub(super) fn read(db: &Connection, state_dir: &Path) -> StateResult<Self> {
+        let unreadable = |what: &Path, error: io::Error| {
+            StateError::InvalidInput(format!(
+                "{} cannot be read, so the engine cannot tell what agents write: {error}",
+                what.display()
+            ))
+        };
+        let mut roots = HashSet::new();
+        for root in writable_roots(db, state_dir)? {
+            match fs::metadata(&root) {
+                Ok(found) => {
+                    roots.insert(identity(&found));
+                }
+                Err(error) if is_absent(&error) => {}
+                Err(error) => return Err(unreadable(&root, error)),
+            }
+        }
+        let proc = Path::new("/proc");
         Ok(Self {
-            asker: asker.ok_or_else(|| {
-                CardError::Invalid(
-                    "the engine has no record of the asking conversation, so it cannot tell what that conversation may write".into(),
-                )
-            })?,
-            agent_folders: agent_folders.iter().map(|folder| settled(folder)).collect(),
+            roots,
+            mounts: mounts().map_err(|error| unreadable(proc, error))?,
+            proc_device: fs::metadata(proc)
+                .map_err(|error| unreadable(proc, error))?
+                .dev(),
         })
     }
 
-    fn asker_writes(&self, path: &Path) -> bool {
-        match writable(self.asker.mode, &self.asker.cwd) {
-            Writable::Everything => true,
-            Writable::Folder(folder) => path.starts_with(settled(folder)),
-            Writable::Nothing => false,
-        }
+    fn is_root(&self, path: &Path) -> bool {
+        identity_of(path).is_some_and(|found| self.roots.contains(&found))
     }
 
-    fn asker_writes_within(&self, folder: &Path) -> bool {
-        matches!(
-            writable(self.asker.mode, &self.asker.cwd),
-            Writable::Folder(written) if settled(written).starts_with(folder)
-        )
-    }
-
-    fn agents_write(&self, path: &Path) -> bool {
-        self.agent_folders
+    /// The same file as seen through another mount of its filesystem, where a
+    /// folder bound from inside a root shows the root above it again.
+    fn other_spellings(&self, real: &Path) -> Vec<PathBuf> {
+        let Some(mount) = self
+            .mounts
             .iter()
-            .any(|folder| path.starts_with(folder))
-    }
-
-    pub(super) fn folder(&self, named: &str) -> Result<PathBuf, CardError> {
-        let folder = Path::new(named)
-            .canonicalize()
-            .map_err(|_| CardError::Invalid("the folder does not exist".into()))?;
-        if !folder.is_dir() {
-            return Err(CardError::Invalid("the folder must be a directory".into()));
-        }
-        shown("the folder", &folder)?;
-        if self.asker_writes(&folder) || self.asker_writes_within(&folder) {
-            return Err(CardError::Invalid(
-                "the asking agent can write this folder, so what runs there could change after the owner reads the card; name a folder it cannot write".into(),
-            ));
-        }
-        Ok(folder)
-    }
-
-    pub(super) fn search_path(&self) -> Vec<PathBuf> {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .filter(|directory| directory.is_absolute() && !self.agents_write(&settled(directory)))
+            .filter(|mount| real.starts_with(&mount.point))
+            .max_by_key(|mount| mount.point.components().count())
+        else {
+            return Vec::new();
+        };
+        let Ok(inside) = real.strip_prefix(&mount.point) else {
+            return Vec::new();
+        };
+        let in_filesystem = mount.root.join(inside);
+        self.mounts
+            .iter()
+            .filter(|other| other.device == mount.device && other.point != mount.point)
+            .filter_map(|other| {
+                Some(
+                    other
+                        .point
+                        .join(in_filesystem.strip_prefix(&other.root).ok()?),
+                )
+            })
+            .filter(|other| identity_of(other) == identity_of(real))
             .collect()
     }
 
-    pub(super) fn program(&self, argv: &[String], folder: &Path) -> Result<PathBuf, CardError> {
-        let missing =
-            || CardError::Invalid("the program does not exist or cannot be executed".into());
-        let named = Path::new(&argv[0]);
-        let found = if named.components().count() > 1 {
-            folder.join(named)
-        } else {
-            self.search_path()
-                .into_iter()
-                .map(|directory| directory.join(named))
-                .find(|candidate| is_executable(candidate))
-                .ok_or_else(missing)?
-        };
-        let program = executable_path(&found, folder).map_err(|_| missing())?;
-        shown("the program", &program)?;
-        if self.agents_write(&program) {
-            return Err(CardError::Invalid(format!(
-                "an agent can write {}, so what runs could change after the owner reads the card",
-                program.display()
-            )));
+    /// Walks an absolute path one step at a time, following every link, and
+    /// answers whether any step lies in what an agent writes.
+    pub(super) fn walk(&self, path: &Path) -> Result<Walked, String> {
+        let mut pending: VecDeque<OsString> = parts(path).collect();
+        let mut real = PathBuf::from("/");
+        if self.is_root(&real) {
+            return Ok(Walked::Inside);
         }
-        for argument in &argv[1..] {
-            let value = argument.split_once('=').map(|(_, value)| value);
-            for named in std::iter::once(argument.as_str()).chain(value) {
-                if self.asker_writes(&settled(&folder.join(named))) {
-                    return Err(CardError::Invalid(format!(
-                        "the asking agent can write what the argument {argument} names, so it could change after the owner reads the card"
-                    )));
+        let mut missing = PathBuf::new();
+        let mut links = 0;
+        while let Some(part) = pending.pop_front() {
+            if part == ".." {
+                real.pop();
+                continue;
+            }
+            let next = real.join(&part);
+            let found = match fs::symlink_metadata(&next) {
+                Ok(found) => found,
+                Err(error) if is_absent(&error) => {
+                    missing.push(part);
+                    missing.extend(pending.drain(..));
+                    break;
                 }
+                Err(_) => {
+                    return Err(format!(
+                        "{} cannot be read, so the engine cannot tell who writes it",
+                        next.display()
+                    ));
+                }
+            };
+            if found.is_symlink() {
+                if found.dev() == self.proc_device {
+                    return Err(format!(
+                        "{} leads through /proc, which means something else to the process that runs",
+                        path.display()
+                    ));
+                }
+                links += 1;
+                let target = fs::read_link(&next)
+                    .ok()
+                    .filter(|_| links <= MAX_LINKS)
+                    .ok_or_else(|| format!("{} has links that do not end", path.display()))?;
+                if target.is_absolute() {
+                    real = PathBuf::from("/");
+                }
+                for part in parts(&target).rev() {
+                    pending.push_front(part);
+                }
+            } else if self.roots.contains(&identity(&found)) {
+                return Ok(Walked::Inside);
+            } else {
+                real = next;
             }
         }
-        Ok(program)
+        let is_bound_from_inside = self
+            .other_spellings(&real)
+            .iter()
+            .any(|other| other.ancestors().any(|ancestor| self.is_root(ancestor)));
+        Ok(if is_bound_from_inside {
+            Walked::Inside
+        } else {
+            real.extend(missing.components());
+            Walked::Outside(real)
+        })
     }
 }

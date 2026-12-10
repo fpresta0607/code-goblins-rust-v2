@@ -9,7 +9,6 @@ use super::{
     text::{KEPT_LINES, Tail, cleaned, last_lines, plain_line},
 };
 use crate::{
-    child_process::BASE_ENVIRONMENT,
     harness::{ChatService, HarnessError},
     projects::ProjectService,
     resources::ResourceRequest,
@@ -19,6 +18,7 @@ use crate::{
 use rusqlite::params;
 use std::{
     collections::BTreeMap,
+    path::Path,
     process::Stdio,
     sync::{
         Arc, Mutex,
@@ -67,6 +67,14 @@ pub struct OwnerCards {
     live: Live,
     watches: tokio::sync::Mutex<BTreeMap<String, JoinHandle<()>>>,
     pressing: Arc<tokio::sync::Mutex<()>>,
+}
+
+fn program_name(program: &Path) -> String {
+    program
+        .file_name()
+        .unwrap_or(program.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn is_digest(text: &str) -> bool {
@@ -306,22 +314,20 @@ impl OwnerCards {
     }
 
     async fn checked(&self, row: &Row) -> Result<BTreeMap<String, String>, CardError> {
-        let reach = self.requests.reach(row.asker.chat_id()).await?;
-        let folder = reach.folder(&row.request.folder.to_string_lossy())?;
-        if folder != row.request.folder
-            || reach.program(&row.request.argv, &folder)? != row.request.program
-        {
+        let accepted = self
+            .requests
+            .accept(
+                row.asker.chat_id(),
+                row.request.argv.clone(),
+                row.request.folder.to_string_lossy().into_owned(),
+            )
+            .await?;
+        if accepted.folder != row.request.folder || accepted.program != row.request.program {
             return Err(CardError::Invalid(
                 "the folder or the program is no longer the one the card shows".into(),
             ));
         }
-        let mut environment: BTreeMap<String, String> = BASE_ENVIRONMENT
-            .into_iter()
-            .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
-            .collect();
-        let search_path = std::env::join_paths(reach.search_path()).map_err(anyhow::Error::from)?;
-        environment.insert("PATH".into(), search_path.to_string_lossy().into_owned());
-        Ok(environment)
+        Ok(accepted.environment)
     }
 
     async fn set_running(&self, id: &str) -> Result<(), CardError> {
@@ -364,7 +370,7 @@ impl OwnerCards {
             KEEP_ONLY,
             "goblins-run",
             &kept.join(" "),
-            &row.request.argv[0],
+            &program_name(&row.request.program),
         ]
         .map(str::to_owned)
         .to_vec();
@@ -410,7 +416,7 @@ impl OwnerCards {
         command
             .env_clear()
             .envs(&environment)
-            .arg0(&row.request.argv[0])
+            .arg0(program_name(&row.request.program))
             .args(&row.request.argv[1..])
             .current_dir(&row.request.folder)
             .stdin(Stdio::null())

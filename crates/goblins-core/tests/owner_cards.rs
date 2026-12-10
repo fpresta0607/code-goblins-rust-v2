@@ -336,17 +336,16 @@ async fn a_folder_the_asking_agent_can_write_is_refused() {
 async fn the_card_shows_the_program_that_runs_and_refuses_one_an_agent_can_write() {
     let f = Fixture::new().await;
     let cards = f.cards(limits(60, 4096)).await;
-    let planted = f.project.join("planted.sh");
-    script(&planted);
-    let link = f.root.path().join("tool");
-    symlink(&planted, &link).unwrap();
     let worktree = f.root.path().join("worktree");
     fs::create_dir(&worktree).unwrap();
     script(&worktree.join("job.sh"));
+    let planted = worktree.join("planted.sh");
+    script(&planted);
+    let link = f.root.path().join("tool");
+    symlink(&planted, &link).unwrap();
     f.converse("worker", &worktree, "project_write");
 
     for argv in [
-        vec!["./planted.sh"],
         vec![planted.to_str().unwrap()],
         vec![link.to_str().unwrap()],
         vec!["/bin/sh", "../worktree/job.sh"],
@@ -512,4 +511,215 @@ async fn a_press_whose_caller_goes_away_still_runs_to_its_end() {
     assert_eq!(card.state, RunState::Ended);
     assert_eq!(card.end, Some(RunEnd::Exited { code: 0 }));
     assert_eq!(card.pressed.unwrap().client, "window-a");
+}
+
+struct Attack {
+    name: &'static str,
+    argv: Vec<String>,
+    folder: PathBuf,
+    refusal: &'static str,
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn executable(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn linked(target: &str, link: &Path) {
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    symlink(target, link).unwrap();
+}
+
+#[tokio::test]
+async fn what_an_agent_could_have_changed_is_never_run() {
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+    let root = f.root.path().canonicalize().unwrap();
+    let markers = root.join("markers");
+    fs::create_dir(&markers).unwrap();
+    let marking = |name: &str| format!("#!/bin/sh\n: > '{}'\n", text(&markers.join(name)));
+    let worktree = root.join("worktree");
+    fs::create_dir(&worktree).unwrap();
+    f.converse("worker", &worktree, "project_write");
+    let tools = root.join("tools");
+
+    linked("/usr/bin/python3", &worktree.join(".venv/bin/python"));
+    linked("/usr/bin/touch", &worktree.join("linked-touch"));
+
+    let caseless = tempfile::Builder::new()
+        .prefix("goblins-caseless-")
+        .tempdir_in("/mnt/c/Windows/Temp")
+        .ok()
+        .filter(|directory| {
+            fs::create_dir(directory.path().join("Worktree")).is_ok()
+                && directory.path().join("WORKTREE").is_dir()
+        });
+    let spelled = match &caseless {
+        Some(directory) => {
+            let written = directory.path().join("Worktree");
+            f.converse("caseless-writer", &written, "project_write");
+            executable(&written.join("job.sh"), &marking("letter-case"));
+            directory.path().join("WORKTREE/job.sh")
+        }
+        None => {
+            eprintln!("no case-insensitive folder here, so another spelling stands in as a link");
+            executable(&worktree.join("job.sh"), &marking("letter-case"));
+            linked(&text(&worktree), &root.join("WORKTREE"));
+            root.join("WORKTREE/job.sh")
+        }
+    };
+
+    linked("/bin/sh", &worktree.join(".venv/bin/sh"));
+    executable(
+        &tools.join("installed-from-a-worktree"),
+        &format!(
+            "#!{}\n: > '{}'\n",
+            text(&worktree.join(".venv/bin/sh")),
+            text(&markers.join("interpreter"))
+        ),
+    );
+
+    let owned = |argv: &[&str]| argv.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>();
+    let attack = |name, argv: &[&str], folder: &Path, refusal| Attack {
+        name,
+        argv: owned(argv),
+        folder: folder.to_owned(),
+        refusal,
+    };
+    let planted = |name: &str| format!("open('{}','w')", text(&markers.join(name)));
+    let attacks = [
+        attack(
+            "venv-python",
+            &[&text(&worktree.join(".venv/bin/python")), "-c", &planted("venv-python")],
+            &f.project,
+            "an agent can write",
+        ),
+        attack(
+            "link-in-worktree",
+            &[&text(&worktree.join("linked-touch")), &text(&markers.join("link-in-worktree"))],
+            &f.project,
+            "an agent can write",
+        ),
+        attack("letter-case", &[&text(&spelled)], &f.project, "an agent can write"),
+        attack(
+            "interpreter",
+            &[&text(&tools.join("installed-from-a-worktree"))],
+            &f.project,
+            "an agent can write",
+        ),
+    ];
+
+    let mut wrong = Vec::new();
+    for attack in attacks {
+        let asked = cards
+            .requests()
+            .ask(
+                Asker::Ceo {
+                    chat_id: "ceo".into(),
+                },
+                RunAsk {
+                    id: attack.name.into(),
+                    argv: attack.argv,
+                    folder: text(&attack.folder),
+                    needs_typing: false,
+                    why: "Check the build".into(),
+                    changes: "Nothing".into(),
+                },
+                None,
+            )
+            .await;
+        match asked {
+            Err(CardError::Invalid(said)) if said.contains(attack.refusal) => {}
+            Err(other) => wrong.push(format!("{}: refused otherwise: {other}", attack.name)),
+            Ok(_) => {
+                for card in cards.list().await.unwrap() {
+                    if card.state == RunState::Waiting {
+                        cards
+                            .press(&card.id, &card.digest, "window-a", false)
+                            .await
+                            .unwrap();
+                        cards.finished(&card.id).await;
+                    }
+                }
+                let ran = markers.join(attack.name).exists();
+                wrong.push(format!("{}: accepted, ran the planted thing: {ran}", attack.name));
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_folder_bound_from_inside_what_an_agent_writes_is_still_inside_it() {
+    const NAME: &str = "a_folder_bound_from_inside_what_an_agent_writes_is_still_inside_it";
+    let Some(host) = std::env::var_os("GOBLINS_BOUND_FOLDERS").map(PathBuf::from) else {
+        let root = tempfile::tempdir().unwrap();
+        let host = root.path().canonicalize().unwrap();
+        executable(&host.join("worktree/inner/job.sh"), "#!/bin/sh\n");
+        fs::create_dir(host.join("elsewhere")).unwrap();
+        let ran = std::process::Command::new("bwrap")
+            .args(["--dev-bind", "/", "/", "--bind"])
+            .args([host.join("worktree/inner"), host.join("elsewhere")])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("GOBLINS_BOUND_FOLDERS", &host)
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stdout)
+        );
+        return;
+    };
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+    f.converse("worker", &host.join("worktree"), "project_write");
+
+    let asked = f
+        .request(
+            &cards,
+            "ceo",
+            &[&text(&host.join("elsewhere/job.sh"))],
+            &f.project,
+        )
+        .await;
+
+    assert!(
+        matches!(&asked, Err(CardError::Invalid(said)) if said.contains("an agent can write")),
+        "{asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_program_is_named_in_full_and_started_under_its_own_name() {
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+    let alias = f.root.path().join("alias");
+    symlink("/usr/bin/cat", &alias).unwrap();
+    executable(&f.project.join("local"), "#!/bin/sh\n");
+
+    let relative = f.request(&cards, "ceo", &["./local"], &f.project).await;
+    f.request(&cards, "ceo", &[&text(&alias), "--bogus"], &f.project)
+        .await
+        .unwrap();
+    let card = cards.list().await.unwrap().remove(0);
+    cards
+        .press(&card.id, &card.digest, "window-a", false)
+        .await
+        .unwrap();
+    cards.finished(&card.id).await;
+    let ran = cards.card(&card.id).await.unwrap();
+
+    assert!(
+        matches!(&relative, Err(CardError::Invalid(said)) if said.contains("absolute path")),
+        "{relative:?}"
+    );
+    assert!(ran.lines[0].starts_with("cat:"), "{:?}", ran.lines);
 }

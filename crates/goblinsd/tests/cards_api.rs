@@ -516,7 +516,7 @@ async fn a_command_that_needs_typing_opens_a_terminal_and_keeps_how_it_ended() {
     assert_eq!(
         terminal["argv"].as_array().unwrap()[6..],
         [
-            json!("/bin/sh"),
+            json!("dash"),
             json!(fs::canonicalize("/bin/sh").unwrap()),
             json!("-c"),
             json!("read name")

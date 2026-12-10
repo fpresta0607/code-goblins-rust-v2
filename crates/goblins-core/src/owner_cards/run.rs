@@ -1,6 +1,6 @@
 use super::{
     CardError,
-    reach::Reach,
+    rule::{Accepted, Rule},
     text::{plain_line, token},
 };
 use crate::{
@@ -377,8 +377,26 @@ impl RunRequests {
         &self.store
     }
 
-    pub(super) async fn reach(&self, chat_id: &str) -> Result<Reach, CardError> {
-        Reach::of(&self.store, &self.state_dir, chat_id).await
+    /// The whole rule for a run, asked of the record of who writes what as it
+    /// stands now.
+    pub(super) async fn accept(
+        &self,
+        chat_id: &str,
+        argv: Vec<String>,
+        folder: String,
+    ) -> Result<Accepted, CardError> {
+        let (chat_id, state_dir) = (chat_id.to_owned(), self.state_dir.clone());
+        self.store
+            .call(move |db, _| {
+                Rule::read(db, &state_dir, &chat_id)?
+                    .accept(&argv, &folder)
+                    .map_err(StateError::InvalidInput)
+            })
+            .await
+            .map_err(|error| match error {
+                StateError::InvalidInput(message) => CardError::Invalid(message),
+                other => other.into(),
+            })
     }
 
     async fn asked(
@@ -417,8 +435,10 @@ impl RunRequests {
         if let Some(reply) = self.asked(&asker, &ask, &id).await? {
             return Ok(reply);
         }
-        let reach = self.reach(asker.chat_id()).await?;
-        let folder = reach.folder(&ask.folder)?;
+        let accepted = self
+            .accept(asker.chat_id(), ask.argv.clone(), ask.folder.clone())
+            .await?;
+        let folder = accepted.folder;
         let owner = self.projects.owner_of(&folder).await?.ok_or_else(|| {
             CardError::Invalid(
                 "the folder is not a registered project or one of its worktrees".into(),
@@ -448,7 +468,7 @@ impl RunRequests {
             ));
         }
         let request = RunRequest {
-            program: reach.program(&ask.argv, &folder)?,
+            program: accepted.program,
             argv: ask.argv,
             folder,
             project_id,

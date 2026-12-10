@@ -1,6 +1,7 @@
 mod key;
 mod reach;
 mod results;
+mod rule;
 mod run;
 mod runner;
 mod text;
