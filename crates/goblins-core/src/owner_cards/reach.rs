@@ -185,7 +185,8 @@ impl Reach {
                 continue;
             }
             let first = folder.join(OsStr::from_bytes(&bytes[..end]));
-            if fs::symlink_metadata(&first).is_ok() && matches!(self.walk(&first)?, Walked::Inside) {
+            if fs::symlink_metadata(&first).is_ok() && matches!(self.walk(&first)?, Walked::Inside)
+            {
                 return Ok(true);
             }
         }

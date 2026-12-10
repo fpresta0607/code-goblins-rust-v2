@@ -8,11 +8,11 @@ mod text;
 
 pub use key::{KeyAsk, KeyCard, KeyNeedView, KeyReply, KeyRequests, KeyState};
 pub(crate) use results::{Awaited, awaited, mark_delivered, result_turns};
-pub(crate) use run::{close_for_task, wake_lines};
 pub use run::{
     Asker, LimitsView, MAX_ARGUMENT_BYTES, MAX_ARGUMENTS, MAX_FOLDER_BYTES, MAX_NOTE_BYTES,
     MAX_TEXT_BYTES, Press, RunAsk, RunCard, RunEnd, RunLimits, RunReply, RunRequests, RunState,
 };
+pub(crate) use run::{close_for_task, wake_lines};
 pub use runner::OwnerCards;
 
 use crate::{

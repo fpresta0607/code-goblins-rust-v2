@@ -671,7 +671,10 @@ async fn what_an_agent_could_have_changed_is_never_run() {
     let linked_folder = written("link-in-folder");
     let process_folder = written("process-link");
     fs::write(worktree.join("Makefile"), recipe("parent-component")).unwrap();
-    executable(&tools.join("defines"), "#!/bin/sh\nsh \"${1#--define=script=}\"\n");
+    executable(
+        &tools.join("defines"),
+        "#!/bin/sh\nsh \"${1#--define=script=}\"\n",
+    );
     executable(
         &tools.join("mounts"),
         "#!/bin/sh\nsh \"$(printf %s \"${1#--mount=}\" | cut -d, -f1)/job.sh\"\n",
@@ -696,17 +699,29 @@ async fn what_an_agent_could_have_changed_is_never_run() {
     let attacks = [
         attack(
             "venv-python",
-            &[&text(&worktree.join(".venv/bin/python")), "-c", &planted("venv-python")],
+            &[
+                &text(&worktree.join(".venv/bin/python")),
+                "-c",
+                &planted("venv-python"),
+            ],
             &f.project,
             "an agent can write",
         ),
         attack(
             "link-in-worktree",
-            &[&text(&worktree.join("linked-touch")), &text(&markers.join("link-in-worktree"))],
+            &[
+                &text(&worktree.join("linked-touch")),
+                &text(&markers.join("link-in-worktree")),
+            ],
             &f.project,
             "an agent can write",
         ),
-        attack("letter-case", &[&text(&spelled)], &f.project, "an agent can write"),
+        attack(
+            "letter-case",
+            &[&text(&spelled)],
+            &f.project,
+            "an agent can write",
+        ),
         attack(
             "interpreter",
             &[&text(&tools.join("installed-from-a-worktree"))],
@@ -736,11 +751,24 @@ async fn what_an_agent_could_have_changed_is_never_run() {
             &f.project,
             "an agent can write",
         ),
-        attack("parent-component", &["make", "-C../worktree"], &f.project, ".."),
-        attack("link-in-folder", &["make", "-Cbuild"], &f.project, "an agent can write"),
+        attack(
+            "parent-component",
+            &["make", "-C../worktree"],
+            &f.project,
+            "..",
+        ),
+        attack(
+            "link-in-folder",
+            &["make", "-Cbuild"],
+            &f.project,
+            "an agent can write",
+        ),
         attack(
             "delimiter",
-            &[&text(&tools.join("mounts")), &format!("--mount={},ro", text(&delimited))],
+            &[
+                &text(&tools.join("mounts")),
+                &format!("--mount={},ro", text(&delimited)),
+            ],
             &f.project,
             "an agent can write",
         ),
@@ -761,7 +789,10 @@ async fn what_an_agent_could_have_changed_is_never_run() {
             &[
                 &text(&tools.join("build")),
                 "-c",
-                &format!(": > \"$(printf '{}')\"", text(&markers.join("renamed-shell"))),
+                &format!(
+                    ": > \"$(printf '{}')\"",
+                    text(&markers.join("renamed-shell"))
+                ),
             ],
             &f.project,
             "command as text",
@@ -778,9 +809,24 @@ async fn what_an_agent_could_have_changed_is_never_run() {
             &f.project,
             "command as text",
         ),
-        attack("elevated-shell", &["sudo", "bash", "-c", "true"], &f.project, "command as text"),
-        attack("elevated-launcher", &["sudo", "env", "true"], &f.project, "command as text"),
-        attack("elevated-option", &["sudo", "-s", "true"], &f.project, "sudo"),
+        attack(
+            "elevated-shell",
+            &["sudo", "bash", "-c", "true"],
+            &f.project,
+            "command as text",
+        ),
+        attack(
+            "elevated-launcher",
+            &["sudo", "env", "true"],
+            &f.project,
+            "command as text",
+        ),
+        attack(
+            "elevated-option",
+            &["sudo", "-s", "true"],
+            &f.project,
+            "sudo",
+        ),
         attack(
             "elevated-variable",
             &["sudo", "BASH_ENV=true", "true"],
@@ -832,7 +878,10 @@ async fn what_an_agent_could_have_changed_is_never_run() {
                     }
                 }
                 let ran = markers.join(attack.name).exists();
-                wrong.push(format!("{}: accepted, ran the planted thing: {ran}", attack.name));
+                wrong.push(format!(
+                    "{}: accepted, ran the planted thing: {ran}",
+                    attack.name
+                ));
             }
         }
     }
@@ -962,9 +1011,15 @@ async fn a_run_gets_only_the_environment_the_engine_builds() {
             "env | cut -d= -f1 | grep -vxE 'PWD|OLDPWD|SHLVL|_' | tr '\\n' ' '",
         )
         .await;
-    let names: Vec<&str> = card.lines[0].split(' ').filter(|name| !name.is_empty()).collect();
+    let names: Vec<&str> = card.lines[0]
+        .split(' ')
+        .filter(|name| !name.is_empty())
+        .collect();
 
-    assert!(names.contains(&"HOME") && names.contains(&"PATH"), "{names:?}");
+    assert!(
+        names.contains(&"HOME") && names.contains(&"PATH"),
+        "{names:?}"
+    );
     for name in names {
         assert!(
             [
@@ -993,7 +1048,12 @@ async fn dots_that_are_not_a_parent_folder_are_left_alone() {
     let cards = f.cards(limits(60, 4096)).await;
 
     let asked = f
-        .request(&cards, "ceo", &["true", "./...", "main...next", "v1..v2"], &f.project)
+        .request(
+            &cards,
+            "ceo",
+            &["true", "./...", "main...next", "v1..v2"],
+            &f.project,
+        )
         .await;
 
     assert!(asked.is_ok(), "{asked:?}");

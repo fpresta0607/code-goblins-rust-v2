@@ -218,15 +218,17 @@ impl KeyRequests {
             .store
             .call(move |db, clock| {
                 let tx = db.transaction()?;
-                let existing: Option<(String, String, String, String, Option<i64>, Option<i64>)> = tx
+                let existing: Option<(String, String, String, String, String)> = tx
                     .query_row(
-                        "SELECT asker,need,why,project_id,saved_at_ms,declined_at_ms FROM owner_key_requests_v1 WHERE id=?1",
+                        "SELECT asker,need,why,project_id,
+                                CASE WHEN saved_at_ms IS NOT NULL THEN 'saved' WHEN declined_at_ms IS NOT NULL THEN 'declined' ELSE 'waiting' END
+                         FROM owner_key_requests_v1 WHERE id=?1",
                         [&id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
                     )
                     .optional()?;
                 let state = match existing {
-                    Some((asker, need, stored_why, project, saved_at_ms, declined_at_ms)) => {
+                    Some((asker, need, stored_why, project, answered)) => {
                         if asker != stored_asker
                             || need != stored_need
                             || stored_why != why
@@ -236,10 +238,10 @@ impl KeyRequests {
                                 "this request id already names a different request".into(),
                             ));
                         }
-                        match (saved_at_ms, declined_at_ms) {
-                            (Some(_), _) => KeyState::Saved,
-                            (None, Some(_)) => KeyState::Declined,
-                            (None, None) => KeyState::Waiting,
+                        match answered.as_str() {
+                            "saved" => KeyState::Saved,
+                            "declined" => KeyState::Declined,
+                            _ => KeyState::Waiting,
                         }
                     }
                     None => {

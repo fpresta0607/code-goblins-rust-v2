@@ -570,7 +570,8 @@ pub(crate) fn close_for_task(
     chat_ids: &[String],
     now: i64,
 ) -> StateResult<()> {
-    let from_the_task = "(json_extract(asker,'$.task_id')=?1 OR chat_id IN (SELECT value FROM json_each(?2)))";
+    let from_the_task =
+        "(json_extract(asker,'$.task_id')=?1 OR chat_id IN (SELECT value FROM json_each(?2)))";
     let chats = serde_json::to_string(chat_ids)?;
     db.execute(
         &format!(

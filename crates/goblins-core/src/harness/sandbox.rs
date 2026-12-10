@@ -1599,12 +1599,17 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().canonicalize().unwrap();
         let state = base.join("state");
-        let [project, gated, staging, sockets] =
-            ["project", "gated", "state/agents/staging", "state/screens/one"].map(|name| {
-                let folder = base.join(name);
-                std::fs::create_dir_all(&folder).unwrap();
-                folder
-            });
+        let [project, gated, staging, sockets] = [
+            "project",
+            "gated",
+            "state/agents/staging",
+            "state/screens/one",
+        ]
+        .map(|name| {
+            let folder = base.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        });
         let store = crate::state::StateStore::open(state.join("state.sqlite3")).unwrap();
         let projects = crate::projects::ProjectService::open(store.clone(), state.clone())
             .await

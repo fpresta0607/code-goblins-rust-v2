@@ -1052,7 +1052,10 @@ async fn an_address_too_long_to_show_is_refused_to_the_agent() {
         }
         let (_, listed) = f.call("GET", "/v2/cards", None).await;
         let cards = listed["cards"].as_array().unwrap();
-        assert!(cards.iter().all(|card| card["kind"] != "elicitation"), "{cards:?}");
+        assert!(
+            cards.iter().all(|card| card["kind"] != "elicitation"),
+            "{cards:?}"
+        );
     };
 
     assert_eq!(status, StatusCode::OK, "{ended}");

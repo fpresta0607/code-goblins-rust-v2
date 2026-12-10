@@ -931,7 +931,10 @@ async fn saving_a_project_secret_keeps_it_for_every_agent_that_had_it() {
         )
         .unwrap();
     for (path, agents) in [
-        ("/v2/projects/project/environment/FOR_EVERY_AGENT", json!([])),
+        (
+            "/v2/projects/project/environment/FOR_EVERY_AGENT",
+            json!([]),
+        ),
         ("/v2/environment/SHARED_WITH_ANOTHER", json!(["codex"])),
     ] {
         let (status, saved) = f
