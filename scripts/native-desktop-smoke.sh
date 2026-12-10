@@ -88,7 +88,7 @@ identity="$(sha256sum "$GOBLINS_STATE_DIR/connection.json" | cut -d' ' -f1)"
 cli session start --id native-continuity --cwd "$project" --resources "$request" -- /bin/sh -c 'echo started >> launches; echo native-terminal-ready; while [ ! -f release ]; do sleep 0.1; done; echo native-terminal-finished'
 ready=0
 for ((i=0;i<60;i++)); do
-  if [ "$(session_state)" = running ] && [ -s "$project/launches" ] && cli session read native-continuity | grep -q native-terminal-ready; then ready=1; break; fi
+  if [ "$(session_state)" = running ] && [ -s "$project/launches" ] && grep -q native-terminal-ready <<< "$(cli session read native-continuity)"; then ready=1; break; fi
   sleep 1
 done
 test "$ready" = 1
@@ -101,7 +101,7 @@ assert_continuity() {
   test "$(session_state)" = running
   test "$(session_address)" = "$address"
   test "$(cat "$project/launches")" = started
-  cli session read native-continuity | grep -q native-terminal-ready
+  grep -q native-terminal-ready <<< "$(cli session read native-continuity)"
 }
 launch_shell
 capture_window '^(Code Goblins|Goblins . Home)$' "${SCREENSHOT%.png}-connected.png"
@@ -116,7 +116,7 @@ assert_continuity
 touch "$project/release"
 finished=0
 for ((i=0;i<60;i++)); do
-  if [ "$(session_state)" = finished ] && cli session read native-continuity | grep -q native-terminal-finished; then finished=1; break; fi
+  if [ "$(session_state)" = finished ] && grep -q native-terminal-finished <<< "$(cli session read native-continuity)"; then finished=1; break; fi
   sleep 1
 done
 test "$finished" = 1
