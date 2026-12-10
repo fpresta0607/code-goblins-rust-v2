@@ -241,6 +241,8 @@ pub enum AgentCommand {
         #[arg(long)]
         method: Option<String>,
         #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
         operation_id: Option<String>,
     },
     /// Install the version the registry now offers beside the running one and
@@ -561,10 +563,15 @@ pub async fn agent(state: &Path, command: AgentCommand) -> Result<()> {
         AgentCommand::SignIn {
             id,
             method,
+            account,
             operation_id,
         } => {
             let path = format!("/v2/agents/{}/sign-in", safe_id(&id)?);
-            let body = json!({"operation_id": operation(operation_id), "method_id": method});
+            let body = json!({
+                "operation_id": operation(operation_id),
+                "method_id": method,
+                "account_id": account
+            });
             call(state, "POST", &path, Some(body)).await?
         }
         AgentCommand::Update { id, operation_id } => {

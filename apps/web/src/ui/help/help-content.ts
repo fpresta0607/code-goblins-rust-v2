@@ -5,7 +5,7 @@ export type HelpStart = { id: HelpStartId; icon: IconName; name: string; detail:
 export type HelpKey = { keys: readonly string[]; label: string };
 export type Idea = { id: string; icon: IconName; name: string; detail: string; text: string; press: string };
 export type ReleaseChange = { title: string; line: string };
-export type ReleaseNote = { version: string; changes: readonly ReleaseChange[] };
+export type ReleaseNote = { version: string; date: string; changes: readonly ReleaseChange[]; next: readonly string[] };
 
 export const IDEAS = [
   {
@@ -91,13 +91,28 @@ export const HELP_KEYS: readonly HelpKey[] = [
 export const WHATS_NEW: readonly ReleaseNote[] = [
   {
     version: "2.0.0-1",
+    date: "2026-12-09",
     changes: [
-      { title: "One CEO", line: "You talk to one CEO, and it sends goblins to do the work." },
-      { title: "Command Center", line: "Anything that needs you waits there as one card." },
-      { title: "Title count", line: "The window title counts the cards waiting for you." },
-      { title: "Notifications", line: "Settings can turn on a desktop notification for each new card." },
-      { title: "Tiles", line: "A goblin, a terminal, files or Git open as tiles beside the CEO." },
+      { title: "First run", line: "Three cards on Home set up your agents, a project and who runs your CEO." },
+      { title: "The CEO conversation", line: "You talk to one CEO, which streams its answers and queues what you send." },
+      { title: "Plan review", line: "A plan the CEO proposes waits in the Command Center for your approval." },
+      { title: "Quests tile", line: "Every quest is listed under its project with what it waits for." },
+      { title: "Stage map and checks", line: "A quest's stages form a map, and each check opens to its evidence." },
+      { title: "One card at a time", line: "Questions, permission requests, connector calls and plans wait as cards." },
+      { title: "Count and notifications", line: "The window title counts waiting cards, and Settings can turn on notifications." },
+      { title: "Launcher and tiles", line: "Ctrl K opens the launcher, and tiles split, resize, maximize and swap." },
+      { title: "Goblins and the crew", line: "A goblin opens as a live tile, and the Crew tile shows every goblin." },
+      { title: "Terminal, files and Git", line: "Terminals stay open, files can be browsed, and Git ships work that passed a check." },
+      { title: "Help and the tour", line: "Help holds ways to start and the keys worth knowing, and starts the tour." },
+      { title: "Agents from the registry", line: "Settings installs agents from the registry and probes each before its first quest." },
+      { title: "Agent sign-in", line: "Sign in uses each agent's own methods, in a terminal tile or your browser." },
+      { title: "Provider keys", line: "A key saved once is kept encrypted and signs in the agents that read it." },
+      { title: "Away mode", line: "Shift Tab switches to Away, and the CEO decides for you while you are out." },
+      { title: "Return report", line: "Turning Away off shows what finished and what was decided, each with Change." },
+      { title: "A worktree per quest", line: "Each quest works in its own worktree, and cleanup refuses work that has not landed." },
+      { title: "Sandboxed agents", line: "On Linux and in WSL every agent runs inside Bubblewrap with a home of its own." },
     ],
+    next: ["Live agent qualification", "The decision model", "The context layer", "The phone's new pairing", "A goblin's own screen", "The merge train", "The macOS sandbox"],
   },
 ];
 

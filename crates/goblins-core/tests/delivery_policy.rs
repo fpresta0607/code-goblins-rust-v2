@@ -1,4 +1,5 @@
 use goblins_core::{
+    checking::CheckingTier,
     delivery_policy::{
         Assessment, DispatchPolicy, TaskClass, available_skills, classify, freeze_skills,
         validate_skills,
@@ -150,6 +151,52 @@ fn routes_on_fresh_model_specific_allowance_and_fails_closed() {
         p.lead_order(Assessment::of(TaskClass::Architecture)),
         vec!["deep".to_owned(), "alternate".to_owned()]
     );
+}
+#[test]
+fn the_adversary_comes_from_the_escalation_lane_and_its_fallbacks() {
+    let p = policy();
+    let both = [
+        candidate("codex", HarnessVendor::Codex, true),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+    let only_claude = [
+        candidate("codex", HarnessVendor::Codex, false),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+
+    let strongest = p.choose(&p.adversary_order(), &both, 400_000, &[]).unwrap();
+    let fallback = p
+        .choose(&p.adversary_order(), &only_claude, 400_000, &[])
+        .unwrap();
+
+    assert_eq!(p.adversary_order(), ["deep", "alternate"]);
+    assert_eq!(strongest.selected, "deep");
+    assert_eq!(fallback.selected, "alternate");
+}
+#[test]
+fn the_adversary_is_never_the_implementers_model() {
+    let p = policy();
+    let both = [
+        candidate("codex", HarnessVendor::Codex, true),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+    let deep_work = Assessment::of(TaskClass::Architecture);
+    let lead = p
+        .choose(&p.lead_order(deep_work), &both, 400_000, &[])
+        .unwrap();
+
+    let adversary = p
+        .choose(
+            &p.adversary_order(),
+            &both,
+            400_000,
+            std::slice::from_ref(&lead),
+        )
+        .unwrap();
+
+    assert_eq!(deep_work.class.minimum_tier(), CheckingTier::Deep);
+    assert_eq!(lead.selected, "deep");
+    assert_eq!(adversary.selected, "alternate");
 }
 #[test]
 fn independent_review_excludes_a_writing_model() {

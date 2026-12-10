@@ -89,9 +89,10 @@ fn small_resources() -> Value {
 
 fn plan(id: &str) -> Value {
     let agent = json!({"selection":{"mode":"explicit","profile_id":"fixture"},"resources":small_resources()});
+    let reviewer = json!({"selection":{"mode":"explicit","profile_id":"fixture-review"},"resources":small_resources()});
     json!({"id":id,"title":"Proposed work","max_active":1,"nodes":[{"id":"work","task":{
         "project_id":"project","title":"Build the fixture feature","instruction":"Implement the fixture change.",
-        "worker":agent,"reviewer":agent,"gate":{"argv":["/bin/true"],"resources":small_resources()}}}]})
+        "worker":agent,"reviewer":reviewer,"gate":{"argv":["/bin/true"],"resources":small_resources()}}}]})
 }
 
 struct Fixture {
@@ -141,11 +142,12 @@ impl Fixture {
             .await;
         let catalog = fixture.call("GET", "/v2/catalog", None).await.1;
         let profile = json!({"id":"fixture","label":"Fixture","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","review","mcp_tools"]});
+        let review_profile = json!({"id":"fixture-review","label":"Fixture review","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/cat","capabilities":["structured_chat","streaming","resume","review","mcp_tools"]});
         fixture
             .ok(
                 "POST",
                 "/v2/catalog",
-                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}}),
+                json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile,review_profile]}}),
             )
             .await;
         fixture
@@ -974,4 +976,1074 @@ async fn the_controller_pass_does_not_advance_a_stored_workflow_graph() {
     assert!(f.service.list().await.unwrap().is_empty());
     assert_eq!(submitted["scheduler"], "stopped");
     assert_eq!(stored["scheduler"], "stopped");
+}
+
+fn order_question() -> Value {
+    json!({"id":"order","question":"Which part lands first?","options":[{"id":"api","label":"The API"},{"id":"screen","label":"The screen"}],"recommended":"api","node_id":"work"})
+}
+
+fn questioned_plan(id: &str) -> Value {
+    let mut asked = plan(id);
+    asked["questions"] = json!([order_question()]);
+    asked
+}
+
+fn plan_notes(operation_id: &str, revision: u32) -> Value {
+    json!({"operation_id":operation_id,"revision":revision,"notes":[
+        {"anchor":{"kind":"phrase","component_id":"work:0","start":14,"end":21,"quote":"fixture"},"text":"Name the fixture plainly."},
+        {"anchor":{"kind":"part","component_id":"stages","part_id":"work"},"text":"Split this stage."},
+        {"anchor":{"kind":"point","component_id":"work:0","x":0.25,"y":0.75},"text":"Look at this corner."},
+        {"anchor":{"kind":"question","question_id":"order","option_id":"screen"},"text":"The screen"}
+    ]})
+}
+
+impl Fixture {
+    async fn propose_questioned(&self) -> String {
+        let (status, proposed) = self
+            .ceo_tool(
+                "goblins_propose_graph",
+                json!({"id":"asked-request","plan":questioned_plan("asked")}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{proposed}");
+        proposed["proposal_id"].as_str().unwrap().to_owned()
+    }
+
+    async fn revise(&self, proposal: &str, notes: Value) -> (StatusCode, Value) {
+        self.call(
+            "POST",
+            &format!("/v2/portfolio/proposals/{proposal}/revise"),
+            Some(notes),
+        )
+        .await
+    }
+
+    async fn listed(&self, proposal: &str) -> Value {
+        let listing = self.call("GET", "/v2/portfolio/proposals", None).await.1;
+        listing["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == proposal)
+            .unwrap()
+            .clone()
+    }
+
+    async fn queued_plan_notes(&self) -> Vec<String> {
+        let chat = self.application.chats.status("ceo").await.unwrap();
+        chat.message_queue
+            .into_iter()
+            .filter(|message| message.id.starts_with("plan-notes-"))
+            .map(|message| message.text)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn test_proposals_report_revision_and_questions() {
+    let f = Fixture::new().await;
+
+    let proposal = f.propose_questioned().await;
+
+    let listed = f.listed(&proposal).await;
+    assert_eq!(listed["revision"], 1, "{listed}");
+    assert_eq!(listed["state"], "pending");
+    let read = f
+        .call("GET", &format!("/v2/portfolio/proposals/{proposal}"), None)
+        .await
+        .1;
+    assert_eq!(read["proposal"]["revision"], 1, "{read}");
+    assert_eq!(
+        read["proposal"]["spec"]["questions"],
+        json!([order_question()])
+    );
+    let (_, unasked) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"plain-request","plan":plan("plain")}),
+        )
+        .await;
+    let plain = f
+        .call(
+            "GET",
+            &format!(
+                "/v2/portfolio/proposals/{}",
+                unasked["proposal_id"].as_str().unwrap()
+            ),
+            None,
+        )
+        .await
+        .1;
+    assert!(
+        plain["proposal"]["spec"].get("questions").is_none(),
+        "{plain}"
+    );
+}
+
+#[tokio::test]
+async fn test_plan_questions_refuse_unknown_node() {
+    let f = Fixture::new().await;
+    let mut unknown_node = order_question();
+    unknown_node["node_id"] = json!("elsewhere");
+    let mut foreign_recommendation = order_question();
+    foreign_recommendation["recommended"] = json!("database");
+    let mut one_option = order_question();
+    one_option["options"] = json!([{"id":"api","label":"The API"}]);
+    one_option["recommended"] = Value::Null;
+    let mut long_label = order_question();
+    long_label["options"][0]["label"] = json!("x".repeat(121));
+    let mut unknown_field = order_question();
+    unknown_field["hint"] = json!("Pick one");
+    let refused = [
+        json!([unknown_node]),
+        json!([foreign_recommendation]),
+        json!([one_option]),
+        json!([long_label]),
+        json!([unknown_field]),
+        json!([order_question(), order_question()]),
+        json!(
+            (0..9)
+                .map(|n| {
+                    let mut q = order_question();
+                    q["id"] = json!(format!("q{n}"));
+                    q
+                })
+                .collect::<Vec<_>>()
+        ),
+    ];
+
+    for questions in refused {
+        let mut asked = plan("asked");
+        asked["questions"] = questions.clone();
+        let (status, answer) = f
+            .ceo_tool(
+                "goblins_propose_graph",
+                json!({"id":"asked-request","plan":asked}),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{questions}: {answer}");
+    }
+    let listing = f.call("GET", "/v2/portfolio/proposals", None).await.1;
+    assert_eq!(listing["proposals"], json!([]));
+}
+
+#[tokio::test]
+async fn test_revise_queues_notes_once() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+
+    let (status, revised) = f.revise(&proposal, plan_notes("notes-1", 1)).await;
+
+    assert_eq!(status, StatusCode::OK, "{revised}");
+    assert_eq!(
+        revised,
+        json!({"proposal":{"id":proposal,"state":"revising","revision":1}})
+    );
+    let listed = f.listed(&proposal).await;
+    assert_eq!(
+        (&listed["state"], &listed["revision"]),
+        (&json!("revising"), &json!(1))
+    );
+    let queued = f.queued_plan_notes().await;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    for expected in [
+        "revision 1 of the plan \"Proposed work\"",
+        "1. In stage work, on \"fixture\": Name the fixture plainly.",
+        "2. On stage work: Split this stage.",
+        "3. In stage work, on the picture 25% across and 75% down: Look at this corner.",
+        "4. Question \"Which part lands first?\": the owner chose \"The screen\"",
+    ] {
+        assert!(queued[0].contains(expected), "{expected} in {}", queued[0]);
+    }
+    assert!(f.plans().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_revise_takes_the_away_guard_and_leaves_an_act_as_resolve_does() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let (_, other) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"other-request","plan":questioned_plan("other")}),
+        )
+        .await;
+    let other = other["proposal_id"].as_str().unwrap().to_owned();
+
+    let (on, turned_on) = f.call("POST", "/v2/away/on", None).await;
+    let (revised, sent) = f.revise(&proposal, plan_notes("notes-1", 1)).await;
+    let (off, turned_off) = f.call("POST", "/v2/away/off", None).await;
+    let report = f.call("GET", "/v2/away/report", None).await.1;
+    rusqlite::Connection::open(f.root.path().join("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE away_switch_v1 SET stored='{\"state\":' WHERE singleton=1",
+            [],
+        )
+        .unwrap();
+    let (unreadable_revise, refused) = f.revise(&other, plan_notes("notes-2", 1)).await;
+    let (unreadable_approve, _) = f
+        .call(
+            "POST",
+            &format!("/v2/portfolio/proposals/{other}/approve"),
+            None,
+        )
+        .await;
+
+    assert!(on.is_success(), "{turned_on}");
+    assert_eq!(revised, StatusCode::OK, "{sent}");
+    assert!(off.is_success(), "{turned_off}");
+    let acts = report["report"]["done_through_owner_api"]
+        .as_array()
+        .unwrap();
+    assert!(
+        acts.iter().any(|act| act["kind"] == "revised_proposal"
+            && act["proposal_id"] == proposal.as_str()
+            && act["revision"] == 1),
+        "{report}"
+    );
+    assert!(!unreadable_revise.is_success(), "{refused}");
+    assert_eq!(unreadable_revise, unreadable_approve, "{refused}");
+    assert_eq!(f.queued_plan_notes().await.len(), 1);
+}
+
+#[tokio::test]
+async fn test_revise_refuses_stale_revision() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+
+    let (ahead, refused) = f.revise(&proposal, plan_notes("notes-ahead", 2)).await;
+    f.ok(
+        "POST",
+        &format!("/v2/portfolio/proposals/{proposal}/revise"),
+        plan_notes("notes-1", 1),
+    )
+    .await;
+    let (again, repeated) = f.revise(&proposal, plan_notes("notes-2", 1)).await;
+
+    assert_eq!(ahead, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(again, StatusCode::CONFLICT, "{repeated}");
+    assert_eq!(f.queued_plan_notes().await.len(), 1);
+    assert_eq!(f.listed(&proposal).await["revision"], 1);
+}
+
+#[tokio::test]
+async fn test_revise_requires_the_owner_token() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+
+    for credential in [None, Some(("X-Goblins-Token", f.ceo_capability().await))] {
+        let (status, _) = f
+            .send(
+                "POST",
+                &format!("/v2/portfolio/proposals/{proposal}/revise"),
+                Some(plan_notes("notes-1", 1)),
+                credential,
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(f.listed_state(&proposal).await, "pending");
+    assert!(f.queued_plan_notes().await.is_empty());
+}
+
+#[tokio::test]
+async fn test_revise_refuses_anchor_outside_plan() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let anchors = [
+        (
+            json!({"kind":"phrase","component_id":"work:0","start":0,"end":7,"quote":"nowhere"}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"phrase","component_id":"elsewhere:0","start":14,"end":21,"quote":"fixture"}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"phrase","component_id":"work:0","start":14,"end":30,"quote":"fixture"}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"part","component_id":"stages","part_id":"elsewhere"}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"part","component_id":"work:0","part_id":"work"}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"point","component_id":"work:0","x":1.5,"y":0.5}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"point","component_id":"work","x":0.5,"y":0.5}),
+            "Here.",
+        ),
+        (
+            json!({"kind":"question","question_id":"budget","option_id":"api"}),
+            "The API",
+        ),
+        (
+            json!({"kind":"question","question_id":"order","option_id":"database"}),
+            "The API",
+        ),
+        (
+            json!({"kind":"question","question_id":"order","option_id":"api"}),
+            "The screen",
+        ),
+        (
+            json!({"kind":"phrase","component_id":"work:0","start":14,"end":21,"quote":"fixture","extra":true}),
+            "Here.",
+        ),
+    ];
+
+    for (anchor, text) in anchors {
+        let (status, refused) = f
+            .revise(
+                &proposal,
+                json!({"operation_id":"notes-1","revision":1,"notes":[{"anchor":anchor,"text":text}]}),
+            )
+            .await;
+
+        assert!(
+            [StatusCode::BAD_REQUEST, StatusCode::UNPROCESSABLE_ENTITY].contains(&status),
+            "{anchor}: {status}: {refused}"
+        );
+    }
+    let (empty, _) = f
+        .revise(
+            &proposal,
+            json!({"operation_id":"notes-1","revision":1,"notes":[]}),
+        )
+        .await;
+    assert_eq!(empty, StatusCode::BAD_REQUEST);
+    assert!(f.queued_plan_notes().await.is_empty());
+    assert_eq!(f.listed_state(&proposal).await, "pending");
+}
+
+#[tokio::test]
+async fn test_revise_repeat_returns_recorded_reply() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let (_, first) = f.revise(&proposal, plan_notes("notes-1", 1)).await;
+    let mut revised = questioned_plan("asked");
+    revised["title"] = json!("Proposed work, split");
+    f.ceo_tool(
+        "goblins_propose_graph",
+        json!({"id":"asked-request","plan":revised}),
+    )
+    .await;
+
+    let (status, repeated) = f.revise(&proposal, plan_notes("notes-1", 1)).await;
+    let mut other = plan_notes("notes-1", 1);
+    other["notes"][0]["text"] = json!("Something else.");
+    let (changed, refused) = f.revise(&proposal, other).await;
+
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated, first);
+    assert_eq!(changed, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(f.queued_plan_notes().await.len(), 1);
+    assert_eq!(f.listed(&proposal).await["revision"], 2);
+}
+
+#[tokio::test]
+async fn test_propose_while_revising_becomes_next_revision() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    f.ok(
+        "POST",
+        &format!("/v2/portfolio/proposals/{proposal}/revise"),
+        plan_notes("notes-1", 1),
+    )
+    .await;
+    let mut revised = questioned_plan("asked");
+    revised["title"] = json!("Proposed work, split");
+
+    let (status, proposed) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"asked-request","plan":revised}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{proposed}");
+    assert_eq!(proposed["proposal_id"], proposal);
+    assert_eq!(proposed["status"], "owner_review_required");
+    let listed = f.listed(&proposal).await;
+    assert_eq!(
+        (&listed["state"], &listed["revision"]),
+        (&json!("pending"), &json!(2))
+    );
+    assert_eq!(listed["title"], "Proposed work, split");
+    let (_, repeated) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"asked-request","plan":revised}),
+        )
+        .await;
+    assert_eq!(repeated["status"], "owner_review_required");
+    assert_eq!(f.listed(&proposal).await["revision"], 2);
+}
+
+#[tokio::test]
+async fn test_propose_same_id_refused_while_pending() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let mut changed = questioned_plan("asked");
+    changed["title"] = json!("Proposed work, changed unseen");
+
+    let (status, refused) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"asked-request","plan":changed}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let listed = f.listed(&proposal).await;
+    assert_eq!(
+        (&listed["title"], &listed["revision"]),
+        (&json!("Proposed work"), &json!(1))
+    );
+}
+
+#[tokio::test]
+async fn test_approve_refuses_stale_revision() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let path = format!("/v2/portfolio/proposals/{proposal}/approve");
+
+    let (stale, refused) = f.call("POST", &path, Some(json!({"revision":2}))).await;
+
+    assert_eq!(stale, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(f.listed_state(&proposal).await, "pending");
+    assert!(f.plans().await.is_empty());
+    f.ok(
+        "POST",
+        &format!("/v2/portfolio/proposals/{proposal}/revise"),
+        plan_notes("notes-1", 1),
+    )
+    .await;
+    let (revising, refused) = f.call("POST", &path, Some(json!({"revision":1}))).await;
+    assert_eq!(revising, StatusCode::CONFLICT, "{refused}");
+    let mut revised = questioned_plan("asked");
+    revised["title"] = json!("Proposed work, split");
+    f.ceo_tool(
+        "goblins_propose_graph",
+        json!({"id":"asked-request","plan":revised}),
+    )
+    .await;
+    let (shown, approved) = f.call("POST", &path, Some(json!({"revision":2}))).await;
+    assert_eq!(shown, StatusCode::OK, "{approved}");
+    assert_eq!(approved["proposal"]["state"], "approved");
+    assert_eq!(approved["plan"]["title"], "Proposed work, split");
+}
+
+#[tokio::test]
+async fn test_approve_and_decline_keep_revision_optional_until_the_web_sends_it() {
+    let f = Fixture::new().await;
+    let approved_proposal = f.propose_questioned().await;
+    let (_, other) = f
+        .ceo_tool(
+            "goblins_propose_graph",
+            json!({"id":"other-request","plan":questioned_plan("other")}),
+        )
+        .await;
+    let declined_proposal = other["proposal_id"].as_str().unwrap().to_owned();
+
+    let (approved, approval) = f
+        .call(
+            "POST",
+            &format!("/v2/portfolio/proposals/{approved_proposal}/approve"),
+            Some(json!({})),
+        )
+        .await;
+    let (declined, decline) = f
+        .call(
+            "POST",
+            &format!("/v2/portfolio/proposals/{declined_proposal}/decline"),
+            Some(json!({"note":"Not now"})),
+        )
+        .await;
+
+    assert_eq!(approved, StatusCode::OK, "{approval}");
+    assert_eq!(approval["proposal"]["state"], "approved");
+    assert_eq!(declined, StatusCode::OK, "{decline}");
+    assert_eq!(decline["proposal"]["state"], "declined");
+}
+
+fn project_git(f: &Fixture, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(f.root.path().join("project"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn review_note(operation_id: &str, head: &str, text: &str) -> Value {
+    json!({"operation_id":operation_id,"path":"src/main.rs","line":3,"head":head,"text":text})
+}
+
+impl Fixture {
+    async fn add_note(&self, note: Value) -> (StatusCode, Value) {
+        self.call("POST", "/v2/projects/project/notes", Some(note))
+            .await
+    }
+
+    async fn notes(&self) -> Value {
+        self.call("GET", "/v2/projects/project/notes", None).await.1
+    }
+}
+
+#[tokio::test]
+async fn test_notes_list_only_current_head() {
+    let f = Fixture::new().await;
+    let first = project_git(&f, &["rev-parse", "HEAD"]);
+
+    let (status, added) = f
+        .add_note(review_note("note-1", &first, "Name this plainly."))
+        .await;
+    project_git(&f, &["commit", "-q", "--allow-empty", "-m", "next"]);
+    let second = project_git(&f, &["rev-parse", "HEAD"]);
+    let after_commit = f.notes().await;
+    let (_, again) = f
+        .add_note(review_note("note-2", &second, "Still unclear."))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let note = &added["note"];
+    let mut keys: Vec<&str> = note
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["created_at_ms", "head", "id", "line", "path", "text"]
+    );
+    assert_eq!(
+        (
+            &note["id"],
+            &note["path"],
+            &note["line"],
+            &note["head"],
+            &note["text"]
+        ),
+        (
+            &json!("note-1"),
+            &json!("src/main.rs"),
+            &json!(3),
+            &json!(first),
+            &json!("Name this plainly.")
+        )
+    );
+    assert_eq!(after_commit, json!({"notes":[]}));
+    assert_eq!(f.notes().await, json!({"notes":[again["note"].clone()]}));
+}
+
+#[tokio::test]
+async fn test_notes_refuse_unknown_project() {
+    let f = Fixture::new().await;
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+
+    let (listed, refused) = f.call("GET", "/v2/projects/missing/notes", None).await;
+    let (added, unknown) = f
+        .call(
+            "POST",
+            "/v2/projects/missing/notes",
+            Some(review_note("note-1", &head, "Here.")),
+        )
+        .await;
+    let mut zero_line = review_note("note-2", &head, "Here.");
+    zero_line["line"] = json!(0);
+    let (line, wrong_line) = f.add_note(zero_line).await;
+    let (long, too_long) = f
+        .add_note(review_note("note-3", &head, &"x".repeat(2049)))
+        .await;
+
+    assert_eq!(listed, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(added, StatusCode::BAD_REQUEST, "{unknown}");
+    assert_eq!(line, StatusCode::BAD_REQUEST, "{wrong_line}");
+    assert_eq!(long, StatusCode::BAD_REQUEST, "{too_long}");
+    assert_eq!(f.notes().await, json!({"notes":[]}));
+}
+
+#[tokio::test]
+async fn test_note_refuses_a_path_that_is_not_plain_and_inside_the_project() {
+    let f = Fixture::new().await;
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+
+    for (index, path) in [
+        "../outside.rs",
+        "/etc/passwd",
+        "src/../../outside.rs",
+        "./src/main.rs",
+        "src/ma\u{7}in.rs",
+        "src/main.rs\nline 9",
+        "src/\u{1b}[31mmain.rs",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut note = review_note(&format!("note-{index}"), &head, "Here.");
+        note["path"] = json!(path);
+
+        let (status, refused) = f.add_note(note).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path:?}: {refused}");
+    }
+    assert_eq!(f.notes().await, json!({"notes":[]}));
+}
+
+#[tokio::test]
+async fn test_note_refuses_moved_head() {
+    let f = Fixture::new().await;
+    let shown = project_git(&f, &["rev-parse", "HEAD"]);
+    project_git(&f, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+
+    let (status, refused) = f
+        .add_note(review_note("note-1", &shown, "Name this plainly."))
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(f.notes().await, json!({"notes":[]}));
+}
+
+#[tokio::test]
+async fn test_note_reaches_ceo_once() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+    let note = review_note("note-1", &head, "Name this plainly.");
+    let told = |wakes: Vec<String>| {
+        wakes
+            .iter()
+            .filter(|wake| wake.contains("\"Name this plainly.\""))
+            .count()
+    };
+
+    let (_, first) = f.add_note(note.clone()).await;
+    f.tick().await;
+    f.tick().await;
+    let after_note = f.wakes().await;
+    f.handle_wake().await;
+    let (_, repeated) = f.add_note(note).await;
+    f.tick().await;
+    f.tick().await;
+
+    assert_eq!(told(after_note.clone()), 1, "{after_note:?}");
+    assert!(
+        after_note
+            .iter()
+            .any(|wake| wake.contains("review note on \"src/main.rs\" line 3 in project project")),
+        "{after_note:?}"
+    );
+    assert_eq!(repeated, first);
+    assert_eq!(told(f.wakes().await), 1);
+}
+
+#[tokio::test]
+async fn test_decline_refuses_stale_revision() {
+    let f = Fixture::new().await;
+    let proposal = f.propose_questioned().await;
+    let path = format!("/v2/portfolio/proposals/{proposal}/decline");
+
+    let (stale, refused) = f
+        .call("POST", &path, Some(json!({"revision":2,"note":"Not now"})))
+        .await;
+
+    assert_eq!(stale, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(f.listed_state(&proposal).await, "pending");
+    let (shown, declined) = f
+        .call("POST", &path, Some(json!({"revision":1,"note":"Not now"})))
+        .await;
+    assert_eq!(shown, StatusCode::OK, "{declined}");
+    assert_eq!(declined["proposal"]["state"], "declined");
+    assert_eq!(declined["proposal"]["note"], "Not now");
+}
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn png(width: u32, height: u32, padding: usize) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    bytes.extend(width.to_be_bytes());
+    bytes.extend(height.to_be_bytes());
+    bytes.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    bytes.resize(bytes.len() + padding, 0);
+    bytes
+}
+
+fn digest_of(bytes: &[u8]) -> String {
+    hex::encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes))
+}
+
+impl Fixture {
+    fn stored_attachment(&self, digest: &str) -> PathBuf {
+        self.root
+            .path()
+            .join("state/attachments/project")
+            .join(digest)
+    }
+
+    async fn upload_as(
+        &self,
+        operation: &str,
+        name: Option<&str>,
+        bytes: Vec<u8>,
+        token: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(format!("/v2/chats/ceo/attachments/{operation}"))
+            .header("Host", HOST)
+            .header("Origin", format!("http://{HOST}"))
+            .header("Content-Type", "application/octet-stream");
+        if let Some(name) = name {
+            request = request.header(
+                "X-Goblins-File-Name",
+                axum::http::HeaderValue::from_bytes(name.as_bytes()).unwrap(),
+            );
+        }
+        if let Some(token) = token {
+            request = request.header("X-Goblins-Token", token);
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(request.body(Body::from(bytes)).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&body).unwrap_or_else(|_| json!({})),
+        )
+    }
+
+    async fn upload(&self, operation: &str, name: &str, bytes: Vec<u8>) -> (StatusCode, Value) {
+        self.upload_as(operation, Some(name), bytes, Some(OWNER_TOKEN))
+            .await
+    }
+
+    async fn attachment(&self, digest: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let request = Request::builder()
+            .method("GET")
+            .uri(format!("/v2/chats/ceo/attachments/{digest}"))
+            .header("Host", HOST)
+            .header("X-Goblins-Token", OWNER_TOKEN)
+            .body(Body::empty())
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let (status, headers) = (response.status(), response.headers().clone());
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, body.to_vec())
+    }
+}
+
+#[tokio::test]
+async fn test_upload_stores_by_digest() {
+    let f = Fixture::new().await;
+    let picture = png(3, 2, 0);
+
+    let (status, uploaded) = f.upload("upload-1", "diagram.png", picture.clone()).await;
+    let (_, text) = f
+        .upload("upload-2", "notes.md", b"# Notes\n".to_vec())
+        .await;
+    let (_, binary) = f.upload("upload-3", "data.bin", vec![0, 1, 2]).await;
+
+    assert_eq!(status, StatusCode::OK, "{uploaded}");
+    let attachment = &uploaded["attachment"];
+    let mut keys: Vec<&str> = attachment
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "bytes",
+            "created_at_ms",
+            "height",
+            "id",
+            "kind",
+            "name",
+            "width"
+        ]
+    );
+    assert_eq!(
+        (
+            &attachment["id"],
+            &attachment["name"],
+            &attachment["kind"],
+            &attachment["bytes"],
+            &attachment["width"],
+            &attachment["height"]
+        ),
+        (
+            &json!(digest_of(&picture)),
+            &json!("diagram.png"),
+            &json!("image"),
+            &json!(picture.len()),
+            &json!(3),
+            &json!(2)
+        )
+    );
+    let stored = f.stored_attachment(&digest_of(&picture));
+    assert_eq!(fs::read(&stored).unwrap(), picture);
+    assert_eq!(
+        fs::metadata(&stored).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    for folder in ["state/attachments", "state/attachments/project"] {
+        let mode = fs::metadata(f.root.path().join(folder))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "{folder}");
+    }
+    assert_eq!(text["attachment"]["kind"], "text");
+    assert!(text["attachment"].get("width").is_none(), "{text}");
+    assert_eq!(binary["attachment"]["kind"], "file");
+}
+
+#[tokio::test]
+async fn test_upload_refuses_over_size() {
+    let f = Fixture::new().await;
+
+    let (empty, refused) = f.upload("upload-1", "empty.txt", Vec::new()).await;
+    let (too_long, _) = f
+        .upload("upload-2", "large.txt", vec![b'x'; 20 * 1024 * 1024 + 1])
+        .await;
+    let (too_large_picture, large) = f
+        .upload("upload-3", "large.png", png(10, 10, 8 * 1024 * 1024))
+        .await;
+
+    assert_eq!(empty, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(too_long, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(too_large_picture, StatusCode::PAYLOAD_TOO_LARGE, "{large}");
+    let folder = f.root.path().join("state/attachments/project");
+    assert!(!folder.exists() || fs::read_dir(folder).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn test_upload_refuses_over_project_quota() {
+    let f = Fixture::new().await;
+    for number in 0..500 {
+        let (status, uploaded) = f
+            .upload(
+                &format!("upload-{number}"),
+                "note.txt",
+                format!("note {number}\n").into_bytes(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{number}: {uploaded}");
+    }
+
+    let (status, refused) = f
+        .upload("upload-500", "note.txt", b"one too many\n".to_vec())
+        .await;
+    let (again, kept) = f
+        .upload("upload-again", "note.txt", b"note 7\n".to_vec())
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(!f.stored_attachment(&digest_of(b"one too many\n")).exists());
+    assert_eq!(again, StatusCode::OK, "{kept}");
+}
+
+#[tokio::test]
+async fn test_upload_name_never_becomes_a_path() {
+    let f = Fixture::new().await;
+    let name = "../../escape.txt";
+
+    let (status, uploaded) = f.upload("upload-1", name, b"inside\n".to_vec()).await;
+    let (long, refused) = f
+        .upload("upload-2", &"n".repeat(256), b"inside\n".to_vec())
+        .await;
+    let (unnamed, _) = f
+        .upload_as("upload-3", None, b"inside\n".to_vec(), Some(OWNER_TOKEN))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{uploaded}");
+    assert_eq!(uploaded["attachment"]["name"], name);
+    assert!(f.stored_attachment(&digest_of(b"inside\n")).is_file());
+    let mut folders = vec![f.root.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            assert_ne!(
+                path.file_name().unwrap(),
+                "escape.txt",
+                "{}",
+                path.display()
+            );
+            if path.is_dir() && !path.is_symlink() {
+                folders.push(path);
+            }
+        }
+    }
+    assert_eq!(long, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(unnamed, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_upload_name_refuses_bidirectional_and_zero_width_characters() {
+    let f = Fixture::new().await;
+
+    for (index, name) in [
+        "photo\u{202e}gnp.exe",
+        "pho\u{200b}to.png",
+        "a\u{2066}b\u{2069}.txt",
+        "\u{feff}notes.md",
+        "notes\u{200d}.md",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (status, refused) = f
+            .upload(&format!("upload-{index}"), name, b"inside\n".to_vec())
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}: {refused}");
+    }
+    assert!(!f.stored_attachment(&digest_of(b"inside\n")).exists());
+}
+
+#[tokio::test]
+async fn test_engine_start_removes_an_attachment_no_row_accounts_for() {
+    let f = Fixture::new().await;
+    let picture = png(3, 2, 0);
+    f.upload("upload-1", "diagram.png", picture.clone()).await;
+    let orphan = f.stored_attachment(&digest_of(b"left by a stop\n"));
+    fs::write(&orphan, b"left by a stop\n").unwrap();
+
+    let f = f.restart().await;
+
+    assert!(!orphan.exists());
+    assert_eq!(
+        fs::read(f.stored_attachment(&digest_of(&picture))).unwrap(),
+        picture
+    );
+    assert_eq!(f.attachment(&digest_of(&picture)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_upload_repeat_returns_same_attachment() {
+    let f = Fixture::new().await;
+    let (_, first) = f
+        .upload("upload-1", "notes.md", b"# Notes\n".to_vec())
+        .await;
+
+    let (status, repeated) = f
+        .upload("upload-1", "notes.md", b"# Notes\n".to_vec())
+        .await;
+    let (other, refused) = f
+        .upload("upload-1", "notes.md", b"# Other\n".to_vec())
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated, first);
+    assert_eq!(other, StatusCode::CONFLICT, "{refused}");
+    assert!(!f.stored_attachment(&digest_of(b"# Other\n")).exists());
+}
+
+#[tokio::test]
+async fn test_upload_requires_the_owner_token() {
+    let f = Fixture::new().await;
+
+    for token in [None, Some(f.ceo_capability().await)] {
+        let (status, _) = f
+            .upload_as(
+                "upload-1",
+                Some("notes.md"),
+                b"# Notes\n".to_vec(),
+                token.as_deref(),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    assert!(!f.stored_attachment(&digest_of(b"# Notes\n")).exists());
+}
+
+#[tokio::test]
+async fn test_attachment_read_returns_picture_with_digest() {
+    let f = Fixture::new().await;
+    let picture = png(3, 2, 16);
+    let digest = digest_of(&picture);
+    f.upload("upload-1", "diagram.png", picture.clone()).await;
+
+    let (status, headers, body) = f.attachment(&digest).await;
+    let (unknown, _, _) = f.attachment(&"0".repeat(64)).await;
+    let (malformed, _, _) = f.attachment("not-a-digest").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, picture);
+    for (name, value) in [
+        ("content-type", "image/png"),
+        ("x-goblins-sha256", digest.as_str()),
+        ("x-goblins-image-width", "3"),
+        ("x-goblins-image-height", "2"),
+        ("x-content-type-options", "nosniff"),
+    ] {
+        assert_eq!(headers[name], value, "{name}");
+    }
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+    assert_eq!(malformed, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_attachment_read_refuses_svg() {
+    let f = Fixture::new().await;
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"/>"#.to_vec();
+    let (_, uploaded) = f.upload("upload-1", "diagram.svg", svg.clone()).await;
+
+    let (status, headers, _) = f.attachment(&digest_of(&svg)).await;
+
+    assert_eq!(uploaded["attachment"]["kind"], "text");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_ne!(headers.get("content-type").unwrap(), "image/svg+xml");
+}
+
+#[tokio::test]
+async fn test_unused_upload_swept_after_a_day() {
+    let f = Fixture::new().await;
+    let picture = png(3, 2, 0);
+    let (_, uploaded) = f.upload("upload-1", "diagram.png", picture.clone()).await;
+    let created = uploaded["attachment"]["created_at_ms"].as_i64().unwrap();
+    let stored = f.stored_attachment(&digest_of(&picture));
+
+    f.application
+        .attachments
+        .sweep(created + DAY_MS - 1)
+        .await
+        .unwrap();
+    let kept = stored.exists();
+    f.application
+        .attachments
+        .sweep(created + DAY_MS + 1)
+        .await
+        .unwrap();
+
+    assert!(kept);
+    assert!(!stored.exists());
+    assert_eq!(
+        f.attachment(&digest_of(&picture)).await.0,
+        StatusCode::NOT_FOUND
+    );
 }

@@ -333,6 +333,7 @@ pub fn instantiate(
         not_before_ms: None,
         deadline_ms: None,
         repeat: None,
+        questions: Vec::new(),
     })
 }
 

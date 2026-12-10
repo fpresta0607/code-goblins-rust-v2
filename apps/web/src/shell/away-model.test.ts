@@ -295,6 +295,15 @@ test("every act done in the owner's name reads in plain words with the goblin it
   );
   assert.ok(view.acts[5].detail.length <= MESSAGE_LIMIT + 1 && view.acts[5].detail.endsWith("\u2026"), "a long message is bounded");});
 
+test("a plan revised in the owner's name reads like the plans approved and declined", () => {
+  const view = reportView({ ...REPORT, done_through_owner_api: [{ at_ms: 1, kind: "revised_proposal" }] }, NAMES);
+
+  assert.deepEqual(
+    view.acts.map((line) => [line.icon, line.title, line.detail, line.goblin]),
+    [["list", "Asked for changes to a plan", "in your name", null]],
+  );
+});
+
 const UNSEEN_TITLES: readonly (readonly [string, string])[] = [
   ["an empty title", ""],
   ["a title of zero-width spaces", "\u200b\u200b"],

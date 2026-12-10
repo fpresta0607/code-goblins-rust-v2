@@ -16,6 +16,7 @@ use std::{
     sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 // An isolated protocol peer, not a coding agent. It records requested mutations
@@ -68,6 +69,7 @@ struct Fixture {
     workflows: Arc<WorkflowService>,
     app: Router,
     application: Arc<goblinsd::application::Application>,
+    control: Control,
 }
 
 fn peer_executable() -> PathBuf {
@@ -141,7 +143,7 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let app = router(Control {
+        let control = Control {
             app: application.clone(),
             sessions: service.clone(),
             workflows: workflows.clone(),
@@ -153,7 +155,8 @@ impl Fixture {
             },
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: Some(ui),
-        });
+        };
+        let app = router(control.clone());
         Self {
             root,
             project,
@@ -161,6 +164,7 @@ impl Fixture {
             workflows,
             app,
             application,
+            control,
         }
     }
     fn start(&self, id: &str) -> Value {
@@ -1190,23 +1194,31 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         assert!(f.call("POST","/v2/questions",Some(json!({"project_id":project,"id":"confirm","prompt":"Proceed?","choices":["Yes"],"recommended":0}))).await.0.is_success());
     }
     assert!(
-        goblinsd::mobile::validate_config(
+        goblins_core::phone::PhoneSettings::at(
             "0.0.0.0:8443".parse().unwrap(),
             "https://mobile.example"
         )
         .is_err()
     );
     assert!(
-        goblinsd::mobile::validate_config(
+        goblins_core::phone::PhoneSettings::at(
             "127.0.0.1:8443".parse().unwrap(),
             "http://mobile.example"
         )
         .is_err()
     );
-    f.application
-        .mobile_origin
-        .set("https://mobile.example".into())
-        .unwrap();
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.set_reuseaddr(true).unwrap();
+    reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = reserved.local_addr().unwrap().port();
+    let (status, listener) = f
+        .call(
+            "POST",
+            "/v2/phone/setup",
+            Some(json!({"origin":"https://mobile.example","port":port})),
+        )
+        .await;
+    assert!(status.is_success(), "{listener}");
     let (status, ticket) = f
         .call(
             "POST",
@@ -1220,8 +1232,7 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .as_str()
         .unwrap()
         .to_owned();
-    let gateway =
-        goblinsd::mobile::router(f.application.clone(), "https://mobile.example".into()).unwrap();
+    let gateway = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
     async fn call(
         router: &Router,
         method: &str,
@@ -1366,7 +1377,7 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         )
         .await
         .0,
-        StatusCode::NOT_FOUND
+        StatusCode::UNAUTHORIZED
     );
     assert_eq!(
         call(

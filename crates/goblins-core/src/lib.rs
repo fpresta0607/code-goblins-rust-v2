@@ -1,12 +1,14 @@
 //! Goblins owns orchestration; Herdr owns persistent terminal sessions.
 
 pub mod agents;
+pub mod attachments;
 pub mod away;
 mod ceo_playbook;
 pub mod ceo_wake;
 pub mod child_process;
 pub mod classification;
 pub mod controller;
+pub mod decided_by;
 pub mod decision_model;
 pub mod delivery_policy;
 pub mod environment;
@@ -18,6 +20,9 @@ pub mod mcp;
 pub mod mobile;
 pub mod orchestration;
 pub mod overlap;
+pub mod phone;
+pub mod phone_devices;
+pub mod pictures;
 pub mod playbooks;
 pub mod portfolio;
 pub mod portfolio_queue;
@@ -44,6 +49,11 @@ pub mod workspace;
 
 pub mod bridge;
 pub mod checking;
+pub mod computer;
 pub mod context;
+pub mod driving;
+pub mod qualification_picture;
+pub mod screen_connector;
+pub mod screens;
 
 pub mod worker_ledger;

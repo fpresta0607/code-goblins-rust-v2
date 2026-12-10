@@ -3,6 +3,8 @@ import type { QuestLinkView } from "../quests/edit-types";
 
 export type TrainReasonView = { text: string; isPossibleMerge: boolean };
 
+export type TrainHoldView = { since: string; reason: string | null };
+
 export type TrainRowView = {
   id: string;
   quest: QuestLinkView;
@@ -16,7 +18,7 @@ export type TrainRowView = {
 export type TrainGroupView = {
   projectId: string;
   name: string;
-  content: { kind: "rows"; open: readonly TrainRowView[]; moreOpen: number; ended: readonly TrainRowView[]; outOfDate: string | null } | { kind: "error"; message: string };
+  content: { kind: "rows"; hold: TrainHoldView | null; open: readonly TrainRowView[]; moreOpen: number; ended: readonly TrainRowView[]; outOfDate: string | null } | { kind: "error"; message: string };
 };
 
 export type LandingCardView = {

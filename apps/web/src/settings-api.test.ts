@@ -568,6 +568,14 @@ test("the return report is read by its stretch and keeps every section the scree
   });
 });
 
+test("a plan the owner revised while Away reads as its own act and not as an unknown one", () => {
+  const revised = { at_ms: 5_050, kind: "revised_proposal", proposal_id: "retry", revision: 2 };
+
+  const report = awayReportSchema.parse({ ...ENGINE_REPORT, done_through_owner_api: [revised] });
+
+  assert.deepEqual(report.done_through_owner_api, [{ at_ms: 5_050, kind: "revised_proposal" }]);
+});
+
 test("an act of a kind the screen does not know keeps the report and reads as one unknown act", () => {
   const report = awayReportSchema.parse({ ...ENGINE_REPORT, done_through_owner_api: [{ at_ms: 1, kind: "rotated_key", provider: "lantern" }, ENGINE_REPORT.done_through_owner_api[5]] });
   assert.deepEqual(report.done_through_owner_api, [{ kind: "unknown" }, { at_ms: 5_500, kind: "message_to_ceo", chat_id: "ceo-chat", text: "yes" }]);
