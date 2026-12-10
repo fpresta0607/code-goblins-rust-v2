@@ -300,7 +300,6 @@ try {
   await pressWithKeyboard(settings.getByRole("button", { name: "Close tile", exact: true }));
   await expect(tile).toHaveCount(0);
   assert.ok(!(await page.locator("body").evaluate((body) => body.innerHTML)).includes(GROUPED_CODE), "closing the tile clears the code");
-  // Settings opens again where it was left.
   await pressWithKeyboard(crew.getByRole("button", { name: "Settings", exact: true }));
   await tile.getByText("Running", { exact: true }).waitFor();
   await expect(pairingView, "a reopened tile does not bring the code back").toHaveCount(0);

@@ -9,7 +9,6 @@ import { TextButton } from "../text-button";
 
 type ModelSwitchRowProps = { model: DecisionModel; isBusy: boolean; onPress: () => void };
 
-/** Off is the default, so an enabled model's way back is the same press that turns it off. */
 export function ModelSwitchRow({ model, isBusy, onPress }: ModelSwitchRowProps) {
   const action = model.enabled ? "Turn off" : "Turn on";
   return (

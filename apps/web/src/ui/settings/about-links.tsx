@@ -2,14 +2,12 @@ import { Icon, type IconName } from "../../Icon";
 import { AccountLine } from "../cards/account-line";
 
 type AboutLinksProps = {
-  /** The release the app has a note for, when it has one. */
   releaseVersion: string | null;
   onWhatsNew: () => void;
   onHelp: () => void;
   onClassicWorkspace: () => void;
 };
 
-/** What About leads to, under the version and its updates. */
 export function AboutLinks({ releaseVersion, onWhatsNew, onHelp, onClassicWorkspace }: AboutLinksProps) {
   const link = (target: string, icon: IconName, name: string, detail: string, onSelect: () => void) => (
     <div data-setting={target} className="grid">

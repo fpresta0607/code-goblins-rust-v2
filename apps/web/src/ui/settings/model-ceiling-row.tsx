@@ -6,7 +6,6 @@ import { settingRow } from "../settings-sections";
 
 type ModelCeilingRowProps = { model: DecisionModel; isBusy: boolean; onSetCeiling: (ceiling: Ceiling | null) => void };
 
-/** No ceiling is the default. */
 export function ModelCeilingRow({ model, isBusy, onSetCeiling }: ModelCeilingRowProps) {
   const currency = priceCurrency(model);
   const lower = nextCeiling(model.ceiling, "down", currency);

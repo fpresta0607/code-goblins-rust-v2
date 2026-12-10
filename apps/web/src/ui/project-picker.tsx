@@ -10,9 +10,7 @@ export type PickerRow = { id: string; title: string; detail: string };
 type ProjectPickerProps = {
   projects: readonly PickerRow[];
   quests: readonly PickerRow[];
-  /** Absent where a project cannot be added from here. */
   onAddProject?: () => void;
-  /** Set when this panel was opened from another. */
   onBack?: () => void;
   onChoose: (id: string) => void;
 };

@@ -15,9 +15,7 @@ type TerminalPickerProps = {
   folders: readonly TerminalRowView[];
   isStarting: boolean;
   failure?: string;
-  /** Absent where a project cannot be added from here. */
   onAddProject?: () => void;
-  /** Set when this panel was opened from another. */
   onBack?: () => void;
   onAttach: (id: string) => void;
   onStart: (id: string) => void;

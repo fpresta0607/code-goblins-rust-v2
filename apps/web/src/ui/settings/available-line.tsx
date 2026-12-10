@@ -9,7 +9,6 @@ type AvailableLineProps = {
   onInstall: () => void;
 };
 
-/** An agent that can be installed here: its mark, version and one press. */
 export function AvailableLine({ agent, isBusy = false, onInstall }: AvailableLineProps) {
   return (
     <AccountLine lead={<AgentMark id={agent.id} className="mx-1 size-icon-lg" />} name={agent.name} detail={agent.state === "failed" ? `${agent.version}, install failed` : agent.version}>

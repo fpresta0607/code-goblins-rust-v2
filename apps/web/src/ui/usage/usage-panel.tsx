@@ -23,9 +23,7 @@ type UsagePanelProps = {
   openChatId?: string;
   /** Absent where compacting on demand is not offered. */
   onCompact?: (chatId: string) => void;
-  /** Where the empty panel's button leads. */
   steps?: NextSteps;
-  /** Set when this panel was opened from another. */
   onBack?: () => void;
   onRetryUsage: () => void;
   onRetryContexts: () => void;

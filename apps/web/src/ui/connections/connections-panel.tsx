@@ -17,9 +17,7 @@ type ConnectionsPanelProps = {
   connectors: Loadable<readonly ConnectorView[]>;
   openId: string | null;
   failure?: string;
-  /** Where the empty panel's button leads. */
   steps?: NextSteps;
-  /** Set when this panel was opened from another. */
   onBack?: () => void;
   onToggle: (id: string) => void;
   onRetry: () => void;

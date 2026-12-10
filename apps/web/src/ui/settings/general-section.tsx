@@ -15,7 +15,6 @@ export const DEFAULT_THEME: Theme = "night";
 type GeneralSectionProps = {
   theme: Theme;
   onThemeChange: (theme: Theme) => void;
-  /** Null while the engine serves no shows, so there is nothing to quiet. */
   isQuiet: boolean | null;
   failure?: string;
   onQuietChange: (isQuiet: boolean) => void;

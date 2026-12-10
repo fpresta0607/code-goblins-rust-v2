@@ -1,17 +1,13 @@
 import { agentKey } from "../design-system/provider-identity.ts";
 import type { Account, AgentOverview, AvailableAgent, InstalledAgent } from "../settings-api";
 
-/** Claude Code, Codex and Pi, in that order. */
 const MAIN_AGENT_KEYS: readonly string[] = ["claude-acp", "codex-acp", "pi-acp"];
 
 export type ListedAgent = { id: string; name: string; accounts: Account[] } & ({ installed: InstalledAgent; available?: never } | { installed?: never; available: AvailableAgent });
 
 export type AgentList = {
-  /** The main agents, then the others on the computer. */
   agents: ListedAgent[];
-  /** The agents behind More agents. One that cannot be installed here is not offered. */
   more: AvailableAgent[];
-  /** Accounts of an agent that is not listed above. */
   otherAccounts: Account[];
 };
 

@@ -7,17 +7,14 @@ import { SettingsSectionBody, type SettingsBodyProps } from "./settings-section-
 import { settingsSection, type SettingsSectionId } from "../settings-sections";
 
 type SettingsPanelProps = SettingsBodyProps & {
-  /** The open section, or null for the list. A wide tile shows the first section beside it then. */
   section: SettingsSectionId | null;
   onSectionChange: (section: SettingsSectionId | null) => void;
 };
 
-/** Where focus goes once the section has changed, when what held it is no longer shown. */
 type FocusAfter = { kind: "heading" } | { kind: "nav"; section: SettingsSectionId } | { kind: "search" } | null;
 
 const isShown = (element: Element | null) => element !== null && element.getClientRects().length > 0;
 
-/** The body of the Settings tile: the sections down the side and one of them at a time. */
 export function SettingsPanel({ section, onSectionChange, ...body }: SettingsPanelProps) {
   const { data, view, actions } = body;
   const current = section ?? "general";
@@ -38,7 +35,6 @@ export function SettingsPanel({ section, onSectionChange, ...body }: SettingsPan
   ]);
   const hasUpdate = data.updates.status === "ready" && data.updates.data.updates.length > 0;
 
-  // A row asked for and never drawn is forgotten at the next move, so it cannot take focus later.
   const open = (next: SettingsSectionId, row: string | null = null) => {
     setTarget(row);
     focusAfter.current = { kind: "heading" };
@@ -60,7 +56,6 @@ export function SettingsPanel({ section, onSectionChange, ...body }: SettingsPan
     else if (!isShown(document.activeElement) || document.activeElement === document.body) headingRef.current?.focus();
   }, [section, query]);
 
-  // The row a search led to may still be loading, so it is looked for after each draw.
   useEffect(() => {
     if (target === null) return;
     const row = rootRef.current?.querySelector<HTMLElement>(`[data-setting="${CSS.escape(target)}"]`);

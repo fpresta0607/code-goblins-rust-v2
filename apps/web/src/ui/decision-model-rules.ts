@@ -3,7 +3,6 @@ import { formatDay, formatFinished } from "./figure-format.ts";
 import type { Name, Phrase } from "./phrase.ts";
 
 export const CAP_STEPS: readonly number[] = [0, 10, 25, 50, 100, 200, 500, 1000];
-/** The engine's own cap before the owner changes it. */
 export const DEFAULT_DAILY_CAP = 200;
 export const CEILING_STEPS: readonly number[] = [0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 1000];
 

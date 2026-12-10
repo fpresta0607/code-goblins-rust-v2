@@ -29,9 +29,7 @@ const STEP_LABELS: Readonly<Record<NextStep, string>> = {
 
 type EmptyPanel = {
   persona: Persona;
-  /** What will be here. */
   title: string;
-  /** The next steps, the first one on offer being the button. */
   steps: readonly NextStep[];
 };
 
@@ -66,7 +64,6 @@ export type NextSteps = Partial<Record<NextStep, () => void>>;
 
 export type EmptyView = { persona: string; title: string; action?: { label: string; onPress: () => void } };
 
-/** What an empty panel shows. A step nothing can carry out here is left out, so no button is invented. */
 export function emptyPanel(id: EmptyPanelId, handlers: NextSteps = {}): EmptyView {
   const { persona, title, steps }: EmptyPanel = PANELS[id];
   for (const step of steps) {

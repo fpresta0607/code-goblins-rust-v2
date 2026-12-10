@@ -44,7 +44,6 @@ export function useTileArea() {
   // The tile last asked for, and a count that moves even when the same tile is asked for again.
   const [focus, setFocus] = useState<{ tileId: string | null; revision: number }>({ tileId: null, revision: 0 });
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
-  // Tiles chosen in a launcher, which offer the way back to it while they are empty.
   const [chosenIds, setChosenIds] = useState<ReadonlySet<string>>(() => new Set());
   const focusBeforeSwap = useRef<{ element: HTMLElement; tileId: string; label: string | null } | null>(null);
   useEffect(() => {
@@ -113,7 +112,6 @@ export function useTileArea() {
         setFocusedId(launcherId);
       }
     },
-    /** The way back to the launcher a tile was chosen in, if it was. */
     backFrom: (tileId: string) =>
       chosenIds.has(tileId)
         ? () => {

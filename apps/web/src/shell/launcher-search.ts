@@ -51,7 +51,6 @@ export function launcherResults(
       .map(goblin),
     ...files.map((file): LauncherResult => ({ kind: "file", file })),
   ];
-  // "Settings" opens where it was left. A setting's name or synonym opens its section.
   if ("settings".includes(search)) found.push({ kind: "settings", section: null });
   else {
     const [setting] = searchSettings(search, LAUNCHER_SETTINGS);

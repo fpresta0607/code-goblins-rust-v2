@@ -14,7 +14,6 @@ type MoreAgentsProps = {
   onInstall: (agentId: string) => void;
 };
 
-/** The registry's other agents behind one row, with a search of their own. */
 export function MoreAgents({ agents, isOpen, isBusy = false, onToggle, onInstall }: MoreAgentsProps) {
   const [query, setQuery] = useState("");
   const search = query.trim().toLowerCase();

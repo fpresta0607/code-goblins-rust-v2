@@ -12,7 +12,6 @@ import { PhoneTailnetGroup } from "./phone-tailnet-group";
 import { useShell } from "./shell-context";
 import { usePhoneSettings } from "./use-phone-settings";
 
-/** The Phone section: pairing and the paired devices, or one press to set up when there is neither. */
 export function PhoneSettings() {
   const { token } = useShell();
   const phone = usePhoneSettings(token);

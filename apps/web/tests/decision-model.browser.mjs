@@ -121,7 +121,6 @@ const openSettings = async () => {
     await launcher.getByRole("button", { name: /^Settings/ }).click();
     await settings.waitFor();
   }
-  // Settings opens where it was left, so the list is only gone through the first time.
   if (!(await settings.getByRole("heading", { name: "Decision model", exact: true }).isVisible())) await openSettingsSection(settings, "Decision model");
 };
 const reopenSettings = async () => {

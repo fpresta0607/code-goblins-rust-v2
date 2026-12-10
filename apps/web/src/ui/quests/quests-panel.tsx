@@ -20,9 +20,7 @@ type QuestsPanelProps = {
   openRoute: Loadable<QuestRouteView> | null;
   failure?: string;
   initialCheckId?: string;
-  /** Where the empty panel's button leads. */
   steps?: NextSteps;
-  /** Set when this panel was opened from another. */
   onBack?: () => void;
   onToggleQuest: (id: string) => void;
   onRetryChecks: () => void;

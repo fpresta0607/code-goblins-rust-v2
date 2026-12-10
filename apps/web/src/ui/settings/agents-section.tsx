@@ -14,7 +14,6 @@ import { MoreAgents } from "./more-agents";
 type AgentsSectionProps = {
   agents: Loadable<AgentOverview>;
   accounts: Loadable<readonly Account[]>;
-  /** The models of the account that is open. */
   models: Loadable<AgentModels>;
   /** Pending updates, to offer an agent its own. */
   updates: readonly PendingUpdate[];
@@ -34,7 +33,6 @@ type AgentsSectionProps = {
   onRetryModels: () => void;
 };
 
-/** Each agent with its accounts beneath it and one action, then the ones that can be added. */
 export function AgentsSection({ agents, accounts, models, updates, openAccountId, isMoreAgentsOpen, steps = {}, failure, isBusy = false, now, ...actions }: AgentsSectionProps) {
   const known = accounts.status === "ready" ? accounts.data : [];
   const accountRow = (account: Account) => (

@@ -7,7 +7,6 @@ type NavRowProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "class
   label: string;
   hint?: string;
   tone?: "muted" | "waiting" | "danger";
-  /** What is waiting behind this row, shown as a mark and added to its name. */
   mark?: string;
   isCollapsed?: boolean;
 };

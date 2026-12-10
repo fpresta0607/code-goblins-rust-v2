@@ -99,7 +99,6 @@ async function pictureRow(name) {
 async function openSettings() {
   await crew.getByRole("button", { name: "Settings", exact: true }).click();
   await settings.waitFor();
-  // Settings opens where it was left, so the list is only gone through the first time.
   if (!(await alerts.isVisible())) await openSettingsSection(settings, "Alerts");
   await alerts.waitFor();
 }

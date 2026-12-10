@@ -84,7 +84,6 @@ export function addShowPicture(fixture, bytes) {
   return { sha256, width, height };
 }
 
-/** Opens a section of a Settings tile, going back to its list first where the tile is narrow. */
 export async function openSettingsSection(settings, name) {
   const row = settings.getByRole("button", { name: new RegExp(`^${name}(, update waiting)?$`) });
   const back = settings.getByRole("button", { name: /^Settings\s*Back$/ });

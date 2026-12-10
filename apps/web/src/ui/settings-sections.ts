@@ -1,20 +1,15 @@
 import type { IconName } from "../Icon";
 
 type Setting = {
-  /** Names its row, as data-setting. */
   target: string;
   name: string;
-  /** What the setting does, in one short line. Set on a setting drawn as a setting row. */
   line?: string;
-  /** Other words the search finds it by. */
   words: string;
-  /** The launcher already lists this under its own name. */
   isListedElsewhere?: boolean;
 };
 
 type Section = { id: string; label: string; icon: IconName; words: string; settings: readonly Setting[] };
 
-/** Every section and setting. A new one is one entry here: the list, the search and the rows all read it. */
 export const SETTINGS_GROUPS = [
   {
     title: "Preferences",
@@ -110,7 +105,6 @@ type ListedSection = (typeof SETTINGS_GROUPS)[number]["sections"][number];
 
 export type SettingsSectionId = ListedSection["id"];
 
-/** The settings that are drawn as a setting row. */
 export type SettingRowId = Extract<ListedSection["settings"][number], { line: string }>["target"];
 
 export const SECTIONS: readonly (Section & { id: SettingsSectionId })[] = SETTINGS_GROUPS.flatMap((group): readonly ListedSection[] => group.sections);
@@ -121,7 +115,6 @@ export function settingsSection(id: SettingsSectionId): Section {
   return section;
 }
 
-/** What a setting row shows of its entry. */
 export function settingRow(target: SettingRowId): { id: SettingRowId; name: string; line: string } {
   const setting = SECTIONS.flatMap((section) => section.settings).find((listed) => listed.target === target);
   if (!setting?.line) throw new Error(`No setting row ${target}`);
@@ -134,7 +127,6 @@ export function isSettingsSection(value: unknown): value is SettingsSectionId {
   return SECTIONS.some((section) => section.id === value);
 }
 
-/** The section left open, or null when the list was showing. */
 export function readSettingsSection(storage: Pick<Storage, "getItem">): SettingsSectionId | null {
   const stored = storage.getItem(SETTINGS_SECTION_STORAGE_KEY);
   return isSettingsSection(stored) ? stored : null;

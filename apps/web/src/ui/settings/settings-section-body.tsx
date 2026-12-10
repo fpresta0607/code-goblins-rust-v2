@@ -11,7 +11,6 @@ import type { SettingsActions, SettingsData, SettingsFailures, SettingsView } fr
 import { StorageSection } from "./storage-section";
 import { UpdatesSection } from "./updates-section";
 
-/** What the app shell puts into a section: the whole of General, Alerts, Decision model and Phone, and About's links. */
 export type SettingsSlots = Partial<Record<"general" | "alerts" | "decision-model" | "phone" | "about", ReactNode>>;
 
 export type SettingsBodyProps = {
@@ -19,16 +18,13 @@ export type SettingsBodyProps = {
   view: SettingsView;
   failures: SettingsFailures;
   actions: SettingsActions;
-  /** The time the figures are read at. */
   now: number;
   isBusy?: boolean;
   signInSteps?: Readonly<Record<string, ReactNode>>;
   slots?: SettingsSlots;
-  /** Where an empty section's button leads outside Settings. */
   steps?: NextSteps;
 };
 
-/** One section's content. Each section loads, fails and retries on its own. */
 export function SettingsSectionBody({ section, data, view, failures, actions, now, isBusy = false, signInSteps, slots = {}, steps }: SettingsBodyProps & { section: SettingsSectionId }) {
   const installed = data.agents.status === "ready" ? data.agents.data.agents : [];
   switch (section) {

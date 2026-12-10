@@ -5,7 +5,6 @@ import { GeneralSection } from "../ui/settings/general-section";
 import { NotificationsRow } from "../ui/settings/notifications-row";
 import { noop } from "./fixtures";
 
-/** General as the app puts it into Settings, with the theme and quiet shows held here. */
 export function GeneralFixture() {
   const [theme, setTheme] = useState<Theme>("night");
   const [isQuiet, setIsQuiet] = useState(false);

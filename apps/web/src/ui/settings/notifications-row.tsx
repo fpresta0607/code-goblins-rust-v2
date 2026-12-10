@@ -15,7 +15,6 @@ type NotificationsRowProps = {
   onTurnOn: () => void;
 };
 
-/** The browser's own permission, which only the browser can take back, so the row has no way back. */
 export function NotificationsRow({ state, onTurnOn }: NotificationsRowProps) {
   return (
     <SettingRow {...settingRow("notifications")}>

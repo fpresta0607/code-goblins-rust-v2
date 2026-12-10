@@ -19,9 +19,7 @@ const NO_SHOWS: readonly Show[] = [];
 type SessionStreamProps = {
   chat: Chat;
   speaker: Speaker;
-  /** What fills the stream before anything has been said. */
   empty: EmptyView;
-  /** Set when something follows the turns, so the stream is not empty without any. */
   hasTrailing?: boolean;
   isDense?: boolean;
   isCentered?: boolean;

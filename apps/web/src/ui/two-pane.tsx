@@ -7,7 +7,6 @@ type TwoPaneProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   detail: ReactNode;
   isDetailOpen: boolean;
   backTitle: string;
-  /** The list is a short column of names, so the detail gets more of the width. */
   isNavList?: boolean;
   onBack: () => void;
 };

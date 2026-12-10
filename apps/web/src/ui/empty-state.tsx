@@ -6,11 +6,9 @@ import { PixelHeading } from "./pixel-heading";
 
 type EmptyStateProps = EmptyView & {
   isBusy?: boolean;
-  /** Set when this panel was opened from another. */
   onBack?: () => void;
 };
 
-/** A tile or panel with nothing in it: a goblin, one large line and at most one button, in the middle. */
 export function EmptyState({ persona, title, action, isBusy = false, onBack }: EmptyStateProps) {
   return (
     <div data-feature="empty-state" className="relative flex h-full flex-1 flex-col items-center justify-center gap-4 p-6 text-center">

@@ -8,7 +8,6 @@ type ScopePickerProps = {
   onChange: (scope: EnvironmentScope) => void;
 };
 
-/** Where a section's settings apply: all projects, or one of them. */
 export function ScopePicker({ projects, scope, onChange }: ScopePickerProps) {
   return (
     <div role="group" aria-label="Scope" className="flex flex-wrap gap-1">

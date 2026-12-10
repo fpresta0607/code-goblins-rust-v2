@@ -8,7 +8,6 @@ import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
 const DESKTOP = { width: 1440, height: 900 };
-// Wide enough for the sidebar and the CEO, narrow enough that the tile beside them is under two panes.
 const NARROW = { width: 1100, height: 800 };
 const PHONE = { width: 390, height: 844 };
 const NOW = Date.now();
@@ -52,7 +51,6 @@ function workshop() {
 const errors = [];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
 
-/** A page on a fixture, with the answers the fixture does not hold served beside it. */
 async function openPage(fixture, answers = {}) {
   const page = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
   page.on("pageerror", (error) => errors.push(error.message));
@@ -91,7 +89,6 @@ function outsideViewport() {
     .map(({ element }) => `${element.tagName.toLowerCase()}:${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 30)}`);
 }
 
-/** The design rules on what is on screen now, and a picture of it. */
 async function picture(page, name) {
   await page.mouse.move(0, 0);
   await settle(page);
@@ -116,7 +113,6 @@ const settingsOf = (page) => page.locator('[data-feature="settings"]');
 const openFromSidebar = (page) => crewOf(page).getByRole("button", { name: "Settings", exact: true }).click();
 const closeTile = (tile) => tile.getByRole("button", { name: "Close tile", exact: true }).click();
 const navRow = (settings, name) => settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: new RegExp(`^${name}(, update waiting)?$`) });
-// The list's Agents group shares its name with the Agents section, so a section is looked for beside the list.
 const section = (settings, name) => settings.getByRole("group", { name, exact: true }).and(settings.locator("[data-feature^='settings-']"));
 const focusedName = (page) => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? "");
 const focusedSetting = (page) => page.evaluate(() => document.activeElement?.closest("[data-setting]")?.getAttribute("data-setting") ?? null);
@@ -135,17 +131,14 @@ try {
   });
   const settings = settingsOf(page);
 
-  // A waiting update's notice opens Settings at About, where the update is.
   await page.getByRole("button", { name: "Open", exact: true }).click();
   await expect(section(settings, "About").getByRole("button", { name: "Update Goblins", exact: true })).toBeVisible();
   await expect(navRow(settings, "About")).toHaveAccessibleName("About, update waiting");
   await expect(navRow(settings, "About")).toHaveAttribute("aria-current", "page");
   await bothThemes(page, "settings-about-update-desktop");
 
-  // The list: four named groups under a search field.
   for (const group of ["Preferences", "Agents", "Projects", "This computer"]) await expect(settings.getByRole("navigation").getByRole("group", { name: group, exact: true })).toBeVisible();
 
-  // Arrows move through the sections, across groups, and Enter opens one.
   await navRow(settings, "General").focus();
   await page.keyboard.press("ArrowDown");
   assert.equal(await focusedName(page), "Alerts");
@@ -158,14 +151,12 @@ try {
   const agents = section(settings, "Agents");
   await expect(agents.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
 
-  // The main agents come first with their accounts beneath them, then the others.
   await expect(agents.getByRole("group", { name: "Claude Code", exact: true }).getByText("team@atlas.example", { exact: true })).toBeVisible();
   assert.deepEqual(await agents.locator("[data-setting^='agent:']").evaluateAll((rows) => rows.map((row) => row.getAttribute("aria-label"))), ["Claude Code", "Codex", "Pi", "Gemini CLI"]);
   await expect(agents.getByRole("button", { name: "Sign in dana@atlas.example", exact: true }), "a signed-out account carries the sign-in").toBeVisible();
   await expect(agents.getByRole("button", { name: "Sign in Codex", exact: true }), "so its agent does not offer it twice").toHaveCount(0);
   await bothThemes(page, "settings-agents-desktop");
 
-  // More agents: the ones that can be installed here, with a search of their own and no engine reason.
   await agents.getByRole("button", { name: "More agents", exact: true }).click();
   await expect(agents.getByRole("button", { name: "Install OpenCode", exact: true })).toBeVisible();
   await expect(agents.getByText("1.2.0, install failed", { exact: true })).toBeVisible();
@@ -177,7 +168,6 @@ try {
   await bothThemes(page, "settings-more-agents-desktop");
   await agents.getByRole("button", { name: "More agents", exact: true }).click();
 
-  // Slash takes the search field. A synonym or an agent's name opens its section with the row in view.
   await navRow(settings, "Agents").focus();
   await page.keyboard.press("/");
   const search = settings.getByRole("textbox", { name: "Search settings", exact: true });
@@ -200,7 +190,6 @@ try {
   await page.keyboard.press("Escape");
   await expect(search).toHaveValue("");
 
-  // A section fails on its own and retries on its own.
   await navRow(settings, "Keys").click();
   const keys = section(settings, "Keys");
   await expect(keys.getByRole("alert")).toContainText("The keychain did not answer");
@@ -212,7 +201,6 @@ try {
   await keys.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(keys.getByRole("button", { name: "Add key for ElevenLabs", exact: true })).toBeVisible();
 
-  // Each setting is a row with one line, and Reset takes a changed one back to its default.
   await navRow(settings, "Storage").click();
   const storage = section(settings, "Storage");
   await expect(storage.getByText("Rebuildable data is cleared past this", { exact: true })).toBeVisible();
@@ -239,7 +227,6 @@ try {
   await expect(decisions.getByText(/^\d+ of 200 calls$/)).toBeVisible();
   await expect(decisions.getByRole("button", { name: "Reset Daily cap", exact: true })).toHaveCount(0);
 
-  // The open section survives closing and reopening the tile, and a reload.
   await navRow(settings, "Playbooks").click();
   await closeTile(settings);
   await expect(settings).toHaveCount(0);
@@ -248,7 +235,6 @@ try {
   await page.reload();
   await expect(section(settings, "Playbooks")).toBeVisible();
 
-  // The launcher opens the section a search names.
   await closeTile(settings);
   await crewOf(page).getByRole("button", { name: "Search", exact: true }).click();
   const launcher = page.getByRole("region", { name: "New tile", exact: true });
@@ -256,7 +242,6 @@ try {
   await launcher.getByRole("button", { name: /^Settings\s*Keys$/ }).click();
   await expect(section(settings, "Keys")).toBeVisible();
 
-  // A narrow tile shows the list first, and the open section covers it with a back arrow.
   await page.setViewportSize(NARROW);
   await expect(section(settings, "Keys")).toBeVisible();
   await expect(settings.getByRole("navigation")).toBeHidden();
@@ -271,7 +256,6 @@ try {
   await page.keyboard.press("/");
   await expect(settings.getByRole("textbox", { name: "Search settings", exact: true }), "slash from a covered list goes back to it").toBeFocused();
 
-  // Phone width: the same list, then one section over it.
   await page.setViewportSize(PHONE);
   await expect(crewOf(page)).toHaveCount(0);
   await settings.getByRole("navigation").waitFor();
@@ -287,7 +271,6 @@ try {
   assert.equal(await page.evaluate(() => document.getAnimations().filter((animation) => animation.playState === "running").length), 0, "nothing moves with reduced motion");
   await page.context().close();
 
-  // Every empty panel: a goblin, one line and at most one button, in the middle.
   const bare = workshop();
   bare.catalog.document.mcp_servers = [];
   addProjectFiles(bare);
@@ -303,7 +286,6 @@ try {
     else await empty.getByRole("button", { name: "New tile", exact: true }).first().click();
   };
 
-  /** The one line is in the middle of its panel, with the goblin and at most the one button. */
   async function expectEmpty(scope, line, button) {
     const state = scope.locator('[data-feature="empty-state"]');
     await expect(state.getByRole("heading", { name: line, exact: true })).toBeVisible();
@@ -339,7 +321,6 @@ try {
     if (panel.project) await tile.getByRole("button", { name: new RegExp(`^${panel.project} `) }).click();
     await expectEmpty(tile, panel.line, panel.button);
     await bothThemes(empty, `empty-${panel.name}-desktop`);
-    // A detail pane waits beside its list, so only a wide tile shows it.
     if (!panel.isDetailPane) {
       await empty.setViewportSize(NARROW);
       await expectEmpty(tile, panel.line, panel.button);
@@ -348,7 +329,6 @@ try {
       await expect(crewOf(empty)).toHaveCount(0);
       await picture(empty, `empty-${panel.name}-phone`);
       await empty.setViewportSize(DESKTOP);
-      // Back leads to the launcher the tool was chosen in.
       await tile.getByRole("button", { name: "Back", exact: true }).click();
       await expect(launch.getByRole("textbox", { name: "Search", exact: true })).toBeVisible();
     }
@@ -356,14 +336,12 @@ try {
     await expect(empty.locator("[data-tile-id]")).toHaveCount(0);
   }
 
-  // The button does the next step, from the keyboard.
   await openLauncher();
   await launch.getByRole("button", { name: "Goblin", exact: true }).click();
   await empty.locator("[data-tile-id]").getByRole("button", { name: "New quest", exact: true }).press("Enter");
   await expect(empty.getByRole("textbox", { name: /^Tell the CEO/ })).toBeFocused();
   await closeTile(empty.locator("[data-tile-id]"));
 
-  // The phone section with nothing set up is empty too.
   await openFromSidebar(empty);
   await navRow(settingsOf(empty), "Phone").click();
   await expectEmpty(settingsOf(empty), "Your phone connects here", "Set up");
@@ -376,7 +354,6 @@ try {
   await picture(empty, "empty-phone-section-phone");
   await empty.setViewportSize(DESKTOP);
 
-  // So are the sections with nothing in them.
   for (const [name, line, button] of [["Connectors", "Connections live here", "Open connections"], ["Playbooks", "Playbooks save here", null]]) {
     await navRow(settingsOf(empty), name).click();
     await expectEmpty(settingsOf(empty), line, button);

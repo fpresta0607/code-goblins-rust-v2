@@ -12,7 +12,6 @@ type LivePageProps = {
   acting: ActingView | null;
   actions: ReactNode;
   hasTab: boolean;
-  /** Absent where no further tab can be opened. */
   onNewTab?: () => void;
   isNarrow: boolean;
   isInteractive: boolean;

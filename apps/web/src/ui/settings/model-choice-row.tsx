@@ -7,7 +7,6 @@ import { settingRow } from "../settings-sections";
 
 type ModelChoiceRowProps = { model: DecisionModel; isBusy: boolean; onChoose: (modelId: string | null) => void };
 
-/** Automatic is the default, so a model the owner chose has a way back to it. */
 export function ModelChoiceRow({ model, isBusy, onChoose }: ModelChoiceRowProps) {
   const [isOpen, setIsOpen] = useState(false);
   const currency = priceCurrency(model);

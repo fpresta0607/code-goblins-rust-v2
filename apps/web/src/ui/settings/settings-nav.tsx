@@ -10,9 +10,7 @@ import { SETTINGS_GROUPS, settingsSection, type SettingsSectionId } from "../set
 type SettingsNavProps = {
   current: SettingsSectionId;
   query: string;
-  /** What the search found. Shown in place of the sections while a search is typed. */
   results: readonly SettingsEntry[];
-  /** A section that holds an update. */
   markedSection: SettingsSectionId | null;
   onQueryChange: (query: string) => void;
   onSelect: (section: SettingsSectionId) => void;
@@ -21,7 +19,6 @@ type SettingsNavProps = {
 
 const ITEM_SELECTOR = "[data-nav-item]";
 
-/** Arrows move between the search field and the rows under it. */
 function moveFocus(event: KeyboardEvent<HTMLElement>): void {
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   const items = [...event.currentTarget.querySelectorAll<HTMLElement>(ITEM_SELECTOR)];

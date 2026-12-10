@@ -54,9 +54,7 @@ export type Shell = {
   openIdea: (id: IdeaId) => void;
   openGoblin: (chatId: string) => void;
   openCommandCenter: () => void;
-  /** Opens Settings at a section, or where it was left. */
   openSettings: (section?: SettingsSectionId) => void;
-  /** Absent once first run is over: a project is added on its projects card. */
   addProject?: () => void;
   setUpCeo?: () => void;
   openUsage: (chatId: string | null) => void;
