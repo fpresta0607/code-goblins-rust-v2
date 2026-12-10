@@ -82,5 +82,6 @@ pub enum CardError {
 pub enum Card {
     Run(Box<RunCard>),
     SignIn(crate::agents::SignInCard),
+    Elicitation(crate::agents::ElicitationCard),
     Key(KeyCard),
 }

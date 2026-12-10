@@ -1,5 +1,5 @@
 import type { DecisionModel, ModelCard } from "./decision-model-api";
-import { isRunWaiting, type KeyCard, type RunCard, type SignInCard } from "./owner-cards-api.ts";
+import { isRunWaiting, type ElicitationCard, type KeyCard, type RunCard, type SignInCard } from "./owner-cards-api.ts";
 import type { LandingNeed } from "./shell/merge-train-model.ts";
 import type { QuestionNote } from "./ui/cards/question-card";
 import { OTHER_OPTION_ID } from "./ui/question-answer.ts";
@@ -15,6 +15,7 @@ export type Decision =
   | { kind: "run"; id: string; createdAtMs: number; card: RunCard }
   | { kind: "sign-in"; id: string; createdAtMs: number; card: SignInCard }
   | { kind: "key"; id: string; createdAtMs: number; card: KeyCard }
+  | { kind: "elicitation"; id: string; createdAtMs: number; card: ElicitationCard }
   | { kind: "landing"; id: string; landing: LandingNeed };
 
 export type ModelProposal = { card: ModelCard; model: DecisionModel };
@@ -32,6 +33,7 @@ export type DecisionSources = {
   runs: readonly RunCard[];
   signIns: readonly SignInCard[];
   keys: readonly KeyCard[];
+  elicitations: readonly ElicitationCard[];
 };
 
 const byAge = (a: TimedDecision, b: TimedDecision) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id);
@@ -62,8 +64,9 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
   const runs = sources.runs.filter(isRunWaiting).map(runDecision);
   const signIns = sources.signIns.map((card): TimedDecision => ({ kind: "sign-in", id: `sign-in:${card.id}`, createdAtMs: card.created_at_ms, card }));
   const keys = sources.keys.map((card): TimedDecision => ({ kind: "key", id: `key:${card.id}`, createdAtMs: card.created_at_ms, card }));
+  const elicitations = sources.elicitations.map((card): TimedDecision => ({ kind: "elicitation", id: `elicitation:${card.id}`, createdAtMs: card.created_at_ms, card }));
   const landings = sources.landings.map((landing): Decision => ({ kind: "landing", id: `landing:${landing.entry.id}`, landing }));
-  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards, ...runs, ...signIns, ...keys].sort(byAge), ...landings];
+  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards, ...runs, ...signIns, ...keys, ...elicitations].sort(byAge), ...landings];
 }
 
 function runDecision(card: RunCard): Extract<Decision, { kind: "run" }> {

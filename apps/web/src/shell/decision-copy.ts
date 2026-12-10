@@ -42,6 +42,8 @@ export function askedLine(decision: Decision): string {
       return `Sign in ${decision.card.agent_name}`;
     case "key":
       return "Add a key";
+    case "elicitation":
+      return `Answer ${decision.card.agent_name}`;
   }
 }
 
@@ -87,6 +89,8 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
       const member = memberForChat(card.asked_by.chat_id, sources);
       return { persona: member?.persona ?? "general", title: member?.title ?? projectTitle(card.project_id, sources), detail };
     }
+    case "elicitation":
+      return { persona: "general", title: decision.card.agent_name, detail: "Asks for input" };
     case "sign-in":
       return { persona: "general", title: decision.card.agent_name, detail: decision.card.cause === "expired" ? "Sign-in expired" : "Needs a sign-in" };
     case "key": {

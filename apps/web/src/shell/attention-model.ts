@@ -51,6 +51,7 @@ export function notificationText(decision: Decision, sources: CrewSources): Noti
     case "approval":
     case "decision-model":
     case "sign-in":
+    case "elicitation":
       return { title: summary.title, body: summary.detail };
     case "landing": {
       const { projectId, need } = decision.landing;

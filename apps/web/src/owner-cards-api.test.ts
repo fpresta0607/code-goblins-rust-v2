@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isCleanEnd, isRunWaiting, readCard, readCards, type KeyCard, type RunCard, type SignInCard } from "./owner-cards-api.ts";
+import { isCleanEnd, isRunWaiting, readCard, readCards, type ElicitationCard, type KeyCard, type RunCard, type SignInCard } from "./owner-cards-api.ts";
 
 const character = (code: number) => String.fromCharCode(code);
 
@@ -124,6 +124,38 @@ const SIGN_IN_REFUSED: readonly (readonly [string, unknown])[] = [
 
 for (const [name, card] of SIGN_IN_REFUSED) {
   test(`a sign-in card with ${name} is refused`, () => {
+    assert.throws(() => readCards({ cards: [card] }), /does not understand/);
+  });
+}
+
+const CODE: ElicitationCard = {
+  kind: "elicitation",
+  id: "ask-1",
+  agent_id: "gemini",
+  agent_name: "Gemini CLI",
+  account: "default",
+  message: "Enter the code from your browser",
+  ask: { kind: "field", label: "Sign-in code" },
+  created_at_ms: 7,
+};
+
+test("an agent's request for a field or an address is read as the engine lists it", () => {
+  const address: ElicitationCard = { ...CODE, id: "ask-2", ask: { kind: "address", url: "https://login.example.com/device", host: "login.example.com" } };
+
+  assert.deepEqual(readCards({ cards: [CODE, address] }), [CODE, address]);
+});
+
+const ASK_REFUSED: readonly (readonly [string, unknown])[] = [
+  ["a typed value", { ...CODE, value: "typed" }],
+  ["an address that is not https", { ...CODE, ask: { kind: "address", url: "http://login.example.com/device", host: "login.example.com" } }],
+  ["a script address", { ...CODE, ask: { kind: "address", url: "javascript:alert(1)", host: "login.example.com" } }],
+  ["a host that is not the address's own", { ...CODE, ask: { kind: "address", url: "https://elsewhere.example.com/device", host: "login.example.com" } }],
+  ["an unknown kind of question", { ...CODE, ask: { kind: "choice", label: "Pick" } }],
+  ["a right-to-left override in the message", { ...CODE, message: `Enter${character(0x202e)}` }],
+];
+
+for (const [name, card] of ASK_REFUSED) {
+  test(`an agent's request with ${name} is refused`, () => {
     assert.throws(() => readCards({ cards: [card] }), /does not understand/);
   });
 }

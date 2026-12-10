@@ -14,6 +14,7 @@
 mod accounts;
 mod archive;
 mod cards;
+mod elicitation;
 mod failure;
 mod install;
 mod keys;
@@ -28,6 +29,7 @@ mod update;
 pub(crate) use accounts::{AccountChoice, account_for_new_session};
 pub use accounts::{AccountState, AccountView, AgentAccount, Billing, FIRST_ACCOUNT};
 pub use cards::{ACCOUNT, SignInCard, SignInCause};
+pub use elicitation::{ElicitationAnswer, ElicitationAsk, ElicitationCard};
 pub use failure::{AgentFailure, FailureCategory, utc_time};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain as plain_words};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
@@ -280,6 +282,7 @@ pub struct AgentService {
     /// One install, update, probe or sign-in at a time.
     mutations: Mutex<()>,
     accounts_signing_in: Mutex<BTreeSet<(String, String)>>,
+    elicitations: Arc<elicitation::Elicitations>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
     turns_seen_until: Mutex<TurnPosition>,
@@ -376,6 +379,7 @@ impl AgentService {
             config,
             mutations: Mutex::new(()),
             accounts_signing_in: Mutex::new(BTreeSet::new()),
+            elicitations: Arc::default(),
             registry: Mutex::new(None),
             turns_seen_until: Mutex::new(TurnPosition::default()),
         };
@@ -626,6 +630,14 @@ impl AgentService {
             .environment
             .agent_environment(&record.agent_id, candidate_key, account == FIRST_ACCOUNT)
             .await?;
+        let asking = authenticate.map(|_| {
+            elicitation::Asking::new(
+                self.elicitations.clone(),
+                &record.agent_id,
+                &record.name,
+                account,
+            )
+        });
         let mut negotiation = probe::negotiate(
             &probe::Launch {
                 sandboxed: &launch,
@@ -634,6 +646,7 @@ impl AgentService {
             },
             self.config.probe_timeout,
             authenticate,
+            asking,
         )
         .await;
         negotiation.digest = Some(found);
@@ -1075,6 +1088,21 @@ impl AgentService {
         self.load_status(agent_id)
             .await?
             .ok_or_else(|| AgentError::NotFound(agent_id.into()))
+    }
+
+    /// What agents signing in now wait for the owner to give them.
+    pub fn elicitation_cards(&self) -> Vec<ElicitationCard> {
+        self.elicitations.cards()
+    }
+
+    pub fn answer_elicitation(&self, id: &str, answer: ElicitationAnswer) -> Result<()> {
+        if self.elicitations.answer(id, answer) {
+            Ok(())
+        } else {
+            Err(AgentError::Conflict(
+                "no agent waits for that answer any more".into(),
+            ))
+        }
     }
 
     pub async fn install_record(

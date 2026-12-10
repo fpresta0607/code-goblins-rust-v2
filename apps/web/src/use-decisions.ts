@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DecisionModelLink, ModelCard } from "./decision-model-api";
 import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision, type ModelProposal } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
-import type { KeyCard, OwnerCard, OwnerCardsClient, RunCard, SignInCard } from "./owner-cards-api";
+import type { ElicitationAnswer, ElicitationCard, KeyCard, OwnerCard, OwnerCardsClient, RunCard, SignInCard } from "./owner-cards-api";
 import type { LandingNeed } from "./shell/merge-train-model";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
 import { useReloadWhenChanged } from "./shell/use-reload-when-changed";
@@ -58,13 +58,14 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
   const runs: readonly RunCard[] = useMemo(() => allOwnerCards.filter((card): card is RunCard => card.kind === "run"), [allOwnerCards]);
   const signIns: readonly SignInCard[] = useMemo(() => allOwnerCards.filter((card): card is SignInCard => card.kind === "sign_in"), [allOwnerCards]);
   const keys: readonly KeyCard[] = useMemo(() => allOwnerCards.filter((card): card is KeyCard => card.kind === "key"), [allOwnerCards]);
+  const elicitations: readonly ElicitationCard[] = useMemo(() => allOwnerCards.filter((card): card is ElicitationCard => card.kind === "elicitation"), [allOwnerCards]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewDrafts] = useState(() => new Map<string, PlanReviewDraft>());
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const isInFlight = useRef(false);
   const { value, refresh } = sources;
   const modelValue = modelProposals.value ?? NO_MODEL_PROPOSALS;
-  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings, runs, signIns, keys }, Date.now()) : []), [value, modelValue, landings, runs, signIns, keys]);
+  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings, runs, signIns, keys, elicitations }, Date.now()) : []), [value, modelValue, landings, runs, signIns, keys, elicitations]);
 
   // A card the owner is looking at is pinned by its ID: one arriving ahead of it must not slide under a pending click.
   const [pinnedId, setPinnedId] = useState<string | null>(null);
@@ -123,6 +124,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
         }
       }),
     runCommand: (id: string, card: RunCard, sendsOutput: boolean) => answer(id, () => ownerCards.run(card, clientId, sendsOutput)),
+    answerElicitation: (id: string, card: ElicitationCard, given: ElicitationAnswer) => answer(id, async () => (await ownerCards.answer(card, given), true)),
     declineRun: (id: string, card: RunCard, note: string) => answer(id, () => ownerCards.decline(card, note)),
     putRunAway: (id: string, card: RunCard) => answer(id, async () => (await ownerCards.done(card), true)),
     approvePlan: (id: string, proposal: PortfolioProposalSummary) => answer(id, () => api.approveProposal(proposal.id)),

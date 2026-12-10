@@ -6,7 +6,7 @@ import { linkHost } from "../sign-in-outcome";
 const STEP_CLASSES = "flex min-h-control-lg items-center gap-3";
 const NUMBER_CLASSES = "w-4 flex-none font-display text-lg leading-none text-muted";
 
-export function SignInLinkRow({ url, number }: { url: string; number: number }) {
+export function SignInLinkRow({ url, number, onOpen }: { url: string; number: number; onOpen?: () => void }) {
   const host = linkHost(url);
   return (
     <li data-feature="sign-in-link" className={STEP_CLASSES}>
@@ -25,6 +25,7 @@ export function SignInLinkRow({ url, number }: { url: string; number: number }) 
         target="_blank"
         rel="noopener noreferrer"
         aria-label={`Open ${host}`}
+        onClick={onOpen}
         className="inline-flex h-control-md flex-none items-center gap-1 rounded-control px-3 font-semibold text-text no-underline transition-colors hover:bg-tint motion-reduce:transition-none"
       >
         <Icon name="external" />

@@ -201,8 +201,12 @@ export function keyCard(id, need, parts = {}) {
   return { kind: "key", id, project_id: "atlas", asked_by: { role: "ceo", chat_id: "ceo-chat" }, need, receives, why: "Make the hero image", created_at_ms: Date.now() - 90_000, ...parts };
 }
 
+export function elicitationCard(id, ask, parts = {}) {
+  return { kind: "elicitation", id, agent_id: "gemini", agent_name: "Gemini CLI", account: "default", message: "Enter the code from your browser", ask, created_at_ms: Date.now() - 45_000, ...parts };
+}
+
 export function serveOwnerCards(fixture, cards = []) {
-  fixture.ownerCards = { cards, presses: [], savedSecrets: [], afterRun: (card) => ({ ...card, state: "running", ...(card.needs_typing ? { session_id: RUN_SESSION } : { lines: ["> build", "compiling 12 files"] }) }) };
+  fixture.ownerCards = { cards, presses: [], answers: [], savedSecrets: [], afterRun: (card) => ({ ...card, state: "running", ...(card.needs_typing ? { session_id: RUN_SESSION } : { lines: ["> build", "compiling 12 files"] }) }) };
   return fixture.ownerCards;
 }
 
@@ -213,6 +217,11 @@ function answerOwnerCards(model, method, parts, body) {
   if (method !== "POST" || parts.length !== 5) return { status: 404, error: "no such card route" };
   if (index < 0) return { status: 404, error: "card does not exist" };
   const card = model.cards[index];
+  if (action === "answer") {
+    model.answers.push({ id: card.id, ...body });
+    model.cards.splice(index, 1);
+    return { value: { answered: true } };
+  }
   const keys = Object.keys(body).sort();
   const expected = { run: ["client", "digest", "send_output"], decline: ["digest", "note"], done: ["digest"] }[action];
   if (!expected) return { status: 404, error: "no such card route" };

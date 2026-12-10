@@ -117,7 +117,33 @@ const keyCardSchema = z
   .strict();
 export type KeyCard = z.infer<typeof keyCardSchema>;
 
-const cardSchema = z.union([runCardSchema, signInCardSchema, keyCardSchema]);
+const isHttpsOf = (url: string, host: string) => {
+  const parsed = URL.canParse(url) ? new URL(url) : null;
+  return parsed?.protocol === "https:" && parsed.hostname === host;
+};
+
+const askSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("field"), label: line }).strict(),
+  z.object({ kind: z.literal("address"), url: line, host: line }).strict(),
+]);
+
+const elicitationCardSchema = z
+  .object({
+    kind: z.literal("elicitation"),
+    id,
+    agent_id: id,
+    agent_name: shown(MAX_AGENT_NAME_BYTES),
+    account: id,
+    message: reason,
+    ask: askSchema,
+    created_at_ms: time,
+  })
+  .strict()
+  .refine(({ ask }) => ask.kind === "field" || isHttpsOf(ask.url, ask.host));
+export type ElicitationCard = z.infer<typeof elicitationCardSchema>;
+export type ElicitationAnswer = { action: "accept"; value?: string } | { action: "decline" } | { action: "cancel" };
+
+const cardSchema = z.union([runCardSchema, signInCardSchema, keyCardSchema, elicitationCardSchema]);
 export type OwnerCard = z.infer<typeof cardSchema>;
 
 export function readCards(value: unknown): readonly OwnerCard[] {
@@ -164,6 +190,9 @@ export function createOwnerCardsClient(token: string) {
     run: async (card: RunCard, client: string, sendsOutput: boolean) =>
       readRunCard(await request(`/cards/${segment(card.id)}/run`, { digest: card.digest, client, send_output: sendsOutput }), card.id),
     decline: async (card: RunCard, note: string) => readRunCard(await request(`/cards/${segment(card.id)}/decline`, { digest: card.digest, note: note.trim() }), card.id),
+    answer: async (card: ElicitationCard, given: ElicitationAnswer) => {
+      await request(`/cards/${segment(card.id)}/answer`, given);
+    },
     done: async (card: RunCard) => {
       await request(`/cards/${segment(card.id)}/done`, { digest: card.digest });
     },

@@ -4,12 +4,13 @@ import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { fixtureFor, VIEWPORTS } from "./feature-driver.mjs";
 import { SIGN_IN_LINK, SIGN_IN_REASON } from "./feature-driver.mjs";
-import { isUnservedRoute, keyCard, origin, RUN_SESSION, runCard, signInCard } from "./fixture-controller.mjs";
+import { elicitationCard, isUnservedRoute, keyCard, origin, RUN_SESSION, runCard, signInCard } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
 const MARKUP = `<img src=x onerror="document.title='owned'">`;
 const CARDS_NOT_UNDERSTOOD = "The controller returned cards this screen does not understand.";
+const DEVICE_ADDRESS = "https://login.example.com/device?user=1";
 
 function stubNotifications() {
   window.testNotifications = [];
@@ -372,6 +373,61 @@ try {
   await keyPage.close();
   shownPage = page;
 
+  const asked = fixtureFor("waiting-elicitation");
+  asked.ownerCards.cards.push(
+    elicitationCard("ask-address", { kind: "address", url: DEVICE_ADDRESS, host: "login.example.com" }, { message: "Approve this device", created_at_ms: Date.now() - 30_000 }),
+    elicitationCard("ask-refused", { kind: "field", label: "Account" }, { message: "Which account?", created_at_ms: Date.now() - 10_000 }),
+  );
+  const askPage = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block", timezoneId: "UTC" });
+  askPage.on("pageerror", (error) => errors.push(error.message));
+  askPage.on("console", (message) => {
+    consoleText.push(message.text());
+    if (message.type() !== "error") return;
+    const { url } = message.location();
+    if (isUnservedRoute(url) || asked.failedOnPurpose.has(url)) return;
+    errors.push(message.text());
+  });
+  await askPage.addInitScript(stubNotifications);
+  await asked.install(askPage);
+  await askPage.context().route("https://login.example.com/**", (route) => route.fulfill({ body: "Approve" }));
+  shownPage = askPage;
+  const askCard = askPage.locator('[data-feature="elicitation-card"]');
+  await askPage.goto(origin);
+  await askPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Command Center/ }).click();
+  await expect(askCard.locator('[data-speaker="Gemini CLI"]')).toContainText("Enter the code from your browser");
+  const code = ["device", String(Date.now())].join("-");
+  const codeField = askCard.getByLabel("Answer", { exact: true });
+  await expect(codeField).toHaveAttribute("type", "password");
+  for (const theme of ["night", "light"]) {
+    await askPage.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);
+    const found = await askPage.evaluate(inspectUi);
+    for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `question card ${theme}: ${rule}`);
+    if (output) await askPage.screenshot({ path: path.join(output, `elicitation-card-${theme}.png`), fullPage: true });
+  }
+  await askPage.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+  await codeField.fill(code);
+  await codeField.press("Enter");
+  await expect(askCard).toContainText("login.example.com");
+  await expect(askCard).toContainText(DEVICE_ADDRESS);
+  assert.equal(asked.requests.filter((request) => request.path.endsWith("/answer")).length, 1, "an address is answered only by the owner's press");
+  const opened = askPage.waitForEvent("popup");
+  await askCard.getByRole("link", { name: "Open login.example.com", exact: true }).click();
+  assert.equal((await opened).url(), DEVICE_ADDRESS);
+  await expect(askCard).toContainText("Which account?");
+  await askCard.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(askPage).toHaveTitle("Goblins");
+  assert.deepEqual(asked.ownerCards.answers, [
+    { id: "ask-code", action: "accept", value: code },
+    { id: "ask-address", action: "accept" },
+    { id: "ask-refused", action: "decline" },
+  ]);
+  assert.deepEqual(asked.requests.filter((request) => JSON.stringify(request.body ?? "").includes(code)).map((request) => request.path), ["/v2/cards/ask-code/answer"]);
+  assert.equal((await askPage.content()).includes(code), false);
+  assert.equal(await askPage.evaluate((value) => JSON.stringify({ ...localStorage }).includes(value) || JSON.stringify({ ...sessionStorage }).includes(value), code), false);
+  assert.equal(consoleText.some((text) => text.includes(code)), false);
+  await askPage.close();
+  shownPage = page;
+
   const plain = fixtureFor("ready");
   const before = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block", timezoneId: "UTC" });
   const beforeErrors = [];
@@ -388,7 +444,7 @@ try {
   await before.close();
 
   assert.deepEqual(errors, []);
-  console.log("Owner cards browser check passed: a command waits, runs once on the owner's press, streams its lines, closes its terminal on a clean end, keeps it on a failure, and is declined with a note; an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in, and one whose sign-in expired says so with the agent's words; a key the work needs goes from a masked field straight to the key routes and nowhere else.");
+  console.log("Owner cards browser check passed: a command waits, runs once on the owner's press, streams its lines, closes its terminal on a clean end, keeps it on a failure, and is declined with a note; an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in, and one whose sign-in expired says so with the agent's words; a key the work needs goes from a masked field straight to the key routes and nowhere else; an agent's request for a code or an address is answered only by the owner, and the code goes to that answer alone.");
 } catch (error) {
   if (output) await shownPage.screenshot({ path: path.join(output, "owner-cards-failure.png"), fullPage: true }).catch(() => {});
   console.error(await shownPage.locator("body").innerText().catch(() => ""));

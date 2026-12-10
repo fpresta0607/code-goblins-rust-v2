@@ -860,3 +860,160 @@ async fn an_agent_that_cannot_be_installed_is_refused_with_a_plain_status() {
     assert!(unkeyed.is_client_error());
     assert_eq!(unknown, StatusCode::NOT_FOUND);
 }
+
+fn asking_agent(asked: Value) -> Value {
+    let mut agent = fixture_agent("agent-auth-ask");
+    agent["distribution"]["npx"]["env"] = json!({"FAKE_ELICIT": asked.to_string()});
+    agent
+}
+
+fn files_holding(folder: &Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            found.extend(files_holding(&path, text));
+        } else if fs::read(&path).is_ok_and(|bytes| {
+            bytes
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        }) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+impl Fixture {
+    /// One press of Sign in, answering the card the agent's request raises.
+    async fn sign_in_answering(&self, operation: &str, answer: Value) -> (Value, Value) {
+        let press = self.sign_in(json!({"operation_id": operation, "method_id": "login"}));
+        tokio::pin!(press);
+        let card = loop {
+            tokio::select! {
+                ended = &mut press => panic!("the sign-in ended before it asked: {ended:?}"),
+                () = tokio::task::yield_now() => {}
+            }
+            let (_, listed) = self.call("GET", "/v2/cards", None).await;
+            let asked = listed["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|card| card["kind"] == "elicitation");
+            if let Some(card) = asked {
+                break card.clone();
+            }
+        };
+        let path = format!("/v2/cards/{}/answer", card["id"].as_str().unwrap());
+        let (status, answered) = self.call("POST", &path, Some(answer)).await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+        let (status, signed) = press.await;
+        assert_eq!(status, StatusCode::OK, "{signed}");
+        (card, signed["sign_in"].clone())
+    }
+
+    fn agent_notes(&self, name: &str) -> Vec<Value> {
+        let notes = self
+            .root
+            .path()
+            .join("state/agents/fixture-agent/home/default")
+            .join(name);
+        fs::read_to_string(notes)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_code_the_agent_asks_for_waits_as_a_card_and_goes_only_to_it() {
+    let f = Fixture::new(json!([asking_agent(json!({
+        "mode": "form",
+        "message": "Enter the code from your browser",
+        "requestedSchema": {"type": "object", "properties": {"code": {"type": "string", "title": "Sign-in code"}}, "required": ["code"]}
+    }))]))
+    .await;
+    f.install("fixture-agent", "press-1").await;
+    let refused_code = format!("no-{}", uuid::Uuid::new_v4().simple());
+    let taken_code = format!("ok-{}", uuid::Uuid::new_v4().simple());
+
+    let (card, cancelled) = f
+        .sign_in_answering("press-2", json!({"action": "cancel"}))
+        .await;
+    let (_, declined) = f
+        .sign_in_answering("press-3", json!({"action": "decline"}))
+        .await;
+    let (_, refused) = f
+        .sign_in_answering(
+            "press-4",
+            json!({"action": "accept", "value": refused_code}),
+        )
+        .await;
+    let (_, signed) = f
+        .sign_in_answering("press-5", json!({"action": "accept", "value": taken_code}))
+        .await;
+    let (_, listed) = f.call("GET", "/v2/cards", None).await;
+
+    assert_eq!(card["agent_id"], "fixture-agent");
+    assert_eq!(card["agent_name"], "Fixture Agent");
+    assert_eq!(card["message"], "Enter the code from your browser");
+    assert_eq!(
+        card["ask"],
+        json!({"kind": "field", "label": "Sign-in code"})
+    );
+    for outcome in [&cancelled, &declined, &refused] {
+        assert_eq!(outcome["outcome"], "not_signed_in", "{outcome}");
+    }
+    assert_eq!(signed["outcome"], "signed_in", "{signed}");
+    assert_eq!(
+        f.agent_notes("answers.jsonl"),
+        ["cancel", "decline", "accept", "accept"]
+    );
+    assert_eq!(listed["cards"], json!([]));
+    for code in [&refused_code, &taken_code] {
+        assert!(!refused.to_string().contains(code.as_str()), "{refused}");
+        assert_eq!(files_holding(f.root.path(), code), Vec::<PathBuf>::new());
+    }
+    let advertised = f.agent_notes("elicitation.jsonl");
+    assert_eq!(
+        advertised.first(),
+        Some(&Value::Null),
+        "a probe takes no questions"
+    );
+    let asked_for: Vec<&Value> = advertised.iter().filter(|said| !said.is_null()).collect();
+    assert_eq!(
+        asked_for,
+        [&json!({"form": {}, "url": {}}); 4],
+        "only while signing in"
+    );
+}
+
+#[tokio::test]
+async fn an_address_the_agent_asks_to_open_is_shown_with_its_host_and_only_over_https() {
+    let asking = |url: &str| {
+        asking_agent(json!({
+            "mode": "url", "elicitationId": "device", "url": url, "message": "Approve the device"
+        }))
+    };
+    let f = Fixture::new(json!([asking("https://login.example.com/device?user=1")])).await;
+    f.install("fixture-agent", "press-1").await;
+    let plain = Fixture::new(json!([asking("http://login.example.com/device")])).await;
+    plain.install("fixture-agent", "press-1").await;
+
+    let (card, signed) = f
+        .sign_in_answering("press-2", json!({"action": "accept"}))
+        .await;
+    let (status, unshown) = plain
+        .sign_in(json!({"operation_id": "press-2", "method_id": "login"}))
+        .await;
+
+    assert_eq!(
+        card["ask"],
+        json!({"kind": "address", "url": "https://login.example.com/device?user=1", "host": "login.example.com"})
+    );
+    assert_eq!(signed["outcome"], "signed_in", "{signed}");
+    assert_eq!(status, StatusCode::OK, "{unshown}");
+    assert_eq!(unshown["sign_in"]["outcome"], "not_signed_in", "{unshown}");
+    assert_eq!(plain.agent_notes("answers.jsonl"), ["error"]);
+}

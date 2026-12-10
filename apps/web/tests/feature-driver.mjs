@@ -6,7 +6,7 @@ import { FEATURES } from "../src/feature-map.ts";
 import PINNED_TRAIN from "../src/gallery/merge-train.json" with { type: "json" };
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
 import { addShowPicture, addSitePicture, awayStretch, createFixtureController, DECISION_MODEL, fixtureTab, isUnservedRoute, modelCard, origin, phoneDevice, plainPng, QUEST_ROUTE, SAMPLE_SITE_PICTURE, sampleAwayReport, serveDecisionModel, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
-import { keyCard, POSSIBLE_MERGE_REMOVAL, runCard, serveOwnerCards, signInCard } from "./fixture-controller.mjs";
+import { elicitationCard, keyCard, POSSIBLE_MERGE_REMOVAL, runCard, serveOwnerCards, signInCard } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -1225,6 +1225,10 @@ const FIXTURE_STATES = {
   "waiting-run": (fixture) => {
     addCeo(fixture);
     serveOwnerCards(fixture, [runCard("run-build")]);
+  },
+  "waiting-elicitation": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [elicitationCard("ask-code", { kind: "field", label: "Sign-in code" })]);
   },
   "waiting-key": (fixture) => {
     addCeo(fixture);
