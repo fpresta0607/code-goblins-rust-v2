@@ -100,6 +100,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::phone_api::routes())
         .merge(crate::screens_api::routes())
         .merge(crate::usage_api::routes())
+        .merge(crate::storage_api::routes())
 }
 
 async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {

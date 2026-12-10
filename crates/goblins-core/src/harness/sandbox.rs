@@ -416,9 +416,17 @@ pub(crate) struct AgentRun<'a> {
     pub environment: &'a BTreeMap<String, String>,
 }
 
-fn tool_arguments(args: &mut Vec<String>, tools: &ToolMounts, path_front: &[&str]) {
+pub(super) fn tool_arguments(args: &mut Vec<String>, tools: &ToolMounts, path_front: &[&str]) {
     for folder in &tools.folders {
         bind(args, folder, folder, false);
+    }
+    for (name, folder) in &tools.caches {
+        bind(args, folder, folder, true);
+        args.extend([
+            "--setenv".into(),
+            name.clone(),
+            folder.to_string_lossy().into_owned(),
+        ]);
     }
     for hidden in &tools.hidden {
         bind(args, Path::new("/dev/null"), hidden, false);
@@ -511,6 +519,8 @@ impl Sandbox {
         for path in readable.iter().chain(std::iter::once(&home)) {
             admit_mount(&state, path, None)?;
         }
+        let mut tools = tools.clone();
+        tools.caches = super::tool_caches::for_worktree(&state, cwd)?;
         let mut args = vec![program.to_string_lossy().into_owned()];
         args.extend(base_arguments(SandboxNetwork::Shared, true));
         environment_arguments(
@@ -526,7 +536,7 @@ impl Sandbox {
         }
         bind(&mut args, &home, &home, true);
         home_arguments(&mut args, &home);
-        tool_arguments(&mut args, tools, &[]);
+        tool_arguments(&mut args, &tools, &[]);
         args.extend([
             "--chdir".into(),
             cwd.to_string_lossy().into_owned(),
@@ -733,7 +743,7 @@ pub(super) async fn contain(
     cwd: &Path,
     launched: LaunchedProgram<'_>,
     options: &HarnessOptions,
-    tools: ToolMounts,
+    mut tools: ToolMounts,
 ) -> Result<Containment> {
     let LaunchedProgram {
         executable,
@@ -788,6 +798,7 @@ pub(super) async fn contain(
     for path in readable.iter().chain(&home) {
         admit_mount(&state, path, launching)?;
     }
+    tools.caches = super::tool_caches::for_worktree(&state, cwd)?;
     let screen = if crate::screens::display_is_held(crate::screens::GOBLIN_DISPLAY) {
         crate::screens::screen_sockets(&state, &cwd.canonicalize()?)?
     } else {

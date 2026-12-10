@@ -1,6 +1,7 @@
 //! Goblins owns orchestration; Herdr owns persistent terminal sessions.
 
 pub mod agents;
+pub mod archive;
 pub mod attachments;
 pub mod away;
 pub mod backup;
@@ -16,6 +17,7 @@ pub mod environment;
 pub mod gates;
 pub mod harness;
 pub mod herdr;
+pub mod housekeeping;
 pub mod integrations;
 pub mod mcp;
 pub mod mobile;
@@ -32,6 +34,7 @@ pub mod questions;
 mod redis_cache;
 pub mod repository_index;
 pub mod resources;
+pub mod retention;
 pub mod rules;
 pub mod secrets;
 pub mod semantic_index;
@@ -39,6 +42,7 @@ pub mod session;
 pub mod shows;
 pub mod speech;
 pub mod state;
+pub mod storage;
 pub mod task_checks;
 mod task_messages;
 pub mod tasks;
