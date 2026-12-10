@@ -244,7 +244,11 @@ async fn a_backup_and_every_folder_in_it_are_on_the_disk_when_it_returns() {
         .output()
         .unwrap();
 
-    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
     let synced = fs::read_to_string(log).unwrap();
     for folder in [
         fixture.backup.join("archive"),

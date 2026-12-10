@@ -252,7 +252,9 @@ fn new_directory(destination: &Path) -> Result<PathBuf> {
 /// be on the disk, not only the bytes of each file.
 fn sync_folders(directory: &Path) -> Result<()> {
     let archive = directory.join(ARCHIVE);
-    let parent = directory.parent().context("the backup has no parent folder")?;
+    let parent = directory
+        .parent()
+        .context("the backup has no parent folder")?;
     for folder in [archive.as_path(), directory, parent] {
         if folder.is_dir() {
             File::open(folder)?.sync_all()?;

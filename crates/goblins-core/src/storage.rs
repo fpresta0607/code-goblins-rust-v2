@@ -143,11 +143,9 @@ pub fn leftover_unit(relative: &str) -> Option<String> {
         ["agents", registry] if registry.starts_with(".registry-") => Some(relative.to_owned()),
         ["shipping", note] if note.ends_with(".md") => Some(relative.to_owned()),
         ["speech-tmp", scratch, ..] => Some(format!("speech-tmp/{scratch}")),
-        [
-            "worktrees" | "secrets" | "worker-client" | ".trash",
-            ..,
-        ]
-        | ["agents", _, _, _, ..] => None,
+        ["worktrees" | "secrets" | "worker-client" | ".trash", ..] | ["agents", _, _, _, ..] => {
+            None
+        }
         [.., name] if name.starts_with(".write-") => Some(relative.to_owned()),
         _ => None,
     }

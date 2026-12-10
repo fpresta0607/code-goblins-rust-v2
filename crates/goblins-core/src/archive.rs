@@ -1644,7 +1644,12 @@ mod tests {
             "{held:?}"
         );
         for id in [
-            "followed", "landing", "planned", "uncertain", "unfinished", "unheard",
+            "followed",
+            "landing",
+            "planned",
+            "uncertain",
+            "unfinished",
+            "unheard",
         ] {
             assert_eq!(index_state(&store, id).await, None, "{id}");
             assert_eq!(
@@ -1718,7 +1723,10 @@ mod tests {
 
             let step = archive.step(cursor, NOW).await.unwrap();
 
-            assert!(matches!(step, Step::Held { .. }), "{what_changed}: {step:?}");
+            assert!(
+                matches!(step, Step::Held { .. }),
+                "{what_changed}: {step:?}"
+            );
             assert_eq!(live_rows(&store, "quest").await, before, "{what_changed}");
             assert_eq!(index_state(&store, "quest").await, None, "{what_changed}");
         }
@@ -1728,7 +1736,10 @@ mod tests {
     #[tokio::test]
     async fn a_quest_whose_files_cannot_all_be_copied_keeps_them_and_stays_live() {
         use std::os::unix::ffi::OsStrExt;
-        for unlike in ["a name that is not UTF-8", "more files than one quest may move"] {
+        for unlike in [
+            "a name that is not UTF-8",
+            "more files than one quest may move",
+        ] {
             let directory = tempfile::tempdir().unwrap();
             let root = directory.path().canonicalize().unwrap();
             let (store, archive) = opened(&root);

@@ -1,10 +1,8 @@
 #![cfg(unix)]
 
+use goblins_core::retention::DAY_MS;
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
-    housekeeping::Housekeeping,
-    state::now_ms,
-    storage::Storage,
     checking::CheckingTier,
     controller::write_json,
     delivery_policy::TaskClass,
@@ -12,6 +10,7 @@ use goblins_core::{
     harness::{
         ChatCreateRequest, ChatService, HarnessKind, choose_goblin_name, goblin_names, run_wrapper,
     },
+    housekeeping::Housekeeping,
     integrations::IntegrationService,
     mcp::{McpCallRequest, McpService},
     orchestration::Orchestration,
@@ -21,12 +20,13 @@ use goblins_core::{
     resources::{ResourcePolicy, ResourceRequest},
     session::{SessionService, SessionStartRequest},
     shows::ShowsService,
+    state::now_ms,
+    storage::Storage,
     tasks::{
         CleanupState, CreateTask, FollowUp, FollowUpRoute, RepairBudget, ResumeTask, ReviewVerdict,
         TaskRecord, TaskService, TaskState, TaskStepKind,
     },
 };
-use goblins_core::retention::DAY_MS;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -982,11 +982,7 @@ async fn housekeeping_leaves_the_build_folder_of_a_worktree_it_may_not_remove() 
                 );
             }
             "another ignored file" => {
-                fs::write(
-                    fixture.source.join(".git/info/exclude"),
-                    "target/\n*.log\n",
-                )
-                .unwrap();
+                fs::write(fixture.source.join(".git/info/exclude"), "target/\n*.log\n").unwrap();
                 fs::write(path.join("notes.log"), "only copy\n").unwrap();
             }
             _ => {
