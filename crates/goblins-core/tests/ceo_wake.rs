@@ -20,6 +20,7 @@ use goblins_core::{
     questions::{Answer, QuestionInbox},
     resources::{ResourcePolicy, ResourceRequest},
     session::SessionService,
+    state::StateStore,
     tasks::TaskService,
 };
 use rusqlite::{Connection, params};
@@ -1525,4 +1526,26 @@ async fn each_run_of_decision_model_failures_wakes_the_ceo_once() {
             .contains("tell the owner once, with the reason"),
         "{topic}"
     );
+}
+
+#[tokio::test]
+async fn a_store_written_without_command_runs_gains_their_wake_cursor() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("state.db");
+    drop(StateStore::open(&database).unwrap());
+    let stored = Connection::open(&database).unwrap();
+    stored
+        .execute_batch("DROP TABLE ceo_wake_runs_v1; UPDATE ceo_wake_schema SET version=5")
+        .unwrap();
+
+    drop(StateStore::open(&database).unwrap());
+
+    let found: i64 = stored
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name='ceo_wake_runs_v1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(found, 1);
 }
