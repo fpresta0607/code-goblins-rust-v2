@@ -1,6 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { pasteAction, type AttachmentNotice, type DraftAttachment } from "../chat-attachments";
+import type { DraftSource } from "../chat-drafts";
 import type { DictationPhase } from "../dictation";
+import { COMMAND_MARK } from "../shell-command";
 import { AttachmentList } from "./attachment-list";
 import { escapeAction, isInterruptKey, isSendNowKey } from "./composer-keys";
 import { isModeShortcut, type ComposerMode } from "./composer-mode";
@@ -42,12 +44,13 @@ type ComposerProps = {
   variant: "hero" | "dock";
   mode: ComposerMode;
   draft: string;
+  isCommand?: boolean;
   placeholder: string;
   canSend?: boolean;
   slash?: ComposerSlash;
   mention?: ComposerMention;
   history?: readonly string[];
-  onDraftChange: (draft: string) => void;
+  onDraftChange: (draft: string, source?: DraftSource) => void;
   onModeSwitch?: () => void;
   attachments?: ComposerAttachments;
   onDictate?: () => void;
@@ -80,10 +83,19 @@ const HERO_EDGES: Readonly<Record<ComposerMode, string>> = {
 
 const hasModifier = (event: KeyboardEvent) => event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
 
+const TYPING_INPUTS: readonly string[] = ["insertText", "insertCompositionText"];
+
+function draftSource(text: string, event: Event, isPasteAtStart: boolean): DraftSource {
+  if (!(event instanceof InputEvent) || event.inputType === "insertFromDrop") return "inserted";
+  if (event.inputType === "insertFromPaste" && isPasteAtStart) return "inserted";
+  return text === COMMAND_MARK && event.data === COMMAND_MARK && TYPING_INPUTS.includes(event.inputType) ? "mark" : "typed";
+}
+
 export function Composer({
   variant,
   mode,
   draft,
+  isCommand = false,
   placeholder,
   canSend = true,
   slash,
@@ -104,6 +116,7 @@ export function Composer({
   const pickerRef = useRef<HTMLInputElement>(null);
   const [isDropTarget, setIsDropTarget] = useState(false);
   const caretAfterDraft = useRef<number | null>(null);
+  const isPasteAtStart = useRef(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [caret, setCaret] = useState(draft.length);
   const [walk, setWalk] = useState<RecallWalk | null>(null);
@@ -120,7 +133,7 @@ export function Composer({
   const slashItems = slash?.items ?? [];
   const isShowingRecalled = walk?.shown === draft;
   const menu: OpenMenu | null =
-    draft === draftWithMenuClosed || isShowingRecalled
+    isCommand || draft === draftWithMenuClosed || isShowingRecalled
       ? null
       : slashItems.length > 0
         ? { kind: "slash", items: slashItems }
@@ -133,7 +146,7 @@ export function Composer({
   const controlledIds = listIds.filter((listId) => listId !== false).join(" ");
   const active = menuItems.at(Math.min(activeIndex, menuItems.length - 1));
   const isHero = variant === "hero";
-  const keyKind = sendKeyKind(draft, onStop !== undefined, onSendNow !== undefined);
+  const keyKind = sendKeyKind(draft, onStop !== undefined, onSendNow !== undefined, isCommand);
   const isListening = dictationPhase === "starting" || dictationPhase === "listening";
   const dictate = (isLarge: boolean) => (
     <IconButton
@@ -201,7 +214,7 @@ export function Composer({
     } else if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       if (canSend) onSend();
-    } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !hasModifier(event) && !menu) {
+    } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !hasModifier(event) && !menu && !isCommand) {
       recallMessage(event);
     }
   };
@@ -218,16 +231,17 @@ export function Composer({
       onChange={(event) => {
         setActiveIndex(0);
         setCaret(event.target.selectionStart);
-        onDraftChange(event.target.value);
+        onDraftChange(event.target.value, draftSource(event.target.value, event.nativeEvent, isPasteAtStart.current));
       }}
       onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
       onKeyDown={handleKeyDown}
       onPaste={(event) => {
+        isPasteAtStart.current = event.currentTarget.selectionStart === 0;
         if (!attachments?.canAdd) return;
         const clip = event.clipboardData;
         const text = clip.getData("text/plain");
         const action = pasteAction({ fileCount: clip.files.length, text, hasMarkup: clip.types.includes("text/html") });
-        if (action === "leave") return;
+        if (action === "leave" || (isCommand && action === "keep-as-file")) return;
         event.preventDefault();
         if (action === "attach") attachments.onAdd(Array.from(clip.files));
         else attachments.onPasteText(text);

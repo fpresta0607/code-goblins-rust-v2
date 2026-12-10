@@ -47,6 +47,7 @@ export function HomeComposer({ session, slash, mention, voice, blocker, connecti
           slash={slash}
           mention={mention}
           history={session.history}
+          isCommand={session.isCommand}
           onDraftChange={session.setDraft}
           onModeSwitch={away.switchMode}
           attachments={session.attached}

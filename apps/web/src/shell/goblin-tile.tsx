@@ -1,6 +1,5 @@
 import { useMemo } from "react";
 import { projectOfChat } from "../chat-session";
-import { draftWith } from "../shell-command";
 import { chatContext } from "../chat-usage";
 import type { DictationPane } from "../dictation";
 import { Icon } from "../Icon";
@@ -76,6 +75,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
               slash={slash}
               mention={mention}
               history={session.history}
+              isCommand={session.isCommand}
               onDraftChange={session.setDraft}
               onModeSwitch={away.switchMode}
               attachments={session.attached}
@@ -95,7 +95,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
         speaker={{ persona: member.persona, name: nameOrRole(member) }}
         emptyText="Nothing yet"
         shows={ownShows}
-        onPickChoice={(option) => session.setDraft(draftWith(session.draft, option))}
+        onPickChoice={(option) => session.setDraft(session.draft ? `${session.draft}\n${option}` : option)}
         trailing={session.queued.map((message) => (
           <QueuedRow
             key={message.id}

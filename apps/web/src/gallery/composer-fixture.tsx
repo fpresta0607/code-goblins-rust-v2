@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { AttachmentNotice, DraftAttachment } from "../chat-attachments";
+import { shellCommand } from "../shell-command";
 import type { AgentCommand } from "../stream-items";
 import { Composer } from "../ui/composer";
 import type { ComposerMode } from "../ui/composer-mode";
@@ -52,6 +53,7 @@ export function ComposerFixture({
       variant={variant}
       mode={mode}
       draft={draft}
+      isCommand={shellCommand(draft) !== null}
       placeholder={placeholder}
       slash={slash}
       mention={files && { files, goblins, onRetry: noop }}

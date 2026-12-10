@@ -1,6 +1,6 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import { MAX_ATTACHMENTS, PASTED_FILE_NAME, attachmentNotice, isUnserved, readyIds, roomFor, type AttachmentNotice, type AttachmentStore } from "./chat-attachments";
-import type { DraftStore } from "./chat-drafts";
+import type { DraftSource, DraftStore } from "./chat-drafts";
 import { canSend, draftAfterSend, findActiveTurn, ownerMessages, pendingMessages, sendNowTarget, steerOutcome, stopTarget } from "./chat-session";
 import type { OperationIntents } from "./operation-intents";
 import { shellCommand } from "./shell-command";
@@ -23,6 +23,7 @@ type ChatSessionOptions = {
 export function useChatSession({ api, chat, isConnected, drafts, attachments, intents, runCommand, onChanged }: ChatSessionOptions) {
   const chatId = chat?.id ?? "";
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.read(chatId));
+  const isCommand = useSyncExternalStore(drafts.subscribe, () => drafts.isCommand(chatId));
   const attachedRows = useSyncExternalStore(attachments.subscribe, () => attachments.read(chatId));
   const attachedIds = readyIds(attachedRows);
   const canAttach = useSyncExternalStore(attachments.subscribe, attachments.isServed);
@@ -30,7 +31,7 @@ export function useChatSession({ api, chat, isConnected, drafts, attachments, in
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState("");
   const isInFlight = useRef(false);
-  const command = shellCommand(draft);
+  const command = isCommand ? shellCommand(draft) : null;
   const sendNowTurnId = command === null && attachedRows.length === 0 ? sendNowTarget(chat) : null;
   const isSendable = canSend(chat, draft, isConnected, isBusy) && (command === null ? attachedIds !== null : command !== "" && runCommand !== undefined);
 
@@ -130,8 +131,9 @@ export function useChatSession({ api, chat, isConnected, drafts, attachments, in
 
   return {
     draft,
-    setDraft: (text: string) => {
-      if (chatId) drafts.write(chatId, text);
+    isCommand,
+    setDraft: (text: string, source?: DraftSource) => {
+      if (chatId) drafts.write(chatId, text, source);
     },
     send,
     sendNow,

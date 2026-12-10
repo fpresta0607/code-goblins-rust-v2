@@ -117,7 +117,7 @@ try {
   await page.goto(origin);
   await heroField.waitFor();
 
-  await heroField.fill("!ls");
+  await heroField.pressSequentially("!ls");
   await expect(page.getByRole("button", { name: "Run", exact: true }), "Home's key reads Run for a command").toBeEnabled();
   await expect(page.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
   await heroField.fill("Draft for later");
@@ -259,11 +259,12 @@ try {
   pipChat.live_steering.available = true;
   await pipField.fill("Then check the logs");
   await sendNow.waitFor();
-  await pipField.fill("!");
+  await pipField.fill("");
+  await pipField.press("!");
   await expect(run, "the mark alone has nothing to run").toBeDisabled();
   await expect(sendNow).toHaveCount(0);
   await pipField.press("Enter");
-  await pipField.fill("! cargo test login");
+  await pipField.pressSequentially(" cargo test login");
   await expect(run).toBeEnabled();
   await expect(pipTile.getByRole("button", { name: "Send", exact: true })).toHaveCount(0);
   await page.mouse.move(0, 0);
@@ -293,7 +294,7 @@ try {
   await expect(pipTile.getByRole("button", { name: "Send now", exact: true }), "words a goblin offered are a message, never a command").toBeVisible();
   await expect(run).toHaveCount(0);
   await pipField.fill("");
-  await dockField.fill("!git status");
+  await dockField.pressSequentially("!git status");
   await expect(ceo.getByRole("button", { name: "Run", exact: true })).toBeEnabled();
   await dockField.press("Enter");
   await terminal.getByText("Starting", { exact: true }).waitFor();
@@ -302,6 +303,68 @@ try {
   await expect(dockField).toHaveValue("");
   await terminal.getByRole("button", { name: "Close tile", exact: true }).click();
   pipChat.live_steering.available = false;
+
+  const dockRun = ceo.getByRole("button", { name: "Run", exact: true });
+  const dockSend = ceo.getByRole("button", { name: "Send", exact: true });
+  const isNeverRun = async (words, what) => {
+    await expect(dockField, what).toHaveValue(words);
+    await expect(dockSend, what).toBeEnabled();
+    await expect(dockRun, what).toHaveCount(0);
+  };
+  const pasteIntoDock = async (words) => {
+    await page.evaluate((text) => navigator.clipboard.writeText(text), words);
+    await dockField.press("Control+V");
+  };
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  const startsBeforeStrangers = starts().length;
+  await pasteIntoDock("!rm -rf build");
+  await isNeverRun("!rm -rf build", "a command pasted whole is a message");
+  await dockField.fill("");
+  await pasteIntoDock("!");
+  await pasteIntoDock("rm -rf build");
+  await isNeverRun("!rm -rf build", "a pasted mark opens nothing");
+  await dockField.fill("");
+  await page.evaluate(() => {
+    const source = document.body.appendChild(document.createElement("div"));
+    source.textContent = "drag me";
+    source.draggable = true;
+    source.id = "stranger";
+    source.style.cssText = "position:fixed;top:0;left:0;z-index:99";
+    source.addEventListener("dragstart", (event) => event.dataTransfer.setData("text/plain", "!rm -rf build"));
+  });
+  await page.locator("#stranger").dragTo(dockField);
+  await page.evaluate(() => document.getElementById("stranger").remove());
+  await isNeverRun("!rm -rf build", "dropped words are a message");
+  await dockField.fill("");
+  ceoChat.turns.push(ownerTurn("ceo-recalled", "!rm -rf build"));
+  await page.reload();
+  await expect(dockField).toHaveValue("");
+  await dockField.press("ArrowUp");
+  await isNeverRun("!rm -rf build", "a recalled message is a message");
+  await dockField.fill("");
+  await dockField.pressSequentially("!git log");
+  await expect(dockRun).toBeEnabled();
+  await page.reload();
+  await isNeverRun("!git log", "a restored draft is a message");
+  await dockField.fill("");
+  await dockField.press("!");
+  await pasteIntoDock("ls -la");
+  await expect(dockRun, "the owner pastes into a command they opened").toBeEnabled();
+  await dockField.press("Control+A");
+  await pasteIntoDock("!rm -rf build");
+  await isNeverRun("!rm -rf build", "a paste over the typed mark closes the command");
+  await dockField.fill("");
+  await dockField.press("!");
+  await pasteIntoDock("echo " + "a".repeat(LONG_PASTE_BYTES));
+  await expect(dockField, "a long paste into a command stays in the command").toHaveValue("!echo " + "a".repeat(LONG_PASTE_BYTES));
+  await dockField.fill("");
+  await dockField.pressSequentially("!cat @");
+  await expect(dockRun).toBeEnabled();
+  await expect(ceo.locator("[data-feature='mention-menu']"), "a file name is never put into a command").toHaveCount(0);
+  await dockField.press("ArrowUp");
+  await expect(dockField, "recall leaves a command alone").toHaveValue("!cat @");
+  await dockField.fill("");
+  assert.equal(starts().length, startsBeforeStrangers);
 
   const PICTURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   const LONG_PASTE = "one row of the log\n".repeat(500);

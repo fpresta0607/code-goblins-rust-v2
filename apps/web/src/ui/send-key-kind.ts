@@ -1,5 +1,4 @@
 import type { SteeringOperation } from "../workspace-api";
-import { shellCommand } from "../shell-command.ts";
 import type { KeyGlyph } from "./glyph-key";
 
 export type SendKeyKind = Extract<KeyGlyph, "send" | "stop" | "now" | "run">;
@@ -15,8 +14,8 @@ export const SENT_NOW_LINES: Readonly<Record<SteeringOperation["state"], { text:
 };
 
 /** While a turn runs and nothing is typed the key stops the turn; typed text is always sent, and a command is run. */
-export function sendKeyKind(draft: string, canStop: boolean, canSendNow: boolean): SendKeyKind {
+export function sendKeyKind(draft: string, canStop: boolean, canSendNow: boolean, isCommand = false): SendKeyKind {
   if (draft.trim() === "") return canStop ? "stop" : "send";
-  if (shellCommand(draft) !== null) return "run";
+  if (isCommand) return "run";
   return canSendNow ? "now" : "send";
 }
