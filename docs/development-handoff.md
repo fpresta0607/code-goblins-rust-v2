@@ -146,6 +146,13 @@ The weekly allowance stood at 94 percent at 23:15 UTC with six days to the reset
 The fix round for pull request 64, the elicitation card and the second pre-release wait for the reset or for his word on credits.
 Pull request 63 then merged into the integration branch as `343a5a6`, after its linux check job's limit was raised from forty to sixty minutes because the combined tests pass in about forty-seven; pull requests 49, 47, 50, 57, 60 and 61 closed as merged with it.
 The next step is the pull request from the integration branch to `main`, opened right after this line was written; merging it, the version change to `2.0.0-2`, the tag and the second pre-release have not started.
+That pull request is number 65, and it is not merged: in its release validation job two tests in `crates/goblinsd/tests/screen_routes.rs` failed on a wait that ran out, after passing twice on pull request 63.
+They are `test_releasing_or_closing_lets_go_of_every_held_key_and_button` and `test_a_failed_lift_ends_the_screen_instead_of_handing_back_held_keys`; they depend on timing and need a fix, not a re-run.
+The five cloud pull requests (51, 54, 55, 56 and 62) are still drafts with no review.
+The weekly allowance stood at 98 percent early on December 10 UTC, with the cloud sessions still drawing on it, so the orchestrator session stopped there.
+On the owner's word the disk was cleaned: the Ubuntu disk file was compacted, and the old build folders, the engine checkout in the Ubuntu home and the V1 gate tooling were removed or were being removed, together with the second drive letter and its backing file.
+`NM_HOME` is no longer set, and every worker needs a fresh build folder.
+The owner was told that the product is not yet usable as his daily tool, with 4 of 68 gates closed in the audit below, and was asked whether to cut the 2.0 scope down to the CEO pane tried on one real project; he had not answered.
 Near 17:10 Central on December 9 the pre-release `v2.0.0-1` was published on GitHub as a pre-release, on the owner's word.
 Told that the draft had to stay a draft because its Mac app is signed under a person's name, and that nothing was on the website, he wrote: "I don't care if it's under a different name. Or if it's signed under a person's name, that's fine for now. fix any remaining owkr".
 So a pre-release whose Mac app is signed by a person may be published until he says otherwise; its notes now say who signed the Mac app instead of "Do not publish", and the release workflow still writes the old sentence, which is edited at publishing or changed in the workflow.
