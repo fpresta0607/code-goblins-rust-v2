@@ -152,7 +152,8 @@ The five cloud pull requests (51, 54, 55, 56 and 62) are still drafts with no re
 The weekly allowance stood at 98 percent early on December 10 UTC, with the cloud sessions still drawing on it, so the orchestrator session stopped there.
 On the owner's word the disk was cleaned: the Ubuntu disk file was compacted, and the old build folders, the engine checkout in the Ubuntu home and the V1 gate tooling were removed or were being removed, together with the second drive letter and its backing file.
 `NM_HOME` is no longer set, and every worker needs a fresh build folder.
-The owner was told that the product is not yet usable as his daily tool, with 4 of 68 gates closed in the audit below, and was asked whether to cut the 2.0 scope down to the CEO pane tried on one real project; he had not answered.
+The owner was told that the product is not yet usable as his daily tool, with 4 of 68 gates closed in the audit below, and was asked whether to cut the 2.0 scope down to the CEO pane tried on one real project.
+He answered "Keep full 2.0 list", so every 2.0 gate in the acceptance document stays in scope and nothing is cut.
 Near 17:10 Central on December 9 the pre-release `v2.0.0-1` was published on GitHub as a pre-release, on the owner's word.
 Told that the draft had to stay a draft because its Mac app is signed under a person's name, and that nothing was on the website, he wrote: "I don't care if it's under a different name. Or if it's signed under a person's name, that's fine for now. fix any remaining owkr".
 So a pre-release whose Mac app is signed by a person may be published until he says otherwise; its notes now say who signed the Mac app instead of "Do not publish", and the release workflow still writes the old sentence, which is edited at publishing or changed in the workflow.
