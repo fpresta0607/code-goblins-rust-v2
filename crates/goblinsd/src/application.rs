@@ -50,7 +50,6 @@ pub struct Application {
     pub projects: Arc<ProjectService>,
     pub portfolio: goblins_core::portfolio::Portfolio,
     pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
-    pub playbooks: goblins_core::playbooks::SavedPlaybooks,
     pub ceo_wake: goblins_core::ceo_wake::CeoWake,
     pub away: goblins_core::away::Away,
     pub questions: goblins_core::questions::QuestionInbox,
@@ -448,8 +447,6 @@ impl Application {
         Ok(Arc::new(Self {
             projects,
             portfolio,
-            playbooks: goblins_core::playbooks::SavedPlaybooks::open(sessions.store.clone())
-                .await?,
             portfolio_queue,
             ceo_wake,
             away,

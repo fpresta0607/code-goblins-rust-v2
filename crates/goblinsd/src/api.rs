@@ -29,7 +29,7 @@ use goblins_core::{
     harness::{QueueAction, TakeoverRequest, TurnRequest},
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
-    portfolio_queue::{PlanProposal, PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
+    portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
     projects::{AddNote, NoteWriter, RegisterProject, WriteContext},
     terminal::{self, TerminalInput, TerminalOutput},
     worker_ledger::{EnrollmentTicket, WorkerEnrollment},
@@ -80,19 +80,13 @@ pub fn routes() -> Router<Control> {
             "/v2/chats/{id}/turns/{turn}/permissions/{request}",
             post(decide_acp_permission),
         )
-        .route("/v2/playbooks", get(playbooks).post(save_playbook))
-        .route("/v2/playbooks/{id}/rename", post(rename_playbook))
-        .route("/v2/playbooks/{id}/remove", post(remove_playbook))
+        .route("/v2/playbooks", get(playbooks))
         .route("/v2/portfolio/ceo", get(ceo).post(bind_ceo))
         .route("/v2/portfolio/ceo/setup", post(setup_ceo))
         .route("/v2/portfolio/ceo/start", post(start_ceo))
         .route("/v2/portfolio/ceo/successor", post(succeed_ceo))
         .route("/v2/portfolio/proposals", get(portfolio_proposals))
         .route("/v2/portfolio/proposals/{id}", get(portfolio_proposal))
-        .route(
-            "/v2/portfolio/proposals/{id}/graph",
-            post(edit_portfolio_proposal),
-        )
         .route(
             "/v2/portfolio/proposals/{id}/approve",
             post(approve_portfolio_proposal),
@@ -651,82 +645,23 @@ async fn start_ceo(
 async fn dispatch_quotas(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"accounts": c.app.account_quota_status()?})))
 }
-async fn playbooks(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"playbooks": c.app.playbooks.list().await?})))
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavePlaybook {
-    name: String,
-    proposal_id: String,
-    revision: u32,
-}
-async fn save_playbook(
-    State(c): State<Control>,
-    Json(r): Json<SavePlaybook>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"playbook": c
-        .app
-        .playbooks
-        .save(r.name, r.proposal_id, r.revision)
-        .await?})))
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RenamePlaybook {
-    name: String,
-}
-async fn rename_playbook(
-    State(c): State<Control>,
-    Path(id): Path<String>,
-    Json(r): Json<RenamePlaybook>,
-) -> ApiResult<Json<Value>> {
+async fn playbooks() -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"playbook": c.app.playbooks.rename(id, r.name).await?}),
+        json!({"playbooks": goblins_core::playbooks::builtin_summaries()?}),
     ))
-}
-async fn remove_playbook(
-    State(c): State<Control>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    c.app.playbooks.remove(id.clone()).await?;
-    Ok(Json(json!({"removed": id})))
 }
 async fn portfolio_proposals(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(
         json!({"proposals": c.app.portfolio_queue.proposals().await?}),
     ))
 }
-fn proposal_with_its_graph(proposal: PlanProposal) -> Value {
-    json!({"graph": goblins_core::playbooks::graph_of(&proposal.spec), "proposal": proposal})
-}
 async fn portfolio_proposal(
     State(c): State<Control>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(proposal_with_its_graph(
-        c.app.portfolio_queue.proposal(id).await?,
-    )))
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EditProposal {
-    revision: u32,
-    graph: goblins_core::playbooks::Graph,
-}
-async fn edit_portfolio_proposal(
-    State(c): State<Control>,
-    Path(id): Path<String>,
-    Json(r): Json<EditProposal>,
-) -> ApiResult<Json<Value>> {
-    let queue = &c.app.portfolio_queue;
-    let edited = queue
-        .edited(id.clone(), r.revision, r.graph.clone())
-        .await?;
-    validate_task_templates(&c, &edited.spec).await?;
-    Ok(Json(proposal_with_its_graph(
-        queue.edit(id, r.revision, r.graph).await?,
-    )))
+    Ok(Json(
+        json!({"proposal": c.app.portfolio_queue.proposal(id).await?}),
+    ))
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]

@@ -5,7 +5,6 @@ use crate::{
     decided_by::{self, Client, Decision},
     harness::{ChatService, TurnRequest},
     overlap::{Admission, Assignment, AssignmentChoice, Claim, MAX_CLAIMS, parse_claims},
-    playbooks::Graph,
     projects::validate_id,
     state::{Result, Schema, StateError, StateStore, now_ms},
     tasks::{FIRST_STAGE, FOLLOW_UP_STAGE, TaskState, TaskStepKind},
@@ -45,7 +44,7 @@ const MAX_PLAN_NOTES: usize = 16;
 const MAX_NOTE_BYTES: usize = 2048;
 const MAX_QUOTE_BYTES: usize = 512;
 const STAGES_COMPONENT: &str = "stages";
-pub(crate) const CHANGED_SINCE_SHOWN: &str = "the plan changed since it was shown; read it again";
+const CHANGED_SINCE_SHOWN: &str = "the plan changed since it was shown; read it again";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -771,49 +770,6 @@ pub(crate) fn resolve_in(
     Ok(ProposalOutcome { proposal, plan })
 }
 
-fn edited_proposal(
-    db: &Connection,
-    id: &str,
-    shown_revision: u32,
-    graph: &Graph,
-) -> Result<PlanProposal> {
-    crate::away::require_readable(db)?;
-    if crate::away::read_switch(db)?.away_stretch().is_some() {
-        return Err(invalid("a plan cannot be edited while Away is on"));
-    }
-    let mut proposal =
-        load_proposal(db, id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
-    if proposal.revision == shown_revision && proposal.status == ProposalStatus::Revising {
-        return Err(StateError::Conflict(
-            "the plan is being revised; edit the revision the CEO proposes next".into(),
-        ));
-    }
-    if proposal.status != ProposalStatus::Pending || proposal.revision != shown_revision {
-        return Err(StateError::Conflict(CHANGED_SINCE_SHOWN.into()));
-    }
-    let spec =
-        crate::playbooks::edited(&proposal.spec, graph).map_err(|refused| invalid(&refused.0))?;
-    if spec != proposal.spec {
-        validate(&spec)?;
-        proposal.spec = spec;
-        proposal.revision += 1;
-    }
-    Ok(proposal)
-}
-
-fn proposed_before_the_owner_edited(db: &Connection, id: &str) -> Result<Option<PlanSpec>> {
-    let proposed: Option<String> = db
-        .query_row(
-            "SELECT proposed FROM portfolio_proposal_edits_v1 WHERE proposal_id=?1",
-            [id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(proposed
-        .map(|proposed| serde_json::from_str(&proposed))
-        .transpose()?)
-}
-
 fn outside_the_plan() -> StateError {
     invalid("a note names a part of the plan that is not in it")
 }
@@ -943,20 +899,7 @@ impl PortfolioQueue {
                     if proposal.chat_id != chat_id {
                         return Err(invalid("proposal ID already identifies another graph"));
                     }
-                    let repeats_what_the_owner_edited = proposed_before_the_owner_edited(&tx, &id)?
-                        .is_some_and(|proposed| proposed == spec);
-                    let spec = if repeats_what_the_owner_edited {
-                        proposal.spec.clone()
-                    } else {
-                        spec
-                    };
                     if proposal.status == ProposalStatus::Revising {
-                        if !repeats_what_the_owner_edited {
-                            tx.execute(
-                                "DELETE FROM portfolio_proposal_edits_v1 WHERE proposal_id=?1",
-                                [&id],
-                            )?;
-                        }
                         let stored = StoredProposal {
                             id,
                             chat_id,
@@ -1024,56 +967,6 @@ impl PortfolioQueue {
                     status: ProposalStatus::Pending,
                     decided_by: None,
                 })
-            })
-            .await
-    }
-
-    pub async fn edited(
-        &self,
-        id: String,
-        shown_revision: u32,
-        graph: Graph,
-    ) -> Result<PlanProposal> {
-        self.0
-            .call(move |db, _| edited_proposal(db, &id, shown_revision, &graph))
-            .await
-    }
-
-    pub async fn edit(
-        &self,
-        id: String,
-        shown_revision: u32,
-        graph: Graph,
-    ) -> Result<PlanProposal> {
-        self.0
-            .call(move |db, clock| {
-                let tx = db.transaction()?;
-                let stored =
-                    load_proposal(&tx, &id)?.ok_or_else(|| invalid("unknown portfolio proposal"))?;
-                let edited = edited_proposal(&tx, &id, shown_revision, &graph)?;
-                if edited.revision == stored.revision {
-                    return Ok(edited);
-                }
-                let body = serde_json::to_string(&StoredProposal {
-                    id: edited.id.clone(),
-                    chat_id: edited.chat_id.clone(),
-                    created_at_ms: edited.created_at_ms,
-                    spec: edited.spec.clone(),
-                    revision: edited.revision,
-                })?;
-                if body.len() > MAX_PROPOSAL_BYTES {
-                    return Err(invalid("the edited plan exceeds 64 KiB"));
-                }
-                tx.execute(
-                    "INSERT OR IGNORE INTO portfolio_proposal_edits_v1(proposal_id,proposed,edited_at_ms) VALUES(?1,?2,?3)",
-                    params![id, serde_json::to_string(&stored.spec)?, clock.now_ms()],
-                )?;
-                tx.execute(
-                    "UPDATE portfolio_proposals_v1 SET body=?2 WHERE id=?1",
-                    params![id, body],
-                )?;
-                tx.commit()?;
-                Ok(edited)
             })
             .await
     }
