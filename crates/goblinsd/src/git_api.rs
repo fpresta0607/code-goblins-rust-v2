@@ -1,6 +1,3 @@
-//! The Git tile's reads of GitHub. Every route only reads; refreshing is the
-//! desktop's alone because it spends the owner's GitHub rate limit.
-
 use crate::control::{ApiResult, Control};
 use axum::{
     Json, Router,

@@ -1,10 +1,7 @@
-//! Pull requests and issues of the owner's GitHub projects, read through gh.
-//! One search covers every project, at most once a minute with one read in
-//! flight; a failed read keeps the rows it had and says why in one line.
-
 use crate::{
     decision_model::{Gh, GhReader},
     projects::{ProjectService, git_read},
+    shows::visible,
     state::StateStore,
     tasks::shipped_quests,
 };
@@ -171,7 +168,6 @@ impl GitHubReads {
         }
     }
 
-    /// Tests read through a stand-in so gh is never run.
     pub fn read_through(&self, reader: Arc<dyn GhReader>) {
         *self
             .reader
@@ -179,13 +175,10 @@ impl GitHubReads {
             .expect("the gh reader lock is never poisoned") = reader;
     }
 
-    /// The cached listing, read again first when it is older than
-    /// `LIST_FRESH_MS` and no read started within the last minute.
     pub async fn listing(&self) -> Listing {
         self.read_listing(LIST_FRESH_MS).await
     }
 
-    /// Reads again unless a read started within the last minute.
     pub async fn refresh(&self) -> Listing {
         self.read_listing(FETCH_FLOOR_MS).await
     }
@@ -328,11 +321,16 @@ impl GitHubReads {
         let mut listing = Listing::default();
         for (alias, value) in data {
             let found: Search = serde_json::from_value(value)?;
-            for node in found.nodes.into_iter().flatten() {
+            let nodes = found
+                .nodes
+                .into_iter()
+                .flatten()
+                .filter(is_of_the_searched_type);
+            for node in nodes {
                 if alias.starts_with("pr") {
-                    if let Ok(node) = serde_json::from_value::<PullRequestNode>(node)
-                        && let Some(project_id) =
-                            project_of.get(&node.repository.name_with_owner.to_lowercase())
+                    let node: PullRequestNode = serde_json::from_value(node)?;
+                    if let Some(project_id) =
+                        project_of.get(&node.repository.name_with_owner.to_lowercase())
                     {
                         listing.pull_requests.push(pull_request_row(
                             node,
@@ -341,24 +339,24 @@ impl GitHubReads {
                             &shipped,
                         ));
                     }
-                } else if let Ok(node) = serde_json::from_value::<IssueNode>(node)
-                    && let Some(project_id) =
+                } else {
+                    let node: IssueNode = serde_json::from_value(node)?;
+                    if let Some(project_id) =
                         project_of.get(&node.repository.name_with_owner.to_lowercase())
-                {
-                    listing
-                        .issues
-                        .push(issue_row(node, project_id, &viewer.login));
+                    {
+                        listing
+                            .issues
+                            .push(issue_row(node, project_id, &viewer.login));
+                    }
                 }
             }
         }
         listing
             .pull_requests
             .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        listing.pull_requests.dedup_by(|a, b| a.url == b.url);
         listing
             .issues
             .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        listing.issues.dedup_by(|a, b| a.url == b.url);
         Ok(listing)
     }
 
@@ -430,7 +428,7 @@ impl GitHubReads {
             .flatten()
             .take(MAX_COMMENTS)
             .map(|comment| Comment {
-                author: comment.author.map(|author| author.login),
+                author: comment.author.map(|author| shown(&author.login, "ghost")),
                 body: bounded(&comment.body, MAX_COMMENT_CHARS),
                 created_at: comment.created_at,
                 url: comment.url,
@@ -448,6 +446,10 @@ impl GitHubReads {
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
         })
     }
+}
+
+fn is_of_the_searched_type(node: &serde_json::Value) -> bool {
+    node.as_object().is_none_or(|fields| !fields.is_empty())
 }
 
 fn listing_query(chunks: usize) -> String {
@@ -472,8 +474,6 @@ fn listing_query(chunks: usize) -> String {
     )
 }
 
-/// GitHub reads a search of at most 256 characters, so the repositories are
-/// split across as many aliased searches of the same read as they need.
 fn search_chunks(names: &[&str]) -> Vec<String> {
     let room = MAX_SEARCH_QUERY_CHARS - " is:issue sort:updated-desc".len();
     let mut chunks: Vec<String> = Vec::new();
@@ -490,7 +490,6 @@ fn search_chunks(names: &[&str]) -> Vec<String> {
     chunks
 }
 
-/// `owner/name` for a remote on github.com, in its HTTPS, SSH or scp form.
 pub fn github_repository(remote: &str) -> Option<String> {
     let path = if let Some(rest) = remote.strip_prefix("git@github.com:") {
         rest
@@ -545,6 +544,15 @@ fn bounded(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
 
+fn shown(text: &str, fallback: &str) -> String {
+    let line = bounded(visible(text).trim(), MAX_TITLE_CHARS);
+    if line.is_empty() {
+        fallback.to_owned()
+    } else {
+        line
+    }
+}
+
 fn quest_of_branch(branch: &str) -> Option<String> {
     let task = branch.strip_prefix(GOBLINS_BRANCH)?;
     crate::projects::validate_id(task).ok()?;
@@ -568,7 +576,7 @@ fn check_line(context: &CheckContext) -> Option<CheckLine> {
             conclusion,
             details_url,
         } => Some(CheckLine {
-            name: bounded(name, MAX_TITLE_CHARS),
+            name: shown(name, "check"),
             result: match (status.as_str(), conclusion.as_deref()) {
                 ("COMPLETED", Some("SUCCESS" | "NEUTRAL" | "SKIPPED")) => Checks::Passed,
                 ("COMPLETED", _) => Checks::Failed,
@@ -581,7 +589,7 @@ fn check_line(context: &CheckContext) -> Option<CheckLine> {
             state,
             target_url,
         } => Some(CheckLine {
-            name: bounded(context, MAX_TITLE_CHARS),
+            name: shown(context, "status"),
             result: rollup_checks(state)?,
             url: target_url.clone(),
         }),
@@ -603,7 +611,7 @@ fn pull_request_row(
     viewer: &str,
     shipped: &HashMap<String, String>,
 ) -> PullRequestRow {
-    let author = node.author.map(|author| author.login);
+    let author = node.author.map(|author| shown(&author.login, "ghost"));
     let quest = shipped
         .get(&node.url)
         .cloned()
@@ -627,12 +635,12 @@ fn pull_request_row(
         project_id: project_id.to_owned(),
         repository: node.repository.name_with_owner,
         number: node.number,
-        title: bounded(&node.title, MAX_TITLE_CHARS),
+        title: shown(&node.title, &format!("#{}", node.number)),
         state: item_state(&node.state),
         is_draft: node.is_draft,
         url: node.url,
         author,
-        head_branch: node.head_ref_name,
+        head_branch: shown(&node.head_ref_name, "branch"),
         updated_at: node.updated_at,
         additions: node.additions,
         deletions: node.deletions,
@@ -643,12 +651,12 @@ fn pull_request_row(
 }
 
 fn issue_row(node: IssueNode, project_id: &str, viewer: &str) -> IssueRow {
-    let author = node.author.map(|author| author.login);
+    let author = node.author.map(|author| shown(&author.login, "ghost"));
     IssueRow {
         project_id: project_id.to_owned(),
         repository: node.repository.name_with_owner,
         number: node.number,
-        title: bounded(&node.title, MAX_TITLE_CHARS),
+        title: shown(&node.title, &format!("#{}", node.number)),
         state: item_state(&node.state),
         url: node.url,
         whose: if !viewer.is_empty() && author.as_deref() == Some(viewer) {
@@ -665,7 +673,7 @@ fn issue_row(node: IssueNode, project_id: &str, viewer: &str) -> IssueRow {
                     .nodes
                     .into_iter()
                     .flatten()
-                    .map(|label| bounded(&label.name, MAX_TITLE_CHARS))
+                    .map(|label| shown(&label.name, "label"))
                     .take(MAX_LABELS)
                     .collect()
             })
@@ -908,10 +916,7 @@ mod tests {
             for (id, remote) in remotes {
                 let cwd = root.path().join(id);
                 std::fs::create_dir(&cwd).unwrap();
-                git(&cwd, &["init", "--quiet"]);
-                if let Some(remote) = remote {
-                    git(&cwd, &["remote", "add", "origin", remote]);
-                }
+                repository_with_origin(&cwd, *remote);
                 projects
                     .register(RegisterProject {
                         id: (*id).into(),
@@ -935,13 +940,20 @@ mod tests {
         }
     }
 
-    fn git(cwd: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
-            .current_dir(cwd)
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
+    fn repository_with_origin(cwd: &Path, remote: Option<&str>) {
+        let git = cwd.join(".git");
+        for folder in ["objects", "refs/heads", "refs/tags"] {
+            std::fs::create_dir_all(git.join(folder)).unwrap();
+        }
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let origin = remote.map_or(String::new(), |url| {
+            format!("[remote \"origin\"]\n\turl = {url}\n")
+        });
+        std::fs::write(
+            git.join("config"),
+            format!("[core]\n\trepositoryformatversion = 0\n\tbare = false\n{origin}"),
+        )
+        .unwrap();
     }
 
     fn pull_request(
@@ -1040,6 +1052,26 @@ mod tests {
         for (remote, expected) in cases {
             assert_eq!(github_repository(remote).as_deref(), expected, "{remote}");
         }
+    }
+
+    #[test]
+    fn a_line_from_github_is_shown_without_hidden_characters() {
+        let cases = [
+            ("Fix login", "Fix login"),
+            ("Fix\u{202e}nigol", "Fixnigol"),
+            ("Fix\u{200b} login\n", "Fix login"),
+            ("\u{200b}\u{2066}", "#7"),
+            ("", "#7"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(shown(text, "#7"), expected, "{text:?}");
+        }
+        assert_eq!(
+            shown(&"t".repeat(MAX_TITLE_CHARS + 1), "#7")
+                .chars()
+                .count(),
+            MAX_TITLE_CHARS
+        );
     }
 
     #[test]
@@ -1221,6 +1253,24 @@ mod tests {
 
         assert!(listing.pull_requests.is_empty());
         assert_eq!(listing.fetched_at_ms, None);
+        assert_eq!(listing.error.as_deref(), Some("GitHub could not be read"));
+    }
+
+    #[tokio::test]
+    async fn a_row_github_changed_the_shape_of_fails_the_read_instead_of_vanishing() {
+        let fixture = Fixture::new(&[("atlas", Some("https://github.com/acme/atlas"))]).await;
+        let mut changed = atlas_reply();
+        changed["data"]["pr0"]["nodes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("headRefName");
+        fixture
+            .reads
+            .read_through(FakeGh::answering(vec![Ok(changed)]));
+
+        let listing = fixture.reads.listing().await;
+
+        assert!(listing.pull_requests.is_empty());
         assert_eq!(listing.error.as_deref(), Some("GitHub could not be read"));
     }
 

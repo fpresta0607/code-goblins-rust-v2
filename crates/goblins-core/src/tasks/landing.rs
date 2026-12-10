@@ -265,7 +265,6 @@ pub struct TrainEntry {
     pub checks: TrainChecks,
 }
 
-/// The engine's own verification of an entry, from its gate receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrainChecks {
@@ -335,8 +334,6 @@ fn listed_entry(db: &Connection, entry: Entry) -> StateResult<TrainEntry> {
     })
 }
 
-/// Pull request addresses the engine shipped from a merge train entry, each
-/// with the quest it carried.
 pub(crate) fn shipped_quests(db: &Connection) -> StateResult<HashMap<String, String>> {
     let mut query = db.prepare(
         "SELECT json_extract(s.data,'$.url'),m.task_id FROM merge_train_v1 m
