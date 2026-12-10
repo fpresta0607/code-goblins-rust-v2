@@ -1,8 +1,3 @@
-//! The owner's tabs on a project's running local sites, drawn as frames in the
-//! Browser tile. A tab follows a goblin's landed edits by reloading itself,
-//! never within 30 seconds of the owner's own input and never on a page that
-//! keeps a socket to its own origin, which updates itself.
-
 use crate::{
     browser::{Cdp, Event, Lease},
     sites::{Site, SiteService, StarterKind, loopback_address},
@@ -32,7 +27,7 @@ pub const OWNER_QUIET_MS: i64 = 30_000;
 pub const KEPT_AFTER_LAST_VIEWER: Duration = Duration::from_secs(60);
 pub const ONLY_LOCAL_SITES: &str = "Only this project's running local sites open here";
 pub const TABS_FULL: &str = "Close a tab first; four are open";
-const FRAME_GAP: Duration = Duration::from_millis(1000 / 15);
+const EVERY_NTH_FRAME: u32 = 4;
 const RELOAD_CHECK_EVERY: Duration = Duration::from_secs(2);
 const FRAME_QUALITY: u8 = 70;
 const HEARD_NOTICES: usize = 64;
@@ -143,7 +138,6 @@ struct Tab {
     seen: Option<Seen>,
 }
 
-/// The edits mark and folder digest a tab last saw.
 type Seen = ((i64, i64), String);
 
 impl Tab {
@@ -200,7 +194,6 @@ impl Tabs {
     }
 }
 
-/// One project's tabs, shared by every Browser tile that shows the project.
 pub struct ProjectView {
     project_id: String,
     sites: Arc<SiteService>,
@@ -247,7 +240,6 @@ impl ProjectView {
         &self.project_id
     }
 
-    /// What a viewer that just arrived needs before any frame.
     pub async fn opening(&self) -> Vec<Notice> {
         let tabs = self.tabs.lock().await;
         let mut notices = vec![
@@ -283,8 +275,6 @@ impl ProjectView {
         }
     }
 
-    /// Opens a tab of the owner's, on a running site of this project when an
-    /// address is given; a refusal says why in one plain line.
     pub async fn new_tab(&self, address: Option<&str>) -> Result<(), String> {
         let site = match address {
             Some(address) => Some(self.local_site(address).await?),
@@ -368,7 +358,6 @@ impl ProjectView {
             .map_err(|error| format!("{error:#}"))
     }
 
-    /// Takes the shown tab to another address of this project's sites.
     pub async fn open(&self, address: &str) -> Result<(), String> {
         let site = self.local_site(address).await?;
         let Some(session) = self
@@ -426,7 +415,6 @@ impl ProjectView {
         Ok(())
     }
 
-    /// Shows a tab: its frames go to every viewer and the others stop.
     pub async fn show(&self, id: &str) -> Result<()> {
         let (before, after) = {
             let mut tabs = self.tabs.lock().await;
@@ -453,7 +441,7 @@ impl ProjectView {
         self.cdp
             .call(
                 "Page.startScreencast",
-                json!({"format": "jpeg", "quality": FRAME_QUALITY, "maxWidth": PAGE_WIDTH, "maxHeight": PAGE_HEIGHT}),
+                json!({"format": "jpeg", "quality": FRAME_QUALITY, "maxWidth": PAGE_WIDTH, "maxHeight": PAGE_HEIGHT, "everyNthFrame": EVERY_NTH_FRAME}),
                 Some(&after),
             )
             .await?;
@@ -585,7 +573,6 @@ impl ProjectView {
                 if is_shown && let Some(frame) = frame {
                     self.frames.send_replace(Some(Arc::new(frame)));
                 }
-                tokio::time::sleep(FRAME_GAP).await;
                 self.cdp
                     .call(
                         "Page.screencastFrameAck",
@@ -674,8 +661,6 @@ impl ProjectView {
         Ok(())
     }
 
-    /// Reloads each tab whose site's folder changed after a goblin's turn
-    /// there ended or a quest landed in the project.
     pub async fn follow_edits(&self) -> Result<()> {
         let _following = self.following.lock().await;
         let watched: Vec<(String, Site, Option<Seen>, bool)> = self
@@ -755,13 +740,15 @@ struct Kept {
     generation: u64,
 }
 
-type Views = Arc<tokio::sync::Mutex<BTreeMap<String, Kept>>>;
+#[derive(Default)]
+struct Views {
+    kept: tokio::sync::Mutex<BTreeMap<String, Kept>>,
+    returned: tokio::sync::Notify,
+}
 
-/// A viewer's hold on a project's tabs; the tabs stay a minute after the last
-/// viewer lets go, so a tile that reconnects finds them where they were.
 pub struct Viewing {
     view: Arc<ProjectView>,
-    views: Views,
+    views: Arc<Views>,
 }
 
 impl std::ops::Deref for Viewing {
@@ -781,8 +768,8 @@ impl Drop for Viewing {
         runtime.spawn(async move {
             let project_id = view.project_id.clone();
             let generation = {
-                let mut views = views.lock().await;
-                let Some(kept) = views
+                let mut kept = views.kept.lock().await;
+                let Some(kept) = kept
                     .get_mut(&project_id)
                     .filter(|kept| Arc::ptr_eq(&kept.view, &view))
                 else {
@@ -795,39 +782,39 @@ impl Drop for Viewing {
                 }
                 kept.generation
             };
-            tokio::time::sleep(KEPT_AFTER_LAST_VIEWER).await;
-            let mut views = views.lock().await;
-            if views
+            let _ = tokio::time::timeout(KEPT_AFTER_LAST_VIEWER, views.returned.notified()).await;
+            let mut kept = views.kept.lock().await;
+            if kept
                 .get(&project_id)
                 .is_some_and(|kept| kept.viewers == 0 && kept.generation == generation)
             {
-                views.remove(&project_id);
+                kept.remove(&project_id);
             }
         });
     }
 }
 
-/// The project views that are open, so every tile on a project shares its tabs.
 pub struct SiteTabs {
     sites: Arc<SiteService>,
-    views: Views,
+    views: Arc<Views>,
 }
 
 impl SiteTabs {
     pub fn new(sites: Arc<SiteService>) -> Self {
         Self {
             sites,
-            views: Views::default(),
+            views: Arc::default(),
         }
     }
 
     pub async fn view(&self, project_id: &str) -> Result<Viewing> {
-        let mut views = self.views.lock().await;
+        let mut views = self.views.kept.lock().await;
         if let Some(kept) = views.get_mut(project_id)
             && !kept.view.cdp.is_closed()
         {
             kept.viewers += 1;
             kept.generation += 1;
+            self.views.returned.notify_waiters();
             return Ok(Viewing {
                 view: kept.view.clone(),
                 views: self.views.clone(),
@@ -890,8 +877,9 @@ impl SiteTabs {
         let following = Arc::downgrade(&view);
         let follow = tokio::spawn(async move {
             let mut said = String::new();
+            let mut checks = tokio::time::interval(RELOAD_CHECK_EVERY);
             loop {
-                tokio::time::sleep(RELOAD_CHECK_EVERY).await;
+                checks.tick().await;
                 let Some(view) = following.upgrade() else {
                     break;
                 };

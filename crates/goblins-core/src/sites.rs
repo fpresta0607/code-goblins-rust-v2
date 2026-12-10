@@ -1,8 +1,3 @@
-//! The running local development sites of the owner's projects: listeners on
-//! loopback owned by a process under a live session whose folder is a project
-//! or one of its quests' worktrees. The kernel is the only source; a goblin's
-//! word, a project file or terminal output never names a site.
-
 pub mod kernel;
 
 use crate::{
@@ -93,7 +88,6 @@ pub struct SitePicture {
     pub taken_at_ms: i64,
 }
 
-/// What a running session contributes: its process and where it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root {
     pub pid: u32,
@@ -120,8 +114,6 @@ struct Known {
     checks: BTreeMap<String, Check>,
 }
 
-/// Pictures of first screens, kept in memory by digest: each is a 640 by 400
-/// JPEG of at most 192 KiB, and the oldest goes when a 49th arrives.
 #[derive(Default)]
 pub struct SitePictures {
     kept: Mutex<VecDeque<(String, Arc<Vec<u8>>)>>,
@@ -163,8 +155,6 @@ impl SitePictures {
     }
 }
 
-/// An address the engine may open for a picture or a preview: plain HTTP on a
-/// loopback address with a port, and nothing that names another host.
 pub fn loopback_address(address: &str) -> Result<url::Url> {
     let parsed = url::Url::parse(address).context("not an address")?;
     let is_loopback = match parsed.host() {
@@ -277,9 +267,6 @@ impl SiteService {
         self.pictures.get(sha256)
     }
 
-    /// The running sites, newest first, at most 24; the kernel is read again
-    /// when the last reading is five seconds old. Pictures that are missing or
-    /// ten minutes old are taken afterwards, one at a time.
     pub async fn list(self: &Arc<Self>, project_id: Option<&str>) -> Result<SiteList> {
         let (list, wanted) = {
             let mut known = self.known.lock().await;
@@ -326,7 +313,6 @@ impl SiteService {
         Ok(list)
     }
 
-    /// The project's running site that serves this address, if one does.
     pub async fn site_at(&self, project_id: &str, address: &str) -> Result<Option<Site>> {
         let mut known = self.known.lock().await;
         self.refresh(&mut known).await?;
@@ -418,8 +404,6 @@ impl SiteService {
         Ok(())
     }
 
-    /// Every running session in a project's folder or one of its quests'
-    /// worktrees, with who started it.
     pub async fn roots(&self) -> Result<Vec<Root>> {
         let mut roots = Vec::new();
         for record in self.sessions.list().await? {
@@ -483,7 +467,6 @@ impl SiteService {
         &self.pictures
     }
 
-    /// Waits until the pictures being taken now are kept.
     pub async fn pictures_settled(&self) {
         drop(self.capturing.lock().await);
     }
@@ -535,9 +518,6 @@ impl SiteService {
         }
     }
 
-    /// A picture of a running site's first screen, taken in a context of its
-    /// own that is thrown away after; any address that is not a running site's
-    /// on loopback is refused before the browser is asked.
     async fn capture(&self, address: &str) -> Result<Captured> {
         loopback_address(address)?;
         ensure!(
@@ -574,8 +554,6 @@ impl SiteService {
         }
     }
 
-    /// Changes a reload waits for in a site's folder: the last ended turn of a
-    /// conversation working there and the last quest that landed in its project.
     pub async fn edits_mark(&self, site: &Site) -> Result<(i64, i64)> {
         let folder = site.folder.to_string_lossy().into_owned();
         let project_id = site.project_id.clone();
@@ -600,8 +578,6 @@ impl SiteService {
             .await?)
     }
 
-    /// A digest of what is pending in the site's folder: its commit, the
-    /// changed paths, and each changed file's size and time.
     pub async fn folder_digest(&self, site: &Site) -> Result<String> {
         let repo = self.projects.repo(&site.folder).await?;
         let status = crate::projects::git_read(
@@ -641,10 +617,6 @@ impl SiteService {
     }
 }
 
-/// The goblins working on a site: those on its quest, or on the project's
-/// active quests when it runs in the project's own folder, and the goblins
-/// whose conversation works in its folder outside any quest; never the CEO.
-/// The one that started the site comes first.
 pub async fn goblins_of(store: &StateStore, root: &Root) -> Result<Vec<String>> {
     let project_id = root.project_id.clone();
     let quest_id = root.quest_id.clone();

@@ -1,7 +1,4 @@
 #![cfg(target_os = "linux")]
-//! Local sites found through the kernel under real processes, pictured and
-//! previewed by a stand-in Chromium that speaks the DevTools protocol on the
-//! same pipe a real one does.
 
 use goblins_core::{
     browser::Chromium,
@@ -107,8 +104,6 @@ impl Drop for Server {
     }
 }
 
-/// Serves `folder` on loopback from `count` real HTTP servers under one shell
-/// and gives back their ports once each one listens.
 fn serve(folder: &Path, count: usize) -> (Server, Vec<u16>) {
     let one = "python3 -u -m http.server 0 --bind 127.0.0.1 &";
     let script = format!("{} wait", one.repeat(count));
@@ -233,7 +228,6 @@ impl Fixture {
             .cwd
     }
 
-    /// A session in `folder` whose process is the server's shell.
     async fn session(&self, id: &str, folder: &Path, server: &Server) {
         self.sessions
             .start(SessionStartRequest {

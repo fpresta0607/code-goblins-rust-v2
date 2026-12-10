@@ -1,6 +1,4 @@
 #![cfg(target_os = "linux")]
-//! The Browser tile's routes: the running local sites, their pictures, and
-//! the ticketed socket that shows a project's tabs.
 
 use futures_util::StreamExt;
 use goblins_core::{

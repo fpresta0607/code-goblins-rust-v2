@@ -1,7 +1,3 @@
-//! One headless Chromium for the engine, spoken to over a DevTools pipe with
-//! no debugging port. It starts when a picture or a tile needs it and stops a
-//! minute after the last of them lets go.
-
 pub mod cdp;
 
 pub use cdp::{Cdp, Event};
@@ -20,8 +16,6 @@ use std::{
 };
 use tokio::net::unix::pipe;
 
-/// Names the Chromium headless shell the engine runs; without it the tile has
-/// no browser and the cards have no pictures.
 pub const CHROMIUM_VARIABLE: &str = "GOBLINS_CHROMIUM";
 pub const NOT_INSTALLED: &str =
     "no browser is set up for Goblins; set GOBLINS_CHROMIUM to a Chromium headless shell";
@@ -41,6 +35,7 @@ pub struct Chromium {
     executable: Option<PathBuf>,
     running: tokio::sync::Mutex<Option<Running>>,
     leases: Mutex<Leases>,
+    leased: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -73,7 +68,7 @@ impl Drop for Lease {
         };
         let chromium = self.chromium.clone();
         runtime.spawn(async move {
-            tokio::time::sleep(IDLE_STOP).await;
+            let _ = tokio::time::timeout(IDLE_STOP, chromium.leased.notified()).await;
             chromium.stop_if_idle(generation).await;
         });
     }
@@ -87,6 +82,7 @@ impl Chromium {
             executable,
             running: tokio::sync::Mutex::new(None),
             leases: Mutex::new(Leases::default()),
+            leased: tokio::sync::Notify::new(),
         })
     }
 
@@ -98,14 +94,13 @@ impl Chromium {
         self.executable.is_some()
     }
 
-    /// A connection to the running browser, started when none runs; the
-    /// browser stays up while any lease is held.
     pub async fn lease(self: &Arc<Self>) -> Result<(Arc<Cdp>, Lease)> {
         {
             let mut leases = self.leases.lock().unwrap_or_else(PoisonError::into_inner);
             leases.held += 1;
             leases.generation += 1;
         }
+        self.leased.notify_waiters();
         let lease = Lease {
             chromium: self.clone(),
         };
@@ -170,7 +165,6 @@ impl Chromium {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         let (read_end, write_end) = (child_in.as_raw_fd(), child_out.as_raw_fd());
-        // SAFETY: between fork and exec the hook only calls the async-signal-safe fcntl(), dup2() and close() on descriptors this process owns.
         unsafe {
             command.pre_exec(move || {
                 let read_copy = libc::fcntl(read_end, libc::F_DUPFD, 10);

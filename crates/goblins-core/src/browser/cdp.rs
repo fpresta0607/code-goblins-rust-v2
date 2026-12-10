@@ -26,8 +26,6 @@ pub struct Event {
 
 type Waiting = Mutex<BTreeMap<u64, oneshot::Sender<Result<Value>>>>;
 
-/// One DevTools protocol connection, framed by NUL bytes as on
-/// `--remote-debugging-pipe`; no debugging port is ever opened.
 pub struct Cdp {
     next: AtomicU64,
     waiting: Arc<Waiting>,
@@ -93,12 +91,21 @@ impl Cdp {
             return Err(error).context("the browser stopped reading");
         }
         let mut closed = self.closed.clone();
-        tokio::select! {
-            biased;
-            answer = answered => answer.map_err(|_| anyhow!("the browser closed its connection"))?,
-            _ = closed.wait_for(|closed| *closed) => bail!("the browser closed its connection"),
-            _ = tokio::time::sleep(CALL_LIMIT) => {
-                self.waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        let answer = tokio::time::timeout(CALL_LIMIT, async {
+            tokio::select! {
+                biased;
+                answer = answered => answer.map_err(|_| anyhow!("the browser closed its connection"))?,
+                _ = closed.wait_for(|closed| *closed) => bail!("the browser closed its connection"),
+            }
+        })
+        .await;
+        match answer {
+            Ok(answer) => answer,
+            Err(_) => {
+                self.waiting
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
                 bail!("the browser did not answer {method} in time")
             }
         }

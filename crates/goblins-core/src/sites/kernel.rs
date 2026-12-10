@@ -9,7 +9,6 @@ pub const MAX_PROCESSES: usize = 1024;
 pub const MAX_DESCRIPTORS: usize = 32_768;
 const LISTEN: &str = "0A";
 
-/// The kernel's own text about processes and sockets; tests replay recorded text.
 pub trait Kernel: Send + Sync {
     fn read(&self, path: &Path) -> io::Result<String>;
     fn entries(&self, path: &Path) -> io::Result<Vec<String>>;
@@ -50,7 +49,6 @@ pub enum OverCap {
     Descriptors,
 }
 
-/// Listening loopback and wildcard sockets of `/proc/net/tcp` or `tcp6`, by inode.
 pub fn listeners(text: &str, is_v6: bool) -> BTreeMap<u64, Listener> {
     text.lines()
         .skip(1)
@@ -126,10 +124,6 @@ fn sockets(kernel: &dyn Kernel, folder: &Path) -> impl Iterator<Item = Option<u6
         })
 }
 
-/// Which local listeners the processes under each root own. A process that
-/// vanished or hides its descriptors is passed over, a socket the engine holds
-/// itself never counts, and a scan over the caps reports which cap it met
-/// instead of a partial answer.
 pub fn scan(kernel: &dyn Kernel, roots: &[u32], engine: u32) -> Result<Vec<Owned>, OverCap> {
     let proc = Path::new("/proc");
     let mut listening = BTreeMap::new();
