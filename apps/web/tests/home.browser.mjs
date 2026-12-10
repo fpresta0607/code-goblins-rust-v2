@@ -236,6 +236,7 @@ const tasks = [];
 const operations = [];
 const deliveryRecords = { commit: [], ship: [], merge: [] };
 let head = "abc123def456";
+let ceoFixture = null;
 const chats = [],
   context = [
     {
@@ -532,6 +533,25 @@ await page.route(`${origin}/**`, async (route) => {
           created_at_ms: 0,
         },
       ];
+      if (ceoFixture?.chat_id === parts[3]) {
+        all.splice(0, all.length, {
+          seq: 1, turn_id: parts[5], kind: "message", data: {}, created_at_ms: 0,
+          text: [
+            "### Workshop journal",
+            "The release review is ready. Start with the change set, then run the remaining checks.",
+            "```goblin-ui\n" + JSON.stringify({
+              version: 1, kind: "metrics", title: "Production preflight",
+              items: [{ label: "Gates verified", value: "11 / 79", note: "68 open" }],
+            }) + "\n```",
+            "```goblin-ui\n" + JSON.stringify({
+              version: 1, kind: "choice", title: "Next action",
+              options: ["Inspect the changes", "Run the checks"],
+            }) + "\n```",
+            "```a2ui\n" + a2uiPreview.replace("A2UI verification details", "Release evidence")
+              .replace("Workshop quest", "Verify release").replace("Review the reported test evidence.", "Review the exact check results before approval.") + "\n```",
+          ].join("\n\n"),
+        });
+      }
       value = {
         events: all.filter(
           (event) => event.seq > Number(url.searchParams.get("after_seq")),
@@ -702,7 +722,7 @@ await page.route(`${origin}/**`, async (route) => {
         { name: "independent-review", stages: ["review"], sha256: "c".repeat(64), automatic: true },
         ...(parts[3] === "atlas" ? [{ name: "atlas-conventions", stages: ["implement"], sha256: "d".repeat(64), automatic: false }] : []),
       ] };
-    } else if (url.pathname === "/v2/portfolio/ceo") value = { ceo: null };
+    } else if (url.pathname === "/v2/portfolio/ceo") value = { ceo: ceoFixture };
     else if (url.pathname === "/v2/orchestration/diagnostics") value = { enabled: true, hits: 8, sqlite_reads: 2, redis_errors: 0, rejected_values: 0, busy_fallbacks: 0 };
     else if (url.pathname === "/v2/portfolio/plans") value = { plans: [] };
     else if (url.pathname === "/v2/portfolio/proposals") value = { proposals: [] };
@@ -811,11 +831,13 @@ const shot = async (name) => {
   }
 };
 const addTile = async (name, placement = "New tab") => {
-  if (placement === "New tab") {
+  if (page.viewportSize().width <= 760) {
     await page.getByRole("button", { name: "Add tile", exact: true }).click();
   } else {
     await page.getByRole("button", { name: "Workspace layout", exact: true }).click();
-    await page.getByRole("menuitem", { name: placement === "Split right" ? "New tile to the right" : "New tile below", exact: true }).click();
+    const label = placement === "Split right" ? "New tile to the right"
+      : placement === "Split below" ? "New tile below" : "Stack tile here";
+    await page.getByRole("menuitem", { name: label, exact: true }).click();
   }
   const picker = page.getByRole("region", { name: "Choose a workspace tile", exact: true });
   await picker.waitFor();
@@ -825,7 +847,21 @@ const addTile = async (name, placement = "New tab") => {
 try {
   await page.goto(origin);
   await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
+  await expect(page.locator(".flexlayout__tabset")).toHaveCount(3);
+  await expect(page.getByRole("tab", { name: "Files", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Browser", exact: true })).toHaveCount(0);
+  for (const rail of await page.locator(".flexlayout__tabset_tabbar_outer").all()) {
+    await expect(rail).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    assert.ok((await rail.boundingBox()).height < 34, "Tile title uses a compact rail");
+  }
   await shot("goblins-home-start.png");
+  await page.getByRole("button", { name: "Add tile", exact: true }).click();
+  await expect(page.locator(".flexlayout__tabset")).toHaveCount(4);
+  const blank = page.getByRole("tab", { name: "New tile", exact: true });
+  await expect(blank).toBeVisible();
+  await blank.focus();
+  await page.keyboard.press("Control+Delete");
+  await expect(page.locator(".flexlayout__tabset")).toHaveCount(3);
   // The V1-inspired candidate tour is a read-only, keyboard-operable dialog.
   const beforeTour = requests.filter(request => request.method === "POST").length;
   const tourButton = page.getByRole("button", {name: "What\u0027s New", exact: true});
@@ -940,7 +976,7 @@ try {
     1,
   );
   await page.getByText("A2UI verification details", { exact: true }).waitFor();
-  await page.locator(".goblin-a2ui").getByText("Agent artifact",{exact:true}).first().waitFor();
+  await page.getByRole("region", { name: "Agent artifact", exact: true }).first().waitFor();
   const quest = page.getByRole("region",{name:"Workshop quest",exact:true});
   const questTitle = quest.getByRole("heading", { name: "Workshop quest", exact: true });
   await questTitle.waitFor();
@@ -956,6 +992,7 @@ try {
   await widget.getByText("203", { exact: true }).waitFor();
   await widget.getByRole("button", { name: "Schema" }).click();
   await widget.locator("pre").waitFor();
+  await widget.getByRole("button", { name: "Schema" }).click();
   const choice = page.getByRole("region", { name: "Choose next step", exact: true });
   const beforeChoice = requests.filter(r => r.method === "POST").length;
   await choice.getByRole("button", {name:"Inspect the diff", exact:true}).click();
@@ -992,17 +1029,21 @@ try {
   assert.ok(
     frames.some((frame) => frame.type === "input" && frame.data.includes("p")),
   );
+  await page.locator(".chat-messages").evaluate(messages => { messages.scrollTop = 0; });
   await shot("goblins-home-desktop.png");
-  const selectedKey = page.locator(".flexlayout__tab_button--selected").first();
-  assert.ok(await selectedKey.isVisible());
-  const keyStyle = await selectedKey.evaluate(node => {
-    const css = getComputedStyle(node);
-    return {background:css.backgroundImage,shadow:css.boxShadow,border:css.borderTopLeftRadius};
+  const selectedTile = page.locator(".flexlayout__tab_button--selected").first();
+  await expect(selectedTile).toBeVisible();
+  await expect(selectedTile).toHaveCSS("background-image", "none");
+  await expect(selectedTile).toHaveCSS("box-shadow", "none");
+  await expect(page.locator(".message-author .goblin-pixel-art").first())
+    .toHaveCSS("background-image", /goblins-pixel-crew/);
+  const fullBleed = await page.locator(".dock-workspace").evaluate(tileArea => {
+    const canvas = tileArea.parentElement.getBoundingClientRect();
+    const tiles = tileArea.getBoundingClientRect();
+    return tiles.left === canvas.left && tiles.right === canvas.right;
   });
-  assert.ok(keyStyle.background.includes("linear-gradient"),"active dock uses a full raised surface");
-  assert.ok(!keyStyle.shadow.includes("0px 2px 0px rgb(120, 189, 146)"),"remove old top accent");
-  assert.equal(keyStyle.border,"7px");
-  await shot("goblins-home-arcade-keycaps.png");
+  assert.ok(fullBleed, "Tiles fill the workspace width");
+  await shot("goblins-home-tiled-workspace.png");
   if (output) {
     const measurements = await page.evaluate(() => {
       const rect = (selector) => {
@@ -1204,8 +1245,10 @@ try {
   await splitChatTab.click();
   await expect(newChat.getByLabel("Message", { exact: true })).toHaveValue("A separate conversation draft");
 
+  const dockedViews = await page.locator(".flexlayout__tab_button").count();
   await page.getByRole("button", { name: "Studio", exact: true }).click();
   await page.getByRole("button", { name: "Atlas", exact: true }).click();
+  await expect(page.locator(".flexlayout__tab_button")).toHaveCount(dockedViews);
   assert.equal(
     await page
       .getByRole("region", { name: "New chat", exact: true })
@@ -1213,14 +1256,9 @@ try {
       .inputValue(),
     "A separate conversation draft",
   );
-  const viewCount = await page.locator(".flexlayout__tab_button").count();
-  assert.ok(viewCount >= 6);
   await page.reload();
   await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
-  assert.equal(
-    await page.locator(".flexlayout__tab_button").count(),
-    viewCount,
-  );
+  await expect(page.locator(".flexlayout__tab_button")).toHaveCount(dockedViews);
   assert.equal(requests.filter((r) => r.path.endsWith("/kill")).length, 0);
 
   await addTile("Context");
@@ -1358,7 +1396,7 @@ try {
     .locator("option")
     .allTextContents();
   const conversationIndex = paneOptions.findIndex((label) =>
-    label.startsWith("Chat · Review"),
+    label.trim().startsWith("Review the workspace"),
   );
   await page
     .getByLabel("Focused workspace pane")
@@ -1497,7 +1535,52 @@ try {
   assert.equal(await launcher.getByRole("button",{name:"Files",exact:true}).count(),0);
   await launcher.getByLabel("Search workspace tools").fill("");
   await shot("goblins-home-launcher.png");
+  // A new workspace opens the already assigned CEO. Opening it sends no turn.
+  const ceoChat = chats.find(chat => chat.cwd === projects[0].cwd && chat.turns.length);
+  assert.ok(ceoChat);
+  ceoFixture = { chat_id: ceoChat.id, project_id: projects[0].id };
+  ceoChat.title = "Workshop journal";
+  ceoChat.turns[0].text = "What needs my attention before we ship?";
+  tasks.length = 0;
+  const beforeCeo = requests.filter(request => request.method === "POST").length;
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.evaluate(() => {
+    localStorage.removeItem("goblins.workspace.layout.v2.atlas");
+    localStorage.setItem("goblins.workspace.project.v2", "atlas");
+  });
+  await page.reload();
+  await expect(page.getByRole("tab", { name: "CEO", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".flexlayout__tabset")).toHaveCount(1);
+  const ceoAuthor = page.locator('.message-author[data-role="ceo"]').first();
+  await expect(ceoAuthor.getByText("CEO", { exact: true })).toBeVisible();
+  await expect(ceoAuthor.locator(".goblin-pixel-art")).toHaveCSS("background-position-x", "33.3333%");
+  await expect(ceoAuthor.getByText("CEO", { exact: true })).toHaveCSS("font-family", /Pixelify Sans/);
+  await page.getByRole("heading", { name: "Workshop journal", exact: true }).waitFor();
+  assert.equal(requests.filter(request => request.method === "POST").length, beforeCeo);
+  await page.locator(".chat-messages").evaluate(messages => { messages.scrollTop = 0; });
+  await shot("goblins-ceo-home.png");
+  await addTile("Board", "Split right");
+  await addTile("Terminal", "Split below");
+  await page.getByLabel("Terminal session", { exact: true }).selectOption("api-cleanup");
+  await page.getByText("Live terminal", { exact: true }).waitFor();
+  await expect(page.locator(".flexlayout__tabset")).toHaveCount(3);
+  const ceoDivider = await page.locator(".flexlayout__splitter_horz").first().boundingBox();
+  assert.ok(ceoDivider);
+  const dividerX = ceoDivider.x + ceoDivider.width / 2;
+  const dividerY = ceoDivider.y + ceoDivider.height / 2;
+  await page.mouse.move(dividerX, dividerY);
+  await page.mouse.down();
+  await page.mouse.move(dividerX + 140, dividerY, { steps: 8 });
+  await page.mouse.up();
+  await page.locator(".chat-messages").evaluate(messages => { messages.scrollTop = 0; });
+  await shot("goblins-ceo-workshop.png");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel("Focused workspace pane").selectOption({ label: "CEO" });
+  await expect(page.locator(".mobile-pane > .pane")).toHaveCount(1);
+  await shot("goblins-ceo-phone.png");
+
   // First-run help remains accessible before any project exists, at phone width.
+  ceoFixture = null;
   projects.length = 0;
   await page.reload();
   await page.getByRole("heading", { name: "Open a project", exact: true }).waitFor();

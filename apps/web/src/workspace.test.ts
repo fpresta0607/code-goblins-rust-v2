@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Actions, Model } from "flexlayout-react";
+import { Actions, Model, TabNode } from "flexlayout-react";
 import { assistantText } from "./chat-text.ts";
 import {
   defaultLayout,
@@ -39,6 +39,20 @@ test("independent views have distinct identities and project layouts remain sepa
     readLayout(serializeLayout(Model.fromJson(layout).toJson()), "one"),
     null,
   );
+});
+
+test("a fresh project separates its three tiles and a bound CEO fills the workspace", () => {
+  const views: { kind?: string; parent?: string }[] = [];
+  Model.fromJson(defaultLayout("one")).visitNodes(node => {
+    if (node instanceof TabNode) {
+      views.push({ kind: node.getComponent(), parent: node.getParent()?.getId() });
+    }
+  });
+  assert.deepEqual(views.map(view => view.kind), ["chat", "board", "terminal"]);
+  assert.equal(new Set(views.map(view => view.parent)).size, 3);
+  const ceo = defaultLayout("one", "ceo-conversation");
+  assert.equal(ceo.layout.children?.length, 1);
+  assert.equal(Model.fromJson(ceo).getActiveTabset()?.getSelectedNode()?.getConfig().reference_id, "ceo-conversation");
 });
 
 test("layout preferences cannot restore foreign views or popout authentication surfaces", () => {

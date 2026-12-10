@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useState, type PointerEvent } from "react";
 import { message, useWorkspace } from "../workspace-state";
 import Markdown from "react-markdown";
+import { Icon } from "../Icon";
 import { annotationTargets, visualParts, type AnnotationTarget, type Widget } from "../visual-schema";
 
 function Chart({ widget }: { widget: Extract<Widget, { kind: "bar" | "line" }> }) {
@@ -80,14 +81,17 @@ function VisualCard({ widget, raw, onChoice, readOnly = false, projectId, onPoin
   const [showSource, setShowSource] = useState(false);
   const [checked, setChecked] = useState<Record<number,boolean>>({});
   const kind = widget.kind;
-  return <section className="goblin-widget" aria-label={widget.title}>
-    <header className="widget-header"><span className="widget-kind">{kind === "diagram" ? "Map" : kind === "drawing" ? "Sketch" : kind === "choice" ? "Decision" : kind}</span><strong>{widget.title}</strong><button type="button" aria-expanded={showSource} onClick={()=>setShowSource(v=>!v)}>Schema</button></header>
+  return <section className="goblin-widget" data-kind={kind} aria-label={widget.title}>
+    <header className="widget-header">
+      <div><span className="widget-kind">{kind === "diagram" ? "Map" : kind === "drawing" ? "Sketch" : kind === "choice" ? "Decision" : kind}</span><strong>{widget.title}</strong></div>
+      <button type="button" className="icon-button" aria-label="Schema" title="Schema" aria-expanded={showSource} onClick={() => setShowSource(value => !value)}><Icon name="terminal" /></button>
+    </header>
     {kind === "metrics" && <dl className="widget-metrics">{widget.items.map((item,i)=><div key={i}><dt>{item.label}</dt><dd>{item.value}</dd>{item.note&&<small>{item.note}</small>}</div>)}</dl>}
     {(kind === "bar" || kind === "line") && <Chart widget={widget} />}
     {kind === "diagram" && <Diagram widget={widget} />}
     {kind === "drawing" && <svg viewBox="0 0 100 100" role="img" aria-label={widget.title} className="widget-drawing">{widget.strokes.map((s,i)=><polyline key={i} points={s.points.map(p=>p.x+","+p.y).join(" ")} className={"widget-stroke "+s.tone} fill="none" strokeWidth=".9" strokeLinecap="round" strokeLinejoin="round" />)}</svg>}
     {kind === "checklist" && <div className="widget-checklist">{widget.items.map((item,i)=><label className="check" key={i}><input type="checkbox" disabled={readOnly} checked={checked[i]??item.done} onChange={e=>setChecked(v=>({...v,[i]:e.target.checked}))}/><span>{item.label}</span></label>)}<small className="muted">Local review marks only. They do not update job status.</small></div>}
-    {kind === "choice" && <div className="widget-choices">{widget.options.map((option,i)=><button type="button" key={i} disabled={readOnly || !onChoice} onClick={()=>onChoice?.(option)}>{option}</button>)}<small className="muted">{readOnly ? "Use the decision controls on this card to answer." : "Choose to prepare a reply. Nothing is sent until you submit."}</small></div>}
+    {kind === "choice" && <div className="widget-choices">{widget.options.map((option,i)=><button type="button" key={i} disabled={readOnly || !onChoice} onClick={()=>onChoice?.(option)}>{option}</button>)}<small className="muted">{readOnly ? "Use the decision controls on this card to answer." : "Adds a reply draft."}</small></div>}
     {kind === "table" && <div className="widget-table"><table><thead><tr>{widget.columns.map((column,i)=><th key={i} scope="col">{column}</th>)}</tr></thead><tbody>{widget.rows.map((row,i)=><tr key={i}>{row.map((cell,j)=><td key={j}>{cell}</td>)}</tr>)}</tbody></table></div>}
     {kind === "diff" && <div className="widget-diff"><p className="muted small">{widget.path} · supplied excerpt</p><pre>{widget.lines.map((line,i)=><code key={i} className={"diff-"+line.tone}><span aria-hidden="true">{line.tone === "add" ? "+" : line.tone === "remove" ? "-" : " "}</span>{" "}{line.text}{"\n"}</code>)}</pre></div>}
     {kind === "image" && <ImageEvidence widget={widget} projectId={projectId} onPoint={onPoint} />}

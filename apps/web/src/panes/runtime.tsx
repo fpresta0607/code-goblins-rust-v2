@@ -103,12 +103,6 @@ export function TerminalPane({ view, project, bind }: PaneProps) {
             void launch();
           }}
         >
-          <div className="terminal-launch-heading">
-            <Icon name="terminal" />
-            <span>
-              Run in <strong>{project.name}</strong>
-            </span>
-          </div>
           <div className="compact-row">
             <label>
               Program
@@ -567,16 +561,16 @@ export function BoardPane({ view, project, bind }: PaneProps) {
                     onClick={() => open("terminal", session.id)}
                   >
                     <strong>{session.id}</strong>
-                    <Status value={session.launch_state} />
+                    {!["queued", "running", "finished"].includes(session.launch_state) && <Status value={session.launch_state} />}
                     {session.queue_reasons.map((reason) => (
                       <p key={reason.code}>{reason.message}</p>
                     ))}
                     {session.unresolved_operations?.length ? (
                       <p className="attention">Action needs inspection</p>
                     ) : null}
-                    <span className="muted small">
+                    {session.launch_state === "finished" && <span className="muted small">
                       Verification: {session.verification.replaceAll("_", " ")}
-                    </span>
+                    </span>}
                   </button>
                 ))}
             </section>

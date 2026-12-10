@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { GoblinMark, GoblinPortrait } from "./GoblinArt";
+import { GoblinPortrait } from "./GoblinArt";
 import { Icon } from "./Icon";
 import { providerLabel, ROLE_LABEL, sessionActivity, type CrewRole } from "./session-identity";
 import type { Chat } from "./workspace-api";
@@ -11,8 +11,6 @@ export function readAppearance(): Appearance {
   catch { return "arcade"; }
 }
 
-/** Original artwork is the fallback, including the neutral mascot. No
- * identity or result is inferred from provider, generated prose or motion. */
 export function PixelGoblin({ role = "neutral", activity }: { role?: CrewRole; activity?: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
@@ -34,7 +32,7 @@ export function PixelGoblin({ role = "neutral", activity }: { role?: CrewRole; a
     visible && (activity === "Queued" || activity === "Messages queued") ? "waiting" :
     visible && activity === "Needs inspection" ? "attention" : undefined;
   return <span ref={ref} className={"pixel-goblin role-" + role} aria-hidden="true">
-    {role === "neutral" ? <GoblinMark /> : <GoblinPortrait role={role} motion={motion} />}
+    <GoblinPortrait role={role} motion={motion} isPixelArt />
   </span>;
 }
 

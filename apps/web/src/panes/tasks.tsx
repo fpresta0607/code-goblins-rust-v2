@@ -623,8 +623,7 @@ export function TaskBoard({ view, project }: PaneProps) {
       ))}
       {!local.length && !state.show && !tasks.loading && !tasks.error && (
         <p className="muted empty-note">
-          Create a task to plan, build, verify, and review a change in its own
-          worktree.
+          No tasks yet.
         </p>
       )}
     </section>

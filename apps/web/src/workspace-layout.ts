@@ -91,6 +91,7 @@ export function defaultLayout(project: string, ceoChatId?: string): IJsonModel {
       tabEnableRename: true,
       tabEnableClose: true,
       tabSetEnableMaximize: true,
+      tabSetEnableSingleTabStretch: true,
       tabSetMinWidth: 230,
       tabSetMinHeight: 180,
       tabSetEnableDeleteWhenEmpty: true,
@@ -103,29 +104,25 @@ export function defaultLayout(project: string, ceoChatId?: string): IJsonModel {
         {
           type: "tabset",
           id: "conversations",
-          weight: ceoChatId ? 100 : 44,
+          weight: ceoChatId ? 100 : 56,
           active: true,
           children: [first],
         },
         ...(ceoChatId ? [] : [{
           type: "row" as const,
           id: "tools",
-          weight: 56,
+          weight: 44,
           children: [
             {
               type: "tabset" as const,
               id: "workbench",
-              weight: 68,
-              children: [
-                newView("board", project),
-                newView("files", project),
-                newView("browser", project),
-              ],
+              weight: 60,
+              children: [newView("board", project)],
             },
             {
               type: "tabset" as const,
               id: "console",
-              weight: 32,
+              weight: 40,
               children: [newView("terminal", project)],
             },
           ],

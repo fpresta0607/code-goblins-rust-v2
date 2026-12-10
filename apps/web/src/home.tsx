@@ -59,7 +59,7 @@ import { WhatsNewDialog } from "./panes/whats-new";
 import { SettingsPanel, CEO_STARTUP_KEY, restoreCeoPreference } from "./panes/settings";
 import { Empty, ErrorText, IconButton, type PaneProps } from "./panes/shared";
 
-type Placement = "tab" | "right" | "below" | "context";
+type Placement = "tab" | "tile" | "right" | "below" | "context";
 interface WorkspaceCommands {
   open: (kind: PaneKind, reference?: string, placement?: Placement) => void;
   reset: () => void;
@@ -136,6 +136,7 @@ function HomeShell({
     projects,
     chats,
     ceoBinding,
+    isCeoFresh,
     taskRecords,
     crewFresh,
     resources,
@@ -202,15 +203,14 @@ function HomeShell({
   useEffect(() => {
     if (!connected || !project || startupChecked.current) return;
     if (!restoreCeo) { startupChecked.current = true; return; }
-    const controller = new AbortController();
-    void api.ceo(controller.signal).then(binding => {
-      if (controller.signal.aborted || startupChecked.current) return;
-      startupChecked.current = true;
-      if (binding && projects.some(item => item.id === binding.project_id))
-        navigation.current?.(binding.project_id, "chat", binding.chat_id);
-    }).catch(() => { /* Never infer a missing CEO from a failed request. */ });
-    return () => controller.abort();
-  }, [api, connected, project?.id, projects, restoreCeo, navigation]);
+    if (!isCeoFresh) return;
+    if (ceoBinding) {
+      const home = projects.find(item => item.id === ceoBinding.project_id);
+      if (!home || !chats.some(chat => chat.id === ceoBinding.chat_id && chat.cwd === home.cwd)) return;
+      navigation.current?.(home.id, "chat", ceoBinding.chat_id);
+    }
+    startupChecked.current = true;
+  }, [ceoBinding, chats, connected, isCeoFresh, navigation, project, projects, restoreCeo]);
   useEffect(() => {
     if (!projectId && projects[0]) {
       setProjectId(projects[0].id);
@@ -241,7 +241,6 @@ function HomeShell({
         <div className="brand">
           <GoblinMark />
           <strong>Goblins</strong>
-          <span>V2</span>
           <IconButton
             icon="close"
             title="Close project navigation"
@@ -258,7 +257,6 @@ function HomeShell({
         >
           <Icon name="edit" />
           New chat
-          <Icon name="plus" />
         </button>
         <button className="sidebar-new-chat" disabled={!project} onClick={() => {
           startupChecked.current = true;
@@ -268,7 +266,7 @@ function HomeShell({
               navigation.current?.(binding.project_id, "chat", binding.chat_id);
             else open("ceo");
           }).catch(() => open("ceo"));
-        }}><PixelGoblin role="ceo" /> CEO</button>
+        }}><PixelGoblin role="ceo" /> {isCeoFresh && !ceoBinding ? "Set up CEO" : "CEO"}</button>
         <button className="sidebar-new-chat" disabled={!project} onClick={() => { open("crew"); setMobileSidebar(false); }}><Icon name="stacked" /> Live crew</button>
         <button
           className="sidebar-new-chat sidebar-command-center"
@@ -406,8 +404,6 @@ function HomeShell({
             }
           />
           <div className="workspace-breadcrumb">
-            <span>Home</span>
-            <span className="breadcrumb-separator">/</span>
             <strong title={project?.cwd}>{project?.name || "Workspace"}</strong>
           </div>
           <span className="toolbar-spacer" />
@@ -419,16 +415,16 @@ function HomeShell({
             {connected ? "Connected" : "Disconnected"}
           </div>
           <button
-            className="add-tile"
+            className="add-tile icon-button"
             aria-label="Add tile"
+            title="Add tile"
             onClick={() => {
               setLayoutMenu(false);
-              commands.current?.open("picker", undefined, "tab");
+              commands.current?.open("picker", undefined, phone ? "tab" : "tile");
             }}
             disabled={!project || viewCount >= MAX_VIEWS}
           >
             <Icon name="plus" />
-            <span>Add tile</span>
           </button>
           <div className="header-menu-anchor layout-menu-anchor">
             <IconButton
@@ -448,6 +444,10 @@ function HomeShell({
                   onClick={() => setLayoutMenu(false)}
                 />
                 <div className="layout-menu" role="menu">
+                  <button role="menuitem" disabled={viewCount >= MAX_VIEWS} onClick={() => {
+                    commands.current?.open("picker", undefined, "tab");
+                    setLayoutMenu(false);
+                  }}>Stack tile here</button>
                   {!phone && (["right", "below"] as const).map((placement) => (
                     <button key={placement} role="menuitem" disabled={viewCount >= MAX_VIEWS}
                       onClick={() => {
@@ -702,8 +702,8 @@ function DockWorkspace({
   phone: boolean;
   onViewCount: (count: number) => void;
 }) {
-  const { notify, chats, ceoBinding, taskRecords, crewFresh, connected } = useWorkspace();
-  const firstCeo = restoreCeoPreference() && crewFresh && ceoBinding?.project_id === project.id && chats.some(chat => chat.id === ceoBinding.chat_id && chat.cwd === project.cwd) ? ceoBinding.chat_id : undefined;
+  const { notify, chats, ceoBinding, isCeoFresh, taskRecords, crewFresh, connected } = useWorkspace();
+  const firstCeo = restoreCeoPreference() && isCeoFresh && ceoBinding?.project_id === project.id && chats.some(chat => chat.id === ceoBinding.chat_id && chat.cwd === project.cwd) ? ceoBinding.chat_id : undefined;
   const [model, setModel] = useState(() =>
     Model.fromJson(
       readLayout(getStored(layoutKey(project.id)), project.id) ||
@@ -753,6 +753,9 @@ function DockWorkspace({
           return;
         }
         const view = newView(kind, project.id, reference);
+        if (kind === "chat" && reference && reference === ceoBinding?.chat_id && ceoBinding.project_id === project.id) {
+          view.name = "CEO";
+        }
         const names = new Set(tabs(model).map((node) => node.getName()));
         let suffix = 2;
         while (names.has(view.name || ""))
@@ -763,22 +766,20 @@ function DockWorkspace({
               ? node.getConfig().kind === "chat"
               : node.getConfig().kind !== "chat")?.getParent()
           : undefined;
-        const target = contextual?.getId()
-          || model.getActiveTabset()?.getId() || model.getRootRow()?.getId();
+        const activeTabset = model.getActiveTabset();
+        const target = contextual?.getId() || activeTabset?.getId() || model.getRootRow()?.getId();
         if (!target || !view.id) return;
-        perform(
-          Actions.addTab(
-            view,
-            target,
-            placement === "right" || (placement === "context" && kind !== "chat" && !contextual && !phone)
-              ? DockLocation.RIGHT
-              : placement === "below"
-                ? DockLocation.BOTTOM
-                : DockLocation.CENTER,
-            -1,
-            true,
-          ),
-        );
+        const size = activeTabset?.getRect();
+        let location = DockLocation.CENTER;
+        if (placement === "right" || (placement === "context" && kind !== "chat" && !contextual && !phone)) {
+          location = DockLocation.RIGHT;
+        } else if (placement === "below") {
+          location = DockLocation.BOTTOM;
+        } else if (placement === "tile" && size) {
+          if (size.width >= 520) location = DockLocation.RIGHT;
+          else if (size.height >= 420) location = DockLocation.BOTTOM;
+        }
+        perform(Actions.addTab(view, target, location, -1, true));
         setFocused(view.id);
       },
       split: (placement) => {
@@ -811,7 +812,7 @@ function DockWorkspace({
     return () => {
       if (commands.current === service) commands.current = null;
     };
-  }, [commands, model, notify, perform, phone, project.id]);
+  }, [ceoBinding, commands, model, notify, perform, phone, project.id]);
   const views = tabs(model);
   const active = views.find((node) => node.getId() === focused) || views[0];
   const factory = (node: TabNode) => (
@@ -835,12 +836,10 @@ function DockWorkspace({
             >
               {views.map((node) => (
                 <option key={node.getId()} value={node.getId()}>
-                  {PANE_META[(node.getConfig() as ViewConfig).kind].title} ·{" "}
                   {node.getName()}
                 </option>
               ))}
             </select>
-            <span className="muted small">{views.length} views</span>
             {active && (
               <IconButton
                 icon="close"
@@ -869,6 +868,7 @@ function DockWorkspace({
           onRenderTab={(node, values) => {
             const view = node.getConfig() as ViewConfig;
             const chat = view.kind === "chat" ? chats.find(item => item.id === view.reference_id && item.cwd === project.cwd) : undefined;
+            if (node.getParent()?.getChildren().length === 1) return;
             values.leading = chat ? <PixelGoblin role={roleForChat(chat.id,ceoBinding,taskRecords)} activity={sessionActivity(chat,connected && crewFresh)} /> : <Icon name={PANE_META[view.kind].icon} />;
           }}
           onTabSetPlaceHolder={() => (

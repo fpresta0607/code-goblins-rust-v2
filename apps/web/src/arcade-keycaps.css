@@ -1,5 +1,4 @@
-/* Arcade keycaps & quest panels. A selected tab is a raised physical
- * shape, not a glowing line. FlexLayout still owns selection and docking. */
+/* Arcade controls and quest panels. */
 :root {
   --arcade-key: #243b3b;
   --arcade-key-edge: #405852;
@@ -8,49 +7,7 @@
   --arcade-press: 120ms cubic-bezier(.2,.8,.2,1);
   --arcade-quest: linear-gradient(145deg,#263542,#18292e 56%,#151f24);
 }
-.flexlayout__tabset_tabbar_outer {
-  padding: 4px 2px 3px;
-  background: #101a21;
-}
-.flexlayout__tab_button {
-  box-sizing: border-box;
-  margin: 0 2px;
-  border: 1px solid transparent !important;
-  border-radius: 7px 7px 5px 5px !important;
-  background: transparent !important;
-  color: #a9c0c9;
-  font-size: 12px;
-  font-weight: 700;
-  box-shadow: none !important;
-  transition: background var(--arcade-press), color var(--arcade-press), box-shadow var(--arcade-press);
-}
-.flexlayout__tab_button:hover {
-  background: #23353e !important;
-  color: #edf7fb;
-}
-.flexlayout__tab_button--selected {
-  background: linear-gradient(160deg,#34565a,#22383c) !important;
-  color: #f0fbf6 !important;
-  border-color: #83bcb0 !important;
-  box-shadow: inset 1px 1px 0 #b4ead146, inset 0 -3px 0 #10221d !important;
-}
-.flexlayout__tab_button--selected .pixel-goblin {
-  background: #192b29;
-  box-shadow: 0 0 0 1px #b0e9cf35;
-}
-.flexlayout__tab_button--selected .flexlayout__tab_button_content {
-  font-weight: 800;
-}
-.flexlayout__tab_button_trailing {
-  border-radius: 4px;
-}
-.flexlayout__tab_button_trailing:hover { background: #ffffff18; }
-.flexlayout__tab_toolbar_button:hover { background: #243943; color: var(--arcade-sky); }
-.flexlayout__tab_button:focus-visible {
-  outline: 2px solid var(--arcade-gold);
-  outline-offset: -2px;
-}
-.arcade-keycap, .sidebar-command-center,
+.arcade-keycap,
 .decision-actions > button, .workshop-quest-actions > button {
   border-radius: 8px;
   min-height: 40px;
@@ -60,20 +17,6 @@
   box-shadow: inset 1px 1px 0 #ffffff13, 0 3px 0 var(--arcade-key-shade);
   transition: transform var(--arcade-press), background var(--arcade-press), box-shadow var(--arcade-press);
 }
-.sidebar-command-center {
-  color: #211c10;
-  font-family: "Pixelify Sans", Nunito, sans-serif;
-  font-size: 15px;
-  font-weight: 600;
-  background: #f1d38d;
-  border-color: #f5e6ba;
-  box-shadow: inset 2px 2px 0 #fff0c2, inset -2px -2px 0 #ad8b49, 0 3px 0 #72592c;
-}
-.sidebar-command-center:hover:not(:disabled) {
-  background: #ffe2a1;
-  color: #211c10;
-  border-color: #fff3c4;
-}
 .decision-actions > .primary, .workshop-quest-actions > .primary {
   background: #a6e9c7;
   color: #143329;
@@ -81,7 +24,7 @@
   box-shadow: inset 2px 2px 0 #d4fae4, inset -2px -2px 0 #64ad88, 0 3px 0 #214b38;
   font-weight: 800;
 }
-.arcade-keycap:active:not(:disabled), .sidebar-command-center:active:not(:disabled),
+.arcade-keycap:active:not(:disabled),
 .decision-actions > button:active:not(:disabled), .workshop-quest-actions > button:active:not(:disabled),
 .arcade-launcher .tile-choice:active:not(:disabled) {
   transform: translateY(2px);
@@ -132,23 +75,18 @@
 .arcade-launcher .tile-choice[data-tone="lavender"] { border-color:#64557f; }
 .arcade-launcher .tile-choice[data-tone="gold"] { border-color:#796746; }
 :root[data-appearance="minimal"] .arcade-launcher { background-image:none; }
-:root[data-appearance="minimal"] .sidebar-command-center {
-  font-family:inherit; background:var(--surface); color:var(--text); border:1px solid var(--line); box-shadow:none;
-}
 :root[data-appearance="minimal"] .decision-card { background:var(--surface); box-shadow:none; }
 :root[data-appearance="minimal"] .arcade-launcher .tile-choice,
 :root[data-appearance="minimal"] .decision-actions > button,
 :root[data-appearance="minimal"] .workshop-quest-actions > button { box-shadow:none; }
-:root[data-appearance="minimal"] .flexlayout__tab_button--selected { background:#25363c !important; box-shadow:none !important; }
 @media (prefers-reduced-motion:reduce) {
-  .flexlayout__tab_button,.arcade-keycap,.sidebar-command-center,.decision-actions > button,.workshop-quest-actions > button,.arcade-launcher .tile-choice {
+  .arcade-keycap,.decision-actions > button,.workshop-quest-actions > button,.arcade-launcher .tile-choice {
     transition:none !important;
     transform:none !important;
   }
 }
 @media (forced-colors:active) {
-  .flexlayout__tab_button--selected { border:2px solid Highlight !important; color:CanvasText !important; }
-  .sidebar-command-center,.decision-card,.decision-actions > button { color:ButtonText; background:ButtonFace; box-shadow:none; border:1px solid ButtonText; }
+  .decision-card,.decision-actions > button { color:ButtonText; background:ButtonFace; box-shadow:none; border:1px solid ButtonText; }
 }
 
 .speech-controls { display:flex; align-items:center; gap:4px; flex-wrap:wrap; min-width:0; }
@@ -309,13 +247,6 @@
 :root[data-appearance="arcade"] .decision-card-heading h3 { text-shadow:2px 2px 0 #101a20; }
 :root[data-appearance="arcade"] .decision-card-heading { border-bottom:2px solid #a58b5644; }
 :root[data-appearance="arcade"] .decision-actions > button,.workshop-quest-actions > button,.arcade-keycap { border-radius:3px; }
-.arcade-artifact-heading { display:flex; gap:7px; align-items:center; padding-bottom:7px; margin-bottom:9px; border-bottom:1px solid var(--line); font-size:12px; color:var(--muted); }
-.arcade-artifact-heading > .icon { width:15px; height:15px; }
-:root[data-appearance="arcade"] .goblin-a2ui {
-  border-radius:2px; border-color:#546879; border-left:3px solid var(--arcade-lavender);
-  background:#182732; box-shadow:inset 0 -3px 0 #0d161f;
-}
-:root[data-appearance="arcade"] .arcade-artifact-heading { font:600 15px/1.3 "Pixelify Sans",Nunito,sans-serif; color:var(--arcade-lavender); }
 :root[data-appearance="arcade"] .goblin-a2ui :is(button,input,select,textarea):focus-visible { outline:2px solid var(--arcade-gold); outline-offset:2px; }
 @media(prefers-reduced-motion:reduce) {
   :root[data-appearance="arcade"] .crew-session-row { transition:none !important; transform:none !important; }

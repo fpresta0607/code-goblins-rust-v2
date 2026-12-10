@@ -61,9 +61,28 @@ Before changing UI, read this file, root DESIGN.md and AGENTS.md, inspect curren
 
 A UI change is not complete until the relevant checks and independent review are recorded. Design-system completion is part of E03/E10/C01/C02 and the desktop/mobile acceptance gates, not a substitute for them.
 
+## Workspace and type direction
+
+The assigned CEO is the main Home conversation and opens first on a fresh workspace.
+Open the controller's existing binding without sending a turn.
+Keep saved project arrangements and add tools around the conversation.
+At phone widths, display one focused tile.
+
+Use Pixelify Sans for the wordmark, character names, short quest labels and large journal metrics.
+Use Nunito for conversation text, instructions and controls.
+Use JetBrains Mono for code, terminal output and raw schema.
+Keep the game character in the dialogue and quest details, with quiet pane rails, a single composer frame, and open journal sections separated by spacing and short marks.
+
+The pane arrangement draws from [Claude Code desktop](https://code.claude.com/docs/en/desktop#arrange-your-workspace).
+The emphasis on color and typography draws from the [Gemini app design announcement](https://blog.google/innovation-and-ai/technology/ai/google-io-2026-all-our-announcements/).
+The visual target is the rendered Goblins browser fixture, using the project's own art and fonts.
+
 ## Tactile arcade details
 
-Do not use a narrow glowing top rule to identify the selected tab. Use the shared keycap treatment in `apps/web/src/arcade-keycaps.css`: a raised rounded silhouette, restrained two-tone bevel and readable selected text; a distinct focus ring remains for keyboard navigation. Character marks remain first. Keep the actual FlexLayout drag, close and selection behavior. Command Center uses a golden action key with the original pixel heading face; quest cards combine a quiet midnight-blue surface with warm accent headings and stepped button depth. Affirmative controls and cancellation retain their existing labels, disabled state and authority. Pointer feedback is a short press/release (120 ms), not looping shimmer. Minimal mode removes ornamental art and depth; reduced-motion and forced-colors have explicit fallbacks.
+Tiles share the workspace canvas and use a short transparent title rail with readable selection and a distinct keyboard focus ring.
+Show a row of view names when several views intentionally share a tile.
+Keep FlexLayout drag, close, resize, and selection behavior.
+Reserve the warm gold finish and cut corners for quest headings and decision controls. Affirmative controls and cancellation retain their existing labels, disabled state and authority. Pointer feedback is a short press/release (120 ms), not looping shimmer. Minimal mode removes ornamental art and depth; reduced-motion and forced-colors have explicit fallbacks.
 
 V1 references: `frontend/src/styles.css` pixel-button, command-center-heading, question-card and choice styling. The original game dialogue's physical button edges inform the V2 keys, with existing licensed workshop art as a local backdrop. Context7 Motion React documentation confirms LazyMotion is useful for genuine layout transitions; ordinary tab and button changes are CSS-only here to avoid another runtime. The selected tab is never evidence of execution. No external artwork or image request is loaded at runtime.
 
@@ -71,7 +90,7 @@ V1 references: `frontend/src/styles.css` pixel-button, command-center-heading, q
 
 The product is an arcade orchestration workshop, not a conventional dashboard with a pixel mascot. Treat the component itself as a craft surface: stepped or softly rounded silhouettes, small 2D depth through highlights and shadows, actual button travel, readable inactive/selected/focus states, and thoughtful compact banners. Preserve V1's Command Center composition, golden decision controls, and the illustrated release-card navigation from [V1 What's New](https://github.com/fpresta0607/code-goblins/tree/feat/3456-whats-new-window) (source: frontend/src/whats-new-dialog.tsx and whats-new.css). The V2 journal is manually opened from navigation, is explicitly a development-candidate tour, and does not advertise a release, sign or install an update. Replace/extend its candidate cards with versioned verified release content only after packaging qualification; never use V1 screenshots as V2 proof.
 
-Interaction matrix: tabs = raised keycaps with actual selected and focus state; send/stop/route buttons = brief press/release with real disabled affordances; crew rows = small hover lift only on hover-capable input; queued = still pixels and a waiting label; running = finite pixel pips and actual reported state; stale = static label and no running animation; What's New = short directional transition, keyboard and touch controls, accessible focus return. Never animate text into unreadability or remount streamed history to simulate streaming. Reduced-motion, Minimal appearance and forced-colors are first-class acceptance checks. Keep effects limited to small elements, opacity/transform, 120–180 ms ordinary transitions, finite loading cycles and no continuous ornamental effects. Respect existing interaction contracts and avoid changing execution because an animation completes.
+Interaction matrix: tiles = compact titles with actual selected and focus states; send/stop/route buttons = brief press/release with real disabled affordances; crew rows = small hover lift only on hover-capable input; queued = still pixels and a waiting label; running = finite pixel pips and actual reported state; stale = static label and no running animation; What's New = short directional transition, keyboard and touch controls, accessible focus return. Never animate text into unreadability or remount streamed history to simulate streaming. Reduced-motion, Minimal appearance and forced-colors are first-class acceptance checks. Keep effects limited to small elements, opacity/transform, 120–180 ms ordinary transitions, finite loading cycles and no continuous ornamental effects. Respect existing interaction contracts and avoid changing execution because an animation completes.
 
 Candidate references reviewed: [Magic UI Border Beam](https://magicui.design/docs/components/border-beam) for bounded attention effects, [Motion layout animation](https://motion.dev/docs/react-layout-animations) and [LazyMotion](https://motion.dev/docs/react-lazy-motion) for interruptible layout transitions if proven necessary, [GSAP matchMedia](https://gsap.com/docs/v3/GSAP/gsap.matchMedia%28%29/) for complex optional timelines respecting reduced motion, and [Kenney Pixel Adventure UI](https://kenney.nl/assets/ui-pack-pixel-adventure) (CC0 game controls, reference only). Game UI Database was inaccessible in this research session. Context7 React documentation on controlled textareas and useLayoutEffect informed the transcript caret fix. Do not install GSAP, Motion and Magic UI simultaneously; this implementation uses existing React, CSS, FlexLayout and original local artwork, adds no dependency or network-loaded asset. Before adopting any external code, check exact license, version, accessibility and bundle impact. The owner also requires a detailed audit of every shared component, including dialogs, menus, tabs, text inputs, loading/streaming, selection, review/evidence and empty/error states. This change covers a subset, not all E03/E10/E11 or the 79 production gates.
 
