@@ -22,6 +22,7 @@ pub const MAX_ARGUMENT_BYTES: usize = 1024;
 pub const MAX_FOLDER_BYTES: usize = 1024;
 pub const MAX_TEXT_BYTES: usize = 240;
 pub const MAX_NOTE_BYTES: usize = 500;
+const UNCHECKED_NOTICE: &str = "Files this command reads are not checked";
 const MAX_WAITING_PER_CHAT: i64 = 8;
 const MAX_UNSETTLED: i64 = 32;
 pub(super) const SHOWN_AFTER_IT_ENDS_MS: i64 = 15 * 60 * 1000;
@@ -165,6 +166,7 @@ pub struct RunCard {
     pub needs_typing: bool,
     pub why: String,
     pub changes: String,
+    pub notice: &'static str,
     pub asked_by: Asker,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limits: Option<LimitsView>,
@@ -222,6 +224,7 @@ impl Row {
             needs_typing: self.request.needs_typing,
             why: self.request.why,
             changes: self.request.changes,
+            notice: UNCHECKED_NOTICE,
             asked_by: self.asker,
             limits: (!self.request.needs_typing).then(|| limits.into()),
             state: self.state,

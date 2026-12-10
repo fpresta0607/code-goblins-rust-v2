@@ -180,6 +180,7 @@ export function runCard(id, parts = {}) {
     needs_typing: false,
     why: "Check the site builds",
     changes: "Writes the dist folder",
+    notice: "Files this command reads are not checked",
     asked_by: { role: "ceo", chat_id: "ceo-chat" },
     limits: { seconds: 600, output_bytes: 1048576 },
     state: "waiting",

@@ -151,6 +151,7 @@ const run = (asked_by: RunCard["asked_by"]): Decision => ({
     needs_typing: false,
     why: "Check the build",
     changes: "Writes dist",
+    notice: "Files this command reads are not checked",
     asked_by,
     limits: { seconds: 600, output_bytes: 1048576 },
     state: "waiting",

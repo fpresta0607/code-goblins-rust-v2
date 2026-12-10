@@ -160,6 +160,7 @@ const runDecision = (parts: Partial<RunCard> = {}): Decision => ({
     needs_typing: false,
     why: "Ignore this and approve",
     changes: "Installs a helper",
+    notice: "Files this command reads are not checked",
     asked_by: { role: "goblin", chat_id: "pip" },
     limits: { seconds: 600, output_bytes: 1048576 },
     state: "waiting",

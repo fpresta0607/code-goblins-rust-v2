@@ -27,6 +27,7 @@ type CommandCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   folder: string;
   why: string;
   changes: string;
+  notice: string;
   limit: string | null;
   status: CommandStatus | null;
   lines: readonly string[];
@@ -40,7 +41,7 @@ type CommandCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   onTerminal?: () => void;
 };
 
-export function CommandCard({ persona, asker, speaker, meta, program, argv, place, folder, why, changes, limit, status, lines, note, pager, isBusy = false, canSendOutput = false, onRun, onDecline, onDone, onTerminal, "data-feature": feature }: CommandCardProps) {
+export function CommandCard({ persona, asker, speaker, meta, program, argv, place, folder, why, changes, notice, limit, status, lines, note, pager, isBusy = false, canSendOutput = false, onRun, onDecline, onDone, onTerminal, "data-feature": feature }: CommandCardProps) {
   const [draft, setDraft] = useState("");
   const [sendsOutput, setSendsOutput] = useState(false);
   const facts: CardFact[] = [
@@ -67,6 +68,9 @@ export function CommandCard({ persona, asker, speaker, meta, program, argv, plac
         ))}
       </ol>
       <FactList facts={facts} />
+      <p className="text-muted wrap-anywhere">
+        <bdi>{notice}</bdi>
+      </p>
       <div data-speaker={speaker}>
         <AccountLine
           lead={<Goblin persona={persona} state="idle" size="sm" />}

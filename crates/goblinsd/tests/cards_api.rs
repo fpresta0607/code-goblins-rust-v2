@@ -318,6 +318,7 @@ async fn a_goblin_asks_and_the_owner_runs_that_exact_request_once() {
         json!({"role":"goblin","chat_id":"goblin-chat"})
     );
     assert_eq!(card["project_id"], "project");
+    assert_eq!(card["notice"], "Files this command reads are not checked");
     assert_eq!(
         card["limits"],
         json!({"seconds":600,"output_bytes":1048576})

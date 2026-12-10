@@ -65,6 +65,7 @@ const runCardSchema = z
     needs_typing: z.boolean(),
     why: shown(MAX_TEXT_BYTES),
     changes: shown(MAX_TEXT_BYTES),
+    notice: shown(MAX_TEXT_BYTES),
     asked_by: askerSchema,
     limits: z.object({ seconds: limit, output_bytes: limit }).strict().optional(),
     state: z.enum(RUN_STATES),

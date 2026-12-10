@@ -14,6 +14,7 @@ const CARD: RunCard = {
   needs_typing: true,
   why: "Open a pull request",
   changes: "Signs GitHub in",
+  notice: "Files this command reads are not checked",
   asked_by: { role: "goblin", chat_id: "pip" },
   state: "running",
   session_id: "run-session",

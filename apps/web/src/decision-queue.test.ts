@@ -66,6 +66,7 @@ const runCard = (id: string, parts: Partial<RunCard> = {}): RunCard => ({
   needs_typing: false,
   why: "Check the tests",
   changes: "Nothing",
+  notice: "Files this command reads are not checked",
   asked_by: { role: "ceo", chat_id: "ceo" },
   limits: { seconds: 600, output_bytes: 1048576 },
   state: "waiting",

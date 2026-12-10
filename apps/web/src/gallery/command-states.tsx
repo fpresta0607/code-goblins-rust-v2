@@ -12,6 +12,7 @@ const BUILD = {
   folder: "/projects/atlas",
   why: "Check the site builds before the landing",
   changes: "Writes the dist folder",
+  notice: "Files this command reads are not checked",
   limit: "Stops at 10 min or 1 MB of output",
 };
 
@@ -25,6 +26,7 @@ const SIGN_IN = {
   folder: "/projects/atlas",
   why: "The quest opens a pull request",
   changes: "Signs GitHub in for you",
+  notice: "Files this command reads are not checked",
   limit: null,
 };
 

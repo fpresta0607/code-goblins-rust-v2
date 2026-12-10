@@ -138,6 +138,7 @@ try {
   await expect(words).toContainText("Writes the dist folder");
   await expect(card).toContainText("/projects/atlas");
   await expect(card).toContainText("/usr/bin/npm");
+  await expect(card).toContainText("Files this command reads are not checked");
   await expect(card).toContainText("Stops at 10 min or 1 MB of output");
   await expect(card.getByText("1 of 2")).toBeVisible();
   await review("run-card-waiting", card);

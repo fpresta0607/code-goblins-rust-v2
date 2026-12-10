@@ -36,6 +36,7 @@ export function RunDecisionCard({ decision, pager }: RunDecisionCardProps) {
       folder={card.folder}
       why={card.why}
       changes={card.changes}
+      notice={card.notice}
       limit={limitText(card)}
       status={runStatus(card)}
       lines={card.lines}
@@ -44,7 +45,7 @@ export function RunDecisionCard({ decision, pager }: RunDecisionCardProps) {
       isBusy={isBusy}
       canSendOutput={!card.needs_typing}
       onRun={card.state === "waiting" ? (sendsOutput) => void run(sendsOutput) : undefined}
-      onDecline={card.state === "waiting" ? (note) => void decisions.declineRun(decision.id, card, note) : undefined}
+      onDecline={card.state === "waiting" || card.state === "starting" ? (note) => void decisions.declineRun(decision.id, card, note) : undefined}
       onDone={isOver ? () => void decisions.putRunAway(decision.id, card) : undefined}
       onTerminal={sessionId && (card.state === "running" || card.state === "starting" || isOver) ? () => openTerminal(sessionId) : undefined}
     />
