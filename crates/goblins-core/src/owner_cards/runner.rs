@@ -69,8 +69,25 @@ pub struct OwnerCards {
     pressing: Arc<tokio::sync::Mutex<()>>,
 }
 
-fn spawn(row: &Row, environment: &BTreeMap<String, String>) -> std::io::Result<Child> {
-    crate::agents::async_agent_process(&row.request.program)
+/// Leads a command's process group and ends the whole group when the engine is
+/// gone, which closes the pipe it reads.
+fn group_holder() -> std::io::Result<Child> {
+    crate::agents::async_agent_process("/bin/sh")
+        .args(["-c", "read -r _; kill -s KILL 0"])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+}
+
+fn spawn(row: &Row, environment: &BTreeMap<String, String>) -> std::io::Result<(Child, Child)> {
+    let holder = group_holder()?;
+    let group = holder.id().and_then(|pid| i32::try_from(pid).ok());
+    let group = group.ok_or_else(|| std::io::Error::other("the process group has no id"))?;
+    let child = crate::agents::async_agent_process(&row.request.program)
         .env_clear()
         .envs(environment)
         .arg0(program_name(&row.request.program))
@@ -79,9 +96,10 @@ fn spawn(row: &Row, environment: &BTreeMap<String, String>) -> std::io::Result<C
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
+        .process_group(group)
         .kill_on_drop(true)
-        .spawn()
+        .spawn()?;
+    Ok((child, holder))
 }
 
 fn program_name(program: &Path) -> String {
@@ -422,8 +440,8 @@ impl OwnerCards {
                     .map_err(|error| cleaned(&error.to_string()).unwrap_or_default()))
             })
             .await?;
-        let child = match started {
-            Ok(child) => child,
+        let (child, holder) = match started {
+            Ok(started) => started,
             Err(reason) => {
                 return self
                     .end(&id, RunEnd::NotStarted { reason }, Vec::new())
@@ -435,6 +453,7 @@ impl OwnerCards {
         }
         let watch = tokio::spawn(watch(
             child,
+            holder,
             id.clone(),
             self.limits,
             self.live.clone(),
@@ -665,21 +684,28 @@ fn end_group(group: Option<i32>) {
     }
 }
 
-fn group_of(child: &Child) -> Option<i32> {
-    child.id().and_then(|pid| i32::try_from(pid).ok())
+fn group_of(holder: &Child) -> Option<i32> {
+    holder.id().and_then(|pid| i32::try_from(pid).ok())
 }
 
-async fn stop(child: &mut Child) {
-    end_group(group_of(child));
+async fn stop(child: &mut Child, group: Option<i32>) {
+    end_group(group);
     let _ = child.start_kill();
     let _ = child.wait().await;
 }
 
-async fn watch(mut child: Child, id: String, limits: RunLimits, live: Live, store: StateStore) {
+async fn watch(
+    mut child: Child,
+    mut holder: Child,
+    id: String,
+    limits: RunLimits,
+    live: Live,
+    store: StateStore,
+) {
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let budget = AtomicU64::new(0);
-    let group = group_of(&child);
+    let group = group_of(&holder);
     let outcome = tokio::time::timeout(limits.time, async {
         let output = async {
             tokio::try_join!(
@@ -712,24 +738,25 @@ async fn watch(mut child: Child, id: String, limits: RunLimits, live: Live, stor
             None => RunEnd::Signalled,
         },
         Ok(Err(Stop::Output)) => {
-            stop(&mut child).await;
+            stop(&mut child, group).await;
             RunEnd::OutputLimit {
                 bytes: limits.output_bytes,
             }
         }
         Ok(Err(Stop::Lost)) => {
-            stop(&mut child).await;
+            stop(&mut child, group).await;
             RunEnd::Uncertain {
                 reason: "the engine lost the command's output".into(),
             }
         }
         Err(_) => {
-            stop(&mut child).await;
+            stop(&mut child, group).await;
             RunEnd::TimeLimit {
                 seconds: limits.time.as_secs(),
             }
         }
     };
+    let _ = holder.wait().await;
     let lines = live
         .lock()
         .ok()

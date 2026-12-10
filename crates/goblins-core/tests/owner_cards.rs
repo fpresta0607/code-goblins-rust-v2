@@ -496,6 +496,53 @@ async fn a_clean_exit_ends_everything_the_command_left_behind() {
 }
 
 #[tokio::test]
+async fn a_command_does_not_outlive_the_engine() {
+    const NAME: &str = "a_command_does_not_outlive_the_engine";
+    if let Some(alive) = std::env::var_os("GOBLINS_ENGINE_ALIVE").map(PathBuf::from) {
+        let f = Fixture::new().await;
+        let cards = f.cards(limits(600, 4096)).await;
+        let script = format!("exec 3>'{}'; echo ready >&3; sleep 60", text(&alive));
+        let (id, digest) = f.ask(&cards, "check", &script).await;
+        cards.press(&id, &digest, "window-a", false).await.unwrap();
+        std::future::pending::<()>().await;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let alive = root.path().join("alive");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&alive)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut engine = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME])
+        .env("GOBLINS_ENGINE_ALIVE", &alive)
+        .env("TMPDIR", root.path())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let (said, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut command = std::io::BufReader::new(fs::File::open(alive).unwrap());
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut command, &mut line).unwrap();
+        said.send(line).unwrap();
+        let mut rest = String::new();
+        command.read_to_string(&mut rest).unwrap();
+        said.send(rest).unwrap();
+    });
+    let started = heard.recv_timeout(Duration::from_secs(30));
+
+    engine.kill().unwrap();
+    engine.wait().unwrap();
+    let ended = heard.recv_timeout(Duration::from_secs(10));
+
+    assert_eq!(started.as_deref(), Ok("ready\n"));
+    assert_eq!(ended.as_deref(), Ok(""), "the command outlived the engine");
+}
+
+#[tokio::test]
 async fn a_press_whose_caller_goes_away_still_runs_to_its_end() {
     let f = Fixture::new().await;
     let cards = f.cards(limits(60, 4096)).await;
