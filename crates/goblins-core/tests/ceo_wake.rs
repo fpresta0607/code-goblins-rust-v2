@@ -527,6 +527,61 @@ const HELD_BY_A_QUESTION: &str = "waiting for an answer to the question its gobl
 const SLOT_TAKEN: &str = "portfolio active-task limit reached";
 
 #[tokio::test]
+async fn a_question_hold_ends_with_the_stage_that_asked_and_with_a_cancel() {
+    let next_stage = "json_insert(stored,'$.record.steps[#]',json_object('kind','verify'))";
+    let cancelling = "json_set(stored,'$.record.state','cancelling')";
+
+    for what_happens_to_the_asking_task in [next_stage, cancelling] {
+        let f = Fixture::started().await;
+        f.register("alpha", "Alpha").await;
+        f.register("beta", "Beta").await;
+        f.tick().await;
+        let node = |id: &str, project: &str, priority: i32| NodeSpec {
+            id: id.into(),
+            priority,
+            depends_on: Vec::new(),
+            task: json!({"project_id":project,"title":id,"instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}),
+            follows: None,
+            assignment: None,
+        };
+        f.proposals
+            .submit(PlanSpec {
+                nodes: vec![node("asks", "alpha", 100), node("eligible", "beta", 50)],
+                ..plan()
+            })
+            .await
+            .unwrap();
+        let asks = f.advance().await.unwrap();
+        f.task_in("alpha", &asks.task_id, "implementing");
+        let goblin = BridgeScope {
+            chat_id: format!("worker-{}", asks.task_id),
+            project_id: format!("worktree-{}", asks.task_id),
+            ..f.ceo_scope()
+        };
+        f.tool(
+            &goblin,
+            "goblins_ask_owner",
+            json!({"id":"schema","prompt":"Which schema?","choices":["Keep","Replace"]}),
+        )
+        .await;
+
+        f.sql()
+            .execute(
+                &format!("UPDATE autonomous_tasks_v1 SET stored={what_happens_to_the_asking_task} WHERE id=?1"),
+                [&asks.task_id],
+            )
+            .unwrap();
+
+        assert!(
+            f.advance().await.is_none(),
+            "{what_happens_to_the_asking_task}"
+        );
+        assert_eq!(f.node("asks").await.reason, None);
+        assert_eq!(f.node("eligible").await.reason.as_deref(), Some(SLOT_TAKEN));
+    }
+}
+
+#[tokio::test]
 async fn a_goblins_open_question_frees_the_one_builder_slot_until_it_is_answered_once() {
     let f = Fixture::started().await;
     f.register("alpha", "Alpha").await;

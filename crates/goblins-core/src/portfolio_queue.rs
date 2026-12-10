@@ -537,7 +537,10 @@ fn held_by_questions(db: &Connection) -> Result<BTreeSet<String>> {
         .prepare(
             "SELECT DISTINCT w.task_id FROM owner_questions q INDEXED BY owner_questions_open_v1
              JOIN ceo_wake_worker_questions_v1 w ON w.project_id=q.project_id AND w.question_id=q.id
-             WHERE q.answer IS NULL",
+             JOIN autonomous_tasks_v1 t ON t.id=w.task_id
+             WHERE q.answer IS NULL
+               AND w.stage_count=json_array_length(t.stored,'$.record.steps')
+               AND json_extract(t.stored,'$.record.state')<>'cancelling'",
         )?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)

@@ -56,6 +56,7 @@ pub(crate) const SCHEMA: Schema = Schema {
         "CREATE TABLE IF NOT EXISTS ceo_wake_notes_v1(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             seq INTEGER NOT NULL);",
+        "ALTER TABLE ceo_wake_worker_questions_v1 ADD COLUMN stage_count INTEGER;",
     ],
 };
 
@@ -369,7 +370,8 @@ pub(crate) fn track_worker_question(
     question_id: &str,
 ) -> StateResult<()> {
     db.execute(
-        "INSERT OR IGNORE INTO ceo_wake_worker_questions_v1(task_id,project_id,question_id) VALUES(?1,?2,?3)",
+        "INSERT OR IGNORE INTO ceo_wake_worker_questions_v1(task_id,project_id,question_id,stage_count)
+         VALUES(?1,?2,?3,(SELECT json_array_length(stored,'$.record.steps') FROM autonomous_tasks_v1 WHERE id=?1))",
         params![task_id, project_id, question_id],
     )?;
     Ok(())
