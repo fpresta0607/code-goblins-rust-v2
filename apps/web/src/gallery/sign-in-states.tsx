@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
-import { SetupAgentsCard, type SetupAgent } from "../ui/cards/setup-agents-card";
+import type { SetupAgent } from "../ui/cards/setup-agents-card";
 import { SignInStep, type SignInStepView } from "../ui/cards/sign-in-step";
 import { ready } from "../ui/loadable";
 import { AgentsFixture } from "./agents-fixture";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
+import { SetupAgentsFixture } from "./setup-agents-fixture";
 import { AGENT_SIGNING_IN, AGENTS, SIGN_IN_LINK, SIGN_IN_METHODS } from "./settings-fixtures";
 
 const CLAUDE: SetupAgent = { id: "claude", name: "Claude Code", harness: "claude", status: "signed-in" };
@@ -24,13 +25,11 @@ function SignInState({ name, children }: { name: string; children: ReactNode }) 
 
 function SetupSignIn({ status, step, isBusy, failure }: { status: SetupAgent["status"]; step?: SignInStepView; isBusy?: boolean; failure?: string }) {
   return (
-    <SetupAgentsCard
-      agents={ready([CLAUDE, codex(status)])}
+    <SetupAgentsFixture
+      agents={ready({ shown: [CLAUDE, codex(status)], more: [] })}
       steps={step ? { codex: <SignInStep agentName="Codex" step={step} isBusy={isBusy} /> } : {}}
       isBusy={isBusy}
       failure={failure}
-      onAct={noop}
-      onContinue={noop}
     />
   );
 }

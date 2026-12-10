@@ -64,6 +64,14 @@ Most originate from Simple Icons 16.32.0 (CC0 1.0). The OpenRouter mark is the g
 
 Original Goblins is the default pack. Pixel Workshop is an optional built-in presentation pack selected in Settings. Neither art pack changes agent identity, authorization or execution.
 
+## Agent logos
+
+The 47 SVGs under `src/design-system/art/agents` are the marks the agent registry publishes, copied unmodified from `https://cdn.agentclientprotocol.com/registry/v1/latest` on December 10, 2026, matching `agentclientprotocol/registry` at `60104176bc6df15e12f1488c98bab4c1a51712bc`.
+Each is a one-color mark on a 16 by 16 pixel canvas, and the file name is the registry's agent ID.
+The registry is licensed under Apache-2.0, kept in `src/design-system/art/ACP-REGISTRY-LICENSE.txt`.
+Each mark remains its owner's trademark and is used only to identify the agent, not to claim endorsement.
+They ship in the app because the app never loads a picture from another site.
+
 ## Browser tile fixture
 
 `src/gallery/sample-page.jpg` is an 800x500 JPEG of a made-up Atlas sign-in page, rendered for this repository from inline HTML with the Playwright Chromium the tests already use.

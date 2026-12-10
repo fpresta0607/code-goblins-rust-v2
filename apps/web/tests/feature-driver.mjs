@@ -1054,15 +1054,22 @@ export function addSigningInAgents(fixture) {
   };
 }
 
+function addFirstRunAgents(fixture) {
+  const offered = (id, name) => ({ id, name, version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null });
+  fixture.agents = {
+    agents: [
+      { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null, sign_in: null },
+      { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null, sign_in: null },
+    ],
+    available: [offered("pi-acp", "Pi"), offered("opencode", "OpenCode"), offered("goose", "goose"), offered("amp-acp", "Amp")],
+  };
+}
+
 const FIXTURE_STATES = {
-  "first-run": (fixture) => {
-    fixture.agents = {
-      agents: [
-        { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null, sign_in: null },
-        { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null, sign_in: null },
-      ],
-      available: [{ id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
-    };
+  "first-run": addFirstRunAgents,
+  "first-run-new": (fixture) => {
+    addFirstRunAgents(fixture);
+    fixture.projects.length = 0;
   },
   "signing-in": addSigningInAgents,
   ready: (fixture) => {

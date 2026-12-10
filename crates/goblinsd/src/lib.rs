@@ -7,6 +7,7 @@ pub mod cards_api;
 pub mod decision_api;
 pub mod engine_challenge;
 pub mod environment_api;
+mod folders_api;
 pub mod frame_socket;
 pub mod screens_api;
 pub mod storage_api;
