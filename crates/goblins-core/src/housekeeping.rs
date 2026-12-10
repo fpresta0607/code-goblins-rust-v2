@@ -200,20 +200,24 @@ pub fn next(state: &State, observed: &Observed, policy: &Policy, now_ms: i64) ->
             Action::NextPhase
         }
         (Phase::Limit, _) => removal(state, observed, |kind, judgement| {
-            let regardless_of_age = Judgement {
-                facts: Facts {
-                    settled_at_ms: i64::MIN,
-                    ..judgement.facts
-                },
-                ..*judgement
-            };
-            verdict(kind, &regardless_of_age, policy, now_ms)
+            limit_verdict(kind, judgement, policy, now_ms)
         }),
         (_, None) => Action::NextPhase,
         (_, Some(_)) => removal(state, observed, |kind, judgement| {
             verdict(kind, judgement, policy, now_ms)
         }),
     }
+}
+
+fn limit_verdict(kind: UnitKind, judgement: &Judgement, policy: &Policy, now_ms: i64) -> Verdict {
+    let regardless_of_age = Judgement {
+        facts: Facts {
+            settled_at_ms: i64::MIN,
+            ..judgement.facts
+        },
+        ..*judgement
+    };
+    verdict(kind, &regardless_of_age, policy, now_ms)
 }
 
 fn removal(
@@ -681,17 +685,33 @@ fn unit_named(db: &Connection, unit: &str) -> crate::state::Result<Option<Unit>>
         .find(|candidate| candidate.path == unit))
 }
 
-fn rebuildable_bytes(db: &Connection) -> crate::state::Result<u64> {
-    let bytes: i64 = db.query_row(
-        "SELECT COALESCE(SUM(bytes),0) FROM storage_units_v1",
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(bytes.max(0) as u64)
+pub(crate) fn regenerable_bytes(
+    db: &Connection,
+    root: &Path,
+    known: &Known,
+    policy: &Policy,
+    now_ms: i64,
+) -> crate::state::Result<u64> {
+    let mut bytes = 0u64;
+    for unit in storage::units(db)? {
+        let is_clearable = judge(db, root, known, &unit)?.is_some_and(|judgement| {
+            limit_verdict(unit.kind, &judgement, policy, now_ms) == Verdict::Remove
+        });
+        if is_clearable {
+            bytes = bytes.saturating_add(unit.bytes);
+        }
+    }
+    Ok(bytes)
 }
 
-pub(crate) fn is_over_limit(db: &Connection, policy: &Policy) -> crate::state::Result<bool> {
-    Ok(rebuildable_bytes(db)? > policy.regenerable_limit_bytes)
+pub(crate) fn is_over_limit(
+    db: &Connection,
+    root: &Path,
+    policy: &Policy,
+    now_ms: i64,
+) -> crate::state::Result<bool> {
+    let known = Known::load(db, root)?;
+    Ok(regenerable_bytes(db, root, &known, policy, now_ms)? > policy.regenerable_limit_bytes)
 }
 
 pub(crate) fn pass_soon(db: &Connection, now_ms: i64) -> crate::state::Result<()> {
@@ -843,7 +863,15 @@ impl Housekeeping {
                     Ok(policy) => policy,
                     Err(error) => return Ok(Err(error)),
                 };
-                let observed = observe(db, &root, &state, &policy, disk, is_redis_configured)?;
+                let observed = observe(
+                    db,
+                    &root,
+                    &state,
+                    &policy,
+                    disk,
+                    is_redis_configured,
+                    now_ms,
+                )?;
                 Ok(Ok((state, policy, observed)))
             })
             .await??;
@@ -1005,6 +1033,7 @@ fn observe(
     policy: &Policy,
     disk: Disk,
     is_redis_configured: bool,
+    now_ms: i64,
 ) -> crate::state::Result<Observed> {
     let mut observed = Observed {
         is_redis_configured,
@@ -1028,14 +1057,15 @@ fn observe(
         observed.progress = Some(progress);
         return Ok(observed);
     }
+    let known = Known::load(db, root)?;
     if state.phase == Phase::Limit {
-        let over = rebuildable_bytes(db)?.saturating_sub(policy.regenerable_limit_bytes);
+        let over = regenerable_bytes(db, root, &known, policy, now_ms)?
+            .saturating_sub(policy.regenerable_limit_bytes);
         observed.bytes_to_free = over.max(disk.shortfall());
         if observed.bytes_to_free == 0 {
             return Ok(observed);
         }
     }
-    let known = Known::load(db, root)?;
     if let Some(unit) = next_unit(db, kind, state.cursor.as_deref())? {
         let judgement = if exists(root, &unit.path)? {
             judge(db, root, &known, &unit)?
@@ -1453,8 +1483,16 @@ mod tests {
                     });
                 }
                 None => {
-                    let total: u64 = live.iter().map(|(_, _, bytes, _)| bytes).sum();
-                    observed.bytes_to_free = total.saturating_sub(limit);
+                    let regenerable: u64 = live
+                        .iter()
+                        .filter(|(_, kind, _, wanted)| {
+                            judgement(*wanted).is_some_and(|judgement| {
+                                limit_verdict(*kind, &judgement, &policy, NOW) == Verdict::Remove
+                            })
+                        })
+                        .map(|(_, _, bytes, _)| bytes)
+                        .sum();
+                    observed.bytes_to_free = regenerable.saturating_sub(limit);
                     observed.candidate = live
                         .iter()
                         .find(|(path, ..)| state.cursor.as_ref().is_none_or(|cursor| path > cursor))
@@ -1533,10 +1571,23 @@ mod tests {
                     ("2-protected", version, 2 * GB, Wanted::Held),
                     ("3-kept", leftover, 2 * GB, Wanted::Kept),
                     ("4-young", leftover, GB, Wanted::Removed),
+                    ("5-younger", leftover, GB, Wanted::Removed),
                 ],
                 GB,
                 vec!["4-young"],
                 vec!["1-unlanded", "2-protected"],
+            ),
+            (
+                "unlanded work far over the limit clears nothing while rebuildable data is under it",
+                vec![
+                    ("1-unlanded", worktree, 40 * GB, Wanted::Held),
+                    ("2-protected", version, 20 * GB, Wanted::Held),
+                    ("3-old", leftover, GB, Wanted::Removed),
+                    ("4-young", leftover, GB, Wanted::Removed),
+                ],
+                4 * GB,
+                vec![],
+                vec![],
             ),
         ] {
             let (removed, held) = limit_pass(&units, limit);
