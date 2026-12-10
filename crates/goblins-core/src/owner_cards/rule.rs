@@ -29,7 +29,7 @@ const TEXT_PROGRAMS: [&str; 65] = [
 ];
 const LOADERS: [&str; 3] = ["ld-linux", "ld-musl", "ld.so"];
 const ELEVATORS: [&str; 3] = ["doas", "pkexec", "sudo"];
-const PASSED_VARIABLES: [&str; 10] = [
+pub(super) const PASSED_VARIABLES: [&str; 10] = [
     "HOME",
     "LANG",
     "LANGUAGE",

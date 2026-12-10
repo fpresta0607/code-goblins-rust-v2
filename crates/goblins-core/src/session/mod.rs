@@ -152,29 +152,109 @@ impl SessionService {
 
     /// A durable enqueue. Scheduling is owned by tick, never by an HTTP retry.
     pub async fn start(&self, request: SessionStartRequest) -> Result<SessionRecord> {
-        self.begin(request, BTreeMap::new(), None).await
+        self.begin(request, None).await
     }
 
-    pub(crate) async fn start_with_environment(
+    /// Starts a terminal at once or not at all, so nothing of it waits in the
+    /// queue to run later. `prepare` is asked right before the launch for the
+    /// environment, which is not saved, and may still refuse. An error means
+    /// nothing was started.
+    pub(crate) async fn start_now(
         &self,
         request: SessionStartRequest,
-        environment: BTreeMap<String, String>,
+        prepare: impl Future<Output = std::result::Result<BTreeMap<String, String>, String>>,
     ) -> Result<SessionRecord> {
-        self.begin(request, environment, None).await
+        let request = self.normalize_request(request)?;
+        let launch_id = Uuid::new_v4().to_string();
+        let argv = resources::prepare_launch(
+            &request.argv,
+            &launch_id,
+            &request.resources,
+            &self.enforcement,
+        )?;
+        let digest = digest(&request)?;
+        let _scheduling = self.scheduler.lock().await;
+        let _guard = self.operations.lock().await;
+        self.refuse_while_saving(&request.cwd)?;
+        let snapshot = self.monitor.lock().await.snapshot(&request.cwd);
+        let admission = resources::admit(
+            &snapshot,
+            &self.policy,
+            &reservations(&store::unsettled(&self.store).await?),
+            &request.resources,
+            now_ms(),
+        )?;
+        if !admission.ready {
+            let reasons: Vec<&str> = admission
+                .reasons
+                .iter()
+                .map(|reason| reason.message.as_str())
+                .collect();
+            return Err(SessionError::Conflict(format!(
+                "there is no room to start it now: {}",
+                reasons.join("; ")
+            )));
+        }
+        let core_id = self.herdr.hello().await?.core.id;
+        let environment = prepare.await.map_err(SessionError::Invalid)?;
+        let mut value = StoredSession {
+            request_digest: digest,
+            launch_id,
+            record: SessionRecord {
+                core_id: Some(core_id.clone()),
+                launch_state: "launching".into(),
+                reservation_held: true,
+                ..new_record(&request)
+            },
+            run: None,
+            request,
+        };
+        let mut run = RunRequest {
+            expected_core_id: core_id,
+            argv,
+            cwd: value.request.cwd.clone(),
+            name: format!("goblins-{}", &value.launch_id[..24]),
+            labels: self.labels(&value),
+            env: environment,
+        };
+        value.run = Some(run.clone());
+        if !store::insert_launching(&self.store, &value).await? {
+            return Err(SessionError::Conflict(
+                "a remote worker holds the writer reservation of this folder".into(),
+            ));
+        }
+        // The terminal may exist from here on, so what cannot be recorded now
+        // is left for reconciliation and never reported as not started.
+        let _ = self.launch(&mut value, &run).await;
+        run.env.clear();
+        Ok(value.record)
     }
 
-    pub(crate) async fn withdraw(&self, id: &str, operation_id: &str) -> Result<bool> {
-        let _guard = self.operations.lock().await;
-        let value = match store::get(&self.store, id).await {
-            Ok(value) => value,
-            Err(SessionError::NotFound(_)) => return Ok(true),
-            Err(error) => return Err(error),
-        };
-        if value.record.launch_state != "queued" {
-            return Ok(value.record.launch_state == "cancelled");
+    async fn launch(&self, value: &mut StoredSession, run: &RunRequest) -> Result<()> {
+        match self.herdr.run(run).await {
+            Ok(snapshot) => self.apply_terminal(value, &snapshot.terminal).await,
+            Err(error) => {
+                value.record.launch_state = "uncertain".into();
+                value.record.last_error = Some(error.to_string());
+                value.record.updated_at_ms = now_ms();
+                store::save(&self.store, value, "session.launch_uncertain").await
+            }
         }
-        store::cancel_queued(&self.store, id, operation_id, &digest(&())?).await?;
-        Ok(true)
+    }
+
+    fn refuse_while_saving(&self, folder: &Path) -> Result<()> {
+        if self
+            .saving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|saving| folder.starts_with(saving))
+        {
+            return Err(SessionError::Conflict(
+                "a file is being saved in this folder; start the session after the save".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub async fn start_by(
@@ -182,13 +262,12 @@ impl SessionService {
         request: SessionStartRequest,
         client: crate::decided_by::Client,
     ) -> Result<SessionRecord> {
-        self.begin(request, BTreeMap::new(), Some(client)).await
+        self.begin(request, Some(client)).await
     }
 
     async fn begin(
         &self,
         request: SessionStartRequest,
-        environment: BTreeMap<String, String>,
         started_by: Option<crate::decided_by::Client>,
     ) -> Result<SessionRecord> {
         let request = self.normalize_request(request)?;
@@ -213,42 +292,14 @@ impl SessionService {
             Err(SessionError::NotFound(_)) => {}
             Err(error) => return Err(error),
         }
-        if self
-            .saving
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .any(|folder| request.cwd.starts_with(folder))
-        {
-            return Err(SessionError::Conflict(
-                "a file is being saved in this folder; start the session after the save".into(),
-            ));
-        }
-        let now = now_ms();
-        let record = SessionRecord {
-            id: request.id.clone(),
-            cwd: request.cwd.clone(),
-            core_id: None,
-            address: None,
-            launch_state: "queued".into(),
-            resources: request.resources.clone(),
-            priority: request.priority,
-            queue_reasons: Vec::new(),
-            terminal: None,
-            verification: "not_run".into(),
-            reservation_held: false,
-            last_error: None,
-            unresolved_operations: Vec::new(),
-            created_at_ms: now,
-            updated_at_ms: now,
-        };
+        self.refuse_while_saving(&request.cwd)?;
+        let record = new_record(&request);
         store::insert(
             &self.store,
             &StoredSession {
                 request_digest: digest,
                 launch_id,
                 request,
-                environment,
                 run: None,
                 record: record.clone(),
             },
@@ -423,7 +474,7 @@ impl SessionService {
                 cwd: value.request.cwd.clone(),
                 name: format!("goblins-{}", &value.launch_id[..24]),
                 labels: self.labels(&value),
-                env: value.environment.clone(),
+                env: BTreeMap::new(),
             };
             value.record.core_id = Some(hello.core.id);
             value.record.launch_state = "launching".into();
@@ -437,15 +488,7 @@ impl SessionService {
                 continue;
             }
             active.push(value.request.resources.clone());
-            match self.herdr.run(&run).await {
-                Ok(snapshot) => self.apply_terminal(&mut value, &snapshot.terminal).await?,
-                Err(error) => {
-                    value.record.launch_state = "uncertain".into();
-                    value.record.last_error = Some(error.to_string());
-                    value.record.updated_at_ms = now_ms();
-                    store::save(&self.store, &value, "session.launch_uncertain").await?;
-                }
-            }
+            self.launch(&mut value, &run).await?;
         }
         Ok(())
     }
@@ -808,6 +851,27 @@ fn owned_herdr_socket(state_dir: &Path, session: &str) -> Result<PathBuf> {
     Err(SessionError::Unavailable(
         "Herdr endpoint ownership requires Linux, macOS, or WSL2".into(),
     ))
+}
+
+fn new_record(request: &SessionStartRequest) -> SessionRecord {
+    let now = now_ms();
+    SessionRecord {
+        id: request.id.clone(),
+        cwd: request.cwd.clone(),
+        core_id: None,
+        address: None,
+        launch_state: "queued".into(),
+        resources: request.resources.clone(),
+        priority: request.priority,
+        queue_reasons: Vec::new(),
+        terminal: None,
+        verification: "not_run".into(),
+        reservation_held: false,
+        last_error: None,
+        unresolved_operations: Vec::new(),
+        created_at_ms: now,
+        updated_at_ms: now,
+    }
 }
 
 fn reservations(values: &[StoredSession]) -> Vec<ResourceRequest> {

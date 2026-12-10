@@ -140,6 +140,25 @@ pub(super) async fn insert(
     Ok(())
 }
 
+/// Records a launch that is about to happen, with no queued state before it.
+pub(super) async fn insert_launching(store: &StateStore, value: &StoredSession) -> Result<bool> {
+    let value = value.clone();
+    Ok(store
+        .call(move |db, clock| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if conflicting_worker_project(&tx, &value.request.cwd)?.is_some() {
+                return Ok(false);
+            }
+            tx.execute("INSERT INTO sessions(id,request_digest,priority,created_at_ms,data) VALUES(?1,?2,?3,?4,?5)",
+                params![value.record.id,value.request_digest,value.record.priority,value.record.created_at_ms,serde_json::to_string(&value)?])?;
+            tx.execute("INSERT INTO session_events(session_id,kind,payload,created_at_ms) VALUES(?1,'session.launch_intent',?2,?3)",
+                params![value.record.id,serde_json::to_string(&value.record)?,clock.now_ms()])?;
+            tx.commit()?;
+            Ok(true)
+        })
+        .await?)
+}
+
 pub(super) async fn save(store: &StateStore, value: &StoredSession, kind: &str) -> Result<()> {
     let value = value.clone();
     let kind = kind.to_owned();

@@ -2,7 +2,6 @@ use crate::{herdr, resources::*, state::StateError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -129,8 +128,6 @@ pub(super) struct StoredSession {
     pub request_digest: String,
     pub launch_id: String,
     pub request: SessionStartRequest,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub environment: BTreeMap<String, String>,
     pub run: Option<herdr::RunRequest>,
     pub record: SessionRecord,
 }

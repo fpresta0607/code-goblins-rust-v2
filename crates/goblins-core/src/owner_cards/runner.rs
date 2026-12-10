@@ -2,9 +2,10 @@ use super::{
     CardError, MAX_CARDS,
     key::KeyRequests,
     results::{due, mark_delivered},
+    rule::PASSED_VARIABLES,
     run::{
         COLUMNS, MAX_NOTE_BYTES, Press, Row, RunCard, RunEnd, RunLimits, RunRequests, RunState,
-        SHOWN_AFTER_IT_ENDS_MS, load, read_row, record_end,
+        SHOWN_AFTER_IT_ENDS_MS, load, read_row, recheck, record_end,
     },
     text::{KEPT_LINES, Tail, cleaned, last_lines, plain_line},
 };
@@ -13,9 +14,9 @@ use crate::{
     projects::ProjectService,
     resources::ResourceRequest,
     session::{SessionError, SessionService, SessionStartRequest},
-    state::{Result as StateResult, StateStore},
+    state::{Result as StateResult, StateError, StateStore},
 };
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -44,7 +45,6 @@ done
 _goblins_argv0=$2
 shift 2
 exec -a "$_goblins_argv0" "$@""#;
-const TERMINAL_VARIABLES: [&str; 2] = ["TERM", "COLORTERM"];
 
 type Live = Arc<Mutex<BTreeMap<String, Tail>>>;
 
@@ -67,6 +67,21 @@ pub struct OwnerCards {
     live: Live,
     watches: tokio::sync::Mutex<BTreeMap<String, JoinHandle<()>>>,
     pressing: Arc<tokio::sync::Mutex<()>>,
+}
+
+fn spawn(row: &Row, environment: &BTreeMap<String, String>) -> std::io::Result<Child> {
+    crate::agents::async_agent_process(&row.request.program)
+        .env_clear()
+        .envs(environment)
+        .arg0(program_name(&row.request.program))
+        .args(&row.request.argv[1..])
+        .current_dir(&row.request.folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
 }
 
 fn program_name(program: &Path) -> String {
@@ -92,17 +107,19 @@ fn is_client(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
-async fn withdrawn(
-    sessions: &SessionService,
-    session_id: &str,
-    reason: String,
-) -> Result<RunEnd, CardError> {
-    let is_never_launched = sessions.withdraw(session_id, "owner-card-withdraw").await?;
-    Ok(if is_never_launched {
-        RunEnd::NotStarted { reason }
-    } else {
-        RunEnd::Uncertain { reason }
-    })
+fn set_running(db: &Connection, id: &str, now: i64) -> StateResult<()> {
+    db.execute(
+        "UPDATE owner_run_requests_v1 SET state='running',updated_at_ms=?2 WHERE id=?1 AND state='starting'",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+fn refusal(error: StateError) -> StateResult<String> {
+    match error {
+        StateError::InvalidInput(reason) => Ok(cleaned(&reason).unwrap_or_default()),
+        other => Err(other),
+    }
 }
 
 impl OwnerCards {
@@ -112,31 +129,33 @@ impl OwnerCards {
         sessions: Arc<SessionService>,
         limits: RunLimits,
     ) -> Result<Arc<Self>, CardError> {
-        let stranded: Vec<(String, Option<String>)> = store
-            .call(|db, _| {
-                Ok(db
+        // A card still starting never started, and a terminal run is recorded
+        // as a session before it is launched.
+        store
+            .call(|db, clock| {
+                let stranded: Vec<(String, bool)> = db
                     .prepare(
-                        "SELECT id,session_id FROM owner_run_requests_v1
-                         WHERE state='starting' OR (state='running' AND json_extract(request,'$.needs_typing')=0)",
+                        "SELECT id,state='starting' OR session_id IS NOT NULL FROM owner_run_requests_v1
+                         WHERE state='starting'
+                            OR (state='running' AND (session_id IS NULL OR session_id NOT IN (SELECT id FROM sessions)))",
                     )?
                     .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect::<rusqlite::Result<_>>()?)
+                    .collect::<rusqlite::Result<_>>()?;
+                for (id, is_never_started) in stranded {
+                    let end = if is_never_started {
+                        RunEnd::NotStarted {
+                            reason: "the engine stopped before the command started".into(),
+                        }
+                    } else {
+                        RunEnd::Uncertain {
+                            reason: "the engine stopped while the command ran".into(),
+                        }
+                    };
+                    record_end(db, &id, &end, &[], clock.now_ms())?;
+                }
+                Ok(())
             })
             .await?;
-        for (id, session_id) in stranded {
-            let end = match session_id {
-                Some(session_id) => {
-                    let reason = "the engine stopped while the terminal was starting";
-                    withdrawn(&sessions, &session_id, reason.into()).await?
-                }
-                None => RunEnd::Uncertain {
-                    reason: "the engine stopped while the command ran".into(),
-                },
-            };
-            store
-                .call(move |db, clock| record_end(db, &id, &end, &[], clock.now_ms()))
-                .await?;
-        }
         Ok(Arc::new(Self {
             keys: KeyRequests::new(store.clone(), projects.clone(), &sessions.state_dir),
             requests: RunRequests::new(store, projects, &sessions.state_dir),
@@ -293,55 +312,27 @@ impl OwnerCards {
         self.card(id).await
     }
 
+    /// Asks the rule again at the press, then once more in the step that
+    /// starts the command.
     async fn start(&self, row: Row) -> Result<(), CardError> {
-        let environment = match self.checked(&row).await {
-            Ok(environment) => environment,
-            Err(error) => {
-                let reason = match error {
-                    CardError::Invalid(reason) => reason,
-                    other => other.to_string(),
-                };
-                let reason = cleaned(&reason).unwrap_or_default();
-                return self
-                    .end(&row.id, RunEnd::NotStarted { reason }, Vec::new())
-                    .await;
-            }
-        };
-        match row.session_id.clone() {
-            Some(session_id) => self.start_in_terminal(row, session_id, environment).await,
-            None => self.start_quietly(row, environment).await,
-        }
-    }
-
-    async fn checked(&self, row: &Row) -> Result<BTreeMap<String, String>, CardError> {
-        let accepted = self
-            .requests
-            .accept(
-                row.asker.chat_id(),
-                row.request.argv.clone(),
-                row.request.folder.to_string_lossy().into_owned(),
-            )
-            .await?;
-        if accepted.folder != row.request.folder || accepted.program != row.request.program {
-            return Err(CardError::Invalid(
-                "the folder or the program is no longer the one the card shows".into(),
-            ));
-        }
-        Ok(accepted.environment)
-    }
-
-    async fn set_running(&self, id: &str) -> Result<(), CardError> {
-        let key = id.to_owned();
-        self.store()
-            .call(move |db, clock| {
-                db.execute(
-                    "UPDATE owner_run_requests_v1 SET state='running',updated_at_ms=?2 WHERE id=?1 AND state='starting'",
-                    params![key, clock.now_ms()],
-                )?;
-                Ok(())
+        let state_dir = self.requests.state_dir().to_owned();
+        let pressed = row.clone();
+        let refused = self
+            .store()
+            .call(move |db, _| match recheck(db, &state_dir, &pressed) {
+                Ok(_) => Ok(None),
+                Err(error) => refusal(error).map(Some),
             })
             .await?;
-        Ok(())
+        if let Some(reason) = refused {
+            return self
+                .end(&row.id, RunEnd::NotStarted { reason }, Vec::new())
+                .await;
+        }
+        match row.session_id.clone() {
+            Some(session_id) => self.start_in_terminal(row, session_id).await,
+            None => self.start_quietly(row).await,
+        }
     }
 
     async fn end(&self, id: &str, end: RunEnd, lines: Vec<String>) -> Result<(), CardError> {
@@ -352,16 +343,11 @@ impl OwnerCards {
         Ok(())
     }
 
-    async fn start_in_terminal(
-        &self,
-        row: Row,
-        session_id: String,
-        environment: BTreeMap<String, String>,
-    ) -> Result<(), CardError> {
-        let kept: Vec<&str> = environment
-            .keys()
-            .map(String::as_str)
-            .chain(TERMINAL_VARIABLES)
+    async fn start_in_terminal(&self, row: Row, session_id: String) -> Result<(), CardError> {
+        let program = row.request.program.to_string_lossy().into_owned();
+        let kept: Vec<&str> = PASSED_VARIABLES
+            .into_iter()
+            .chain(["PATH", "XDG_RUNTIME_DIR"])
             .collect();
         let mut argv: Vec<String> = [
             "/bin/bash",
@@ -371,13 +357,13 @@ impl OwnerCards {
             "goblins-run",
             &kept.join(" "),
             &program_name(&row.request.program),
+            &program,
         ]
         .map(str::to_owned)
         .to_vec();
-        argv.push(row.request.program.to_string_lossy().into_owned());
         argv.extend_from_slice(&row.request.argv[1..]);
         let request = SessionStartRequest {
-            id: session_id.clone(),
+            id: session_id,
             cwd: row.request.folder.clone(),
             argv,
             resources: ResourceRequest {
@@ -388,65 +374,75 @@ impl OwnerCards {
             },
             priority: 0,
         };
-        match self
-            .sessions
-            .start_with_environment(request, environment)
-            .await
-        {
-            Ok(_) => self.set_running(&row.id).await,
-            Err(error @ (SessionError::Invalid(_) | SessionError::Conflict(_))) => {
-                let reason = cleaned(&error.to_string()).unwrap_or_default();
-                self.end(&row.id, RunEnd::NotStarted { reason }, Vec::new())
-                    .await
-            }
+        let (store, state_dir) = (self.store().clone(), self.requests.state_dir().to_owned());
+        let id = row.id.clone();
+        let prepare = async move {
+            store
+                .call(move |db, clock| {
+                    let accepted = recheck(db, &state_dir, &row)?;
+                    set_running(db, &row.id, clock.now_ms())?;
+                    Ok(accepted.environment)
+                })
+                .await
+                .map_err(|error| match error {
+                    StateError::InvalidInput(reason) => reason,
+                    other => other.to_string(),
+                })
+        };
+        match self.sessions.start_now(request, prepare).await {
+            Ok(_) => Ok(()),
             Err(error) => {
-                let reason = cleaned(&error.to_string()).unwrap_or_default();
-                let end = withdrawn(&self.sessions, &session_id, reason).await?;
-                self.end(&row.id, end, Vec::new()).await
+                let reason = match error {
+                    SessionError::Invalid(reason) | SessionError::Conflict(reason) => reason,
+                    other => other.to_string(),
+                };
+                let reason = cleaned(&reason).unwrap_or_default();
+                self.end(&id, RunEnd::NotStarted { reason }, Vec::new())
+                    .await
             }
         }
     }
 
-    async fn start_quietly(
-        &self,
-        row: Row,
-        environment: BTreeMap<String, String>,
-    ) -> Result<(), CardError> {
-        let mut command = crate::agents::async_agent_process(&row.request.program);
-        command
-            .env_clear()
-            .envs(&environment)
-            .arg0(program_name(&row.request.program))
-            .args(&row.request.argv[1..])
-            .current_dir(&row.request.folder)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .kill_on_drop(true);
-        let child = match command.spawn() {
+    async fn start_quietly(&self, row: Row) -> Result<(), CardError> {
+        let state_dir = self.requests.state_dir().to_owned();
+        let runtime = tokio::runtime::Handle::current();
+        let id = row.id.clone();
+        // The record's own thread asks the rule and starts the process, so no
+        // change to who writes what falls between the two.
+        let started = self
+            .store()
+            .call(move |db, clock| {
+                let accepted = match recheck(db, &state_dir, &row) {
+                    Ok(accepted) => accepted,
+                    Err(error) => return refusal(error).map(Err),
+                };
+                set_running(db, &row.id, clock.now_ms())?;
+                let _runtime = runtime.enter();
+                Ok(spawn(&row, &accepted.environment)
+                    .map_err(|error| cleaned(&error.to_string()).unwrap_or_default()))
+            })
+            .await?;
+        let child = match started {
             Ok(child) => child,
-            Err(error) => {
-                let reason = cleaned(&error.to_string()).unwrap_or_default();
+            Err(reason) => {
                 return self
-                    .end(&row.id, RunEnd::NotStarted { reason }, Vec::new())
+                    .end(&id, RunEnd::NotStarted { reason }, Vec::new())
                     .await;
             }
         };
         if let Ok(mut live) = self.live.lock() {
-            live.insert(row.id.clone(), Tail::default());
+            live.insert(id.clone(), Tail::default());
         }
-        self.set_running(&row.id).await?;
         let watch = tokio::spawn(watch(
             child,
-            row.id.clone(),
+            id.clone(),
             self.limits,
             self.live.clone(),
             self.store().clone(),
         ));
         let mut watches = self.watches.lock().await;
         watches.retain(|_, running| !running.is_finished());
-        watches.insert(row.id, watch);
+        watches.insert(id, watch);
         Ok(())
     }
 
@@ -468,6 +464,8 @@ impl OwnerCards {
             plain_line("the note", &note, MAX_NOTE_BYTES)?;
         }
         let (key, presented) = (id.to_owned(), digest.to_owned());
+        // With no press under way, a card still starting never started.
+        let _pressing = self.pressing.lock().await;
         let refusal = self
             .store()
             .call(move |db, clock| {
@@ -476,20 +474,22 @@ impl OwnerCards {
                     return Ok(None);
                 };
                 let note = (!note.is_empty()).then_some(note);
+                let has_not_run = matches!(row.state, RunState::Waiting | RunState::Starting)
+                    || matches!(row.end, Some(RunEnd::NotStarted { .. }));
                 let refusal = if row.digest != presented {
                     Some("the request declined is not the request shown")
                 } else if row.state == RunState::Declined && row.note == note {
                     None
-                } else if row.state != RunState::Waiting {
-                    Some("only a request that waits can be declined")
+                } else if !has_not_run || row.state == RunState::Closed {
+                    Some("only a request that has not run can be declined")
                 } else {
                     let now = clock.now_ms();
                     tx.execute(
-                        "UPDATE owner_run_requests_v1 SET state='declined',note=?2,updated_at_ms=?3 WHERE id=?1",
+                        "UPDATE owner_run_requests_v1 SET state='declined',run_end=NULL,note=?2,updated_at_ms=?3 WHERE id=?1",
                         params![key, note, now],
                     )?;
                     tx.execute(
-                        "INSERT INTO owner_run_ends_v1(card_id,at_ms) VALUES(?1,?2)",
+                        "INSERT OR IGNORE INTO owner_run_ends_v1(card_id,at_ms) VALUES(?1,?2)",
                         params![key, now],
                     )?;
                     None

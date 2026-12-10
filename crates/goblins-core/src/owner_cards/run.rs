@@ -357,6 +357,37 @@ fn validate(ask: &RunAsk) -> Result<(), CardError> {
     Ok(())
 }
 
+/// The whole rule for a run, asked of the record of who writes what as it
+/// stands now. A refusal is `StateError::InvalidInput` with its reason.
+fn accepted(
+    db: &Connection,
+    state_dir: &Path,
+    chat_id: &str,
+    argv: &[String],
+    folder: &str,
+) -> StateResult<Accepted> {
+    Rule::read(db, state_dir, chat_id)?
+        .accept(argv, folder)
+        .map_err(StateError::InvalidInput)
+}
+
+/// The rule asked again for a card, which must still name what it showed.
+pub(super) fn recheck(db: &Connection, state_dir: &Path, row: &Row) -> StateResult<Accepted> {
+    let accepted = accepted(
+        db,
+        state_dir,
+        row.asker.chat_id(),
+        &row.request.argv,
+        &row.request.folder.to_string_lossy(),
+    )?;
+    if accepted.folder != row.request.folder || accepted.program != row.request.program {
+        return Err(StateError::InvalidInput(
+            "the folder or the program is no longer the one the card shows".into(),
+        ));
+    }
+    Ok(accepted)
+}
+
 #[derive(Clone)]
 pub struct RunRequests {
     store: StateStore,
@@ -377,26 +408,8 @@ impl RunRequests {
         &self.store
     }
 
-    /// The whole rule for a run, asked of the record of who writes what as it
-    /// stands now.
-    pub(super) async fn accept(
-        &self,
-        chat_id: &str,
-        argv: Vec<String>,
-        folder: String,
-    ) -> Result<Accepted, CardError> {
-        let (chat_id, state_dir) = (chat_id.to_owned(), self.state_dir.clone());
-        self.store
-            .call(move |db, _| {
-                Rule::read(db, &state_dir, &chat_id)?
-                    .accept(&argv, &folder)
-                    .map_err(StateError::InvalidInput)
-            })
-            .await
-            .map_err(|error| match error {
-                StateError::InvalidInput(message) => CardError::Invalid(message),
-                other => other.into(),
-            })
+    pub(super) fn state_dir(&self) -> &Path {
+        &self.state_dir
     }
 
     async fn asked(
@@ -435,9 +448,16 @@ impl RunRequests {
         if let Some(reply) = self.asked(&asker, &ask, &id).await? {
             return Ok(reply);
         }
+        let (chat_id, state_dir) = (asker.chat_id().to_owned(), self.state_dir.clone());
+        let (argv, named) = (ask.argv.clone(), ask.folder.clone());
         let accepted = self
-            .accept(asker.chat_id(), ask.argv.clone(), ask.folder.clone())
-            .await?;
+            .store
+            .call(move |db, _| accepted(db, &state_dir, &chat_id, &argv, &named))
+            .await
+            .map_err(|error| match error {
+                StateError::InvalidInput(message) => CardError::Invalid(message),
+                other => other.into(),
+            })?;
         let folder = accepted.folder;
         let owner = self.projects.owner_of(&folder).await?.ok_or_else(|| {
             CardError::Invalid(

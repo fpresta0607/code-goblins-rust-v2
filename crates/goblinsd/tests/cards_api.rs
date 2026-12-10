@@ -9,8 +9,8 @@ use goblins_core::{
     bridge::{AgentToolCall, BridgeScope},
     owner_cards::{OwnerCards, RunLimits},
     projects::ProjectService,
-    resources::ResourcePolicy,
-    session::SessionService,
+    resources::{ResourcePolicy, ResourceRequest},
+    session::{SessionService, SessionStartRequest},
     workflow::WorkflowService,
 };
 use goblinsd::control::{ConnectionInfo, Control, router};
@@ -37,6 +37,11 @@ for line in sys.stdin:
     state=json.loads((root/'runtime.json').read_text())
     error=None
     if method=='hello':
+        if (root/'while-starting.sql').exists():
+            import sqlite3
+            db=sqlite3.connect(root/'state'/'state.sqlite3', timeout=10)
+            db.executescript((root/'while-starting.sql').read_text()); db.commit(); db.close()
+            (root/'while-starting.sql').unlink()
         result={'generation':1,'version':'0.1.23','core':{'id':'cards-core','name':'fixture'},'framed':False,'methods':methods,'features':[]}
     elif method=='terminal.run':
         result={'address':'t'+str(len(state['terminals'])+1),'name':p['name'],'state':'live','argv':p['argv'],'cwd':p['cwd'],'labels':p['labels'],'pid':1000,'exit_code':None,'reason':None,'status':{'state':'idle'},'turn':0,'reported':True}
@@ -242,6 +247,43 @@ impl Fixture {
 
     fn runtime(&self) -> Value {
         serde_json::from_slice(&fs::read(self.root.path().join("runtime.json")).unwrap()).unwrap()
+    }
+
+    async fn press(&self, card: &Value) -> (StatusCode, Value) {
+        self.call(
+            "POST",
+            &format!("/v2/cards/{}/run", card["id"].as_str().unwrap()),
+            Some(json!({"digest":card["digest"],"client":"window-a"})),
+        )
+        .await
+    }
+
+    async fn decline(&self, card: &Value) -> (StatusCode, Value) {
+        self.call(
+            "POST",
+            &format!("/v2/cards/{}/decline", card["id"].as_str().unwrap()),
+            Some(json!({"digest":card["digest"]})),
+        )
+        .await
+    }
+
+    async fn restart_cards(&self) {
+        let state = self.root.path().join("state");
+        let projects = ProjectService::open(self.service.store.clone(), state)
+            .await
+            .unwrap();
+        OwnerCards::open(
+            self.service.store.clone(),
+            projects,
+            self.service.clone(),
+            RunLimits::default(),
+        )
+        .await
+        .unwrap();
+    }
+
+    fn database(&self) -> Connection {
+        Connection::open(self.root.path().join("state/state.sqlite3")).unwrap()
     }
 
     async fn finish_terminals(&self, code: i64) {
@@ -656,7 +698,49 @@ async fn a_typed_command_runs_with_the_same_environment_as_a_quiet_one() {
 }
 
 #[tokio::test]
-async fn a_typed_run_the_engine_lost_track_of_never_launches_later() {
+async fn a_typed_run_with_no_room_is_withdrawn_and_never_starts_later() {
+    let f = Fixture::new().await;
+    for id in ["first", "second"] {
+        f.service
+            .start(SessionStartRequest {
+                id: id.into(),
+                cwd: f.project.clone(),
+                argv: vec!["/usr/bin/true".into()],
+                resources: ResourceRequest {
+                    memory_bytes: 1024 * 1024,
+                    disk_bytes: 0,
+                    ..ResourceRequest::default()
+                },
+                priority: 0,
+            })
+            .await
+            .unwrap();
+    }
+    f.service.tick().await.unwrap();
+    let sign_in = f.tool("sign-in", "read name");
+    f.ask(
+        &f.scope("goblin-chat", false),
+        f.request("sign-in", &[&sign_in], true),
+    )
+    .await
+    .unwrap();
+    let (status, pressed) = f.press(&f.only_card().await).await;
+
+    f.tool("sign-in", "echo changed");
+    f.restart_cards().await;
+    f.finish_terminals(0).await;
+    f.service.tick().await.unwrap();
+    let after = f.only_card().await;
+
+    assert_eq!(status, StatusCode::OK, "{pressed}");
+    assert_eq!(pressed["card"]["state"], "ended", "{pressed}");
+    assert_eq!(pressed["card"]["end"]["how"], "not_started", "{pressed}");
+    assert_eq!(after["end"]["how"], "not_started", "{after}");
+    assert_eq!(f.runtime()["terminals"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_folder_that_gains_a_writer_while_the_terminal_starts_is_refused() {
     let f = Fixture::new().await;
     let sign_in = f.tool("sign-in", "read name");
     f.ask(
@@ -666,39 +750,84 @@ async fn a_typed_run_the_engine_lost_track_of_never_launches_later() {
     .await
     .unwrap();
     let card = f.only_card().await;
-    let id = card["id"].as_str().unwrap().to_owned();
-    f.call(
-        "POST",
-        &format!("/v2/cards/{id}/run"),
-        Some(json!({"digest":card["digest"],"client":"window-a"})),
+    let writer = json!({"spec":{"executable":"/usr/bin/true","cwd":f.project,"options":{"sandbox":{"mode":"project_write"}}}});
+    fs::write(
+        f.root.path().join("while-starting.sql"),
+        format!("INSERT INTO harness_chats(id,stored) VALUES('late-writer','{writer}');"),
     )
-    .await;
-    Connection::open(f.root.path().join("state/state.sqlite3"))
-        .unwrap()
-        .execute(
-            "UPDATE owner_run_requests_v1 SET state='starting' WHERE id=?1",
-            [&id],
+    .unwrap();
+
+    let (status, pressed) = f.press(&card).await;
+    f.service.tick().await.unwrap();
+
+    assert_eq!(status, StatusCode::OK, "{pressed}");
+    assert_eq!(pressed["card"]["end"]["how"], "not_started", "{pressed}");
+    assert!(
+        pressed["card"]["end"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("an agent can write"),
+        "{pressed}"
+    );
+    assert_eq!(f.runtime()["terminals"], json!([]));
+}
+
+#[tokio::test]
+async fn a_run_that_had_not_started_is_withdrawn_at_startup() {
+    let f = Fixture::new().await;
+    let tool = f.tool("job", "true");
+    for (id, needs_typing) in [("quiet", false), ("typed", true)] {
+        f.ask(
+            &f.scope("goblin-chat", false),
+            f.request(id, &[&tool], needs_typing),
         )
-        .unwrap();
-    let state = f.root.path().join("state");
-    let projects = ProjectService::open(f.service.store.clone(), state)
         .await
         .unwrap();
+    }
+    f.database()
+        .execute(
+            "UPDATE owner_run_requests_v1 SET state='starting',
+             session_id=CASE WHEN json_extract(request,'$.needs_typing') THEN 'run-lost' END",
+            [],
+        )
+        .unwrap();
 
-    OwnerCards::open(
-        f.service.store.clone(),
-        projects,
-        f.service.clone(),
-        RunLimits::default(),
-    )
-    .await
-    .unwrap();
+    f.restart_cards().await;
     f.service.tick().await.unwrap();
-    let after = f.only_card().await;
 
+    for card in f.cards().await {
+        assert_eq!(card["state"], "ended", "{card}");
+        assert_eq!(card["end"]["how"], "not_started", "{card}");
+    }
     assert_eq!(f.runtime()["terminals"], json!([]));
-    assert_eq!(after["state"], "ended");
-    assert_eq!(after["end"]["how"], "not_started", "{after}");
+}
+
+#[tokio::test]
+async fn the_owner_declines_a_run_that_waits_or_was_withdrawn() {
+    let f = Fixture::new().await;
+    let scope = f.scope("goblin-chat", false);
+    let tool = f.tool("job", "true");
+    for id in ["withdrawn", "stranded"] {
+        f.ask(&scope, f.request(id, &[&tool], false)).await.unwrap();
+    }
+    let cards = f.cards().await;
+    fs::remove_file(&tool).unwrap();
+    let (_, pressed) = f.press(&cards[0]).await;
+    assert_eq!(pressed["card"]["end"]["how"], "not_started", "{pressed}");
+    f.database()
+        .execute(
+            "UPDATE owner_run_requests_v1 SET state='starting' WHERE id=?1",
+            [cards[1]["id"].as_str().unwrap()],
+        )
+        .unwrap();
+
+    for card in &cards {
+        let (status, declined) = f.decline(card).await;
+
+        assert_eq!(status, StatusCode::OK, "{declined}");
+        assert_eq!(declined["card"]["state"], "declined", "{declined}");
+        assert!(declined["card"].get("end").is_none(), "{declined}");
+    }
 }
 
 #[tokio::test]
