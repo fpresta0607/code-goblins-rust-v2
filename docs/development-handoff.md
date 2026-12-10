@@ -34,6 +34,8 @@ So the run card of pull request 64 is dropped: an agent asks through its own per
 The sandbox stays on by default, and working outside it is a choice made for one chat.
 On T3's settings the owner said "there's a lot of good stuff": every setting gets one plain line, a default for all projects and an override for one, and Settings shows a setting only when the engine or the app acts on it.
 The first settings to bring over, after the new Settings page: default agent and model, the permission mode, goblins running at once and memory kept free, Enter or Ctrl+Enter to send, queue or interrupt, text size and chat width, confirmations, and the shortcuts list.
+Shown T3's pull requests page on a phone, the owner said "Pull requests and issues page is awesome", then "Use it for the git prs merge trains and issues tile" and "All grouped into git".
+So the Git tile becomes four sections under its title menu, Pull requests across all projects, Merge train, Issues and Changes, laid out after T3's page; pull request 73 records it in `DESIGN.md`.
 
 ## Work in progress, not yet pushed
 
@@ -45,7 +47,10 @@ Three workers build the owner's December 10 changes, each in its own worktree on
 
 The three were started on one Claude account, stopped when it reached its weekly limit, and were restarted on the second account from their unsaved work.
 `docs/settings-rows` holds two `DESIGN.md` commits that the first two branches already carry, so it needs no pull request of its own.
-A read-only scoping of the permission modes is under way; its report becomes the brief for the next worker.
+A read-only scoping of the permission modes is done, and settled three points by following T3 and the contract as written.
+Plan stays a separate read-only chat mode, as in T3, which keeps B10; a request waits as long as its turn runs instead of 300 seconds, which keeps B09; and the sandbox setting stays separate from the asking mode, with the internal `FullAccess` sandbox value renamed so Full access means only "never asks".
+C08 also needs the composer's `!` shell mode, the owner's own command run under the chat's sandbox and recorded, which is not the dropped run card.
+The modes start after `feat/owner-step-cards` merges, because they share its decision queue, attention model, Command Center, harness service, application routes, fixture controller and ACP fixture.
 
 ## What to do next, in order
 
@@ -53,11 +58,12 @@ A read-only scoping of the permission modes is under way; its report becomes the
    Merge `feat/first-run-setup` first, because the settings branch carries its logo commit.
    Then close pull request 64 with a note naming the branch that replaced it.
 2. Build the permission modes from the scoping report: three modes per chat, a request from outside the sandbox shown instead of refused, Allow once, Allow in this chat and Decline, and answers that survive a restart; this is where B09, B10 and C08 close.
-3. Bring the first group of T3 settings into the new Settings page, each only once the engine or the app acts on it.
-4. Show the owner pictures of the new first run and Settings, then build 2.0.0-3 the way 2.0.0-2 was built; the version lives in `Cargo.toml`, `Cargo.lock`, `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/src-tauri/Cargo.lock`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/web/package.json`, `apps/web/package-lock.json` and `apps/web/src/ui/help/help-content.ts`.
+3. Build the Git tile of pull request 73 after `feat/settings-sections` merges, because that branch changes `git-tile.tsx` and `git-browser.tsx`; it can run beside the permission modes, which touch other files.
+4. Bring the first group of T3 settings into the new Settings page, each only once the engine or the app acts on it.
+5. Show the owner pictures of the new first run and Settings, then build 2.0.0-3 the way 2.0.0-2 was built; the version lives in `Cargo.toml`, `Cargo.lock`, `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/src-tauri/Cargo.lock`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/web/package.json`, `apps/web/package-lock.json` and `apps/web/src/ui/help/help-content.ts`.
    Tell the owner exactly what becomes public, and publish only after the owner's yes.
-5. Then close the open gates in the order of the audit, skipping the 24 that moved.
-6. The stable 2.0 and the installer on the website (H12) need all 44 gates closed; before anything becomes public, tell the owner exactly what it is.
+6. Then close the open gates in the order of the audit, skipping the 24 that moved.
+7. The stable 2.0 and the installer on the website (H12) need all 44 gates closed; before anything becomes public, tell the owner exactly what it is.
 
 ## Waiting on the owner
 
