@@ -173,6 +173,10 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ),
     ("GET", "/v2/projects", Reach::Phone),
     ("POST", "/v2/projects", Reach::Denied),
+    ("GET", "/v2/project-folders", Reach::Denied),
+    ("GET", "/v2/project-folders/contents", Reach::Denied),
+    ("POST", "/v2/project-folders/default", Reach::Denied),
+    ("POST", "/v2/project-folders/start", Reach::Denied),
     ("GET", "/v2/projects/{id}/quick-connect/ssh", Reach::Phone),
     ("POST", "/v2/projects/{id}/quick-connect/ssh", Reach::Denied),
     (

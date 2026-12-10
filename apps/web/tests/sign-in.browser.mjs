@@ -89,7 +89,8 @@ try {
       return { sign_in: { method_id: null, session_id: null } };
     };
     await button("Sign in Lantern").click();
-    await card.getByRole("alert").filter({ hasText: NOT_UNDERSTOOD }).waitFor();
+    await card.getByRole("alert").filter({ hasText: "Could not sign in Lantern" }).waitFor();
+    await expect(card.getByText(NOT_UNDERSTOOD)).toHaveCount(0);
     await expect(terminal).toHaveCount(0);
     assert.equal(agentOf(first, "lantern").state, "needs_sign_in");
     await expect(card.getByText("found, not signed in")).toHaveCount(4);
@@ -124,10 +125,11 @@ try {
     await expect(card.getByText("found on this computer")).toHaveCount(3);
   });
 
-  await check("test_sign_in_not_signed_in_shows_reason", async () => {
+  await check("test_sign_in_not_signed_in_says_so_without_the_engines_words", async () => {
     await button("Sign in Pi").click();
     const refused = card.locator('[data-feature="sign-in-refused"]');
-    await expect(refused).toHaveText(new RegExp(`^${SIGN_IN_REASON}`));
+    await expect(refused).toHaveText(/^Not signed in/);
+    await expect(card.getByText(SIGN_IN_REASON)).toHaveCount(0);
     await expect(card.getByRole("button", { name: "Sign in Pi", exact: true })).toHaveCount(1);
     await reviewInBothThemes(page, "sign-in-not-signed-in");
     await refused.getByRole("button", { name: "Sign in Pi", exact: true }).click();
@@ -135,7 +137,7 @@ try {
     const [once, again] = signIns(first, "pi");
     assert.notEqual(again.operation_id, once.operation_id, "signing in again after a refusal is a new operation");
     assert.equal(again.method_id, undefined);
-    await expect(refused).toHaveText(new RegExp(`^${SIGN_IN_REASON}`));
+    await expect(refused).toHaveText(/^Not signed in/);
   });
 
   await check("test_sign_in_terminal_started_opens_terminal_tile", async () => {

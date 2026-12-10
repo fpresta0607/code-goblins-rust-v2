@@ -6,6 +6,8 @@ import type { ProposalStage } from "../ui/cards/plan-proposal";
 import type { QuestionNote, QuestionOption } from "../ui/cards/question-card";
 import type { SetupAgent } from "../ui/cards/setup-agents-card";
 import type { SetupProject } from "../ui/cards/setup-projects-card";
+import type { SetupAgents } from "../shell/first-run-cards";
+import type { FolderContents, Places } from "../folders-api";
 import type { CeoChoice } from "../ui/cards/setup-ceo-card";
 import type { AgentCommand } from "../stream-items";
 
@@ -80,25 +82,48 @@ export const AWAY_NEEDS: readonly ReportLine[] = [
 
 export const AWAY_UNDER_WAY: readonly ReportLine[] = [{ id: "docs", icon: "task", title: "Docs update", detail: "Moss, Studio, reviewing", goblin: MOSS }];
 
-export const SETUP_AGENTS: readonly SetupAgent[] = [
-  { id: "claude", name: "Claude Code", harness: "claude", status: "signed-in" },
-  { id: "codex", name: "Codex", harness: "codex", status: "found" },
-  { id: "gemini", name: "Gemini CLI", harness: "gemini", status: "missing" },
-  { id: "pi", name: "Pi", harness: "pi", status: "signed-in" },
-];
+const agent = (id: string, name: string, status: SetupAgent["status"]): SetupAgent => ({ id, name, harness: id, status });
 
-export const SETUP_AGENTS_EVERY_STATE: readonly SetupAgent[] = [
-  ...SETUP_AGENTS,
-  { id: "lantern", name: "Lantern", harness: "lantern", status: "installed" },
-  { id: "quill", name: "Quill", harness: "quill", status: "failed", reason: "no reply to its probe" },
-  { id: "opencode", name: "OpenCode", harness: "opencode", status: "install-failed", reason: "the download stopped" },
-  { id: "goose", name: "Goose", harness: "goose", status: "unavailable", reason: "no build for this platform" },
-];
+export const SETUP_AGENTS: SetupAgents = {
+  shown: [agent("claude-acp", "Claude Code", "signed-in"), agent("codex-acp", "Codex", "found"), agent("pi-acp", "Pi", "missing"), agent("gemini", "Gemini CLI", "signed-in")],
+  more: [agent("amp-acp", "Amp", "missing"), agent("cursor", "Cursor", "missing"), agent("github-copilot-cli", "GitHub Copilot", "missing"), agent("goose", "goose", "missing"), agent("opencode", "OpenCode", "missing")],
+};
+
+export const SETUP_AGENTS_EVERY_STATE: SetupAgents = {
+  shown: [
+    agent("claude-acp", "Claude Code", "installing"),
+    agent("codex-acp", "Codex", "signing-in"),
+    agent("pi-acp", "Pi", "unavailable"),
+    agent("gemini", "Gemini CLI", "installed"),
+    agent("opencode", "OpenCode", "failed"),
+    agent("quill", "Quill", "install-failed"),
+  ],
+  more: [],
+};
 
 export const SETUP_PROJECTS: readonly SetupProject[] = [
-  { id: "atlas", name: "atlas", path: "/home/dana/code/atlas" },
-  { id: "shop-api", name: "shop-api", path: "/home/dana/code/shop-api" },
+  { id: "atlas", name: "atlas" },
+  { id: "shop-api", name: "shop-api" },
 ];
+
+const inDev = (name: string, changedAt: number | null) => ({ name, path: `/mnt/c/dev/${name}`, shown: `C:\\dev\\${name}`, changed_at_ms: changedAt });
+
+export const SETUP_PLACES: Places = {
+  suggested: { path: "/mnt/c/dev", shown: "C:\\dev" },
+  new_folder: { path: "/mnt/c/Users/dana/Projects", shown: "C:\\Users\\dana\\Projects" },
+  shortcuts: [
+    { name: "Home", path: "/mnt/c/Users/dana", shown: "C:\\Users\\dana" },
+    { name: "C:", path: "/mnt/c", shown: "C:\\" },
+    { name: "D:", path: "/mnt/d", shown: "D:\\" },
+  ],
+};
+
+export const SETUP_FOLDER: FolderContents = {
+  folder: { path: "/mnt/c/dev", shown: "C:\\dev" },
+  parent: { path: "/mnt/c", shown: "C:\\" },
+  folders: [inDev("atlas", 3), inDev("notes", null), inDev("shop-api", 2), inDev("studio", 1)],
+  is_truncated: false,
+};
 
 export const CEO_CHOICES: readonly CeoChoice[] = [
   { id: "opus", name: "Opus 5.5", harness: "claude", isRecommended: true },
