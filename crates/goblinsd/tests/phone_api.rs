@@ -21,8 +21,9 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -123,6 +124,22 @@ for line in sys.stdin.buffer:
     answer(json.loads(line))
 "#;
 
+fn write_executable(path: &Path, contents: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 500 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
 fn peer_executable() -> PathBuf {
     static PEER_DIRECTORY: OnceLock<TempDir> = OnceLock::new();
     let directory = PEER_DIRECTORY.get_or_init(|| {
@@ -131,8 +148,7 @@ fn peer_executable() -> PathBuf {
             .tempdir()
             .unwrap();
         let executable = directory.path().join("hc-fixture");
-        fs::write(&executable, PEER).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        write_executable(&executable, PEER);
         directory
     });
     directory.path().join("hc-fixture")

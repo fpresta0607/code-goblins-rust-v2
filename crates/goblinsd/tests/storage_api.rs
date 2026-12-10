@@ -17,8 +17,10 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     net::SocketAddr,
-    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Stdio},
     sync::{Arc, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -35,6 +37,22 @@ const CONTRACT_KINDS: [&str; 6] = [
     "history",
 ];
 
+fn write_executable(path: &Path, contents: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
 struct Fixture {
     root: TempDir,
     application: Arc<Application>,
@@ -47,8 +65,7 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let tools = root.path().join("tools");
         fs::create_dir(&tools).unwrap();
-        fs::write(tools.join("hc"), PEER.replace("\r\n", "\n")).unwrap();
-        fs::set_permissions(tools.join("hc"), fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&tools.join("hc"), &PEER.replace("\r\n", "\n"));
         let service = SessionService::open(
             &root.path().join("state"),
             &tools.join("hc"),

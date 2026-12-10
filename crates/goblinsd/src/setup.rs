@@ -457,7 +457,6 @@ impl Machine {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_version_is_the_first_dotted_number_a_program_prints() {
@@ -473,16 +472,25 @@ mod tests {
         }
     }
 
-    fn script(path: &Path, body: &str) {
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    async fn script(path: &Path, body: &str) {
+        let written = without_a_terminal(Path::new("/bin/sh"))
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod 700 \"$0\"",
+            ])
+            .arg(path)
+            .arg(body)
+            .status()
+            .await
+            .unwrap();
+        assert!(written.success());
     }
 
     #[tokio::test]
     async fn a_program_is_reported_as_found_with_the_version_it_prints() {
         let directory = tempfile::tempdir().unwrap();
         let tool = directory.path().join("fixture-tool");
-        script(&tool, "echo fixture-tool version 4.5.6");
+        script(&tool, "echo fixture-tool version 4.5.6").await;
 
         let found = program("tool", "Tool", &tool).await;
         let missing = program("tool", "Tool", &directory.path().join("absent")).await;
@@ -510,7 +518,7 @@ mod tests {
     async fn a_program_that_prints_no_version_is_found_without_one() {
         let directory = tempfile::tempdir().unwrap();
         let tool = directory.path().join("quiet-tool");
-        script(&tool, "exit 0");
+        script(&tool, "exit 0").await;
 
         let found = program("tool", "Tool", &tool).await;
 
