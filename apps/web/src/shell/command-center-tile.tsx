@@ -1,9 +1,12 @@
 import { useEffect } from "react";
 import { Icon } from "../Icon";
 import { CommandCenterPanel } from "../ui/cards/command-center-panel";
+import { emptyPanel } from "../ui/empty-panels";
+import { EmptyState } from "../ui/empty-state";
 import { ApprovalDecisionCard } from "./approval-decision-card";
 import { CommandCenterTrain } from "./command-center-train";
 import type { DecisionPager } from "./decision-pager";
+import { trainGroups } from "./merge-train-model";
 import { ModelDecisionCard } from "./model-decision-card";
 import { LandingDecisionCard } from "./landing-decision-card";
 import { PermissionDecisionCard } from "./permission-decision-card";
@@ -19,7 +22,7 @@ import { TileFrame } from "./tile-frame";
 
 /** Everything waiting on the owner, one card at a time. The card on screen stays put while others arrive or resolve. */
 export function CommandCenterTile({ tileId }: { tileId: string }) {
-  const { decisions } = useShell();
+  const { decisions, mergeTrains, crewSources, tiles } = useShell();
   const { queue, cards, current, pinCard } = decisions;
   const currentId = current?.id ?? null;
   useEffect(() => {
@@ -29,10 +32,19 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
   const pager: DecisionPager = { position: decisions.position, total: cards.length, onPositionChange: decisions.showCard };
   const failure = current && decisions.failure?.id === current.id ? decisions.failure.message : "";
   const leftFailure = decisions.failure && !cards.some((card) => card.id === decisions.failure?.id) ? decisions.failure.message : "";
+  const isEmpty =
+    !current &&
+    !decisions.isLoading &&
+    !decisions.error &&
+    !leftFailure &&
+    !decisions.modelError &&
+    trainGroups(mergeTrains.trains, crewSources.tasks, String, Date.now()).length === 0;
 
   return (
     <TileFrame tileId={tileId} data-feature="command-center" lead={<Icon name="inbox" />} name="Command Center">
-      {current?.kind === "plan" ? (
+      {isEmpty ? (
+        <EmptyState {...emptyPanel("command-center")} onBack={tiles.backFrom(tileId)} />
+      ) : current?.kind === "plan" ? (
         <PlanDecisionCard key={current.id} decision={current} pager={pager} failure={failure} />
       ) : (
         <CommandCenterPanel isWaiting={queue.length > 0}>

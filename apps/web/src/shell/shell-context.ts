@@ -6,6 +6,7 @@ import type { OperationIntents } from "../operation-intents";
 import type { ShowsClient } from "../shows-api";
 import type { Theme } from "../theme";
 import type { IdeaId } from "../ui/help/help-content";
+import type { SettingsSectionId } from "../ui/settings-sections";
 import type { Decisions } from "../use-decisions";
 import type { Chat, Project, WorkspaceClient } from "../workspace-api";
 import type { CrewMember, CrewSources } from "./crew-model";
@@ -53,6 +54,9 @@ export type Shell = {
   openIdea: (id: IdeaId) => void;
   openGoblin: (chatId: string) => void;
   openCommandCenter: () => void;
+  openSettings: (section?: SettingsSectionId) => void;
+  addProject?: () => void;
+  setUpCeo?: () => void;
   openUsage: (chatId: string | null) => void;
   showHome: () => void;
   showCeo: () => void;

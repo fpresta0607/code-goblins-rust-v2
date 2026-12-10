@@ -9,13 +9,14 @@ import { listenerLine } from "./phone-model";
 
 type PhoneAddressGroupProps = {
   listener: PhoneListener;
+  isFormInitiallyOpen: boolean;
   failure: string;
   isBusy: boolean;
   onSetUp: (origin: string, port: number) => Promise<boolean>;
 };
 
-export function PhoneAddressGroup({ listener, failure, isBusy, onSetUp }: PhoneAddressGroupProps) {
-  const [isFormOpen, setIsFormOpen] = useState(false);
+export function PhoneAddressGroup({ listener, isFormInitiallyOpen, failure, isBusy, onSetUp }: PhoneAddressGroupProps) {
+  const [isFormOpen, setIsFormOpen] = useState(isFormInitiallyOpen);
   const line = listenerLine(listener);
   const save = (origin: string, port: number) => {
     void onSetUp(origin, port).then((isSet) => {

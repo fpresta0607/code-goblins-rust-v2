@@ -72,7 +72,7 @@ export function SignInStates() {
           <SetupSignIn status="found" failure="The controller returned a response this screen does not understand." />
         </SignInState>
         <SignInState name="Settings, a link to open">
-          <AgentsFixture agents={[AGENTS[0], AGENT_SIGNING_IN]} updates={[]} steps={{ [AGENT_SIGNING_IN.id]: <SignInStep agentName={AGENT_SIGNING_IN.name} step={LINK} /> }} />
+          <AgentsFixture agents={[AGENTS[0], AGENT_SIGNING_IN]} available={[]} steps={{ [AGENT_SIGNING_IN.id]: <SignInStep agentName={AGENT_SIGNING_IN.name} step={LINK} /> }} />
         </SignInState>
       </div>
     </GalleryGroup>
