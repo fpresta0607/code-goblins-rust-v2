@@ -951,6 +951,73 @@ async fn housekeeping_removes_a_landed_worktree_with_its_build_folder() {
 }
 
 #[tokio::test]
+async fn housekeeping_leaves_the_build_folder_of_a_worktree_it_may_not_remove() {
+    for holding in [
+        "an uncommitted file",
+        "an unlanded commit",
+        "another ignored file",
+        "a terminal running in a folder of it",
+    ] {
+        let fixture = Fixture::new().await;
+        let path = fixture.ready().await.worktree.unwrap().path;
+        with_a_build_folder(&fixture, &path);
+        match holding {
+            "an uncommitted file" => fs::write(path.join("draft.txt"), "unsaved\n").unwrap(),
+            "an unlanded commit" => {
+                fs::write(path.join("more.txt"), "more\n").unwrap();
+                git(&path, &["add", "more.txt"]);
+                git(
+                    &path,
+                    &[
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid",
+                        "-c",
+                        "commit.gpgsign=false",
+                        "commit",
+                        "-qm",
+                        "more",
+                    ],
+                );
+            }
+            "another ignored file" => {
+                fs::write(
+                    fixture.source.join(".git/info/exclude"),
+                    "target/\n*.log\n",
+                )
+                .unwrap();
+                fs::write(path.join("notes.log"), "only copy\n").unwrap();
+            }
+            _ => {
+                fs::create_dir(path.join("web")).unwrap();
+                fixture
+                    .sessions
+                    .start(SessionStartRequest {
+                        id: "terminal".into(),
+                        cwd: path.join("web"),
+                        argv: vec!["/bin/true".into()],
+                        resources: resources(),
+                        priority: 0,
+                    })
+                    .await
+                    .unwrap();
+                fixture.sessions.tick().await.unwrap();
+            }
+        }
+
+        run_a_pass_over_a_landed_quest(&fixture).await;
+
+        assert!(path.join("target/debug/app").exists(), "{holding}");
+        assert_ne!(
+            fixture.active().await.cleanup,
+            CleanupState::Removed,
+            "{holding}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn task_id_conflicts_do_not_create_another_worktree_and_base_head_is_frozen() {
     let fixture = Fixture::new().await;
     let first = fixture.start().await;

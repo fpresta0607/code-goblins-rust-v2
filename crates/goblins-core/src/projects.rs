@@ -2000,7 +2000,7 @@ impl ProjectService {
         let repo = self.worktree_repo(&record).await?;
         let source = Repo::checkout(&project.cwd);
         match self
-            .unlanded_or_ignored(&repo, &source, &record, discard_ignored_files_of)
+            .unlanded_or_ignored(&repo, &source, &record, discard_ignored_files_of, &[])
             .await?
         {
             Some(WorktreeHold::IgnoredFiles(kept)) => return Err(kept.into()),
@@ -2061,7 +2061,14 @@ impl ProjectService {
         }
         Ok(record)
     }
-    pub async fn worktree_hold(&self, project_id: &str, id: &str) -> Result<Option<WorktreeHold>> {
+    /// What stops a worktree from being removed once its wholly ignored
+    /// `build_folders` are cleared.
+    pub async fn worktree_hold(
+        &self,
+        project_id: &str,
+        id: &str,
+        build_folders: &[&str],
+    ) -> Result<Option<WorktreeHold>> {
         let project = self.get(project_id).await?;
         let record = self
             .worktrees(project_id)
@@ -2072,7 +2079,7 @@ impl ProjectService {
         let repo = self.worktree_repo(&record).await?;
         let source = Repo::checkout(&project.cwd);
         if let Some(hold) = self
-            .unlanded_or_ignored(&repo, &source, &record, None)
+            .unlanded_or_ignored(&repo, &source, &record, None, build_folders)
             .await?
         {
             return Ok(Some(hold));
@@ -2093,6 +2100,7 @@ impl ProjectService {
         source: &Repo,
         record: &ManagedWorktree,
         discard_ignored_files_of: Option<&str>,
+        build_folders: &[&str],
     ) -> Result<Option<WorktreeHold>> {
         let tip = git_read(repo, &["rev-parse", "--verify", "HEAD^{commit}"], 4096)
             .await?
@@ -2127,6 +2135,11 @@ impl ProjectService {
         let files: Vec<String> = ignored
             .split(|byte| *byte == 0)
             .filter(|name| !name.is_empty())
+            .filter(|name| {
+                !build_folders
+                    .iter()
+                    .any(|folder| name.strip_suffix(b"/") == Some(folder.as_bytes()))
+            })
             .map(|name| crate::shows::visible(&String::from_utf8_lossy(name)))
             .collect();
         if files.is_empty() {

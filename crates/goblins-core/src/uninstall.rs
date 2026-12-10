@@ -293,7 +293,7 @@ async fn data(stopped: &Stopped, plan: &mut Plan) -> Result<()> {
         }
         let hold = stopped
             .projects
-            .worktree_hold(&worktree.project_id, &worktree.id)
+            .worktree_hold(&worktree.project_id, &worktree.id, &[])
             .await;
         match hold {
             Ok(None) => plan.removes.push(Removal {

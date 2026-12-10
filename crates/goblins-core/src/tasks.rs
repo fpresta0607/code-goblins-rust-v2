@@ -1038,6 +1038,24 @@ impl TaskService {
         Ok(task.record)
     }
 
+    /// Why `cleanup` could not remove the worktree even with its build folders
+    /// cleared, asked before anything in it is deleted.
+    pub(crate) async fn cleanup_hold(
+        &self,
+        id: &str,
+        build_folders: &[&str],
+    ) -> Result<Option<crate::projects::WorktreeHold>> {
+        let _guard = self.operations.lock().await;
+        let task = self.load(id).await?;
+        let Some(worktree) = &task.record.worktree else {
+            return Ok(None);
+        };
+        self.ensure_idle(&worktree.path).await?;
+        self.projects
+            .worktree_hold(&task.record.project_id, &worktree.id, build_folders)
+            .await
+    }
+
     /// Explicit human continuation. This never resumes an uncertain task or
     /// repeats an old agent turn. Budget renewal is recorded as a new epoch.
     pub async fn resume(&self, id: &str, request: ResumeTask) -> Result<TaskRecord> {
@@ -2273,7 +2291,7 @@ impl TaskService {
 
     async fn ensure_idle(&self, cwd: &Path) -> Result<()> {
         for session in self.sessions.list().await? {
-            if session.cwd == cwd
+            if session.cwd.starts_with(cwd)
                 && (session.reservation_held
                     || !session.unresolved_operations.is_empty()
                     || matches!(

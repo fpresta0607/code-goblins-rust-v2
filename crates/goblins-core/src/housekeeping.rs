@@ -793,6 +793,15 @@ impl Housekeeping {
         let Some(worktree) = worktree else {
             return Ok(Outcome::Refused("no quest owns this worktree".into()));
         };
+        match self
+            .tasks
+            .cleanup_hold(&worktree.task_id, &DEPENDENCY_FOLDERS)
+            .await
+        {
+            Ok(None) => {}
+            Ok(Some(hold)) => return Ok(Outcome::Refused(hold.to_string())),
+            Err(error) => return Ok(Outcome::Refused(error.to_string())),
+        }
         let ignored = match self
             .projects
             .ignored_folders(
