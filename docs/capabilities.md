@@ -33,16 +33,22 @@ This describes the implemented standalone workspace, not every possible feature 
   Its web side and live Tailscale and physical phone qualification remain open.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
 - Run requests: the CEO or a goblin asks through the bridge tool `goblins_run_request` for one command to be run as the owner, as an argument list in a registered project or one of its worktrees, with why and what it changes.
+  A run is refused unless no agent could have changed any part of what runs.
+  The folders agents write are the engine's state folder, the folder of every conversation past or present that is not read-only, every folder a gate has run in and every managed worktree, derived beside the sandbox mounts, and a path is inside one when walking it step by step meets it by device and inode.
+  The program is a bare name on the search path or an absolute path, its typed path, links, target and script interpreters are outside those folders, and it starts under its resolved file's own name.
+  The folder is outside them and holds none, no argument holds a `..` component or leads into one from any position in it, and shells, launchers, interpreters and Windows programs are refused.
+  `sudo`, `doas` and `pkexec` take the program right after them, which passes the same checks.
+  The command gets only `HOME`, the checked `PATH`, language, terminal and display variables and the user's runtime folder.
+  The card says that files the command reads are not checked.
   The engine refuses a request whose arguments, folder or program path hold anything but printable ASCII, so no letter can pass for another, or whose texts hold control, hidden or direction characters, keeps it durably and lists it on `GET /v2/cards`.
   At most eight run requests from one conversation wait for the owner, and at most thirty-two from all conversations wait or run.
-  At most eight key requests from one conversation stay open, and at most sixteen from all of them.
+  At most three key requests from one conversation stay open, and at most sixteen from all of them.
   The list holds at most sixty-four cards and drops the oldest of the runs that are over first.
-  What the owner reads must decide what runs: the folder is refused when the asking conversation's sandbox may write it or any folder inside it, so a conversation with full access can ask for none.
-  The card shows the absolute path of the program with links resolved, and a program inside the engine's state folder, a registered project or a folder any sandboxed conversation may write is refused, as is an argument that names a path the asker may write.
-  The command runs with the engine's search path less its relative, empty and agent-writable entries.
+  The card shows the absolute path of the program with links resolved, and a conversation with full access can ask for none.
   Nothing runs until the owner presses Run on that exact request: the press carries the request's digest, a changed request is refused, two presses start one run, and no goblin, no CEO and no Away decision can press or decline it.
-  A command that needs no typing runs with no terminal and no input under a ten minute and one megabyte bound in a process group that ends with it, and its last lines reach the card as it goes; a command that needs typing runs in a Herdr terminal that the Home app opens beside the conversation and closes on a clean end, with the same environment as a quiet one.
-  A start the engine cannot confirm, or a run the engine lost in a restart, is shown as uncertain and never repeated, and a typed run still waiting for its terminal then is taken out of the queue and shown as not started.
+  A command that needs no typing runs with no terminal and no input under a ten minute and one megabyte bound in a process group that ends with it and with the engine, and its last lines reach the card as it goes; a command that needs typing runs in a Herdr terminal that the Home app opens beside the conversation and closes on a clean end, with the same environment as a quiet one, which is not saved.
+  The whole rule runs when the card is made, at the press and again in the step that starts the command, a run that cannot start at once is shown as not started and nothing stays queued, and the owner can decline any run that has not run.
+  A start the engine cannot confirm, or a run the engine lost in a restart, is shown as uncertain and never repeated, and a run that had not started then is shown as not started.
   The last lines stay on the card for the owner: they reach the asker only when the owner chooses Send output on that card, and a terminal's screen never does.
   Each end, and each decline with the owner's note, resumes the goblin that asked in a turn of its own conversation: a task's stage waits at its end for its open requests and takes the result before the task moves on, and any other goblin's conversation receives it through its message queue at its next safe point.
   The CEO is woken once: for its own request with how it ended and any lines the owner sent, as engine information, and for a goblin's only that it happened.
@@ -52,11 +58,12 @@ This describes the implemented standalone workspace, not every possible feature 
   What the owner types goes only to that agent's connection, is held in memory and scrubbed from the agent's later words; declining or cancelling is answered as the protocol defines, and any other form or mode is refused to the agent.
   The capability is advertised only while signing in, so an agent asks nothing during a turn, and a terminal method still takes its code in its own login terminal.
   A sign-in that stops being accepted marks the account signed out and raises the same card with the cause `expired` and the reason the agent gave, cleaned of hidden and direction characters and clipped to one line.
+  Cancelling a task closes the cards still waiting from its conversations.
 - Key cards: the CEO or a goblin asks through the bridge tool `goblins_ask_for_key` for a provider key from the provider catalog or a project secret by its variable name, with why; a goblin asks only for its own project.
   A well-known credential name, listed in `crates/goblins-core/catalog/credential-names.json` for cloud, Git host, package registry, SSH and similar variables, is refused.
   A project secret is saved for the asking conversation's agent together with every agent that already receives that variable, stays for every agent when it was, and the card says which saved value it replaces; a conversation that runs no installed agent cannot ask for one.
   The card on `GET /v2/cards` names what needs the key and why, and its masked field sends the value straight to `POST /v2/keys/{provider}` or `POST /v2/projects/{id}/environment/{name}` as a secret.
-  The card also says who receives the value.
+  The card also says who receives the value, and the owner can decline it.
   The value never enters a card, a tool reply or the engine's log, but it does reach agents: once saved it is an environment variable of the conversations the card names, which can read it, print it into their chat or send it on.
   The card closes once the engine finds the key saved for the asker, and the tool then answers saved.
   No bridge tool reads or answers a key request.
