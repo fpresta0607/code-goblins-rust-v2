@@ -809,17 +809,15 @@ try {
     if (name) fetchedArt.push(`${name} ${response.status()}`);
   });
   const wall = wallPage.locator('[data-feature="wall"]');
-  const wallScene = async () => {
-    await expect.poll(() => wall.evaluate((node) => getComputedStyle(node).backgroundImage), { message: "the wall has a scene to draw" }).toMatch(/url\("/);
-    return wall.evaluate(async (node) => {
-      const address = /url\("([^"]+)"\)/.exec(getComputedStyle(node).backgroundImage)?.[1];
+  const wallCrew = wallPage.getByRole("complementary", { name: "Crew" });
+  const wallScene = () =>
+    wall.evaluate(async (node) => {
       const picture = new Image();
-      picture.src = address;
+      picture.src = /url\("([^"]+)"\)/.exec(getComputedStyle(node).backgroundImage)[1];
       await picture.decode();
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       return { scene: node.dataset.scene, size: `${picture.naturalWidth}x${picture.naturalHeight}` };
     });
-  };
   const expectReadable = async (label, scope) => {
     await wallPage.mouse.move(0, 0);
     await settle(wallPage);
@@ -830,12 +828,12 @@ try {
   assert.deepEqual(await wallScene(), { scene: "regular", size: SCENE_SIZE }, "Home draws the regular scene, and it decodes whole");
   await expectReadable("Home", "main");
   await wallPage.setViewportSize(PHONE);
+  await expect(wallCrew).toHaveCount(0);
   assert.deepEqual(await wallScene(), { scene: "regular", size: SCENE_SIZE }, "Home on a phone draws the same scene");
   await expectReadable("Home on a phone", ".ui");
   assert.deepEqual(fetchedArt, ["workshop-regular 200"], "Home fetches its own scene once, and neither the working nor the Away scene");
 
   await wallPage.setViewportSize(DESKTOP);
-  const wallCrew = wallPage.getByRole("complementary", { name: "Crew" });
   await wallCrew.getByRole("button", { name: /^CEO/ }).click();
   await wallPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
   assert.deepEqual(await wallScene(), { scene: "working", size: SCENE_SIZE }, "an open conversation draws the working scene");
@@ -847,6 +845,7 @@ try {
   assert.equal(await wall.count(), 1, "the CEO's column and every tile share one wall");
   await expectReadable("the CEO's column and two goblin tiles", "main");
   await wallPage.setViewportSize(PHONE);
+  await expect(wallCrew).toHaveCount(0);
   await expectReadable("a goblin's stream and plan on a phone", ".ui");
   assert.deepEqual(fetchedArt, ["workshop-regular 200", "workshop-working 200"], "open work fetches the working scene once, and never the Away scene");
   await wallPage.close();
