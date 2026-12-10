@@ -440,7 +440,6 @@ impl Application {
             &sessions.state_dir.canonicalize()?,
             projects.clone(),
             tasks.clone(),
-            sessions.resources().await?.policy.disk_floor_bytes,
         );
         let away = goblins_core::away::Away::open(sessions.store.clone()).await?;
         let speech =
