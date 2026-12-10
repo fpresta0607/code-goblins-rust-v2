@@ -3,6 +3,7 @@
 
 use crate::{
     controller::private_dir,
+    project_folders::Machine,
     state::{Schema, StateError, StateStore, now_ms},
     workspace::{self, Repo},
 };
@@ -13,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Component, Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
@@ -731,6 +732,7 @@ pub struct ProjectService {
     pub(crate) redis: Option<crate::redis_cache::Redis>,
     git_reads: std::sync::atomic::AtomicU64,
     pub(crate) upkeep: Mutex<()>,
+    machine: OnceLock<Machine>,
 }
 
 impl ProjectService {
@@ -743,6 +745,7 @@ impl ProjectService {
             redis: crate::redis_cache::Redis::configured(),
             git_reads: std::sync::atomic::AtomicU64::new(0),
             upkeep: Mutex::new(()),
+            machine: OnceLock::new(),
         }))
     }
 
@@ -750,11 +753,26 @@ impl ProjectService {
         &self.state_dir
     }
 
+    /// This computer's drives and home folders, read the first time they are
+    /// asked for.
+    pub fn machine(&self) -> &Machine {
+        self.machine.get_or_init(Machine::running)
+    }
+
+    /// Stands another computer in for this one, before anything asks.
+    pub fn set_machine(&self, machine: Machine) {
+        assert!(
+            self.machine.set(machine).is_ok(),
+            "the machine was already read"
+        );
+    }
+
     pub async fn register(&self, request: RegisterProject) -> Result<Project> {
         validate_id(&request.id)?;
         bounded_text(&request.name, 128, false)?;
-        let cwd = request
-            .cwd
+        let cwd = self
+            .machine()
+            .local_if_windows(&request.cwd)?
             .canonicalize()
             .context("project directory does not exist")?;
         ensure!(
