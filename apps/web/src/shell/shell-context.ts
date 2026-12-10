@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { AttachmentStore } from "../chat-attachments";
 import type { DraftStore } from "../chat-drafts";
 import type { DecisionModelLink } from "../decision-model-api";
 import type { OperationIntents } from "../operation-intents";
@@ -22,7 +23,9 @@ export type Shell = {
   token: string;
   api: WorkspaceClient;
   drafts: DraftStore;
+  attachments: AttachmentStore;
   intents: OperationIntents;
+  commandIntents: OperationIntents;
   isFresh: boolean;
   refresh: () => void;
   chats: readonly Chat[];

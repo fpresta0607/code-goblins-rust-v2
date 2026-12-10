@@ -1346,25 +1346,50 @@ async fn attachment_picture(
     )
         .into_response())
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentMessage {
+    id: String,
+    text: String,
+    #[serde(default)]
+    attachments: Vec<String>,
+}
+impl SentMessage {
+    fn split(self) -> (TurnRequest, Vec<String>) {
+        (
+            TurnRequest {
+                id: self.id,
+                text: self.text,
+            },
+            self.attachments,
+        )
+    }
+}
 async fn turn(
     State(c): State<Control>,
     Path(id): Path<String>,
-    Json(r): Json<TurnRequest>,
+    Json(message): Json<SentMessage>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(json!({"turn":c.app.chats.turn(&id,r).await?})),
-    ))
+    let (request, attachments) = message.split();
+    let turn = c
+        .app
+        .chats
+        .turn_with_attachments(&id, request, attachments)
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "turn": turn }))))
 }
 async fn queue_message(
     State(c): State<Control>,
     Path(id): Path<String>,
-    Json(request): Json<TurnRequest>,
+    Json(message): Json<SentMessage>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(json!({"message":c.app.chats.enqueue(&id,request).await?})),
-    ))
+    let (request, attachments) = message.split();
+    let queued = c
+        .app
+        .chats
+        .enqueue_with_attachments(&id, request, attachments)
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "message": queued }))))
 }
 
 async fn queue_action(

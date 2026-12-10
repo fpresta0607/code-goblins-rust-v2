@@ -229,9 +229,30 @@ if mode == 'task':
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
 
-reply(read('initialize'), protocolVersion=1, agentCapabilities={'loadSession': mode != 'unsupported'})
+reply(read('initialize'), protocolVersion=1, agentCapabilities={
+    'loadSession': mode != 'unsupported', 'promptCapabilities': {'image': mode == 'files-image'}})
 if mode == 'unsupported':
     assert sys.stdin.readline() == ''
+    sys.exit(0)
+
+if mode in ('files-image', 'files-plain'):
+    import os, urllib.parse
+    reply(read('session/new'), sessionId='saved-acp')
+    prompt = read('session/prompt')
+    linked = []
+    for block in prompt['params']['prompt']:
+        if block['type'] != 'resource_link':
+            continue
+        path = Path(urllib.parse.unquote(urllib.parse.urlparse(block['uri']).path))
+        try:
+            path.open('ab').close()
+            writable = True
+        except OSError:
+            writable = False
+        linked.append({'content': path.read_text(errors='replace'), 'writable': writable,
+                       'beside': sorted(os.listdir(path.parent))})
+    update('saved-acp', json.dumps({'blocks': prompt['params']['prompt'], 'linked': linked}))
+    reply(prompt, stopReason='end_turn')
     sys.exit(0)
 
 if mode == 'shows':
