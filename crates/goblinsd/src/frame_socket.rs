@@ -418,6 +418,10 @@ pub async fn serve(socket: WebSocket, source: Arc<dyn FrameSource>, limits: Fram
             }
         }
     };
+    drop(fetching);
+    if is_driving && let Some(unfinished) = working {
+        is_driving = !matches!(unfinished.await, Done::Released(Ok(())));
+    }
     if is_driving {
         let _ = source.release().await;
     }
@@ -720,6 +724,106 @@ mod tests {
         .await;
 
         assert_eq!(closed_reason(&mut viewer).await, "frame_too_large");
+    }
+
+    struct SlowInputSource {
+        held: Mutex<()>,
+        started: tokio::sync::Notify,
+        may_finish: tokio::sync::Notify,
+        steps: std::sync::Mutex<Vec<&'static str>>,
+        driver: watch::Sender<DriverState>,
+    }
+
+    impl SlowInputSource {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                held: Mutex::new(()),
+                started: tokio::sync::Notify::new(),
+                may_finish: tokio::sync::Notify::new(),
+                steps: std::sync::Mutex::new(Vec::new()),
+                driver: watch::Sender::new(DriverState {
+                    who: Driver::Goblin,
+                    chat_id: None,
+                    tool: None,
+                    refused: 0,
+                }),
+            })
+        }
+
+        fn step(&self, step: &'static str) {
+            self.steps.lock().unwrap().push(step);
+        }
+    }
+
+    impl FrameSource for SlowInputSource {
+        fn size(&self) -> (u16, u16) {
+            (4, 4)
+        }
+
+        fn media_type(&self) -> &'static str {
+            "image/png"
+        }
+
+        fn frame(&self) -> Pending<'_, Vec<u8>> {
+            Box::pin(async move {
+                self.started.notified().await;
+                self.step("screen ended");
+                self.may_finish.notify_one();
+                anyhow::bail!("the display stopped answering")
+            })
+        }
+
+        fn take(&self) -> Pending<'_, bool> {
+            Box::pin(async { Ok(true) })
+        }
+
+        fn release(&self) -> Pending<'_, ()> {
+            Box::pin(async move {
+                let _held = self.held.lock().await;
+                self.step("released");
+                Ok(())
+            })
+        }
+
+        fn pointer(&self, _: PointerInput) -> Pending<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn key(&self, _: KeyInput) -> Pending<'_, ()> {
+            Box::pin(async move {
+                let _held = self.held.lock().await;
+                self.started.notify_one();
+                self.may_finish.notified().await;
+                self.step("key passed");
+                Ok(())
+            })
+        }
+
+        fn driver(&self) -> watch::Receiver<DriverState> {
+            self.driver.subscribe()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ends_during_an_input_finishes_it_then_releases() {
+        let source = SlowInputSource::new();
+        let mut viewer = viewer(source.clone(), TEST_LIMITS).await;
+
+        for message in [
+            r#"{"type":"take"}"#,
+            r#"{"type":"key","action":"down","key":"a"}"#,
+        ] {
+            viewer
+                .send(tokio_tungstenite::tungstenite::Message::text(message))
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(closed_reason(&mut viewer).await, "screen_ended");
+        assert_eq!(
+            *source.steps.lock().unwrap(),
+            ["screen ended", "key passed", "released"]
+        );
     }
 
     #[test]

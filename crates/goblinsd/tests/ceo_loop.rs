@@ -724,7 +724,9 @@ async fn an_approved_task_reaching_ready_wakes_the_ceo_exactly_once_across_resta
         .as_str()
         .unwrap()
         .to_owned();
-    let ready = format!("Task {task_id} \"Build the fixture feature\" in project project is ready");
+    let ready = format!(
+        "- Project \"Project\" (project):\n  - Task {task_id} \"Build the fixture feature\" is ready"
+    );
     f.handle_wake().await;
     f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
         .await;
