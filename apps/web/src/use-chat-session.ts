@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { MAX_ATTACHMENTS, PASTED_FILE_NAME, attachmentNotice, folderFiles, isUnserved, readyIds, roomFor, takable, type AttachmentNotice, type AttachmentStore, type FolderEntry, type NamedFile } from "./chat-attachments";
 import type { DraftSource, DraftStore } from "./chat-drafts";
-import { canSend, draftAfterSend, findActiveTurn, ownerMessages, pendingMessages, queueLine, sendNowTarget, steerOutcome, stopTarget } from "./chat-session";
+import { canSend, draftAfterSend, findActiveTurn, ownerMessages, pendingMessages, sendNowTarget, steerOutcome, stopTarget, waitsForTurn } from "./chat-session";
 import { ApiError } from "./client";
 import type { OperationIntents } from "./operation-intents";
 import { shellCommand } from "./shell-command";
@@ -222,7 +222,7 @@ export function useChatSession({ api, chat, isConnected, drafts, attachments, in
     history: ownerMessages(chat),
     activeTurn: findActiveTurn(chat),
     queued,
-    queueLine: queueLine(chat),
+    isWaitingForTurn: waitsForTurn(chat),
     sentNow: steerOutcome(chat),
     canSend: isSendable,
     canSendNow: isSendable && sendNowTurnId !== null,

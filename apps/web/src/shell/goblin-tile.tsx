@@ -79,7 +79,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
               onDraftChange={session.setDraft}
               onModeSwitch={away.switchMode}
               attachments={session.attached}
-          queueNote={session.queueLine}
+              isWaitingForTurn={session.isWaitingForTurn}
               onSend={session.send}
               onSendNow={session.canSendNow ? session.sendNow : undefined}
               onStop={onStop}

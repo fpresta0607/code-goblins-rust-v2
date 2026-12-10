@@ -236,7 +236,9 @@ try {
   await pipTile.getByText("Taken into the turn", { exact: true }).waitFor();
   await pipField.fill("And the refresh race");
   await sendNow.waitFor();
-  await expect(pipTile.getByText(/takes no message|not taking a message/), "an agent that takes a message now is not said to refuse one").toHaveCount(0);
+  await pipField.fill("");
+  await expect(pipField, "an agent that takes a message now is not said to make one wait").toHaveAttribute("placeholder", "Message Pip");
+  await pipField.fill("And the refresh race");
   await page.mouse.move(0, 0);
   await review("send-now");
   await reviewPhonePane("send-now");
@@ -253,10 +255,12 @@ try {
   assert.equal(posts("/steer").length, 1, "without live steering the key sends through the queue");
 
   const line = (tile, text) => tile.getByText(text, { exact: true });
-  await line(pipTile, "2 messages queued: the agent is not taking a message right now").waitFor();
+  const waits = (field, message) => expect(field, message).toHaveAttribute("placeholder", "Waits for this turn");
+  await waits(pipField, "a turn not taking a message right now makes the next one wait");
+  await expect(pipTile.getByText(/messages? queued/), "the queued rows list the waiting messages, so the composer does not count them").toHaveCount(0);
   const steering = pipChat.live_steering;
   delete pipChat.live_steering;
-  await line(pipTile, "2 messages queued: this agent takes no message during a turn").waitFor();
+  await waits(pipField, "an agent that takes no message during a turn makes the next one wait");
   await pipField.fill("Check the logout path too");
   await expect(sendNow, "an agent that advertises no input during a turn is never offered send now").toHaveCount(0);
   await expect(pipTile.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
@@ -325,7 +329,7 @@ try {
   await expect(pipField).toHaveValue("Stop once the suite is green");
   await expect(editor(pipTile)).toHaveCount(0);
   assert.equal(enqueued(), enqueuedBeforeConflict, "an edit whose message left the queue sends nothing by itself");
-  await line(pipTile, "1 message queued: the agent is not taking a message right now").waitFor();
+  await waits(pipField, "the field still says a message waits while one stays queued");
   await other.close();
   await pipField.fill("");
   await page.mouse.move(0, 0);

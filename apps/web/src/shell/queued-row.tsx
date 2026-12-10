@@ -35,7 +35,7 @@ export function QueuedRow({ message, isBusy, edit, onEdit, onSave, onSendNext, o
               Save
             </TextButton>
             <TextButton disabled={isBusy} onClick={() => onEdit(null)}>
-              Leave as it was
+              Keep original
             </TextButton>
           </div>
         </>

@@ -53,7 +53,7 @@ type ComposerProps = {
   onDraftChange: (draft: string, source?: DraftSource) => void;
   onModeSwitch?: () => void;
   attachments?: ComposerAttachments;
-  queueNote?: string | null;
+  isWaitingForTurn?: boolean;
   onDictate?: () => void;
   dictationPhase?: DictationPhase;
   onSend: () => void;
@@ -63,6 +63,7 @@ type ComposerProps = {
 };
 
 const NO_HISTORY: readonly string[] = [];
+const WAITING_PLACEHOLDER = "Waits for this turn";
 
 const DOCK_EDGES: Readonly<Record<ComposerMode, string>> = {
   checking: "border-edge",
@@ -105,7 +106,7 @@ export function Composer({
   onDraftChange,
   onModeSwitch,
   attachments,
-  queueNote,
+  isWaitingForTurn = false,
   onDictate,
   dictationPhase = "idle",
   onSend,
@@ -228,7 +229,7 @@ export function Composer({
       aria-expanded={slash || mention ? menu !== null : undefined}
       aria-keyshortcuts={onSendNow ? "Control+Enter Meta+Enter" : undefined}
       value={draft}
-      placeholder={placeholder}
+      placeholder={isWaitingForTurn ? WAITING_PLACEHOLDER : placeholder}
       rows={1}
       onChange={(event) => {
         setActiveIndex(0);
@@ -290,11 +291,6 @@ export function Composer({
       {isDropTarget && <span aria-hidden="true" className="tile-drop pointer-events-none absolute inset-0 rounded-surface" />}
     </>
   );
-  const note = queueNote && (
-    <p role="status" className="px-1 text-sm wrap-anywhere text-muted">
-      {queueNote}
-    </p>
-  );
   const menuPanel = menu && (
     <div className="absolute inset-x-0 bottom-full z-10 mb-2">
       {menu.kind === "slash" ? (
@@ -319,8 +315,7 @@ export function Composer({
       <div data-mode={mode} {...dropHandlers} className={joinClasses("relative grid gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}>
         {menuPanel}
         {attached}
-        {note}
-        <div className="flex min-w-0 items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1">
           {attachButton(false)}
           {field}
           {dictate(false)}
@@ -348,7 +343,6 @@ export function Composer({
     >
       {menuPanel}
       {attached}
-      {note}
       {field}
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-2">

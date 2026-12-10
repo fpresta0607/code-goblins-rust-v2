@@ -51,7 +51,7 @@ export function HomeComposer({ session, slash, mention, voice, blocker, connecti
           onDraftChange={session.setDraft}
           onModeSwitch={away.switchMode}
           attachments={session.attached}
-          queueNote={session.queueLine}
+          isWaitingForTurn={session.isWaitingForTurn}
           onSend={session.send}
           onSendNow={session.canSendNow ? session.sendNow : undefined}
           onStop={session.canStop ? session.stop : undefined}
