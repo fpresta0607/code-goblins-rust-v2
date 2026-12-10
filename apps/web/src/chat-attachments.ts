@@ -3,6 +3,7 @@ import type { PreferenceStorage } from "./shell/preferences.ts";
 
 export const ATTACHMENT_STORAGE_KEY = "goblins-draft-attachments";
 export const MAX_ATTACHMENTS = 8;
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 export const LONG_PASTE_BYTES = 8 * 1024;
 export const PASTED_FILE_NAME = "pasted.txt";
 const STORED_CHAT_COUNT = 30;
@@ -101,6 +102,29 @@ export function readyIds(rows: readonly DraftAttachment[]): string[] | null {
 
 export function roomFor(rows: readonly DraftAttachment[], count: number): number {
   return Math.max(0, Math.min(count, MAX_ATTACHMENTS - rows.length));
+}
+
+type TakenItem = { kind: string; getAsFile: () => File | null; webkitGetAsEntry: () => { isDirectory: boolean } | null };
+
+export function takenFiles(items: ArrayLike<TakenItem>): { files: File[]; hasFolder: boolean } {
+  const files: File[] = [];
+  let hasFolder = false;
+  for (const item of Array.from(items)) {
+    if (item.kind !== "file") continue;
+    if (item.webkitGetAsEntry()?.isDirectory) {
+      hasFolder = true;
+      continue;
+    }
+    const file = item.getAsFile();
+    if (file) files.push(file);
+  }
+  return { files, hasFolder };
+}
+
+export function takable<Item extends { size: number }>(files: readonly Item[], hasFolder: boolean): { files: Item[]; notice: AttachmentNotice | null } {
+  const small = files.filter((file) => file.size <= MAX_FILE_BYTES);
+  const refused = hasFolder ? "attach a folder's files, not the folder" : small.length < files.length ? "a file is at most 20 MiB" : null;
+  return { files: small, notice: refused ? { text: `Not added: ${refused}`, tone: "danger" } : null };
 }
 
 export function isLongPaste(text: string): boolean {

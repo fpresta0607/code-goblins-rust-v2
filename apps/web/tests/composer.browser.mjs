@@ -417,6 +417,25 @@ try {
   await pipTile.getByRole("button", { name: "Remove shot.png", exact: true }).click();
   await expect(attached).toHaveText([/^notes\.md/, /^diagram\.png/, /^pasted\.txt/, /^caf\u00e9 table\.csv/]);
   await expect(ceo.getByRole("list", { name: "Attachments", exact: true })).toHaveCount(0);
+  const uploadsBeforeRefusals = fixture.attachmentUploads.length;
+  const tooLarge = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array(20 * 1024 * 1024 + 1)], "disk.img"));
+    return data;
+  });
+  await pipField.dispatchEvent("drop", { dataTransfer: tooLarge });
+  await pipTile.getByRole("alert").getByText("Not added: a file is at most 20 MiB", { exact: true }).waitFor();
+  await pipField.evaluate((field) => {
+    const data = new DataTransfer();
+    data.items.add(new File([], "src"));
+    const entry = DataTransferItem.prototype.webkitGetAsEntry;
+    DataTransferItem.prototype.webkitGetAsEntry = () => ({ isDirectory: true });
+    field.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+    DataTransferItem.prototype.webkitGetAsEntry = entry;
+  });
+  await pipTile.getByRole("alert").getByText("Not added: attach a folder's files, not the folder", { exact: true }).waitFor();
+  await expect(attached).toHaveCount(4);
+  assert.equal(fixture.attachmentUploads.length, uploadsBeforeRefusals, "a refused file or folder is never uploaded");
   pipChat.live_steering.available = true;
   await pipField.fill("Read these before the next run");
   await expect(pipTile.getByRole("button", { name: "Send", exact: true }), "a message with files takes the queue, which carries them").toBeEnabled();

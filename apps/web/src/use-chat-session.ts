@@ -1,5 +1,5 @@
 import { useRef, useState, useSyncExternalStore } from "react";
-import { MAX_ATTACHMENTS, PASTED_FILE_NAME, attachmentNotice, isUnserved, readyIds, roomFor, type AttachmentNotice, type AttachmentStore } from "./chat-attachments";
+import { MAX_ATTACHMENTS, PASTED_FILE_NAME, attachmentNotice, isUnserved, readyIds, roomFor, takable, type AttachmentNotice, type AttachmentStore } from "./chat-attachments";
 import type { DraftSource, DraftStore } from "./chat-drafts";
 import { canSend, draftAfterSend, findActiveTurn, ownerMessages, pendingMessages, sendNowTarget, steerOutcome, stopTarget } from "./chat-session";
 import type { OperationIntents } from "./operation-intents";
@@ -75,10 +75,11 @@ export function useChatSession({ api, chat, isConnected, drafts, attachments, in
 
   const typeInstead = (text: string) => drafts.write(chatId, drafts.read(chatId) + text);
 
-  const attach = (files: readonly File[], onRefused?: () => void) => {
-    if (!chat || files.length === 0) return;
+  const attach = (offered: readonly File[], hasFolder: boolean, onRefused?: () => void) => {
+    if (!chat || (offered.length === 0 && !hasFolder)) return;
+    const { files, notice } = takable(offered, hasFolder);
     const room = roomFor(attachments.read(chat.id), files.length);
-    setAttachmentLine(room < files.length ? { text: `${MAX_ATTACHMENTS} files at most`, tone: "muted" } : null);
+    setAttachmentLine(notice ?? (room < files.length ? { text: `${MAX_ATTACHMENTS} files at most`, tone: "muted" } : null));
     if (room === 0) onRefused?.();
     for (const file of files.slice(0, room)) {
       const key = crypto.randomUUID();
@@ -143,8 +144,8 @@ export function useChatSession({ api, chat, isConnected, drafts, attachments, in
       rows: attachedRows,
       notice: attachmentLine,
       canAdd: canAttach,
-      onAdd: (files: readonly File[]) => attach(files),
-      onPasteText: (text: string) => attach([new File([text], PASTED_FILE_NAME, { type: "text/plain" })], () => typeInstead(text)),
+      onAdd: (files: readonly File[], hasFolder = false) => attach(files, hasFolder),
+      onPasteText: (text: string) => attach([new File([text], PASTED_FILE_NAME, { type: "text/plain" })], false, () => typeInstead(text)),
       onRemove: (key: string) => {
         attachments.drop(chat.id, key);
         setAttachmentLine(null);

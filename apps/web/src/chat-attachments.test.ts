@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ATTACHMENT_STORAGE_KEY, LONG_PASTE_BYTES, MAX_ATTACHMENTS, attachmentNotice, createAttachmentStore, fileNameHeader, isLongPaste, isUnserved, pasteAction, readyIds, roomFor, type PasteAction, type StoredAttachment } from "./chat-attachments.ts";
+import { ATTACHMENT_STORAGE_KEY, LONG_PASTE_BYTES, MAX_ATTACHMENTS, MAX_FILE_BYTES, attachmentNotice, createAttachmentStore, fileNameHeader, isLongPaste, isUnserved, pasteAction, readyIds, roomFor, takable, takenFiles, type PasteAction, type StoredAttachment } from "./chat-attachments.ts";
 import { ApiError } from "./client.ts";
 import type { PreferenceStorage } from "./shell/preferences.ts";
 
@@ -174,4 +174,25 @@ test("a file name with a control character has no header form", () => {
   assert.equal(fileNameHeader("nul\u0000.md"), null);
   assert.equal(fileNameHeader("tab\there.md"), null);
   assert.equal(fileNameHeader("delete\u007f.md"), null);
+});
+
+const item = (file: File, isDirectory: boolean) => ({ kind: "file", getAsFile: () => file, webkitGetAsEntry: () => ({ isDirectory }) });
+
+test("a drop gives its files and says whether it also held a folder", () => {
+  const notes = new File(["# Notes\n"], "notes.md");
+  const words = { kind: "string", getAsFile: () => null, webkitGetAsEntry: () => null };
+  assert.deepEqual(takenFiles([words, item(notes, false)]), { files: [notes], hasFolder: false });
+  assert.deepEqual(takenFiles([item(new File([], "src"), true), item(notes, false)]), { files: [notes], hasFolder: true });
+});
+
+test("a file at the size limit is taken and one byte more is refused in plain words", () => {
+  const largest = { size: MAX_FILE_BYTES };
+  const larger = { size: MAX_FILE_BYTES + 1 };
+  assert.deepEqual(takable([largest], false), { files: [largest], notice: null });
+  assert.deepEqual(takable([larger, largest], false), { files: [largest], notice: { text: "Not added: a file is at most 20 MiB", tone: "danger" } });
+});
+
+test("a folder is refused in plain words and the files beside it are taken", () => {
+  assert.deepEqual(takable([{ size: 8 }], true), { files: [{ size: 8 }], notice: { text: "Not added: attach a folder's files, not the folder", tone: "danger" } });
+  assert.deepEqual(takable([], true).files, []);
 });

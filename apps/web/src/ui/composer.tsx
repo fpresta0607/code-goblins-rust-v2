@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
-import { pasteAction, type AttachmentNotice, type DraftAttachment } from "../chat-attachments";
+import { pasteAction, takenFiles, type AttachmentNotice, type DraftAttachment } from "../chat-attachments";
 import type { DraftSource } from "../chat-drafts";
 import type { DictationPhase } from "../dictation";
 import { COMMAND_MARK } from "../shell-command";
@@ -25,7 +25,7 @@ export type ComposerAttachments = {
   rows: readonly DraftAttachment[];
   notice: AttachmentNotice | null;
   canAdd: boolean;
-  onAdd: (files: readonly File[]) => void;
+  onAdd: (files: readonly File[], hasFolder?: boolean) => void;
   onPasteText: (text: string) => void;
   onRemove: (key: string) => void;
 };
@@ -243,7 +243,8 @@ export function Composer({
         const action = pasteAction({ fileCount: clip.files.length, text, hasMarkup: clip.types.includes("text/html") });
         if (action === "leave" || (isCommand && action === "keep-as-file")) return;
         event.preventDefault();
-        if (action === "attach") attachments.onAdd(Array.from(clip.files));
+        const pasted = takenFiles(clip.items);
+        if (action === "attach") attachments.onAdd(pasted.files, pasted.hasFolder);
         else attachments.onPasteText(text);
       }}
       className={joinClasses(
@@ -266,7 +267,8 @@ export function Composer({
       if (!carriesFiles(event)) return;
       event.preventDefault();
       setIsDropTarget(false);
-      attachments?.onAdd(Array.from(event.dataTransfer.files));
+      const dropped = takenFiles(event.dataTransfer.items);
+      attachments?.onAdd(dropped.files, dropped.hasFolder);
     },
   };
   const attachButton = (isLarge: boolean) => <IconButton isLarge={isLarge} isStrong icon="attach" label="Attach" disabled={!attachments?.canAdd} onClick={() => pickerRef.current?.click()} />;
