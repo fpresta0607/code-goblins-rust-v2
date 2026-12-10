@@ -209,7 +209,7 @@ impl SessionService {
             run: None,
             request,
         };
-        let mut run = RunRequest {
+        let run = RunRequest {
             expected_core_id: core_id,
             argv,
             cwd: value.request.cwd.clone(),
@@ -217,7 +217,12 @@ impl SessionService {
             labels: self.labels(&value),
             env: environment,
         };
-        value.run = Some(run.clone());
+        // The record keeps the launch without its environment, which is only
+        // what the terminal is started with.
+        value.run = Some(RunRequest {
+            env: BTreeMap::new(),
+            ..run.clone()
+        });
         if !store::insert_launching(&self.store, &value).await? {
             return Err(SessionError::Conflict(
                 "a remote worker holds the writer reservation of this folder".into(),
@@ -226,7 +231,6 @@ impl SessionService {
         // The terminal may exist from here on, so what cannot be recorded now
         // is left for reconciliation and never reported as not started.
         let _ = self.launch(&mut value, &run).await;
-        run.env.clear();
         Ok(value.record)
     }
 

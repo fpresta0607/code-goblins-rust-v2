@@ -699,6 +699,36 @@ async fn a_typed_command_runs_with_the_same_environment_as_a_quiet_one() {
 }
 
 #[tokio::test]
+async fn the_environment_of_a_terminal_run_is_not_saved() {
+    let f = Fixture::new().await;
+    let sign_in = f.tool("sign-in", "read name");
+    f.ask(
+        &f.scope("goblin-chat", false),
+        f.request("sign-in", &[&sign_in], true),
+    )
+    .await
+    .unwrap();
+    f.press(&f.only_card().await).await;
+    f.service.tick().await.unwrap();
+
+    let saved: Vec<String> = f
+        .database()
+        .prepare("SELECT data FROM sessions UNION ALL SELECT payload FROM session_events")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+
+    assert!(f.runtime()["environments"][0]["PATH"].is_string());
+    assert!(
+        saved.iter().all(|record| !record.contains("\"PATH\"")),
+        "{saved:?}"
+    );
+    assert_eq!(f.only_card().await["state"], "running");
+}
+
+#[tokio::test]
 async fn a_typed_run_with_no_room_is_withdrawn_and_never_starts_later() {
     let f = Fixture::new().await;
     for id in ["first", "second"] {
