@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const IN_FLIGHT: &str = "A launch, an input or a landing that was in flight when the backup was taken shows as uncertain and is not repeated.";
+const PAIR_AGAIN: &str = "Paired phones and enrolled workers were revoked, because the backup cannot know which were revoked after it was taken. Pair or enroll each again.";
 const NEEDS_A_BACKUP: &str =
     "an uninstall takes a backup before it removes anything; name a new path for it with --backup";
 const NOT_CONFIRMED: &str = "Nothing was removed. Run this again with --backup <new path> --confirm to remove what is listed.";
@@ -28,6 +29,7 @@ pub fn restore(state_dir: &Path, from: &Path) -> Result<Value> {
         "previous_state": restored.previous,
         "keys": backup::KEYS,
         "in_flight": IN_FLIGHT,
+        "access": PAIR_AGAIN,
     }))
 }
 

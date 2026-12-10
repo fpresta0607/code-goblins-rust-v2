@@ -461,6 +461,41 @@ async fn restore_swaps_the_backup_in_and_keeps_the_replaced_state_beside_it() {
 }
 
 #[tokio::test]
+async fn a_restore_pairs_no_phone_or_worker_again_that_was_revoked_after_the_backup() {
+    let fixture = Fixture::new();
+    engine(&fixture.state).await.stop().await;
+    Connection::open(fixture.state.join(backup::DATABASE))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO mobile_devices_v1(id,label,scope,created_at_ms,expires_at_ms,status,token_hash,kind,key_hash)
+             VALUES('phone','Phone','[]',1,9000000000000,'paired','token','owner_phone','key');
+             INSERT INTO trusted_workers_v1(id,enabled,max_jobs) VALUES('worker',1,1);",
+        )
+        .unwrap();
+    backup::write(&fixture.state, &fixture.backup).unwrap();
+
+    backup::restore(&fixture.backup, &fixture.state).unwrap();
+
+    let restored = Connection::open(fixture.state.join(backup::DATABASE)).unwrap();
+    let phone: (String, Option<String>, Option<String>) = restored
+        .query_row(
+            "SELECT status,token_hash,key_hash FROM mobile_devices_v1 WHERE id='phone'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let is_enabled: bool = restored
+        .query_row(
+            "SELECT enabled FROM trusted_workers_v1 WHERE id='worker'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(phone, ("revoked".into(), None, None));
+    assert!(!is_enabled);
+}
+
+#[tokio::test]
 async fn restore_creates_a_state_directory_that_does_not_exist_yet() {
     let fixture = Fixture::with_a_backup().await;
     let elsewhere = fixture.root.path().join("new-home/state");

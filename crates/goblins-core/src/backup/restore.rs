@@ -4,6 +4,7 @@ use crate::{
     state,
 };
 use anyhow::{Context, Result, ensure};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::CString,
@@ -174,9 +175,29 @@ fn stage(backup: &Path, manifest: &Manifest, staging: &Path) -> Result<StateLock
     state::migrate_at(&staging.join(DATABASE)).context(
         "the restored database could not be opened; the state directory was left as it was",
     )?;
+    withdraw_access(&staging.join(DATABASE))?;
     let lock = StateLock::take(staging)?;
     File::open(staging)?.sync_all()?;
     Ok(lock)
+}
+
+/// A backup does not know what was revoked after it was taken, so nothing it
+/// paired or enrolled is let back in.
+fn withdraw_access(database: &Path) -> Result<()> {
+    let database = Connection::open(database)?;
+    database.execute_batch(
+        "BEGIN;
+         UPDATE mobile_devices_v1
+            SET status='revoked',pair_hash=NULL,pair_selector=NULL,token_hash=NULL,key_hash=NULL,
+                push_subscription=NULL
+          WHERE status<>'revoked';
+         UPDATE trusted_workers_v1 SET enabled=0;
+         UPDATE worker_enrollments_v1 SET code_hash=NULL;
+         UPDATE worker_leases_v1 SET state='uncertain' WHERE state IN ('reserved','dispatched');
+         COMMIT;",
+    )?;
+    database.close().map_err(|(_, error)| error)?;
+    Ok(())
 }
 
 fn swap(staging: &Path, state_dir: &Path, replaces: bool) -> Result<()> {
