@@ -1,9 +1,11 @@
 import { useState, type HTMLAttributes } from "react";
 import { DialogueFrame } from "../dialogue-frame";
+import { Goblin } from "../goblin";
 import { IconButton } from "../icon-button";
 import { Keycap } from "../keycap";
 import { TextButton } from "../text-button";
 import { TextField } from "../text-field";
+import { AccountLine } from "./account-line";
 import { CardFoot } from "./card-foot";
 import { CardHeader } from "./card-header";
 import { CheckOption } from "./check-option";
@@ -17,6 +19,8 @@ const STATUS_CLASSES = { working: "text-working", waiting: "text-waiting", dange
 type CommandCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   persona: string;
   asker: string;
+  /** Who wrote why and what it changes. */
+  speaker: string;
   meta?: string;
   program: string;
   argv: readonly string[];
@@ -37,7 +41,7 @@ type CommandCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   onTerminal?: () => void;
 };
 
-export function CommandCard({ persona, asker, meta, program, argv, place, folder, why, changes, limit, status, lines, note, pager, isBusy = false, canSendOutput = false, onRun, onDecline, onDone, onTerminal, "data-feature": feature }: CommandCardProps) {
+export function CommandCard({ persona, asker, speaker, meta, program, argv, place, folder, why, changes, limit, status, lines, note, pager, isBusy = false, canSendOutput = false, onRun, onDecline, onDone, onTerminal, "data-feature": feature }: CommandCardProps) {
   const [draft, setDraft] = useState("");
   const [sendsOutput, setSendsOutput] = useState(false);
   const facts: CardFact[] = [
@@ -51,8 +55,6 @@ export function CommandCard({ persona, asker, meta, program, argv, place, folder
       ),
     },
     { icon: "terminal", text: <bdi className="min-w-0 font-mono text-xs wrap-anywhere">{program}</bdi> },
-    { icon: "question", text: <bdi className="min-w-0 wrap-anywhere">{why}</bdi> },
-    { icon: "edit", text: <bdi className="min-w-0 wrap-anywhere">{changes}</bdi> },
   ];
   if (limit) facts.push({ icon: "clock", text: limit });
   return (
@@ -66,6 +68,18 @@ export function CommandCard({ persona, asker, meta, program, argv, place, folder
         ))}
       </ol>
       <FactList facts={facts} />
+      <div data-speaker={speaker}>
+        <AccountLine
+          lead={<Goblin persona={persona} state="idle" size="sm" />}
+          name={<bdi>{speaker}</bdi>}
+          detail={
+            <span className="grid gap-1 wrap-anywhere">
+              <bdi>{why}</bdi>
+              <bdi>{changes}</bdi>
+            </span>
+          }
+        />
+      </div>
       {lines.length > 0 && (
         <ol aria-label="Last lines" aria-live="polite" className="grid rounded-control bg-sunk px-3 py-2 font-mono text-xs leading-relaxed">
           {lines.map((line, index) => (

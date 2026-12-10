@@ -1,7 +1,7 @@
 import { formatAge, type Decision } from "../decision-queue";
 import { isCleanEnd } from "../owner-cards-api";
 import { CommandCard } from "../ui/cards/command-card";
-import { projectTitle, summarizeDecision } from "./decision-copy";
+import { projectTitle, speakerOf, summarizeDecision } from "./decision-copy";
 import type { DecisionPager } from "./decision-pager";
 import { limitText, runStatus } from "./run-model";
 import { useShell } from "./shell-context";
@@ -28,6 +28,7 @@ export function RunDecisionCard({ decision, pager }: RunDecisionCardProps) {
       data-feature="run-card"
       persona={summary.persona}
       asker={summary.title}
+      speaker={speakerOf(card.asked_by, crewSources).name}
       meta={formatAge(decision.createdAtMs, Date.now())}
       program={card.program}
       argv={card.argv}

@@ -132,8 +132,9 @@ try {
   await openCommandCenter();
   await card.waitFor();
   assert.deepEqual(await tokens(), ["npm", "run", "build"]);
-  await expect(card).toContainText("Check the site builds");
-  await expect(card).toContainText("Writes the dist folder");
+  const words = card.locator('[data-speaker="CEO"]');
+  await expect(words).toContainText("Check the site builds");
+  await expect(words).toContainText("Writes the dist folder");
   await expect(card).toContainText("/projects/atlas");
   await expect(card).toContainText("/usr/bin/npm");
   await expect(card).toContainText("Stops at 10 min or 1 MB of output");
@@ -259,7 +260,7 @@ try {
   await signCard.waitFor();
   await expect(signCard).toContainText("Codex");
   await expect(signCard).toContainText("Sign-in expired");
-  await expect(signCard).toContainText("Your session expired, run the login first");
+  await expect(signCard.locator('[data-speaker="Codex"]')).toContainText("Your session expired, run the login first");
   await signCard.getByRole("button", { name: "Sign in", exact: true }).click();
   await signPage.locator('[data-feature="terminal"]').first().waitFor();
   assert.deepEqual(Object.keys(signInPosts().at(-1).body), ["operation_id"]);
@@ -333,7 +334,7 @@ try {
   await keyPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Command Center/ }).click();
   await keyCardShown.waitFor();
   await expect(keyCardShown).toContainText("OpenRouter");
-  await expect(keyCardShown).toContainText("Make the hero image");
+  await expect(keyCardShown.locator('[data-speaker="CEO"]')).toContainText("Make the hero image");
   await expect(keyCardShown).toContainText("Every agent signed in with OpenRouter receives it, in every project");
   for (const theme of ["night", "light"]) {
     await keyPage.evaluate((value) => (value === "light" ? document.documentElement.setAttribute("data-theme", "light") : document.documentElement.removeAttribute("data-theme")), theme);

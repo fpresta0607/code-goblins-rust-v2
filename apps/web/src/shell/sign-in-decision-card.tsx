@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { formatAge, type Decision } from "../decision-queue";
 import { createSettingsClient } from "../settings-api";
+import { AccountLine } from "../ui/cards/account-line";
 import { CardFoot } from "../ui/cards/card-foot";
 import { CardHeader } from "../ui/cards/card-header";
 import { CardPager } from "../ui/cards/card-pager";
@@ -54,9 +55,9 @@ export function SignInDecisionCard({ decision, pager }: SignInDecisionCardProps)
       <CardHeader persona="general" state="waiting" title={card.agent_name} meta={formatAge(decision.createdAtMs, Date.now())} />
       {card.cause === "expired" && <StatusLine tone="danger" text="Sign-in expired" />}
       {reason && (
-        <p className="text-muted wrap-anywhere">
-          <bdi>{reason}</bdi>
-        </p>
+        <div data-speaker={card.agent_name}>
+          <AccountLine harness={card.agent_id} name={<bdi>{card.agent_name}</bdi>} detail={<bdi className="block wrap-anywhere">{reason}</bdi>} />
+        </div>
       )}
       {card.session_id ? (
         <PendingSignIn client={client} agentId={card.agent_id} agentName={card.agent_name} sessionId={card.session_id} onOpenTerminal={openTerminal} onSettled={decisions.refreshCards} />

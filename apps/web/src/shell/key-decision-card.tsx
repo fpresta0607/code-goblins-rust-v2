@@ -1,14 +1,16 @@
 import { useState } from "react";
 import { formatAge, type Decision } from "../decision-queue";
 import { createSettingsClient } from "../settings-api";
+import { AccountLine } from "../ui/cards/account-line";
 import { CardFoot } from "../ui/cards/card-foot";
 import { CardHeader } from "../ui/cards/card-header";
 import { CardPager } from "../ui/cards/card-pager";
 import { FactList } from "../ui/cards/fact-list";
 import { DialogueFrame } from "../ui/dialogue-frame";
+import { Goblin } from "../ui/goblin";
 import { SecretField } from "../ui/secret-field";
 import { errorMessage } from "../use-polled";
-import { projectTitle, summarizeDecision } from "./decision-copy";
+import { projectTitle, speakerOf, summarizeDecision } from "./decision-copy";
 import type { DecisionPager } from "./decision-pager";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
@@ -27,6 +29,7 @@ export function KeyDecisionCard({ decision, pager }: KeyDecisionCardProps) {
   const [failure, setFailure] = useState("");
   const { card } = decision;
   const summary = summarizeDecision(decision, crewSources);
+  const speaker = speakerOf(card.asked_by, crewSources);
   const named = card.need.kind === "provider_key" ? card.need.provider_name : card.need.variable;
   const save = async (secret: string) => {
     setIsSaving(true);
@@ -51,9 +54,11 @@ export function KeyDecisionCard({ decision, pager }: KeyDecisionCardProps) {
           { icon: "key", text: <bdi className="min-w-0 font-semibold wrap-anywhere">{named}</bdi> },
           { icon: "folder", text: <bdi className="min-w-0 wrap-anywhere">{projectTitle(card.project_id, crewSources)}</bdi> },
           { icon: "send", text: <bdi className="min-w-0 wrap-anywhere">{card.receives}</bdi> },
-          { icon: "question", text: <bdi className="min-w-0 wrap-anywhere">{card.why}</bdi> },
         ]}
       />
+      <div data-speaker={speaker.name}>
+        <AccountLine lead={<Goblin persona={speaker.persona} state="idle" size="sm" />} name={<bdi>{speaker.name}</bdi>} detail={<bdi className="block wrap-anywhere">{card.why}</bdi>} />
+      </div>
       {isSaved ? <StatusLine text="Saved" /> : <SecretField key={field} label="Key" shouldFocus={false} isBusy={isSaving} onSubmit={(secret) => void save(secret)} onCancel={() => setField((current) => current + 1)} />}
       {failure && <StatusLine tone="danger" text={failure} />}
       {pager.total > 1 && (

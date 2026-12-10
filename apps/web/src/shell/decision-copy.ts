@@ -1,7 +1,7 @@
 import { questionCopy, type Decision } from "../decision-queue.ts";
-import type { RunState } from "../owner-cards-api.ts";
+import type { Asker, RunState } from "../owner-cards-api.ts";
 import { toWords } from "../stream-items.ts";
-import { memberForChat, questMember, type CrewSources } from "./crew-model.ts";
+import { memberForChat, nameOrRole, questMember, type CrewSources } from "./crew-model.ts";
 import { entryTitle, hasVisibleCharacter, NEED_WORDS } from "./merge-train-model.ts";
 
 export type DecisionSummary = { persona: string; title: string; detail: string };
@@ -50,6 +50,13 @@ export function waitingLine(queue: readonly Decision[]): WaitingLine | null {
   if (!first) return null;
   if (queue.length === 1) return { text: askedLine(first), note: "Waits in the Command Center" };
   return { text: `${queue.length} cards wait in the Command Center` };
+}
+
+/** Whose words an agent's card carries: the CEO's, or the goblin's by its name. */
+export function speakerOf(askedBy: Asker, sources: CrewSources): { persona: string; name: string } {
+  if (askedBy.role === "ceo") return { persona: "ceo", name: "CEO" };
+  const member = memberForChat(askedBy.chat_id, sources);
+  return member ? { persona: member.persona, name: nameOrRole(member) } : { persona: "general", name: "Goblin" };
 }
 
 /** Who a card is from and what it wants, from what the controller reports.

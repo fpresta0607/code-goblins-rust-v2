@@ -6,7 +6,7 @@ import SETTINGS from "../gallery/decision-model.json" with { type: "json" };
 import type { RunCard } from "../owner-cards-api.ts";
 import type { Chat, TaskRecord } from "../workspace-api";
 import type { CrewSources } from "./crew-model.ts";
-import { askedLine, summarizeDecision, waitingLine } from "./decision-copy.ts";
+import { askedLine, speakerOf, summarizeDecision, waitingLine } from "./decision-copy.ts";
 
 const chat = (id: string, title: string): Chat => ({ id, title, kind: "codex", cwd: "/projects/atlas", created_at_ms: 0, updated_at_ms: 0, turns: [] });
 const SOURCES: CrewSources = {
@@ -164,6 +164,14 @@ test("a command the CEO asks for wears the CEO, and one a goblin asks for wears 
   assert.deepEqual(summarizeDecision(run({ role: "ceo", chat_id: "ceo-chat" }), SOURCES), { persona: "ceo", title: "CEO", detail: "Asks to run a command" });
   assert.equal(summarizeDecision(run({ role: "goblin", chat_id: "pip" }), SOURCES).title, "Login tests");
   assert.equal(summarizeDecision(run({ role: "goblin", chat_id: "gone" }), SOURCES).title, "Atlas");
+});
+
+test("the words on a card are said to be the CEO's or the goblin's that wrote them", () => {
+  const named: CrewSources = { ...SOURCES, chats: [...SOURCES.chats, { ...chat("brix", "Docs"), name: "Brix" }] };
+
+  assert.deepEqual(speakerOf({ role: "ceo", chat_id: "ceo-chat" }, named), { persona: "ceo", name: "CEO" });
+  assert.equal(speakerOf({ role: "goblin", chat_id: "brix" }, named).name, "Brix");
+  assert.deepEqual(speakerOf({ role: "goblin", chat_id: "gone" }, named), { persona: "general", name: "Goblin" });
 });
 
 test("the CEO's one waiting line for a lone command never repeats the command", () => {
