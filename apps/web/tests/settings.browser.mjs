@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { addProjectFiles } from "./feature-driver.mjs";
-import { createFixtureController, isUnservedRoute, origin, servePhone, serveShows } from "./fixture-controller.mjs";
+import { createFixtureController, isUnservedRoute, origin, serveDecisionModel, servePhone, serveShows } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -116,7 +116,8 @@ const settingsOf = (page) => page.locator('[data-feature="settings"]');
 const openFromSidebar = (page) => crewOf(page).getByRole("button", { name: "Settings", exact: true }).click();
 const closeTile = (tile) => tile.getByRole("button", { name: "Close tile", exact: true }).click();
 const navRow = (settings, name) => settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: new RegExp(`^${name}(, update waiting)?$`) });
-const section = (settings, name) => settings.getByRole("group", { name, exact: true });
+// The list's Agents group shares its name with the Agents section, so a section is looked for beside the list.
+const section = (settings, name) => settings.getByRole("group", { name, exact: true }).and(settings.locator("[data-feature^='settings-']"));
 const focusedName = (page) => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? "");
 const focusedSetting = (page) => page.evaluate(() => document.activeElement?.closest("[data-setting]")?.getAttribute("data-setting") ?? null);
 
@@ -125,6 +126,7 @@ try {
   fixture.agents = structuredClone(AGENTS);
   fixture.updates = structuredClone(UPDATES);
   serveShows(fixture);
+  serveDecisionModel(fixture);
   let isKeysBroken = true;
   const page = await openPage(fixture, {
     "/v2/accounts": () => ({ body: { accounts: ACCOUNTS } }),
@@ -223,6 +225,19 @@ try {
   await expect(quiet).toHaveAttribute("aria-checked", "true");
   await section(settings, "General").getByRole("button", { name: "Reset Quiet shows", exact: true }).click();
   await expect(quiet).toHaveAttribute("aria-checked", "false");
+  await navRow(settings, "Decision model").click();
+  const decisions = section(settings, "Decision model");
+  for (const line of ["A small model helps sort new work", "The model that sorts each item", "The most calls in 24 hours", "The highest price per million tokens"]) {
+    await expect(decisions.getByText(line, { exact: true })).toBeVisible();
+  }
+  await expect(decisions.getByRole("button", { name: "Reset Daily cap", exact: true }), "the shipped cap has nothing to go back to").toHaveCount(0);
+  await expect(decisions.getByRole("button", { name: "Reset Model", exact: true }), "nor has an automatic model").toHaveCount(0);
+  await decisions.getByRole("button", { name: "Raise cap", exact: true }).click();
+  await expect(decisions.getByText(/^\d+ of 500 calls$/)).toBeVisible();
+  await bothThemes(page, "settings-decision-model-desktop");
+  await decisions.getByRole("button", { name: "Reset Daily cap", exact: true }).click();
+  await expect(decisions.getByText(/^\d+ of 200 calls$/)).toBeVisible();
+  await expect(decisions.getByRole("button", { name: "Reset Daily cap", exact: true })).toHaveCount(0);
 
   // The open section survives closing and reopening the tile, and a reload.
   await navRow(settings, "Playbooks").click();
@@ -274,6 +289,7 @@ try {
 
   // Every empty panel: a goblin, one line and at most one button, in the middle.
   const bare = workshop();
+  bare.catalog.document.mcp_servers = [];
   addProjectFiles(bare);
   bare.changes.set("atlas", { head: "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20", branch: "main", summary: "", diff: "", truncated: false });
   servePhone(bare, { origin: null, devices: [] });
@@ -344,7 +360,7 @@ try {
   await openLauncher();
   await launch.getByRole("button", { name: "Goblin", exact: true }).click();
   await empty.locator("[data-tile-id]").getByRole("button", { name: "New quest", exact: true }).press("Enter");
-  await expect(empty.getByRole("textbox", { name: "Tell the CEO what to build", exact: true })).toBeFocused();
+  await expect(empty.getByRole("textbox", { name: /^Tell the CEO/ })).toBeFocused();
   await closeTile(empty.locator("[data-tile-id]"));
 
   // The phone section with nothing set up is empty too.
@@ -370,7 +386,7 @@ try {
 
   assert.deepEqual(errors, []);
   console.log(
-    "Settings browser check passed against the fixture controller: the update notice opens About, which the list marks; the sections sit in four groups under a search field, arrows move through them and slash takes the field; Claude Code, Codex and Pi come first with their accounts beneath, More agents offers only what can be installed here with no engine reason, a synonym or an agent's name opens its section with the row in view; a failed section says so and retries alone; changed settings reset; the open section survives closing the tile and a reload; the launcher opens the section a search names; a narrow tile and a phone show the list first and a section over it with a back arrow; every empty panel is a goblin, one line and at most one button in the middle, with the way back to the launcher, in both themes at desktop, narrow and phone width.",
+    "Settings browser check passed against the fixture controller: the update notice opens About, which the list marks; the sections sit in four groups under a search field, arrows move through them and slash takes the field; Claude Code, Codex and Pi come first with their accounts beneath, More agents offers only what can be installed here with no engine reason, a synonym or an agent's name opens its section with the row in view; a failed section says so and retries alone; each setting is a row with its one line, and a changed one, the decision model's cap among them, goes back to its default; the open section survives closing the tile and a reload; the launcher opens the section a search names; a narrow tile and a phone show the list first and a section over it with a back arrow; every empty panel is a goblin, one line and at most one button in the middle, with the way back to the launcher, in both themes at desktop, narrow and phone width.",
   );
 } finally {
   await browser.close();

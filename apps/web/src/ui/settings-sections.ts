@@ -48,9 +48,26 @@ export const SETTINGS_GROUPS = [
         words: "accounts sign in install harness models provider",
         settings: [{ target: "more-agents", name: "More agents", words: "add agent registry" }],
       },
-      { id: "ceo", label: "CEO", icon: "crown", words: "runner who runs model", settings: [] },
+      {
+        id: "ceo",
+        label: "CEO",
+        icon: "crown",
+        words: "",
+        settings: [{ target: "ceo-runner", name: "Runner", line: "The agent and model that run the CEO", words: "who runs harness model" }],
+      },
       { id: "keys", label: "Keys", icon: "key", words: "api secret keychain", settings: [] },
-      { id: "decision-model", label: "Decision model", icon: "arrange", words: "router sorting daily cap price ceiling briefs", settings: [] },
+      {
+        id: "decision-model",
+        label: "Decision model",
+        icon: "arrange",
+        words: "router briefs",
+        settings: [
+          { target: "decision-switch", name: "Sorting", line: "A small model helps sort new work", words: "on off turn" },
+          { target: "decision-model-choice", name: "Model", line: "The model that sorts each item", words: "automatic price" },
+          { target: "decision-cap", name: "Daily cap", line: "The most calls in 24 hours", words: "limit calls" },
+          { target: "decision-ceiling", name: "Price ceiling", line: "The highest price per million tokens", words: "cost limit" },
+        ],
+      },
     ],
   },
   {

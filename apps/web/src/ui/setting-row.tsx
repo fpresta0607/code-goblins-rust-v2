@@ -21,7 +21,7 @@ export function SettingRow({ id, name, line, onReset, children }: SettingRowProp
         <p className="leading-snug font-semibold">{name}</p>
         <p className="text-xs text-muted">{line}</p>
       </div>
-      <div className="ml-auto flex flex-none items-center gap-1">
+      <div className="ml-auto flex max-w-full min-w-0 flex-none items-center gap-1">
         {onReset && <IconButton icon="undo" label={`Reset ${name}`} onClick={onReset} />}
         {children}
       </div>
