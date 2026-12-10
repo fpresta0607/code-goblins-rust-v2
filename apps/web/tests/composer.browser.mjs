@@ -237,7 +237,7 @@ try {
   await pipField.fill("And the refresh race");
   await sendNow.waitFor();
   await pipField.fill("");
-  await expect(pipField, "an agent that takes a message now is not said to make one wait").toHaveAttribute("placeholder", "Message Pip");
+  await expect(pipField, "an agent that takes a message now is not said to make one wait").toHaveAttribute("placeholder", "Message Builder");
   await pipField.fill("And the refresh race");
   await page.mouse.move(0, 0);
   await review("send-now");
