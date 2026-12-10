@@ -12,8 +12,9 @@ use crate::{
     gates::{GateService, RunGate},
     harness::{
         ChatActivity, ChatCreateRequest, ChatRecord, ChatService, ClaudePermissionMode,
-        CodexSandbox, HarnessError, HarnessKind, SandboxMode, TurnRequest, TurnState,
+        CodexSandbox, HarnessError, HarnessKind, SandboxMode, TurnRecord, TurnRequest, TurnState,
     },
+    owner_cards::Awaited,
     portfolio_queue::{Observed, Tracked},
     projects::{
         ContextEntry, ManagedWorktree, NoteWriter, ProjectService, RegisterProject, WriteContext,
@@ -1637,16 +1638,32 @@ impl TaskService {
                 }
                 let chat = self.chats.create(*request).await?; // Also validates immutable launch identity on recovery.
                 ensure!(
-                    owns_every_turn(task, &chat),
+                    owns_every_turn(task, &chat, &self.result_turns(&chat.id).await?),
                     "another turn was added to a task-owned stage; inspect it before continuing"
                 );
-                let result = match self.chats.turn(&chat.id, turn).await {
+                let mut result = match self.chats.turn(&chat.id, turn).await {
                     Err(HarnessError::AccountsHeld(reason)) => {
                         task.record.waiting_reason = Some(reason);
                         return Ok(());
                     }
                     started => started?,
                 };
+                if result.state == TurnState::Completed {
+                    result = match self.hear_runs(&chat.id, result).await {
+                        Ok(Some(latest)) => latest,
+                        Ok(None) => {
+                            task.record.steps[index].state = TaskStepState::Running;
+                            task.record.waiting_reason =
+                                Some("the stage waits for the owner to run a command".into());
+                            return Ok(());
+                        }
+                        Err(HarnessError::AccountsHeld(reason)) => {
+                            task.record.waiting_reason = Some(reason);
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
+                }
                 task.record.steps[index].state = turn_state(result.state);
                 match result.state {
                     TurnState::Queued => {
@@ -2216,10 +2233,19 @@ impl TaskService {
                         Ok(_) => {}
                     }
                     let chat = self.chats.create(*request).await?;
+                    let resumed = self.result_turns(&chat.id).await?;
                     ensure!(
-                        owns_every_turn(task, &chat),
+                        owns_every_turn(task, &chat, &resumed),
                         "task-owned chat contains an unrecognized turn"
                     );
+                    for state in self.stop_result_turns(&chat, &resumed).await? {
+                        if state == TurnState::Uncertain {
+                            task.record.state = TaskState::Uncertain;
+                            task.record.last_error=Some("cancellation outcome is uncertain; its reservation and worktree remain retained".into());
+                            return Ok(());
+                        }
+                        waiting |= !state.is_terminal();
+                    }
                     if !chat.turns.iter().any(|existing| existing.id == turn.id) {
                         task.record.steps[index].state = TaskStepState::Cancelled;
                         continue;
@@ -2387,6 +2413,69 @@ impl TaskService {
         Ok(states)
     }
 
+    /// Has a stage's conversation hear how the commands it asked for ended,
+    /// one turn each, before the stage is over. `None` while the owner has not
+    /// settled one; otherwise the conversation's latest turn.
+    async fn hear_runs(
+        &self,
+        chat_id: &str,
+        mut latest: TurnRecord,
+    ) -> std::result::Result<Option<TurnRecord>, HarnessError> {
+        loop {
+            let chat = chat_id.to_owned();
+            let awaited = self
+                .store
+                .call(move |db, _| crate::owner_cards::awaited(db, &chat))
+                .await?;
+            let (card_id, turn) = match awaited {
+                Awaited::Nothing => return Ok(Some(latest)),
+                Awaited::OwnersRun => return Ok(None),
+                Awaited::Result { card_id, turn } => (card_id, turn),
+            };
+            latest = self.chats.turn(chat_id, turn).await?;
+            if latest.state != TurnState::Completed {
+                return Ok(Some(latest));
+            }
+            self.store
+                .call(move |db, clock| {
+                    crate::owner_cards::mark_delivered(db, &card_id, clock.now_ms())
+                })
+                .await?;
+        }
+    }
+
+    async fn result_turns(&self, chat_id: &str) -> Result<Vec<String>> {
+        let chat = chat_id.to_owned();
+        Ok(self
+            .store
+            .call(move |db, _| crate::owner_cards::result_turns(db, &chat))
+            .await?)
+    }
+
+    /// Cancels the result turns a conversation still runs and says where each
+    /// of them is.
+    async fn stop_result_turns(
+        &self,
+        chat: &ChatRecord,
+        resumed: &[String],
+    ) -> Result<Vec<TurnState>> {
+        let mut states = Vec::new();
+        for turn in chat
+            .turns
+            .iter()
+            .filter(|turn| !turn.state.is_terminal() && resumed.contains(&turn.id))
+        {
+            let operation = format!("cancel-{}", turn.id);
+            states.push(
+                self.chats
+                    .cancel(&chat.id, &turn.id, &operation)
+                    .await?
+                    .state,
+            );
+        }
+        Ok(states)
+    }
+
     async fn yield_to_takeover(&self, task: &mut StoredTask) -> Result<bool> {
         let unacknowledged = self
             .takeover_states(task)
@@ -2435,6 +2524,14 @@ impl TaskService {
                     Ok(_) => {}
                 }
                 let chat = self.chats.create(*request).await?;
+                let resumed = self.result_turns(&chat.id).await?;
+                ensure!(
+                    !self
+                        .stop_result_turns(&chat, &resumed)
+                        .await?
+                        .contains(&TurnState::Uncertain),
+                    "automatic agent cancellation is uncertain"
+                );
                 let Some(existing) = chat.turns.iter().find(|existing| existing.id == turn.id)
                 else {
                     task.record.steps[index].state = TaskStepState::Cancelled;
@@ -2767,9 +2864,11 @@ fn follow_up_prompt(task: &StoredTask, instruction: &str) -> Result<String> {
     Ok(text)
 }
 
-fn owns_every_turn(task: &StoredTask, chat: &ChatRecord) -> bool {
+/// A task's conversations take the turns the task started and the results of
+/// the commands their goblins asked for.
+fn owns_every_turn(task: &StoredTask, chat: &ChatRecord, results: &[String]) -> bool {
     chat.turns.iter().all(|existing| {
-        task.actions.iter().any(|action| {
+        results.contains(&existing.id) || task.actions.iter().any(|action| {
             matches!(action, Action::Chat { request, turn, .. } if request.id == chat.id && turn.id == existing.id)
         })
     })

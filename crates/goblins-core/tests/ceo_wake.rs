@@ -9,7 +9,10 @@ use goblins_core::{
     ceo_wake::{CeoWake, WAKE_ID_PREFIX},
     controller::write_json,
     gates::GateService,
-    harness::{ChatCreateRequest, ChatService, HarnessKind, QueueAction, TurnRequest, TurnState},
+    harness::{
+        ChatCreateRequest, ChatService, HarnessKind, HarnessOptions, QueueAction, SandboxMode,
+        SandboxPolicy, TurnRequest, TurnState,
+    },
     integrations::IntegrationService,
     mcp::McpService,
     orchestration::Orchestration,
@@ -173,6 +176,10 @@ impl Fixture {
     }
 
     async fn create_chat(&self, id: &str) {
+        self.create_chat_with(id, SandboxMode::default()).await;
+    }
+
+    async fn create_chat_with(&self, id: &str, mode: SandboxMode) {
         self.chats
             .create(ChatCreateRequest {
                 id: id.into(),
@@ -188,7 +195,13 @@ impl Fixture {
                 },
                 priority: 0,
                 environment: Default::default(),
-                options: Default::default(),
+                options: HarnessOptions {
+                    sandbox: SandboxPolicy {
+                        mode,
+                        ..SandboxPolicy::default()
+                    },
+                    ..HarnessOptions::default()
+                },
             })
             .await
             .unwrap();
@@ -1558,4 +1571,88 @@ async fn a_store_written_without_command_runs_gains_their_wake_cursor() {
         )
         .unwrap();
     assert_eq!(found, 1);
+}
+
+#[tokio::test]
+async fn a_goblin_hears_its_own_run_and_the_ceo_only_that_it_happened() {
+    let f = Fixture::started().await;
+    f.tick().await;
+    f.create_chat_with("goblin", SandboxMode::ProjectReadonly)
+        .await;
+    f.chats
+        .turn(
+            "goblin",
+            TurnRequest {
+                id: "start".into(),
+                text: "Publish the site.".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let scope = BridgeScope {
+        chat_id: "goblin".into(),
+        ..f.ceo_scope()
+    };
+    f.bridge.prepare(scope.clone()).await.unwrap();
+    f.tool(
+        &scope,
+        "goblins_run_request",
+        json!({"id":"publish","argv":["/bin/echo","published"],"folder":f.root.path().join(PROJECT),"needs_typing":false,"why":"Publish","changes":"Nothing"}),
+    )
+    .await;
+    f.complete_turn_in("goblin", "start").await;
+    let projects = ProjectService::open(f.sessions.store.clone(), f.root.path().join("state"))
+        .await
+        .unwrap();
+    let cards = OwnerCards::open(
+        f.sessions.store.clone(),
+        projects,
+        f.sessions.clone(),
+        RunLimits::default(),
+    )
+    .await
+    .unwrap();
+    let card = cards.list().await.unwrap().remove(0);
+    cards
+        .press(&card.id, &card.digest, "window-a", true)
+        .await
+        .unwrap();
+    cards.finished(&card.id).await;
+
+    cards.resume(&f.chats).await.unwrap();
+    cards.resume(&f.chats).await.unwrap();
+    f.chats.tick().await.unwrap();
+    f.tick().await;
+
+    let goblin = f.chats.status("goblin").await.unwrap();
+    let told: Vec<&str> = goblin
+        .turns
+        .iter()
+        .skip(1)
+        .map(|turn| turn.text.as_str())
+        .chain(
+            goblin
+                .message_queue
+                .iter()
+                .map(|message| message.text.as_str()),
+        )
+        .collect();
+    let wakes = f.wakes().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("\"publish\"")
+            && told[0].contains("exit status 0")
+            && told[0].contains("[\"published\"]"),
+        "{}",
+        told[0]
+    );
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes[0].contains("exit status 0"), "{}", wakes[0]);
+    assert!(!wakes[0].contains("published"), "{}", wakes[0]);
+    assert!(
+        !wakes[0].contains("goblins_task_message_send, "),
+        "{}",
+        wakes[0]
+    );
+    assert!(!wakes[0].contains("you tell it"), "{}", wakes[0]);
 }

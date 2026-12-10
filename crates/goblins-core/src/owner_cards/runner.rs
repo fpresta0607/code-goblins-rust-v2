@@ -1,6 +1,7 @@
 use super::{
     CardError, MAX_CARDS,
     key::KeyRequests,
+    results::{due, mark_delivered},
     run::{
         COLUMNS, MAX_NOTE_BYTES, Press, Row, RunCard, RunEnd, RunLimits, RunRequests, RunState,
         SHOWN_AFTER_IT_ENDS_MS, load, read_row, record_end,
@@ -9,6 +10,7 @@ use super::{
 };
 use crate::{
     child_process::BASE_ENVIRONMENT,
+    harness::{ChatService, HarnessError},
     projects::ProjectService,
     resources::ResourceRequest,
     session::{SessionError, SessionService, SessionStartRequest},
@@ -544,6 +546,29 @@ impl OwnerCards {
             .ok_or_else(|| CardError::NotFound(id.into()))?;
         match refusal {
             Some(message) => Err(CardError::Conflict(message.into())),
+            None => Ok(()),
+        }
+    }
+
+    /// Tells each goblin outside a task how its requests ended, in its own
+    /// conversation, which takes the message at its next safe point.
+    pub async fn resume(&self, chats: &ChatService) -> Result<(), CardError> {
+        let mut failed = None;
+        for (card_id, chat_id, message) in self.store().call(|db, _| due(db)).await? {
+            match chats.enqueue(&chat_id, message).await {
+                // A conversation that is gone has nothing left to resume.
+                Ok(_) | Err(HarnessError::NotFound(_)) => {
+                    self.store()
+                        .call(move |db, clock| mark_delivered(db, &card_id, clock.now_ms()))
+                        .await?;
+                }
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
+            }
+        }
+        match failed {
+            Some(error) => Err(anyhow::Error::from(error).into()),
             None => Ok(()),
         }
     }

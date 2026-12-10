@@ -607,6 +607,13 @@ impl Application {
                 self.cards.tick().await.map_err(anyhow::Error::from),
             ),
             (
+                "run results",
+                self.cards
+                    .resume(&self.chats)
+                    .await
+                    .map_err(anyhow::Error::from),
+            ),
+            (
                 "owner keys",
                 self.cards
                     .keys()

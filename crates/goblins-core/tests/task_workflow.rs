@@ -7,11 +7,13 @@ use goblins_core::{
     delivery_policy::TaskClass,
     gates::{GateService, RunGate},
     harness::{
-        ChatCreateRequest, ChatService, HarnessKind, choose_goblin_name, goblin_names, run_wrapper,
+        ChatCreateRequest, ChatService, HarnessKind, TurnRecord, TurnState, choose_goblin_name,
+        goblin_names, run_wrapper,
     },
     integrations::IntegrationService,
     mcp::{McpCallRequest, McpService},
     orchestration::Orchestration,
+    owner_cards::{OwnerCards, RunLimits},
     portfolio::{CeoBinding, Portfolio},
     portfolio_queue::PortfolioQueue,
     projects::{NoteWriter, ProjectService, RegisterProject, WriteContext},
@@ -4201,4 +4203,125 @@ async fn a_task_whose_agent_has_every_account_held_waits_and_names_each_until_wh
     );
     let chat = task.steps.last().unwrap().chat_id.as_deref().unwrap();
     assert!(fixture.chats.status(chat).await.unwrap().turns.is_empty());
+}
+
+/// An implement stage whose goblin asked for a run: the stage's turn has
+/// ended, the owner has run the command and the goblin is hearing of it.
+async fn resumed_stage(fixture: &Fixture) -> (TaskRecord, String, TurnRecord, String) {
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Inspect and implement."))
+        .await;
+    let task = fixture.wait_running(TaskStepKind::Implement).await;
+    let chat_id = task.steps.last().unwrap().chat_id.clone().unwrap();
+    let scope = BridgeScope {
+        chat_id: chat_id.clone(),
+        project_id: task.worktree_project_id.clone(),
+        server_ids: BTreeSet::new(),
+        browser_ids: BTreeSet::new(),
+        read_only: false,
+    };
+    fixture.bridge.prepare(scope.clone()).await.unwrap();
+    let request = json!({"id":"publish","argv":["/bin/echo","published"],"folder":fixture.source,"needs_typing":false,"why":"Publish","changes":"Nothing"});
+    agent_tool(fixture, &scope, "goblins_run_request", request)
+        .await
+        .unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Waiting for the publish."))
+        .await;
+    let waiting = fixture.active().await;
+    let cards = OwnerCards::open(
+        fixture.sessions.store.clone(),
+        fixture.projects.clone(),
+        fixture.sessions.clone(),
+        RunLimits::default(),
+    )
+    .await
+    .unwrap();
+    let card = cards.list().await.unwrap().remove(0);
+    cards
+        .press(&card.id, &card.digest, "window-a", true)
+        .await
+        .unwrap();
+    cards.finished(&card.id).await;
+
+    let mut resumed = None;
+    for _ in 0..20 {
+        fixture.tick().await;
+        let chat = fixture.chats.status(&chat_id).await.unwrap();
+        let Some(turn) = chat.turns.get(1) else {
+            continue;
+        };
+        let session = fixture.sessions.status(&turn.session_id).await;
+        if let Some(address) = session.ok().and_then(|session| session.address) {
+            resumed = Some((turn.clone(), address));
+            break;
+        }
+    }
+    let (turn, address) = resumed.expect("the stage's conversation never heard the run");
+    (waiting, chat_id, turn, address)
+}
+
+#[tokio::test]
+async fn a_stage_waits_for_the_owners_run_and_hears_it_before_the_task_moves_on() {
+    let fixture = Fixture::new().await;
+    let (waiting, chat_id, turn, address) = resumed_stage(&fixture).await;
+    let still_there = fixture.active().await;
+    let directory = fixture.turn_directory(&chat_id, &turn.id);
+    write_json(
+        &directory.join("result.json"),
+        &json!({"version":1,"turn_id":turn.id,"state":"completed","provider_session_id":format!("provider-{chat_id}"),"exit_code":0,"error":null}),
+    )
+    .unwrap();
+    let journal = directory.join("events.jsonl");
+    let said = json!({"seq":1,"turn_id":turn.id,"kind":"message","text":"Published.","data":{},"created_at_ms":0});
+    fs::write(&journal, format!("{said}\n")).unwrap();
+    fs::set_permissions(journal, fs::Permissions::from_mode(0o600)).unwrap();
+    fixture.finish_session(&address, 0);
+    fixture.tick().await;
+    fixture.tick().await;
+    let after = fixture.active().await;
+
+    assert_eq!(waiting.steps.last().unwrap().kind, TaskStepKind::Implement);
+    assert!(
+        waiting.waiting_reason.as_deref().unwrap().contains("owner"),
+        "{:?}",
+        waiting.waiting_reason
+    );
+    assert_eq!(
+        still_there.steps.last().unwrap().kind,
+        TaskStepKind::Implement
+    );
+    assert!(
+        turn.text.contains("exit status 0") && turn.text.contains("[\"published\"]"),
+        "{}",
+        turn.text
+    );
+    assert_eq!(
+        after.steps.last().unwrap().kind,
+        TaskStepKind::Verify,
+        "{:?}",
+        after.last_error
+    );
+    assert_eq!(
+        after.steps[1].summary.as_deref(),
+        Some("Published."),
+        "the stage ends with what its goblin said after hearing the run"
+    );
+}
+
+#[tokio::test]
+async fn cancelling_a_task_stops_the_turn_its_goblin_hears_a_run_in() {
+    let fixture = Fixture::new().await;
+    let (_, chat_id, turn, _) = resumed_stage(&fixture).await;
+
+    fixture.tasks.cancel("task").await.unwrap();
+
+    let chat = fixture.chats.status(&chat_id).await.unwrap();
+    let resumed = chat.turns.iter().find(|each| each.id == turn.id).unwrap();
+    assert!(
+        matches!(resumed.state, TurnState::Cancelling | TurnState::Cancelled),
+        "{:?}",
+        resumed.state
+    );
 }

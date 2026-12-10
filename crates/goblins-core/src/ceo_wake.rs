@@ -1095,7 +1095,7 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
     if !changes.run_ends.is_empty() {
         list(&mut lines, changes.run_ends.clone());
         tools.push(
-            "goblins_run_request with the same id reads a command's end again; a goblin that asked reads its own the same way, and you tell it through goblins_task_message_send when its work waits on it."
+            "goblins_run_request with the same id reads the end of a command you asked for again."
                 .into(),
         );
     }
