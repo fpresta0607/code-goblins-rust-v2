@@ -5,3 +5,14 @@ export function providerKey(name:string):ProviderName|undefined{
   const key=name.trim().toLowerCase().replace(/[ _]+/g,"-");
   return (providerNames as readonly string[]).includes(key)?key as ProviderName: Object.hasOwn(aliases,key)?aliases[key]:undefined;
 }
+
+// The agent registry's IDs name the marks in art/agents; these are the other names the app has for the same agents.
+const agentAliases:Record<string,string>={"claude":"claude-acp","claude-code":"claude-acp","claude_code":"claude-acp","codex":"codex-acp","pi":"pi-acp"};
+const ownerNames:Record<string,string>={"claude-acp":"Claude Code","pi-acp":"Pi"};
+export function agentKey(id:string):string{
+  return Object.hasOwn(agentAliases,id)?agentAliases[id]:id;
+}
+export function agentName(id:string,reported:string):string{
+  const key=agentKey(id);
+  return Object.hasOwn(ownerNames,key)?ownerNames[key]:reported;
+}
