@@ -34,6 +34,7 @@ This describes the implemented standalone workspace, not every possible feature 
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
 - Run requests: the CEO or a goblin asks through the bridge tool `goblins_run_request` for one command to be run as the owner, as an argument list in a registered project or one of its worktrees, with why and what it changes.
   The engine refuses a request whose arguments, folder or program path hold anything but printable ASCII, so no letter can pass for another, or whose texts hold control, hidden or direction characters, keeps it durably and lists it on `GET /v2/cards`.
+  At most eight requests from a conversation and thirty-two from all of them wait or run, at most eight and sixteen key requests stay open, and the list holds at most sixty-four cards, dropping the oldest of the runs that are over first.
   What the owner reads must decide what runs: the folder is refused when the asking conversation's sandbox may write it or any folder inside it, so a conversation with full access can ask for none.
   The card shows the absolute path of the program with links resolved, and a program inside the engine's state folder, a registered project or a folder any sandboxed conversation may write is refused, as is an argument that names a path the asker may write.
   The command runs with the engine's search path less its relative, empty and agent-writable entries.

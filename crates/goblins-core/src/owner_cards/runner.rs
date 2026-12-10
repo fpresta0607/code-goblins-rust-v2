@@ -1,9 +1,9 @@
 use super::{
-    CardError,
+    CardError, MAX_CARDS,
     key::KeyRequests,
     run::{
-        COLUMNS, MAX_LISTED, MAX_NOTE_BYTES, Press, Row, RunCard, RunEnd, RunLimits, RunRequests,
-        RunState, SHOWN_AFTER_IT_ENDS_MS, load, read_row, record_end,
+        COLUMNS, MAX_NOTE_BYTES, Press, Row, RunCard, RunEnd, RunLimits, RunRequests, RunState,
+        SHOWN_AFTER_IT_ENDS_MS, load, read_row, record_end,
     },
     text::{KEPT_LINES, Tail, cleaned, last_lines, plain_line},
 };
@@ -179,10 +179,14 @@ impl OwnerCards {
                        AND (state NOT IN ('ended','declined') OR updated_at_ms>?1
                             OR (state='ended' AND NOT (json_extract(run_end,'$.how')='exited'
                                                        AND json_extract(run_end,'$.code')=0)))
-                     ORDER BY created_at_ms,id LIMIT ?2"
+                     ORDER BY state NOT IN ('waiting','starting','running'),
+                       CASE WHEN state IN ('waiting','starting','running') THEN created_at_ms ELSE -updated_at_ms END,id
+                     LIMIT ?2"
                 ))?;
-                let mut rows = statement
-                    .query(params![clock.now_ms() - SHOWN_AFTER_IT_ENDS_MS, MAX_LISTED])?;
+                let mut rows = statement.query(params![
+                    clock.now_ms() - SHOWN_AFTER_IT_ENDS_MS,
+                    MAX_CARDS as i64
+                ])?;
                 let mut listed = Vec::new();
                 while let Some(row) = rows.next()? {
                     listed.push(read_row(row)?);

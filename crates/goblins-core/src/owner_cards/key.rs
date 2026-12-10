@@ -19,6 +19,8 @@ use std::{
 };
 
 const MAX_OPEN_PER_CHAT: i64 = 8;
+/// Open key requests across every conversation.
+const MAX_OPEN: i64 = 16;
 
 /// Names whose value opens an account or a machine: a goblin never names the
 /// slot for one, and the owner adds it in Settings if a goblin should have it.
@@ -250,6 +252,16 @@ impl KeyRequests {
                         if open >= MAX_OPEN_PER_CHAT {
                             return Err(StateError::InvalidInput(format!(
                                 "{MAX_OPEN_PER_CHAT} key requests from this conversation already wait for the owner"
+                            )));
+                        }
+                        let every_open: i64 = tx.query_row(
+                            "SELECT COUNT(*) FROM owner_key_requests_v1 WHERE saved_at_ms IS NULL",
+                            [],
+                            |row| row.get(0),
+                        )?;
+                        if every_open >= MAX_OPEN {
+                            return Err(StateError::InvalidInput(format!(
+                                "{MAX_OPEN} key requests already wait for the owner"
                             )));
                         }
                         tx.execute(

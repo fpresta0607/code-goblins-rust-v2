@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use goblins_core::owner_cards::Card;
+use goblins_core::owner_cards::{Card, MAX_CARDS};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -48,23 +48,17 @@ struct Done {
     digest: String,
 }
 
+/// Sign-ins and keys come first and the runs list ends with those that are
+/// over, so the bound drops only the oldest of those.
 async fn cards(State(c): State<Control>) -> ApiResult<Json<Value>> {
     let mut cards: Vec<Card> = c
         .app
-        .cards
-        .list()
+        .agents
+        .sign_in_cards()
         .await?
         .into_iter()
-        .map(|card| Card::Run(Box::new(card)))
+        .map(Card::SignIn)
         .collect();
-    cards.extend(
-        c.app
-            .agents
-            .sign_in_cards()
-            .await?
-            .into_iter()
-            .map(Card::SignIn),
-    );
     cards.extend(
         c.app
             .cards
@@ -74,6 +68,15 @@ async fn cards(State(c): State<Control>) -> ApiResult<Json<Value>> {
             .into_iter()
             .map(Card::Key),
     );
+    cards.extend(
+        c.app
+            .cards
+            .list()
+            .await?
+            .into_iter()
+            .map(|card| Card::Run(Box::new(card))),
+    );
+    cards.truncate(MAX_CARDS);
     Ok(Json(json!({ "cards": cards })))
 }
 

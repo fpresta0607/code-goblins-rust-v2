@@ -19,6 +19,9 @@ use crate::{
 use serde::Serialize;
 use thiserror::Error;
 
+/// The most cards the owner's app reads in one list.
+pub const MAX_CARDS: usize = 64;
+
 pub(crate) const SCHEMA: Schema = Schema {
     module: "owner_cards",
     migrations: &["CREATE TABLE IF NOT EXISTS owner_run_requests_v1(

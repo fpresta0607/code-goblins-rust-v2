@@ -703,3 +703,79 @@ async fn a_typed_run_the_engine_lost_track_of_never_launches_later() {
     assert_eq!(after["state"], "ended");
     assert_eq!(after["end"]["how"], "not_started", "{after}");
 }
+
+#[tokio::test]
+async fn the_list_stays_within_what_the_app_reads_however_many_conversations_ask() {
+    let f = Fixture::new().await;
+    let worktree = f.root.path().join("worktree");
+    let chats: Vec<BridgeScope> = (0..12)
+        .map(|number| {
+            let chat_id = format!("goblin-{number}");
+            f.converse(&chat_id, &worktree);
+            f.scope(&chat_id, false)
+        })
+        .collect();
+    let ask_eight = async |scope: &BridgeScope| {
+        let mut taken = 0;
+        for number in 0..8 {
+            let request = f.request(&format!("run-{number}"), &["/bin/true"], false);
+            taken += usize::from(f.ask(scope, request).await.is_ok());
+        }
+        taken
+    };
+    let decline_all = async || {
+        for card in f.cards().await {
+            if card["state"] == "waiting" && card["kind"] == "run" {
+                let path = format!("/v2/cards/{}/decline", card["id"].as_str().unwrap());
+                f.call("POST", &path, Some(json!({"digest":card["digest"]})))
+                    .await;
+            }
+        }
+    };
+
+    let mut first_round = 0;
+    for scope in &chats[..5] {
+        first_round += ask_eight(scope).await;
+    }
+    decline_all().await;
+    for scope in &chats[5..9] {
+        ask_eight(scope).await;
+    }
+    decline_all().await;
+    ask_eight(&chats[9]).await;
+    let mut keys = 0;
+    for scope in &chats[9..] {
+        f.application.bridge.prepare(scope.clone()).await.unwrap();
+        for number in 0..8 {
+            let arguments =
+                json!({"id":format!("key-{number}"),"provider":"openrouter","why":"Make an image"});
+            let call = AgentToolCall {
+                name: "goblins_ask_for_key".into(),
+                arguments: arguments.as_object().unwrap().clone(),
+            };
+            keys += usize::from(f.application.bridge.call(scope, call).await.is_ok());
+        }
+    }
+    let listed = f.cards().await;
+
+    assert_eq!(
+        first_round, 32,
+        "requests that wait are capped for the whole engine"
+    );
+    assert_eq!(
+        keys, 16,
+        "open key requests are capped for the whole engine"
+    );
+    assert_eq!(listed.len(), 64);
+    assert_eq!(
+        listed.iter().filter(|card| card["kind"] == "key").count(),
+        16
+    );
+    assert_eq!(
+        listed
+            .iter()
+            .filter(|card| card["state"] == "waiting")
+            .count(),
+        8
+    );
+}

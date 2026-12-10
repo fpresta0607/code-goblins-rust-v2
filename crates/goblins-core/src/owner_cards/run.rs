@@ -23,7 +23,8 @@ pub const MAX_FOLDER_BYTES: usize = 1024;
 pub const MAX_TEXT_BYTES: usize = 240;
 pub const MAX_NOTE_BYTES: usize = 500;
 const MAX_WAITING_PER_CHAT: i64 = 8;
-pub(super) const MAX_LISTED: i64 = 64;
+/// Requests that wait or run, across every conversation.
+const MAX_UNSETTLED: i64 = 32;
 pub(super) const SHOWN_AFTER_IT_ENDS_MS: i64 = 15 * 60 * 1000;
 pub(super) const COLUMNS: &str = "id,chat_id,request_id,asker,request,digest,state,press,session_id,run_end,lines,note,created_at_ms,updated_at_ms";
 
@@ -481,6 +482,16 @@ impl RunRequests {
                         if waiting >= MAX_WAITING_PER_CHAT {
                             return Err(StateError::InvalidInput(format!(
                                 "{MAX_WAITING_PER_CHAT} requests from this conversation already wait for the owner"
+                            )));
+                        }
+                        let unsettled: i64 = tx.query_row(
+                            "SELECT COUNT(*) FROM owner_run_requests_v1 WHERE state IN ('waiting','starting','running')",
+                            [],
+                            |row| row.get(0),
+                        )?;
+                        if unsettled >= MAX_UNSETTLED {
+                            return Err(StateError::InvalidInput(format!(
+                                "{MAX_UNSETTLED} requests already wait for the owner or run; ask again once one ends"
                             )));
                         }
                         let now = clock.now_ms();
