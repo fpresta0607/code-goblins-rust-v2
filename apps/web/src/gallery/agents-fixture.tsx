@@ -1,33 +1,42 @@
 import { useState, type ReactNode } from "react";
-import type { InstalledAgent, PendingUpdate } from "../settings-api";
+import type { Account, AvailableAgent, InstalledAgent, PendingUpdate } from "../settings-api";
 import { AgentsSection } from "../ui/settings/agents-section";
 import { noop } from "./fixtures";
-import { REGISTRY } from "./settings-fixtures";
+import { AVAILABLE_AGENTS, FIXTURE_NOW, MODELS } from "./settings-fixtures";
 
 type AgentsFixtureProps = {
   agents: readonly InstalledAgent[];
-  updates: readonly PendingUpdate[];
+  accounts?: readonly Account[];
+  available?: readonly AvailableAgent[];
+  updates?: readonly PendingUpdate[];
   steps?: Readonly<Record<string, ReactNode>>;
-  isRegistryOpen?: boolean;
+  openAccountId?: string;
+  isMoreOpen?: boolean;
   isBusy?: boolean;
 };
 
-export function AgentsFixture({ agents, updates, steps, isRegistryOpen = false, isBusy = false }: AgentsFixtureProps) {
-  const [isOpen, setIsOpen] = useState(isRegistryOpen);
+export function AgentsFixture({ agents, accounts = [], available = AVAILABLE_AGENTS, updates = [], steps, openAccountId, isMoreOpen = false, isBusy = false }: AgentsFixtureProps) {
+  const [isOpen, setIsOpen] = useState(isMoreOpen);
+  const [openId, setOpenId] = useState<string | null>(openAccountId ?? null);
   return (
     <AgentsSection
-      agents={{ status: "ready", data: agents }}
-      registry={{ status: "ready", data: REGISTRY }}
+      agents={{ status: "ready", data: { agents: [...agents], available: [...available] } }}
+      accounts={{ status: "ready", data: accounts }}
+      models={{ status: "ready", data: MODELS }}
       updates={updates}
-      isRegistryOpen={isOpen}
+      openAccountId={openId}
+      isMoreAgentsOpen={isOpen}
       steps={steps}
       isBusy={isBusy}
+      now={FIXTURE_NOW}
+      onOpenAccount={setOpenId}
       onSignIn={noop}
       onApplyUpdate={noop}
       onInstall={noop}
-      onToggleRegistry={() => setIsOpen((current) => !current)}
+      onToggleMoreAgents={() => setIsOpen((current) => !current)}
       onRetry={noop}
-      onRetryRegistry={noop}
+      onRetryAccounts={noop}
+      onRetryModels={noop}
     />
   );
 }

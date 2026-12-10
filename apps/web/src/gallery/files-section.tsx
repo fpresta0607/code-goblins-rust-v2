@@ -25,7 +25,7 @@ export function FilesSection() {
           <ProjectPicker projects={PROJECT_ROWS} quests={QUEST_ROWS} onChoose={noop} />
         </StateTile>
         <StateTile isBare icon="folder" name="Files" detail="no projects">
-          <ProjectPicker projects={[]} quests={[]} onChoose={noop} />
+          <ProjectPicker projects={[]} quests={[]} onAddProject={noop} onChoose={noop} />
         </StateTile>
         {list("all files", ready(ROOT_LIST))}
         {list("in a folder", ready(FOLDER_LIST))}

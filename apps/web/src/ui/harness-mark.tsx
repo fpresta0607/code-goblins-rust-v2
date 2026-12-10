@@ -1,13 +1,18 @@
-import { Icon, type IconName } from "../Icon";
+import { agentKey, providerKey } from "../design-system/provider-identity";
+import { joinClasses } from "./join-classes";
+import { MaskedMark } from "./masked-mark";
 import { ProviderLogo } from "./provider-logo";
 
-const DRAWN_MARKS: Readonly<Record<string, IconName>> = { pi: "pi" };
-
-export function harnessIcon(harness: string): IconName | undefined {
-  return DRAWN_MARKS[harness];
-}
+const AGENT_MARKS = import.meta.glob<string>("../design-system/art/agents/*.svg", { eager: true, query: "?url", import: "default" });
 
 export function HarnessMark({ harness, className }: { harness: string; className?: string }) {
-  const icon = harnessIcon(harness);
-  return icon ? <Icon name={icon} className={className} /> : <ProviderLogo provider={harness} className={className} />;
+  const key = agentKey(harness);
+  const art = AGENT_MARKS[`../design-system/art/agents/${key}.svg`];
+  if (art) return <MaskedMark url={art} mark={key} className={className} />;
+  if (providerKey(harness)) return <ProviderLogo provider={harness} className={className} />;
+  return (
+    <span aria-hidden="true" data-mark="letter" className={joinClasses("inline-grid flex-none place-items-center text-xs leading-none font-semibold uppercase", className ?? "size-icon-md")}>
+      {harness.charAt(0)}
+    </span>
+  );
 }

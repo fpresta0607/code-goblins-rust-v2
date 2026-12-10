@@ -102,6 +102,9 @@ jobs:
       - name: Keyring and sandbox test dependencies
         if: env.QUALIFICATION == 'release'
         run: |
+          for source in /etc/apt/sources.list.d/*; do
+            if grep -qF packages.microsoft.com "$source"; then sudo rm -f "$source"; fi
+          done
           sudo apt-get update
           sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin bubblewrap xvfb passt
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

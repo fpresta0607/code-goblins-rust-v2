@@ -272,6 +272,13 @@
   height: var(--stage-line);
 }
 
+@utility setup-card {
+  max-height: max(var(--setup-floor), calc(100dvh - var(--setup-clearance)));
+  @media (max-width: 760px) {
+    max-height: max(var(--setup-floor), calc(100dvh - var(--setup-clearance-phone)));
+  }
+}
+
 @utility dialogue-frame {
   --step: var(--frame-step);
   padding: 2px;
@@ -584,6 +591,10 @@
 
 @utility grid-two-pane {
   grid-template-columns: var(--pane-list-width) minmax(0, 1fr);
+}
+
+@utility grid-nav-pane {
+  grid-template-columns: var(--pane-nav-width) minmax(0, 1fr);
 }
 
 @utility grid-chat {

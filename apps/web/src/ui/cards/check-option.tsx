@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Icon } from "../../Icon";
+import { CheckSquare } from "../check-square";
 import { joinClasses } from "../join-classes";
 
 type CheckOptionProps = {
@@ -21,14 +21,7 @@ export function CheckOption({ label, hint, isChecked, onToggle }: CheckOptionPro
         isChecked && "bg-tint",
       )}
     >
-      <span
-        className={joinClasses(
-          "grid size-4 flex-none place-items-center ring-2 ring-inset",
-          isChecked ? "bg-action text-on-action ring-action" : "ring-muted",
-        )}
-      >
-        {isChecked && <Icon name="check" className="size-3 stroke-3" />}
-      </span>
+      <CheckSquare isChecked={isChecked} />
       <span>
         {label}
         {hint && <span className="block text-xs text-muted">{hint}</span>}

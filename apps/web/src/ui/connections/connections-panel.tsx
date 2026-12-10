@@ -1,5 +1,7 @@
 import { Fragment } from "react";
 import { AccountLine } from "../cards/account-line";
+import { emptyPanel, type NextSteps } from "../empty-panels";
+import { EmptyState } from "../empty-state";
 import { ListGroup } from "../list-group";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
@@ -15,38 +17,37 @@ type ConnectionsPanelProps = {
   connectors: Loadable<readonly ConnectorView[]>;
   openId: string | null;
   failure?: string;
+  steps?: NextSteps;
+  onBack?: () => void;
   onToggle: (id: string) => void;
   onRetry: () => void;
   onOpenWaiting: () => void;
 };
 
-export function ConnectionsPanel({ connectors, openId, failure, onToggle, onRetry, onOpenWaiting }: ConnectionsPanelProps) {
+export function ConnectionsPanel({ connectors, openId, failure, steps, onBack, onToggle, onRetry, onOpenWaiting }: ConnectionsPanelProps) {
+  if (connectors.status === "ready" && connectors.data.length === 0 && !failure) return <EmptyState {...emptyPanel("connections", steps)} onBack={onBack} />;
   return (
     <PanelBody>
       <ListGroup label="Connectors">
         <Loaded state={connectors} unavailable="Connectors are not reported yet" onRetry={onRetry}>
           {(list) =>
-            list.length === 0 ? (
-              <StateLine kind="note" text="No connectors yet" />
-            ) : (
-              list.map((connector) => {
-                const isOpen = connector.id === openId;
-                return (
-                  <Fragment key={connector.id}>
-                    <AccountLine
-                      lead={<ProviderLogo provider={connector.id} className="mx-1 size-icon-lg" />}
-                      name={connector.name}
-                      detail={connector.waitingCount > 0 ? `${toolCount(connector.toolCount)}, ${connector.waitingCount} waiting` : toolCount(connector.toolCount)}
-                      isOpen={isOpen}
-                      onSelect={() => onToggle(connector.id)}
-                    >
-                      <ConnectionMark state={connector.state} />
-                    </AccountLine>
-                    {isOpen && <ConnectorDetail connector={connector} onOpenWaiting={onOpenWaiting} />}
-                  </Fragment>
-                );
-              })
-            )
+            list.map((connector) => {
+              const isOpen = connector.id === openId;
+              return (
+                <Fragment key={connector.id}>
+                  <AccountLine
+                    lead={<ProviderLogo provider={connector.id} className="mx-1 size-icon-lg" />}
+                    name={connector.name}
+                    detail={connector.waitingCount > 0 ? `${toolCount(connector.toolCount)}, ${connector.waitingCount} waiting` : toolCount(connector.toolCount)}
+                    isOpen={isOpen}
+                    onSelect={() => onToggle(connector.id)}
+                  >
+                    <ConnectionMark state={connector.state} />
+                  </AccountLine>
+                  {isOpen && <ConnectorDetail connector={connector} onOpenWaiting={onOpenWaiting} />}
+                </Fragment>
+              );
+            })
           }
         </Loaded>
         {failure && <StateLine kind="error" text={failure} onRetry={onRetry} />}
