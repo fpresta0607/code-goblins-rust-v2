@@ -670,6 +670,22 @@ fn home_arguments(args: &mut Vec<String>, home: &Path) {
     }
 }
 
+/// What a launch under `mode` in `cwd` may write on this machine. The sandbox
+/// mounts by it and an owner card decides by it, so the two cannot disagree.
+pub(crate) enum Writable<'a> {
+    Everything,
+    Folder(&'a Path),
+    Nothing,
+}
+
+pub(crate) fn writable(mode: SandboxMode, cwd: &Path) -> Writable<'_> {
+    match mode {
+        SandboxMode::FullAccess => Writable::Everything,
+        SandboxMode::ProjectWrite => Writable::Folder(cwd),
+        SandboxMode::ProjectReadonly => Writable::Nothing,
+    }
+}
+
 pub(super) fn validate(policy: &SandboxPolicy, cwd: &Path) -> Result<()> {
     if policy.mode == SandboxMode::FullAccess {
         return Ok(());
@@ -875,7 +891,7 @@ pub(super) fn prepare(
         &mut args,
         &d.cwd,
         &d.cwd,
-        policy.mode == SandboxMode::ProjectWrite,
+        matches!(writable(policy.mode, &d.cwd), Writable::Folder(_)),
     );
     git_arguments(&mut args, &d.cwd)?;
     tool_arguments(&mut args, tools, &[]);

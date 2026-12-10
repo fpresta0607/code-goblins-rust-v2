@@ -14,7 +14,8 @@ pub use permission::{
 };
 mod sandbox;
 pub(crate) use sandbox::{
-    AgentRun, LINK_OUTBOX, SandboxedCommand, agent_home, agent_links, upgrade_stored_sandboxes,
+    AgentRun, LINK_OUTBOX, SandboxedCommand, Writable, agent_home, agent_links,
+    upgrade_stored_sandboxes, writable,
 };
 pub use sandbox::{Sandbox, SandboxStatus};
 mod service;
@@ -24,7 +25,7 @@ pub use tool_stores::{ToolStore, ToolStoreSource};
 mod types;
 mod wrapper;
 pub use service::ChatService;
-pub(crate) use service::SCHEMA;
+pub(crate) use service::{ChatLaunch, SCHEMA, chat_launches};
 pub use types::*;
 pub(crate) use wrapper::acp::config_snapshot as acp_config_snapshot;
 pub(crate) use wrapper::read_private_bytes;

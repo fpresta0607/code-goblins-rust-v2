@@ -107,7 +107,7 @@ impl OwnerCards {
             .await?;
         Ok(Arc::new(Self {
             keys: KeyRequests::new(store.clone(), projects.clone()),
-            requests: RunRequests::new(store, projects),
+            requests: RunRequests::new(store, projects, &sessions.state_dir),
             sessions,
             limits,
             live: Arc::new(Mutex::new(BTreeMap::new())),
@@ -259,12 +259,14 @@ impl OwnerCards {
     }
 
     async fn start_in_terminal(&self, row: Row, session_id: String) -> Result<(), CardError> {
+        let mut argv = row.request.argv.clone();
+        argv[0] = row.request.program.to_string_lossy().into_owned();
         let started = self
             .sessions
             .start(SessionStartRequest {
                 id: session_id,
                 cwd: row.request.folder.clone(),
-                argv: row.request.argv.clone(),
+                argv,
                 resources: ResourceRequest {
                     memory_bytes: 256 * 1024 * 1024,
                     cpu_slots: 1,
@@ -290,9 +292,19 @@ impl OwnerCards {
     }
 
     async fn start_quietly(&self, row: Row) -> Result<(), CardError> {
-        let mut command = crate::agents::async_agent_process(&row.request.argv[0]);
+        let search_path = self
+            .requests
+            .reach(row.asker.chat_id())
+            .await?
+            .search_path();
+        let mut command = crate::agents::async_agent_process(&row.request.program);
         command
+            .arg0(&row.request.argv[0])
             .args(&row.request.argv[1..])
+            .env(
+                "PATH",
+                std::env::join_paths(search_path).map_err(anyhow::Error::from)?,
+            )
             .current_dir(&row.request.folder)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

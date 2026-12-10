@@ -175,6 +175,7 @@ export function runCard(id, parts = {}) {
     digest: digestOf(id),
     project_id: "atlas",
     folder: "/projects/atlas",
+    program: "/usr/bin/npm",
     argv: ["npm", "run", "build"],
     needs_typing: false,
     why: "Check the site builds",

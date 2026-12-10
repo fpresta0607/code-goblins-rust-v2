@@ -1,5 +1,6 @@
 use super::{
     CardError,
+    reach::Reach,
     text::{plain_line, token},
 };
 use crate::{
@@ -40,6 +41,7 @@ pub struct RunAsk {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RunRequest {
+    pub(super) program: PathBuf,
     pub(super) argv: Vec<String>,
     pub(super) folder: PathBuf,
     pub(super) project_id: String,
@@ -150,6 +152,7 @@ pub struct RunCard {
     pub digest: String,
     pub project_id: String,
     pub folder: String,
+    pub program: String,
     pub argv: Vec<String>,
     pub needs_typing: bool,
     pub why: String,
@@ -206,6 +209,7 @@ impl Row {
             digest: self.digest,
             project_id: self.request.project_id,
             folder: self.request.folder.to_string_lossy().into_owned(),
+            program: self.request.program.to_string_lossy().into_owned(),
             argv: self.request.argv,
             needs_typing: self.request.needs_typing,
             why: self.request.why,
@@ -341,15 +345,51 @@ fn validate(ask: &RunAsk) -> Result<(), CardError> {
 pub struct RunRequests {
     store: StateStore,
     projects: Arc<ProjectService>,
+    state_dir: PathBuf,
 }
 
 impl RunRequests {
-    pub fn new(store: StateStore, projects: Arc<ProjectService>) -> Self {
-        Self { store, projects }
+    pub fn new(store: StateStore, projects: Arc<ProjectService>, state_dir: &Path) -> Self {
+        Self {
+            store,
+            projects,
+            state_dir: state_dir.to_owned(),
+        }
     }
 
     pub(super) fn store(&self) -> &StateStore {
         &self.store
+    }
+
+    pub(super) async fn reach(&self, chat_id: &str) -> Result<Reach, CardError> {
+        Reach::of(&self.store, &self.state_dir, chat_id).await
+    }
+
+    /// The reply to an id already asked. Reading it again checks nothing about
+    /// the machine, which may have changed since the owner was shown the card.
+    async fn asked(
+        &self,
+        asker: &Asker,
+        ask: &RunAsk,
+        id: &str,
+    ) -> Result<Option<RunReply>, CardError> {
+        let key = id.to_owned();
+        let Some(row) = self.store.call(move |db, _| load(db, &key)).await? else {
+            return Ok(None);
+        };
+        let folder = Path::new(&ask.folder).canonicalize().ok();
+        let is_same = row.asker == *asker
+            && row.request.argv == ask.argv
+            && folder.as_ref() == Some(&row.request.folder)
+            && row.request.needs_typing == ask.needs_typing
+            && row.request.why == ask.why
+            && row.request.changes == ask.changes;
+        if !is_same {
+            return Err(CardError::Invalid(
+                "this request id already names a different request".into(),
+            ));
+        }
+        Ok(Some(row.reply()))
     }
 
     pub async fn ask(
@@ -359,14 +399,12 @@ impl RunRequests {
         allowed_projects: Option<Vec<String>>,
     ) -> Result<RunReply, CardError> {
         validate(&ask)?;
-        let folder = Path::new(&ask.folder)
-            .canonicalize()
-            .map_err(|_| CardError::Invalid("the folder does not exist".into()))?;
-        if !folder.is_dir() || folder.to_str().is_none() {
-            return Err(CardError::Invalid(
-                "the folder must be a UTF-8 directory".into(),
-            ));
+        let id = card_id(asker.chat_id(), &ask.id)?;
+        if let Some(reply) = self.asked(&asker, &ask, &id).await? {
+            return Ok(reply);
         }
+        let reach = self.reach(asker.chat_id()).await?;
+        let folder = reach.folder(&ask.folder)?;
         let owner = self.projects.owner_of(&folder).await?.ok_or_else(|| {
             CardError::Invalid(
                 "the folder is not a registered project or one of its worktrees".into(),
@@ -396,6 +434,7 @@ impl RunRequests {
             ));
         }
         let request = RunRequest {
+            program: reach.program(&ask.argv, &folder)?,
             argv: ask.argv,
             folder,
             project_id,
@@ -405,7 +444,6 @@ impl RunRequests {
         };
         let chat_id = asker.chat_id().to_owned();
         let request_id = ask.id;
-        let id = card_id(&chat_id, &request_id)?;
         let digest = digest(&id, &asker, &request)?;
         let stored_asker = serde_json::to_string(&asker)?;
         let stored_request = serde_json::to_string(&request)?;

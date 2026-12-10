@@ -29,6 +29,7 @@ export function RunDecisionCard({ decision, pager }: RunDecisionCardProps) {
       persona={summary.persona}
       asker={summary.title}
       meta={formatAge(decision.createdAtMs, Date.now())}
+      program={card.program}
       argv={card.argv}
       place={projectTitle(card.project_id, crewSources)}
       folder={card.folder}

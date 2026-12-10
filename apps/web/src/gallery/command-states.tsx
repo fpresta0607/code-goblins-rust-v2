@@ -5,6 +5,7 @@ import { GalleryGroup } from "./gallery-group";
 const BUILD = {
   persona: "ceo",
   asker: "CEO",
+  program: "/usr/bin/npm",
   argv: ["npm", "run", "build", "--", "--mode", "production"],
   place: "Atlas",
   folder: "/projects/atlas",
@@ -16,6 +17,7 @@ const BUILD = {
 const SIGN_IN = {
   persona: "operations",
   asker: "Login tests",
+  program: "/usr/bin/gh",
   argv: ["gh", "auth", "login", "--web"],
   place: "Atlas",
   folder: "/projects/atlas",

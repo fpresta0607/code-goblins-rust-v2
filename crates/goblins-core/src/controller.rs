@@ -170,7 +170,7 @@ pub fn executable_path(program: &Path, cwd: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
     };

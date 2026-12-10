@@ -17,6 +17,7 @@ type CommandCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   persona: string;
   asker: string;
   meta?: string;
+  program: string;
   argv: readonly string[];
   place: string;
   folder: string;
@@ -34,7 +35,7 @@ type CommandCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   onTerminal?: () => void;
 };
 
-export function CommandCard({ persona, asker, meta, argv, place, folder, why, changes, limit, status, lines, note, pager, isBusy = false, onRun, onDecline, onDone, onTerminal, "data-feature": feature }: CommandCardProps) {
+export function CommandCard({ persona, asker, meta, program, argv, place, folder, why, changes, limit, status, lines, note, pager, isBusy = false, onRun, onDecline, onDone, onTerminal, "data-feature": feature }: CommandCardProps) {
   const [draft, setDraft] = useState("");
   const facts: CardFact[] = [
     {
@@ -46,6 +47,7 @@ export function CommandCard({ persona, asker, meta, argv, place, folder, why, ch
         </span>
       ),
     },
+    { icon: "terminal", text: <bdi className="min-w-0 font-mono text-xs wrap-anywhere">{program}</bdi> },
     { icon: "question", text: <bdi className="min-w-0 wrap-anywhere">{why}</bdi> },
     { icon: "edit", text: <bdi className="min-w-0 wrap-anywhere">{changes}</bdi> },
   ];

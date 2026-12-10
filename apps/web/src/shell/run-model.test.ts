@@ -9,6 +9,7 @@ const CARD: RunCard = {
   digest: "c".repeat(64),
   project_id: "atlas",
   folder: "/projects/atlas",
+  program: "/usr/bin/true",
   argv: ["gh", "auth", "login"],
   needs_typing: true,
   why: "Open a pull request",

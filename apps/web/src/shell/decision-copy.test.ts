@@ -146,6 +146,7 @@ const run = (asked_by: RunCard["asked_by"]): Decision => ({
     digest: "e".repeat(64),
     project_id: "atlas",
     folder: "/projects/atlas",
+    program: "/usr/bin/true",
     argv: ["npm", "run", "build"],
     needs_typing: false,
     why: "Check the build",

@@ -13,11 +13,12 @@ use goblins_core::{
 };
 use goblinsd::control::{ConnectionInfo, Control, router};
 use http_body_util::BodyExt;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -139,7 +140,22 @@ impl Fixture {
             )
             .await;
         assert!(status.is_success(), "{value}");
+        let worktree = fixture.root.path().join("worktree");
+        fs::create_dir(&worktree).unwrap();
+        fixture.converse("goblin-chat", &worktree);
         fixture
+    }
+
+    /// Records the folder a conversation's agent works in and may write.
+    fn converse(&self, chat_id: &str, cwd: &Path) {
+        let stored = json!({"spec":{"executable":"/usr/bin/true","cwd":cwd,"options":{"sandbox":{"mode":"project_write"}}}});
+        Connection::open(self.root.path().join("state/state.sqlite3"))
+            .unwrap()
+            .execute(
+                "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
+                params![chat_id, stored.to_string()],
+            )
+            .unwrap();
     }
 
     async fn send(

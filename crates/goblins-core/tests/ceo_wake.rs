@@ -1445,6 +1445,16 @@ async fn a_command_the_ceo_asked_for_wakes_it_once_with_how_it_ended() {
     let projects = ProjectService::open(f.sessions.store.clone(), f.root.path().join("state"))
         .await
         .unwrap();
+    let elsewhere = f.root.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    projects
+        .register(RegisterProject {
+            id: "elsewhere".into(),
+            name: "Elsewhere".into(),
+            cwd: elsewhere.clone(),
+        })
+        .await
+        .unwrap();
     let cards = OwnerCards::open(
         f.sessions.store.clone(),
         projects,
@@ -1457,7 +1467,7 @@ async fn a_command_the_ceo_asked_for_wakes_it_once_with_how_it_ended() {
         .tool(
             &f.ceo_scope(),
             "goblins_run_request",
-            json!({"id":"check","argv":["/bin/sh","-c","echo checked; exit 2"],"folder":f.root.path().join(PROJECT),"needs_typing":false,"why":"Check the build","changes":"Nothing"}),
+            json!({"id":"check","argv":["/bin/sh","-c","echo checked; exit 2"],"folder":elsewhere,"needs_typing":false,"why":"Check the build","changes":"Nothing"}),
         )
         .await;
     let card = cards.list().await.unwrap().remove(0);

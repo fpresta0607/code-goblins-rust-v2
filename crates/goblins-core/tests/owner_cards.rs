@@ -1,15 +1,16 @@
 #![cfg(unix)]
 
 use goblins_core::{
-    owner_cards::{Asker, OwnerCards, RunAsk, RunEnd, RunLimits, RunState},
+    owner_cards::{Asker, CardError, OwnerCards, RunAsk, RunEnd, RunLimits, RunState},
     projects::{ProjectService, RegisterProject},
     resources::ResourcePolicy,
     session::SessionService,
 };
+use rusqlite::{Connection, params};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -36,7 +37,7 @@ fn peer() -> PathBuf {
 }
 
 struct Fixture {
-    _root: TempDir,
+    root: TempDir,
     project: PathBuf,
     sessions: Arc<SessionService>,
     projects: Arc<ProjectService>,
@@ -75,12 +76,52 @@ impl Fixture {
             })
             .await
             .unwrap();
-        Self {
-            _root: root,
+        let fixture = Self {
+            root,
             project,
             sessions,
             projects,
-        }
+        };
+        fixture.converse("ceo", fixture.root.path(), "project_readonly");
+        fixture
+    }
+
+    /// Records the folder and sandbox mode a conversation launches with.
+    fn converse(&self, chat_id: &str, cwd: &Path, mode: &str) {
+        let stored = serde_json::json!({"spec":{"executable":"/usr/bin/true","cwd":cwd,"options":{"sandbox":{"mode":mode}}}});
+        Connection::open(self.root.path().join("state/state.sqlite3"))
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO harness_chats(id,stored) VALUES(?1,?2)",
+                params![chat_id, stored.to_string()],
+            )
+            .unwrap();
+    }
+
+    async fn request(
+        &self,
+        cards: &OwnerCards,
+        chat_id: &str,
+        argv: &[&str],
+        folder: &Path,
+    ) -> Result<goblins_core::owner_cards::RunReply, CardError> {
+        cards
+            .requests()
+            .ask(
+                Asker::Ceo {
+                    chat_id: chat_id.into(),
+                },
+                RunAsk {
+                    id: "check".into(),
+                    argv: argv.iter().map(|argument| (*argument).to_owned()).collect(),
+                    folder: folder.to_string_lossy().into_owned(),
+                    needs_typing: false,
+                    why: "Check the build".into(),
+                    changes: "Nothing".into(),
+                },
+                None,
+            )
+            .await
     }
 
     async fn cards(&self, limits: RunLimits) -> Arc<OwnerCards> {
@@ -251,4 +292,75 @@ async fn a_restart_while_a_command_runs_leaves_it_uncertain_and_it_never_runs_ag
         fs::read_to_string(f.project.join("ran.txt")).unwrap(),
         "ran\n"
     );
+}
+
+fn script(path: &Path) {
+    fs::write(path, "#!/bin/sh\necho planted\n").unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[tokio::test]
+async fn a_folder_the_asking_agent_can_write_is_refused() {
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+    let inside = f.project.join("inside");
+    fs::create_dir(&inside).unwrap();
+    f.converse("writes-the-folder", &f.project, "project_write");
+    f.converse("writes-part-of-it", &inside, "project_write");
+    f.converse("writes-anything", f.root.path(), "full_access");
+
+    for chat_id in [
+        "writes-the-folder",
+        "writes-part-of-it",
+        "writes-anything",
+        "unrecorded",
+    ] {
+        let asked = f.request(&cards, chat_id, &["/bin/true"], &f.project).await;
+
+        assert!(
+            matches!(&asked, Err(CardError::Invalid(said)) if said.contains("write")),
+            "{chat_id}: {asked:?}"
+        );
+    }
+    assert!(cards.list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_card_shows_the_program_that_runs_and_refuses_one_an_agent_can_write() {
+    let f = Fixture::new().await;
+    let cards = f.cards(limits(60, 4096)).await;
+    let planted = f.project.join("planted.sh");
+    script(&planted);
+    let link = f.root.path().join("tool");
+    symlink(&planted, &link).unwrap();
+    let worktree = f.root.path().join("worktree");
+    fs::create_dir(&worktree).unwrap();
+    script(&worktree.join("job.sh"));
+    f.converse("worker", &worktree, "project_write");
+
+    for argv in [
+        vec!["./planted.sh"],
+        vec![planted.to_str().unwrap()],
+        vec![link.to_str().unwrap()],
+        vec!["/bin/sh", "../worktree/job.sh"],
+        vec!["/bin/sh", worktree.join("job.sh").to_str().unwrap()],
+        vec!["/bin/cat", "--number=../worktree/later.txt"],
+    ] {
+        let asked = f.request(&cards, "worker", &argv, &f.project).await;
+
+        assert!(
+            matches!(&asked, Err(CardError::Invalid(said)) if said.contains("write")),
+            "{argv:?}: {asked:?}"
+        );
+    }
+    f.request(&cards, "worker", &["sh", "-c", "echo ran"], &f.project)
+        .await
+        .unwrap();
+    let card = cards.list().await.unwrap().remove(0);
+
+    assert_eq!(
+        PathBuf::from(&card.program),
+        Path::new("/bin/sh").canonicalize().unwrap()
+    );
+    assert_eq!(card.argv, ["sh", "-c", "echo ran"]);
 }

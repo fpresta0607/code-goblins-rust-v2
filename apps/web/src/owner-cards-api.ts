@@ -60,6 +60,7 @@ const runCardSchema = z
     digest,
     project_id: id,
     folder: token(MAX_FOLDER_BYTES),
+    program: token(MAX_FOLDER_BYTES),
     argv: z.array(token(MAX_ARGUMENT_BYTES)).min(1).max(MAX_ARGUMENTS),
     needs_typing: z.boolean(),
     why: shown(MAX_TEXT_BYTES),

@@ -61,6 +61,7 @@ const runCard = (id: string, parts: Partial<RunCard> = {}): RunCard => ({
   digest: "b".repeat(64),
   project_id: "atlas",
   folder: "/projects/atlas",
+  program: "/usr/bin/npm",
   argv: ["npm", "test"],
   needs_typing: false,
   why: "Check the tests",
