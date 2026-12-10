@@ -60,7 +60,7 @@ export function SignInDecisionCard({ decision, pager }: SignInDecisionCardProps)
         </div>
       )}
       {card.session_id ? (
-        <PendingSignIn client={client} agentId={card.agent_id} agentName={card.agent_name} sessionId={card.session_id} onOpenTerminal={openTerminal} onSettled={decisions.refreshCards} />
+        <PendingSignIn client={client} agentId={card.agent_id} agentName={card.agent_name} sessionId={card.session_id} isPlain={false} onOpenTerminal={openTerminal} onSettled={decisions.refreshCards} />
       ) : isSigningIn ? (
         <SigningInLink client={client} agentId={card.agent_id} agentName={card.agent_name} />
       ) : (

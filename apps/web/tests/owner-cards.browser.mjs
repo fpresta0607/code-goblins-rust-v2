@@ -123,6 +123,15 @@ try {
   assert.deepEqual(Object.keys(signInPosts().at(-1).body), ["operation_id"]);
   signing.ownerCards.cards[0] = { ...signing.ownerCards.cards[0], session_id: "agent-sign-in-codex" };
   await expect(signCard.locator('[data-feature="sign-in-terminal"]')).toContainText("login.example.test");
+  const lostLink = "the login terminal stopped answering";
+  const codexLink = `${origin}/v2/agents/codex/sign-in-link`;
+  await signPage.route(codexLink, (route) => {
+    signing.failedOnPurpose.add(route.request().url());
+    return route.fulfill({ status: 503, json: { error: lostLink } });
+  });
+  await expect(signCard.locator('[data-feature="sign-in-terminal"]'), "the card keeps the controller's own words for a pending sign-in it cannot check").toContainText(lostLink);
+  await signPage.unroute(codexLink);
+  await expect(signCard.locator('[data-feature="sign-in-terminal"]')).not.toContainText(lostLink);
   await expect(signCard.getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
   await review(signPage, "sign-in-expired-card", signCard);
   signedIn("codex");
