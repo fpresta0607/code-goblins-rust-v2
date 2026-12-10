@@ -987,15 +987,15 @@ fn month_files(root: &Path, through_month: &str) -> Result<Vec<String>> {
     Ok(months)
 }
 
-fn abandon(db: &Connection, root: &Path, progress: &Progress) -> Result<()> {
+fn abandon(db: &Connection, root: &Path, progress: &Progress, has_only_copy: bool) -> Result<()> {
     db.execute(
         "DELETE FROM archive_index_v1 WHERE kind='task' AND id=?1",
         [&progress.id],
     )?;
     let archive = open_month(root, &progress.month)?;
     archive.execute(
-        "DELETE FROM archived_parts_v1 WHERE kind='task' AND id=?1",
-        [&progress.id],
+        "DELETE FROM archived_parts_v1 WHERE kind='task' AND id=?1 AND (part=0 OR NOT ?2)",
+        params![progress.id, has_only_copy],
     )?;
     Ok(())
 }
@@ -1104,7 +1104,7 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
         match files_of(root, &members.instances)? {
             Ok(files) => chunks(&files),
             Err(why) => {
-                abandon(db, root, &progress)?;
+                abandon(db, root, &progress, false)?;
                 return Ok(Step::Held {
                     unit: format!("tasks/{}", progress.id),
                     cursor: None,
@@ -1112,6 +1112,12 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
                 });
             }
         }
+    };
+    let has_only_copy = chunks.is_empty() && progress.parts > 1;
+    let copied = if has_only_copy {
+        usize::try_from(progress.parts - 1).unwrap_or(usize::MAX)
+    } else {
+        chunks.len()
     };
     match progress.state.as_str() {
         "copying" => {
@@ -1172,10 +1178,13 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
                     decompressed(body, CHUNK_BYTES.max(live.len() as u64))
                         .is_ok_and(|content| &content == live && &digest(&content) == sha256)
                 }
+                (Some((_, sha256, body)), None) if has_only_copy => {
+                    decompressed(body, CHUNK_BYTES).is_ok_and(|content| &digest(&content) == sha256)
+                }
                 _ => false,
             };
-            if !is_equal || progress.parts != chunks.len() as i64 + 1 {
-                abandon(db, root, &progress)?;
+            if !is_equal || progress.parts != copied as i64 + 1 {
+                abandon(db, root, &progress, has_only_copy)?;
                 return Ok(Step::Held {
                     unit: format!("tasks/{}", progress.id),
                     cursor: None,
@@ -1190,9 +1199,9 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
         }
         "removing" => {
             let tx = db.transaction()?;
-            if let Some(why) = held_before_removal(&tx, root, &progress, &members, chunks.len())? {
+            if let Some(why) = held_before_removal(&tx, root, &progress, &members, copied)? {
                 drop(tx);
-                abandon(db, root, &progress)?;
+                abandon(db, root, &progress, has_only_copy)?;
                 return Ok(Step::Held {
                     unit: format!("tasks/{}", progress.id),
                     cursor: None,
@@ -1212,7 +1221,7 @@ fn continue_unit(db: &mut Connection, root: &Path, progress: Progress) -> Result
                 }
                 Err(error) => {
                     drop(tx);
-                    abandon(db, root, &progress)?;
+                    abandon(db, root, &progress, has_only_copy)?;
                     Ok(Step::Held {
                         unit: format!("tasks/{}", progress.id),
                         cursor: None,
@@ -1798,6 +1807,38 @@ mod tests {
                 Step::Finished => break,
                 Step::Held { why, .. } => panic!("{why}"),
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_whose_turn_folders_a_restore_left_out_is_finished_and_kept() {
+        for state in ["verifying", "removing"] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().canonicalize().unwrap();
+            let (store, archive) = opened(&root);
+            let at = root.clone();
+            store
+                .call(move |db, _| {
+                    insert_task(db, &at, "quest", SETTLED, true);
+                    anchor(db);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            while index_state(&store, "quest").await.as_deref() != Some(state) {
+                archive.step(None, NOW).await.unwrap();
+            }
+            std::fs::remove_dir_all(root.join("chats")).unwrap();
+
+            archive_all(&archive).await;
+
+            assert_eq!(
+                index_state(&store, "quest").await.as_deref(),
+                Some("archived"),
+                "{state}"
+            );
+            let kept = archived_file(&root, "quest", "chats/instance-quest/turn-1/journal.jsonl");
+            assert!(kept.is_some(), "{state}");
         }
     }
 
