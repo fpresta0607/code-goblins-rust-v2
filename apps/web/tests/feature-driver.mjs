@@ -1226,6 +1226,10 @@ const FIXTURE_STATES = {
     addCeo(fixture);
     serveOwnerCards(fixture, [runCard("run-build")]);
   },
+  "waiting-unreadable-card": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [runCard("run-unreadable", { why: `Check${String.fromCharCode(0x2065)} the build` })]);
+  },
   "waiting-elicitation": (fixture) => {
     addCeo(fixture);
     serveOwnerCards(fixture, [elicitationCard("ask-code", { kind: "field", label: "Sign-in code" })]);

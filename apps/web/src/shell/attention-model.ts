@@ -52,6 +52,7 @@ export function notificationText(decision: Decision, sources: CrewSources): Noti
     case "decision-model":
     case "sign-in":
     case "elicitation":
+    case "unreadable":
       return { title: summary.title, body: summary.detail };
     case "landing": {
       const { projectId, need } = decision.landing;

@@ -219,9 +219,19 @@ try {
   await expect(cardButton("Run")).toHaveCSS("transition-duration", "0s");
   await page.emulateMedia({ reducedMotion: null });
 
-  cardsOf().push({ ...runCard("run-bad"), approved: true });
+  cardsOf().push(runCard("run-bad", { why: `Check${String.fromCharCode(0x2065)} the build`, created_at_ms: Date.now() }));
+  const unreadable = commandCenter.locator('[data-feature="unreadable-card"]');
+  await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toBeEnabled();
+  for (let step = 0; step < cardsOf().length && (await unreadable.count()) === 0; step += 1) await commandCenter.getByRole("button", { name: "Next card", exact: true }).click();
+  await expect(unreadable).toContainText("This card cannot be shown");
+  await review("unreadable-card", unreadable);
+  await unreadable.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(unreadable).toHaveCount(0);
+  assert.deepEqual(writes().at(-1), { ...writes().at(-1), path: "/v2/cards/run-bad/decline", body: { digest: runCard("run-bad").digest } });
+
+  cardsOf().push(runCard("run-twice"), runCard("run-twice"));
   await expect(commandCenter.getByText(CARDS_NOT_UNDERSTOOD)).toBeVisible();
-  cardsOf().pop();
+  cardsOf().splice(-2);
   await expect(commandCenter.getByText(CARDS_NOT_UNDERSTOOD)).toHaveCount(0);
 
   const signing = fixtureFor("waiting-sign-in");

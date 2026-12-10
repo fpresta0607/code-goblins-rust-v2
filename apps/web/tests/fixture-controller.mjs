@@ -223,7 +223,7 @@ function answerOwnerCards(model, method, parts, body) {
     model.cards.splice(index, 1);
     return { value: { answered: true } };
   }
-  const keys = Object.keys(body).sort();
+  const keys = Object.keys(action === "decline" ? { note: "", ...body } : body).sort();
   const expected = { run: ["client", "digest", "send_output"], decline: ["digest", "note"], done: ["digest"] }[action];
   if (!expected) return { status: 404, error: "no such card route" };
   assert.deepEqual(keys, expected);

@@ -83,3 +83,36 @@ pub(super) fn last_lines(text: &str) -> Vec<String> {
     tail.push(text);
     tail.lines()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_the_web_app_refuses_to_show_is_taken_as_plain_text() {
+        let refused_by_the_web_app = [
+            (0xad, 0xad),
+            (0x34f, 0x34f),
+            (0x61c, 0x61c),
+            (0x115f, 0x1160),
+            (0x17b4, 0x17b5),
+            (0x180b, 0x180e),
+            (0x200b, 0x200f),
+            (0x202a, 0x202e),
+            (0x2028, 0x2029),
+            (0x2060, 0x206f),
+            (0x3164, 0x3164),
+            (0xfe00, 0xfe0f),
+            (0xfeff, 0xfeff),
+            (0xffa0, 0xffa0),
+            (0xfff9, 0xfffb),
+        ];
+        for (first, last) in refused_by_the_web_app {
+            for code in first..=last {
+                let character = char::from_u32(code).unwrap();
+
+                assert!(!is_plain(&character.to_string()), "U+{code:04X}");
+            }
+        }
+    }
+}

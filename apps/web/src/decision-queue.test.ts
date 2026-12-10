@@ -54,7 +54,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], runs: [], signIns: [], keys: [], elicitations: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], runs: [], signIns: [], keys: [], elicitations: [], unreadables: [], ...parts });
 const runCard = (id: string, parts: Partial<RunCard> = {}): RunCard => ({
   kind: "run",
   id,

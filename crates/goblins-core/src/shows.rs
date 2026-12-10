@@ -1064,7 +1064,7 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-const INVISIBLE_CHARACTERS: [(char, char); 29] = [
+const INVISIBLE_CHARACTERS: [(char, char); 28] = [
     ('\u{ad}', '\u{ad}'),
     ('\u{34f}', '\u{34f}'),
     ('\u{600}', '\u{605}'),
@@ -1078,8 +1078,7 @@ const INVISIBLE_CHARACTERS: [(char, char); 29] = [
     ('\u{180b}', '\u{180e}'),
     ('\u{200b}', '\u{200f}'),
     ('\u{202a}', '\u{202e}'),
-    ('\u{2060}', '\u{2064}'),
-    ('\u{2066}', '\u{206f}'),
+    ('\u{2060}', '\u{206f}'),
     ('\u{2800}', '\u{2800}'),
     ('\u{3164}', '\u{3164}'),
     ('\u{fe00}', '\u{fe0f}'),
@@ -1856,6 +1855,7 @@ mod tests {
             '\u{8e2}',
             '\u{180e}',
             '\u{feff}',
+            '\u{2065}',
             '\u{110bd}',
             '\u{110cd}',
             '\u{13430}',
@@ -1876,7 +1876,6 @@ mod tests {
             '\u{300}',
             '\u{4e2d}',
             '\u{1f600}',
-            '\u{2065}',
             '\u{2070}',
             '\u{fffc}',
             '\u{2027}',

@@ -1016,3 +1016,45 @@ async fn an_address_the_agent_asks_to_open_is_shown_with_its_host_and_only_over_
     assert_eq!(unshown["sign_in"]["outcome"], "not_signed_in", "{unshown}");
     assert_eq!(plain.agent_notes("answers.jsonl"), ["error"]);
 }
+
+#[tokio::test]
+async fn a_field_with_no_name_to_show_still_has_a_label() {
+    let f = Fixture::new(json!([asking_agent(json!({
+        "mode": "form",
+        "message": "Enter the code",
+        "requestedSchema": {"type": "object", "properties": {"": {"type": "string", "title": ""}}, "required": [""]}
+    }))]))
+    .await;
+    f.install("fixture-agent", "press-1").await;
+
+    let (card, _) = f
+        .sign_in_answering("press-2", json!({"action": "cancel"}))
+        .await;
+
+    assert_eq!(card["ask"], json!({"kind": "field", "label": "Answer"}));
+}
+
+#[tokio::test]
+async fn an_address_too_long_to_show_is_refused_to_the_agent() {
+    let long = format!("https://login.example.com/{}", "\u{e9}".repeat(1000));
+    let f = Fixture::new(json!([asking_agent(json!({
+        "mode": "url", "elicitationId": "device", "url": long, "message": "Approve the device"
+    }))]))
+    .await;
+    f.install("fixture-agent", "press-1").await;
+
+    let press = f.sign_in(json!({"operation_id": "press-2", "method_id": "login"}));
+    tokio::pin!(press);
+    let (status, ended) = loop {
+        tokio::select! {
+            ended = &mut press => break ended,
+            () = tokio::task::yield_now() => {}
+        }
+        let (_, listed) = f.call("GET", "/v2/cards", None).await;
+        let cards = listed["cards"].as_array().unwrap();
+        assert!(cards.iter().all(|card| card["kind"] != "elicitation"), "{cards:?}");
+    };
+
+    assert_eq!(status, StatusCode::OK, "{ended}");
+    assert_eq!(f.agent_notes("answers.jsonl"), ["error"]);
+}

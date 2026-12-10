@@ -11,6 +11,7 @@ export const MAX_NOTE_BYTES = 500;
 export const MAX_LINES = 12;
 export const MAX_LINE_BYTES = 2048;
 export const MAX_REASON_BYTES = 2048;
+export const MAX_ADDRESS_BYTES = 4096;
 export const MAX_LIMIT = 1_000_000_000_000;
 export const MAX_AGENT_NAME_BYTES = 256;
 
@@ -125,7 +126,7 @@ const isHttpsOf = (url: string, host: string) => {
 
 const askSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("field"), label: line }).strict(),
-  z.object({ kind: z.literal("address"), url: line, host: line }).strict(),
+  z.object({ kind: z.literal("address"), url: z.string().refine((url) => isPlainLine(url, MAX_ADDRESS_BYTES)), host: line }).strict(),
 ]);
 
 const elicitationCardSchema = z
@@ -145,16 +146,45 @@ export type ElicitationCard = z.infer<typeof elicitationCardSchema>;
 export type ElicitationAnswer = { action: "accept"; value?: string } | { action: "decline" } | { action: "cancel" };
 
 const cardSchema = z.union([runCardSchema, signInCardSchema, keyCardSchema, elicitationCardSchema]);
-export type OwnerCard = z.infer<typeof cardSchema>;
+
+/** A listed card this screen cannot show, with what it takes to turn it down. */
+export type UnreadableCard = {
+  kind: "unreadable";
+  id: string;
+  of: "run" | "sign_in" | "key" | "elicitation" | null;
+  digest?: string;
+  is_over: boolean;
+  can_decline: boolean;
+  created_at_ms: number;
+};
+export type OwnerCard = z.infer<typeof cardSchema> | UnreadableCard;
+
+function readListed(value: unknown, index: number): OwnerCard | null {
+  const read = cardSchema.safeParse(value);
+  if (read.success) return read.data;
+  const raw = z.record(z.unknown()).safeParse(value).data ?? {};
+  if (raw.state === "declined" || raw.state === "closed") return null;
+  const named = id.safeParse(raw.id);
+  const of = z.enum(["run", "sign_in", "key", "elicitation"]).safeParse(raw.kind).data ?? null;
+  const shownDigest = digest.safeParse(raw.digest).data;
+  return {
+    kind: "unreadable",
+    id: named.success ? named.data : `unreadable-${index}`,
+    of,
+    ...(shownDigest === undefined ? {} : { digest: shownDigest }),
+    is_over: raw.state === "ended" || raw.state === "uncertain",
+    can_decline: named.success && (of === "key" || of === "elicitation" || (of === "run" && shownDigest !== undefined)),
+    created_at_ms: time.safeParse(raw.created_at_ms).data ?? 0,
+  };
+}
 
 export function readCards(value: unknown): readonly OwnerCard[] {
-  const reply = z
-    .object({ cards: z.array(cardSchema).max(MAX_CARDS) })
-    .strict()
-    .refine(({ cards }) => new Set(cards.map((card) => card.id)).size === cards.length)
-    .safeParse(value);
-  if (!reply.success) throw new Error("The controller returned cards this screen does not understand.");
-  return reply.data.cards;
+  const refusal = "The controller returned cards this screen does not understand.";
+  const reply = z.object({ cards: z.array(z.unknown()).max(MAX_CARDS) }).strict().safeParse(value);
+  if (!reply.success) throw new Error(refusal);
+  const cards = reply.data.cards.flatMap((card, index) => readListed(card, index) ?? []);
+  if (new Set(cards.map((card) => card.id)).size !== cards.length) throw new Error(refusal);
+  return cards;
 }
 
 export function readCard(value: unknown, cardId: string): OwnerCard {
@@ -196,6 +226,11 @@ export function createOwnerCardsClient(token: string) {
     },
     done: async (card: RunCard) => {
       await request(`/cards/${segment(card.id)}/done`, { digest: card.digest });
+    },
+    dismiss: async (card: UnreadableCard) => {
+      const path = `/cards/${segment(card.id)}`;
+      if (card.of === "elicitation") await request(`${path}/answer`, { action: "decline" });
+      else await request(`${path}/${card.is_over ? "done" : "decline"}`, card.digest === undefined ? {} : { digest: card.digest });
     },
   };
 }

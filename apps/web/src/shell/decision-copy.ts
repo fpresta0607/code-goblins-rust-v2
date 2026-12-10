@@ -44,6 +44,8 @@ export function askedLine(decision: Decision): string {
       return "Add a key";
     case "elicitation":
       return `Answer ${decision.card.agent_name}`;
+    case "unreadable":
+      return "A card that cannot be shown";
   }
 }
 
@@ -90,6 +92,8 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
     }
     case "elicitation":
       return { persona: "general", title: decision.card.agent_name, detail: "Asks for input" };
+    case "unreadable":
+      return { persona: "general", title: "Goblins", detail: "A card cannot be shown" };
     case "sign-in":
       return { persona: "general", title: decision.card.agent_name, detail: decision.card.cause === "expired" ? "Sign-in expired" : "Needs a sign-in" };
     case "key": {

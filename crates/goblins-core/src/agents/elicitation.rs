@@ -112,7 +112,8 @@ fn wanted(mode: ElicitationMode) -> Result<(ElicitationAsk, Option<String>), Err
                 .as_deref()
                 .map(words)
                 .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| words(&name));
+                .or_else(|| Some(words(&name)).filter(|name| !name.is_empty()))
+                .unwrap_or_else(|| "Answer".into());
             Ok((ElicitationAsk::Field { label }, Some(name)))
         }
         ElicitationMode::Url(address) => {

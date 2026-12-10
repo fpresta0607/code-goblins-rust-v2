@@ -54,9 +54,33 @@ const REFUSED: readonly (readonly [string, unknown])[] = [
   ["a hidden character in a last line", run({ state: "running", lines: [`ok${character(0x1b)}[31m`] })],
 ];
 
+const isUnreadable = (card: unknown) => assert.deepEqual(readCards({ cards: [card] }).map((read) => read.kind), ["unreadable"]);
+
 for (const [name, card] of REFUSED) {
-  test(`a card with ${name} is refused`, () => {
-    assert.throws(() => readCards({ cards: [card] }), /does not understand/);
+  test(`a card with ${name} is not read`, () => {
+    isUnreadable(card);
+  });
+}
+
+test("one card that cannot be read leaves the others readable and can still be declined", () => {
+  const bad = run({ id: "run-bad", why: `Check${character(0x2065)} the build` });
+
+  assert.deepEqual(readCards({ cards: [bad, RUN] }), [{ kind: "unreadable", id: "run-bad", of: "run", digest: RUN.digest, is_over: false, can_decline: true, created_at_ms: 1 }, RUN]);
+});
+
+const UNREADABLE: readonly (readonly [string, unknown, Record<string, unknown>])[] = [
+  ["a run that is over", run({ state: "ended" }), { of: "run", is_over: true, can_decline: true }],
+  ["a sign-in, which the engine alone closes", { kind: "sign_in", id: "sign-in-codex-default" }, { of: "sign_in", can_decline: false }],
+  ["an agent's question", { kind: "elicitation", id: "ask-1" }, { of: "elicitation", can_decline: true }],
+  ["a card with no usable id", { kind: "run", id: "../x" }, { id: "unreadable-0", can_decline: false }],
+  ["something that is not a card", 7, { id: "unreadable-0", of: null, can_decline: false }],
+];
+
+for (const [name, card, expected] of UNREADABLE) {
+  test(`an unreadable ${name} says what can be done with it`, () => {
+    const [read] = readCards({ cards: [card] });
+
+    assert.deepEqual(Object.fromEntries(Object.keys(expected).map((key) => [key, (read as Record<string, unknown>)[key]])), expected);
   });
 }
 
@@ -64,7 +88,7 @@ test("a pressed card says whether the owner sends its output to the asker", () =
   const pressed = run({ state: "running", pressed: { by: "owner", client: "window-a", at_ms: 2, sends_output: true } });
 
   assert.deepEqual(readCards({ cards: [pressed] }), [pressed]);
-  assert.throws(() => readCards({ cards: [run({ state: "running", pressed: { by: "owner", client: "window-a", at_ms: 2 } })] }), /does not understand/);
+  assert.equal(readCards({ cards: [run({ state: "running", pressed: { by: "owner", client: "window-a", at_ms: 2 } })] })[0].kind, "unreadable");
 });
 
 test("a reply with two cards of the same id or an unknown field is refused", () => {
@@ -124,8 +148,8 @@ const SIGN_IN_REFUSED: readonly (readonly [string, unknown])[] = [
 ];
 
 for (const [name, card] of SIGN_IN_REFUSED) {
-  test(`a sign-in card with ${name} is refused`, () => {
-    assert.throws(() => readCards({ cards: [card] }), /does not understand/);
+  test(`a sign-in card with ${name} is not read`, () => {
+    isUnreadable(card);
   });
 }
 
@@ -139,6 +163,13 @@ const CODE: ElicitationCard = {
   ask: { kind: "field", label: "Sign-in code" },
   created_at_ms: 7,
 };
+
+test("an agent's address as long as the engine takes is read", () => {
+  const url = `https://login.example.com/${"a".repeat(4000)}`;
+  const address: ElicitationCard = { ...CODE, ask: { kind: "address", url, host: "login.example.com" } };
+
+  assert.deepEqual(readCards({ cards: [address] }), [address]);
+});
 
 test("an agent's request for a field or an address is read as the engine lists it", () => {
   const address: ElicitationCard = { ...CODE, id: "ask-2", ask: { kind: "address", url: "https://login.example.com/device", host: "login.example.com" } };
@@ -156,8 +187,8 @@ const ASK_REFUSED: readonly (readonly [string, unknown])[] = [
 ];
 
 for (const [name, card] of ASK_REFUSED) {
-  test(`an agent's request with ${name} is refused`, () => {
-    assert.throws(() => readCards({ cards: [card] }), /does not understand/);
+  test(`an agent's request with ${name} is not read`, () => {
+    isUnreadable(card);
   });
 }
 
@@ -188,7 +219,7 @@ const KEY_REFUSED: readonly (readonly [string, unknown])[] = [
 ];
 
 for (const [name, card] of KEY_REFUSED) {
-  test(`a key card with ${name} is refused`, () => {
-    assert.throws(() => readCards({ cards: [card] }), /does not understand/);
+  test(`a key card with ${name} is not read`, () => {
+    isUnreadable(card);
   });
 }
