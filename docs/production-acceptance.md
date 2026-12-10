@@ -316,11 +316,15 @@ Alerts use the dialogue frame, and What's New shows a release's changes one card
 
 ### F. Worktree safety
 
-- [x] F05 Preservation of dirty and unmerged work.
+- [ ] F05 Preservation of dirty and unmerged work.
 
 Acceptance: recover dirty work without overwriting user changes, and refuse cleanup of unlanded work.
 Settings shows what Goblins holds on disk by kind: worktrees, build caches, package stores, agents, logs and archived history.
 Regenerable data is kept under a limit the owner can change and is cleared oldest first when the limit is reached, before the disk is full; work that has not landed is never cleared this way.
+
+On December 10 a hole was found in F05: with `status.showUntrackedFiles=no` set, removing a worktree deleted work that was never committed, and the result below did not cover that setting.
+Asked "Should I reopen the "protects unsaved work" gate (F05) until the fix reaches `main`?", the owner answered "yes".
+It closes again with a result recorded on `main` that covers untracked work hidden by that setting.
 
 - Evidence F05 | PASS | a2baa64aeb051095e373de7d1a7461829f7716e7 | Ubuntu 24.04.4 WSL2 and separate IONOS Linux x86_64 worker | Rust 1.95.0, Herdr Core 0.1.23 and real Git with the owner CLI | Reject cleanup of dirty bytes and a clean detached unmerged commit, verify the source remains unchanged, then remove the integrated worktree and retry safely | Disposable repositories on both machines, with remote transfer and disconnect recovery separate | <https://github.com/fpresta0607/code-goblins-rust-v2/pull/40>
 
