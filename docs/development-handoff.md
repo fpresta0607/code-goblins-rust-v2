@@ -37,6 +37,35 @@ Not started: H07's signed desktop updater and rollback. It needs the owner's upd
 Pull requests from both sessions add rows to `OWNER_ROUTES` in `phone.rs`; whichever merges later takes a one-line merge there.
 The cloud container has no Chromium, Bubblewrap or WebKit, so about 154 goblinsd tests that start the sandbox or reach a blocked host fail there and pass in CI; compare failures with the integration tip, not with zero.
 
+## Remaining to complete, for whichever session picks it up
+
+The owner asked on December 11 at 20:03 UTC for this list, so that any session can carry on without reading the rest of the day.
+Follow the line in issue 98 while both sessions run; once one stops, the other may take its items, after checking the open pull requests of the other session for the same files.
+Every gate box stays unticked until its evidence sits on a commit reachable from `main`, and nothing merges into `main` or is published without the owner's word.
+
+Cloud lane (rest of F to H):
+
+1. Pull requests 99, 100, 101 and 95, in that order: get each green against the integration tip and merge it into `feat/v2-integration`. The `settings.browser.mjs:338` failure is shared with the desktop lane; whoever fixes it first, the fix is to wait for the panel's height to settle after `setViewportSize`.
+2. H07, the signed desktop updater and rollback (design in "Design for the app update and its rollback"). Blocked on the owner: an updater key pair, with the private key and its password stored as repository secrets and the public key written into the Tauri config. With the key in place: the Tauri updater plugin, a signed `latest.json` from the release job, a rollback that keeps the previous build and returns to it when the first launch fails its checks, and a test of both paths.
+3. H08 leftovers: archive chats with no quest and the CEO chat's old turns; have each installer run `goblinsd uninstall`; a backup and restore entry in Settings; a clean-machine run.
+4. H06 leftovers: one press to install or update Herdr Core and Chrome from the "This computer" card; clean-machine runs on Ubuntu and on Windows with WSL2.
+5. H05: a signed release run of the Linux and Windows installers and clean installs from them; the macOS installer built and signed as a pre-release. Needs the owner's signing certificates.
+6. G06 engine remainder after pull request 86's screens: the hold, the train and exact-head merge authority as the engine's own records (design in "Design for the Critical stop, tier stages, landing and the merge train").
+7. G04 engine remainder outside the desktop lane, and G09's evidence: compare each gate's acceptance text in `docs/production-acceptance.md` with what is merged and record what is still missing.
+8. H11: the final screenshots, taken from the release build once the screens stop changing.
+9. H12: publication from `main` on the SIQstack website, only on the owner's explicit approval.
+
+Desktop lane (A to E, plus G01, G04's tester sandbox and spent-budget card, and G06's screens), as issue 98 lists them: A01, A02, A04's rest, A05, A07, B01 to B05, B08's rest, B09, B10, C01, C04, C05, C07, C08, D02, D04, D05, D07, E01 to E03, E05, E07, E09 to E11, and G01.
+
+Owner-only steps, none of which a session can do: the updater key pair and signing certificates (H05, H07); live sign-ins for each agent's account (B02, B04, B05); clean machines for the install runs (H05, H06, H08); the timing of the merge of `feat/v2-integration` into `main`; publication (H12).
+
+Things to know before starting:
+
+- The cloud container has no Chromium, Bubblewrap or WebKit; about 154 goblinsd tests fail there and pass in CI, so compare with the integration tip, not with zero.
+- `CARGO_TARGET_DIR` is shared between worktrees, so touch the changed `.rs` files before a build.
+- `scripts/test_repo_rules.py` only lets comment lines, timers, process starts and engine sleeps go down per file, forbids the em dash, and rejects a pipe into `grep -q` under `pipefail`.
+- `OWNER_ROUTES` in `phone.rs` must classify every owner route; both lanes add rows there, so expect a one-line merge.
+
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed; its tip is the commit that carries this text.
