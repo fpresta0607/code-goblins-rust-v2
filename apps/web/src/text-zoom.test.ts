@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { TEXT_ZOOM_STORAGE_KEY, applyTextZoom, nextTextZoom, persistTextZoom, readTextZoom, stepTextZoom, type TextZoom } from "./text-zoom.ts";
+import { TEXT_ZOOM_STORAGE_KEY, applyTextZoom, nearTextZoom, nextTextZoom, persistTextZoom, readTextZoom, stepTextZoom, textZoomName, type TextZoom } from "./text-zoom.ts";
 
 const storageWith = (value: string | null) => ({ getItem: (key: string) => (key === TEXT_ZOOM_STORAGE_KEY ? value : null) });
 const key = (pressed: string, held: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean }> = { ctrlKey: true }) => ({ key: pressed, ctrlKey: false, metaKey: false, altKey: false, ...held });
@@ -83,4 +83,11 @@ test("stepTextZoom leaves every other key alone", () => {
   let isPrevented = false;
   stepTextZoom({ ...key("Enter"), preventDefault: () => void (isPrevented = true) }, storage, root);
   assert.deepEqual([isPrevented, root.attributes.size, storage.values.get(TEXT_ZOOM_STORAGE_KEY)], [false, 0, "1"]);
+});
+
+test("Settings names each text size and steps between them", () => {
+  assert.deepEqual(([-1, 0, 1, 2] as const).map(textZoomName), ["Small", "Normal", "Large", "Largest"]);
+  assert.equal(nearTextZoom(0, 1), 1);
+  assert.equal(nearTextZoom(2, 1), null);
+  assert.equal(nearTextZoom(-1, -1), null);
 });

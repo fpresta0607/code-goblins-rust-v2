@@ -18,9 +18,19 @@ export function readTextZoom(storage: Pick<Storage, "getItem">): TextZoom {
   return isTextZoom(step) ? step : 0;
 }
 
-function stepped(current: TextZoom, by: 1 | -1): TextZoom {
+const TEXT_ZOOM_NAMES: Readonly<Record<TextZoom, string>> = { "-1": "Small", 0: "Normal", 1: "Large", 2: "Largest" };
+
+export function textZoomName(zoom: TextZoom): string {
+  return TEXT_ZOOM_NAMES[zoom];
+}
+
+export function nearTextZoom(current: TextZoom, by: 1 | -1): TextZoom | null {
   const next = current + by;
-  return isTextZoom(next) ? next : current;
+  return isTextZoom(next) ? next : null;
+}
+
+function stepped(current: TextZoom, by: 1 | -1): TextZoom {
+  return nearTextZoom(current, by) ?? current;
 }
 
 export function nextTextZoom(event: ZoomKey, current: TextZoom): TextZoom | null {

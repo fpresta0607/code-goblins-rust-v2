@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../Icon";
+import { applyTextZoom, persistTextZoom, readTextZoom, type TextZoom } from "../text-zoom";
 import { failureMessage } from "../ui/loadable";
 import { AboutLinks } from "../ui/settings/about-links";
+import { ChatRows } from "../ui/settings/chat-rows";
 import { GeneralSection } from "../ui/settings/general-section";
 import { NotificationsRow, type NotificationsState } from "../ui/settings/notifications-row";
 import { SettingsLive } from "../ui/settings/settings-live";
@@ -11,12 +13,20 @@ import { PhoneSettings } from "./phone-settings";
 import { PREFERENCES } from "./preferences";
 import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
+import { setComposerPreferences, useComposerPreferences } from "./use-composer-preferences";
 
 /** Settings on the running engine, with what the shell itself owns put into their sections. */
 export function SettingsTile({ tileId, section }: { tileId: string; section: SettingsSectionId | null }) {
   const { token, theme, setTheme, tiles, shows, showsClient, refresh, whatsNew, setUpCeo } = useShell();
   const [notifications, setNotifications] = useState<NotificationsState>(() => ("Notification" in window ? Notification.permission : "unsupported"));
   const [showsFailure, setShowsFailure] = useState("");
+  const sendKeys = useComposerPreferences();
+  const [textZoom, setTextZoom] = useState(() => readTextZoom(PREFERENCES));
+  const changeTextZoom = (zoom: TextZoom) => {
+    applyTextZoom(zoom, document.documentElement);
+    persistTextZoom(zoom, PREFERENCES);
+    setTextZoom(zoom);
+  };
   const setQuiet = (quiet: boolean) => {
     setShowsFailure("");
     showsClient.setQuiet(quiet).then(refresh, (error: unknown) => setShowsFailure(failureMessage(error)));
@@ -38,7 +48,11 @@ export function SettingsTile({ tileId, section }: { tileId: string; section: Set
         onOpenTerminal={(sessionId) => tiles.open({ kind: "terminal", sessionId }, tileId)}
         steps={{ "set-up-ceo": setUpCeo, "open-connections": () => tiles.open({ kind: "connections", connectorId: null }, tileId) }}
         slots={{
-          general: <GeneralSection theme={theme} onThemeChange={setTheme} isQuiet={shows?.isQuiet ?? null} failure={showsFailure} onQuietChange={setQuiet} />,
+          general: (
+            <GeneralSection theme={theme} onThemeChange={setTheme} isQuiet={shows?.isQuiet ?? null} failure={showsFailure} onQuietChange={setQuiet}>
+              <ChatRows preferences={sendKeys} onPreferencesChange={setComposerPreferences} textZoom={textZoom} onTextZoomChange={changeTextZoom} />
+            </GeneralSection>
+          ),
           alerts: <NotificationsRow state={notifications} onTurnOn={() => void Notification.requestPermission().then(setNotifications)} />,
           "decision-model": <DecisionModelSettings />,
           phone: <PhoneSettings />,

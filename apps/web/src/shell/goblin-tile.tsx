@@ -23,6 +23,7 @@ import { goblinShows } from "./shows-model";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
 import { useComposerDictation } from "./use-composer-dictation";
+import { useComposerPreferences } from "./use-composer-preferences";
 import { useShellRun } from "./use-shell-run";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
@@ -37,6 +38,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
   const mention = { ...useMentionFiles(token, projectId, session.draft), goblins: mentionGoblins(crew) };
   const pane = useMemo<DictationPane>(() => ({ kind: "tile", tileId }), [tileId]);
   const voice = useComposerDictation(dictation, { key: chat?.id, pane, projectId, draft: session.draft, setDraft: session.setDraft });
+  const sendKeys = useComposerPreferences();
   const ownShows = useMemo(() => goblinShows(shows, chatId), [shows, chatId]);
 
   if (!chat || !member) {
@@ -88,6 +90,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
               isWaitingForTurn={session.isWaitingForTurn}
               onSend={session.send}
               onSendNow={session.canSendNow ? session.sendNow : undefined}
+              sendKeys={sendKeys}
               onStop={onStop}
               onDictate={voice.onDictate}
               dictationPhase={voice.phase}
