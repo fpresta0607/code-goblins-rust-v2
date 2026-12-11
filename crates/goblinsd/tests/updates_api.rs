@@ -231,7 +231,10 @@ async fn the_report_has_the_web_shape_and_names_each_part_it_could_not_check() {
 
     assert_eq!(status, StatusCode::OK, "{report}");
     assert_eq!(report["app_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(report["checked_at_ms"], Value::Null);
+    assert!(
+        report["checked_at_ms"].as_i64().is_some_and(|at| at > 0),
+        "{report}"
+    );
     assert_eq!(report["updates"], json!([]));
     assert_eq!(parts(&report, "app", "goblins"), ["release"]);
     assert_eq!(parts(&report, "connector", "connectors"), ["program"]);
@@ -362,7 +365,7 @@ async fn one_press_switches_an_agent_or_reports_its_rollback_with_the_reason() {
     let (_, after) = fixture.get("/v2/updates").await;
 
     assert_eq!(refused_status, StatusCode::OK, "{refused}");
-    assert_eq!(refused["is_current"], false);
+    assert_eq!(refused["is_adapter_current"], false);
     assert_eq!(refused["update"]["state"], "failed");
     assert_eq!(refused["update"]["installed_version"], "1.0.0");
     assert!(
@@ -372,7 +375,7 @@ async fn one_press_switches_an_agent_or_reports_its_rollback_with_the_reason() {
     );
     assert_eq!(listed["updates"][0]["state"], "failed");
     assert_eq!(status, StatusCode::OK, "{switched}");
-    assert_eq!(switched["is_current"], true);
+    assert_eq!(switched["is_adapter_current"], true);
     assert_eq!(switched["update"]["installed_version"], "1.2.0");
     assert_eq!(after["updates"], json!([]));
 }
@@ -385,14 +388,67 @@ async fn applying_everything_updates_each_pending_agent_once_per_press() {
     let (status, report) = fixture
         .post("/v2/updates/apply", json!({"operation_id": "press-2"}))
         .await;
+    fixture.publish(json!([fixture_agent("agent-ready", "1.2.0")]));
     let (again, repeated) = fixture
         .post("/v2/updates/apply", json!({"operation_id": "press-2"}))
         .await;
     let (_, agents) = fixture.get("/v2/agents").await;
+    let (fresh, applied) = fixture
+        .post("/v2/updates/apply", json!({"operation_id": "press-3"}))
+        .await;
 
     assert_eq!(status, StatusCode::OK, "{report}");
     assert_eq!(report["updates"], json!([]));
     assert_eq!(again, StatusCode::OK, "{repeated}");
-    assert_eq!(repeated["updates"], json!([]));
+    assert_eq!(repeated["updates"][0]["installed_version"], "1.1.0");
+    assert_eq!(repeated["updates"][0]["available_version"], "1.2.0");
+    assert_eq!(repeated["updates"][0]["state"], "ready");
     assert_eq!(agents["agents"][0]["version"], "1.1.0");
+    assert_eq!(fresh, StatusCode::OK, "{applied}");
+    assert_eq!(applied["updates"], json!([]));
+}
+
+#[tokio::test]
+async fn applying_everything_leaves_a_rolled_back_version_to_its_own_press() {
+    let fixture = Fixture::installed("agent-ready").await;
+    fixture.publish(json!([fixture_agent("agent-crash", "1.1.0")]));
+    let (_, refused) = fixture
+        .post(
+            "/v2/updates/agent/fixture-agent/apply",
+            json!({"operation_id": "press-2"}),
+        )
+        .await;
+    let (_, before) = fixture.get("/v2/agents").await;
+
+    let (status, report) = fixture
+        .post("/v2/updates/apply", json!({"operation_id": "press-3"}))
+        .await;
+    let (_, after) = fixture.get("/v2/agents").await;
+
+    assert_eq!(refused["update"]["state"], "failed", "{refused}");
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["updates"][0]["state"], "failed");
+    assert_eq!(after["agents"][0]["version"], "1.0.0");
+    assert_eq!(
+        after["agents"][0]["update"], before["agents"][0]["update"],
+        "{after}"
+    );
+}
+
+#[tokio::test]
+async fn while_the_owner_is_away_neither_press_updates_anything() {
+    let fixture = Fixture::new(json!([fixture_agent("agent-ready", "1.0.0")])).await;
+    let (away, turned_on) = fixture.post("/v2/away/on", json!({})).await;
+
+    let mut answers = Vec::new();
+    for path in ["/v2/updates/apply", "/v2/updates/agent/fixture-agent/apply"] {
+        answers.push(fixture.post(path, json!({"operation_id": "press-1"})).await);
+    }
+    let (_, agents) = fixture.get("/v2/agents").await;
+
+    assert_eq!(away, StatusCode::OK, "{turned_on}");
+    for (status, body) in answers {
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+    assert_eq!(agents["agents"], json!([]), "{agents}");
 }

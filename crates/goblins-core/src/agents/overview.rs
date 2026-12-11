@@ -49,6 +49,8 @@ pub struct InstalledAgent {
     /// What the running version said about itself at its last probe.
     pub report: Option<AgentReport>,
     pub probed_at_ms: Option<i64>,
+    #[serde(skip)]
+    pub unproven: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -133,6 +135,7 @@ impl AgentService {
                 update: status.update.clone(),
                 report: record.as_ref().and_then(|record| record.report.clone()),
                 probed_at_ms: record.and_then(|record| record.probed_at_ms),
+                unproven: super::life::catalog_version(status).is_none(),
             });
         }
         // The registry's order, then any agent it no longer lists, by ID.

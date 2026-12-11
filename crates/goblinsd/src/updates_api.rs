@@ -7,8 +7,9 @@ use axum::{
     routing::{get, post},
 };
 use goblins_core::{
-    herdr::PINNED_VERSION,
-    updates::{self, Kind, Sources, UpdatesReport},
+    herdr::{HerdrError, PINNED_VERSION},
+    state::now_ms,
+    updates::{self, Kind, Sources, TerminalService, UpdatesReport},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -28,16 +29,17 @@ struct Operation {
 
 async fn check(control: &Control) -> ApiResult<UpdatesReport> {
     let overview = control.app.agents.overview().await?;
-    let terminal_service = control
-        .sessions
-        .runtime_version()
-        .await
-        .map_err(|error| error.to_string());
+    let terminal_service = match control.sessions.runtime_answer().await {
+        Ok(_) => TerminalService::Pinned,
+        Err(HerdrError::Incompatible(detail)) => TerminalService::OtherVersion(detail),
+        Err(error) => TerminalService::Silent(error.to_string()),
+    };
     Ok(updates::check(Sources {
         app_version: env!("CARGO_PKG_VERSION"),
         agents: &overview.agents,
         registry_source: overview.registry.source,
         terminal_service,
+        checked_at_ms: now_ms(),
     }))
 }
 
@@ -51,8 +53,12 @@ async fn apply_all(
 ) -> ApiResult<Json<UpdatesReport>> {
     c.app.away.owners_step("Updating agents").await?;
     let agents = c.app.agents.clone();
-    tokio::spawn(async move { updates::apply_all(&agents, &request.operation_id).await }).await??;
-    Ok(Json(check(&c).await?))
+    let refused =
+        tokio::spawn(async move { updates::apply_all(&agents, &request.operation_id).await })
+            .await??;
+    let mut report = check(&c).await?;
+    updates::note_refusals(&mut report, refused);
+    Ok(Json(report))
 }
 
 fn refused(status: StatusCode, message: String) -> Response {
