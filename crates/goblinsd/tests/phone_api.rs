@@ -1986,16 +1986,14 @@ impl Fixture {
         fs::write(root.path().join("runtime.json"), br#"{"terminals":[]}"#).unwrap();
         let npm = root.path().join("npm");
         let agent = json!(FAKE_AGENT.replace("\r\n", "\n"));
-        fs::write(
+        write_executable(
             &npm,
-            FAKE_NPM.replace("\r\n", "\n").replacen(
+            &FAKE_NPM.replace("\r\n", "\n").replacen(
                 "#!/usr/bin/python3\n",
                 &format!("#!/usr/bin/python3\nCHANNEL = None\nAGENT = {agent}\n"),
                 1,
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&npm, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let registry = root.path().join("registry.json");
         let listed = json!({"version": "1.0.0", "agents": [{
             "id": "fixture-agent", "name": "Fixture Agent", "version": "1.0.0",
