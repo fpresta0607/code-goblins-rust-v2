@@ -1,6 +1,9 @@
 # Desktop and mobile lifecycle release contract
 
-Status: required for the native shell release. The browser build includes Help & setup. The separate [Tauri desktop candidate](../apps/desktop/README.md) implements an offline screen, restart UI and quit.
+Status: required for the native shell release. The browser build includes Help & setup. The separate [Tauri desktop candidate](../apps/desktop/README.md) implements an offline screen, restart UI, restart controller, stop engine and quit.
+On Windows and macOS closing the last window hides it and the app stays in the tray, where a click brings it back; on Linux, where not every desktop shows a tray, closing the last window quits the shell and leaves the engine running.
+Restart controller and Stop engine go through the engine's own stop, which refuses while a turn or job is running or queued and then names the counts in the window title.
+Drafts and the tile layout are kept by the engine, so they survive an engine restart on a new port.
 At launch it reaches the running engine or starts it without a menu choice, on every platform.
 The window shows one line per step, then Home, or the reason and the one action to take.
 On Windows that line sits in a short list of what the shell is preparing, under a block meter.
