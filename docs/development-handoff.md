@@ -796,7 +796,7 @@ What each open gate still lacks:
 - H05: the Debian package carries no Herdr Core and declares no dependency, so a clean Linux install stops at the first launch; the release workflow has never run signed; then clean installs.
 - H06: on Linux and macOS setup only reports and installs nothing; `passt` is in no package list.
 - H07: the desktop updater is unwired and has no plugin; `/v2/updates` (in flight); only the adapter of an agent is versioned.
-- H08: restore, clone with a new identity, scheduled archiving and uninstall (cloud session `wip/backup-uninstall`).
+- H08: snapshot, same-machine restore, clone (new identity, cache namespaces, bridge tokens and phone address; phones and workers revoked), per-module versions that refuse a newer state or backup, an owner-only database and archive months, the scheduled archive of settled quests on the controller's tick and `goblinsd uninstall` are built and tested (`backup.rs`, `backup/restore.rs`, `archive.rs`, `uninstall.rs`, `tests/state_backup.rs`, `tests/safe_uninstall.rs`, `goblinsd/tests/storage_api.rs`); still missing: chats and sessions that belong to no quest, and the bound CEO chat's old turns, are never archived, so their rows and turn folders grow with history; the Windows MSI and the Linux package do not run `goblinsd uninstall` and no screen offers backup, restore or uninstall; the restore test that mounts a folder needs Bubblewrap; a restore and uninstall on a clean machine are not recorded.
 - H11, H12: final screenshots, the line that the Mac follows, the website change and a publish step.
 
 Work nobody holds yet, one branch each, in the order it should start:
