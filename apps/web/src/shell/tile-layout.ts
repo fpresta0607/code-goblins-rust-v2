@@ -1,7 +1,8 @@
+import { isGitSection, type GitSection } from "../ui/git/git-sections.ts";
 import { isSettingsSection, type SettingsSectionId } from "../ui/settings-sections.ts";
 
 export type SplitDirection = "right" | "down";
-export type GitSelection = { kind: "change"; path: string } | { kind: "commit"; id: string };
+export type GitSelection = { kind: "change"; path: string } | { kind: "commit"; id: string } | { kind: "pull-request"; projectId: string; number: number };
 
 export type TileContent =
   | { kind: "goblin"; chatId: string }
@@ -16,8 +17,7 @@ export type TileContent =
   | { kind: "browser"; projectId: string | null }
   | { kind: "files"; projectId: null; path: null }
   | { kind: "files"; projectId: string; path: string | null }
-  | { kind: "git"; projectId: null; selection: null }
-  | { kind: "git"; projectId: string; selection: GitSelection | null }
+  | { kind: "git"; section: GitSection; projectId: string | null; selection: GitSelection | null }
   | { kind: "launcher"; anchorId: string | null; placement: SplitDirection };
 
 export type Tile = { id: string; content: TileContent };
@@ -136,12 +136,17 @@ function readSelection(value: unknown): GitSelection | null | undefined {
   if (!isRecord(value)) return undefined;
   if (value.kind === "change" && typeof value.path === "string") return { kind: "change", path: value.path };
   if (value.kind === "commit" && typeof value.id === "string") return { kind: "commit", id: value.id };
+  if (value.kind === "pull-request" && typeof value.projectId === "string" && Number.isSafeInteger(value.number) && Number(value.number) >= 1) {
+    return { kind: "pull-request", projectId: value.projectId, number: Number(value.number) };
+  }
   return undefined;
 }
 
 export function isSameSelection(a: GitSelection | null, b: GitSelection | null): boolean {
   if (a === null || b === null) return a === b;
-  return a.kind === "change" && b.kind === "change" ? a.path === b.path : a.kind === "commit" && b.kind === "commit" && a.id === b.id;
+  if (a.kind === "change" && b.kind === "change") return a.path === b.path;
+  if (a.kind === "commit" && b.kind === "commit") return a.id === b.id;
+  return a.kind === "pull-request" && b.kind === "pull-request" && a.projectId === b.projectId && a.number === b.number;
 }
 
 function readContent(value: unknown): TileContent | null {
@@ -156,9 +161,11 @@ function readContent(value: unknown): TileContent | null {
   if (value.kind === "browser" && (value.projectId === null || typeof value.projectId === "string")) return { kind: "browser", projectId: value.projectId };
   if (value.kind === "files" && value.projectId === null && value.path === null) return { kind: "files", projectId: null, path: null };
   if (value.kind === "files" && typeof value.projectId === "string" && (value.path === null || typeof value.path === "string")) return { kind: "files", projectId: value.projectId, path: value.path };
-  if (value.kind === "git" && value.projectId === null && value.selection === null) return { kind: "git", projectId: null, selection: null };
   const selection = readSelection(value.selection);
-  if (value.kind === "git" && typeof value.projectId === "string" && selection !== undefined) return { kind: "git", projectId: value.projectId, selection };
+  const isProjectFree = selection === null || selection?.kind === "pull-request";
+  if (value.kind === "git" && isGitSection(value.section) && (typeof value.projectId === "string" || (value.projectId === null && isProjectFree)) && selection !== undefined) {
+    return { kind: "git", section: value.section, projectId: value.projectId, selection };
+  }
   if (value.kind === "launcher" && isDirection(value.placement) && (value.anchorId === null || typeof value.anchorId === "string")) {
     return { kind: "launcher", anchorId: value.anchorId, placement: value.placement };
   }

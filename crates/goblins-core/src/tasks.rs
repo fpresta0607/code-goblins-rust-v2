@@ -41,11 +41,11 @@ mod landing;
 mod packing;
 mod stages;
 pub(crate) use landing::SCHEMA as LANDING_SCHEMA;
-pub(crate) use landing::read_hold;
 pub use landing::{
     Due, Entry, EntryState, Event as LandingEvent, Hold, LandRequest, Lander, LandingRefused,
-    Train, TrainEntry, due, next as next_landing,
+    Train, TrainChecks, TrainEntry, due, next as next_landing,
 };
+pub(crate) use landing::{read_hold, shipped_quests};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "tasks",
