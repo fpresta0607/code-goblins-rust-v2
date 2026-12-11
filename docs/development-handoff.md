@@ -10,33 +10,32 @@ It kept away from the permission modes (B09, B10, C08), the Git tile (pull reque
 Each piece is one branch from the integration tip and one pull request into `feat/v2-integration`, reviewed by an independent reviewer with its findings fixed.
 No gate box is ticked: the contract wants evidence on a commit reachable from `main`, and each piece still leaves live or platform proof open.
 
-The owner returned to the desktop session at 16:27 UTC on December 11.
-From then on the desktop session works the checklist from the top and the cloud session from the bottom, so the two never meet; the cloud session claims nothing beyond the open pull requests below and the items it lists here as claimed.
-At 17:08 UTC the owner asked the cloud session to take items from the bottom; it claims H05's Debian package (Herdr Core inside it and its dependencies, `passt` and Bubblewrap among them, with no signed release run) and the engine side of H07's remainder (each agent's program and package versions, and the preference that applies agent and connector updates by themselves when idle).
+The owner returned to the desktop session at 16:27 UTC on December 11 and asked the cloud session to take the checklist from the bottom.
+The line between the two sessions is written in issue 98: the desktop session holds A to E plus G01, the tester-sandbox and spent-budget parts of G04 and G06's screens; the cloud session holds the rest of F to H, including all of H07 with the signed desktop updater and rollback, and G06's engine remainder once pull request 86 merges.
+At 19:59 UTC the owner asked both sessions to stop and push; the cloud session stopped there.
 
-Merged into `feat/v2-integration`:
+Merged into `feat/v2-integration`, each checked together with the integration tip before it merged:
 
-- Pull request 88, `feat/settings-composer-keys`: T3's send key, follow-up behaviour and text size in Settings, General, with a browser test.
-- Pull request 89, `feat/g04-independent-repair` (G04 in part): a reviewer or adversary may not match the implementer or the repairer, the adversary may not match the reviewer, both risk checks run on the adversary's template, a critical task with no eligible adversary is refused, and a review stage on an author's agent is not started.
-  Still open for G04: keeping the source out of the tester's sandbox (harness work) and the spent-budget card (owner cards lane).
-- Pull request 90, `feat/a04-stage-heads` (A04 in part): a dependent stage starts from a snapshot of exactly the files its predecessor's fingerprint verified, committed on the engine's own base, joins several heads with `merge-tree` against an engine-chosen base, and refuses with a recorded reason on a conflict, a busy or changed worktree or a changed predecessor on reclaim.
-- Pull request 91, `test/e02-e10-design-proof` (E02, E10 in part): the Crew tile reads one poll with 20 and with 5 goblins, a touch walk, and a light-theme contrast walk; the walk found the light pixel headings at 2.88 to 1, and the light brand gradient now runs on jade 700, sky 600 and lavender 600.
+- Pull request 88, `feat/settings-composer-keys`: T3's send key, follow-up behaviour and text size in Settings, General.
+- Pull request 89, `feat/g04-independent-repair` (G04 in part). Still open: the tester's sandbox without source, and the spent-budget card (desktop session).
+- Pull request 90, `feat/a04-stage-heads` (A04 in part): stage heads from verified snapshots, joined with `merge-tree`.
+- Pull request 91, `test/e02-e10-design-proof` (E02, E10 in part): the Crew tile at 20 and 5 goblins, a touch walk and a light-theme contrast walk.
+- Pull request 92, `feat/h06-setup-in-first-run` (H06): the first run's "This computer" card. Still open: a one-press Herdr Core or Chrome update and clean-machine runs.
+- Pull request 93, `feat/b08-account-models` (B08 in part): per-account models with prices and context size. The rest of B08 is the desktop session's.
+- Pull request 94, `feat/h07-updates-route` (H07, engine): `/v2/updates` with per-agent and apply-all presses.
+- Pull request 96, `docs/h11-readme-current` (H11 in part). Still open: the final screenshots.
+- Pull request 97, `feat/e11-keys-and-diagnostics` (E11 in part): key rows show no characters of a key; a Diagnostics section in Settings, This computer.
 
-Held by the cloud session, open, to merge once their checks pass:
+Open, not merged, each green or nearly green at the stop:
 
-- Pull request 92, `feat/h06-setup-in-first-run` (H06): the first run shows a "This computer" card from `/v2/setup` with one Install press for `/v2/setup/prepare`; the browser is reported, and Herdr Core off its pin is planned as a step. `HerdrError::Incompatible` now carries the reported version.
-  Still open for H06: a real one-press update of Herdr Core or Chrome, which needs the signed updater and a pinned browser catalog, and clean-machine runs.
-- Pull request 93, `feat/b08-account-models` (B08 in part): `/v2/agents/{id}/accounts/{account}/models`, prices and context size from the dated catalog, and routing that passes over a lane whose model or effort the agent did not offer.
-  Still open for B08: live agents' real lists; the embedded catalog prices only OpenRouter models.
-- Pull request 94, `feat/h07-updates-route` (H07, engine side): `/v2/updates` from one checker with per-agent and apply-all presses, newer live updates only, refusals reported per agent.
-  Still open for H07: the signed desktop updater and rollback, reading `latest.json`, program and package versions, and the auto-apply preference.
-- Pull request 96, `docs/h11-readme-current` (H11 in part): the README says what is merged, in review and planned; the final screenshots are still open.
-- Pull request 97, `feat/e11-keys-and-diagnostics` (E11 in part): key rows no longer show any characters of a key, and Settings, This computer gains a Diagnostics section with disk, memory and runtime checks.
-- Pull request 95, `docs/cloud-pickup-dec-11`: this section.
+- Pull request 99, `feat/h05-deb-herdr-core` (H05): the Linux job packages the pinned Herdr Core, checks the package (Tauri writes its paths without a leading `./`) and requires a first launch on the packaged Herdr Core; its `desktop (ubuntu-24.04, deb)` job passed on b2e9506f, the first run of that smoke. Its `linux` job has failed twice at `apps/web/tests/settings.browser.mjs:338` ("Your phone connects here: it fills its panel"), as did 96's: the panel's height is read right after a viewport change; the fix belongs to the desktop session's part. Still open for H05: a signed release run and clean installs.
+- Pull request 100, `feat/h07-agent-programs` (H07, engine): each agent's program as its own update row in the state `elsewhere`, and the setting that applies adapter updates by themselves when idle on the six-hourly check, re-asked before each agent. At the stop it had a merge conflict with the integration tip in this file's H05 to H07 lines (keep H05 and H06 from 99, H07 from 100) and the `linux` job still red on 4670203b, not yet read.
+- Pull request 101, `feat/h08-restore-clone-archive` (H08): archive months checked as the engine's own plain files at every open, a backup with a newer or foreign archive month refused whole, a clone forgets the phone address, and a test that the tick archives a settled quest. All checks passed on 7973daf9. Still open: chats with no quest and the CEO chat's old turns are not archived, no installer runs `goblinsd uninstall`, no screen offers backup, and no clean-machine run.
+- Pull request 95, `docs/cloud-pickup-dec-11`: this section; merge it after the three above.
 
-Merge order matters: pull request 92 changes `HerdrError::Incompatible` to a struct variant, so pull request 94, which matches on it, takes the integration tip after 92 and is adjusted there.
-Pull requests 93, 94 and the desktop session's 86 each add rows to `OWNER_ROUTES` in `phone.rs`; whichever merges later takes a one-line merge there.
-The browser suites and screenshots run only in CI's linux job; the cloud container has no Chromium, no Bubblewrap and no WebKit, so about 49 `task_workflow` tests and the sandboxed agent tests fail there and pass in CI.
+Not started: H07's signed desktop updater and rollback. It needs the owner's updater key pair (the private key and its password as repository secrets, the public key in the config) before any signed run; a local start in the cloud container was abandoned at a dependency edit and not pushed.
+Pull requests from both sessions add rows to `OWNER_ROUTES` in `phone.rs`; whichever merges later takes a one-line merge there.
+The cloud container has no Chromium, Bubblewrap or WebKit, so about 154 goblinsd tests that start the sandbox or reach a blocked host fail there and pass in CI; compare failures with the integration tip, not with zero.
 
 ## Where things are
 

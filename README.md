@@ -123,7 +123,7 @@ Install **Codex**, the registry's `codex-acp` entry ("ACP adapter for OpenAI's c
 It installs from npm (`@agentclientprotocol/codex-acp`) inside Ubuntu with package scripts turned off, and it is probed before any work.
 Sign in works as for Claude Agent, with the methods Codex reports, and nothing in this build is specific to a ChatGPT sign-in or a device code.
 The only key it reads is `OPENAI_API_KEY`, so a saved OpenAI key signs it in per use while it still needs a sign-in.
-The release contract qualifies Claude Code, OpenCode and Pi live for 2.0 and leaves the live qualification of Codex for later.
+The release contract qualifies Claude Code, Codex and Pi live for 2.0 (B02).
 This build has no qualified state yet, so Codex, like every agent, is given work once its probe passes.
 Your machine will be its first live run.
 
