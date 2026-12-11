@@ -367,18 +367,27 @@ async fn compiled_daemon_native_and_interactive_mcp_sessions_survive_restart_wit
         fs::metadata(&descriptor).unwrap().permissions().mode() & 0o077,
         0
     );
-    let wrong_authority = daemon
-        .client
-        .get(format!("{}/v2/projects", daemon.origin()))
-        .header("Origin", daemon.origin())
-        .header("X-Goblins-Token", old["capability_token"].as_str().unwrap())
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        !wrong_authority.status().is_success(),
-        "a scoped bridge capability must not authorize controller endpoints"
-    );
+    for (method, path) in [
+        (Method::GET, "/v2/projects"),
+        (Method::GET, "/v2/ui-state"),
+        (Method::GET, "/v2/engine/work"),
+        (Method::PUT, "/v2/ui-state"),
+        (Method::POST, "/v2/engine/stop-when-quiet"),
+    ] {
+        let wrong_authority = daemon
+            .client
+            .request(method.clone(), format!("{}{path}", daemon.origin()))
+            .header("Origin", daemon.origin())
+            .header("X-Goblins-Token", old["capability_token"].as_str().unwrap())
+            .json(&json!({"key": "goblins-drafts", "value": "[]"}))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            !wrong_authority.status().is_success(),
+            "a scoped bridge capability must not authorize {method} {path}"
+        );
+    }
 
     daemon.stop();
     daemon.spawn().await;

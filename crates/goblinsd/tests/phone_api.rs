@@ -1468,6 +1468,43 @@ async fn a_phone_answer_and_a_different_desktop_answer_record_once() {
 }
 
 #[tokio::test]
+async fn a_phone_decision_is_refused_once_the_engine_has_declared_itself_quiet() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    let (_, asked) = f
+        .owner(
+            "POST",
+            "/v2/questions",
+            Some(json!({"project_id":"project","id":"ship","prompt":"Ship it?","choices":["Yes","No"],"recommended":0})),
+        )
+        .await;
+    assert!(asked.get("error").is_none(), "{asked}");
+
+    let (stopped, answer) = f.owner("POST", "/v2/engine/stop-when-quiet", None).await;
+    let (on_phone, _, refusal) = f
+        .phone(
+            "POST",
+            "/v2/projects/project/questions/ship/answer",
+            &phone.credential(),
+            Some(json!({"kind":"choice","index":0})),
+        )
+        .await;
+    let (_, cards) = f.owner("GET", "/v2/questions", None).await;
+
+    assert_eq!(stopped, StatusCode::OK, "{answer}");
+    assert_eq!(
+        on_phone,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        String::from_utf8_lossy(&refusal)
+    );
+    assert!(cards["questions"][0]["answer"].is_null(), "{cards}");
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
 async fn a_repeated_answer_after_a_lost_reply_wakes_the_ceo_once() {
     let f = Fixture::new().await;
     f.set_up_phone().await;

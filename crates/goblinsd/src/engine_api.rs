@@ -1,8 +1,8 @@
 use crate::control::Control;
 use axum::{
     Json, Router,
-    extract::State,
-    http::StatusCode,
+    extract::{Request, State},
+    http::{Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -11,30 +11,67 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::sync::{
+    Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock,
 };
 use tokio_util::sync::CancellationToken;
+
+pub const STOP_PATH: &str = "/v2/engine/stop-when-quiet";
+const DRAIN_LIMIT: Duration = Duration::from_secs(10);
 
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/ui-state", get(ui_state).put(keep_ui_state))
+        .route("/v2/engine/work", get(engine_work))
         .route("/v2/engine/stop-when-quiet", post(stop_when_quiet))
 }
 
 #[derive(Default)]
 pub struct EngineStop {
-    is_fenced: AtomicBool,
+    gate: Arc<RwLock<()>>,
+    attempt: Arc<AsyncMutex<()>>,
+    sealed: Mutex<Option<OwnedRwLockWriteGuard<()>>>,
     token: CancellationToken,
 }
 
 impl EngineStop {
-    pub fn is_fenced(&self) -> bool {
-        self.is_fenced.load(Ordering::Acquire)
+    pub fn admit(&self) -> Option<OwnedRwLockReadGuard<()>> {
+        self.gate.clone().try_read_owned().ok()
     }
 
     pub fn requested(&self) -> impl Future<Output = ()> + Send + 'static {
         self.token.clone().cancelled_owned()
     }
+
+    fn is_sealed(&self) -> bool {
+        self.sealed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    fn seal(&self, drained: OwnedRwLockWriteGuard<()>) {
+        *self.sealed.lock().unwrap_or_else(PoisonError::into_inner) = Some(drained);
+        self.token.cancel();
+    }
+}
+
+pub fn is_mutation(request: &Request) -> bool {
+    request.method() != Method::GET && request.method() != Method::HEAD
+}
+
+pub fn stopping() -> Response {
+    refusal(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the engine is stopping and takes no new work",
+    )
+}
+
+fn refusal(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
 }
 
 fn ui_failure(error: UiStateError) -> Response {
@@ -72,29 +109,36 @@ async fn keep_ui_state(State(control): State<Control>, Json(entry): Json<KeepEnt
 
 async fn stop_when_quiet(State(control): State<Control>) -> Response {
     let stop = &control.app.engine_stop;
-    stop.is_fenced.store(true, Ordering::Release);
-    let answer = quiet_answer(&control).await;
-    match answer {
-        Ok(None) => {
-            stop.token.cancel();
+    if stop.is_sealed() {
+        return Json(json!({ "stopped": true })).into_response();
+    }
+    let Ok(_attempt): Result<OwnedMutexGuard<()>, _> = stop.attempt.clone().try_lock_owned() else {
+        return refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "another stop is being decided",
+        );
+    };
+    let Ok(drained) = tokio::time::timeout(DRAIN_LIMIT, stop.gate.clone().write_owned()).await
+    else {
+        return refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "requests the engine admitted are still running",
+        );
+    };
+    match work(&control).await {
+        Ok((true, _)) => {
+            stop.seal(drained);
             Json(json!({ "stopped": true })).into_response()
         }
-        Ok(Some(busy)) => {
-            stop.is_fenced.store(false, Ordering::Release);
+        Ok((false, mut busy)) => {
+            busy["error"] = json!("the engine keeps running while work is running or queued");
             (StatusCode::CONFLICT, Json(busy)).into_response()
         }
-        Err(error) => {
-            stop.is_fenced.store(false, Ordering::Release);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": error.to_string() })),
-            )
-                .into_response()
-        }
+        Err(error) => refusal(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
 }
 
-async fn quiet_answer(control: &Control) -> anyhow::Result<Option<Value>> {
+async fn work(control: &Control) -> anyhow::Result<(bool, Value)> {
     let resources = control.sessions.resources().await?;
     let turns = control
         .app
@@ -103,14 +147,26 @@ async fn quiet_answer(control: &Control) -> anyhow::Result<Option<Value>> {
             Ok::<_, goblins_core::harness::HarnessError>(turns)
         })
         .await?;
-    if turns.is_empty() && resources.active_jobs == 0 && resources.queued_jobs == 0 {
-        return Ok(None);
+    let messages = control.app.chats.pending_messages().await?;
+    let is_quiet = turns.is_empty()
+        && messages.is_empty()
+        && resources.active_jobs == 0
+        && resources.queued_jobs == 0;
+    Ok((
+        is_quiet,
+        json!({
+            "turns": turns.len(),
+            "queued_messages": messages.len(),
+            "active_jobs": resources.active_jobs,
+            "queued_jobs": resources.queued_jobs,
+            "waiting_for": turns.into_iter().chain(messages).collect::<Vec<_>>(),
+        }),
+    ))
+}
+
+async fn engine_work(State(control): State<Control>) -> Response {
+    match work(&control).await {
+        Ok((_, counts)) => Json(counts).into_response(),
+        Err(error) => refusal(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
-    Ok(Some(json!({
-        "error": "the engine keeps running while work is running or queued",
-        "turns": turns.len(),
-        "active_jobs": resources.active_jobs,
-        "queued_jobs": resources.queued_jobs,
-        "waiting_for": turns,
-    })))
 }

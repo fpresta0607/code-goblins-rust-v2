@@ -93,6 +93,10 @@ enum Command {
     /// Inspect resource headroom, reservations, queue and enforcement capabilities.
     Resources,
     #[command(
+        about = "Show the turns, queued messages and jobs the engine is running or has queued"
+    )]
+    Work,
+    #[command(
         about = "Stop the engine when no turn or job is running or queued; otherwise print what it waits for, leave it running and exit with 75"
     )]
     Stop {
@@ -583,6 +587,7 @@ async fn main() -> Result<()> {
             state_commands::uninstall(state_dir, install_dir, remove_data, backup, confirm).await?,
         )?,
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
+        Command::Work => show(call(&state_dir, "GET", "/v2/engine/work", None).await?)?,
         Command::Stop { .. } => stop_when_quiet(&state_dir).await?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
@@ -861,11 +866,17 @@ async fn stop_when_quiet(state_dir: &Path) -> Result<()> {
         status.is_success(),
         "controller refused request ({status}): {value}"
     );
-    let state_dir = state_dir.to_path_buf();
-    let gone = tokio::task::spawn_blocking(move || StateLock::wait_until_free(&state_dir));
-    tokio::time::timeout(Duration::from_secs(20), gone)
-        .await
-        .context("the engine agreed to stop and is still running after 20 seconds")???;
+    let mut polled = tokio::time::interval(Duration::from_millis(100));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            polled.tick().await;
+            if StateLock::is_free(state_dir)? {
+                return anyhow::Ok(());
+            }
+        }
+    })
+    .await
+    .context("the engine agreed to stop and is still running after 20 seconds")??;
     show(value)
 }
 

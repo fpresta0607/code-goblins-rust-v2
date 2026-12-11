@@ -52,24 +52,12 @@ impl StateLock {
         Ok(Self(lock))
     }
 
-    pub fn wait_until_free(state_dir: &Path) -> Result<()> {
-        let lock = private_file(&state_dir.join(LOCK_FILE), false)?;
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            // SAFETY: the descriptor stays open until the end of this function.
-            let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
-            ensure!(
-                rc == 0,
-                "waiting for the engine to let go of its state failed: {}",
-                std::io::Error::last_os_error()
-            );
-            // SAFETY: the descriptor stays open until the end of this function.
-            unsafe {
-                libc::flock(lock.as_raw_fd(), libc::LOCK_UN);
-            }
+    pub fn is_free(state_dir: &Path) -> Result<bool> {
+        match Self::take(state_dir) {
+            Ok(_lock) => Ok(true),
+            Err(error) if error.downcast_ref::<Held>().is_some() => Ok(false),
+            Err(error) => Err(error),
         }
-        Ok(())
     }
 }
 
@@ -218,5 +206,23 @@ fn is_executable(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         true
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_state_lock_reports_whether_an_engine_still_holds_it() {
+        let directory = tempfile::tempdir().unwrap();
+
+        let before = StateLock::is_free(directory.path()).unwrap();
+        let held = StateLock::take(directory.path()).unwrap();
+        let during = StateLock::is_free(directory.path()).unwrap();
+        drop(held);
+        let after = StateLock::is_free(directory.path()).unwrap();
+
+        assert_eq!((before, during, after), (true, false, true));
     }
 }

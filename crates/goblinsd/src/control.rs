@@ -113,11 +113,13 @@ pub(crate) fn owner_routes() -> Router<Control> {
 async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {
     let mut response = if let Some(response) = authorize(&control, &request) {
         response
-    } else {
+    } else if let Some(_admitted) = admission(&control, &request) {
         request
             .extensions_mut()
             .insert(goblins_core::decided_by::Client::Desktop);
         next.run(request).await
+    } else {
+        crate::engine_api::stopping()
     };
     response
         .headers_mut()
@@ -151,6 +153,18 @@ async fn guard(State(control): State<Control>, mut request: Request, next: Next)
     response
 }
 
+fn admission(
+    control: &Control,
+    request: &Request,
+) -> Option<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
+    if !crate::engine_api::is_mutation(request)
+        || request.uri().path() == crate::engine_api::STOP_PATH
+    {
+        return Some(None);
+    }
+    control.app.engine_stop.admit().map(Some)
+}
+
 fn authorize(control: &Control, request: &Request) -> Option<Response> {
     let expected_host = control.connection.address.to_string();
     let expected_origin = format!("http://{expected_host}");
@@ -168,15 +182,6 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
     let mutation = request.method() != Method::GET && request.method() != Method::HEAD;
     if mutation && origin != Some(expected_origin.as_str()) {
         return Some(refused("mutations require the local Origin"));
-    }
-    if mutation && control.app.engine_stop.is_fenced() {
-        return Some(
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"the engine is stopping and takes no new work"})),
-            )
-                .into_response(),
-        );
     }
     let path = request.uri().path();
     let terminal_upgrade = path.starts_with("/v2/sessions/") && path.ends_with("/terminal/ws");
@@ -525,9 +530,9 @@ async fn static_file(
 /// the later steps still run. Workflow graphs are not advanced here: tasks and
 /// portfolio plans are the single orchestration path.
 pub async fn tick(control: &Control) {
-    if control.app.engine_stop.is_fenced() {
+    let Some(_admitted) = control.app.engine_stop.admit() else {
         return;
-    }
+    };
     if let Err(error) = control.sessions.tick().await {
         eprintln!("admission: {error:#}");
     }

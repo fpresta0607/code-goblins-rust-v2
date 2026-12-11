@@ -1437,6 +1437,28 @@ impl ChatService {
         then(active).await
     }
 
+    pub async fn pending_messages(&self) -> Result<Vec<String>> {
+        Ok(self
+            .store
+            .call(|connection, _| {
+                let mut statement = connection.prepare(
+                    "SELECT chat_id,id FROM harness_message_queue_v1
+                     WHERE json_extract(stored,'$.record.state')='pending' ORDER BY chat_id,ordinal",
+                )?;
+                let rows = statement
+                    .query_map([], |row| {
+                        Ok(format!(
+                            "message {} of chat {} is waiting to run",
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(0)?
+                        ))
+                    })?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await?)
+    }
+
     pub async fn finished_turns(&self, after: &TurnPosition) -> Result<Vec<FinishedTurn>> {
         Ok(self
             .turn_rows(

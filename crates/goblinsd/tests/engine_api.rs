@@ -6,7 +6,10 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    controller::write_json, resources::ResourcePolicy, session::SessionService,
+    controller::write_json,
+    harness::{ChatCreateRequest, TurnRequest},
+    resources::ResourcePolicy,
+    session::SessionService,
     workflow::WorkflowService,
 };
 use goblinsd::{
@@ -301,4 +304,138 @@ async fn only_the_owner_stops_the_engine() {
 
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!engine.is_asked_to_stop().await);
+}
+
+const STOP: &str = "/v2/engine/stop-when-quiet";
+
+fn keep_draft() -> Option<Value> {
+    Some(json!({"key": "goblins-drafts", "value": "[]"}))
+}
+
+async fn is_still_waiting<T>(future: &mut (impl std::future::Future<Output = T> + Unpin)) -> bool {
+    tokio::time::timeout(Duration::ZERO, future).await.is_err()
+}
+
+#[tokio::test]
+async fn a_request_admitted_before_the_stop_finishes_before_the_engine_is_called_quiet() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let admitted = engine.application.engine_stop.admit().unwrap();
+    let mut stop = Box::pin(engine.call("POST", STOP, None));
+
+    let is_waiting = is_still_waiting(&mut stop).await;
+    let (late, refusal) = engine.call("PUT", "/v2/ui-state", keep_draft()).await;
+    let asked_while_waiting = engine.is_asked_to_stop().await;
+    drop(admitted);
+    let (status, answer) = stop.await;
+
+    assert!(is_waiting, "the stop waits for the work it admitted");
+    assert_eq!(late, StatusCode::SERVICE_UNAVAILABLE, "{refusal}");
+    assert!(!asked_while_waiting);
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(engine.is_asked_to_stop().await);
+}
+
+#[tokio::test]
+async fn a_stop_dropped_while_it_waits_lifts_its_fence() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let admitted = engine.application.engine_stop.admit().unwrap();
+    let mut stop = Box::pin(engine.call("POST", STOP, None));
+    assert!(is_still_waiting(&mut stop).await);
+
+    drop(stop);
+    let (after, body) = engine.call("PUT", "/v2/ui-state", keep_draft()).await;
+
+    assert_eq!(after, StatusCode::NO_CONTENT, "{body}");
+    drop(admitted);
+}
+
+#[tokio::test]
+async fn a_second_stop_is_refused_without_lifting_the_first_ones_fence() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let admitted = engine.application.engine_stop.admit().unwrap();
+    let mut first = Box::pin(engine.call("POST", STOP, None));
+    assert!(is_still_waiting(&mut first).await);
+
+    let (second, refusal) = engine.call("POST", STOP, None).await;
+    let (late, _) = engine.call("PUT", "/v2/ui-state", keep_draft()).await;
+    drop(admitted);
+    let (finished, answer) = first.await;
+
+    assert_eq!(second, StatusCode::SERVICE_UNAVAILABLE, "{refusal}");
+    assert_eq!(late, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(finished, StatusCode::OK, "{answer}");
+    assert!(engine.is_asked_to_stop().await);
+}
+
+#[tokio::test]
+async fn a_message_queued_with_no_turn_yet_keeps_the_engine_running() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let chats = &engine.application.chats;
+    chats
+        .grant_full_access("chat-one", root.path())
+        .await
+        .unwrap();
+    let request: ChatCreateRequest = serde_json::from_value(json!({
+        "id": "chat-one", "kind": "codex", "executable": "/bin/sh",
+        "cwd": root.path(), "options": {"sandbox": {"mode": "full_access"}}
+    }))
+    .unwrap();
+    chats.create(request).await.unwrap();
+    chats
+        .enqueue(
+            "chat-one",
+            TurnRequest {
+                id: "later".into(),
+                text: "Then this".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let (status, answer) = engine.call("POST", STOP, None).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["turns"], 0, "{answer}");
+    assert_eq!(answer["queued_messages"], 1, "{answer}");
+    assert!(!engine.is_asked_to_stop().await);
+}
+
+#[tokio::test]
+async fn the_engine_says_what_it_is_running_and_only_to_its_owner() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let (idle_status, idle) = engine.call("GET", "/v2/engine/work", None).await;
+    let (queued, session) = engine
+        .call(
+            "POST",
+            "/v2/sessions",
+            Some(json!({"id": "work-job", "cwd": root.path(), "argv": ["/bin/sleep", "30"]})),
+        )
+        .await;
+    assert!(queued.is_success(), "{session}");
+
+    let (busy_status, busy) = engine.call("GET", "/v2/engine/work", None).await;
+    let (unauthorized, _) = engine
+        .send("GET", "/v2/engine/work", None, Some("stale-token"))
+        .await;
+
+    assert_eq!(idle_status, StatusCode::OK, "{idle}");
+    assert_eq!(
+        [
+            idle["turns"].clone(),
+            idle["queued_messages"].clone(),
+            idle["active_jobs"].clone(),
+            idle["queued_jobs"].clone()
+        ],
+        [json!(0), json!(0), json!(0), json!(0)],
+        "{idle}"
+    );
+    assert_eq!(busy_status, StatusCode::OK, "{busy}");
+    assert_eq!(busy["queued_jobs"], 1, "{busy}");
+    assert_eq!(unauthorized, StatusCode::FORBIDDEN);
+    assert!(!engine.is_asked_to_stop().await, "looking never stops it");
 }

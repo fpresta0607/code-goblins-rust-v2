@@ -360,6 +360,7 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("POST", "/v2/storage/retention", Reach::Denied),
     ("GET", "/v2/ui-state", Reach::Denied),
     ("PUT", "/v2/ui-state", Reach::Denied),
+    ("GET", "/v2/engine/work", Reach::Denied),
     ("POST", "/v2/engine/stop-when-quiet", Reach::Denied),
     ("GET", "/v2/phone", Reach::Denied),
     ("POST", "/v2/phone/setup", Reach::Denied),
@@ -461,6 +462,18 @@ async fn not_found() -> Response {
 }
 
 async fn guard(State(gate): State<Gate>, request: Request, next: Next) -> Response {
+    let _admitted = if crate::engine_api::is_mutation(&request) {
+        match gate.control.app.engine_stop.admit() {
+            Some(admitted) => Some(admitted),
+            None => {
+                let mut response = crate::engine_api::stopping();
+                secure(response.headers_mut());
+                return response;
+            }
+        }
+    } else {
+        None
+    };
     let mut response = admit(&gate, request, next).await;
     secure(response.headers_mut());
     response
