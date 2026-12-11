@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDraftStore, DRAFT_STORAGE_KEY, EDIT_STORAGE_KEY, STORED_DRAFT_COUNT, STORED_DRAFT_LENGTH, type DraftSource } from "./chat-drafts.ts";
+import { MAX_KEPT_VALUE_BYTES } from "./kept-limits.ts";
 import { harmlessStorage, type PreferenceStorage } from "./shell/preferences.ts";
 
 function memoryStorage(initial: Record<string, string> = {}): PreferenceStorage & { stored: Map<string, string> } {
@@ -66,6 +67,21 @@ test("past the length cap the device keeps the first characters and this page ke
   store.write("ceo", long);
   assert.equal(store.read("ceo"), long);
   assert.equal(createDraftStore(storage).read("ceo"), "a".repeat(STORED_DRAFT_LENGTH));
+});
+
+test("what the device stores never exceeds the engine's byte limit, even for text of three-byte characters", () => {
+  const storage = memoryStorage();
+  const store = createDraftStore(storage);
+  for (let index = 0; index < STORED_DRAFT_COUNT; index += 1) store.write(`chat-${index}`, `${index}`.padEnd(STORED_DRAFT_LENGTH, "\u6f22"));
+  store.writeEdit("chat-0", "message-0", { text: "\u6f22".repeat(STORED_DRAFT_LENGTH), revision: 1 });
+
+  const bytes = (key: string) => new TextEncoder().encode(storage.stored.get(key) ?? "").length;
+
+  assert.ok(bytes(DRAFT_STORAGE_KEY) <= MAX_KEPT_VALUE_BYTES, `${bytes(DRAFT_STORAGE_KEY)} bytes`);
+  assert.ok(bytes(DRAFT_STORAGE_KEY) > MAX_KEPT_VALUE_BYTES / 2, "the newest drafts still fit");
+  const reloaded = createDraftStore(storage);
+  assert.equal(reloaded.read(`chat-${STORED_DRAFT_COUNT - 1}`).length, STORED_DRAFT_LENGTH);
+  assert.equal(reloaded.read("chat-0"), "", "the oldest drafts give way first");
 });
 
 test("drafts another page stored meanwhile are kept when this page writes", () => {

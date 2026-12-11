@@ -1,7 +1,10 @@
 import { z } from "zod";
-import type { PreferenceStorage } from "./preferences";
+import { ATTACHMENT_STORAGE_KEY } from "../chat-attachments.ts";
+import { DRAFT_STORAGE_KEY, EDIT_STORAGE_KEY } from "../chat-drafts.ts";
+import type { PreferenceStorage } from "./preferences.ts";
 
 const PATH = "/v2/ui-state";
+const PRIVATE_KEYS: ReadonlySet<string> = new Set([DRAFT_STORAGE_KEY, EDIT_STORAGE_KEY, ATTACHMENT_STORAGE_KEY]);
 const keptSchema = z.object({ entries: z.record(z.string(), z.string()) });
 
 export type KeptEngine = {
@@ -30,37 +33,91 @@ export function engineKeeper(token: string, fetcher: typeof fetch = fetch): Kept
   };
 }
 
-export async function restoreKept(engine: KeptEngine, storage: PreferenceStorage): Promise<void> {
-  for (const [key, value] of Object.entries(await engine.read())) storage.setItem(key, value);
-}
+export type KeptPreferences = {
+  storage: PreferenceStorage;
+  isUnsaved: () => boolean;
+  subscribe: (listener: () => void) => () => void;
+};
 
-export function keptStorage(local: PreferenceStorage, engine: KeptEngine): PreferenceStorage {
+export async function openKeptPreferences(engine: KeptEngine, local: PreferenceStorage, forget: (key: string) => void): Promise<KeptPreferences> {
+  const memory = new Map<string, string>();
   const waiting = new Map<string, string>();
   const sending = new Set<string>();
+  const unsaved = new Set<string>();
+  const listeners = new Set<() => void>();
+  const setUnsaved = (key: string, isUnsaved: boolean) => {
+    if (isUnsaved === unsaved.has(key)) return;
+    if (isUnsaved) unsaved.add(key);
+    else unsaved.delete(key);
+    for (const listener of listeners) listener();
+  };
+
   const send = (key: string) => {
     const value = waiting.get(key);
     if (value === undefined || sending.has(key)) return;
     waiting.delete(key);
     sending.add(key);
-    engine
-      .keep(key, value)
-      .then(
-        () => {
-          sending.delete(key);
-          send(key);
-        },
-        () => {
-          sending.delete(key);
-          if (!waiting.has(key)) waiting.set(key, value);
-        },
-      );
+    engine.keep(key, value).then(
+      () => {
+        sending.delete(key);
+        setUnsaved(key, false);
+        send(key);
+      },
+      () => {
+        sending.delete(key);
+        if (!waiting.has(key)) waiting.set(key, value);
+        setUnsaved(key, true);
+      },
+    );
   };
+
+  let entries: Readonly<Record<string, string>> = {};
+  let isRead = true;
+  try {
+    entries = await engine.read();
+  } catch (error) {
+    isRead = false;
+    console.warn(error);
+  }
+  for (const [key, value] of Object.entries(entries)) {
+    if (PRIVATE_KEYS.has(key)) memory.set(key, value);
+    else local.setItem(key, value);
+  }
+  for (const key of PRIVATE_KEYS) {
+    const legacy = local.getItem(key);
+    if (legacy === null) continue;
+    if (!isRead) {
+      memory.set(key, legacy);
+    } else if (entries[key] !== undefined) {
+      forget(key);
+    } else {
+      memory.set(key, legacy);
+      try {
+        await engine.keep(key, legacy);
+        forget(key);
+      } catch (error) {
+        console.warn(error);
+        setUnsaved(key, true);
+      }
+    }
+  }
+
   return {
-    getItem: (key) => local.getItem(key),
-    setItem: (key, value) => {
-      local.setItem(key, value);
-      waiting.set(key, value);
-      send(key);
+    storage: {
+      getItem: (key) => (PRIVATE_KEYS.has(key) ? (memory.get(key) ?? null) : local.getItem(key)),
+      setItem: (key, value) => {
+        if (PRIVATE_KEYS.has(key)) memory.set(key, value);
+        else local.setItem(key, value);
+        waiting.set(key, value);
+        send(key);
+      },
+    },
+    isUnsaved: () => unsaved.size > 0,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }

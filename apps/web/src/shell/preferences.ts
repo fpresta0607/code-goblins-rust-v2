@@ -1,4 +1,4 @@
-import { keptStorage, restoreKept, type KeptEngine } from "./kept-preferences.ts";
+import { openKeptPreferences, type KeptEngine, type KeptPreferences } from "./kept-preferences.ts";
 
 export type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
 
@@ -29,6 +29,15 @@ export function harmlessStorage(open: () => PreferenceStorage): PreferenceStorag
 
 const LOCAL = harmlessStorage(() => localStorage);
 let current: PreferenceStorage = LOCAL;
+let kept: KeptPreferences | null = null;
+
+function forgetLocal(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch (error) {
+    if (!(error instanceof DOMException)) throw error;
+  }
+}
 
 export const PREFERENCES: PreferenceStorage = {
   getItem: (key) => current.getItem(key),
@@ -36,6 +45,11 @@ export const PREFERENCES: PreferenceStorage = {
 };
 
 export async function keepPreferencesInEngine(engine: KeptEngine): Promise<void> {
-  await restoreKept(engine, LOCAL).catch((error: unknown) => console.warn(error));
-  current = keptStorage(LOCAL, engine);
+  kept = await openKeptPreferences(engine, LOCAL, forgetLocal);
+  current = kept.storage;
 }
+
+export const unsavedPreferences = {
+  isUnsaved: () => kept?.isUnsaved() ?? false,
+  subscribe: (listener: () => void) => kept?.subscribe(listener) ?? (() => {}),
+};

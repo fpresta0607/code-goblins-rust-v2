@@ -1,3 +1,4 @@
+import { newestWithinKeptBytes } from "./kept-limits.ts";
 import { failureMessage, loadableFromError } from "./ui/loadable.ts";
 import type { PreferenceStorage } from "./shell/preferences.ts";
 
@@ -52,7 +53,7 @@ export function createAttachmentStore(storage: PreferenceStorage) {
     chats.delete(chatId);
     if (rows.length > 0) chats.set(chatId, rows);
     const stored = [...chats].flatMap(([id, held]): StoredChat[] => (ready(held).length > 0 ? [[id, ready(held)]] : []));
-    storage.setItem(ATTACHMENT_STORAGE_KEY, JSON.stringify(stored.slice(-STORED_CHAT_COUNT)));
+    storage.setItem(ATTACHMENT_STORAGE_KEY, newestWithinKeptBytes(stored, STORED_CHAT_COUNT));
     for (const listener of listeners) listener();
   };
   const read = (chatId: string) => chats.get(chatId) ?? NO_ROWS;

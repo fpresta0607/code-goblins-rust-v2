@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createAttachmentStore } from "../chat-attachments";
 import { createDraftStore } from "../chat-drafts";
 import { createDecisionModelClient, type DecisionModel } from "../decision-model-api";
@@ -29,7 +29,7 @@ import { projectChoices } from "./project-choices";
 import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
-import { PREFERENCES } from "./preferences";
+import { PREFERENCES, unsavedPreferences } from "./preferences";
 import { IDEA_TARGETS, isTourShown, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
 import { ownerTerminalId } from "./terminal-model";
 import { useShellData, type ShellData } from "./use-shell-data";
@@ -45,6 +45,7 @@ import { useWhatsNew } from "./use-whats-new";
 import { WhatsNewPanel } from "./whats-new-panel";
 
 const SIDEBAR_STORAGE_KEY = "goblins-sidebar";
+const UNSAVED_NOTICE = "Drafts and layout are not saved to the engine";
 const ROOT_CLASSES = "ui h-dvh overflow-hidden bg-canvas font-body text-sm text-text";
 
 function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | null {
@@ -84,6 +85,7 @@ export function ShellApp() {
   const copied = useCopyOnSelect();
   const isPhone = usePhone();
   const away = useAway(token);
+  const isUnsaved = useSyncExternalStore(unsavedPreferences.subscribe, unsavedPreferences.isUnsaved);
   const [tour, setTour] = useState<TourState>(() => readTour(PREFERENCES));
   const [theme, setThemeState] = useState<Theme>(() => {
     const stored = readTheme(localStorage);
@@ -256,7 +258,12 @@ export function ShellApp() {
   };
 
   const blocker = homeBlocker(data, ceoChat);
-  const connectionError = (data.isLoaded ? data.error : "") || (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") || updateNotice.failure || away.problem;
+  const connectionError =
+    (data.isLoaded ? data.error : "") ||
+    (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") ||
+    updateNotice.failure ||
+    away.problem ||
+    (isUnsaved ? UNSAVED_NOTICE : "");
   const unseen = isCommandCenterOpen ? undefined : queue.find((decision) => !acknowledgedIds.has(decision.id));
   const alert = away.isSilencing ? null : unseen ? (
     <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />

@@ -869,6 +869,7 @@ export function createFixtureController() {
     playbooks: [],
     updates: null,
     uiState: new Map(),
+    isRefusingUiState: false,
     agents: null,
     setup: null,
     folders: createFolders(),
@@ -1336,6 +1337,11 @@ export function createFixtureController() {
         } else if (url.pathname === "/v2/resources") value = resources;
         else if (url.pathname === "/v2/ui-state" && method === "GET") value = { entries: Object.fromEntries(fixture.uiState) };
         else if (url.pathname === "/v2/ui-state" && method === "PUT") {
+          if (fixture.isRefusingUiState) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 503, json: { error: "the engine is stopping and takes no new work" } });
+            return;
+          }
           assert.deepEqual(Object.keys(body).sort(), ["key", "value"]);
           fixture.uiState.set(body.key, body.value);
           await route.fulfill({ status: 204, body: "" });
