@@ -96,3 +96,19 @@ test("closing the last observer aborts streaming without a fallback read",async(
   off();assert.equal(observed?.aborted,true);end();await tick();
   assert.equal(reads,0);
 });
+test("a stream that delivered rows reconnects after the last one before falling back",async()=>{
+  const pool=new TurnObservationPool<Row>();
+  const cursors:number[]=[];
+  let reads=0,latest:TurnSnapshot<Row>|undefined;
+  const stream=async(cursor:number,_signal:AbortSignal,publish:(rows:Row[])=>void)=>{
+    cursors.push(cursor);
+    if (cursor<2) publish([{turn_id:turn,seq:cursor+1}]);
+  };
+  const off=pool.subscribe(key,turn,{state:"running",updated_at_ms:1},async()=>{reads++;return [];},s=>{latest=s;},stream);
+  try {
+    for (let wait=0;wait<5;wait++) await tick();
+    assert.deepEqual(cursors,[0,1,2],"each reconnect names the last delivered row");
+    assert.deepEqual(latest?.events.map(row=>row.seq),[1,2]);
+    assert.equal(reads,1,"a stream with nothing new falls back to the journal reader");
+  } finally {off();}
+});

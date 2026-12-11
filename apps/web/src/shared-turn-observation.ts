@@ -71,6 +71,7 @@ export class TurnObservationPool<T extends Row> {
   }
 
   private async drainStream(entry: Entry<T>, stream: StreamReader<T>) {
+    const start = entry.cursor;
     try {
       await stream(entry.cursor, entry.controller.signal, rows => {
         if (entry.controller.signal.aborted || !rows.length) return;
@@ -84,11 +85,12 @@ export class TurnObservationPool<T extends Row> {
         this.publish(entry,{events:[...entry.snapshot.events,...rows],error:""});
       });
     } catch {
-      // Compatibility and disconnect fallback: never replay a prompt.
-      // The existing authenticated journal reader resumes at the last
-      // committed sequence. Its own error handling reports lost authority.
+      // A stream that delivered rows reconnects after the last one; any
+      // other ending falls back to the authenticated journal reader at the
+      // last committed sequence. Neither replays a prompt.
     } finally {
       entry.reading = false;
+      if (entry.cursor > start && activeStage(entry.stage.state)) entry.attemptedStream = false;
       if (!entry.controller.signal.aborted && entry.listeners.size)
         entry.timer = setTimeout(() => this.read(entry),0);
     }
