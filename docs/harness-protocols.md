@@ -199,6 +199,7 @@ A model that the account's provider lists in the cached public catalog, by its I
 The catalog lists the Anthropic, OpenAI, Google, Groq, Mistral, xAI, DeepSeek and Moonshot AI models that call tools, with the prices and context sizes models.dev gave on December 11, 2026; these providers have no address in the catalog, so the decision model never calls them.
 Routing passes over a lane whose model or effort level the installed agent did not offer at its last probe, before anything is dispatched; a list the agent cut short, or a category the probe could not read, is not used to refuse a lane.
 The effort levels are those of the model selected at the probe, so they refuse only a lane that names that model; an agent ready only through named accounts offers what those accounts reported together, and nothing is refused when one of them has not reported.
+The reply also carries the owner's default model and effort for the agent and the effort levels a session can be started at.
 `POST /v2/agents/{id}/defaults` sets the model and effort a new session of the agent starts with, each among what the agent reported, and a default its running version no longer offers is left out of a new session.
 `GET /v2/setup`, or `goblinsd setup`, reports Git, Node.js, npm, uv, Bubblewrap, Herdr Core and a system keyring as found or missing with the version each prints, whether a CEO is assigned and how many projects are registered.
 A program is looked for on PATH and asked for `--version`; nothing is installed or changed.
