@@ -1,10 +1,12 @@
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -76,6 +78,30 @@ class CheckLinuxPackageTests(unittest.TestCase):
                 package = self.package(depends, carried)
 
                 self.assertEqual(CHECK.problems(package, self.herdr, self.config), expected)
+
+    def test_a_package_whose_paths_carry_no_leading_dot_as_tauri_writes_them_passes(self):
+        def archive(entries):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w:gz") as tar:
+                for name, content, mode in entries:
+                    info = tarfile.TarInfo(name)
+                    info.size, info.mode = len(content), mode
+                    tar.addfile(info, io.BytesIO(content))
+            return data.getvalue()
+
+        control = archive([("control", b"Package: code-goblins\nVersion: 2.0.0\nArchitecture: amd64\n"
+                                       b"Maintainer: Fixture <fixture@example.invalid>\n"
+                                       b"Depends: git, bubblewrap, passt\nDescription: fixture\n", 0o644)])
+        runtime = "usr/lib/Code Goblins/runtime/"
+        data = archive([(runtime + name, content, mode) for name, (content, mode) in self.complete().items()])
+        package = self.root / "tauri.deb"
+        with package.open("wb") as deb:
+            deb.write(b"!<arch>\n")
+            for name, body in (("debian-binary", b"2.0\n"), ("control.tar.gz", control), ("data.tar.gz", data)):
+                deb.write(f"{name:<16}{0:<12}{0:<6}{0:<6}{0o100644:<8o}{len(body):<10}`\n".encode())
+                deb.write(body + (b"\n" if len(body) % 2 else b""))
+
+        self.assertEqual(CHECK.problems(package, self.herdr, self.config), [])
 
     def test_the_release_config_makes_the_package_depend_on_what_the_engine_runs(self):
         self.assertEqual(set(CHECK.required()), {"git", "bubblewrap", "passt", "xvfb"})
