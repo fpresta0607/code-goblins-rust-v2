@@ -43,12 +43,18 @@ fn candidate(id: &str, vendor: HarnessVendor, eligible: bool) -> RouteCandidate 
 }
 
 fn offering(id: &str, models: &[&str], efforts: &[&str]) -> RouteCandidate {
+    let selected = models.first().copied().unwrap_or_default();
+    offering_for(id, models, selected, efforts)
+}
+
+fn offering_for(id: &str, models: &[&str], selected: &str, efforts: &[&str]) -> RouteCandidate {
     let owned = |values: &[&str]| Some(values.iter().map(|value| (*value).to_owned()).collect());
     RouteCandidate {
         protocol: HarnessProtocol::Acp,
         offered: Offered {
             models: owned(models),
             efforts: owned(efforts),
+            effort_model: Some(selected.to_owned()),
         },
         ..candidate(id, HarnessVendor::Codex, true)
     }
@@ -204,6 +210,40 @@ fn a_lane_whose_model_or_effort_the_agent_did_not_offer_is_passed_over_before_di
     assert!(
         refused.contains("did not offer the model deep"),
         "{refused}"
+    );
+}
+#[test]
+fn efforts_read_under_another_model_do_not_refuse_a_lane() {
+    let p = policy();
+    let order = p.lead_order(Assessment::of(TaskClass::Security));
+    let claude = candidate("claude", HarnessVendor::ClaudeCode, true);
+    let choose = |codex: RouteCandidate| p.choose(&order, &[codex, claude.clone()], 400_000, &[]);
+
+    let read_under_lead =
+        choose(offering_for("codex", &["lead", "deep"], "lead", &["high"])).unwrap();
+    let read_under_deep =
+        choose(offering_for("codex", &["lead", "deep"], "deep", &["high"])).unwrap();
+    let mut unknown_model = offering("codex", &["lead", "deep"], &["high"]);
+    unknown_model.offered.effort_model = None;
+    let read_under_none = choose(unknown_model).unwrap();
+
+    assert_eq!(order, ["deep", "alternate"]);
+    assert_eq!(
+        (
+            read_under_lead.selected.as_str(),
+            read_under_lead.model.as_str()
+        ),
+        ("deep", "deep")
+    );
+    assert_eq!(read_under_none.selected, "deep");
+    assert_eq!(read_under_deep.selected, "alternate");
+    assert!(
+        read_under_deep
+            .notes
+            .iter()
+            .any(|note| note == "deep/codex: the agent did not offer the effort xhigh"),
+        "{:?}",
+        read_under_deep.notes
     );
 }
 #[test]

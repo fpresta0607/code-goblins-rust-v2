@@ -330,12 +330,18 @@ impl AgentService {
             .filter(|name| view.billing == Billing::Plan && *name != FIRST_ACCOUNT);
         let offered = match named {
             Some(name) => {
-                let version = self.models(agent_id).await?.version;
+                let running = self.models(agent_id).await?.version;
                 let account = self.load_account(agent_id, name).await?;
-                let (options, at) = account
-                    .map(|account| (account.config_options, account.reported_at_ms))
+                let (options, at, recorded) = account
+                    .map(|account| {
+                        (
+                            account.config_options,
+                            account.reported_at_ms,
+                            account.reported_version,
+                        )
+                    })
                     .unwrap_or_default();
-                reported(agent_id, version, options, at)
+                reported(agent_id, recorded.unwrap_or(running), options, at)
             }
             None => self.models(agent_id).await?,
         };

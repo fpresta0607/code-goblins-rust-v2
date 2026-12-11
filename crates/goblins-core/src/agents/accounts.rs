@@ -49,6 +49,8 @@ pub struct AgentAccount {
     pub config_options: Option<Vec<ConfigOption>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_version: Option<String>,
 }
 
 const WINDOWS_DEVICE_NAMES: [&str; 4] = ["con", "prn", "aux", "nul"];
@@ -145,7 +147,7 @@ pub(crate) async fn account_for_new_session(
 }
 
 impl AgentAccount {
-    fn opened(agent_id: &str, id: &str, now: i64) -> Self {
+    pub(super) fn opened(agent_id: &str, id: &str, now: i64) -> Self {
         Self {
             agent_id: agent_id.to_owned(),
             id: id.to_owned(),
@@ -155,6 +157,7 @@ impl AgentAccount {
             created_at_ms: now,
             config_options: None,
             reported_at_ms: None,
+            reported_version: None,
         }
     }
 
@@ -181,6 +184,7 @@ impl AgentAccount {
             created_at_ms: 0,
             config_options: None,
             reported_at_ms: None,
+            reported_version: None,
         }
     }
 
@@ -227,15 +231,15 @@ impl AgentAccount {
             .is_some_and(|resets| resets <= now)
     }
 
-    fn checked(&mut self, found: &Negotiation, now: i64) {
+    pub(super) fn checked(&mut self, found: &Negotiation, version: &str, now: i64) {
         match &found.finding {
             Finding::Passed => {
                 self.state = Some(AccountState::SignedIn);
                 self.limit = None;
-                if let Some(report) = &found.report {
-                    self.config_options = report.config_options.clone();
-                    self.reported_at_ms = Some(report.reported_at_ms);
-                }
+                let report = found.report.as_ref();
+                self.config_options = report.and_then(|report| report.config_options.clone());
+                self.reported_at_ms = report.map(|report| report.reported_at_ms);
+                self.reported_version = report.map(|_| version.to_owned());
             }
             Finding::RefusedForSignIn(_) => self.state = Some(AccountState::SignedOut),
             Finding::Failed(_) => return,
@@ -410,7 +414,7 @@ impl AgentService {
                 continue;
             }
             let found = self.negotiate_with(record, None, None, &account.id).await?;
-            self.account_checked(&record.agent_id, &account.id, &found)
+            self.account_checked(&record.agent_id, &account.id, &record.version, &found)
                 .await?;
         }
         Ok(())
@@ -420,13 +424,14 @@ impl AgentService {
         &self,
         agent_id: &str,
         account_id: &str,
+        version: &str,
         found: &Negotiation,
     ) -> Result<()> {
         let mut account = self
             .load_account(agent_id, account_id)
             .await?
             .unwrap_or_else(|| AgentAccount::opened(agent_id, account_id, self.store.now_ms()));
-        account.checked(found, self.store.now_ms());
+        account.checked(found, version, self.store.now_ms());
         self.save_account(&account).await
     }
 }

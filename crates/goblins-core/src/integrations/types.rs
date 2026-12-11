@@ -63,6 +63,19 @@ pub struct Offered {
     pub models: Option<Vec<String>>,
     #[serde(default)]
     pub efforts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_model: Option<String>,
+}
+
+impl Offered {
+    pub fn efforts_for(&self, model: &str) -> Option<&[String]> {
+        let read_for_model = model.is_empty()
+            || self
+                .effort_model
+                .as_deref()
+                .is_some_and(|read| read == model);
+        self.efforts.as_deref().filter(|_| read_for_model)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

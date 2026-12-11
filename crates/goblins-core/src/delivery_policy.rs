@@ -500,7 +500,8 @@ impl DispatchPolicy {
                     ));
                     continue;
                 }
-                if let (Some(effort), Some(efforts)) = (lane.effort, &offered.efforts)
+                if let (Some(effort), Some(efforts)) =
+                    (lane.effort, offered.efforts_for(&lane.model))
                     && !efforts.iter().any(|offered| offered == effort.as_str())
                 {
                     notes.push(format!(
