@@ -1019,6 +1019,8 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         ("POST", "/v2/agents/{id}/update"),
         ("POST", "/v2/agents/{id}/sign-in"),
         ("GET", "/v2/agents/{id}/sign-in-link"),
+        ("GET", "/v2/agents/{id}/accounts/{account}/models"),
+        ("POST", "/v2/agents/{id}/defaults"),
         ("GET", "/v2/setup"),
         ("POST", "/v2/setup/prepare"),
         ("POST", "/v2/portfolio/ceo/setup"),
@@ -1060,6 +1062,9 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         .phone("GET", "/v2/questions", &phone.credential(), None)
         .await;
     let (sees_cards, _, cards) = f.phone("GET", "/v2/cards", &phone.credential(), None).await;
+    let (sees_usage, _, usage) = f
+        .phone("GET", "/v2/usage?month=2026-11", &phone.credential(), None)
+        .await;
     let (_, listed) = f.owner("GET", "/v2/phone", None).await;
 
     for (method, path) in named {
@@ -1076,6 +1081,8 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
     assert_eq!(allowed, StatusCode::OK);
     assert_eq!(sees_cards, StatusCode::OK);
     assert_eq!(json_of(&cards), json!({"cards": []}));
+    assert_eq!(sees_usage, StatusCode::OK, "a phone reads usage");
+    assert_eq!(json_of(&usage)["month"], "2026-11");
     assert_eq!(listed["devices"].as_array().unwrap().len(), 1);
     f.application.phone.stop().await;
 }
