@@ -7,24 +7,35 @@ The sections below it are older checkpoints and are kept for history; where they
 
 A cloud session worked beside the desktop session on December 11, on the owner's word to close the gates outside the desktop session's lanes, verify each piece and merge it into `feat/v2-integration`.
 It kept away from the permission modes (B09, B10, C08), the Git tile (pull request 86, E05, G06), the owner step cards and the decision queue, and from `harness/service.rs`, the ACP fixture, `tasks/landing.rs` and `tile-layout.ts`.
-Each piece is one branch from the integration tip and one pull request into `feat/v2-integration`; each was reviewed by an independent reviewer and its findings fixed, and each merges once its checks pass; the list below says which have.
-No gate box is ticked: the contract wants evidence on a commit reachable from `main`, and each piece below still leaves live or platform proof open.
+Each piece is one branch from the integration tip and one pull request into `feat/v2-integration`, reviewed by an independent reviewer with its findings fixed.
+No gate box is ticked: the contract wants evidence on a commit reachable from `main`, and each piece still leaves live or platform proof open.
 
-- Pull request 88, `feat/settings-composer-keys`, merged: T3's send key, follow-up behaviour and text size in Settings, General, with a browser test.
-- Pull request 89, `feat/g04-independent-repair` (G04), open: a reviewer or adversary may not match the implementer or the repairer, the adversary may not match the reviewer, both risk checks run on the adversary's template, a critical task with no eligible adversary is refused, and a review stage on an author's agent is not started.
+The owner returned to the desktop session at 16:27 UTC on December 11.
+From then on the desktop session works the checklist from the top and the cloud session from the bottom, so the two never meet; the cloud session claims nothing beyond the open pull requests below until it says so here.
+
+Merged into `feat/v2-integration`:
+
+- Pull request 88, `feat/settings-composer-keys`: T3's send key, follow-up behaviour and text size in Settings, General, with a browser test.
+- Pull request 89, `feat/g04-independent-repair` (G04 in part): a reviewer or adversary may not match the implementer or the repairer, the adversary may not match the reviewer, both risk checks run on the adversary's template, a critical task with no eligible adversary is refused, and a review stage on an author's agent is not started.
   Still open for G04: keeping the source out of the tester's sandbox (harness work) and the spent-budget card (owner cards lane).
-- Pull request 90, `feat/a04-stage-heads` (A04), open: a dependent stage starts from a snapshot of exactly the files its predecessor's fingerprint verified, committed on the engine's own base, joins several heads with `merge-tree` against an engine-chosen base, and refuses with a recorded reason on a conflict, a busy or changed worktree or a changed predecessor on reclaim.
-- Pull request 91, `test/e02-e10-design-proof` (E02, E10 in part), open: the Crew tile reads one poll with 20 and with 5 goblins, a touch walk, and a light-theme contrast walk; the walk found the light pixel headings at 2.88 to 1, and the light brand gradient now runs on jade 700, sky 600 and lavender 600.
-- Pull request 92, `feat/h06-setup-in-first-run` (H06), open: the first run shows a "This computer" card from `/v2/setup` with one Install press for `/v2/setup/prepare`; the browser is reported, and Herdr Core off its pin is planned as a step. `HerdrError::Incompatible` now carries the reported version.
-  Still open for H06: a real one-press update of Herdr Core or Chrome, which needs the signed updater and a pinned browser catalog, and clean-machine runs.
-- Pull request 93, `feat/b08-account-models` (B08), open: `/v2/agents/{id}/accounts/{account}/models`, prices and context size from the dated catalog, and routing that passes over a lane whose model or effort the agent did not offer.
-  Still open for B08: live agents' real lists; the embedded catalog prices only OpenRouter models.
-- Pull request 94, `feat/h07-updates-route` (H07, engine side), open: `/v2/updates` from one checker with per-agent and apply-all presses, newer live updates only, refusals reported per agent.
-  Still open for H07: the signed desktop updater and rollback, reading `latest.json`, program and package versions, and the auto-apply preference.
+- Pull request 90, `feat/a04-stage-heads` (A04 in part): a dependent stage starts from a snapshot of exactly the files its predecessor's fingerprint verified, committed on the engine's own base, joins several heads with `merge-tree` against an engine-chosen base, and refuses with a recorded reason on a conflict, a busy or changed worktree or a changed predecessor on reclaim.
+- Pull request 91, `test/e02-e10-design-proof` (E02, E10 in part): the Crew tile reads one poll with 20 and with 5 goblins, a touch walk, and a light-theme contrast walk; the walk found the light pixel headings at 2.88 to 1, and the light brand gradient now runs on jade 700, sky 600 and lavender 600.
 
-Merge order matters for two of them: pull request 92 changes `HerdrError::Incompatible` to a struct variant, so pull request 94, which matches on it, takes the integration tip after 92 and is adjusted there.
+Held by the cloud session, open, to merge once their checks pass:
+
+- Pull request 92, `feat/h06-setup-in-first-run` (H06): the first run shows a "This computer" card from `/v2/setup` with one Install press for `/v2/setup/prepare`; the browser is reported, and Herdr Core off its pin is planned as a step. `HerdrError::Incompatible` now carries the reported version.
+  Still open for H06: a real one-press update of Herdr Core or Chrome, which needs the signed updater and a pinned browser catalog, and clean-machine runs.
+- Pull request 93, `feat/b08-account-models` (B08 in part): `/v2/agents/{id}/accounts/{account}/models`, prices and context size from the dated catalog, and routing that passes over a lane whose model or effort the agent did not offer.
+  Still open for B08: live agents' real lists; the embedded catalog prices only OpenRouter models.
+- Pull request 94, `feat/h07-updates-route` (H07, engine side): `/v2/updates` from one checker with per-agent and apply-all presses, newer live updates only, refusals reported per agent.
+  Still open for H07: the signed desktop updater and rollback, reading `latest.json`, program and package versions, and the auto-apply preference.
+- Pull request 96, `docs/h11-readme-current` (H11 in part): the README says what is merged, in review and planned; the final screenshots are still open.
+- Pull request 97, `feat/e11-keys-and-diagnostics` (E11 in part): key rows no longer show any characters of a key, and Settings, This computer gains a Diagnostics section with disk, memory and runtime checks.
+- Pull request 95, `docs/cloud-pickup-dec-11`: this section.
+
+Merge order matters: pull request 92 changes `HerdrError::Incompatible` to a struct variant, so pull request 94, which matches on it, takes the integration tip after 92 and is adjusted there.
+Pull requests 93, 94 and the desktop session's 86 each add rows to `OWNER_ROUTES` in `phone.rs`; whichever merges later takes a one-line merge there.
 The browser suites and screenshots run only in CI's linux job; the cloud container has no Chromium, no Bubblewrap and no WebKit, so about 49 `task_workflow` tests and the sandboxed agent tests fail there and pass in CI.
-The README text (H11) and E11's key-suffix removal and diagnostics in Settings were next on the cloud session's list; E11 touches the Settings files that pull request 88 changed.
 
 ## Where things are
 
@@ -808,7 +819,7 @@ What each open gate still lacks:
 - E08: no revise route (in flight); the question card sends no annotation; no number keys; only four card kinds where V1 had eleven; no answer history; no native notifier.
 - E09: charts and tables have no open action and no tile kind.
 - E10: the light theme has no scenes; rendered contrast is measured in the night theme only; no suite emulates touch.
-- E11: accounts, usage, updates, storage, CEO choices and compact routes (in flight); diagnostics only on the legacy page; no step cards for a missing key, a locked keyring or an expired sign-in; catalog sign-in still routes on a declared state; no project environment file linked into worktrees; key rows show the last four characters.
+- E11: accounts, usage, updates, storage, CEO choices and compact routes (in flight); diagnostics in Settings, This computer (pull request 97); no step cards for a missing key, a locked keyring or an expired sign-in; catalog sign-in still routes on a declared state; no project environment file linked into worktrees; key rows show no characters of a key (pull request 97).
 - E12, E13: the goblin screen and computer use (engine in flight, tile queued).
 - F06: each worktree builds its own target folder and no package store is shared or linked at worktree creation.
 - G01: size limits, repair budgets and the model for each role are constants, not policy; no contract template per tier; helpers get no tier.
