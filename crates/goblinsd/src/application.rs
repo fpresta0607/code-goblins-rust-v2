@@ -716,32 +716,41 @@ impl Application {
     }
 
     async fn dispatch_portfolio(&self) -> Result<()> {
-        if let Some(dispatch) = self.portfolio_queue.advance(self.tasks.observer()?).await? {
-            let result = match dispatch.follows {
-                Some(held) => match (
-                    dispatch.task["project_id"].as_str(),
-                    dispatch.task["instruction"].as_str(),
-                ) {
-                    (Some(project_id), Some(instruction)) => {
-                        self.tasks
-                            .follow_up(
-                                &held,
-                                FollowUp {
-                                    id: dispatch.task_id.clone(),
-                                    project_id: project_id.into(),
-                                    instruction: instruction.into(),
-                                },
-                            )
-                            .await
-                    }
-                    _ => Err(anyhow::anyhow!(
-                        "follow-up node has no project or instruction"
-                    )),
-                },
-                None => match serde_json::from_value::<TaskRequest>(dispatch.task) {
-                    Ok(request) => self.create_task(request).await,
-                    Err(error) => Err(error.into()),
-                },
+        if let Some(mut dispatch) = self.portfolio_queue.advance(self.tasks.observer()?).await? {
+            let started = self
+                .tasks
+                .start_from_predecessors(&self.portfolio_queue, &mut dispatch)
+                .await;
+            let result = match (started, dispatch.follows) {
+                (Ok(false), _) => Ok(()),
+                (Err(error), _) => Err(error),
+                (Ok(true), follows) => match follows {
+                    Some(held) => match (
+                        dispatch.task["project_id"].as_str(),
+                        dispatch.task["instruction"].as_str(),
+                    ) {
+                        (Some(project_id), Some(instruction)) => {
+                            self.tasks
+                                .follow_up(
+                                    &held,
+                                    FollowUp {
+                                        id: dispatch.task_id.clone(),
+                                        project_id: project_id.into(),
+                                        instruction: instruction.into(),
+                                    },
+                                )
+                                .await
+                        }
+                        _ => Err(anyhow::anyhow!(
+                            "follow-up node has no project or instruction"
+                        )),
+                    },
+                    None => match serde_json::from_value::<TaskRequest>(dispatch.task) {
+                        Ok(request) => self.create_task(request).await,
+                        Err(error) => Err(error.into()),
+                    },
+                }
+                .map(|_| ()),
             };
             if let Err(error) = result {
                 self.portfolio_queue
