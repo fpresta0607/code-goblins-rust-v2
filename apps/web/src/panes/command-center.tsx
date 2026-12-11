@@ -124,9 +124,13 @@ function AcpPermissionCard({ card, disabled, refresh }: {
       <small>ACP · {card.chat_id}</small><h3>Agent permission request</h3>
     </div><Status value="awaiting_approval" /></header>
     <p><strong>{card.title}</strong> ({card.tool_kind})</p>
-    <p className="muted small">Agent-reported description, not independently verified command arguments. A choice applies only to this contained turn. No persistent permission is granted. If uncertain, cancel and ask the agent for details.</p>
+    {card.command !== null && <pre><bdi dir="ltr">{card.command}</bdi></pre>}
+    <p className="muted small">Runs in <code>{card.folder}</code></p>
+    {card.paths.map(path => <p key={path} className="muted small"><code>{path}</code></p>)}
+    {!card.is_whole && <div className="callout"><p>This request could not be shown whole, so it can only be declined.</p></div>}
+    <p className="muted small">Agent-reported description. A choice applies only to this request. No persistent permission is granted.</p>
     {!choice && <div className="decision-actions">
-      {card.options.map(option => <button type="button" key={option.index}
+      {card.options.filter(option => option.kind !== "allow_once" || card.is_whole).map(option => <button type="button" key={option.index}
         disabled={unavailable} onClick={() => void decide(option.index)}>
         {option.kind === "allow_once" ? "Allow once" : "Reject once"} · {option.label}
       </button>)}

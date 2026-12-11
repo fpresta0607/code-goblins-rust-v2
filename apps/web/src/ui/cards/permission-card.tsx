@@ -28,7 +28,7 @@ export function PermissionCard({ persona, asker, command, changes, facts, pager,
       <CardHeader persona={persona} state="waiting" title={asker} />
       {command !== null && (
         <div className="flex items-start gap-2 rounded-control bg-sunk py-1 pr-1 pl-3 font-mono text-xs leading-relaxed">
-          <span className="min-w-0 flex-1 py-1 whitespace-pre-wrap wrap-anywhere">{command}</span>
+          <bdi dir="ltr" className="min-w-0 flex-1 py-1 whitespace-pre-wrap wrap-anywhere">{command}</bdi>
           {onCopy && <IconButton icon="copy" label="Copy" onClick={onCopy} />}
         </div>
       )}

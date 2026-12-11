@@ -710,11 +710,18 @@ try {
   const commandCenter = page.getByRole("region", {name: "Command Center", exact: true});
   await commandCenter.getByRole("radio", { name: "Run checks (recommended)" }).waitFor();
   await commandCenter.getByText("Run scoped tests", {exact:true}).waitFor();
+  assert.equal(await commandCenter.locator('bdi[dir="ltr"]').filter({hasText: "cargo test --locked scoped"}).count(), 1);
+  await commandCenter.getByText("/projects/atlas", {exact:true}).waitFor();
   await shot("goblins-home-permission.png");
   assert.equal(await commandCenter.getByRole("button", {name: /Allow always/}).count(), 0);
   await commandCenter.getByRole("button", {name: "Allow once · Run tests", exact:true}).click();
   await commandCenter.getByRole("heading", {name:"Agent permission request", exact:true}).waitFor({state:"hidden"});
   assert.deepEqual(fixture.permissionChoice, {option_index: 0});
+  fixture.permissions = [{id: "22222222-2222-4222-8222-222222222222", chat_id: "fixture-acp", turn_id: "fixture-turn", title: "Run an unreadable command", tool_kind: "execute", command: null, is_whole: false, options: [{index: 0, kind: "allow_once", label: "Run it"}, {index: 1, kind: "reject_once", label: "Deny"}], created_at_ms: Date.now()}];
+  await commandCenter.getByText("could not be shown whole", {exact: false}).waitFor();
+  assert.equal(await commandCenter.getByRole("button", {name: /Allow once/}).count(), 0);
+  await commandCenter.getByRole("button", {name: "Reject once · Deny", exact: true}).waitFor();
+  fixture.permissions = [];
   await commandCenter.getByRole("group", { name: "Decision evidence chart", exact: true }).waitFor();
   assert.equal(await commandCenter.getByText("Ready for inspection. Shipping remains explicit.", {exact:true}).count(), 0);
   await commandCenter.getByText("Annotate component", {exact:false}).last().click();

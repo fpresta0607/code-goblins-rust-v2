@@ -47,9 +47,8 @@ fixture.permissions = [
     turn_id: turnId,
     title: "Pull the notes",
     tool_kind: "execute",
-    command: "git -C /home/owner/notes pull\\u{202e}",
+    command: "git -C /home/owner/notes pull",
     folder: "/home/owner/notes",
-    has_hidden_characters: true,
     is_outside_sandbox: true,
     options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }],
     created_at_ms: now - 1000,
@@ -121,6 +120,7 @@ try {
 
   await openCommandCenter();
   await expect(card).toContainText("cargo test login -- --nocapture");
+  await expect(card.locator('bdi[dir="ltr"]')).toHaveText("cargo test login -- --nocapture");
   await expect(card).toContainText(FOLDER);
   await expect(card.getByRole("button", { name: "Allow in this chat", exact: true })).toBeVisible();
   await expect(card.getByRole("button", { name: "Decline", exact: true })).toBeVisible();
@@ -141,8 +141,7 @@ try {
   await expect.poll(decisions).toEqual([{ option_index: 0, scope: "chat" }, { option_index: 1 }]);
 
   await expect(card).toContainText("Outside the sandbox");
-  await expect(card).toContainText("Hidden characters shown");
-  await expect(card).toContainText("git -C /home/owner/notes pull\\u{202e}");
+  await expect(card).toContainText("git -C /home/owner/notes pull");
   await review("permission-outside", async () => {
     await openCommandCenter();
     return card.getByText("Outside the sandbox", { exact: true });
@@ -151,8 +150,14 @@ try {
   await expect.poll(decisions).toEqual([{ option_index: 0, scope: "chat" }, { option_index: 1 }, { option_index: 0 }]);
   await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
 
-  fixture.permissions = [{ id: "44444444-aaaa-4444-8444-444444444444", chat_id: pipChat.id, turn_id: turnId, title: "Run", tool_kind: "execute", command: null, folder: FOLDER, is_whole: false, can_allow_in_chat: false, options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }], created_at_ms: Date.now() }];
+  fixture.permissions = [{ id: "44444444-aaaa-4444-8444-444444444444", chat_id: pipChat.id, turn_id: turnId, title: "Run", tool_kind: "execute", command: "echo safe\\u{202e}fr- mr", folder: FOLDER, is_whole: false, has_hidden_characters: true, can_allow_in_chat: false, options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }], created_at_ms: Date.now() }];
   await expect(card).toContainText("Not shown whole");
+  await expect(card).toContainText("Hidden characters shown");
+  await expect(card).toContainText("echo safe\\u{202e}fr- mr");
+  await review("permission-hidden", async () => {
+    await openCommandCenter();
+    return card.getByText("Hidden characters shown", { exact: true });
+  });
   await expect(card.getByRole("button", { name: "Allow once", exact: true })).toBeDisabled();
   await expect(card.getByRole("button", { name: "Allow in this chat", exact: true })).toHaveCount(0);
   await card.getByRole("button", { name: "Decline", exact: true }).click();
