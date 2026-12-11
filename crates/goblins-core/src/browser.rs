@@ -95,6 +95,10 @@ impl Chromium {
         self.executable.is_some()
     }
 
+    pub fn executable(&self) -> Option<&std::path::Path> {
+        self.executable.as_deref()
+    }
+
     pub async fn lease(self: &Arc<Self>) -> Result<(Arc<Cdp>, Lease)> {
         {
             let mut leases = self.leases.lock().unwrap_or_else(PoisonError::into_inner);

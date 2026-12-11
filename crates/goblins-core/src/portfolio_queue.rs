@@ -181,6 +181,10 @@ pub struct NodeRecord {
     pub assignment: Option<Assignment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -216,6 +220,27 @@ pub struct Dispatch {
     pub task_id: String,
     pub follows: Option<String>,
     pub task: Value,
+    pub after: Vec<Predecessor>,
+    pub base: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Predecessor {
+    pub stage: String,
+    pub task_id: String,
+    pub verified_head: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StageStart {
+    Heads {
+        heads: BTreeMap<String, String>,
+        base: String,
+    },
+    Refused {
+        heads: BTreeMap<String, String>,
+        reason: String,
+    },
 }
 
 #[derive(Debug)]
@@ -502,6 +527,8 @@ fn new_run(spec: &PlanSpec, number: u32, due_at_ms: i64) -> RunRecord {
                 }),
                 assignment: node.assignment.clone(),
                 waits_for: None,
+                verified_head: None,
+                base: None,
             })
             .collect(),
     }
@@ -1466,6 +1493,18 @@ impl PortfolioQueue {
                 });
                 let dispatch = claim.map(|(pi, ri, ni)| {
                     let plan = &mut plans[pi];
+                    let nodes = &plan.record.runs[ri].nodes;
+                    let after = nodes[ni]
+                        .depends_on
+                        .iter()
+                        .filter_map(|stage| nodes.iter().find(|other| &other.id == stage))
+                        .filter(|other| other.project_id == nodes[ni].project_id)
+                        .map(|other| Predecessor {
+                            stage: other.id.clone(),
+                            task_id: other.task_id.clone(),
+                            verified_head: other.verified_head.clone(),
+                        })
+                        .collect();
                     let node = &mut plan.record.runs[ri].nodes[ni];
                     node.phase = Phase::Dispatching;
                     node.reason = None;
@@ -1476,6 +1515,8 @@ impl PortfolioQueue {
                         task_id: node.task_id.clone(),
                         follows: node.follows.clone(),
                         task,
+                        after,
+                        base: node.base.clone(),
                     }
                 });
                 for (plan, read) in plans.iter_mut().zip(&read) {
@@ -1491,6 +1532,55 @@ impl PortfolioQueue {
                 }
                 tx.commit()?;
                 Ok(dispatch)
+            })
+            .await
+    }
+
+    pub async fn start_from(
+        &self,
+        plan_id: String,
+        task_id: String,
+        start: StageStart,
+    ) -> Result<()> {
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let mut plan =
+                    load(&tx, &plan_id)?.ok_or_else(|| invalid("unknown portfolio plan"))?;
+                let run = plan
+                    .record
+                    .runs
+                    .iter_mut()
+                    .find(|run| run.nodes.iter().any(|node| node.task_id == task_id))
+                    .ok_or_else(|| invalid("unknown portfolio task claim"))?;
+                let (heads, outcome) = match start {
+                    StageStart::Heads { heads, base } => (heads, Ok(base)),
+                    StageStart::Refused { heads, reason } => (heads, Err(reason)),
+                };
+                for node in &mut run.nodes {
+                    if let Some(head) = heads.get(&node.task_id) {
+                        node.verified_head = Some(head.clone());
+                    }
+                }
+                let node = run
+                    .nodes
+                    .iter_mut()
+                    .find(|node| node.task_id == task_id)
+                    .ok_or_else(|| invalid("unknown portfolio task claim"))?;
+                if node.phase != Phase::Dispatching {
+                    return Err(invalid("the stage is no longer being dispatched"));
+                }
+                match outcome {
+                    Ok(base) => node.base = Some(base),
+                    Err(reason) => {
+                        node.phase = Phase::Stopped;
+                        node.reason = Some(reason.chars().take(1024).collect());
+                        record_stall(&tx, clock.now_ms(), &plan_id, node)?;
+                    }
+                }
+                save(&tx, &plan)?;
+                tx.commit()?;
+                Ok(())
             })
             .await
     }

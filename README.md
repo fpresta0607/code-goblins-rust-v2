@@ -123,7 +123,7 @@ Install **Codex**, the registry's `codex-acp` entry ("ACP adapter for OpenAI's c
 It installs from npm (`@agentclientprotocol/codex-acp`) inside Ubuntu with package scripts turned off, and it is probed before any work.
 Sign in works as for Claude Agent, with the methods Codex reports, and nothing in this build is specific to a ChatGPT sign-in or a device code.
 The only key it reads is `OPENAI_API_KEY`, so a saved OpenAI key signs it in per use while it still needs a sign-in.
-The release contract qualifies Claude Code, Codex and Pi live for 2.0 (B02).
+The release contract qualifies Claude Code, Codex and Pi live for 2.0.
 This build has no qualified state yet, so Codex, like every agent, is given work once its probe passes.
 Your machine will be its first live run.
 
@@ -162,16 +162,25 @@ On a Mac every agent is therefore shown as not ready, installing, probing or sig
 
 ## Coming next
 
+### Merged for the next pre-release
+
+These are on the integration branch and not in 2.0.0-2.
+
+- Backup, restore and safe uninstall of the engine's state.
+- Housekeeping and archiving, with what Goblins holds on disk.
+- Files in messages: pictures and files sent with a turn or a queued message.
+- The send key, what a message sent during a turn does, and the text size, in Settings, General.
+
 ### Built and in review
 
-These are in open pull requests; none is in 2.0.0-2.
+These are in open pull requests.
 
-- Cards that run a command for a goblin, finish a sign-in or ask for a key.
-- Backup, restore and safe uninstall of the engine's state.
-- Files in messages, and a shell mode in the composer.
-- Housekeeping and archiving, with what Goblins holds on disk.
-- Root issues: a failure that recurs across quests filed once as an issue.
-- Scheduled asks, missed-run recovery and recurring work.
+- Cards that finish a sign-in or ask for a key, with each agent's own permission request in place of a run card.
+- A first run that shows what the computer lacks and installs it with one press.
+- Models, modes and effort levels listed per agent and account, with prices from the dated catalog.
+- One list of pending updates, with a press to apply each or all.
+- Stages that start from the verified work of the stages before them.
+- Root issues and scheduled asks, which come after 2.0.
 
 ### Planned
 
@@ -179,10 +188,11 @@ These are in open pull requests; none is in 2.0.0-2.
 - Connectors added from the MCP registry, with their own sign-in and stored tokens.
 - Standard AG-UI events and the official AG-UI client in the app.
 - An importer that carries Code Goblins 1 rulings, memory files and settings over.
-- Child quests with limits, and stages that start from the verified work of the stages before them.
+- Child quests with limits.
 - Stages the engine repeats until their checks pass.
 - Editing playbooks and saving a plan as a playbook.
 - Drafts kept by the engine, and conversation search.
+- A shell mode in the composer, run in the chat's sandbox.
 - More Command Center card kinds, number keys and answer history.
 - Rules and skills of your own that every agent reads.
 - Moving a stalled quest to another agent, and permission requests that last across a restart.

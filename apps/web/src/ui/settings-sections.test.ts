@@ -14,7 +14,7 @@ test("Settings groups its sections as the design lists them", () => {
       ["Preferences", ["General", "Alerts"]],
       ["Agents", ["Agents", "CEO", "Keys", "Decision model"]],
       ["Projects", ["Variables", "Connectors", "Playbooks"]],
-      ["This computer", ["Phone", "Storage", "About"]],
+      ["This computer", ["Phone", "Storage", "Diagnostics", "About"]],
     ],
   );
 });

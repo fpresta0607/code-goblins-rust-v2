@@ -1,9 +1,11 @@
 import type { ReactNode } from "react";
+import { setupMachine } from "../shell/first-run-cards";
 import { ready } from "../ui/loadable";
 import { SETUP_AGENTS_EVERY_STATE } from "./card-fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { SetupAgentsFixture } from "./setup-agents-fixture";
 import { SetupCeoFixture } from "./setup-ceo-fixture";
+import { MACHINE_HERDR_OUT_OF_DATE, MACHINE_HERDR_SILENT, MACHINE_READY, SetupMachineFixture } from "./setup-machine-fixture";
 import { SetupProjectsFixture } from "./setup-projects-fixture";
 
 function SetupState({ name, children }: { name: string; children: ReactNode }) {
@@ -18,6 +20,27 @@ export function SetupStates() {
   return (
     <GalleryGroup title="Setup: each card in each state">
       <div className="grid items-start gap-6 rounded-surface p-6 ring-1 ring-divider xl:grid-cols-2">
+        <SetupState name="computer missing programs">
+          <SetupMachineFixture />
+        </SetupState>
+        <SetupState name="computer installing">
+          <SetupMachineFixture isInstalling />
+        </SetupState>
+        <SetupState name="computer install refused">
+          <SetupMachineFixture failure="Not installed: the administrator password was not given, so nothing was installed" />
+        </SetupState>
+        <SetupState name="herdr core out of date">
+          <SetupMachineFixture machine={ready(setupMachine(MACHINE_HERDR_OUT_OF_DATE))} />
+        </SetupState>
+        <SetupState name="herdr core not answering">
+          <SetupMachineFixture machine={ready(setupMachine(MACHINE_HERDR_SILENT))} />
+        </SetupState>
+        <SetupState name="computer ready">
+          <SetupMachineFixture machine={ready(setupMachine(MACHINE_READY))} />
+        </SetupState>
+        <SetupState name="computer loading">
+          <SetupMachineFixture machine={{ status: "loading" }} />
+        </SetupState>
         <SetupState name="every agent state">
           <SetupAgentsFixture agents={ready(SETUP_AGENTS_EVERY_STATE)} />
         </SetupState>
