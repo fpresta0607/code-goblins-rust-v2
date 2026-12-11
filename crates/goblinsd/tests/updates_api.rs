@@ -6,23 +6,29 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    agents::{AgentConfig, Fetch, FetchFuture},
+    agents::{AgentConfig, AgentError, Fetch, FetchFuture},
+    auto_update::UpdatePreference,
     resources::ResourcePolicy,
     session::SessionService,
+    updates::{
+        AutomaticPass, Kind, Part, PendingUpdate, UpdateState, UpdatesReport, apply_automatically,
+    },
     workflow::WorkflowService,
 };
 use goblinsd::{
-    control::{ConnectionInfo, Control, router},
-    updates_api::check_and_apply,
+    control::{ConnectionInfo, Control, router, tick},
+    updates_api::{check_and_apply, may_update_by_itself},
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
+    time::Duration,
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -575,7 +581,7 @@ async fn the_report_lists_an_agents_program_beside_its_current_adapter_with_both
     );
     assert_eq!(program["installed_version"], "1.0.0");
     assert_eq!(program["available_version"], "1.2.0");
-    assert_eq!(program["state"], "waiting");
+    assert_eq!(program["state"], "elsewhere");
     assert!(
         program["reason"]
             .as_str()
@@ -651,11 +657,196 @@ async fn with_the_preference_on_an_idle_agent_goes_through_the_press_path_once_p
     let operations = fixture.operations();
 
     assert_eq!(set, StatusCode::OK);
-    assert_eq!(pass.applied.len() + pass.refused.len(), 1, "{pass:?}");
     assert_eq!(operations.len(), 1, "{operations:?}");
     assert!(operations[0].0.starts_with("auto."), "{operations:?}");
-    for refused in &pass.refused {
-        assert_eq!(refused.update.id, "fixture-agent");
-        assert_eq!(refused.update.part, goblins_core::updates::Part::Adapter);
+    assert_eq!(pass.stopped, None);
+    match (&pass.applied[..], &pass.refused[..]) {
+        ([applied], []) => {
+            assert!(applied.is_adapter_current, "{applied:?}");
+            assert_eq!(applied.update.installed_version, "1.1.0");
+        }
+        ([], [refused]) => {
+            assert_eq!(
+                (refused.update.id.as_str(), refused.update.part),
+                ("fixture-agent", Part::Adapter)
+            );
+            assert!(
+                matches!(&refused.error, AgentError::Unsupported(reason) if reason.contains("sandbox")),
+                "only a host without the agent sandbox may refuse this update: {refused:?}"
+            );
+        }
+        _ => panic!("one check applies or refuses the one ready adapter: {pass:?}"),
     }
+}
+
+fn ready_adapter(id: &str) -> PendingUpdate {
+    PendingUpdate {
+        kind: Kind::Agent,
+        id: id.into(),
+        part: Part::Adapter,
+        name: id.into(),
+        installed_version: "1.0.0".into(),
+        available_version: "1.1.0".into(),
+        summary: String::new(),
+        state: UpdateState::Ready,
+        reason: None,
+        is_restart_required: false,
+    }
+}
+
+fn ghost_then_fixture() -> UpdatesReport {
+    UpdatesReport {
+        app_version: "2.0.0".into(),
+        checked_at_ms: Some(42),
+        updates: vec![ready_adapter("ghost-agent"), ready_adapter("fixture-agent")],
+        unchecked: Vec::new(),
+    }
+}
+
+const AUTOMATIC: UpdatePreference = UpdatePreference { is_automatic: true };
+
+fn refused_ids(pass: &AutomaticPass) -> Vec<&str> {
+    pass.refused
+        .iter()
+        .map(|refused| refused.update.id.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn turning_away_on_or_the_preference_off_mid_pass_stops_the_agents_after_it() {
+    let turn_off: [(&str, Value); 2] = [
+        ("/v2/away/on", json!({})),
+        ("/v2/updates/preference", json!({"is_automatic": false})),
+    ];
+    for (path, body) in turn_off {
+        let fixture = Fixture::recorded(packaged()).await;
+        fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
+        let (set, _) = fixture
+            .post("/v2/updates/preference", json!({"is_automatic": true}))
+            .await;
+        let gates = Cell::new(0);
+
+        let pass = apply_automatically(
+            &fixture.control.app.agents,
+            &ghost_then_fixture(),
+            AUTOMATIC,
+            || {
+                gates.set(gates.get() + 1);
+                let is_second = gates.get() == 2;
+                let (fixture, body) = (&fixture, body.clone());
+                async move {
+                    if is_second {
+                        let (status, answer) = fixture.post(path, body).await;
+                        assert_eq!(status, StatusCode::OK, "{answer}");
+                    }
+                    may_update_by_itself(&fixture.control).await
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(set, StatusCode::OK);
+        assert_eq!(gates.get(), 2, "{path}");
+        assert_eq!(refused_ids(&pass), ["ghost-agent"], "{path}");
+        assert!(pass.applied.is_empty(), "{path}");
+        assert!(pass.stopped.is_some(), "{path}");
+        assert!(fixture.operations().is_empty(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn an_error_mid_pass_keeps_what_the_pass_already_did() {
+    let fixture = Fixture::recorded(packaged()).await;
+    let state = fixture.root.path().join("state/state.sqlite3");
+    let gates = Cell::new(0);
+
+    let pass = apply_automatically(
+        &fixture.control.app.agents,
+        &ghost_then_fixture(),
+        AUTOMATIC,
+        || {
+            gates.set(gates.get() + 1);
+            rusqlite::Connection::open(&state)
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO agent_status(agent_id,record) VALUES('broken',?1)",
+                    [json!({"not": "a status"}).to_string()],
+                )
+                .unwrap();
+            async { Ok(()) }
+        },
+    )
+    .await;
+
+    assert_eq!(gates.get(), 1);
+    assert_eq!(refused_ids(&pass), ["ghost-agent"]);
+    assert!(
+        pass.stopped.as_deref().is_some_and(
+            |reason| reason.starts_with("which agents are in a turn could not be read")
+        ),
+        "{pass:?}"
+    );
+    assert!(fixture.operations().is_empty());
+}
+
+#[tokio::test]
+async fn each_automatic_check_applies_under_its_own_automatic_operation() {
+    let fixture = Fixture::recorded(packaged()).await;
+    let mut passes = Vec::new();
+
+    for (checked_at_ms, offered) in [(1, "1.1.0"), (2, "1.2.0")] {
+        fixture.publish(json!([fixture_agent("agent-ready", offered)]));
+        let report = UpdatesReport {
+            checked_at_ms: Some(checked_at_ms),
+            updates: vec![PendingUpdate {
+                available_version: offered.into(),
+                ..ready_adapter("fixture-agent")
+            }],
+            ..ghost_then_fixture()
+        };
+        passes.push(
+            apply_automatically(&fixture.control.app.agents, &report, AUTOMATIC, || async {
+                Ok(())
+            })
+            .await,
+        );
+    }
+    let operations = fixture.operations();
+
+    for pass in &passes {
+        assert_eq!(pass.applied.len() + pass.refused.len(), 1, "{pass:?}");
+        assert_eq!(pass.stopped, None);
+    }
+    assert_eq!(operations.len(), 2, "{operations:?}");
+    assert!(
+        operations
+            .iter()
+            .all(|(operation, _)| operation.starts_with("auto.")),
+        "{operations:?}"
+    );
+    assert_ne!(operations[0].0, operations[1].0);
+}
+
+#[tokio::test]
+async fn the_engine_tick_starts_the_periodic_check_with_the_preference_off() {
+    let fixture = Fixture::recorded(packaged()).await;
+    fixture.offer("@fixture/fixture-agent", "1.2.0");
+    fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
+    let agents = &fixture.control.app.agents;
+    let before = agents.programs().await.unwrap();
+
+    tick(&fixture.control).await;
+    let mut programs = Vec::new();
+    for _ in 0..1000 {
+        programs = agents.programs().await.unwrap();
+        if !programs.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    assert!(before.is_empty(), "{before:?}");
+    assert_eq!(programs.len(), 1, "{programs:?}");
+    assert_eq!(programs[0].offered_version.as_deref(), Some("1.2.0"));
+    assert!(fixture.operations().is_empty());
 }

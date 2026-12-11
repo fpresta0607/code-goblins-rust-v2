@@ -297,6 +297,7 @@ pub struct AgentService {
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
     turns_seen_until: Mutex<TurnPosition>,
+    program_reads: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
 }
 
 fn safe_id(value: &str) -> Result<()> {
@@ -456,6 +457,7 @@ impl AgentService {
             elicitations: Arc::default(),
             registry: Mutex::new(None),
             turns_seen_until: Mutex::new(TurnPosition::default()),
+            program_reads: Mutex::new(BTreeMap::new()),
         };
         service.turns_seen_until.lock().await.updated_at_ms =
             service.journaled_turns_until().await?;

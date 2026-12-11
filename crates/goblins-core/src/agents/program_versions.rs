@@ -6,6 +6,7 @@ use crate::{
     auto_update::Activity,
     harness::{AgentRun, agent_home},
 };
+use futures_util::future::join_all;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -414,29 +415,50 @@ impl AgentService {
 
     pub async fn read_programs(&self, agents: &[InstalledAgent]) -> Vec<ProgramReading> {
         let stored = self.programs().await.unwrap_or_default();
+        join_all(agents.iter().map(|agent| async {
+            let program = match self.kept_program(agent, &stored) {
+                Some(program) => Ok(program.clone()),
+                None => self.read_cold(agent).await,
+            };
+            ProgramReading {
+                agent_id: agent.id.clone(),
+                program,
+            }
+        }))
+        .await
+    }
+
+    fn kept_program<'a>(
+        &self,
+        agent: &InstalledAgent,
+        stored: &'a [AgentProgram],
+    ) -> Option<&'a AgentProgram> {
         let now_ms = self.store.now_ms();
         let max_age_ms =
             i64::try_from(self.config.registry_max_age.as_millis()).unwrap_or(i64::MAX);
-        let mut readings = Vec::new();
-        for agent in agents {
-            let kept = stored.iter().find(|program| {
-                program.agent_id == agent.id
-                    && program.adapter_version == agent.version
-                    && (0..max_age_ms).contains(&now_ms.saturating_sub(program.read_at_ms))
-            });
-            let program = match kept {
-                Some(program) => Ok(program.clone()),
-                None => self
-                    .read_program(&agent.id)
-                    .await
-                    .map_err(|error| error.to_string()),
-            };
-            readings.push(ProgramReading {
-                agent_id: agent.id.clone(),
-                program,
-            });
+        stored.iter().find(|program| {
+            program.agent_id == agent.id
+                && program.adapter_version == agent.version
+                && (0..max_age_ms).contains(&now_ms.saturating_sub(program.read_at_ms))
+        })
+    }
+
+    async fn read_cold(&self, agent: &InstalledAgent) -> std::result::Result<AgentProgram, String> {
+        let one_at_a_time = self
+            .program_reads
+            .lock()
+            .await
+            .entry(agent.id.clone())
+            .or_default()
+            .clone();
+        let _reading = one_at_a_time.lock().await;
+        let stored = self.programs().await.unwrap_or_default();
+        if let Some(program) = self.kept_program(agent, &stored) {
+            return Ok(program.clone());
         }
-        readings
+        self.read_program(&agent.id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub async fn programs(&self) -> Result<Vec<AgentProgram>> {

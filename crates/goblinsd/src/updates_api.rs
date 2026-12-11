@@ -55,16 +55,44 @@ pub fn tick(control: &Control) {
         let _claim = claim;
         match check_and_apply(&control).await {
             Ok(pass) => {
+                for applied in pass.applied {
+                    eprintln!(
+                        "updates: {} {} was applied by itself",
+                        applied.update.id, applied.update.available_version
+                    );
+                }
                 for refused in pass.refused {
                     eprintln!(
                         "updates: {} was not updated by itself: {}",
                         refused.update.id, refused.error
                     );
                 }
+                if let Some(reason) = pass.stopped {
+                    eprintln!("updates: the automatic pass stopped: {reason}");
+                }
             }
             Err(error) => eprintln!("updates: {error:#}"),
         }
     });
+}
+
+const AUTOMATIC_OFF: &str = "automatic updates were turned off";
+const AUTOMATIC_STEP: &str = "Updating agents by themselves";
+
+pub async fn may_update_by_itself(control: &Control) -> Result<(), String> {
+    let preference = UpdatePreferences::new(control.sessions.store.clone())
+        .get()
+        .await
+        .map_err(|error| error.to_string())?;
+    if !preference.is_automatic {
+        return Err(AUTOMATIC_OFF.to_owned());
+    }
+    control
+        .app
+        .away
+        .owners_step(AUTOMATIC_STEP)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 pub async fn check_and_apply(control: &Control) -> anyhow::Result<AutomaticPass> {
@@ -75,12 +103,13 @@ pub async fn check_and_apply(control: &Control) -> anyhow::Result<AutomaticPass>
     if !preference.is_automatic {
         return Ok(AutomaticPass::default());
     }
-    control
-        .app
-        .away
-        .owners_step("Updating agents by themselves")
-        .await?;
-    Ok(updates::apply_automatically(&control.app.agents, &report, preference).await?)
+    control.app.away.owners_step(AUTOMATIC_STEP).await?;
+    Ok(
+        updates::apply_automatically(&control.app.agents, &report, preference, || {
+            may_update_by_itself(control)
+        })
+        .await,
+    )
 }
 
 async fn report(State(c): State<Control>) -> ApiResult<Json<UpdatesReport>> {

@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::cmp::Ordering;
+use std::{cmp::Ordering, future::Future};
 
 pub const APP_ID: &str = "goblins";
 pub const TERMINAL_SERVICE_ID: &str = "herdr_core";
@@ -59,6 +59,7 @@ pub enum UpdateState {
     Applying,
     Waiting,
     Failed,
+    Elsewhere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -135,6 +136,7 @@ pub struct Refused {
 pub struct AutomaticPass {
     pub applied: Vec<Applied>,
     pub refused: Vec<Refused>,
+    pub stopped: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,7 +311,7 @@ fn program(
             installed_version: installed,
             available_version: offered,
             summary: String::new(),
-            state: UpdateState::Waiting,
+            state: UpdateState::Elsewhere,
             reason: Some(match update_command {
                 Some(command) => format!(
                     "Goblins does not run this program's own update yet; it updates with: {}",
@@ -541,17 +543,29 @@ pub fn chosen_automatically(
         .collect()
 }
 
-pub async fn apply_automatically(
+pub async fn apply_automatically<Gate, Opened>(
     agents: &AgentService,
     report: &UpdatesReport,
     preference: UpdatePreference,
-) -> Result<AutomaticPass, AgentError> {
+    mut may_go_on: Gate,
+) -> AutomaticPass
+where
+    Gate: FnMut() -> Opened,
+    Opened: Future<Output = Result<(), String>>,
+{
     let mut pass = AutomaticPass::default();
     if !preference.is_automatic {
-        return Ok(pass);
+        return pass;
     }
     let checked_at_ms = report.checked_at_ms.unwrap_or_default();
-    for update in chosen_automatically(report, preference, &agents.activity().await?) {
+    let activity = match agents.activity().await {
+        Ok(activity) => activity,
+        Err(error) => {
+            pass.stopped = Some(unread_activity(&error));
+            return pass;
+        }
+    };
+    for update in chosen_automatically(report, preference, &activity) {
         if update.kind != Kind::Agent {
             pass.refused.push(Refused {
                 update,
@@ -564,24 +578,41 @@ pub async fn apply_automatically(
             id: update.id.clone(),
             is_ready: true,
         };
-        let now = agents.activity().await?;
+        let now = match agents.activity().await {
+            Ok(now) => now,
+            Err(error) => {
+                pass.stopped = Some(unread_activity(&error));
+                break;
+            }
+        };
         if may_apply_now(preference, std::slice::from_ref(&still_idle), &now).is_empty() {
             continue;
         }
-        let operation = automatic_operation(checked_at_ms, &update.id)?;
-        match apply_agent(agents, &update.id, &operation).await {
+        if let Err(reason) = may_go_on().await {
+            pass.stopped = Some(reason);
+            break;
+        }
+        let applying = match automatic_operation(checked_at_ms, &update.id) {
+            Ok(operation) => apply_agent(agents, &update.id, &operation).await,
+            Err(error) => Err(error),
+        };
+        match applying {
             Ok(applied) => pass.applied.push(applied),
             Err(error) => pass.refused.push(Refused { update, error }),
         }
     }
-    Ok(pass)
+    pass
+}
+
+fn unread_activity(error: &AgentError) -> String {
+    format!("which agents are in a turn could not be read: {error}")
 }
 
 pub fn note_refusals(report: &mut UpdatesReport, refused: Vec<Refused>) {
     for Refused { update, error } in refused {
-        report
-            .updates
-            .retain(|row| !(row.id == update.id && row.part == update.part));
+        report.updates.retain(|row| {
+            !(row.kind == update.kind && row.id == update.id && row.part == update.part)
+        });
         match error {
             AgentError::Conflict(reason) => {
                 report.unchecked.retain(|part| {
@@ -1050,7 +1081,7 @@ mod tests {
             ),
             ("0.172.0", "0.177.1")
         );
-        assert_eq!(program.state, UpdateState::Waiting);
+        assert_eq!(program.state, UpdateState::Elsewhere);
         assert_eq!(program.reason.as_deref(), Some(PROGRAM_APART));
         assert_eq!(parts_of(&checked, "codex"), [(Part::Packages, None)]);
     }
@@ -1078,7 +1109,7 @@ mod tests {
                 .iter()
                 .map(|update| update.state)
                 .collect::<Vec<_>>(),
-            [UpdateState::Ready, UpdateState::Waiting]
+            [UpdateState::Ready, UpdateState::Elsewhere]
         );
     }
 
@@ -1208,7 +1239,7 @@ mod tests {
     #[test]
     fn an_agent_with_a_program_row_is_still_chosen_by_its_adapter_row_alone() {
         let report = with_rows(vec![
-            row("codex", Part::Program, UpdateState::Waiting),
+            row("codex", Part::Program, UpdateState::Elsewhere),
             row("codex", Part::Adapter, UpdateState::Ready),
         ]);
 
@@ -1225,7 +1256,7 @@ mod tests {
     fn a_refused_adapter_leaves_the_program_row_of_the_same_agent() {
         let mut report = with_rows(vec![
             row("codex", Part::Adapter, UpdateState::Ready),
-            row("codex", Part::Program, UpdateState::Waiting),
+            row("codex", Part::Program, UpdateState::Elsewhere),
         ]);
 
         note_refusals(
@@ -1241,6 +1272,62 @@ mod tests {
             [("codex", Part::Program), ("codex", Part::Adapter)]
         );
         assert_eq!(report.updates[1].state, UpdateState::Failed);
+    }
+
+    #[test]
+    fn a_refusal_takes_only_the_row_of_its_own_kind() {
+        let connector = PendingUpdate {
+            kind: Kind::Connector,
+            ..row("codex", Part::Program, UpdateState::Ready)
+        };
+        let mut report = with_rows(vec![
+            row("codex", Part::Program, UpdateState::Elsewhere),
+            connector.clone(),
+        ]);
+
+        note_refusals(
+            &mut report,
+            vec![Refused {
+                update: connector,
+                error: AgentError::Unsupported(NO_CONNECTORS.into()),
+            }],
+        );
+
+        assert_eq!(
+            report
+                .updates
+                .iter()
+                .map(|update| (update.kind, update.state))
+                .collect::<Vec<_>>(),
+            [
+                (Kind::Agent, UpdateState::Elsewhere),
+                (Kind::Connector, UpdateState::Failed)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_program_row_says_goblins_does_not_apply_it() {
+        let checked = with_programs(
+            &[agent("1.0.0", Some("1.0.0"))],
+            &[reading(
+                ProgramSource::Package,
+                Some("0.172.0"),
+                Some("0.177.1"),
+            )],
+            "live",
+            TerminalService::Pinned,
+        );
+
+        let encoded = serde_json::to_value(&checked.updates[0]).unwrap();
+
+        assert_eq!(
+            (&encoded["part"], &encoded["state"]),
+            (
+                &serde_json::json!("program"),
+                &serde_json::json!("elsewhere")
+            )
+        );
     }
 
     #[test]

@@ -237,3 +237,44 @@ async fn a_program_that_cannot_be_read_comes_back_with_the_reason_beside_the_oth
         readings[1]
     );
 }
+
+#[tokio::test]
+async fn two_checks_at_once_read_an_agents_program_once() {
+    let fixture = record(
+        Fixture::with(|config| {
+            config.agent_programs = json!({
+                "fixture-agent": {"kind": "package", "name": "Fixture CLI", "package": "@fixture/fixture-agent"}
+            })
+            .to_string();
+            config.package_registry_url = PACKAGES.into();
+            config.registry_max_age = std::time::Duration::from_secs(60);
+        })
+        .await,
+    );
+    let agents = fixture.service.overview().await.unwrap().agents;
+    offer(&fixture, "@fixture/fixture-agent", "1.2.0");
+
+    let (first, second) = tokio::join!(
+        fixture.service.read_programs(&agents),
+        fixture.service.read_programs(&agents)
+    );
+
+    let read = |readings: &[goblins_core::agents::ProgramReading]| {
+        readings
+            .iter()
+            .map(|reading| reading.program.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(&first), read(&second));
+    assert_eq!(
+        fixture
+            .fetch
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|url| url.starts_with(PACKAGES))
+            .count(),
+        1
+    );
+}
