@@ -18,6 +18,7 @@ const NIGHT_CANVAS = "rgb(16, 11, 54)";
 const FOUND_AT = WORKSHOP_OPENED_AT + 6 * 60_000;
 const LIGHT_CANVAS = "rgb(255, 248, 234)";
 const GOLD = "rgb(255, 194, 51)";
+const TOUCH_MESSAGE = "Tidy the login page on atlas.";
 
 const fixture = createFixtureController();
 const { requests, chats, tasks, question } = fixture;
@@ -31,8 +32,8 @@ fixture.isScriptingTurns = true;
 const errors = [];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
 // The fixture origin has no server behind it, so the offline worker cannot be fetched; tests/offline.browser.mjs covers it.
-const openPage = async (controller) => {
-  const opened = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
+const openPage = async (controller, options = {}) => {
+  const opened = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block", ...options });
   opened.on("pageerror", (error) => errors.push(error.message));
   opened.on("console", (message) => {
     if (message.type() !== "error") return;
@@ -970,10 +971,13 @@ try {
   await page.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
-  const wallFixture = fixtureFor("crew");
-  addCheckoutReview(wallFixture);
-  addLongCeoConversation(wallFixture);
-  const wallPage = await openPage(wallFixture);
+  const wallWork = () => {
+    const made = fixtureFor("crew");
+    addCheckoutReview(made);
+    addLongCeoConversation(made);
+    return made;
+  };
+  const wallPage = await openPage(wallWork());
   const fetchedArt = [];
   wallPage.on("response", (response) => {
     const name = /\/assets\/(workshop-[a-z]+)-[\w-]+\.webp$/.exec(response.url())?.[1];
@@ -989,10 +993,10 @@ try {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       return { scene: node.dataset.scene, size: `${picture.naturalWidth}x${picture.naturalHeight}` };
     });
-  const expectReadable = async (label, scope) => {
-    await wallPage.mouse.move(0, 0);
-    await settle(wallPage);
-    assert.deepEqual(failing(await contrastOverWall(wallPage, scope)), [], `${label}: every line of text keeps 4.5 to 1, and every mark 3 to 1, against what is behind it`);
+  const expectReadable = async (label, scope, on = wallPage) => {
+    await on.mouse.move(0, 0);
+    await settle(on);
+    assert.deepEqual(failing(await contrastOverWall(on, scope)), [], `${label}: every line of text keeps 4.5 to 1, and every mark 3 to 1, against what is behind it`);
   };
   await wallPage.goto(origin);
   await wallPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
@@ -1021,9 +1025,81 @@ try {
   assert.deepEqual(fetchedArt, ["workshop-regular 200", "workshop-working 200"], "open work fetches the working scene once, and never the Away scene");
   await wallPage.close();
 
+  const lightPage = await openPage(wallWork());
+  const lightCrew = lightPage.getByRole("complementary", { name: "Crew" });
+  await lightPage.goto(origin);
+  await lightPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+  await setTheme("light", lightPage);
+  await expect.poll(() => lightPage.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), { message: "the light walk is measured in the light theme" }).toBe(LIGHT_CANVAS);
+  await expectReadable("Home in light", "main", lightPage);
+  await lightPage.setViewportSize(PHONE);
+  await expect(lightCrew).toHaveCount(0);
+  await expectReadable("Home on a phone in light", ".ui", lightPage);
+  await lightPage.setViewportSize(DESKTOP);
+  await lightCrew.getByRole("button", { name: /^CEO/ }).click();
+  await lightPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
+  await expectReadable("the CEO's conversation down to the composer in light", "main", lightPage);
+  await lightCrew.getByRole("button", { name: /^Login tests/ }).click();
+  await lightCrew.getByRole("button", { name: /^Checkout review/ }).click();
+  await lightPage.getByRole("region", { name: "Checkout review", exact: true }).getByText(CHECKOUT_LINE, { exact: true }).waitFor();
+  await lightPage.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
+  await expectReadable("the CEO's column and two goblin tiles in light", "main", lightPage);
+  await lightPage.setViewportSize(PHONE);
+  await expect(lightCrew).toHaveCount(0);
+  await expectReadable("a goblin's stream and plan on a phone in light", ".ui", lightPage);
+  await lightPage.close();
+
+  const touchFixture = fixtureFor("crew");
+  const touchPage = await openPage(touchFixture, { viewport: PHONE, hasTouch: true });
+  const touchBar = touchPage.getByRole("banner");
+  const touchHome = touchPage.getByRole("heading", { name: "What are we building?", exact: true });
+  const touchField = touchPage.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
+  await touchPage.goto(origin);
+  await touchHome.waitFor();
+  await expect(touchPage.getByRole("complementary", { name: "Crew" })).toHaveCount(0);
+  const smallTouchTargets = await touchPage.evaluate(() =>
+    [...document.querySelectorAll(".ui button")]
+      .map((button) => button.getBoundingClientRect())
+      .filter((box) => box.width > 0 && (box.width < 44 || box.height < 44))
+      .map((box) => `${Math.round(box.width)}x${Math.round(box.height)}`),
+  );
+  assert.deepEqual(smallTouchTargets, [], "every touch target on a phone's Home is 44px");
+
+  await touchBar.getByRole("button", { name: "New tile", exact: true }).tap();
+  const touchLauncher = touchPage.locator('[data-feature="launcher"]');
+  await touchLauncher.getByRole("button", { name: "Goblin", exact: true }).tap();
+  await expect(touchLauncher).toHaveCount(0);
+  const touchSquare = touchPage.locator('[data-feature="crew"] [data-square="0"]');
+  await expect(touchSquare).toHaveAccessibleName(/^Login tests, Pip/);
+  await touchSquare.tap();
+  await expect(touchBar).toContainText("Login tests");
+  await expect(touchPage.getByRole("textbox", { name: "Message Pip", exact: true })).toBeVisible();
+  await touchBar.getByRole("button", { name: "Back", exact: true }).tap();
+  await touchHome.waitFor();
+
+  await touchPage.locator('[data-feature="crew-faces"]').getByRole("button", { name: /^Login tests, Pip/ }).tap();
+  await expect(touchBar).toContainText("Login tests");
+  await expect(touchPage.getByRole("textbox", { name: "Message Pip", exact: true })).toBeVisible();
+  await touchBar.getByRole("button", { name: "Back", exact: true }).tap();
+  await touchHome.waitFor();
+
+  await touchBar.getByRole("button", { name: /^Command Center/ }).tap();
+  await expect(touchBar).toContainText("Command Center");
+  await touchBar.getByRole("button", { name: "Back", exact: true }).tap();
+  await touchHome.waitFor();
+
+  await touchField.tap();
+  await expect(touchField).toBeFocused();
+  await touchField.fill(TOUCH_MESSAGE);
+  await touchPage.getByRole("button", { name: "Send", exact: true }).tap();
+  await expect
+    .poll(() => touchFixture.requests.filter((request) => request.path.endsWith("/chats/ceo-chat/queue")).map((request) => request.body.text), { message: "one tap on Send sends the message once" })
+    .toEqual([TOUCH_MESSAGE]);
+  await touchPage.close();
+
   assert.deepEqual(errors, []);
   console.log(
-    "Shell browser check passed against the fixture controller: first open, mode switch, a streaming CEO turn, a goblin tile, tile split, maximize, resize and close, Command Center question and permission cards, stop, both themes and phone width 390.",
+    "Shell browser check passed against the fixture controller: first open, mode switch, a streaming CEO turn, a goblin tile, tile split, maximize, resize and close, Command Center question and permission cards, stop, both themes and phone width 390, text and marks readable over the rendered wall in night and light, and a touch screen that opens the launcher, the Crew tile, a goblin and the Command Center and sends from the composer by tapping.",
   );
 } catch (error) {
   if (output) {
