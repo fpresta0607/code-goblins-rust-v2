@@ -15,7 +15,7 @@ pub struct Prompt {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Plan {
-    Proceed,
+    NothingToStop,
     Confirm(Prompt),
     Refuse { prompt: Prompt, line: String },
 }
@@ -51,7 +51,7 @@ impl Action {
 
 pub fn plan(action: Action, checked: Checked) -> Plan {
     match checked {
-        Checked::NotRunning => Plan::Proceed,
+        Checked::NotRunning => Plan::NothingToStop,
         Checked::Running(work) if work.is_idle() => Plan::Confirm(Prompt {
             title: action.name(),
             body: format!(
@@ -240,7 +240,10 @@ mod tests {
     #[test]
     fn an_engine_that_is_not_running_needs_no_confirmation_and_one_that_did_not_answer_is_left_alone()
      {
-        assert_eq!(plan(Action::StopEngine, Checked::NotRunning), Plan::Proceed);
+        assert_eq!(
+            plan(Action::StopEngine, Checked::NotRunning),
+            Plan::NothingToStop
+        );
         let Plan::Refuse { line, .. } = plan(Action::RestartController, Checked::Unconfirmed)
         else {
             panic!("an unconfirmed engine is left as it is");

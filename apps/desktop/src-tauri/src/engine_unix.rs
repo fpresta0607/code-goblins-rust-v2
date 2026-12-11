@@ -6,7 +6,7 @@ use crate::{
 use std::{
     env,
     fs::{self, OpenOptions},
-    io::Read,
+    io::{self, Read},
     os::unix::{
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         process::CommandExt,
@@ -185,20 +185,48 @@ impl Engine {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let stdout = child.stdout.take()?;
+        let pid = child.id();
+        let mut stdout = child.stdout.take()?;
         let (sender, receiver) = mpsc::channel();
+        let output = sender.clone();
         thread::spawn(move || {
             let mut answer = Vec::new();
-            let _ = stdout.take(MAX_ANSWER_BYTES).read_to_end(&mut answer);
-            let _ = sender.send(answer);
+            let _ = (&mut stdout)
+                .take(MAX_ANSWER_BYTES + 1)
+                .read_to_end(&mut answer);
+            let is_complete = answer.len() as u64 <= MAX_ANSWER_BYTES;
+            let _ = io::copy(&mut stdout, &mut io::sink());
+            let _ = output.send(Finished::Output(is_complete.then_some(answer)));
         });
-        if let Ok(answer) = receiver.recv_timeout(limit) {
-            return child.wait().ok().map(|status| (status.code(), answer));
+        thread::spawn(move || {
+            let _ = sender.send(Finished::Exit(
+                child.wait().ok().and_then(|status| status.code()),
+            ));
+        });
+        let deadline = Instant::now() + limit;
+        let (mut answer, mut exit) = (None, None);
+        while answer.is_none() || exit.is_none() {
+            match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Finished::Output(read)) => answer = Some(read),
+                Ok(Finished::Exit(code)) => exit = Some(code),
+                Err(_) => {
+                    if exit.is_none() {
+                        // SAFETY: the child has not been reaped, so its pid still names it.
+                        unsafe {
+                            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                        }
+                    }
+                    return None;
+                }
+            }
         }
-        let _ = child.kill();
-        let _ = child.wait();
-        None
+        Some((exit?, answer??))
     }
+}
+
+enum Finished {
+    Output(Option<Vec<u8>>),
+    Exit(Option<i32>),
 }
 
 fn herdr_missing() -> Problem {
@@ -321,6 +349,24 @@ mod tests {
             started.elapsed() < Duration::from_secs(30),
             "a client that never answers is left behind"
         );
+        for (name, script) in [
+            (
+                "floods",
+                "#!/bin/sh\nhead -c 200000 /dev/zero\nexec sleep 60\n",
+            ),
+            ("lingers", "#!/bin/sh\nexec >&-\nexec sleep 60\n"),
+        ] {
+            let started = std::time::Instant::now();
+            assert_eq!(
+                engine_with(name, Some(script)).stop_within(Duration::from_millis(500)),
+                Quiet::Unconfirmed,
+                "{name}"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "{name}: the deadline covers the exit, not only the output"
+            );
+        }
         let idle = engine_with("idle", None);
         fs::remove_file(idle.state.join("connection.json")).unwrap();
         assert_eq!(idle.stop_when_quiet(), Quiet::NotRunning);

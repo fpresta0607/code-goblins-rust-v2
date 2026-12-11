@@ -92,7 +92,10 @@ fn drive(app: &AppHandle, action: Lifecycle) {
         match action {
             Lifecycle::Connect { is_pressed } => connect(&app, &engine, is_pressed, CONNECTED),
             Lifecycle::RestartController => {
-                if is_confirmed(&app, &engine, Action::RestartController) {
+                let plan = dialog::plan(Action::RestartController, engine.work());
+                if let Plan::NothingToStop = plan {
+                    connect(&app, &engine, false, RESTARTED);
+                } else if is_confirmed(&app, Action::RestartController, plan) {
                     match engine.stop_when_quiet() {
                         Quiet::Stopped | Quiet::NotRunning => {
                             connect(&app, &engine, false, RESTARTED);
@@ -102,13 +105,12 @@ fn drive(app: &AppHandle, action: Lifecycle) {
                 }
             }
             Lifecycle::StopEngine => {
-                if is_confirmed(&app, &engine, Action::StopEngine) {
+                let plan = dialog::plan(Action::StopEngine, engine.work());
+                if let Plan::NothingToStop = plan {
+                    report_stopped(&app);
+                } else if is_confirmed(&app, Action::StopEngine, plan) {
                     match engine.stop_when_quiet() {
-                        Quiet::Stopped | Quiet::NotRunning => {
-                            let stopped = Problem::engine_stopped();
-                            let line = stopped.reason.clone();
-                            report(&app, Some(stopped), &line);
-                        }
+                        Quiet::Stopped | Quiet::NotRunning => report_stopped(&app),
                         refused => report(&app, None, &refused.refusal("Not stopped")),
                     }
                 }
@@ -117,9 +119,15 @@ fn drive(app: &AppHandle, action: Lifecycle) {
     });
 }
 
-fn is_confirmed(app: &AppHandle, engine: &engine::Engine, action: Action) -> bool {
-    match dialog::plan(action, engine.work()) {
-        Plan::Proceed => true,
+fn report_stopped(app: &AppHandle) {
+    let stopped = Problem::engine_stopped();
+    let line = stopped.reason.clone();
+    report(app, Some(stopped), &line);
+}
+
+fn is_confirmed(app: &AppHandle, action: Action, plan: Plan) -> bool {
+    match plan {
+        Plan::NothingToStop => false,
         Plan::Confirm(prompt) => {
             let is_confirmed = dialog::ask(app, &prompt);
             if !is_confirmed {
