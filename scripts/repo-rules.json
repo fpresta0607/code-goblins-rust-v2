@@ -128,7 +128,7 @@
     "apps/web/src/ui/provider-name.ts": 2,
     "apps/web/src/ui/remove-button.tsx": 1,
     "apps/web/src/ui/secret-field.tsx": 3,
-    "apps/web/src/ui/secret-mask.ts": 3,
+    "apps/web/src/ui/secret-mask.ts": 2,
     "apps/web/src/ui/send-key-kind.ts": 1,
     "apps/web/src/ui/settings/account-models.tsx": 1,
     "apps/web/src/ui/settings/account-row.tsx": 2,

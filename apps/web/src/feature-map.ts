@@ -99,6 +99,7 @@ export type FeatureId =
   | "settings-playbooks"
   | "settings-phone"
   | "settings-storage"
+  | "settings-diagnostics"
   | "settings-about"
   | "empty-state"
   | "phone"
@@ -367,6 +368,7 @@ export const FEATURES = {
   "settings-playbooks": { name: "Playbooks", mark: "settings-playbooks", state: "ready", reach: inSection("Playbooks") },
   "settings-phone": { name: "Phone section", mark: "settings-phone", state: "phone-running", reach: inSection("Phone") },
   "settings-storage": { name: "Storage settings", mark: "settings-storage", state: "ready", reach: inSection("Storage") },
+  "settings-diagnostics": { name: "Diagnostics", mark: "settings-diagnostics", state: "ready", reach: inSection("Diagnostics") },
   "settings-about": { name: "About", mark: "settings-about", state: "ready", reach: inSection("About") },
   "empty-state": { name: "Empty panel", mark: "empty-state", state: "ready", reach: everywhere(OPEN_CREW) },
   phone: { name: "Phone", mark: "phone", state: "phone-running", reach: inSettings(OPEN_PHONE) },

@@ -1340,9 +1340,25 @@ export function createFixtureController() {
         } else if (url.pathname === "/v2/catalog" && method === "GET")
           value = catalog;
         else if (url.pathname === "/v2/doctor") value = {
+          version: "0.1.0",
+          platform: "linux",
+          architecture: "x86_64",
+          runtime: { name: "herdr-core", required_version: "0.1.23", protocol_generation: 1 },
+          resources: {
+            snapshot: { measured_at_ms: 0, total_memory_bytes: 16_000_000_000, available_memory_bytes: 9_600_000_000, logical_cpus: 8, cpu_usage_percent: null, disk_path: "/state", disk_mount: null, disk_available_bytes: 120_000_000_000, measurement_scope: "host", notes: [] },
+            policy: { host_memory_reserve_bytes: 1_073_741_824, host_memory_reserve_percent: 25, memory_budget_bytes: null, cpu_slot_budget: null, max_concurrent_jobs: 4, disk_floor_bytes: 1_073_741_824, max_snapshot_age_ms: 5_000 },
+            budget: { host_memory_reserve_bytes: 4_000_000_000, memory_budget_bytes: null, memory_reserved_bytes: 0, memory_available_for_jobs_bytes: 5_600_000_000, cpu_slot_budget: 7, cpu_slots_reserved: 0, active_jobs: 0, max_concurrent_jobs: 4, disk_reserved_bytes: 0, disk_available_for_jobs_bytes: 118_926_258_176 },
+            enforcement: { available: false, backend: null, reason: "systemd-run is not on this computer", systemd_run: null, systemctl: null },
+            active_jobs: 0,
+            queued_jobs: 0,
+          },
+          dictation: { configuration_ready: false, engine: "sherpa-onnx-offline", message: "not configured" },
+          features: { acp_driver: true, remote_execution_nodes: false },
           catalog_revision: catalog.revision,
           harnesses: [{
             project_id: "atlas",
+            routing: { catalog_revision: catalog.revision, project_dir: "/projects/atlas", selected_profile_id: "claude-code", candidates: [] },
+            error: null,
             acp_catalog_revision: catalog.revision,
             acp_qualification: "configuration_only",
             acp_profiles: [{

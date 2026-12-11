@@ -87,6 +87,7 @@ export const SETTINGS_GROUPS = [
         words: "disk space cache clear cleanup",
         settings: [{ target: "storage-limit", name: "Storage limit", line: "Rebuildable data is cleared past this", words: "disk cache" }],
       },
+      { id: "diagnostics", label: "Diagnostics", icon: "gauge", words: "doctor health engine runtime routing", settings: [] },
       {
         id: "about",
         label: "About",
