@@ -47,7 +47,6 @@ type ComposerProps = {
   mode: ComposerMode;
   draft: string;
   isCommand?: boolean;
-  /** The conversation's permission mode, for an agent that asks before it acts. */
   permission?: ComposerPermission;
   placeholder: string;
   canSend?: boolean;

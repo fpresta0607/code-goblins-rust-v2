@@ -119,7 +119,6 @@ try {
   await page.goto(origin);
   await crew.getByRole("button", { name: "Command Center, 3 waiting", exact: true }).waitFor();
 
-  // A command: exactly what runs and where, with the three answers.
   await openCommandCenter();
   await expect(card).toContainText("cargo test login -- --nocapture");
   await expect(card).toContainText(FOLDER);
@@ -132,7 +131,6 @@ try {
   await card.getByRole("button", { name: "Allow in this chat", exact: true }).click();
   await expect.poll(decisions).toEqual([{ option_index: 0, scope: "chat" }]);
 
-  // A file change: the diff and the folder, declined through the agent's own reject option.
   await expect(card.getByRole("figure", { name: `Changes to ${SESSION_FILE}` })).toBeVisible();
   await expect(card).toContainText("refresh_at: expiry - REFRESH_MARGIN,");
   await review("permission-change", async () => {
@@ -142,7 +140,6 @@ try {
   await card.getByRole("button", { name: "Decline", exact: true }).click();
   await expect.poll(decisions).toEqual([{ option_index: 0, scope: "chat" }, { option_index: 1 }]);
 
-  // From outside the sandbox: a card, never a silent refusal, and a hidden character shown as an escape.
   await expect(card).toContainText("Outside the sandbox");
   await expect(card).toContainText("Hidden characters shown");
   await expect(card).toContainText("git -C /home/owner/notes pull\\u{202e}");
@@ -154,7 +151,6 @@ try {
   await expect.poll(decisions).toEqual([{ option_index: 0, scope: "chat" }, { option_index: 1 }, { option_index: 0 }]);
   await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
 
-  // A request not shown whole can only be declined.
   fixture.permissions = [{ id: "44444444-aaaa-4444-8444-444444444444", chat_id: pipChat.id, turn_id: turnId, title: "Run", tool_kind: "execute", command: null, folder: FOLDER, is_whole: false, can_allow_in_chat: false, options: [{ index: 0, kind: "allow_once", label: "Allow" }, { index: 1, kind: "reject_once", label: "Reject" }], created_at_ms: Date.now() }];
   await expect(card).toContainText("Not shown whole");
   await expect(card.getByRole("button", { name: "Allow once", exact: true })).toBeDisabled();
@@ -162,7 +158,6 @@ try {
   await card.getByRole("button", { name: "Decline", exact: true }).click();
   await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
 
-  // The mode picker sits in the goblin's composer; the CEO's native chat has none.
   await openPip();
   await expect(picker).toHaveAccessibleName("Permission mode: Supervised");
   await expect(page.getByRole("region", { name: "CEO", exact: true }).getByRole("button", { name: /^Permission mode: / })).toHaveCount(0);
@@ -176,7 +171,6 @@ try {
   await expect(picker).toHaveAccessibleName("Permission mode: Auto-accept edits");
   assert.deepEqual(fixture.modeChoices.at(-1), { chat_id: pipChat.id, mode: "auto_accept_edits" });
 
-  // Full access is confirmed before it is asked for, and Cancel asks for nothing.
   const choicesBeforeFull = fixture.modeChoices.length;
   await picker.click();
   await modes.getByRole("option", { name: /^Full access/ }).click();
@@ -202,7 +196,6 @@ try {
   await expect(picker).toHaveAccessibleName("Permission mode: Full access");
   assert.deepEqual(fixture.modeChoices.at(-1), { chat_id: pipChat.id, mode: "full_access" });
 
-  // A refusal, as under Away, says why and leaves the mode as it was.
   fixture.modeRefusal = "Giving a chat full access waits for you to come back";
   await picker.click();
   await modes.getByRole("option", { name: /^Supervised/ }).click();
@@ -210,7 +203,6 @@ try {
   await expect(picker).toHaveAccessibleName("Permission mode: Full access");
   fixture.modeRefusal = null;
 
-  // The owner's own command: the engine starts it under the chat's sandbox, and the goblin never sees it.
   const commands = () => fixture.requests.filter((request) => request.path === `/v2/chats/${pipChat.id}/commands`);
   await pipField.fill("");
   await pipField.pressSequentially("!cargo test login");

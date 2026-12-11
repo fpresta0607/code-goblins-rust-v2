@@ -378,7 +378,6 @@ export interface FileChange {
   is_cut: boolean;
 }
 
-/** What an agent asks to do, exactly as it will run. It waits as long as the agent's turn runs. */
 export interface AcpPermission {
   id: string;
   chat_id: string;

@@ -407,7 +407,6 @@ async fn native_chat_routes_all_three_vendors_through_server_owned_configuration
 }
 
 impl Fixture {
-    /// A bridge token for an agent of `chat`, as its sandbox would hold it.
     async fn bridge_token(&self, chat: &str) -> String {
         let path = self
             .application

@@ -14,8 +14,6 @@ export const PERMISSION_MODES: readonly { id: ApprovalMode; name: string; detail
   { id: "full_access", name: "Full access", detail: "Never asks", icon: "warning" },
 ];
 
-/** The conversation's one permission mode, named as T3 Code names it, and only its icon where the composer is narrow.
- * Full access is confirmed before it is chosen. */
 export function PermissionModePicker({ mode, isBusy = false, onChoose }: ComposerPermission) {
   const [panel, setPanel] = useState<"closed" | "list" | "confirm">("closed");
   const ownRef = useRef<HTMLDivElement>(null);

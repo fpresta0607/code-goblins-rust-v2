@@ -1855,7 +1855,6 @@ async fn asking_chat(
     (sessions, chats)
 }
 
-/// Queues the turn and hands back the launch Herdr would run.
 async fn asking_turn(root: &Path, sessions: &SessionService, chats: &ChatService) -> PathBuf {
     let request = TurnRequest {
         id: "ask".into(),

@@ -11,7 +11,6 @@ import { FactList, type CardFact } from "./fact-list";
 type PermissionCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   persona: string;
   asker: string;
-  /** Exactly what will run, or null when the request changes files. */
   command: string | null;
   changes?: ReactNode;
   facts: readonly CardFact[];
@@ -23,7 +22,6 @@ type PermissionCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> 
   onAllowOnce?: () => void;
 };
 
-/** An agent asks before it runs a command or changes a file; it then does it itself. */
 export function PermissionCard({ persona, asker, command, changes, facts, pager, isBusy = false, onCopy, onDecline, onAllowInChat, onAllowOnce, "data-feature": feature }: PermissionCardProps) {
   return (
     <DialogueFrame data-feature={feature}>

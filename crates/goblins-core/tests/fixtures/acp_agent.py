@@ -322,8 +322,6 @@ if mode == 'usage':
     sys.exit(0)
 
 if mode.startswith('ask-'):
-    # The same command asked for once per expected answer; the agent checks
-    # which option reached it, so a turn that ends shows what it was told.
     expected = mode[len('ask-'):].split('-')
     setup = json.loads(sys.stdin.readline())
     assert setup['method'] in ('session/new', 'session/load'), setup

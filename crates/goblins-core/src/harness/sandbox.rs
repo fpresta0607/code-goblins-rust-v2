@@ -407,7 +407,6 @@ fn inner_environment<'a>(
 }
 
 pub(crate) struct FolderLaunch<'a> {
-    /// Relative to the state folder, under one of the engine's own folders.
     pub home: &'a Path,
     pub cwd: &'a Path,
     pub is_writable: bool,
@@ -503,9 +502,6 @@ async fn project_records(
 }
 
 impl Sandbox {
-    /// A command in a project folder: the folder read or written as the
-    /// launch says, the project's records read-only and a home of its own
-    /// among the engine's records.
     pub(crate) async fn folder_launch(
         &self,
         projects: &crate::projects::ProjectService,

@@ -97,8 +97,6 @@ struct StoredChat {
 }
 const MAX_COMMAND: usize = 4096;
 
-/// The record comes first and holds the exact launch, so a retry starts the
-/// same session or finds it, and never a second one.
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredCommand {
     record: CommandRecord,
@@ -1135,8 +1133,6 @@ impl ChatService {
             .collect())
     }
 
-    /// While Away, every waiting request is held for the owner's return. A
-    /// request never expires, so holding it changes nothing on disk.
     pub async fn hold_permissions(&self) -> Result<Vec<crate::away::HeldPermission>> {
         let (silenced_since, waiting) = self.waiting_permissions().await?;
         if silenced_since.is_none() {
@@ -1199,9 +1195,6 @@ impl ChatService {
         Ok((silenced_since, waiting))
     }
 
-    /// The owner's choice of when this chat's agent asks first. It replaces
-    /// what was allowed for the rest of the chat, and reaches a running turn
-    /// at its next request. Only the owner's own routes call this.
     pub async fn set_approval_mode(
         &self,
         chat_id: &str,
@@ -1331,8 +1324,6 @@ impl ChatService {
         Ok(answered)
     }
 
-    /// Starts the owner's own command in a terminal in the chat's folder,
-    /// contained as the chat's turns are, and records it before it starts.
     pub async fn run_command(
         &self,
         chat_id: &str,

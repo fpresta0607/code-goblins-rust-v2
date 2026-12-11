@@ -4,7 +4,6 @@ import { errorMessage } from "../use-polled";
 import type { ApprovalMode, Chat } from "../workspace-api";
 import { useShell } from "./shell-context";
 
-/** The picker for a conversation whose agent asks before it acts. A Plan chat only reads, so it has none. */
 export function usePermissionMode(chat: Chat | undefined): { permission?: ComposerPermission; error: string } {
   const { api, refresh } = useShell();
   const [isBusy, setIsBusy] = useState(false);

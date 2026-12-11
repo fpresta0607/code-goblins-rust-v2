@@ -558,7 +558,6 @@ async fn exchange(
             let finished = loop {
                 match tokio::time::timeout_at(deadline, &mut prompt).await {
                     Ok(response) => break Some(response),
-                    // Time spent waiting on the owner is not the agent's.
                     Err(_) if prompt_waiting.load(Ordering::Acquire) > 0 => {
                         deadline = tokio::time::Instant::now() + prompt_timeout;
                     }
@@ -584,7 +583,6 @@ async fn exchange(
         .await
 }
 
-/// What a turn's own launch says about the requests it may answer.
 struct Reach {
     folder: PathBuf,
     may_change: bool,
@@ -699,8 +697,6 @@ fn open_permission(
     })
 }
 
-/// Answers by the chat's mode where it can, and otherwise waits on the
-/// owner for as long as the turn runs.
 async fn resolve_permission(
     request: &RequestPermissionRequest,
     output: &Mutex<AcpOutput>,

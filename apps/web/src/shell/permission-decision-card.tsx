@@ -13,9 +13,7 @@ type PermissionDecisionCardProps = {
   pager: DecisionPager;
 };
 
-/** A goblin asks before it runs a command or changes a file, and shows exactly
- * what and in which folder. Allow in this chat also answers the same kind of
- * request for the rest of the chat; a request not shown whole can only be declined. */
+/** A goblin asks before it runs a command or changes a file, and the card shows exactly what and where. */
 export function PermissionDecisionCard({ decision, pager }: PermissionDecisionCardProps) {
   const { decisions, crewSources } = useShell();
   const { permission } = decision;

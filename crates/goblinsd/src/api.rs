@@ -1325,8 +1325,6 @@ async fn grant_outside_sandbox(
     ))
 }
 
-/// The owner's own `!` command. It starts in a terminal in the chat's folder
-/// under the chat's sandbox, is recorded first and never reaches the agent.
 async fn run_owner_command(
     State(c): State<Control>,
     Path(id): Path<String>,
@@ -1345,8 +1343,6 @@ struct PermissionModeRequest {
     mode: ApprovalMode,
 }
 
-/// Full access is the owner's own choice at this desktop: never a phone's,
-/// never while Away, and no agent tool reaches this route.
 async fn set_permission_mode(
     State(c): State<Control>,
     Path(id): Path<String>,

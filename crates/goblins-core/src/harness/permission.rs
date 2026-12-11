@@ -1,8 +1,6 @@
-//! An ACP permission request lives beside the turn that asked it, with the
-//! exact command, the files it changes and the folder it works in. The
-//! adapter never receives a path to these records. Only the controller writes
-//! owner choices and the chat's policy; only the wrapper answers its original
-//! SDK request, and it waits for as long as its turn runs.
+//! A permission request lives beside the turn that asked it. The adapter never
+//! receives a path to these records. Only the controller writes owner choices,
+//! and only the wrapper answers its original SDK request.
 use super::{ApprovalMode, HarnessError, Result, wrapper};
 use crate::{
     controller::{private_dir, write_json},
@@ -28,10 +26,7 @@ const MAX_PATHS: usize = 64;
 const MAX_PATH: usize = 1024;
 const MAX_CHANGES: usize = 4;
 const MAX_CHANGE_TEXT: usize = 2 * 1024;
-/// Written by the controller beside each running turn, read by its wrapper.
 pub(super) const POLICY_FILE: &str = "permission-policy.json";
-/// The tool kinds an owner may allow for the rest of a chat. A kind the
-/// protocol does not name is never allowed ahead of time.
 pub const ALLOWABLE_IN_CHAT: [&str; 5] = ["execute", "edit", "delete", "move", "fetch"];
 const KNOWN_KINDS: [&str; 10] = [
     "read",
@@ -67,7 +62,6 @@ pub struct PermissionOption {
     pub label: String,
 }
 
-/// One file a request changes, with the text the agent says it will write.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FileChange {
@@ -84,16 +78,11 @@ pub struct PermissionRequest {
     pub turn_id: String,
     pub title: String,
     pub tool_kind: String,
-    /// Exactly what the agent says it will run, characters that are invisible
-    /// on screen written as escapes.
     pub command: Option<String>,
     pub folder: String,
     pub paths: Vec<String>,
-    /// A part of the request names a file in a way that cannot be read.
     pub paths_unknown: bool,
     pub changes: Vec<FileChange>,
-    /// The command or the folder was too long or too odd to show whole, so
-    /// the request can only be declined.
     pub is_whole: bool,
     pub has_hidden_characters: bool,
     pub is_outside_sandbox: bool,
@@ -108,8 +97,6 @@ pub struct PermissionDecision {
     pub option_index: Option<usize>,
 }
 
-/// How long an owner's answer lasts. A chat answer also allows the same kind
-/// of request for the rest of the chat.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionScope {
@@ -118,7 +105,6 @@ pub enum DecisionScope {
     Chat,
 }
 
-/// A chat's mode and what its owner allowed for the rest of it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ChatPermissions {
@@ -152,7 +138,6 @@ pub(super) enum Disposition {
     Decline,
 }
 
-/// What an agent's request says, read once from the wire.
 #[derive(Debug)]
 pub(super) struct Described {
     pub title: String,
@@ -164,12 +149,9 @@ pub(super) struct Described {
     pub changes: Vec<FileChange>,
     pub is_whole: bool,
     pub has_hidden_characters: bool,
-    /// Every file it changes is named and lies inside the chat's folder.
     pub stays_in_folder: bool,
 }
 
-/// The answer the chat's policy gives before anyone is asked. Reads never
-/// ask; a turn that may not change anything declines the rest.
 pub(super) fn disposition(
     policy: &ChatPermissions,
     may_change: bool,
@@ -182,8 +164,6 @@ pub(super) fn disposition(
     if !may_change {
         return Disposition::Decline;
     }
-    // An agent changing its own mode could stop asking after the owner
-    // narrows the chat's, so that always asks, even under Full access.
     if kind == "switch_mode" {
         return Disposition::Ask;
     }
@@ -202,8 +182,6 @@ pub(super) fn disposition(
     }
 }
 
-/// The text as it will run, with every character that is invisible on screen
-/// written as an escape. None when it does not fit.
 fn shown(text: &str, limit: usize, hidden: &mut bool) -> Option<String> {
     let stacked = STACKED_MARKS.is_match(text);
     let mut out = String::new();
@@ -224,7 +202,6 @@ fn shown(text: &str, limit: usize, hidden: &mut bool) -> Option<String> {
     Some(out)
 }
 
-/// An argument list written so a POSIX shell reads back the same words.
 fn shell_words(words: &[Value]) -> Option<String> {
     let mut line = Vec::new();
     for word in words {
@@ -242,9 +219,6 @@ fn shell_words(words: &[Value]) -> Option<String> {
     (!line.is_empty()).then(|| line.join(" "))
 }
 
-/// A path the policy can resolve the way the agent will, as in T3 Code: a
-/// relative path that starts with `~`, has a scheme or uses backslashes may
-/// name another file to the agent than it does joined to the folder.
 fn checkable(value: &Value, folder: &Path) -> Option<PathBuf> {
     let path = value.as_str()?;
     if path.trim().is_empty() || path.contains('\0') {
@@ -266,9 +240,6 @@ fn checkable(value: &Value, folder: &Path) -> Option<PathBuf> {
     Some(folder.join(candidate))
 }
 
-/// Inside the folder after links are followed, never through `..` or into
-/// its Git folder. A path that does not exist yet is judged by the nearest
-/// folder above it that does.
 fn is_inside(path: &Path, folder: &Path) -> bool {
     if path
         .components()
@@ -317,9 +288,6 @@ fn cut_text(value: Option<&str>, is_cut: &mut bool, hidden: &mut bool) -> Option
     kept
 }
 
-/// Reads the tool call of `session/request_permission` the one way the
-/// policy, the card and the owner all see it. Secrets the turn knows are
-/// scrubbed first; None means the request names nothing an owner could judge.
 pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) -> Option<Described> {
     let scrubbed = |text: &str| scrubber.scrub(text);
     let title: String = crate::owner_cards::card_words(&scrubbed(tool.get("title")?.as_str()?))
@@ -354,7 +322,6 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
             shown
         }
     };
-    // A command the request does not name cannot be judged from its title.
     is_whole &= tool_kind != "execute" || command.is_some();
     let folder = match input.and_then(|input| input.get("cwd")) {
         None | Some(Value::Null) => Some(chat_folder.to_owned()),
@@ -460,8 +427,6 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
     })
 }
 
-/// The chat's policy as the controller last wrote it. A missing or unreadable
-/// policy asks before everything.
 pub(super) fn policy(directory: &Path) -> ChatPermissions {
     wrapper::read_private(&directory.join(POLICY_FILE), MAX_POLICY_BYTES).unwrap_or_default()
 }

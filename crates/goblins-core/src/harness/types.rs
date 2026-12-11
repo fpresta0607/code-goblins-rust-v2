@@ -102,8 +102,7 @@ pub struct McpBridgeConfig {
     pub args: Vec<String>,
 }
 
-/// Plan, the sandbox, and working outside it; outside needs the owner's grant
-/// for the chat. Whether the agent asks first is the separate `ApprovalMode`.
+/// Plan, the sandbox, or working outside it, which needs the owner's grant for the chat.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
@@ -113,17 +112,12 @@ pub enum SandboxMode {
     OutsideSandbox,
 }
 
-/// When an agent must ask the owner before it acts, named as in T3 Code.
-/// Only the owner chooses it; an agent never can.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalMode {
-    /// Asks before commands and file changes.
     #[default]
     Supervised,
-    /// Asks before commands, and before file changes outside its folder.
     AutoAcceptEdits,
-    /// Never asks.
     FullAccess,
 }
 
@@ -240,8 +234,6 @@ pub struct TurnRequest {
     pub text: String,
 }
 
-/// A command the owner typed into a chat's composer. It runs in the chat's
-/// folder under the chat's sandbox and never reaches the agent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandRequest {

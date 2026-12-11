@@ -566,7 +566,6 @@ export function isUnservedRoute(address) {
 
 const APPROVAL_MODES = ["supervised", "auto_accept_edits", "full_access"];
 
-/** A permission request as the engine serves it: a test names only what it is about. */
 export function permissionRequest(parts) {
   return {
     command: parts.tool_kind === "execute" ? parts.title : null,
@@ -868,7 +867,6 @@ export function createFixtureController() {
     // ACP permission requests still waiting, and the last decision posted for one.
     permissions: [acpPermission],
     permissionChoice: undefined,
-    // Permission modes the owner chose, and a refusal the next choice meets.
     modeChoices: [],
     modeRefusal: null,
     // The state a turn starts in. The default is a turn that has already finished.
