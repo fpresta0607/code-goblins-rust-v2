@@ -855,3 +855,153 @@ async fn an_engine_start_finishes_a_restore_that_stopped_after_the_swap() {
         b"\"replaced\"\n"
     );
 }
+
+fn one(database: &Path, query: &str) -> String {
+    Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row(query, [], |row| row.get(0))
+        .unwrap()
+}
+
+fn rows(database: &Path, table: &str) -> i64 {
+    Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+const ORCHESTRATION: &str = "SELECT namespace FROM orchestration_meta_v1";
+const SEMANTIC: &str = "SELECT namespace FROM semantic_namespace_v1";
+const BRIDGED: &str = "chat_bridges_v1";
+
+async fn a_backup_holding_caches_and_tokens() -> Fixture {
+    let fixture = Fixture::new();
+    let engine = engine(&fixture.state).await;
+    engine.inbox.ask(card("before-the-backup")).await.unwrap();
+    engine.stop().await;
+    Connection::open(fixture.state.join(backup::DATABASE))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO chat_bridges_v1(chat_id,token_hash,scope) VALUES('chat','bridge-hash','{}');
+             INSERT INTO orchestration_cache_digests_v1(scope,revision,digest) VALUES('project',1,'digest');
+             INSERT INTO redis_indexes_v1(name,model,dimension,created_at_ms,last_used_ms) VALUES('index','model',8,1,1);
+             INSERT INTO mobile_devices_v1(id,label,scope,created_at_ms,expires_at_ms,status,token_hash,kind,key_hash)
+             VALUES('phone','Phone','[]',1,9000000000000,'paired','token','owner_phone','key');",
+        )
+        .unwrap();
+    backup::write(&fixture.state, &fixture.backup).unwrap();
+    fixture
+}
+
+#[tokio::test]
+async fn a_clone_is_a_new_installation_with_its_own_cache_namespaces_and_none_of_the_originals_tokens()
+ {
+    let fixture = a_backup_holding_caches_and_tokens().await;
+    let original = fixture.state.join(backup::DATABASE);
+    let original_identity = fs::read(fixture.state.join(backup::IDENTITY)).unwrap();
+    let elsewhere = fixture.root.path().join("other-machine/state");
+
+    let cloned = backup::clone(&fixture.backup, &elsewhere).unwrap();
+
+    let copy = elsewhere.join(backup::DATABASE);
+    assert!(cloned.previous.is_none());
+    assert_eq!(mode(&elsewhere), 0o700);
+    assert_eq!(mode(&elsewhere.join(backup::IDENTITY)), 0o600);
+    assert_ne!(
+        fs::read(elsewhere.join(backup::IDENTITY)).unwrap(),
+        original_identity
+    );
+    assert_ne!(one(&copy, ORCHESTRATION), one(&original, ORCHESTRATION));
+    assert_ne!(one(&copy, SEMANTIC), one(&original, SEMANTIC));
+    for table in [
+        BRIDGED,
+        "orchestration_cache_digests_v1",
+        "redis_indexes_v1",
+        "semantic_manifest_v1",
+    ] {
+        assert_eq!(rows(&copy, table), 0, "{table}");
+    }
+    assert_eq!(rows(&original, BRIDGED), 1, "the original keeps its own");
+    assert_eq!(
+        one(
+            &copy,
+            "SELECT status FROM mobile_devices_v1 WHERE id='phone'"
+        ),
+        "revoked"
+    );
+    let engine = engine(&elsewhere).await;
+    let cards = engine.inbox.cards().await.unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].question.id, "before-the-backup");
+}
+
+#[tokio::test]
+async fn a_clone_never_runs_as_the_original_installation_and_two_clones_are_two_installations() {
+    let fixture = a_backup_holding_caches_and_tokens().await;
+    let original = Controller::open(&fixture.state).unwrap().installation_id;
+    let (first, second) = (
+        fixture.root.path().join("first-machine/state"),
+        fixture.root.path().join("second-machine/state"),
+    );
+    let restored_here = fixture.root.path().join("same-machine/state");
+
+    backup::clone(&fixture.backup, &first).unwrap();
+    backup::clone(&fixture.backup, &second).unwrap();
+    backup::restore(&fixture.backup, &restored_here).unwrap();
+
+    let first = Controller::open(&first).unwrap().installation_id;
+    let second = Controller::open(&second).unwrap().installation_id;
+    let same = Controller::open(&restored_here).unwrap().installation_id;
+    assert!(uuid::Uuid::parse_str(&first).is_ok(), "{first}");
+    assert_ne!(first, original);
+    assert_ne!(second, original);
+    assert_ne!(first, second);
+    assert_eq!(
+        same, original,
+        "a restore on the same machine keeps its identity"
+    );
+}
+
+#[tokio::test]
+async fn a_clone_over_an_existing_state_keeps_that_machines_keys_and_takes_a_new_identity() {
+    let fixture = a_backup_holding_caches_and_tokens().await;
+    let there = fixture.root.path().join("other-machine/state");
+    engine(&there).await.stop().await;
+    let its_identity = fs::read(there.join(backup::IDENTITY)).unwrap();
+    let its_key = format!("kept-{}", uuid::Uuid::new_v4().simple());
+    private(&there.join("secrets/file-key"), its_key.as_bytes());
+
+    let cloned = backup::clone(&fixture.backup, &there).unwrap();
+
+    assert!(cloned.previous.is_some());
+    let identity = fs::read(there.join(backup::IDENTITY)).unwrap();
+    assert_ne!(identity, its_identity);
+    assert_ne!(
+        identity,
+        fs::read(fixture.state.join(backup::IDENTITY)).unwrap()
+    );
+    assert_eq!(
+        fs::read(there.join("secrets/file-key")).unwrap(),
+        its_key.as_bytes()
+    );
+    assert_eq!(rows(&there.join(backup::DATABASE), BRIDGED), 0);
+}
+
+#[tokio::test]
+async fn a_clone_is_refused_whole_like_a_restore() {
+    let fixture = a_backup_holding_caches_and_tokens().await;
+    let copy = fixture.backup.join(backup::DATABASE);
+    let bytes = fs::read(&copy).unwrap();
+    private(&copy, &bytes[..bytes.len() / 2]);
+    let elsewhere = fixture.root.path().join("other-machine/state");
+
+    let error = backup::clone(&fixture.backup, &elsewhere).unwrap_err();
+
+    assert!(
+        format!("{error:#}").contains("does not match its manifest"),
+        "{error:#}"
+    );
+    assert!(!elsewhere.exists());
+}

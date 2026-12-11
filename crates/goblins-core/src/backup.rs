@@ -1,6 +1,6 @@
 mod restore;
 
-pub use restore::{Restored, finish_interrupted_restore, restore};
+pub use restore::{Restored, clone, finish_interrupted_restore, restore};
 
 use crate::{
     archive::{FOLDER as ARCHIVE, is_month},
