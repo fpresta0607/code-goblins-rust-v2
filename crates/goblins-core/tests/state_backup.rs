@@ -669,7 +669,8 @@ async fn a_backup_from_before_archived_chats_restores_and_its_archive_index_migr
         .unwrap()
         .execute_batch(
             "DROP TRIGGER archive_keeps_turns_in_order;
-             DROP INDEX archive_chat_candidates_v1;
+             DROP INDEX archive_unsettled_tasks_v1;
+             DROP TABLE archive_kept_turns_v1;
              CREATE TABLE archive_index_older(
                 kind TEXT NOT NULL CHECK(kind IN ('task')),
                 id TEXT NOT NULL,
