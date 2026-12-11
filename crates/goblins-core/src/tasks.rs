@@ -39,6 +39,7 @@ use uuid::Uuid;
 
 mod landing;
 mod packing;
+mod stages;
 pub(crate) use landing::SCHEMA as LANDING_SCHEMA;
 pub(crate) use landing::read_hold;
 pub use landing::{
