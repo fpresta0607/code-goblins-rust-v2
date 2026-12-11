@@ -191,10 +191,17 @@ curl -X POST -H "X-Goblins-Token: $TOKEN" -H "Origin: http://127.0.0.1:PORT" \
 The mode is `supervised`, `auto_accept_edits` or `full_access`, and choosing one also clears what was allowed for the rest of the chat.
 A running turn takes the new mode at its next request.
 `full_access` is refused while Away is on and from a paired phone, and no agent bridge tool sets a mode, so an agent never chooses or widens its own.
+Away is checked inside the transaction that writes `full_access` or an outside-sandbox grant, so an Away switch turned on just after the route looked is still refused.
+Narrowing is never refused.
+A running turn's policy is narrowed before the database changes, so a failure in between leaves the turn asking more, never less.
+An agent that asks to change its own mode (`switch_mode`) is always asked, even under Full access.
 
 A request that asks waits in `GET /v2/acp/permissions` as long as its turn runs, across an engine restart, and is never answered by a clock.
-It carries the exact command, with every character that is invisible on screen written as an escape, the folder it runs in, the files it changes and a bounded part of each change.
-A command or folder too long or too odd to show whole is marked `is_whole: false` and can only be declined.
+It carries the exact command, the folder it runs in, the files it changes and a bounded part of each change.
+A request is marked `is_whole: false` and can only be declined when a command, folder or path was too long, too odd or unnamed, a diff was cut, left out or has more parts than a card shows, a path cannot be read, anything was redacted, or a character invisible on screen was found.
+An `execute` request that names no command is not whole.
+The server refuses Allow once and Allow in this chat for such a request, as well as the web card.
+Invisible characters are shown as `\u{...}` escapes, and a backslash beside one is doubled, so literal text cannot imitate an escape.
 Answer it with the index of one option it offers:
 
 ```sh
@@ -204,7 +211,13 @@ curl -X POST -H "X-Goblins-Token: $TOKEN" -H "Origin: http://127.0.0.1:PORT" \
 ```
 
 `scope` is `once` by default.
-`chat` allows the same kind of request for the rest of the conversation, and only for an allowed command, edit, delete, move or fetch that was shown whole.
+`chat` allows that one operation for the rest of the conversation, and only when it was shown whole.
+A command is allowed by its exact text and the folder it runs in, so another command, another folder or another letter case asks again.
+An edit, delete or move is allowed by the exact file, with links followed, inside the conversation's folder and outside its `.git`, so another file, a `..` path, a link that leaves the folder or another letter case asks again.
+A fetch is never allowed ahead of time.
+A conversation keeps at most 64 allowed operations, and choosing a mode clears them.
+The answer and its grant are written in one transaction, so a grant that cannot be kept leaves no answer and no recorded decider, and the request waits.
+While Away holds a request, an answer to it is refused even by a caller that knows its ID.
 The agent is always given its own single-use option, never one that saves its own consent, and it then runs the command itself; a decline reaches it as its reject option.
 A request from a conversation working outside the sandbox is a card like any other.
 
@@ -424,6 +437,11 @@ The engine records it first, then starts `bash -lc` with it in the conversation'
 A conversation working outside the sandbox runs it outside too, under the owner's live grant.
 The command never reaches the agent.
 Sending the same ID again finds the same session, and the same ID with another command is refused.
+A command that holds what looks like a credential is refused with a line that points to Settings' environment variables, and is not recorded.
+The check is the one the engine already uses for credential-shaped text: private key markers, forge and provider tokens, signed tokens, access key IDs and a password inside an address.
+It does not catch a secret in another shape.
+A paired phone can send a command only to a conversation that works inside the sandbox.
+`POST /v2/sessions`, which takes a command and folder as given, is refused to a phone, so a phone cannot start a process of its own choosing.
 
 `workflow submit --id checks --file examples/workflow.json` stores a dependency graph of sessions and explicit approvals.
 The controller no longer advances workflow graphs, so a stored graph does not start or continue its nodes, and every workflow reply carries `"scheduler": "stopped"`.
@@ -438,6 +456,7 @@ Every chat and task agent runs in the Bubblewrap profile unless the owner let it
 The `sandbox` option has a `mode` and a `network`.
 The mode is `project_readonly` for Plan, `project_write` for Standard, which is the default, or `outside_sandbox`.
 Whether the agent asks before it acts is the separate permission mode, so Full access means only that it never asks.
+A Plan conversation's bridge token is read-only: it is made read-only for a `project_readonly` conversation and narrows at once if its conversation becomes one.
 `outside_sandbox` runs the agent with the owner's account and needs the owner's grant, made with `POST /v2/chats/{id}/outside-sandbox` and a body `{"cwd": "<folder>"}` before the chat is created.
 A grant covers exactly one chat and the folder it names: the chat created next under that ID takes it for its own instance, so a chat created again under the same ID, or one in another folder, does not inherit it.
 A grant ends eight hours after it was made; after that every turn and takeover of the chat is refused until the owner grants it again, and a grant is deleted with its chat.
