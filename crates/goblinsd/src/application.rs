@@ -13,8 +13,8 @@ use goblins_core::{
     checking::{CheckingTier, TierRequest, tier_at_creation},
     decision_model::{DecisionService, Settling, settle, tier_classes},
     delivery_policy::{
-        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, assess, available_skills,
-        freeze_skills,
+        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, adversary_exclusions,
+        assess, available_skills, freeze_skills,
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
@@ -974,27 +974,30 @@ impl Application {
             routing.insert("review".into(), choice);
         }
         let mut adversary = None;
+        let mut adversary_unresolved = None;
         if let Some(policy) = policy.as_ref().filter(|_| auto_reviewer) {
             let order = policy.adversary_order();
-            let implementer = routing
-                .get("implement")
-                .or_else(|| routing.get("plan"))
-                .cloned()
-                .into_iter()
-                .collect::<Vec<_>>();
-            let (agent, choice) = self
+            let checked = adversary_exclusions(&routing);
+            match self
                 .resolve_task_agent(
                     adversary_template.chat(
                         format!("{}-adversary-template", request.id),
                         request.project_id.clone(),
                     ),
                     Capability::Review,
-                    Some((policy, &order, &implementer)),
+                    Some((policy, &order, &checked)),
                 )
-                .await?;
-            adversary = Some(agent);
-            if let Some(choice) = choice {
-                routing.insert("adversarial_test".into(), choice);
+                .await
+            {
+                Ok((agent, choice)) => {
+                    adversary = Some(agent);
+                    if let Some(choice) = choice {
+                        for stage in ["security_review", "adversarial_test"] {
+                            routing.insert(stage.into(), choice.clone());
+                        }
+                    }
+                }
+                Err(error) => adversary_unresolved = Some(format!("{error:#}")),
             }
         }
         let gate = RunGate {
@@ -1022,6 +1025,7 @@ impl Application {
                 implementer,
                 repairer,
                 adversary,
+                adversary_unresolved,
                 skills,
                 routing,
                 gate,
