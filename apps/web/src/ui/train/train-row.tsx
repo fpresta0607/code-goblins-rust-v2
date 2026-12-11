@@ -1,3 +1,6 @@
+import { Icon } from "../../Icon";
+import { CHECK_BLOCK_CLASSES, RESULT_WORDS } from "../check-result";
+import { joinClasses } from "../join-classes";
 import { QuestLink } from "../quests/quest-link";
 import { RemoveButton } from "../remove-button";
 import { StateLine } from "../state-line";
@@ -20,8 +23,16 @@ export function TrainRow({ row, isRemoving, failure, onOpenQuest, onRemove }: Tr
       <div className="flex items-center gap-3">
         <span className="grid min-w-0 flex-1 justify-items-start">
           <QuestLink quest={row.quest} onOpen={onOpenQuest} />
-          <span className="text-xs text-muted">{row.detail}</span>
+          <span className="flex items-center gap-2 text-xs text-muted">
+            <i role="img" aria-label={`Checks ${RESULT_WORDS[row.checks]}`} title={`Checks ${RESULT_WORDS[row.checks]}`} className={joinClasses("size-2 flex-none", CHECK_BLOCK_CLASSES[row.checks])} />
+            {row.detail}
+          </span>
         </span>
+        {row.pullRequestUrl && (
+          <a href={row.pullRequestUrl} target="_blank" rel="noreferrer" aria-label={`Pull request of ${title}`} title="Pull request" className="grid size-control-md flex-none place-items-center rounded-control text-muted hover:bg-tint hover:text-text">
+            <Icon name="pull-request" />
+          </a>
+        )}
         {row.canRemove &&
           (isRemoving ? (
             <span role="status" className="flex-none text-muted">
