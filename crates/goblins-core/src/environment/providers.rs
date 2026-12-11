@@ -37,6 +37,13 @@ pub(super) fn seeded_providers() -> Result<Vec<Provider>> {
     parse_providers(PROVIDER_CATALOG)
 }
 
+pub fn known_provider(id: &str) -> Option<Provider> {
+    seeded_providers()
+        .ok()?
+        .into_iter()
+        .find(|provider| provider.id == id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

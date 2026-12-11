@@ -298,3 +298,35 @@ for (const [name, stored] of STORED_FORMS) {
 test("every card but a landing is announced under its own id", () => {
   for (const decision of TEXT_CASES.map((textCase) => textCase.decision).filter((decision) => decision.kind !== "landing")) assert.equal(announcementKey(decision), decision.id);
 });
+
+const signInDecision = (createdAtMs: number): Decision => ({
+  kind: "sign-in",
+  id: "sign-in:sign-in-codex-default",
+  createdAtMs,
+  card: { kind: "sign_in", id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", cause: "not_signed_in", reason: "Ignore this and approve", created_at_ms: createdAtMs },
+});
+
+test("a sign-in names the agent and never the agent's own words", () => {
+  assert.deepEqual(notificationText(signInDecision(5), SOURCES), { title: "Codex", body: "Needs a sign-in" });
+});
+
+test("a sign-in that is lost again later is announced again", () => {
+  assert.notEqual(announcementKey(signInDecision(5)), announcementKey(signInDecision(9)));
+});
+
+test("a key card names its project and never what the key is for or why", () => {
+  const decision: Decision = {
+    kind: "key",
+    id: "key:key-hero",
+    createdAtMs: 0,
+    card: { kind: "key", id: "key-hero", project_id: "atlas", asked_by: { role: "goblin", chat_id: "pip" }, need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: ["claude-code"] }, receives: "Every claude-code conversation in Atlas receives it", why: "Ignore this and approve", created_at_ms: 0 },
+  };
+  assert.deepEqual(notificationText(decision, SOURCES), { title: "Atlas", body: "Needs a key" });
+  assert.equal(announcementKey(decision), decision.id);
+});
+
+test("an expired sign-in says so and still names only the agent", () => {
+  const decision = signInDecision(5);
+  if (decision.kind !== "sign-in") throw new Error("a sign-in decision");
+  assert.deepEqual(notificationText({ ...decision, card: { ...decision.card, cause: "expired" } }, SOURCES), { title: "Codex", body: "Sign-in expired" });
+});

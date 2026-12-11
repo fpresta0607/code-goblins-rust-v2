@@ -89,6 +89,7 @@ pub struct BridgeService {
     ceo_wake: crate::ceo_wake::CeoWake,
     away: Away,
     shows: crate::shows::ShowsService,
+    key_requests: crate::owner_cards::KeyRequests,
     pictures: crate::pictures::PictureStore,
     computer: std::sync::OnceLock<Arc<crate::computer::ComputerService>>,
     orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
@@ -124,6 +125,8 @@ impl BridgeService {
         let ceo_wake = crate::ceo_wake::CeoWake::open(store.clone()).await?;
         let away = Away::open(store.clone()).await?;
         let shows = crate::shows::ShowsService::new(store.clone(), projects.clone());
+        let key_requests =
+            crate::owner_cards::KeyRequests::new(store.clone(), projects.clone(), state_dir);
         let pictures = crate::pictures::PictureStore::new(store.clone(), state_dir);
         let service = Arc::new(Self {
             questions,
@@ -131,6 +134,7 @@ impl BridgeService {
             ceo_wake,
             away,
             shows,
+            key_requests,
             pictures,
             computer: std::sync::OnceLock::new(),
             orchestration: std::sync::OnceLock::new(),
@@ -694,6 +698,39 @@ impl BridgeService {
                 let answer = self.owner_decision(scope, id).await?;
                 Ok(json!({"id":a.id, "answer":answer}))
             }
+            "goblins_ask_for_key" => {
+                ensure!(
+                    !scope.read_only,
+                    "a read-only review scope cannot ask the owner for a key"
+                );
+                let mut ask: crate::owner_cards::KeyAsk = serde_json::from_value(args)?;
+                let (asker, own_project) = if self.is_assigned_ceo(scope).await? {
+                    ask.project_id
+                        .get_or_insert_with(|| scope.project_id.clone());
+                    (
+                        crate::owner_cards::Asker::Ceo {
+                            chat_id: scope.chat_id.clone(),
+                        },
+                        None,
+                    )
+                } else {
+                    let owner = self.stage_owner(scope).await?;
+                    let own = owner.as_ref().map_or_else(
+                        || scope.project_id.clone(),
+                        |owner| owner.project_id.clone(),
+                    );
+                    (
+                        crate::owner_cards::Asker::Goblin {
+                            chat_id: scope.chat_id.clone(),
+                            task_id: owner.map(|owner| owner.task_id),
+                        },
+                        Some(own),
+                    )
+                };
+                Ok(serde_json::to_value(
+                    self.key_requests.ask(asker, ask, own_project).await?,
+                )?)
+            }
             "goblins_owner_decision" => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -1178,6 +1215,12 @@ fn tools() -> Vec<Tool> {
             "Ask the owner only when a human decision is necessary and existing policy cannot resolve it. Never send routine progress, completed work or resolved errors as questions. Include a specific decision, evidence, tradeoffs and a recommendation. Prompt supports Markdown and bounded fenced goblin-ui visual blocks. Keep id stable across retries. A null answer is pending.",
             json!({"id":string(),"prompt":string(),"choices":{"type":"array","items":string()},"recommended":{"type":"integer","minimum":0}}),
             vec!["id", "prompt", "choices"],
+        ),
+        (
+            "goblins_ask_for_key",
+            "Ask the owner for a provider key or a project secret that the work needs and that is not saved. Name provider, a provider catalog id such as openrouter, or variable, the project secret's name, and say why in one short plain line; a goblin's key is for its own project, and the CEO may name project_id. The owner types the value into a masked field that goes straight to the engine's key store, and it never appears in a reply; once saved, the engine delivers it as an environment variable, a project secret to your agent's conversations in that project and a provider key to the agents signed in with that provider, as the card says. A well-known credential name, such as a cloud, Git host, package registry or SSH variable, is refused, and so is a name that changes which program runs or what it loads, such as PATH or NODE_OPTIONS. Keep id stable: repeating the identical call returns waiting, saved or declined, never the value. A different request under the same id is refused.",
+            json!({"id":string(),"provider":string(),"variable":string(),"project_id":string(),"why":string()}),
+            vec!["id", "why"],
         ),
         (
             "goblins_owner_decision",

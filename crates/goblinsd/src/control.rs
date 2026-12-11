@@ -97,6 +97,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::away_api::routes())
         .merge(crate::decision_api::routes())
         .merge(crate::environment_api::routes())
+        .merge(crate::cards_api::routes())
         .merge(crate::folders_api::routes())
         .merge(crate::phone_api::routes())
         .merge(crate::screens_api::routes())
@@ -734,6 +735,17 @@ impl IntoResponse for ApiError {
                 AgentError::Unsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
                 AgentError::Install(_) => StatusCode::BAD_GATEWAY,
                 AgentError::Session(error) => session_error_status(error),
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        } else if let Some(error) = self
+            .0
+            .downcast_ref::<goblins_core::owner_cards::CardError>()
+        {
+            use goblins_core::owner_cards::CardError;
+            match error {
+                CardError::Invalid(_) => StatusCode::BAD_REQUEST,
+                CardError::NotFound(_) => StatusCode::NOT_FOUND,
+                CardError::Conflict(_) => StatusCode::CONFLICT,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             }
         } else if let Some(error) = self.0.downcast_ref::<goblins_core::harness::HarnessError>() {

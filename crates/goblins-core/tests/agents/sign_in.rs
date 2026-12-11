@@ -310,3 +310,57 @@ async fn repeating_a_sign_in_operation_starts_no_second_terminal() {
     assert_eq!(repeated.session_id, first.session_id);
     assert_eq!(fixture.sessions.list().await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_signed_out_agent_raises_one_sign_in_card_that_closes_when_it_signs_in() {
+    let fixture = Fixture::signed_out("agent-auth").await;
+
+    let first = fixture.service.sign_in_cards().await.unwrap();
+    fixture.service.probe("fixture-agent").await.unwrap();
+    let after_a_probe = fixture.service.sign_in_cards().await.unwrap();
+    fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("login"))
+        .await
+        .unwrap();
+    let signed_in = fixture.service.sign_in_cards().await.unwrap();
+
+    assert_eq!(first.len(), 1);
+    let card = &first[0];
+    assert_eq!(card.id, "sign-in-fixture-agent-default");
+    assert_eq!(card.agent_id, "fixture-agent");
+    assert_eq!(card.account, "default");
+    assert_eq!(card.version.as_deref(), Some("1.0.0"));
+    assert_eq!(card.session_id, None);
+    assert!(
+        card.reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Run the fixture login first")),
+        "{card:?}"
+    );
+    assert_eq!(after_a_probe.len(), 1);
+    assert_eq!(after_a_probe[0].id, card.id);
+    assert_eq!(after_a_probe[0].created_at_ms, card.created_at_ms);
+    assert!(signed_in.is_empty());
+}
+
+#[tokio::test]
+async fn a_sign_in_card_names_the_login_terminal_while_it_is_open() {
+    let fixture = Fixture::signed_out("agent-auth").await;
+    let started = fixture
+        .service
+        .sign_in("fixture-agent", &operation(), Some("terminal-login"))
+        .await
+        .unwrap();
+    fixture.sessions.tick().await.unwrap();
+
+    let open = fixture.service.sign_in_cards().await.unwrap();
+    fs::write(fixture.agent_state("signed-in"), "in the terminal").unwrap();
+    fixture.end_terminals().await;
+    fixture.service.tick().await.unwrap();
+    let closed = fixture.service.sign_in_cards().await.unwrap();
+
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].session_id, started.session_id);
+    assert!(closed.is_empty());
+}

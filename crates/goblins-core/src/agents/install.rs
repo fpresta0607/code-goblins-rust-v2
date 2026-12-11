@@ -87,9 +87,17 @@ fn public_address(address: IpAddr) -> bool {
     }
 }
 
+fn public_name(name: &str) -> bool {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    name.contains('.')
+        && ![".local", ".localhost", ".internal", ".lan", ".home.arpa"]
+            .iter()
+            .any(|local| name.ends_with(local))
+}
+
 pub(super) fn https_url(url: &url::Url) -> anyhow::Result<()> {
     let public = match url.host() {
-        Some(url::Host::Domain(_)) => true,
+        Some(url::Host::Domain(name)) => public_name(name),
         Some(url::Host::Ipv4(address)) => public_address(IpAddr::V4(address)),
         Some(url::Host::Ipv6(address)) => public_address(IpAddr::V6(address)),
         None => false,
@@ -647,6 +655,32 @@ mod tests {
             "https://[::ffff:127.0.0.1]/agent.tar.gz",
         ] {
             assert!(!allowed(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_local_or_single_label_name_is_not_a_public_host() {
+        for refused in [
+            "https://localhost/device",
+            "https://LOCALHOST./device",
+            "https://localhost:8443/device",
+            "https://intranet/device",
+            "https://printer.local/device",
+            "https://login.example.com.local./device",
+            "https://app.localhost/device",
+            "https://db.internal/device",
+            "https://nas.lan/device",
+            "https://router.home.arpa/device",
+        ] {
+            assert!(!allowed(refused), "{refused}");
+        }
+        for kept in [
+            "https://login.example.com/device",
+            "https://local.example.com/device",
+            "https://internal.example.com/device",
+            "https://example.invalid/agent.tar.gz",
+        ] {
+            assert!(allowed(kept), "{kept}");
         }
     }
 

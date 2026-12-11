@@ -2209,6 +2209,20 @@ impl TaskService {
     }
 
     async fn cancel_inner(&self, task: &mut StoredTask) -> Result<()> {
+        let task_id = task.record.id.clone();
+        let chat_ids: Vec<String> = task
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Chat { request, .. } => Some(request.id.clone()),
+                Action::Gate { .. } => None,
+            })
+            .collect();
+        self.store
+            .call(move |db, clock| {
+                crate::owner_cards::close_for_task(db, &task_id, &chat_ids, clock.now_ms())
+            })
+            .await?;
         if task.record.worktree.is_none() {
             // Creation may have committed before the coordinator saved its
             // projection. Preserve that worktree even when cancellation wins

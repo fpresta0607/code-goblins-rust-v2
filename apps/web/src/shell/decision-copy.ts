@@ -1,6 +1,7 @@
 import { questionCopy, type Decision } from "../decision-queue.ts";
+import type { Asker } from "../owner-cards-api.ts";
 import { toWords } from "../stream-items.ts";
-import { memberForChat, questMember, type CrewSources } from "./crew-model.ts";
+import { memberForChat, nameOrRole, questMember, type CrewSources } from "./crew-model.ts";
 import { entryTitle, hasVisibleCharacter, NEED_WORDS } from "./merge-train-model.ts";
 
 export type DecisionSummary = { persona: string; title: string; detail: string };
@@ -25,6 +26,14 @@ export function askedLine(decision: Decision): string {
       return "Decision model change";
     case "landing":
       return `Landing: ${entryTitle(decision.landing.entry)}`;
+    case "sign-in":
+      return `Sign in ${decision.card.agent_name}`;
+    case "key":
+      return "Add a key";
+    case "elicitation":
+      return `Answer ${decision.card.agent_name}`;
+    case "unreadable":
+      return "A card that cannot be shown";
   }
 }
 
@@ -33,6 +42,12 @@ export function waitingLine(queue: readonly Decision[]): WaitingLine | null {
   if (!first) return null;
   if (queue.length === 1) return { text: askedLine(first), note: "Waits in the Command Center" };
   return { text: `${queue.length} cards wait in the Command Center` };
+}
+
+export function speakerOf(askedBy: Asker, sources: CrewSources): { persona: string; name: string } {
+  if (askedBy.role === "ceo") return { persona: "ceo", name: "CEO" };
+  const member = memberForChat(askedBy.chat_id, sources);
+  return member ? { persona: member.persona, name: nameOrRole(member) } : { persona: "general", name: "Goblin" };
 }
 
 /** Who a card is from and what it wants, from what the controller reports.
@@ -55,6 +70,18 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
       const { entry, need } = decision.landing;
       const task = sources.tasks.find((candidate) => candidate.id === entry.task_id);
       return { persona: task ? questMember(task, sources).persona : "general", title: entryTitle(entry), detail: NEED_WORDS[need] };
+    }
+    case "elicitation":
+      return { persona: "general", title: decision.card.agent_name, detail: "Asks for input" };
+    case "unreadable":
+      return { persona: "general", title: "Goblins", detail: "A card cannot be shown" };
+    case "sign-in":
+      return { persona: "general", title: decision.card.agent_name, detail: decision.card.cause === "expired" ? "Sign-in expired" : "Needs a sign-in" };
+    case "key": {
+      const { card } = decision;
+      if (card.asked_by.role === "ceo") return { persona: "ceo", title: "CEO", detail: "Needs a key" };
+      const member = memberForChat(card.asked_by.chat_id, sources);
+      return { persona: member?.persona ?? "general", title: member?.title ?? projectTitle(card.project_id, sources), detail: "Needs a key" };
     }
   }
 }

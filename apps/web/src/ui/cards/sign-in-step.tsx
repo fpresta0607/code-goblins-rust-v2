@@ -1,14 +1,14 @@
-import { Fragment } from "react";
 import { Icon } from "../../Icon";
 import type { SignInMethod } from "../../settings-api";
 import { IconButton } from "../icon-button";
-import { linkHost } from "../sign-in-outcome";
 import { StateLine } from "../state-line";
 import { TextButton } from "../text-button";
 import { AccountLine } from "./account-line";
+import { SignInLinkRow } from "./sign-in-link-row";
 
 export type SignInStepView =
   | { kind: "pending"; url: string | null; failure: string; onOpenTerminal: () => void }
+  | { kind: "link"; url: string | null; failure: string }
   | { kind: "choose"; methods: readonly SignInMethod[]; onChoose: (methodId: string) => void }
   | { kind: "refused"; reason: string | null; onSignIn: () => void };
 
@@ -47,8 +47,18 @@ export function SignInStep({ agentName, step, isBusy = false }: SignInStepProps)
       </div>
     );
   }
-  const { url } = step;
-  const host = url === null ? null : linkHost(url);
+  if (step.kind === "link") {
+    return (
+      <div className="grid gap-1 pl-8">
+        {step.url !== null && (
+          <ol aria-label={`${agentName} sign-in`} className="grid gap-1">
+            <SignInLinkRow url={step.url} number={1} />
+          </ol>
+        )}
+        {step.failure && <StateLine kind="error" text={step.failure} />}
+      </div>
+    );
+  }
   return (
     <div data-feature="sign-in-terminal" className="grid gap-1 pl-8">
       <ol aria-label={`${agentName} sign-in`} className="grid gap-1">
@@ -57,31 +67,7 @@ export function SignInStep({ agentName, step, isBusy = false }: SignInStepProps)
           <span className="min-w-0 flex-1">Finish in the terminal</span>
           <IconButton icon="terminal" label="Open terminal" onClick={step.onOpenTerminal} />
         </li>
-        {url !== null && (
-          <li data-feature="sign-in-link" className={STEP_CLASSES}>
-            <span className={NUMBER_CLASSES}>2</span>
-            <span className="min-w-0 flex-1 font-semibold wrap-anywhere">
-              {host?.split(".").map((label, index) => (
-                <Fragment key={index}>
-                  {index > 0 && <wbr />}
-                  {index > 0 && "."}
-                  {label}
-                </Fragment>
-              ))}
-            </span>
-            <a
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={`Open ${host}`}
-              className="inline-flex h-control-md flex-none items-center gap-1 rounded-control px-3 font-semibold text-text no-underline transition-colors hover:bg-tint motion-reduce:transition-none"
-            >
-              <Icon name="external" />
-              Open
-            </a>
-            <IconButton icon="copy" label="Copy address" onClick={() => void navigator.clipboard.writeText(url)} />
-          </li>
-        )}
+        {step.url !== null && <SignInLinkRow url={step.url} number={2} />}
       </ol>
       {step.failure && <StateLine kind="error" text={step.failure} />}
     </div>
