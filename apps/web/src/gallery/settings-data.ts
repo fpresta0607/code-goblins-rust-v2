@@ -9,6 +9,7 @@ import {
   CEO_RUNNER,
   CEO_RUNNER_CHOICES,
   CONNECTORS,
+  DOCTOR,
   ENVIRONMENT_ATLAS,
   ENVIRONMENT_SHARED,
   KEYS,
@@ -39,6 +40,7 @@ const everySection = <State extends Loadable<never>>(state: State): SettingsData
   connectors: state,
   playbooks: state,
   storage: state,
+  diagnostics: state,
 });
 
 /** Everything reported: several accounts, a plan at its limit, a missing key and two updates. */
@@ -56,6 +58,7 @@ export const SETTINGS_FULL: SettingsData = {
   connectors: ready(CONNECTORS),
   playbooks: ready(PLAYBOOKS),
   storage: ready(STORAGE),
+  diagnostics: ready(DOCTOR),
 };
 
 /** A fresh install: everything is reported and there is nothing in it. */
@@ -73,6 +76,7 @@ export const SETTINGS_EMPTY: SettingsData = {
   connectors: ready([]),
   playbooks: ready([]),
   storage: ready({ ...STORAGE, kinds: STORAGE.kinds.map((entry) => ({ ...entry, bytes: 0 })) }),
+  diagnostics: ready({ ...DOCTOR, harnesses: [] }),
 };
 
 export const SETTINGS_LOADING: SettingsData = everySection(LOADING);

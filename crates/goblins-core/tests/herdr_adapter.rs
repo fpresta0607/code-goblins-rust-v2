@@ -231,7 +231,7 @@ async fn incompatible_generation_version_and_methods_refuse_before_launch() {
         let fixture = Fixture::new(config);
         assert!(matches!(
             fixture.client.run(&fixture.run()).await,
-            Err(HerdrError::Incompatible(_))
+            Err(HerdrError::Incompatible { .. })
         ));
         assert_eq!(fixture.launches(), 0);
     }

@@ -3,6 +3,7 @@ import type { NextSteps } from "../empty-panels";
 import { AgentsSection } from "./agents-section";
 import { CeoSection } from "./ceo-section";
 import { ConnectorsSection } from "./connectors-section";
+import { DiagnosticsSection } from "./diagnostics-section";
 import { EnvironmentSection } from "./environment-section";
 import { KeysSection } from "./keys-section";
 import { PlaybooksSection } from "./playbooks-section";
@@ -49,7 +50,6 @@ export function SettingsSectionBody({ section, data, view, failures, actions, no
           onOpenAccount={actions.onOpenAccount}
           onSignIn={actions.onSignInAgent}
           onSetDefaults={actions.onSetAgentDefaults}
-          onRefreshPrices={actions.onRefreshPrices}
           onApplyUpdate={actions.onApplyUpdate}
           onInstall={actions.onInstallAgent}
           onToggleMoreAgents={actions.onToggleMoreAgents}
@@ -82,6 +82,8 @@ export function SettingsSectionBody({ section, data, view, failures, actions, no
       return <PlaybooksSection playbooks={data.playbooks} onRetry={() => actions.onRetry("playbooks")} />;
     case "storage":
       return <StorageSection storage={data.storage} failure={failures.storage} onSetLimit={actions.onSetStorageLimit} onClear={actions.onClearStorage} onRetry={() => actions.onRetry("storage")} />;
+    case "diagnostics":
+      return <DiagnosticsSection diagnostics={data.diagnostics} projects={data.projects} onRecheck={() => actions.onRetry("diagnostics")} />;
     case "about":
       return (
         <>

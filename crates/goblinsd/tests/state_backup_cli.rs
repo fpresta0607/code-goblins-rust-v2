@@ -304,6 +304,52 @@ async fn restore_brings_the_backup_back_and_names_the_state_it_kept() {
 }
 
 #[tokio::test]
+async fn restore_as_a_clone_gives_the_copy_a_new_identity_and_says_so() {
+    let fixture = Fixture::new().await;
+    fixture.goblinsd(&["backup", "--to", "backup"]).json();
+    let original = fs::read(fixture.state.join(backup::IDENTITY)).unwrap();
+
+    let same = fixture.goblinsd(&["restore", "--from", "backup"]).json();
+    let kept = fs::read(fixture.state.join(backup::IDENTITY)).unwrap();
+    let cloned = fixture
+        .goblinsd(&["restore", "--from", "backup", "--as-clone"])
+        .json();
+
+    assert_eq!(same["clone"], Value::Null);
+    assert_eq!(kept, original);
+    assert!(
+        cloned["clone"]
+            .as_str()
+            .unwrap()
+            .contains("new installation"),
+        "{cloned}"
+    );
+    assert_ne!(
+        fs::read(fixture.state.join(backup::IDENTITY)).unwrap(),
+        original
+    );
+    assert_eq!(fixture.cards().await, ["before-the-backup"]);
+}
+
+#[tokio::test]
+async fn restore_as_a_clone_is_refused_without_a_backup_and_changes_nothing() {
+    let fixture = Fixture::new().await;
+    let identity = fs::read(fixture.state.join(backup::IDENTITY)).unwrap();
+
+    let ran = fixture.goblinsd(&["restore", "--from", "missing", "--as-clone"]);
+
+    assert!(
+        ran.refusal().contains("there is no backup"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(
+        fs::read(fixture.state.join(backup::IDENTITY)).unwrap(),
+        identity
+    );
+}
+
+#[tokio::test]
 async fn restore_fails_whole_on_a_damaged_backup_or_a_running_engine() {
     let fixture = Fixture::new().await;
     fixture.goblinsd(&["backup", "--to", "backup"]).json();

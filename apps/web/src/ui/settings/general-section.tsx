@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { Theme } from "../../theme";
 import { RadioOption } from "../cards/radio-option";
 import { CheckBox } from "../check-box";
@@ -18,9 +19,10 @@ type GeneralSectionProps = {
   isQuiet: boolean | null;
   failure?: string;
   onQuietChange: (isQuiet: boolean) => void;
+  children?: ReactNode;
 };
 
-export function GeneralSection({ theme, onThemeChange, isQuiet, failure, onQuietChange }: GeneralSectionProps) {
+export function GeneralSection({ theme, onThemeChange, isQuiet, failure, onQuietChange, children }: GeneralSectionProps) {
   const themeRow = settingRow("theme");
   const quietRow = settingRow("quiet-shows");
   return (
@@ -37,6 +39,7 @@ export function GeneralSection({ theme, onThemeChange, isQuiet, failure, onQuiet
           <CheckBox label={quietRow.name} isChecked={isQuiet} onToggle={() => onQuietChange(!isQuiet)} />
         </SettingRow>
       )}
+      {children}
       {failure && <StateLine kind="error" text={failure} />}
     </div>
   );

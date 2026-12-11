@@ -2,12 +2,10 @@ use crate::control::{ApiError, ApiResult, Control};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use goblins_core::{
-    agents::{AgentDefaults, AgentError, Billing, utc_time},
+    agents::{AgentDefaults, Billing, utc_time},
     state::now_ms,
 };
 use serde::Deserialize;
@@ -16,13 +14,12 @@ use serde_json::{Value, json};
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/accounts", get(accounts))
-        .route("/v2/usage", get(usage))
         .route(
             "/v2/agents/{id}/accounts/{account}/models",
             get(account_models),
         )
+        .route("/v2/usage", get(usage))
         .route("/v2/agents/{id}/defaults", post(set_defaults))
-        .route("/v2/model-prices/refresh", post(refresh_prices))
 }
 
 #[derive(Deserialize)]
@@ -55,6 +52,19 @@ fn is_month(text: &str) -> bool {
 
 async fn accounts(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"accounts": c.app.agents.accounts().await?})))
+}
+
+async fn account_models(
+    State(c): State<Control>,
+    Path((agent, account)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let catalog = c.app.decision_model.catalog();
+    let models = c
+        .app
+        .agents
+        .account_models(&agent, &account, catalog)
+        .await?;
+    Ok(Json(serde_json::to_value(models)?))
 }
 
 async fn usage(
@@ -111,15 +121,6 @@ async fn usage(
     Ok(Json(report))
 }
 
-async fn account_models(
-    State(c): State<Control>,
-    Path((agent, account)): Path<(String, String)>,
-) -> ApiResult<Json<Value>> {
-    Ok(Json(serde_json::to_value(
-        c.app.agents.account_models(&agent, &account).await?,
-    )?))
-}
-
 async fn set_defaults(
     State(c): State<Control>,
     Path(agent): Path<String>,
@@ -132,14 +133,4 @@ async fn set_defaults(
     Ok(Json(
         json!({"defaults": c.app.agents.set_defaults(&agent, chosen).await?}),
     ))
-}
-
-async fn refresh_prices(State(c): State<Control>) -> ApiResult<Response> {
-    match c.app.agents.refresh_prices().await {
-        Ok(catalog) => Ok(Json(json!({"price_list": catalog.price_list()})).into_response()),
-        Err(AgentError::Failed(line)) => {
-            Ok((StatusCode::BAD_GATEWAY, Json(json!({"error": line}))).into_response())
-        }
-        Err(error) => Err(error.into()),
-    }
 }

@@ -690,6 +690,12 @@ fn candidate(
         declared_capabilities: profile.capabilities.clone(),
         effective_capabilities,
         reasons,
+        offered: snapshot
+            .agents
+            .get(&profile.id)
+            .filter(|_| profile.protocol == HarnessProtocol::Acp)
+            .map(|agent| agent.offered.clone())
+            .unwrap_or_default(),
     }
 }
 

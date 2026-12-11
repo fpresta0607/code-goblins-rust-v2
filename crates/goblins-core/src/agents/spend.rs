@@ -1,5 +1,13 @@
-use super::{AgentError, AgentService, Result, accounts::Billing, utc_time};
-use crate::away::{AwayError, owners_newest_message};
+use super::{
+    AgentError, AgentService, Result,
+    accounts::Billing,
+    overview::{listed, listed_price},
+    utc_time,
+};
+use crate::{
+    away::{AwayError, owners_newest_message},
+    decision_model::{ModelCatalog, PriceList},
+};
 use rusqlite::params;
 use serde::Serialize;
 use std::path::Path;
@@ -15,6 +23,8 @@ pub struct PerUse {
     pub input_price: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_price: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_list: Option<PriceList>,
     pub is_allowed: bool,
 }
 
@@ -32,7 +42,6 @@ pub struct SpendView {
     pub month: String,
     pub per_use: Vec<PerUse>,
     pub plans_at_limit: Vec<PlanAtLimit>,
-    pub price_list: super::prices::PriceList,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,10 +71,9 @@ impl AgentService {
             .await?)
     }
 
-    pub async fn spend(&self) -> Result<SpendView> {
+    pub async fn spend(&self, catalog: &ModelCatalog) -> Result<SpendView> {
         let now = self.store.now_ms();
         let month = month(now);
-        let catalog = self.price_catalog().await?;
         let mut per_use = Vec::new();
         let mut plans_at_limit = Vec::new();
         for account in self.accounts().await? {
@@ -96,12 +104,14 @@ impl AgentService {
                     .find(|choice| &choice.id == model)
                     .map(|choice| choice.name.clone())
             });
-            let listed = model.as_ref().and_then(|model| {
-                catalog.find(
+            let price = model.as_ref().and_then(|model| {
+                let (provider, listed) = listed(
+                    catalog,
+                    &account.provider,
                     model,
                     named.as_deref().unwrap_or_default(),
-                    &account.provider,
-                )
+                )?;
+                listed_price(provider, listed)
             });
             per_use.push(PerUse {
                 is_allowed: self
@@ -111,15 +121,15 @@ impl AgentService {
                 provider: account.provider,
                 provider_name: account.provider_name,
                 model,
-                input_price: listed.map(|model| model.input),
-                output_price: listed.map(|model| model.output),
+                input_price: price.as_ref().map(|((input, _), _)| *input),
+                output_price: price.as_ref().map(|((_, output), _)| *output),
+                price_list: price.map(|(_, list)| list),
             });
         }
         Ok(SpendView {
             month,
             per_use,
             plans_at_limit,
-            price_list: catalog.price_list(),
         })
     }
 

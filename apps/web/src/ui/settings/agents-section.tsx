@@ -26,7 +26,6 @@ type AgentsSectionProps = {
   onOpenAccount: (accountId: string | null) => void;
   onSignIn: (agentId: string) => void;
   onSetDefaults?: (agentId: string, defaults: AgentDefaults) => void;
-  onRefreshPrices?: () => void;
   onApplyUpdate: (update: PendingUpdate) => void;
   onInstall: (agentId: string) => void;
   onToggleMoreAgents: () => void;
@@ -48,7 +47,6 @@ export function AgentsSection({ agents, accounts, models, updates, openAccountId
       isBusy={isBusy}
       onSignIn={() => actions.onSignIn(account.agent_id)}
       onSetDefaults={actions.onSetDefaults ? (defaults) => actions.onSetDefaults?.(account.agent_id, defaults) : undefined}
-      onRefreshPrices={actions.onRefreshPrices}
       onRetryModels={actions.onRetryModels}
     />
   );

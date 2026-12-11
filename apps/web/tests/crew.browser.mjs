@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
@@ -12,6 +13,10 @@ const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const SQUARE = 136;
 const GAP = 12;
+const POLL_INTERVAL_MS = Number(/POLL_INTERVAL_MS = (\d+)/.exec(readFileSync(new URL("../src/shell/use-shell-data.ts", import.meta.url), "utf8"))[1]);
+const READ_WINDOW_MS = 4 * POLL_INTERVAL_MS;
+const MOST_POLLS = Math.ceil(READ_WINDOW_MS / POLL_INTERVAL_MS) + 1;
+const FEW = 5;
 
 const fixture = createFixtureController();
 fixture.permissions = [];
@@ -21,14 +26,18 @@ const { crew } = addShowsWork(fixture);
 
 const errors = [];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
-const page = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
-page.on("pageerror", (error) => errors.push(error.message));
-page.on("console", (message) => {
-  if (message.type() !== "error") return;
-  if (isUnservedRoute(message.location().url) || fixture.failedOnPurpose.has(message.location().url)) return;
-  errors.push(message.text());
-});
-await fixture.install(page);
+const openPage = async (controller) => {
+  const opened = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
+  opened.on("pageerror", (error) => errors.push(error.message));
+  opened.on("console", (message) => {
+    if (message.type() !== "error") return;
+    if (isUnservedRoute(message.location().url) || controller.failedOnPurpose.has(message.location().url)) return;
+    errors.push(message.text());
+  });
+  await controller.install(opened);
+  return opened;
+};
+const page = await openPage(fixture);
 
 const sidebar = page.getByRole("complementary", { name: "Crew" });
 const tile = page.locator('[data-feature="crew"]');
@@ -63,6 +72,41 @@ const checkDesign = async (label) => {
   for (const [rule, offenders] of Object.entries(found)) assert.deepEqual(offenders, [], `${label}: ${rule}`);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${label}: no sideways scroll`);
   assert.deepEqual(await page.evaluate(outsideViewport), [], `${label}: every control is on screen`);
+};
+
+const readsOver = async (on, controller, members) => {
+  const from = controller.reads.length;
+  await on.waitForTimeout(READ_WINDOW_MS);
+  const paths = controller.reads.slice(from).map((read) => read.path);
+  const ids = new Set(members.flatMap((member) => [member.chatId, member.questId]));
+  return {
+    chats: paths.filter((read) => read === "/v2/chats").length,
+    shows: paths.filter((read) => read === "/v2/shows").length,
+    oneGoblin: paths.filter((read) => read.split("/").some((part) => ids.has(part))),
+    pictures: paths.filter((read) => read.startsWith("/v2/shows/pictures/")),
+  };
+};
+
+const fewGoblinReads = async () => {
+  const few = createFixtureController();
+  few.permissions = [];
+  few.question.answer = { kind: "skip" };
+  few.isScriptingTurns = true;
+  const everyone = addShowsWork(few).crew;
+  const dropped = new Set(everyone.slice(FEW).flatMap((member) => [member.chatId, member.questId]));
+  for (const list of [few.chats, few.tasks]) list.splice(0, list.length, ...list.filter((item) => !dropped.has(item.id)));
+  few.permissions.splice(0, few.permissions.length, ...few.permissions.filter((permission) => !dropped.has(permission.chat_id)));
+  const fewPage = await openPage(few);
+  try {
+    await fewPage.goto(origin);
+    await fewPage.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
+    await fewPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: "Search", exact: true }).click();
+    await fewPage.locator('[data-feature="launcher"]').getByRole("button", { name: "Goblin", exact: true }).click();
+    await expect(fewPage.locator('[data-feature="crew"]').getByRole("group", { name: "Crew", exact: true }).locator("[data-square]")).toHaveCount(FEW);
+    return await readsOver(fewPage, few, everyone);
+  } finally {
+    await fewPage.close();
+  }
 };
 
 const picture = async (name) => {
@@ -108,6 +152,9 @@ try {
     await expect(square(index).locator("img[src^='blob:']"), "a goblin whose latest show is a widget or none wears its portrait").toHaveCount(0);
     await expect(square(index).locator("picture img")).toHaveCount(1);
   }
+
+  const manyReads = await readsOver(page, fixture, crew);
+  await expect(squares).toHaveCount(20);
 
   const frames = await squares.evaluateAll((elements) => elements.map((element) => Math.round(element.firstElementChild.getBoundingClientRect().width)));
   assert.equal(new Set(frames).size, 1, `every square's picture or portrait sits in the same frame: ${frames.join(" ")}`);
@@ -203,9 +250,19 @@ try {
   await expect(page.locator('[data-feature="goblin"]')).toBeVisible();
 
   assert.deepEqual(fixture.requests, [], "the Crew tile reads and never writes");
+
+  const fewReads = await fewGoblinReads();
+  for (const [label, counted] of [["twenty goblins", manyReads], [`${FEW} goblins`, fewReads]]) {
+    assert.ok(counted.chats >= 2 && counted.chats <= MOST_POLLS, `${label}: the crew is read once a poll, at most ${MOST_POLLS} times in ${READ_WINDOW_MS}ms, not ${counted.chats}`);
+    assert.ok(Math.abs(counted.shows - counted.chats) <= 1, `${label}: shows are read in the same poll as the crew, ${counted.shows} against ${counted.chats}`);
+    assert.deepEqual(counted.oneGoblin, [], `${label}: no goblin is read on its own`);
+    assert.equal(new Set(counted.pictures).size, counted.pictures.length, `${label}: a square's picture is read once, not once a poll`);
+  }
+  assert.ok(Math.abs(manyReads.chats - fewReads.chats) <= 1, `twenty goblins read the crew as often as ${FEW}: ${manyReads.chats} against ${fewReads.chats}`);
+  assert.ok(Math.abs(manyReads.shows - fewReads.shows) <= 1, `twenty goblins read shows as often as ${FEW}: ${manyReads.shows} against ${fewReads.shows}`);
   assert.deepEqual(errors, []);
   console.log(
-    "Crew browser check passed against the fixture controller: the launcher's goblin tool opens one tile with twenty goblins as squares, oldest first, each with its latest picture, progress meter or explanation title, else its portrait, quest, name, state mark and reported step, rows filled to the tile's width and two a row on a phone, no square moving when one finishes or another joins, no dragging, arrow keys, Home, End and Enter, a square opening its goblin, the six tile limit kept, reduced motion, both themes at desktop and phone width.",
+    "Crew browser check passed against the fixture controller: the launcher's goblin tool opens one tile with twenty goblins as squares, fed by one poll whose reads of the crew and its shows do not grow from five goblins to twenty and never read one goblin on its own, oldest first, each with its latest picture, progress meter or explanation title, else its portrait, quest, name, state mark and reported step, rows filled to the tile's width and two a row on a phone, no square moving when one finishes or another joins, no dragging, arrow keys, Home, End and Enter, a square opening its goblin, the six tile limit kept, reduced motion, both themes at desktop and phone width.",
   );
 } catch (error) {
   if (output) {

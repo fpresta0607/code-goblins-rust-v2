@@ -20,6 +20,7 @@ import { Tour } from "./tour";
 import { isTourShown } from "./tour-model";
 import type { Speaker } from "./turn-stream";
 import type { ComposerVoice } from "./use-composer-dictation";
+import { useComposerPreferences } from "./use-composer-preferences";
 
 const CEO_SPEAKER: Speaker = { persona: "ceo", name: "CEO" };
 
@@ -37,6 +38,7 @@ type CeoColumnProps = {
 /** The CEO's one durable conversation beside the tiles. It points to waiting cards and never repeats them. */
 export function CeoColumn({ chat, session, slash, mention, voice, blocker, connectionError, focusRevision }: CeoColumnProps) {
   const { away, decisions, isPhone, tiles, tour, moveTour, shows } = useShell();
+  const sendKeys = useComposerPreferences();
   const dockRef = useRef<HTMLDivElement>(null);
   const shown = useMemo(() => chatShows(shows, areShowsHeld(away.mode)), [shows, away.mode]);
   useEffect(() => {
@@ -110,6 +112,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
           isWaitingForTurn={session.isWaitingForTurn}
           onSend={session.send}
           onSendNow={session.canSendNow ? session.sendNow : undefined}
+          sendKeys={sendKeys}
           onStop={session.canStop ? session.stop : undefined}
           onDismiss={isTourShown(tour) ? () => moveTour("leave") : undefined}
           onDictate={voice.onDictate}

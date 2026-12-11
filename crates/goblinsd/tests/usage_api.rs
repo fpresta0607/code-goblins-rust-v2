@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    agents::{AgentConfig, Fetch, FetchFuture, PRICE_CATALOG_URL},
+    agents::{AgentConfig, Fetch, FetchFuture},
     decision_model::{GhFuture, GhReader},
     resources::ResourcePolicy,
     session::SessionService,
@@ -81,7 +81,6 @@ struct Fixture {
     app: Router,
     application: Arc<goblinsd::application::Application>,
     gh: Arc<FakeGh>,
-    fetch: Arc<LocalFetch>,
 }
 
 fn writable(folder: &Path) {
@@ -162,7 +161,7 @@ impl Fixture {
             AgentConfig {
                 npm: path("tools/npm"),
                 registry_url: REGISTRY_URL.into(),
-                fetch: fetch.clone(),
+                fetch,
                 probe_timeout: std::time::Duration::from_secs(60),
                 agent_variables,
                 gh: gh.clone(),
@@ -192,7 +191,6 @@ impl Fixture {
             app,
             application,
             gh,
-            fetch,
         }
     }
 
@@ -436,19 +434,6 @@ impl Fixture {
         rusqlite::Connection::open(self.root.path().join("state/state.sqlite3")).unwrap()
     }
 
-    fn serve(&self, url: &str, document: Value) {
-        let file = self
-            .root
-            .path()
-            .join(format!("{}.json", uuid::Uuid::new_v4()));
-        fs::write(&file, document.to_string()).unwrap();
-        self.fetch
-            .documents
-            .lock()
-            .unwrap()
-            .insert(url.into(), file);
-    }
-
     async fn ceo_heard(&self, owner_words: &str) {
         let project = self.root.path().join("project");
         fs::create_dir_all(&project).unwrap();
@@ -582,74 +567,6 @@ async fn a_failed_github_read_is_one_plain_line_beside_the_last_good_figures() {
 }
 
 #[tokio::test]
-async fn an_accounts_models_list_what_the_agent_reported_with_the_dated_catalogs_prices() {
-    let fixture = Fixture::signed_in_twice().await;
-    fixture.serve(
-        PRICE_CATALOG_URL,
-        json!({"openai": {"name": "OpenAI", "models": {"chosen": {
-            "name": "Chosen", "limit": {"context": 200000}, "cost": {"input": 3, "output": 15},
-            "modalities": {"output": ["text"]}
-        }}}}),
-    );
-
-    let (refreshed, list) = fixture
-        .call(
-            "POST",
-            "/v2/model-prices/refresh",
-            Some(OWNER_TOKEN),
-            Some(json!({})),
-        )
-        .await;
-    let (status, models) = fixture.get(ACCOUNT_MODELS).await;
-    let (missing, _) = fixture
-        .get("/v2/agents/fixture-agent/accounts/fixture-agent.nobody/models")
-        .await;
-    let (unknown, _) = fixture
-        .get("/v2/agents/nobody/accounts/nobody.default/models")
-        .await;
-
-    assert_eq!(refreshed, StatusCode::OK, "{list}");
-    assert_eq!(list["price_list"]["source"], "models.dev");
-    assert_eq!(status, StatusCode::OK, "{models}");
-    assert_eq!(
-        models["models"],
-        json!([
-            {"id": "preset", "name": "preset"},
-            {"id": "chosen", "name": "chosen", "context_tokens": 200000, "input_price": 3.0, "output_price": 15.0}
-        ])
-    );
-    assert_eq!(
-        models["efforts"],
-        json!([{"id": "medium", "name": "medium"}, {"id": "high", "name": "high"}])
-    );
-    assert_eq!(models["price_list"], list["price_list"]);
-    assert_eq!(missing, StatusCode::NOT_FOUND);
-    assert_eq!(unknown, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn a_price_refresh_that_fails_says_so_in_one_line_and_keeps_the_dated_list() {
-    let fixture = Fixture::signed_in_twice().await;
-
-    let (status, refused) = fixture
-        .call(
-            "POST",
-            "/v2/model-prices/refresh",
-            Some(OWNER_TOKEN),
-            Some(json!({})),
-        )
-        .await;
-    let (_, models) = fixture.get(ACCOUNT_MODELS).await;
-
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{refused}");
-    assert_eq!(
-        refused["error"],
-        "The price list could not be refreshed, so the one of 2026-12-11 stays: fixture network is offline"
-    );
-    assert_eq!(models.get("price_list"), None, "{models}");
-}
-
-#[tokio::test]
 async fn the_owner_picks_a_default_model_and_effort_among_what_the_agent_offered() {
     let fixture = Fixture::signed_in_twice().await;
 
@@ -704,7 +621,6 @@ async fn models_defaults_and_prices_are_not_reached_without_the_owners_token() {
     for (method, path) in [
         ("GET", ACCOUNT_MODELS),
         ("POST", "/v2/agents/fixture-agent/defaults"),
-        ("POST", "/v2/model-prices/refresh"),
     ] {
         let body = Some(json!({"model": "chosen", "effort": null}));
         let (missing, _) = fixture.call(method, path, None, body.clone()).await;
@@ -767,7 +683,12 @@ async fn a_quest_on_a_saved_key_waits_for_the_owners_yes_quoted_from_the_chat() 
     );
     assert_eq!(warned["per_use"][0]["provider_name"], "OpenRouter");
     assert_eq!(warned["per_use"][0]["is_allowed"], false);
-    assert_eq!(warned["price_list"]["source"], "models.dev");
+    assert_eq!(warned["per_use"][0]["model"], "preset");
+    assert!(
+        warned["per_use"][0].get("input_price").is_none()
+            && warned["per_use"][0].get("price_list").is_none(),
+        "{warned}"
+    );
     assert!(
         misquoted.to_string().contains("owner's newest message"),
         "{misquoted}"

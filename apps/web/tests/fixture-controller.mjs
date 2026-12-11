@@ -60,7 +60,50 @@ function answerFolders(fixture, url, method, body) {
   held.folders.push(made);
   return { folder: { path: made.path, shown: made.shown } };
 }
+const program = (id, name, version, changes = {}) => ({ id, name, found: true, version, detail: null, is_current: null, ...changes });
+
+export function createSetup() {
+  return {
+    dependencies: [
+      program("git", "Git", "2.43.0"),
+      program("node", "Node.js", "22.3.0"),
+      program("npm", "npm", "10.8.1"),
+      program("uv", "uv", "0.5.1"),
+      program("bubblewrap", "Bubblewrap", null, { found: false, detail: "bwrap was not found" }),
+      program("xvfb", "Xvfb", "21.1.11"),
+      program("pasta", "pasta", null, { found: false, detail: "pasta was not found" }),
+      program("herdr_core", "Herdr Core", "0.1.23", { detail: "requires 0.1.23", is_current: true }),
+      program("browser", "Browser", null, { found: false, detail: "GOBLINS_CHROMIUM is not set" }),
+      program("keyring", "System keyring", "0.12.0", { detail: "found its client program secret-tool; the keyring itself was not opened" }),
+    ],
+    preparation: [{ id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null }],
+    outcomes: [],
+    gate: null,
+    readGate: null,
+    reads: 0,
+    isRefused: false,
+  };
+}
+
+function answerSetup(fixture, url, method, body) {
+  const setup = fixture.setup;
+  if (url.pathname === "/v2/setup" && method === "GET") {
+    return { dependencies: setup.dependencies, preparation: setup.preparation, ceo: { assigned: false, project_id: null, chat_id: null }, projects: { registered: fixture.projects.length } };
+  }
+  assert.equal(url.pathname, "/v2/setup/prepare");
+  assert.equal(method, "POST");
+  assert.deepEqual(body, { step: "install" }, "a press names the install step and nothing else");
+  const step = setup.preparation.find((offered) => offered.id === "install");
+  assert.ok(step, "only an install the engine offers is pressed");
+  const prepared = setup.outcomes.shift() ?? { outcome: "installed" };
+  if (prepared.outcome === "installed") {
+    for (const dependency of setup.dependencies) if (step.prepares.includes(dependency.id)) Object.assign(dependency, { found: true, version: "9.9.9", detail: null });
+    setup.preparation = setup.preparation.filter((offered) => offered !== step);
+  }
+  return { prepared };
+}
 const UNSERVED_ROUTES = [
+  /^\/v2\/setup(\/|$)/,
   /^\/v2\/updates(\/|$)/,
   /^\/v2\/agents(\/|$)/,
   /^\/v2\/accounts$/,
@@ -523,6 +566,7 @@ export function isUnservedRoute(address) {
 
 export function createFixtureController() {
   const requests = [],
+    reads = [],
     frames = [];
   const projects = [
     { id: "atlas", name: "Atlas", cwd: "/projects/atlas", created_at_ms: 0 },
@@ -779,6 +823,7 @@ export function createFixtureController() {
   const observedSessions = new Set();
   const fixture = {
     requests,
+    reads,
     frames,
     sockets: [],
     isOffline: false,
@@ -821,6 +866,7 @@ export function createFixtureController() {
     playbooks: [],
     updates: null,
     agents: null,
+    setup: null,
     folders: createFolders(),
     gates,
     questChecks: new Map(),
@@ -1043,6 +1089,7 @@ export function createFixtureController() {
         const isAttachmentUpload = method === "POST" && /^\/v2\/chats\/[^/]+\/attachments\/[^/]+$/.test(url.pathname);
         const body = (method === "POST" && !isSpeechUpload && !isAttachmentUpload) || method === "PUT" ? request.postDataJSON() : undefined;
         if (body) requests.push({ path: url.pathname, body });
+        if (method === "GET") reads.push({ path: url.pathname, at: Date.now() });
         let value;
         const parts = url.pathname.split("/");
         if (parts[2] === "projects" && parts[4] === "quick-connect") {
@@ -1293,9 +1340,25 @@ export function createFixtureController() {
         } else if (url.pathname === "/v2/catalog" && method === "GET")
           value = catalog;
         else if (url.pathname === "/v2/doctor") value = {
+          version: "0.1.0",
+          platform: "linux",
+          architecture: "x86_64",
+          runtime: { name: "herdr-core", required_version: "0.1.23", protocol_generation: 1 },
+          resources: {
+            snapshot: { measured_at_ms: 0, total_memory_bytes: 16_000_000_000, available_memory_bytes: 9_600_000_000, logical_cpus: 8, cpu_usage_percent: null, disk_path: "/state", disk_mount: null, disk_available_bytes: 120_000_000_000, measurement_scope: "host", notes: [] },
+            policy: { host_memory_reserve_bytes: 1_073_741_824, host_memory_reserve_percent: 25, memory_budget_bytes: null, cpu_slot_budget: null, max_concurrent_jobs: 4, disk_floor_bytes: 1_073_741_824, max_snapshot_age_ms: 5_000 },
+            budget: { host_memory_reserve_bytes: 4_000_000_000, memory_budget_bytes: null, memory_reserved_bytes: 0, memory_available_for_jobs_bytes: 5_600_000_000, cpu_slot_budget: 7, cpu_slots_reserved: 0, active_jobs: 0, max_concurrent_jobs: 4, disk_reserved_bytes: 0, disk_available_for_jobs_bytes: 118_926_258_176 },
+            enforcement: { available: false, backend: null, reason: "systemd-run is not on this computer", systemd_run: null, systemctl: null },
+            active_jobs: 0,
+            queued_jobs: 0,
+          },
+          dictation: { configuration_ready: false, engine: "sherpa-onnx-offline", message: "not configured" },
+          features: { acp_driver: true, remote_execution_nodes: false },
           catalog_revision: catalog.revision,
           harnesses: [{
             project_id: "atlas",
+            routing: { catalog_revision: catalog.revision, project_dir: "/projects/atlas", selected_profile_id: "claude-code", candidates: [] },
+            error: null,
             acp_catalog_revision: catalog.revision,
             acp_qualification: "configuration_only",
             acp_profiles: [{
@@ -1795,6 +1858,16 @@ export function createFixtureController() {
           assert.match(body.operation_id, /^[0-9a-f-]{36}$/);
           update.state = "applying";
           value = { update };
+        } else if (parts[2] === "setup" && fixture.setup) {
+          if (method === "GET") fixture.setup.reads += 1;
+          if (fixture.setup.isRefused) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 403, json: { error: "this is the desktop's alone; a phone cannot reach it" } });
+            return;
+          }
+          if (method === "POST" && fixture.setup.gate) await fixture.setup.gate;
+          if (method === "GET" && fixture.setup.readGate) await fixture.setup.readGate;
+          value = answerSetup(fixture, url, method, body);
         } else if (url.pathname === "/v2/agents" && method === "GET" && fixture.agents) value = fixture.agents;
         else if (parts[2] === "agents" && parts.length === 4 && method === "GET" && fixture.agents) {
           const agent = fixture.agents.agents.find((candidate) => candidate.id === parts[3]);

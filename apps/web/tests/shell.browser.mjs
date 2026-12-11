@@ -7,7 +7,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { CEO_STEP, fixtureFor, WORKSHOP_OPENED_AT } from "./feature-driver.mjs";
-import { createFixtureController, isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
+import { createFixtureController, createSetup, isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 import { contrastOverWall, failing } from "./wall-contrast.mjs";
 
@@ -18,6 +18,7 @@ const NIGHT_CANVAS = "rgb(16, 11, 54)";
 const FOUND_AT = WORKSHOP_OPENED_AT + 6 * 60_000;
 const LIGHT_CANVAS = "rgb(255, 248, 234)";
 const GOLD = "rgb(255, 194, 51)";
+const TOUCH_MESSAGE = "Tidy the login page on atlas.";
 
 const fixture = createFixtureController();
 const { requests, chats, tasks, question } = fixture;
@@ -31,8 +32,8 @@ fixture.isScriptingTurns = true;
 const errors = [];
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GOBLINS_TEST_CHROMIUM });
 // The fixture origin has no server behind it, so the offline worker cannot be fetched; tests/offline.browser.mjs covers it.
-const openPage = async (controller) => {
-  const opened = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block" });
+const openPage = async (controller, options = {}) => {
+  const opened = await browser.newPage({ viewport: DESKTOP, serviceWorkers: "block", ...options });
   opened.on("pageerror", (error) => errors.push(error.message));
   opened.on("console", (message) => {
     if (message.type() !== "error") return;
@@ -346,6 +347,105 @@ try {
   assert.deepEqual(barePosts("/project-folders/start").map((request) => request.body), [{ folder: "/mnt/c/Users/dana/Projects", name: "shop" }]);
   assert.deepEqual(barePosts("/projects").map((request) => request.body.cwd), ["/mnt/c/Users/dana/Projects/shop"]);
   await barePage.close();
+
+  const machine = createFixtureController();
+  machine.permissions = [];
+  machine.question.answer = { kind: "skip" };
+  machine.projects.length = 0;
+  machine.agents = { agents: [], available: [] };
+  machine.setup = createSetup();
+  const REFUSED = "the administrator password was not given, so nothing was installed";
+  machine.setup.outcomes.push({ outcome: "refused", reason: REFUSED });
+  const machinePage = await openPage(machine);
+  const machinePresses = () => machine.requests.filter((request) => request.path === "/v2/setup/prepare");
+  const machineCard = machinePage.locator('[data-feature="first-run-machine"]');
+  await machinePage.goto(origin);
+  await machineCard.getByText("This computer", { exact: true }).waitFor();
+  await expect(machineCard.getByRole("img", { name: "7 of 9 ready", exact: true }), "an optional program no step prepares is not counted").toBeVisible();
+  await expect(machineCard.getByText(/^(Bubblewrap|pasta|Browser)$/)).toHaveText(["Bubblewrap", "pasta", "Browser"]);
+  await expect(machineCard.getByText("optional", { exact: true })).toBeVisible();
+  await expect(machineCard.getByText("Git", { exact: true }), "a program that is ready is a lit block, not a row").toHaveCount(0);
+  const install = machineCard.getByRole("button", { name: "Install", exact: true });
+  await expect(install).toHaveAttribute("data-keycap", "");
+  await expect(machineCard.getByRole("button", { name: "Continue", exact: true })).not.toHaveAttribute("data-keycap", "");
+  assert.equal(machinePresses().length, 0, "looking installs nothing");
+  await machinePage.mouse.move(0, 0);
+  await review("first-run-machine", machinePage);
+  await install.click();
+  await machineCard.getByText(`Not installed: ${REFUSED}`, { exact: true }).waitFor();
+  await expect(install, "a refused password can be given again").toBeEnabled();
+  let release;
+  machine.setup.gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  await install.click();
+  await expect(machineCard.getByRole("status")).toHaveText("Installing");
+  await expect(machineCard.getByText(`Not installed: ${REFUSED}`, { exact: true })).toHaveCount(0);
+  await expect(install, "an install in flight is not sent twice").toBeDisabled();
+  await machinePage.mouse.move(0, 0);
+  await review("first-run-machine-installing", machinePage);
+  let releaseRead;
+  machine.setup.readGate = new Promise((resolve) => {
+    releaseRead = resolve;
+  });
+  const machineReads = () => machine.setup.reads;
+  const readsBefore = machineReads();
+  release();
+  await expect.poll(machineReads, { message: "an install that ends reads the setup again" }).toBeGreaterThan(readsBefore);
+  await expect(machineCard.getByRole("status")).toHaveText("Installing");
+  await expect(install, "until the fresh setup shows, the old Install cannot be pressed again").toBeDisabled();
+  assert.equal(machinePresses().length, 2, "no press goes out while the setup is read again");
+  machine.setup.readGate = null;
+  releaseRead();
+  await expect(install).toHaveCount(0);
+  await expect(machineCard.getByRole("img", { name: "9 of 9 ready", exact: true })).toBeVisible();
+  await expect(machineCard.getByText(/^(Bubblewrap|pasta)$/)).toHaveCount(0);
+  await expect(machineCard.getByRole("status"), "the status line stays, empty, once the install ends").toHaveText("");
+  assert.equal(machinePresses().length, 2, "each press sends the install once");
+  const goOn = machineCard.getByRole("button", { name: "Continue", exact: true });
+  await expect(goOn, "with nothing planned, going on is the next step").toHaveAttribute("data-keycap", "");
+  await expect(goOn, "an install that ends hands focus to going on").toBeFocused();
+  await goOn.click();
+  await machinePage.getByText("First, your agents", { exact: true }).waitFor();
+
+  const herdr = machine.setup.dependencies.find((dependency) => dependency.id === "herdr_core");
+  Object.assign(herdr, { version: "0.1.20", is_current: false, detail: "requires 0.1.23; it answered, but got version 0.1.20" });
+  machine.setup.preparation = [{ id: "herdr_core", title: "Update Herdr Core", prepares: ["herdr_core"], needs_administrator: false, by_hand: "Code Goblins carries the Herdr Core it needs: update Code Goblins, then open it again" }];
+  await machinePage.reload();
+  await machineCard.getByText("Update Herdr Core", { exact: true }).waitFor();
+  await expect(machineCard.getByText("out of date, 0.1.20", { exact: true })).toBeVisible();
+  await expect(machineCard.getByText(/update Code Goblins/)).toBeVisible();
+  await expect(machineCard.getByRole("button", { name: "Install", exact: true }), "nothing here installs Herdr Core").toHaveCount(0);
+  await machinePage.mouse.move(0, 0);
+  await review("first-run-machine-herdr", machinePage);
+  await machineCard.getByRole("button", { name: "Continue", exact: true }).click();
+  await machinePage.getByText("First, your agents", { exact: true }).waitFor();
+  assert.equal(machinePresses().length, 2, "an out-of-date Herdr Core is never pressed for");
+
+  machine.setup.isRefused = true;
+  const refusedReads = machine.setup.reads;
+  await machinePage.reload();
+  await expect.poll(() => machine.setup.reads, { message: "a phone asks for setup and is refused" }).toBeGreaterThan(refusedReads);
+  await machinePage.getByText("First, your agents", { exact: true }).waitFor();
+  await expect(machineCard, "a phone, refused setup, goes straight to the agents").toHaveCount(0);
+
+  machine.setup = createSetup();
+  let releaseSlowRead;
+  machine.setup.readGate = new Promise((resolve) => {
+    releaseSlowRead = resolve;
+  });
+  await machinePage.reload();
+  await machinePage.getByText("First, your agents", { exact: true }).waitFor();
+  await expect(machineCard, "while the setup is read, the agents card shows").toHaveCount(0);
+  machine.setup.readGate = null;
+  releaseSlowRead();
+  await machineCard.getByText("This computer", { exact: true }).waitFor();
+
+  machine.setup = null;
+  await machinePage.reload();
+  await machinePage.getByText("First, your agents", { exact: true }).waitFor();
+  await expect(machineCard, "an engine that does not report setup goes straight to the agents").toHaveCount(0);
+  await machinePage.close();
 
   // First open with no CEO and no chat: an honest Home, nothing invented.
   await page.goto(origin);
@@ -970,10 +1070,13 @@ try {
   await page.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
-  const wallFixture = fixtureFor("crew");
-  addCheckoutReview(wallFixture);
-  addLongCeoConversation(wallFixture);
-  const wallPage = await openPage(wallFixture);
+  const wallWork = () => {
+    const made = fixtureFor("crew");
+    addCheckoutReview(made);
+    addLongCeoConversation(made);
+    return made;
+  };
+  const wallPage = await openPage(wallWork());
   const fetchedArt = [];
   wallPage.on("response", (response) => {
     const name = /\/assets\/(workshop-[a-z]+)-[\w-]+\.webp$/.exec(response.url())?.[1];
@@ -989,10 +1092,10 @@ try {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       return { scene: node.dataset.scene, size: `${picture.naturalWidth}x${picture.naturalHeight}` };
     });
-  const expectReadable = async (label, scope) => {
-    await wallPage.mouse.move(0, 0);
-    await settle(wallPage);
-    assert.deepEqual(failing(await contrastOverWall(wallPage, scope)), [], `${label}: every line of text keeps 4.5 to 1, and every mark 3 to 1, against what is behind it`);
+  const expectReadable = async (label, scope, on = wallPage) => {
+    await on.mouse.move(0, 0);
+    await settle(on);
+    assert.deepEqual(failing(await contrastOverWall(on, scope)), [], `${label}: every line of text keeps 4.5 to 1, and every mark 3 to 1, against what is behind it`);
   };
   await wallPage.goto(origin);
   await wallPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
@@ -1021,9 +1124,81 @@ try {
   assert.deepEqual(fetchedArt, ["workshop-regular 200", "workshop-working 200"], "open work fetches the working scene once, and never the Away scene");
   await wallPage.close();
 
+  const lightPage = await openPage(wallWork());
+  const lightCrew = lightPage.getByRole("complementary", { name: "Crew" });
+  await lightPage.goto(origin);
+  await lightPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+  await setTheme("light", lightPage);
+  await expect.poll(() => lightPage.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), { message: "the light walk is measured in the light theme" }).toBe(LIGHT_CANVAS);
+  await expectReadable("Home in light", "main", lightPage);
+  await lightPage.setViewportSize(PHONE);
+  await expect(lightCrew).toHaveCount(0);
+  await expectReadable("Home on a phone in light", ".ui", lightPage);
+  await lightPage.setViewportSize(DESKTOP);
+  await lightCrew.getByRole("button", { name: /^CEO/ }).click();
+  await lightPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
+  await expectReadable("the CEO's conversation down to the composer in light", "main", lightPage);
+  await lightCrew.getByRole("button", { name: /^Login tests/ }).click();
+  await lightCrew.getByRole("button", { name: /^Checkout review/ }).click();
+  await lightPage.getByRole("region", { name: "Checkout review", exact: true }).getByText(CHECKOUT_LINE, { exact: true }).waitFor();
+  await lightPage.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
+  await expectReadable("the CEO's column and two goblin tiles in light", "main", lightPage);
+  await lightPage.setViewportSize(PHONE);
+  await expect(lightCrew).toHaveCount(0);
+  await expectReadable("a goblin's stream and plan on a phone in light", ".ui", lightPage);
+  await lightPage.close();
+
+  const touchFixture = fixtureFor("crew");
+  const touchPage = await openPage(touchFixture, { viewport: PHONE, hasTouch: true });
+  const touchBar = touchPage.getByRole("banner");
+  const touchHome = touchPage.getByRole("heading", { name: "What are we building?", exact: true });
+  const touchField = touchPage.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
+  await touchPage.goto(origin);
+  await touchHome.waitFor();
+  await expect(touchPage.getByRole("complementary", { name: "Crew" })).toHaveCount(0);
+  const smallTouchTargets = await touchPage.evaluate(() =>
+    [...document.querySelectorAll(".ui button")]
+      .map((button) => button.getBoundingClientRect())
+      .filter((box) => box.width > 0 && (box.width < 44 || box.height < 44))
+      .map((box) => `${Math.round(box.width)}x${Math.round(box.height)}`),
+  );
+  assert.deepEqual(smallTouchTargets, [], "every touch target on a phone's Home is 44px");
+
+  await touchBar.getByRole("button", { name: "New tile", exact: true }).tap();
+  const touchLauncher = touchPage.locator('[data-feature="launcher"]');
+  await touchLauncher.getByRole("button", { name: "Goblin", exact: true }).tap();
+  await expect(touchLauncher).toHaveCount(0);
+  const touchSquare = touchPage.locator('[data-feature="crew"] [data-square="0"]');
+  await expect(touchSquare).toHaveAccessibleName(/^Login tests, Pip/);
+  await touchSquare.tap();
+  await expect(touchBar).toContainText("Login tests");
+  await expect(touchPage.getByRole("textbox", { name: "Message Pip", exact: true })).toBeVisible();
+  await touchBar.getByRole("button", { name: "Back", exact: true }).tap();
+  await touchHome.waitFor();
+
+  await touchPage.locator('[data-feature="crew-faces"]').getByRole("button", { name: /^Login tests, Pip/ }).tap();
+  await expect(touchBar).toContainText("Login tests");
+  await expect(touchPage.getByRole("textbox", { name: "Message Pip", exact: true })).toBeVisible();
+  await touchBar.getByRole("button", { name: "Back", exact: true }).tap();
+  await touchHome.waitFor();
+
+  await touchBar.getByRole("button", { name: /^Command Center/ }).tap();
+  await expect(touchBar).toContainText("Command Center");
+  await touchBar.getByRole("button", { name: "Back", exact: true }).tap();
+  await touchHome.waitFor();
+
+  await touchField.tap();
+  await expect(touchField).toBeFocused();
+  await touchField.fill(TOUCH_MESSAGE);
+  await touchPage.getByRole("button", { name: "Send", exact: true }).tap();
+  await expect
+    .poll(() => touchFixture.requests.filter((request) => request.path.endsWith("/chats/ceo-chat/queue")).map((request) => request.body.text), { message: "one tap on Send sends the message once" })
+    .toEqual([TOUCH_MESSAGE]);
+  await touchPage.close();
+
   assert.deepEqual(errors, []);
   console.log(
-    "Shell browser check passed against the fixture controller: first open, mode switch, a streaming CEO turn, a goblin tile, tile split, maximize, resize and close, Command Center question and permission cards, stop, both themes and phone width 390.",
+    "Shell browser check passed against the fixture controller: first open, mode switch, a streaming CEO turn, a goblin tile, tile split, maximize, resize and close, Command Center question and permission cards, stop, both themes and phone width 390, text and marks readable over the rendered wall in night and light, and a touch screen that opens the launcher, the Crew tile, a goblin and the Command Center and sends from the composer by tapping.",
   );
 } catch (error) {
   if (output) {

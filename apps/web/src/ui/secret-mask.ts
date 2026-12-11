@@ -1,19 +1,13 @@
 import type { ProviderKey } from "../settings-api";
-import { joinWords } from "./figure-format.ts";
-
-const SUFFIX_LENGTH = 4;
+import { formatDay, joinWords } from "./figure-format.ts";
 
 /** The same for every secret, so its length says nothing about the value. */
 export const SECRET_MASK = "********";
 
-/** A key's mask: the fixed mask, then at most the last four characters reported. Never the whole key. */
-export function maskKey(suffix: string | undefined): string {
-  return `${SECRET_MASK}${(suffix ?? "").slice(-SUFFIX_LENGTH)}`;
-}
-
-/** The one secondary line of a key row: the key's name and mask, then what it is used for. */
-export function keyDetail(key: ProviderKey): string {
-  const parts = [key.is_set ? `${key.name ?? "key"} ${maskKey(key.suffix)}` : "no key"];
+/** The one secondary line of a key row: the key's name, the fixed mask and when it last changed, then what it is used for. Never any part of the key. */
+export function keyDetail(key: ProviderKey, timeZone?: string): string {
+  const parts = [key.is_set ? `${key.name ?? "key"} ${SECRET_MASK}` : "no key"];
+  if (key.is_set && key.updated_at_ms !== undefined) parts.push(`changed ${formatDay(key.updated_at_ms, timeZone)}`);
   if (key.used_for.length > 0) parts.push(joinWords(key.used_for));
   return parts.join(", ");
 }

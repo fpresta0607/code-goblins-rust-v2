@@ -280,6 +280,7 @@ impl StageFixture {
             implementer: None,
             repairer: None,
             adversary: None,
+            adversary_unresolved: None,
             skills: Vec::new(),
             routing: Default::default(),
             gate: RunGate {

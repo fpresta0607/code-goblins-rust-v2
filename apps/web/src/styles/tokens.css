@@ -177,7 +177,7 @@
   --color-removed: color-mix(in srgb, var(--coral-400) 20%, transparent);
   --color-compacting: var(--lavender-600);
   --color-sprite-skin: var(--jade-500);
-  --gradient-brand: linear-gradient(105deg, var(--jade-500) 0%, var(--sky-500) 52%, var(--lavender-500) 100%);
+  --gradient-brand: linear-gradient(105deg, var(--jade-700) 0%, var(--sky-600) 52%, var(--lavender-600) 100%);
   --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
   --composer-hero-glow: none;
   --composer-away-glow: none;

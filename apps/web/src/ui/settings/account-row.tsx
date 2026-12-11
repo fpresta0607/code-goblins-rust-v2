@@ -16,12 +16,11 @@ type AccountRowProps = {
   isBusy?: boolean;
   onSignIn: () => void;
   onSetDefaults?: (defaults: AgentDefaults) => void;
-  onRefreshPrices?: () => void;
   onRetryModels: () => void;
 };
 
 /** One account: who it is, how it is charged and its use against its limit. A signed-in account opens to its models. */
-export function AccountRow({ account, models, isOpen, now, isBusy = false, onToggle, onSignIn, onSetDefaults, onRefreshPrices, onRetryModels }: AccountRowProps) {
+export function AccountRow({ account, models, isOpen, now, isBusy = false, onToggle, onSignIn, onSetDefaults, onRetryModels }: AccountRowProps) {
   const name = accountName(account);
   const detail = accountDetail(account, now);
   if (account.state === "signed_out") {
@@ -46,7 +45,7 @@ export function AccountRow({ account, models, isOpen, now, isBusy = false, onTog
           </span>
         )}
       </AccountLine>
-      {isOpen && <AccountModels state={models} isBusy={isBusy} onSetDefaults={onSetDefaults} onRefreshPrices={onRefreshPrices} onRetry={onRetryModels} />}
+      {isOpen && <AccountModels state={models} isBusy={isBusy} onSetDefaults={onSetDefaults} onRetry={onRetryModels} />}
     </>
   );
 }

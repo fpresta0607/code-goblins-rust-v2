@@ -38,6 +38,19 @@ pub struct WorkspaceFingerprint {
     pub bytes: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceEntry {
+    File { path: Vec<u8>, executable: bool },
+    Symlink { path: Vec<u8>, target: Vec<u8> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceListing {
+    pub root: PathBuf,
+    pub fingerprint: WorkspaceFingerprint,
+    pub entries: Vec<WorkspaceEntry>,
+}
+
 /// Call from a blocking worker; Git and disk reads are synchronous.
 pub fn inspect(repo: &Repo) -> Result<WorkspaceInfo> {
     ensure!(
@@ -88,6 +101,10 @@ pub fn inspect(repo: &Repo) -> Result<WorkspaceInfo> {
 /// Refuse gitlinks and conflicts instead of silently returning an incomplete
 /// receipt. Ignored files and external tool inputs belong in GateIdentity.
 pub fn fingerprint(repo: &Repo) -> Result<WorkspaceFingerprint> {
+    Ok(listing(repo)?.fingerprint)
+}
+
+pub fn listing(repo: &Repo) -> Result<WorkspaceListing> {
     let root = repo.at(&inspect(repo)?.root);
     let first = scan(&root)?;
     let second = scan(&root)?;
@@ -95,12 +112,18 @@ pub fn fingerprint(repo: &Repo) -> Result<WorkspaceFingerprint> {
         first == second,
         "workspace changed while fingerprinting; pause writers and retry"
     );
-    Ok(second)
+    let (fingerprint, entries) = second;
+    Ok(WorkspaceListing {
+        root: root.work_tree,
+        fingerprint,
+        entries,
+    })
 }
 
-fn scan(repo: &Repo) -> Result<WorkspaceFingerprint> {
+fn scan(repo: &Repo) -> Result<(WorkspaceFingerprint, Vec<WorkspaceEntry>)> {
     let paths = candidate_paths(repo)?;
     let root = repo.path();
+    let mut entries = Vec::with_capacity(paths.len());
     let mut digest = Sha256::new();
     framed(&mut digest, b"goblins-workspace-v1");
     let mut bytes = 0_u64;
@@ -131,6 +154,10 @@ fn scan(repo: &Repo) -> Result<WorkspaceFingerprint> {
                     && same_metadata(&metadata, &fs::symlink_metadata(&full)?),
                 "symlink changed while fingerprinting"
             );
+            entries.push(WorkspaceEntry::Symlink {
+                path: name.clone(),
+                target: target_bytes,
+            });
         } else if metadata.is_file() {
             framed(&mut digest, b"file");
             framed(&mut digest, &mode(&metadata).to_le_bytes());
@@ -178,6 +205,10 @@ fn scan(repo: &Repo) -> Result<WorkspaceFingerprint> {
             );
             framed(&mut digest, &file_bytes.to_le_bytes());
             framed(&mut digest, &content.finalize());
+            entries.push(WorkspaceEntry::File {
+                path: name.clone(),
+                executable: mode(&metadata) & 0o100 != 0,
+            });
         } else if metadata.is_dir() {
             // A tracked regular file may have been replaced by a directory.
             // Nonignored new descendants are independent candidate paths.
@@ -192,12 +223,15 @@ fn scan(repo: &Repo) -> Result<WorkspaceFingerprint> {
         paths == candidate_paths(repo)?,
         "workspace path set changed while fingerprinting"
     );
-    Ok(WorkspaceFingerprint {
-        algorithm: "sha256:goblins-workspace-v1".into(),
-        digest: hex::encode(digest.finalize()),
-        paths: paths.len(),
-        bytes,
-    })
+    Ok((
+        WorkspaceFingerprint {
+            algorithm: "sha256:goblins-workspace-v1".into(),
+            digest: hex::encode(digest.finalize()),
+            paths: paths.len(),
+            bytes,
+        },
+        entries,
+    ))
 }
 
 fn candidate_paths(repo: &Repo) -> Result<BTreeSet<Vec<u8>>> {
@@ -325,7 +359,7 @@ pub(crate) fn raw_path(bytes: &[u8]) -> Result<PathBuf> {
     }
 }
 
-fn path_bytes(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn path_bytes(path: &Path) -> Result<Vec<u8>> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

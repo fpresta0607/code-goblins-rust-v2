@@ -43,6 +43,7 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
   const connectors = useLoadable(client.connectors, "connectors");
   const playbooks = useLoadable(client.playbooks, "playbooks");
   const storage = useLoadable(client.storage, "storage");
+  const diagnostics = useLoadable(client.doctor, "diagnostics");
 
   const shared = sharedEnvironment.state;
   const environment: Loadable<EnvironmentView> =
@@ -69,6 +70,7 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
     connectors: connectors.reload,
     playbooks: playbooks.reload,
     storage: storage.reload,
+    diagnostics: diagnostics.reload,
   };
 
   const press = (section: SettingsSection, key: string, send: (operationId: string) => Promise<void>) => {
@@ -108,11 +110,6 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
     onSetAgentDefaults: (agentId, defaults) =>
       press("agents", `defaults:${agentId}:${defaults.model ?? ""}:${defaults.effort ?? ""}`, async () => {
         await client.setAgentDefaults(agentId, defaults);
-        models.reload();
-      }),
-    onRefreshPrices: () =>
-      press("agents", "refresh-prices", async () => {
-        await client.refreshPrices();
         models.reload();
       }),
     onChooseCeo: (choiceId) =>
@@ -157,6 +154,7 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
     connectors: connectors.state,
     playbooks: playbooks.state,
     storage: storage.state,
+    diagnostics: diagnostics.state,
   };
 
   const failures: SettingsFailures = operation.failure ? { [operation.failure.scope]: operation.failure.message } : {};

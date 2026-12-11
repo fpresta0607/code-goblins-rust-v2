@@ -37,7 +37,6 @@ export function SettingsFixture({ data, initialSection = null, failures = {}, op
           ? { status: "ready", data: { ...current.data, defaults: { ...(picked.model ? { model: picked.model } : {}), ...(picked.effort ? { effort: picked.effort } : {}) } } }
           : current,
       ),
-    onRefreshPrices: noop,
     onChooseCeo: noop,
     onSaveKey: saved,
     onRemoveKey: noop,

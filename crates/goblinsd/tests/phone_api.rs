@@ -23,8 +23,10 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
+    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -125,6 +127,22 @@ for line in sys.stdin.buffer:
     answer(json.loads(line))
 "#;
 
+fn write_executable(path: &Path, contents: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 500 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
 fn peer_executable() -> PathBuf {
     static PEER_DIRECTORY: OnceLock<TempDir> = OnceLock::new();
     let directory = PEER_DIRECTORY.get_or_init(|| {
@@ -133,8 +151,7 @@ fn peer_executable() -> PathBuf {
             .tempdir()
             .unwrap();
         let executable = directory.path().join("hc-fixture");
-        fs::write(&executable, PEER).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        write_executable(&executable, PEER);
         directory
     });
     directory.path().join("hc-fixture")
@@ -1003,6 +1020,7 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         ("POST", "/v2/agents/{id}/sign-in"),
         ("GET", "/v2/agents/{id}/sign-in-link"),
         ("GET", "/v2/setup"),
+        ("POST", "/v2/setup/prepare"),
         ("POST", "/v2/portfolio/ceo/setup"),
         ("POST", "/v2/launch-code"),
         ("POST", "/v2/launch"),
@@ -1968,16 +1986,14 @@ impl Fixture {
         fs::write(root.path().join("runtime.json"), br#"{"terminals":[]}"#).unwrap();
         let npm = root.path().join("npm");
         let agent = json!(FAKE_AGENT.replace("\r\n", "\n"));
-        fs::write(
+        write_executable(
             &npm,
-            FAKE_NPM.replace("\r\n", "\n").replacen(
+            &FAKE_NPM.replace("\r\n", "\n").replacen(
                 "#!/usr/bin/python3\n",
                 &format!("#!/usr/bin/python3\nCHANNEL = None\nAGENT = {agent}\n"),
                 1,
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&npm, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let registry = root.path().join("registry.json");
         let listed = json!({"version": "1.0.0", "agents": [{
             "id": "fixture-agent", "name": "Fixture Agent", "version": "1.0.0",

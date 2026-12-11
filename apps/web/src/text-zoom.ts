@@ -18,9 +18,19 @@ export function readTextZoom(storage: Pick<Storage, "getItem">): TextZoom {
   return isTextZoom(step) ? step : 0;
 }
 
-function stepped(current: TextZoom, by: 1 | -1): TextZoom {
+const TEXT_ZOOM_NAMES: Readonly<Record<TextZoom, string>> = { "-1": "Small", 0: "Normal", 1: "Large", 2: "Largest" };
+
+export function textZoomName(zoom: TextZoom): string {
+  return TEXT_ZOOM_NAMES[zoom];
+}
+
+export function nearTextZoom(current: TextZoom, by: 1 | -1): TextZoom | null {
   const next = current + by;
-  return isTextZoom(next) ? next : current;
+  return isTextZoom(next) ? next : null;
+}
+
+function stepped(current: TextZoom, by: 1 | -1): TextZoom {
+  return nearTextZoom(current, by) ?? current;
 }
 
 export function nextTextZoom(event: ZoomKey, current: TextZoom): TextZoom | null {
@@ -36,8 +46,16 @@ export function applyTextZoom(zoom: TextZoom, root: ZoomRoot): void {
   else root.setAttribute("data-text-zoom", String(zoom));
 }
 
+const zoomListeners = new Set<() => void>();
+
+export function subscribeTextZoom(listener: () => void): () => void {
+  zoomListeners.add(listener);
+  return () => void zoomListeners.delete(listener);
+}
+
 export function persistTextZoom(zoom: TextZoom, storage: Pick<Storage, "setItem">): void {
   storage.setItem(TEXT_ZOOM_STORAGE_KEY, String(zoom));
+  for (const listener of zoomListeners) listener();
 }
 
 export function stepTextZoom(event: ZoomKeyPress, storage: ZoomStorage, root: ZoomRoot): void {

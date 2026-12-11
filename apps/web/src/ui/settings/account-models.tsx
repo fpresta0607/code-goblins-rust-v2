@@ -8,13 +8,11 @@ import { Loaded } from "../loaded";
 import { SettingRow } from "../setting-row";
 import { settingRow } from "../settings-sections";
 import { StateLine } from "../state-line";
-import { TextButton } from "../text-button";
 
 type AccountModelsProps = {
   state: Loadable<AgentModels>;
   isBusy?: boolean;
   onSetDefaults?: (defaults: AgentDefaults) => void;
-  onRefreshPrices?: () => void;
   onRetry: () => void;
 };
 
@@ -26,7 +24,7 @@ function priceFacts(models: AgentModels): CardFact[] {
 }
 
 /** An account's models with context and price, the model and effort a new goblin starts on, and the price list's date. */
-export function AccountModels({ state, isBusy = false, onSetDefaults, onRefreshPrices, onRetry }: AccountModelsProps) {
+export function AccountModels({ state, isBusy = false, onSetDefaults, onRetry }: AccountModelsProps) {
   return (
     <div className="flex gap-3 pb-2">
       <span className="mx-1 w-icon-lg flex-none" />
@@ -81,13 +79,6 @@ export function AccountModels({ state, isBusy = false, onSetDefaults, onRefreshP
                   </>
                 )}
                 <FactList facts={priceFacts(models)} />
-                {onRefreshPrices && (
-                  <span>
-                    <TextButton disabled={isBusy} onClick={onRefreshPrices}>
-                      Refresh prices
-                    </TextButton>
-                  </span>
-                )}
               </>
             );
           }}

@@ -1,4 +1,4 @@
-use super::{AgentError, AgentService, AgentStatus, InstallRecord, Result, accounts::Billing};
+use super::{AgentError, AgentService, AgentStatus, InstallRecord, Result};
 use crate::{delivery_policy::Effort, state::StateError, state::StateStore};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -11,34 +11,7 @@ pub struct AgentDefaults {
     pub effort: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct PricedChoice {
-    pub id: String,
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_tokens: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub input_price: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_price: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AccountModels {
-    pub agent_id: String,
-    pub account_id: String,
-    pub billing: Billing,
-    pub models: Vec<PricedChoice>,
-    pub modes: Vec<super::ReportedChoice>,
-    pub efforts: Vec<super::ReportedChoice>,
-    pub settable_efforts: Vec<String>,
-    pub defaults: AgentDefaults,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub price_list: Option<super::prices::PriceList>,
-    pub reported_at_ms: Option<i64>,
-}
-
-fn effort(id: &str) -> Option<Effort> {
+pub(super) fn startable_effort(id: &str) -> Option<Effort> {
     [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh]
         .into_iter()
         .find(|effort| effort.as_str() == id)
@@ -111,7 +84,7 @@ pub(crate) async fn defaults_for_new_session(
                 defaults
                     .effort
                     .filter(|chosen| offers("thought_level", chosen))
-                    .and_then(|chosen| effort(&chosen)),
+                    .and_then(|chosen| startable_effort(&chosen)),
             ))
         })
         .await
@@ -142,7 +115,7 @@ impl AgentService {
         }
         if let Some(level) = &chosen.effort
             && !(offered.efforts.iter().any(|choice| &choice.id == level)
-                && effort(level).is_some())
+                && startable_effort(level).is_some())
         {
             return Err(AgentError::Invalid(format!(
                 "{agent_id} cannot be started at the effort {level}"
@@ -167,50 +140,5 @@ impl AgentService {
             })
             .await?;
         Ok(chosen)
-    }
-
-    pub async fn account_models(&self, agent_id: &str, account_id: &str) -> Result<AccountModels> {
-        let account = self
-            .accounts()
-            .await?
-            .into_iter()
-            .find(|account| account.agent_id == agent_id && account.id == account_id)
-            .ok_or_else(|| {
-                AgentError::NotFound(format!("{agent_id} has no account {account_id}"))
-            })?;
-        let reported = self.models(agent_id).await?;
-        let catalog = self.price_catalog().await?;
-        let models: Vec<PricedChoice> = reported
-            .models
-            .into_iter()
-            .map(|choice| {
-                let listed = catalog.find(&choice.id, &choice.name, &account.provider);
-                PricedChoice {
-                    context_tokens: listed.map(|model| model.context),
-                    input_price: listed.map(|model| model.input),
-                    output_price: listed.map(|model| model.output),
-                    id: choice.id,
-                    name: choice.name,
-                }
-            })
-            .collect();
-        let is_priced = models.iter().any(|model| model.input_price.is_some());
-        Ok(AccountModels {
-            agent_id: agent_id.to_owned(),
-            account_id: account.id,
-            billing: account.billing,
-            settable_efforts: reported
-                .efforts
-                .iter()
-                .filter(|choice| effort(&choice.id).is_some())
-                .map(|choice| choice.id.clone())
-                .collect(),
-            models,
-            modes: reported.modes,
-            efforts: reported.efforts,
-            defaults: self.defaults(agent_id).await?,
-            price_list: is_priced.then(|| catalog.price_list()),
-            reported_at_ms: reported.reported_at_ms,
-        })
     }
 }

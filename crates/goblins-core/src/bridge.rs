@@ -792,7 +792,12 @@ impl BridgeService {
             "goblins_spend" => {
                 empty(args)?;
                 self.ensure_overseer(scope).await?;
-                Ok(serde_json::to_value(self.agents()?.spend().await?)?)
+                let catalog = self
+                    .decision_model
+                    .get()
+                    .context("the decision model is not attached")?
+                    .catalog();
+                Ok(serde_json::to_value(self.agents()?.spend(catalog).await?)?)
             }
             "goblins_spend_allow" => {
                 self.ensure_overseer(scope).await?;
@@ -1274,7 +1279,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_spend",
-            "Assigned CEO only: read what work would cost before it is proposed. per_use lists each agent signed in by the owner's saved key, which its provider charges for every token: the key's provider, the model a new session starts with, its price per million tokens in and out from the dated price list, and whether the owner already said yes this month. plans_at_limit lists each plan account at its limit with the provider's own words and when it resets. Reading grants no authority.",
+            "Assigned CEO only: read what work would cost before it is proposed. per_use lists each agent signed in by the owner's saved key, which its provider charges for every token: the key's provider, the model a new session starts with, its price per million tokens in and out with the dated price list it comes from, and whether the owner already said yes this month. plans_at_limit lists each plan account at its limit with the provider's own words and when it resets. Reading grants no authority.",
             json!({}),
             vec![],
         ),

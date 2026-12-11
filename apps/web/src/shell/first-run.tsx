@@ -1,10 +1,25 @@
 import { SetupAgentsCard } from "../ui/cards/setup-agents-card";
 import { SetupCeoCard } from "../ui/cards/setup-ceo-card";
+import { SetupMachineCard } from "../ui/cards/setup-machine-card";
 import { SetupProjectsCard } from "../ui/cards/setup-projects-card";
 import { useShell } from "./shell-context";
 
 export function FirstRun() {
   const { firstRun } = useShell();
+  if (firstRun.step === "machine") {
+    return (
+      <SetupMachineCard
+        data-feature="first-run-machine"
+        machine={firstRun.machine}
+        isInstalling={firstRun.isInstalling}
+        isBusy={firstRun.isBusy}
+        failure={firstRun.failureOn("machine")}
+        onInstall={firstRun.install}
+        onRetry={firstRun.reloadMachine}
+        onContinue={() => firstRun.go("agents")}
+      />
+    );
+  }
   if (firstRun.step === "agents") {
     return (
       <SetupAgentsCard

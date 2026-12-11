@@ -356,7 +356,7 @@ impl AgentService {
                     self.probed(record, found).await?;
                     self.switch_when_quiet(agent_id).await?;
                 } else {
-                    self.account_checked(agent_id, account_id, &found.finding)
+                    self.account_checked(agent_id, account_id, &record.version, &found)
                         .await?;
                 }
                 Ok(json!({"outcome": outcome, "method_id": method.id}))
@@ -394,7 +394,7 @@ impl AgentService {
         if account_id == FIRST_ACCOUNT {
             self.probed(record, found).await?;
         } else {
-            self.account_checked(&agent_id, account_id, &found.finding)
+            self.account_checked(&agent_id, account_id, &record.version, &found)
                 .await?;
         }
         let (Some(method), Some(program)) = (method, program) else {
@@ -490,7 +490,7 @@ impl AgentService {
         if account_id == FIRST_ACCOUNT {
             self.probed(record, found).await?;
         } else {
-            self.account_checked(agent_id, account_id, &found.finding)
+            self.account_checked(agent_id, account_id, &record.version, &found)
                 .await?;
         }
         self.record_event(agent_id, &waiting.name, &Event::LoginEnded)

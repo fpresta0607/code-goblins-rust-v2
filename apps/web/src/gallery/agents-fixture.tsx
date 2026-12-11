@@ -35,7 +35,6 @@ export function AgentsFixture({ agents, accounts = [], available = AVAILABLE_AGE
       onSetDefaults={(_agentId, picked) =>
         setModels((current) => ({ ...current, defaults: { ...(picked.model ? { model: picked.model } : {}), ...(picked.effort ? { effort: picked.effort } : {}) } }))
       }
-      onRefreshPrices={noop}
       onApplyUpdate={noop}
       onInstall={noop}
       onToggleMoreAgents={() => setIsOpen((current) => !current)}

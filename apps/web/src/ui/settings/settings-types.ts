@@ -6,6 +6,7 @@ import type {
   CeoChoice,
   CeoRunner,
   Connector,
+  DoctorReport,
   EnvironmentRequest,
   EnvironmentScope,
   PendingUpdate,
@@ -39,6 +40,7 @@ export type SettingsData = {
   connectors: Loadable<readonly Connector[]>;
   playbooks: Loadable<readonly Playbook[]>;
   storage: Loadable<StorageReport>;
+  diagnostics: Loadable<DoctorReport>;
 };
 
 export type SettingsSection = keyof SettingsData;
@@ -58,7 +60,6 @@ export type SettingsActions = {
   onInstallAgent: (agentId: string) => void;
   onToggleMoreAgents: () => void;
   onSetAgentDefaults: (agentId: string, defaults: AgentDefaults) => void;
-  onRefreshPrices: () => void;
   onChooseCeo: (choiceId: string) => void;
   /** Rejects with the reason when the key was not saved. */
   onSaveKey: (provider: string, secret: string) => Promise<void>;
