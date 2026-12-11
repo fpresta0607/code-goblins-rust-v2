@@ -20,9 +20,10 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     net::SocketAddr,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -30,6 +31,22 @@ use tower::ServiceExt;
 
 const PEER: &str = include_str!("../../goblins-core/tests/fixtures/fake_herdr.py");
 const OWNER_TOKEN: &str = "folders-owner-token";
+
+fn write_executable(path: &Path, contents: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
 
 struct Fixture {
     root: TempDir,
@@ -45,8 +62,7 @@ impl Fixture {
             fs::create_dir_all(root.path().join(folder)).unwrap();
         }
         fs::write(root.path().join("mnt/c/dev/atlas/notes.txt"), "contents").unwrap();
-        fs::write(tools.join("hc"), PEER.replace("\r\n", "\n")).unwrap();
-        fs::set_permissions(tools.join("hc"), fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&tools.join("hc"), &PEER.replace("\r\n", "\n"));
         let service = SessionService::open(
             &root.path().join("state"),
             &tools.join("hc"),

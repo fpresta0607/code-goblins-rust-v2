@@ -128,6 +128,7 @@ async fn set_limit(State(control): State<Control>, Json(limit): Json<Limit>) -> 
     retention_of(&control)
         .set_limit(limit.regenerable_limit_bytes)
         .await?;
+    control.app.housekeeping.apply_limit().await?;
     report(&control).await
 }
 
@@ -184,6 +185,10 @@ async fn change_retention(
     State(control): State<Control>,
     Json(change): Json<RetentionChange>,
 ) -> Reply {
+    let is_limit_changed = change.regenerable_limit_bytes.is_some();
     let view = retention_of(&control).change(change).await?;
+    if is_limit_changed {
+        control.app.housekeeping.apply_limit().await?;
+    }
     Ok(Json(json!(view)))
 }
