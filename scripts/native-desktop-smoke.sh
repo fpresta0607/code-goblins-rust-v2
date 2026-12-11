@@ -24,12 +24,21 @@ stop_herdr() {
   fi
 }
 stop_first_engine() {
+  if [ -z "$engine" ] && [ -f "$first/connection.json" ]; then
+    engine="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$first/connection.json" 2>/dev/null || true)"
+    if [ -n "$engine" ] && ! grep -qF -- "$first" <<< "$(tr '\0' '\n' < "/proc/$engine/cmdline" 2>/dev/null || true)"; then engine=""; fi
+  fi
   if [ -n "$engine" ]; then
     kill "$engine" 2>/dev/null || true
     for ((i=0;i<30;i++)); do
       if ! kill -0 "$engine" 2>/dev/null; then break; fi
       sleep 1
     done
+    if kill -0 "$engine" 2>/dev/null; then
+      kill -KILL "$engine" 2>/dev/null || true
+      engine=""
+      return 1
+    fi
     engine=""
   fi
   stop_herdr "$first" goblins-v2
@@ -39,7 +48,7 @@ cleanup() {
   if [ -n "$daemon" ]; then kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true; fi
   kill "$wm" 2>/dev/null || true
   wait "$wm" 2>/dev/null || true
-  stop_first_engine
+  stop_first_engine || true
   stop_herdr "$GOBLINS_STATE_DIR" "$session"
 }
 trap cleanup EXIT

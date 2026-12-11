@@ -92,7 +92,7 @@ class PinnedHerdrCoreTests(unittest.TestCase):
                 url = re.search(r"^  HERDR_URL: (\S+)$", text, re.M).group(1)
                 sha = re.search(r"^  HERDR_SHA256: ([0-9a-f]{64})$", text, re.M).group(1)
                 self.assertEqual(url, f"https://releases.herdr.dev/core/{pinned}/herdr-core-linux-x86_64.tar.gz")
-                self.assertIn('sha256sum --check --strict', text)
+                self.assertRegex(text, r'"\$HERDR_SHA256"[^\n|]*\| sha256sum --check --strict')
                 fetched.add((url, sha))
         self.assertEqual(len(fetched), 1)
 

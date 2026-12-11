@@ -153,7 +153,7 @@ What the app offers instead is the agent's own login in a terminal tile, an http
 The release workflow builds a Debian package, `Code-Goblins_2.0.0-2_amd64.deb`, that holds the app, the engine and the web interface.
 That package does not carry Herdr Core and declares no dependency on it, so the first launch stops at "Herdr Core 0.1.23 is not installed" until you install [Herdr Core 0.1.23](https://github.com/herdrdev/herdr-core#install) or set `GOBLINS_HC` to where it is.
 The next package carries Herdr Core 0.1.23 and depends on Git, Bubblewrap, passt and Xvfb, so installing it with `apt` brings those in; no clean install of it has been tried yet.
-The first launch on Linux installs nothing else either, so install Git, Bubblewrap, Node.js and npm yourself: agents run inside Bubblewrap, and most of them install from npm.
+Neither package's first launch installs anything, so install Node.js and npm yourself, and Git and Bubblewrap too for 2.0.0-2: agents run inside Bubblewrap, and most of them install from npm.
 On Linux the engine keeps provider keys in the desktop keyring when one answers, and otherwise in its own owner-only encrypted file.
 
 **macOS.**
@@ -201,7 +201,7 @@ These are in open pull requests.
 - Watching and taking over a goblin's own screen from the app.
 - The Browser tile's own pinned Chromium, with a profile per project and site approval.
 - The phone's screens for its new pairing, with notifications and private access over Tailscale.
-- Herdr Core in the Debian package, and a first launch on Linux and macOS that installs what is missing.
+- A first launch on Linux and macOS that installs what is missing.
 - The in-app updater with rollback, and a tray that keeps the app running after its last window closes.
 - The macOS sandbox, so agents run on a Mac.
 - Forwarding a local sign-in callback from Windows into WSL.

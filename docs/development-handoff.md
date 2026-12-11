@@ -794,7 +794,7 @@ What each open gate still lacks:
 - G09: the storage view, the limit and housekeeping (in flight on `wip/retention`).
 - H01 to H04: the phone's engine side (pull request 47), its web side (queued), push and the Tailscale reader (not started).
 - H05: the Debian package carries the Herdr Core 0.1.23 whose checksum the build verified and depends on git, bubblewrap, passt and xvfb; `scripts/check-linux-package.py` fails a package without them in the release job and in the Linux job of `native-desktop.yml`, whose smoke now starts the installed app with no engine running and requires its own engine on the packaged Herdr Core; that smoke has not run on a runner yet, the release workflow has never run signed, then clean installs.
-- H06: on Linux and macOS setup only reports and installs nothing; `passt` is in no package list.
+- H06: on Linux and macOS setup only reports and installs nothing; the Debian package now depends on `passt` (H05), and no other package list has it.
 - H07: the desktop updater is unwired and has no plugin; `/v2/updates` (in flight); only the adapter of an agent is versioned.
 - H08: restore, clone with a new identity, scheduled archiving and uninstall (cloud session `wip/backup-uninstall`).
 - H11, H12: final screenshots, the line that the Mac follows, the website change and a publish step.
