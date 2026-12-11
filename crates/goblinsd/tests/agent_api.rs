@@ -8,7 +8,10 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    agents::{AgentConfig, Fetch, FetchFuture},
+    agents::{
+        AgentConfig, AgentModels, Fetch, FetchFuture, ReportedChoice, SelectedOptions, priced,
+    },
+    decision_model::ModelCatalog,
     resources::ResourcePolicy,
     session::SessionService,
     workflow::WorkflowService,
@@ -727,6 +730,118 @@ async fn an_agents_models_are_what_it_reported_at_session_setup() {
     assert_eq!(models["selected"]["model"], "preset");
     assert_eq!(models["version"], "1.0.0");
     assert_eq!(unknown, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn each_account_lists_what_it_was_offered_and_an_account_of_another_agent_is_not_found() {
+    let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
+    f.install("fixture-agent", "press-1").await;
+    f.sign_in(json!({"operation_id": "press-2", "method_id": "login"}))
+        .await;
+    f.sign_in(json!({"operation_id": "press-3", "method_id": "login", "account_id": "work"}))
+        .await;
+    let models = |account: &str| format!("/v2/agents/fixture-agent/accounts/{account}/models");
+
+    let (_, listed) = f.call("GET", "/v2/accounts", None).await;
+    let (status, first) = f.call("GET", &models("fixture-agent.default"), None).await;
+    let (named_status, named) = f.call("GET", &models("fixture-agent.work"), None).await;
+    let (unknown, _) = f.call("GET", &models("fixture-agent.home"), None).await;
+    let (elsewhere, _) = f
+        .call(
+            "GET",
+            "/v2/agents/nobody/accounts/fixture-agent.default/models",
+            None,
+        )
+        .await;
+
+    let ids: Vec<_> = listed["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|account| account["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["fixture-agent.default", "fixture-agent.work"]);
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(named_status, StatusCode::OK, "{named}");
+    for (account, offered) in [
+        ("fixture-agent.default", &first),
+        ("fixture-agent.work", &named),
+    ] {
+        assert_eq!(offered["account_id"], account);
+        assert_eq!(
+            offered["models"],
+            json!([{"id": "preset", "name": "preset"}, {"id": "chosen", "name": "chosen"}])
+        );
+        assert_eq!(offered["efforts"][1], json!({"id": "high", "name": "high"}));
+        assert_eq!(offered["modes"], json!([]));
+        assert!(offered.get("price_list").is_none(), "{offered}");
+    }
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+    assert_eq!(elsewhere, StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn an_offered_model_is_priced_from_its_providers_dated_catalog_and_an_unlisted_one_is_not() {
+    let catalog = ModelCatalog::parse(
+        r#"{"listed":{"id":"listed","name":"Listed","api":"https://listed.test/v1","currency":"USD","price_source":"The public list","models":[
+            {"id":"preset","name":"Preset","protocol":"system_one","input_price":0.5,"output_price":2.0,"context_tokens":200000,"tool_call":true,"structured_output":false,"open_weights":false,"dated_ms":1700},
+            {"id":"sized","name":"Sized","protocol":"system_one","context_tokens":64000,"tool_call":true,"structured_output":false,"open_weights":false,"dated_ms":1600}
+        ]},
+        "undated":{"id":"undated","name":"Undated","api":"https://undated.test/v1","currency":"USD","models":[
+            {"id":"preset","name":"Preset","protocol":"system_one","input_price":0.5,"output_price":2.0,"tool_call":true,"structured_output":false,"open_weights":false,"dated_ms":1700}
+        ]}}"#,
+    )
+    .unwrap();
+    let choice = |id: &str| ReportedChoice {
+        id: id.into(),
+        name: id.into(),
+    };
+    let offered = AgentModels {
+        agent_id: "fixture-agent".into(),
+        version: "1.0.0".into(),
+        models: vec![choice("preset"), choice("sized"), choice("other")],
+        modes: Vec::new(),
+        efforts: vec![choice("high")],
+        selected: SelectedOptions::default(),
+        reported_at_ms: Some(5),
+    };
+    let shown = |provider: &str| {
+        serde_json::to_value(priced(
+            offered.clone(),
+            "fixture-agent.key.listed",
+            provider,
+            &catalog,
+        ))
+        .unwrap()
+    };
+
+    let listed = shown("listed");
+    let undated = shown("undated");
+    let unknown = shown("fixture-agent");
+
+    assert_eq!(
+        listed["models"],
+        json!([
+            {"id": "preset", "name": "preset", "context_tokens": 200000, "input_price": 0.5, "output_price": 2.0},
+            {"id": "sized", "name": "sized", "context_tokens": 64000},
+            {"id": "other", "name": "other"}
+        ])
+    );
+    assert_eq!(
+        listed["price_list"],
+        json!({"source": "The public list", "dated_ms": 1700, "currency": "USD"})
+    );
+    assert_eq!(listed["efforts"], json!([{"id": "high", "name": "high"}]));
+    assert_eq!(
+        undated["models"][0],
+        json!({"id": "preset", "name": "preset"})
+    );
+    assert!(undated.get("price_list").is_none(), "{undated}");
+    assert_eq!(
+        unknown["models"][1],
+        json!({"id": "sized", "name": "sized"})
+    );
+    assert!(unknown.get("price_list").is_none(), "{unknown}");
 }
 
 #[tokio::test]

@@ -193,6 +193,11 @@ Both lists keep the registry's own order, so the first starter agent is shown fi
 The registry is fetched at most every fifteen minutes; when it cannot be fetched the starter set is listed and the reply says so.
 `GET /v2/agents/{id}/models`, or `goblinsd agent models <id>`, returns the models, modes and effort levels the running version reported at session setup, by config option category.
 It carries no price or context size, because an agent does not report them.
+`GET /v2/agents/{id}/accounts/{account}/models` returns the same lists for one account, named as `GET /v2/accounts` names it.
+The first account and a key account show what the running version's probe found; a named account shows what its own last passing check found, labelled with the version that check ran, and nothing until it has passed one.
+A model that the account's provider lists in the cached public catalog carries the catalog's context size, and its price per million tokens when the provider's list names its source and currency; `price_list` then gives that source, the currency and the oldest date of the prices shown.
+Routing passes over a lane whose model or effort level the installed agent did not offer at its last probe, before anything is dispatched; a list the agent cut short, or a category the probe could not read, is not used to refuse a lane.
+The effort levels are those of the model selected at the probe, so they refuse only a lane that names that model; an agent ready only through named accounts offers what those accounts reported together, and nothing is refused when one of them has not reported.
 `GET /v2/setup`, or `goblinsd setup`, reports Git, Node.js, npm, uv, Bubblewrap, Herdr Core and a system keyring as found or missing with the version each prints, whether a CEO is assigned and how many projects are registered.
 A program is looked for on PATH and asked for `--version`; nothing is installed or changed.
 Herdr Core is reported by asking the running core, and a keyring by the presence of its client program, `secret-tool` or the macOS `security` tool, without opening it; under WSL no keyring program is looked for, and the key store is reported as Goblins's own encrypted file.

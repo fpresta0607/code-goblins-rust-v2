@@ -165,7 +165,7 @@ export const accountSchema = z.object({
 });
 export type Account = z.infer<typeof accountSchema>;
 
-/* Models an agent reported for one account. Proposed. Price and context size
+/* Models an agent reported for one account. Exists. Price and context size
    come from the cached public catalog, with its date. */
 
 const choiceSchema = z.object({ id, name: z.string().min(1) });
@@ -580,7 +580,7 @@ export function createSettingsClient(token: string) {
 
     /** Proposed. GET /v2/accounts */
     accounts: async (signal?: AbortSignal) => (await read(z.object({ accounts: z.array(accountSchema) }), "/accounts", signal)).accounts,
-    /** Proposed. GET /v2/agents/{agent}/accounts/{account}/models */
+    /** Exists. GET /v2/agents/{agent}/accounts/{account}/models */
     agentModels: (agentId: string, accountId: string, signal?: AbortSignal) =>
       read(agentModelsSchema, `/agents/${segment(agentId)}/accounts/${segment(accountId)}/models`, signal),
 
