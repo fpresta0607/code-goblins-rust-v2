@@ -444,6 +444,147 @@ async fn an_archived_quest_reads_back_and_its_month_goes_only_on_the_owners_pres
     );
 }
 
+fn settle_a_quest_with_a_finished_turn(state: &std::path::Path, id: &str) -> std::path::PathBuf {
+    let db = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let (chat, session, instance) = (
+        format!("chat-{id}"),
+        format!("session-{id}"),
+        format!("instance-{id}"),
+    );
+    let stored = json!({"record": {
+        "project_id": "shop",
+        "state": "ready",
+        "cleanup": "removed",
+        "updated_at_ms": SETTLED_IN_JANUARY_2025,
+        "steps": [{"chat_id": chat}],
+    }});
+    let finished = |session: Option<&str>| {
+        json!({"record": {"state": "completed", "session_id": session, "updated_at_ms": 0}})
+            .to_string()
+    };
+    db.execute(
+        "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2)",
+        rusqlite::params![id, stored.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
+        rusqlite::params![chat, json!({"instance_id": instance}).to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES(?1,'turn-1',1,?2)",
+        rusqlite::params![chat, finished(Some(&session))],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sessions(id,request_digest,priority,created_at_ms,data)
+         VALUES(?1,'digest',0,0,'{\"record\":{\"updated_at_ms\":0,\"launch_state\":\"exited\"}}')",
+        [&session],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_events(session_id,kind,payload,created_at_ms) VALUES(?1,'started','{}',0)",
+        [&session],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO harness_chats(id,stored) VALUES('newer','{\"instance_id\":\"newer\"}')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('newer','turn-1',1,?1)",
+        [finished(None)],
+    )
+    .unwrap();
+    let turn = state.join("chats").join(&instance).join("turn-1");
+    fs::create_dir_all(&turn).unwrap();
+    fs::write(
+        turn.join("journal.jsonl"),
+        "{\"settled\":true}\n".repeat(64),
+    )
+    .unwrap();
+    turn
+}
+
+fn count(state: &std::path::Path, query: &str, id: &str) -> i64 {
+    rusqlite::Connection::open(state.join("state.sqlite3"))
+        .unwrap()
+        .query_row(query, [id], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_controllers_own_tick_archives_a_settled_quest_with_its_sessions_journals_and_turn_folders()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new().await;
+    let state = fixture.root.path().join("state");
+    let turn = settle_a_quest_with_a_finished_turn(&state, "quest-old");
+    const ARCHIVED: &str = "SELECT count(*) FROM archive_index_v1 WHERE id=?1 AND state='archived'";
+
+    let mut ticks = 0;
+    while count(&state, ARCHIVED, "quest-old") == 0 {
+        ticks += 1;
+        assert!(ticks <= 200, "the tick never archived the settled quest");
+        fixture.application.tick().await.unwrap();
+    }
+
+    assert_eq!(
+        count(
+            &state,
+            "SELECT count(*) FROM autonomous_tasks_v1 WHERE id=?1",
+            "quest-old"
+        ),
+        0
+    );
+    for (query, id) in [
+        (
+            "SELECT count(*) FROM harness_chats WHERE id=?1",
+            "chat-quest-old",
+        ),
+        (
+            "SELECT count(*) FROM harness_turns WHERE chat_id=?1",
+            "chat-quest-old",
+        ),
+        (
+            "SELECT count(*) FROM sessions WHERE id=?1",
+            "session-quest-old",
+        ),
+        (
+            "SELECT count(*) FROM session_events WHERE session_id=?1",
+            "session-quest-old",
+        ),
+    ] {
+        assert_eq!(count(&state, query, id), 0, "{query}");
+    }
+    assert_eq!(
+        count(
+            &state,
+            "SELECT count(*) FROM harness_chats WHERE id=?1",
+            "newer"
+        ),
+        1,
+        "a chat that is not the quest's stays live"
+    );
+    assert!(
+        !turn.exists(),
+        "the turn folder and its journal left the live state"
+    );
+    let month = state.join("archive/2025-01.sqlite3");
+    assert_eq!(
+        fs::metadata(&month).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let (read, archived) = fixture
+        .call("GET", "/v2/storage/archive/task/quest-old", None)
+        .await;
+    assert_eq!(read, StatusCode::OK, "{archived}");
+    assert_eq!(archived["record"]["state"], "ready");
+}
+
 const GIGABYTE: u64 = 1_000_000_000;
 
 fn measured_as(state: &std::path::Path, unit: &str, bytes: u64, modified_at_ms: i64) {
