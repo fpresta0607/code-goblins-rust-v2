@@ -151,7 +151,8 @@ What the app offers instead is the agent's own login in a terminal tile, an http
 
 **Linux.**
 The release workflow builds a Debian package, `Code-Goblins_2.0.0-2_amd64.deb`, that holds the app, the engine and the web interface.
-The package does not carry Herdr Core and declares no dependency on it, so the first launch stops at "Herdr Core 0.1.23 is not installed" until you install [Herdr Core 0.1.23](https://github.com/herdrdev/herdr-core#install) or set `GOBLINS_HC` to where it is.
+That package does not carry Herdr Core and declares no dependency on it, so the first launch stops at "Herdr Core 0.1.23 is not installed" until you install [Herdr Core 0.1.23](https://github.com/herdrdev/herdr-core#install) or set `GOBLINS_HC` to where it is.
+The next package carries Herdr Core 0.1.23 and depends on Git, Bubblewrap, passt and Xvfb, so installing it with `apt` brings those in; no clean install of it has been tried yet.
 The first launch on Linux installs nothing else either, so install Git, Bubblewrap, Node.js and npm yourself: agents run inside Bubblewrap, and most of them install from npm.
 On Linux the engine keeps provider keys in the desktop keyring when one answers, and otherwise in its own owner-only encrypted file.
 
