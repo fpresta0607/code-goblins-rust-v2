@@ -178,11 +178,18 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
         .iter()
         .filter(|entry| is_archived_month(&entry.path))
     {
+        let unreadable = || {
+            format!(
+                "the backup's {} could not be read as an archive month",
+                entry.path
+            )
+        };
         let month = Connection::open_with_flags(
             directory.join(&entry.path),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        match month_state(&month)? {
+        )
+        .with_context(unreadable)?;
+        match month_state(&month).with_context(unreadable)? {
             MonthState::Foreign => bail!("the backup's {} is not a Goblins archive", entry.path),
             MonthState::Newer(version) => bail!(
                 "this backup was written by a newer Goblins: its {} is at version {version}, and this build knows versions up to {}; {NEWER_STEP}",

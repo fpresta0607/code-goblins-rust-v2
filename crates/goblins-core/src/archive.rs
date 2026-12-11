@@ -491,15 +491,26 @@ fn open_month(root: &Path, month: &str) -> Result<Connection> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        std::fs::OpenOptions::new()
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)?
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)?;
+        let found = file.metadata()?;
+        if !found.file_type().is_file()
+            || found.nlink() != 1
+            || found.uid() != unsafe { libc::geteuid() }
+        {
+            return Err(ArchiveError::Invalid(format!(
+                "the archive month {month} must be a plain file of the engine's own with one link"
+            )));
+        }
+        if found.mode() & 0o077 != 0 {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
     }
     let connection = Connection::open(&path)?;
     let pending = match month_state(&connection)? {
@@ -1472,6 +1483,25 @@ mod tests {
 
         assert_eq!(mode(&month), 0o600);
         assert_eq!(mode(&root.join(FOLDER)), 0o700);
+    }
+
+    #[test]
+    fn an_archive_month_with_a_second_link_is_refused_and_left_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        drop(open_month(&root, "2025-01").unwrap());
+        let month = root.join(FOLDER).join("2025-01.sqlite3");
+        std::fs::set_permissions(&month, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::hard_link(&month, root.join("elsewhere")).unwrap();
+
+        let refused = open_month(&root, "2025-01").err().unwrap().to_string();
+
+        assert!(refused.contains("one link"), "{refused}");
+        assert_eq!(
+            std::fs::metadata(&month).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
     }
 
     #[test]
