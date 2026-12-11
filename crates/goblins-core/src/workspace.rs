@@ -234,7 +234,7 @@ fn scan(repo: &Repo) -> Result<(WorkspaceFingerprint, Vec<WorkspaceEntry>)> {
     ))
 }
 
-fn candidate_paths(repo: &Repo) -> Result<BTreeSet<Vec<u8>>> {
+pub(crate) fn candidate_paths(repo: &Repo) -> Result<BTreeSet<Vec<u8>>> {
     let tracked = checked(git(repo, &["ls-files", "--stage", "-z"])?)
         .context("list tracked workspace paths")?;
     let mut paths = BTreeSet::new();
@@ -306,7 +306,7 @@ fn add_bytes(current: u64, additional: u64) -> Result<u64> {
     Ok(total)
 }
 
-fn framed(digest: &mut Sha256, bytes: &[u8]) {
+pub(crate) fn framed(digest: &mut Sha256, bytes: &[u8]) {
     digest.update((bytes.len() as u64).to_le_bytes());
     digest.update(bytes);
 }

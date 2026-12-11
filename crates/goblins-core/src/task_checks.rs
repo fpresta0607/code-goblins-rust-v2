@@ -320,13 +320,24 @@ pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutco
     if let Ok(Some((_, file))) = &base_rules {
         risk_paths.extend(file.risk_patterns());
     }
-    let decision = checking::decide_for_classes(
+    let mut decision = checking::decide_for_classes(
         classify(input.instruction),
         &input.tiering.classes,
         &changes.paths,
         changes.lines,
         &risk_paths,
     );
+    if changes.has_uncountable_changes
+        && !crate::delivery_policy::tier_policy(decision.tier).allows_uncountable_changes
+        && let Some(tier) = CheckingTier::ALL.into_iter().find(|tier| {
+            *tier > decision.tier && crate::delivery_policy::tier_policy(*tier).allows_uncountable_changes
+        })
+    {
+        decision = TierDecision {
+            tier,
+            reasons: vec!["the diff includes a binary file or one too large to measure".into()],
+        };
+    }
     let mut recorder = Recorder {
         gate: input.gate,
         commit: clean_commit(input.repo, input.gate).await?,
@@ -749,7 +760,7 @@ fn derived_gate_check(step: &TaskStepRecord, gates: &BTreeMap<String, GateRecord
     };
     let outcome = match gate.status.as_str() {
         "passed" => CheckOutcome::Passed(ran),
-        "failed" => CheckOutcome::Failed(ran),
+        "failed" | "product_unavailable" => CheckOutcome::Failed(ran),
         status => return not_run(format!("Verification is {status}")),
     };
     QuestCheck {
@@ -789,6 +800,22 @@ fn review_check(
         .as_deref()
         .filter(|_| is_finished)
         .and_then(|summary| parse_review(summary).ok());
+    let review = match review {
+        Some(review) if review.attachments.iter().any(|attachment| attachment.picture.is_some()) => {
+            Err("The review picture has no validated provenance".into())
+        }
+        review => Ok(review),
+    };
+    verified_review_check(step, receipt, commit, review)
+}
+
+pub(crate) fn verified_review_check(
+    step: &TaskStepRecord,
+    receipt: Option<String>,
+    commit: Option<String>,
+    review: Result<Option<TaskReview>, String>,
+) -> QuestCheck {
+    let is_finished = step.state == TaskStepState::Completed;
     let check = |summary: String, outcome: CheckOutcome| QuestCheck {
         id: CheckSource::Review(step.kind).id(),
         name: step.kind.name().into(),
@@ -799,7 +826,21 @@ fn review_check(
         outcome,
     };
     match (review, receipt) {
-        (Some(review), Some(_))
+        (Err(reason), Some(receipt_id)) => check(
+            reason.clone(),
+            CheckOutcome::Failed(Ran {
+                commit,
+                evidence: Evidence {
+                    receipt_id,
+                    command: None,
+                    output: None,
+                    findings: vec![reason],
+                    decisions_needed: Vec::new(),
+                    attachments: Vec::new(),
+                },
+            }),
+        ),
+        (Ok(Some(review)), Some(_))
             if step.kind == TaskStepKind::ProductTest
                 && review.verdict == ReviewVerdict::Approved
                 && review.attachments.is_empty() =>
@@ -809,7 +850,7 @@ fn review_check(
                 CheckOutcome::NotRun,
             )
         }
-        (Some(review), Some(receipt_id)) => {
+        (Ok(Some(review)), Some(receipt_id)) => {
             let ran = Ran {
                 commit,
                 evidence: Evidence {
@@ -893,7 +934,10 @@ pub(crate) fn report(
                     }
                     checks
                 }
-                kind if kind.is_review() => vec![review_check(&steps[..index], step, written)],
+                kind if kind.is_review() => written
+                    .get(&step.id)
+                    .cloned()
+                    .unwrap_or_else(|| vec![review_check(&steps[..index], step, written)]),
                 TaskStepKind::Plan => tier
                     .and_then(|tier| {
                         acceptance_check(

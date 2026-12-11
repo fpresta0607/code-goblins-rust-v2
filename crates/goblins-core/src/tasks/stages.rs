@@ -152,7 +152,13 @@ impl TaskService {
         let mut source = None;
         let mut latest_ms = 0;
         for predecessor in after {
-            let task = self.load(&predecessor.task_id).await?;
+            let mut task = self.load(&predecessor.task_id).await?;
+            if task.record.state == TaskState::Ready && self.reverify_raised_lineage(&mut task).await? {
+                return Ok(StageStart::Refused {
+                    heads,
+                    reason: format!("stage {} needs verification at its higher inherited tier", predecessor.stage),
+                });
+            }
             match self.verified_head(&task).await? {
                 Ok(head) => {
                     heads.insert(predecessor.task_id.clone(), head.clone());

@@ -2048,6 +2048,32 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn the_owner_sees_a_spent_budget_card_but_the_paired_phone_does_not() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    let task = json!({"record": {
+        "id": "spent", "project_id": "project", "title": "Spend the budget",
+        "state": "needs_attention", "worktree_project_id": "worktree-spent",
+        "steps": [], "repairs_used": 2, "repairs_by_signature": {}, "freshness_restarts": 0,
+        "cleanup": "retained", "is_budget_spent": true, "created_at_ms": 1, "updated_at_ms": 2
+    }});
+    rusqlite::Connection::open(f.root.path().join("state/state.sqlite3")).unwrap().execute(
+        "INSERT INTO autonomous_tasks_v1 (id, stored) VALUES ('spent', ?1)",
+        [task.to_string()],
+    ).unwrap();
+
+    let (owner_status, owner) = f.owner("GET", "/v2/cards", None).await;
+    let (phone_status, _, seen) = f.phone("GET", "/v2/cards", &phone.credential(), None).await;
+
+    assert_eq!(owner_status, StatusCode::OK);
+    assert_eq!(owner["cards"][0]["task_id"], "spent");
+    assert_eq!(phone_status, StatusCode::OK);
+    assert_eq!(json_of(&seen)["cards"], json!([]));
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
 async fn a_phone_sees_only_the_host_of_an_address_an_agent_asks_to_open() {
     let device = format!(
         "https://login.example.com/device?user_code={}&state={}",

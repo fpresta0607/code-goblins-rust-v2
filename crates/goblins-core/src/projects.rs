@@ -473,7 +473,7 @@ pub(crate) enum FileChange {
     Added(String),
 }
 
-fn open_entry(directory: &cap_std::fs::Dir, name: &Path, is_folder: bool) -> Result<std::fs::File> {
+pub(crate) fn open_entry(directory: &cap_std::fs::Dir, name: &Path, is_folder: bool) -> Result<std::fs::File> {
     let seen = directory
         .symlink_metadata(name)
         .with_context(|| format!("{} does not exist", name.display()))?;

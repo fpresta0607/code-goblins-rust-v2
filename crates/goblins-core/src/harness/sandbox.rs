@@ -503,6 +503,7 @@ impl Sandbox {
         cwd: &Path,
         argv: &[String],
         tools: &ToolMounts,
+        product_mounts: &[(PathBuf, PathBuf)],
     ) -> Result<Vec<String>> {
         let program = self.program()?;
         let state = state.canonicalize()?;
@@ -521,6 +522,9 @@ impl Sandbox {
                 .filter(|name| !name.to_ascii_uppercase().contains("PROXY")),
         );
         bind(&mut args, cwd, cwd, true);
+        for (source, target) in product_mounts {
+            bind(&mut args, source, target, true);
+        }
         git_arguments(&mut args, cwd)?;
         for path in &readable {
             bind(&mut args, path, path, false);
@@ -535,6 +539,22 @@ impl Sandbox {
         ]);
         args.extend(argv.iter().cloned());
         Ok(args)
+    }
+
+    pub(crate) fn product_launch(
+        &self,
+        snapshot: &Path,
+        command: Vec<String>,
+    ) -> Result<SandboxedCommand> {
+        let executable = self.program()?;
+        let mut args = base_arguments(SandboxNetwork::Disabled, true);
+        args.push("--clearenv".into());
+        args.extend(["--dir".into(), INSTALL_HOME.into()]);
+        home_arguments(&mut args, Path::new(INSTALL_HOME));
+        args.extend(["--setenv".into(), "PATH".into(), "/usr/bin:/bin".into()]);
+        bind(&mut args, snapshot, Path::new("/product"), false);
+        args.extend(["--chdir".into(), "/product".into()]);
+        Ok(SandboxedCommand::contained(executable, args, command, false))
     }
 
     pub(crate) fn agent_launch(
@@ -935,27 +955,11 @@ pub(super) fn prepare(
 }
 
 fn project_arguments(args: &mut Vec<String>, cwd: &Path, policy: &SandboxPolicy) -> Result<()> {
-    let Some(folders) = &policy.product else {
+    if policy.product.is_none() {
         bind(args, cwd, cwd, policy.mode == SandboxMode::ProjectWrite);
         return git_arguments(args, cwd);
-    };
-    args.extend(["--dir".into(), cwd.to_string_lossy().into_owned()]);
-    let root = cwd.canonicalize()?;
-    for folder in folders {
-        let path = cwd.join(folder);
-        match path.canonicalize() {
-            Ok(real) if real == root.join(folder) && real.is_dir() => {
-                bind(args, &real, &path, false)
-            }
-            Ok(_) => {
-                return Err(HarnessError::Invalid(format!(
-                    "the product folder {folder} is a link or not a folder, and a product tester sees only real folders of the built product"
-                )));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
     }
+    args.extend(["--dir".into(), cwd.to_string_lossy().into_owned()]);
     Ok(())
 }
 

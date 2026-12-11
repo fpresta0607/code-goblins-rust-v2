@@ -76,6 +76,7 @@ pub(crate) async fn read_at(repo: &Repo, commit: &str) -> Result<Option<BaseFile
 pub(crate) struct Changes {
     pub paths: Vec<String>,
     pub lines: u32,
+    pub has_uncountable_changes: bool,
     pub nested_repositories: Vec<String>,
     pub base_blobs: BTreeMap<String, String>,
 }
@@ -109,6 +110,7 @@ pub(crate) async fn changed_since(repo: &Repo, base: &str) -> Result<Changes> {
         &[
             "diff",
             "--numstat",
+            "--text",
             "-z",
             "--no-renames",
             "--no-ext-diff",
@@ -148,10 +150,7 @@ pub(crate) async fn changed_since(repo: &Repo, base: &str) -> Result<Changes> {
             .next()
             .with_context(|| format!("Git reported an unreadable change: {record:?}"))?;
         for count in [added, deleted].into_iter().flatten() {
-            lines += match count {
-                "-" => 0,
-                count => count.parse::<u64>()?,
-            };
+            lines += count.parse::<u64>()?;
         }
         paths.insert(path.to_owned());
     }
@@ -163,23 +162,60 @@ pub(crate) async fn changed_since(repo: &Repo, base: &str) -> Result<Changes> {
     .await?
     .checked()?;
     let mut nested_repositories = Vec::new();
+    let mut has_uncountable_changes = false;
     for path in split_names(&untracked)? {
         if path.ends_with('/') {
             nested_repositories.push(path);
             continue;
         }
         lines += match read_worktree(repo.path(), &path, MAX_CHECKED_FILE_BYTES).await? {
-            FileState::Present { content, .. } => count_lines(&content),
-            FileState::TooLarge { bytes, .. } => bytes,
+            FileState::Present { content, .. } if !content.contains(&0) => count_lines(&content),
+            FileState::Present { .. } => {
+                has_uncountable_changes = true;
+                0
+            }
+            FileState::TooLarge { .. } => {
+                has_uncountable_changes = true;
+                0
+            }
             FileState::Deleted => 0,
         };
         paths.insert(path);
+    }
+    let base_blobs = base_blobs(&raw)?;
+    if !has_uncountable_changes
+        && crate::delivery_policy::tier_policy(crate::checking::CheckingTier::Standard)
+            .max_changed_lines.is_some_and(|limit| lines <= u64::from(limit))
+    {
+        for path in &paths {
+            let is_uncountable = match read_worktree(repo.path(), path, MAX_CHECKED_FILE_BYTES).await? {
+                FileState::Present { content, .. } => content.contains(&0),
+                FileState::TooLarge { .. } => true,
+                FileState::Deleted => false,
+            };
+            if is_uncountable {
+                has_uncountable_changes = true;
+                break;
+            }
+            if let Some(blob) = base_blobs.get(path) {
+                let size = git_read(repo, &["cat-file", "-s", blob], 64).await?.checked()?;
+                let size: u64 = std::str::from_utf8(&size)?.trim().parse()?;
+                if size > MAX_CHECKED_FILE_BYTES
+                    || git_read(repo, &["cat-file", "blob", blob], MAX_CHECKED_FILE_BYTES as usize)
+                        .await?.checked()?.contains(&0)
+                {
+                    has_uncountable_changes = true;
+                    break;
+                }
+            }
+        }
     }
     Ok(Changes {
         paths: paths.into_iter().collect(),
         lines: u32::try_from(lines).unwrap_or(u32::MAX),
         nested_repositories,
-        base_blobs: base_blobs(&raw)?,
+        has_uncountable_changes,
+        base_blobs,
     })
 }
 

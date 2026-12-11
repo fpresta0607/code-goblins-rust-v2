@@ -1,24 +1,28 @@
 {
   "mechanical": {
     "max_changed_lines": 50,
+    "allows_uncountable_changes": false,
     "repairs": 1,
     "acceptance_checks": null,
     "contract": null
   },
   "standard": {
     "max_changed_lines": 400,
+    "allows_uncountable_changes": false,
     "repairs": 2,
     "acceptance_checks": {"min": 3, "max": 5},
     "contract": "Write a short acceptance contract before any code is written: what changes for the person or program that uses this, what must stay the same, and the checks that show both."
   },
   "deep": {
     "max_changed_lines": null,
+    "allows_uncountable_changes": true,
     "repairs": 3,
     "acceptance_checks": {"min": 3, "max": 32},
     "contract": "Write a full acceptance contract before any code is written: the goal in the user's own words, what is out of scope, each user-facing flow, public interface or module that changes and how it behaves afterwards, the failure and edge cases, and how a tester who never reads the code will use the running product to see each check pass."
   },
   "critical": {
     "max_changed_lines": null,
+    "allows_uncountable_changes": true,
     "repairs": 3,
     "acceptance_checks": {"min": 3, "max": 32},
     "contract": "Write a full acceptance contract before any code is written: the goal in the user's own words, what is out of scope, each user-facing flow, public interface or module that changes and how it behaves afterwards, the failure and edge cases, and how a tester who never reads the code will use the running product to see each check pass. Name every risk path the change touches (sign-in, payments, migrations, secrets, deletions, publication or production), what could go wrong there, and the check that shows it does not."

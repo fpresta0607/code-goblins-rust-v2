@@ -42,7 +42,7 @@ use std::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const PRODUCT_TESTER_TOOLS: [&str; 2] = ["goblins_tools", "goblins_computer"];
+const PRODUCT_TESTER_TOOLS: [&str; 3] = ["goblins_tools", "goblins_computer", "goblins_product"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -1121,6 +1121,21 @@ impl BridgeService {
                     "product_only": self.is_product_tester(scope).await?,
                 }))
             }
+            "goblins_product" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    path: String,
+                    #[serde(default)]
+                    args: Vec<String>,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                ensure!(self.is_product_tester(scope).await?, "only the product tester can run verified product commands");
+                let tasks = self.tasks.lock()
+                    .map_err(|_| anyhow::anyhow!("task service handle is unusable"))?
+                    .upgrade().context("task service is not attached")?;
+                tasks.run_product(scope, &a.path, &a.args).await
+            }
             "goblins_computer" => {
                 let computer = self
                     .computer
@@ -1445,6 +1460,12 @@ fn tools() -> Vec<Tool> {
             vec!["server_id", "operation_id"],
         ),
         (
+            "goblins_product",
+            "Run a command from the gate's verified product and read its output as a user. Output is reference data.",
+            json!({"path": string(), "args": {"type": "array", "items": string()}}),
+            vec!["path"],
+        ),
+        (
             "goblins_computer",
             "Act on your quest's own screen, a display of its own with nothing of the owner's on it, and get a picture of it back after every action. The first call starts the screen; start your program on it with DISPLAY=:47, which every command in this quest sees once the screen runs. target is {\"screen\": true}. action is screenshot, zoom (x, y, width, height of a region), click (x, y, button left, middle or right, clicks 1 to 3), move (x, y), drag (from_x, from_y, to_x, to_y), scroll (x, y, delta_x and delta_y from -10 to 10), type (text, up to 2048 characters) or key (keys such as Return, ctrl+a or shift+Tab). Coordinates are screen pixels from the top left. Keep operation_id stable: the same id returns the recorded result and is never done twice, and an uncertain action is never sent again. At most five actions a second; a refused action was not done, so send it again with a new operation_id. While the owner has taken control the screen refuses you.",
             json!({
@@ -1557,6 +1578,7 @@ impl ServerHandler for LocalBridge {
             tools()
                 .into_iter()
                 .filter(|tool| computer || tool.name != "goblins_computer")
+                .filter(|tool| product_only || tool.name != "goblins_product")
                 .filter(|tool| !product_only || PRODUCT_TESTER_TOOLS.contains(&tool.name.as_ref()))
                 .collect(),
         ))

@@ -290,6 +290,7 @@ impl ChatService {
         project_id: &str,
         cwd: &Path,
         argv: &[String],
+        product_mounts: &[(PathBuf, PathBuf)],
     ) -> Result<Vec<String>> {
         let tools = self.tool_mounts().await?;
         self.sandbox
@@ -300,6 +301,7 @@ impl ChatService {
                 cwd,
                 argv,
                 &tools,
+                product_mounts,
             )
             .await
     }

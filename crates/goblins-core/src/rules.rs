@@ -721,6 +721,7 @@ pub enum Loosening {
         feature: String,
         path: String,
     },
+    ProductPathsChanged,
 }
 
 impl std::fmt::Display for Loosening {
@@ -759,6 +760,7 @@ impl std::fmt::Display for Loosening {
             Self::FeaturePathRemoved { feature, path } => {
                 write!(formatter, "the feature {feature} loses {}", shown(path))
             }
+            Self::ProductPathsChanged => formatter.write_str("the built product paths change"),
         }
     }
 }
@@ -769,6 +771,9 @@ fn missing_from<'a>(kept: &'a [String], from: &'a [String]) -> impl Iterator<Ite
 
 pub fn classify_rule_change(before: &RulesFile, after: &RulesFile) -> Vec<Loosening> {
     let mut found = Vec::new();
+    if before.product != after.product {
+        found.push(Loosening::ProductPathsChanged);
+    }
     for old in &before.rules {
         let rule = old.id().to_owned();
         let Some(new) = after.rules.iter().find(|new| new.id() == old.id()) else {
@@ -920,7 +925,7 @@ pub fn review_rules_edit(
     }
     let mut findings = loosenings;
     findings.push(format!(
-        "only the owner raises a count, removes a rule or adds an exception: record the owner's decision {digest} to accept this edit"
+        "record the owner's decision {digest} to accept this protected rules edit"
     ));
     RulesEdit {
         verdict: RuleVerdict {

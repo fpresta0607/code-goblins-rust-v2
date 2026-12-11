@@ -966,7 +966,10 @@ impl TaskService {
             );
             return Ok(existing);
         }
-        let task = self.load(task_id).await?;
+        let mut task = self.load(task_id).await?;
+        if task.record.state == TaskState::Ready && self.reverify_raised_lineage(&mut task).await? {
+            bail!(refuse(task_id, "it needs verification at its higher inherited tier"));
+        }
         let record = &task.record;
         if record.state != TaskState::Ready {
             bail!(refuse(
@@ -1658,6 +1661,15 @@ impl TaskService {
     }
 
     async fn perform(&self, entry: &Entry, due: Due) -> Result<Option<Event>> {
+        let _guard = self.operations.lock().await;
+        if !matches!(due, Due::MergeStatus) {
+            let mut task = self.load(&entry.task_id).await?;
+            if task.record.state == TaskState::Ready && self.reverify_raised_lineage(&mut task).await? {
+                return Ok(Some(Event::Failed {
+                    reason: "the task needs verification at its higher inherited tier".into(),
+                }));
+            }
+        }
         let project = &entry.worktree_project_id;
         let unconfirmed = |reason: Option<String>| Event::Unconfirmed {
             reason: reason.unwrap_or_else(|| "the outcome could not be confirmed".into()),
@@ -1677,7 +1689,6 @@ impl TaskService {
                 }
             }
             Due::Update => {
-                let _guard = self.operations.lock().await;
                 let task = self.load(&entry.task_id).await?;
                 ensure!(
                     task.record.state == TaskState::Ready,

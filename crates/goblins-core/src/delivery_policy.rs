@@ -28,6 +28,7 @@ const MAX_CONTRACT_BYTES: usize = 2048;
 #[serde(deny_unknown_fields)]
 pub struct TierPolicy {
     pub max_changed_lines: Option<u32>,
+    pub allows_uncountable_changes: bool,
     pub repairs: u32,
     pub acceptance_checks: Option<CheckCount>,
     pub contract: Option<String>,
