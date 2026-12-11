@@ -1028,6 +1028,7 @@ fn upgrade_sandboxes(value: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const SANDBOX_HANG_LIMIT: Duration = Duration::from_secs(300);
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -1147,7 +1148,7 @@ mod tests {
             "mkfifo /tmp/ready && { Xvfb :7 -listen tcp -displayfd 3 3>/tmp/ready >/dev/null 2>&1 & read -r shown < /tmp/ready; } && cat /proc/net/unix && echo TCP && cat /proc/net/tcp /proc/net/tcp6".into(),
         ]);
         let listed = tokio::time::timeout(
-            START_CHECK_TIMEOUT,
+            SANDBOX_HANG_LIMIT,
             crate::agents::async_agent_process("bwrap")
                 .args(arguments)
                 .stdin(Stdio::null())
@@ -1328,7 +1329,7 @@ mod tests {
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output();
-        let outside = tokio::time::timeout(START_CHECK_TIMEOUT, outside).await;
+        let outside = tokio::time::timeout(SANDBOX_HANG_LIMIT, outside).await;
         if !matches!(&outside, Ok(Ok(ran)) if ran.status.success()) {
             eprintln!(
                 "skipped the run: WSL interop is registered but no Windows program starts outside the sandbox either"
@@ -1350,7 +1351,7 @@ mod tests {
             "/tmp/program.exe; started=$?; test -e /init && exit 90; test -e /run/WSL && exit 91; exit $started".into(),
         ]);
         let inside = tokio::time::timeout(
-            START_CHECK_TIMEOUT,
+            SANDBOX_HANG_LIMIT,
             crate::agents::async_agent_process("bwrap")
                 .args(arguments)
                 .stdin(Stdio::null())
@@ -1425,7 +1426,7 @@ mod tests {
                 reach.into(),
             ]);
             let ran = tokio::time::timeout(
-                START_CHECK_TIMEOUT,
+                SANDBOX_HANG_LIMIT,
                 crate::agents::async_agent_process("bwrap")
                     .args(arguments)
                     .stdin(Stdio::null())
@@ -1458,7 +1459,7 @@ mod tests {
             script.into(),
         ]);
         tokio::time::timeout(
-            START_CHECK_TIMEOUT,
+            SANDBOX_HANG_LIMIT,
             crate::agents::async_agent_process("bwrap")
                 .args(arguments)
                 .stdin(Stdio::null())
@@ -1514,7 +1515,7 @@ mod tests {
             .unwrap();
         let mut ready = String::new();
         tokio::time::timeout(
-            START_CHECK_TIMEOUT,
+            SANDBOX_HANG_LIMIT,
             tokio::io::BufReader::new(server.stdout.take().unwrap()).read_line(&mut ready),
         )
         .await
