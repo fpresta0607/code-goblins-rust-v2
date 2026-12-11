@@ -15,7 +15,7 @@ use goblins_core::{
     mcp::{McpCallRequest, McpService},
     orchestration::Orchestration,
     portfolio::{CeoBinding, Portfolio},
-    portfolio_queue::PortfolioQueue,
+    portfolio_queue::{Dispatch, NodeRecord, NodeSpec, PlanSpec, PortfolioQueue, Predecessor},
     projects::{NoteWriter, ProjectService, RegisterProject, WriteContext},
     resources::{ResourcePolicy, ResourceRequest},
     session::{SessionService, SessionStartRequest},
@@ -289,6 +289,7 @@ impl Fixture {
             implementer: None,
             repairer: None,
             adversary: None,
+            adversary_unresolved: None,
             skills: Vec::new(),
             routing: Default::default(),
             gate: RunGate {
@@ -4081,6 +4082,91 @@ async fn an_adversary_on_the_implementers_agent_is_refused_at_creation() {
 }
 
 #[tokio::test]
+async fn a_checker_on_the_repairers_agent_or_an_adversary_on_the_reviewers_is_refused_at_creation()
+{
+    let fixture = Fixture::new().await;
+    let with = |repairer: &str, adversary: Option<&str>| {
+        let mut request = fixture.request();
+        let mut repair = request.worker.clone();
+        repair.id = "repair-template".into();
+        repair.model = Some(repairer.into());
+        request.repairer = Some(repair);
+        request.adversary = adversary.map(|model| {
+            let mut adversary = request.reviewer.clone();
+            adversary.id = "adversary-template".into();
+            adversary.model = Some(model.into());
+            adversary
+        });
+        request
+    };
+    let cases = [
+        (
+            with("fixture-reviewer", None),
+            "the reviewer must run on a different harness or model than the repairer",
+        ),
+        (
+            with("fixture-repairer", Some("fixture-repairer")),
+            "the adversary must run on a different harness or model than the repairer",
+        ),
+        (
+            with("fixture-repairer", Some("fixture-reviewer")),
+            "the adversary must run on a different harness or model than the reviewer",
+        ),
+    ];
+
+    for (request, refusal) in cases {
+        let refused = fixture.tasks.create(request).await.unwrap_err();
+        assert!(refused.to_string().contains(refusal), "{refused:#}");
+    }
+    let created = fixture
+        .tasks
+        .create(with("fixture-repairer", Some("fixture-adversary")))
+        .await;
+
+    assert!(created.is_ok(), "{created:?}");
+}
+
+#[tokio::test]
+async fn a_policy_that_finds_no_adversary_refuses_only_a_critical_task() {
+    let fixture = Fixture::new().await;
+    commit_files(
+        &fixture.source,
+        &[
+            (".goblins/rules.json", r#"{"risk_paths":["src/money"]}"#),
+            ("src/money/a.rs", "pub fn a() {}\n"),
+        ],
+    );
+    let reason = "no eligible configured lane: deep is already chosen to repair";
+    let with = |id: &str, touches: &[&str]| {
+        let mut request = fixture.request();
+        request.id = id.into();
+        request.adversary_unresolved = Some(reason.into());
+        request.tiering.touches = touches.iter().map(|touch| (*touch).into()).collect();
+        request
+    };
+
+    let critical = fixture
+        .tasks
+        .create(with("critical", &["src/money/a.rs"]))
+        .await
+        .unwrap_err()
+        .to_string();
+    let standard = fixture
+        .tasks
+        .create(with("standard", &[]))
+        .await
+        .unwrap()
+        .checking
+        .unwrap();
+
+    assert!(
+        critical.contains("a critical task needs an adversary") && critical.contains(reason),
+        "{critical}"
+    );
+    assert_eq!(standard.tier, CheckingTier::Standard, "{standard:?}");
+}
+
+#[tokio::test]
 async fn a_review_stage_reads_only_the_notes_the_owner_pinned_and_planning_keeps_its_pack() {
     let fixture = Fixture::new().await;
     fs::create_dir_all(fixture.source.join(".goblins/notes")).unwrap();
@@ -4381,4 +4467,417 @@ async fn cancelling_a_task_closes_the_cards_its_conversations_asked_for() {
 
     let key = agent_tool(&fixture, &scope, "goblins_ask_for_key", key).await;
     assert_eq!(key.unwrap()["state"], "declined");
+}
+
+fn stage_plan(id: &str, stages: &[(&str, &[&str])]) -> PlanSpec {
+    PlanSpec {
+        id: id.into(),
+        title: "Stages".into(),
+        max_active: 4,
+        nodes: stages
+            .iter()
+            .map(|(stage, after)| NodeSpec {
+                id: (*stage).into(),
+                depends_on: after.iter().map(|id| (*id).into()).collect(),
+                priority: 0,
+                task: json!({"project_id":"source","title":format!("Stage {stage}")}),
+                follows: None,
+                assignment: None,
+            })
+            .collect(),
+        not_before_ms: None,
+        deadline_ms: None,
+        repeat: None,
+        questions: Vec::new(),
+    }
+}
+
+impl Fixture {
+    async fn stage_queue(&self, plan: PlanSpec) -> PortfolioQueue {
+        let queue = PortfolioQueue::open(self.sessions.store.clone())
+            .await
+            .unwrap();
+        queue.submit(plan).await.unwrap();
+        queue
+    }
+
+    async fn next_stage(&self, queue: &PortfolioQueue) -> (Dispatch, bool) {
+        let mut dispatch = queue
+            .advance(self.tasks.observer().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let started = self
+            .tasks
+            .start_from_predecessors(queue, &mut dispatch)
+            .await
+            .unwrap();
+        (dispatch, started)
+    }
+
+    async fn stage_worktree(&self, dispatch: &Dispatch) -> PathBuf {
+        let mut request = self.request();
+        request.id = dispatch.task_id.clone();
+        if let Some(base) = dispatch.task["base"].as_str() {
+            request.base = base.into();
+        }
+        self.tasks.create(request).await.unwrap();
+        for _ in 0..5 {
+            self.tick().await;
+            if let Some(worktree) = self.tasks.get(&dispatch.task_id).await.unwrap().worktree {
+                return worktree.path;
+            }
+        }
+        panic!("the stage never received its worktree");
+    }
+
+    async fn verified_stage(&self, dispatch: &Dispatch, files: &[(&str, &str)]) -> PathBuf {
+        let worktree = self.stage_worktree(dispatch).await;
+        for (name, text) in files {
+            fs::write(worktree.join(name), text).unwrap();
+        }
+        self.verify_stage(&dispatch.task_id, &worktree);
+        worktree
+    }
+
+    fn verify_stage(&self, task_id: &str, worktree: &Path) {
+        let verified = goblins_core::workspace::fingerprint(
+            &goblins_core::workspace::Repo::checkout(worktree),
+        )
+        .unwrap()
+        .digest;
+        Connection::open(&self.database)
+            .unwrap()
+            .execute(
+                "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state','ready','$.record.verified_fingerprint',?2) WHERE id=?1",
+                params![task_id, verified],
+            )
+            .unwrap();
+    }
+}
+
+fn goblin_git(worktree: &Path, args: &[&str]) {
+    let mut all = vec![
+        "-c",
+        "user.name=Goblin",
+        "-c",
+        "user.email=goblin@localhost",
+    ];
+    all.extend_from_slice(args);
+    git(worktree, &all);
+}
+
+async fn stage_nodes(queue: &PortfolioQueue) -> BTreeMap<String, NodeRecord> {
+    queue.list().await.unwrap()[0].runs[0]
+        .nodes
+        .iter()
+        .map(|node| (node.id.clone(), node.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_dependent_stage_starts_from_the_verified_head_of_the_stage_before_it() {
+    let fixture = Fixture::new().await;
+    let frozen = git_text(&fixture.source, &["rev-parse", "HEAD"]);
+    let queue = fixture
+        .stage_queue(stage_plan(
+            "chain",
+            &[("first", &[]), ("second", &["first"])],
+        ))
+        .await;
+    let (first, started) = fixture.next_stage(&queue).await;
+    assert!(started && first.after.is_empty() && first.task.get("base").is_none());
+    fixture
+        .verified_stage(&first, &[("first.txt", "made by the first stage\n")])
+        .await;
+
+    let (second, started) = fixture.next_stage(&queue).await;
+    assert!(started);
+    assert_eq!(
+        second.after,
+        [Predecessor {
+            stage: "first".into(),
+            task_id: first.task_id.clone(),
+            verified_head: None,
+        }]
+    );
+    let base = second.task["base"].as_str().unwrap().to_owned();
+    assert_ne!(base, frozen);
+    assert_eq!(
+        git_text(&fixture.source, &["rev-parse", &format!("{base}^")]),
+        frozen
+    );
+    let nodes = stage_nodes(&queue).await;
+    assert_eq!(nodes["first"].verified_head.as_deref(), Some(base.as_str()));
+    assert_eq!(nodes["second"].base.as_deref(), Some(base.as_str()));
+
+    let worktree = fixture.stage_worktree(&second).await;
+    assert_eq!(
+        fs::read_to_string(worktree.join("first.txt")).unwrap(),
+        "made by the first stage\n"
+    );
+    assert_eq!(git_text(&worktree, &["rev-parse", "HEAD"]), base);
+}
+
+#[tokio::test]
+async fn a_stage_after_two_stages_starts_from_a_merge_of_their_verified_heads() {
+    let fixture = Fixture::new().await;
+    let queue = fixture
+        .stage_queue(stage_plan(
+            "fan-in",
+            &[("left", &[]), ("right", &[]), ("join", &["left", "right"])],
+        ))
+        .await;
+    let (left, _) = fixture.next_stage(&queue).await;
+    fixture
+        .verified_stage(&left, &[("left.txt", "left\n")])
+        .await;
+    let (right, _) = fixture.next_stage(&queue).await;
+    fixture
+        .verified_stage(&right, &[("right.txt", "right\n")])
+        .await;
+
+    let (join, started) = fixture.next_stage(&queue).await;
+    assert!(started);
+    let base = join.task["base"].as_str().unwrap().to_owned();
+    let nodes = stage_nodes(&queue).await;
+    let heads = [&nodes["left"], &nodes["right"]].map(|node| node.verified_head.clone().unwrap());
+    let parents = git_text(
+        &fixture.source,
+        &["rev-list", "--parents", "-n", "1", &base],
+    );
+    assert_eq!(parents, format!("{base} {} {}", heads[0], heads[1]));
+    assert_eq!(nodes["join"].base.as_deref(), Some(base.as_str()));
+
+    let worktree = fixture.stage_worktree(&join).await;
+    assert_eq!(
+        fs::read_to_string(worktree.join("left.txt")).unwrap(),
+        "left\n"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.join("right.txt")).unwrap(),
+        "right\n"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.join("README.md")).unwrap(),
+        "original\n"
+    );
+}
+
+#[tokio::test]
+async fn a_stage_whose_predecessors_conflict_does_not_start_and_records_why() {
+    let fixture = Fixture::new().await;
+    let queue = fixture
+        .stage_queue(stage_plan(
+            "clash",
+            &[("left", &[]), ("right", &[]), ("join", &["left", "right"])],
+        ))
+        .await;
+    let (left, _) = fixture.next_stage(&queue).await;
+    fixture
+        .verified_stage(&left, &[("README.md", "the left stage's words\n")])
+        .await;
+    let (right, _) = fixture.next_stage(&queue).await;
+    fixture
+        .verified_stage(&right, &[("README.md", "the right stage's words\n")])
+        .await;
+
+    let (join, started) = fixture.next_stage(&queue).await;
+    assert!(!started);
+    assert!(join.task.get("base").is_none());
+    let nodes = stage_nodes(&queue).await;
+    let stopped = &nodes["join"];
+    assert_eq!(stopped.phase, goblins_core::portfolio_queue::Phase::Stopped);
+    assert_eq!(stopped.base, None);
+    assert_eq!(
+        stopped.reason.as_deref(),
+        Some(
+            "the verified heads of stages left and right conflict in README.md, so this stage does not start; it never falls back to the frozen base"
+        )
+    );
+    assert!(nodes["left"].verified_head.is_some() && nodes["right"].verified_head.is_some());
+    assert!(fixture.tasks.get(&join.task_id).await.is_err());
+    let recorded: String = Connection::open(&fixture.database)
+        .unwrap()
+        .query_row(
+            "SELECT reason FROM portfolio_stalls_v1 WHERE node_id='join'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(recorded.contains("conflict in README.md"));
+    assert!(
+        queue
+            .advance(fixture.tasks.observer().unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_verified_head_holds_exactly_the_fingerprinted_files() {
+    let fixture = Fixture::new().await;
+    let queue = fixture
+        .stage_queue(stage_plan(
+            "exact",
+            &[("first", &[]), ("second", &["first"])],
+        ))
+        .await;
+    let (first, _) = fixture.next_stage(&queue).await;
+    let worktree = fixture.stage_worktree(&first).await;
+    fs::write(worktree.join("hidden.txt"), "committed\n").unwrap();
+    fs::write(worktree.join("forced.log"), "forced in\n").unwrap();
+    goblin_git(&worktree, &["add", "hidden.txt"]);
+    fs::write(worktree.join(".gitignore"), "hidden.txt\n*.log\n").unwrap();
+    goblin_git(&worktree, &["add", ".gitignore"]);
+    goblin_git(&worktree, &["add", "--force", "forced.log"]);
+    goblin_git(&worktree, &["commit", "-q", "-m", "goblin commit"]);
+    goblin_git(&worktree, &["rm", "-q", "--cached", "hidden.txt"]);
+    fs::write(
+        worktree.join("hidden.txt"),
+        "changed after it left the index\n",
+    )
+    .unwrap();
+    fs::write(worktree.join("other.log"), "ignored and untracked\n").unwrap();
+    fixture.verify_stage(&first.task_id, &worktree);
+
+    let (second, started) = fixture.next_stage(&queue).await;
+    assert!(started);
+    let base = second.task["base"].as_str().unwrap().to_owned();
+    let files = git_text(&fixture.source, &["ls-tree", "-r", "--name-only", &base]);
+    let files: Vec<&str> = files.lines().collect();
+    assert!(files.contains(&"forced.log") && files.contains(&".gitignore"));
+    assert!(!files.contains(&"hidden.txt") && !files.contains(&"other.log"));
+    assert_eq!(
+        git_text(&fixture.source, &["show", &format!("{base}:forced.log")]),
+        "forced in"
+    );
+}
+
+#[tokio::test]
+async fn a_stage_does_not_start_from_a_worktree_changed_after_its_verification() {
+    let fixture = Fixture::new().await;
+    let queue = fixture
+        .stage_queue(stage_plan(
+            "stale",
+            &[("first", &[]), ("second", &["first"])],
+        ))
+        .await;
+    let (first, _) = fixture.next_stage(&queue).await;
+    let worktree = fixture
+        .verified_stage(&first, &[("first.txt", "verified\n")])
+        .await;
+    fs::write(worktree.join("first.txt"), "changed after verification\n").unwrap();
+
+    let (second, started) = fixture.next_stage(&queue).await;
+    assert!(!started);
+    assert!(second.task.get("base").is_none());
+    let nodes = stage_nodes(&queue).await;
+    assert_eq!(
+        nodes["second"].phase,
+        goblins_core::portfolio_queue::Phase::Stopped
+    );
+    assert_eq!(nodes["second"].base, None);
+    assert_eq!(
+        nodes["second"].reason.as_deref(),
+        Some(
+            "stage first has no verified head to start from: its worktree no longer holds the content its verification passed on; this stage does not start from the frozen base instead"
+        )
+    );
+    assert!(fixture.tasks.get(&second.task_id).await.is_err());
+}
+
+#[tokio::test]
+async fn a_goblin_merge_that_keeps_only_its_side_does_not_drop_the_other_stage() {
+    let fixture = Fixture::new().await;
+    let queue = fixture
+        .stage_queue(stage_plan(
+            "ours",
+            &[("left", &[]), ("right", &[]), ("join", &["left", "right"])],
+        ))
+        .await;
+    let (left, _) = fixture.next_stage(&queue).await;
+    let left_tree = fixture.stage_worktree(&left).await;
+    fs::write(left_tree.join("left.txt"), "left\n").unwrap();
+    goblin_git(&left_tree, &["add", "left.txt"]);
+    goblin_git(&left_tree, &["commit", "-q", "-m", "left work"]);
+    fixture.verify_stage(&left.task_id, &left_tree);
+    let left_head = git_text(&left_tree, &["rev-parse", "HEAD"]);
+
+    let (right, _) = fixture.next_stage(&queue).await;
+    let right_tree = fixture.stage_worktree(&right).await;
+    fs::write(right_tree.join("right.txt"), "right\n").unwrap();
+    goblin_git(&right_tree, &["add", "right.txt"]);
+    goblin_git(&right_tree, &["commit", "-q", "-m", "right work"]);
+    goblin_git(
+        &right_tree,
+        &[
+            "merge",
+            "-q",
+            "-s",
+            "ours",
+            "-m",
+            "keep only mine",
+            &left_head,
+        ],
+    );
+    assert!(!right_tree.join("left.txt").exists());
+    fixture.verify_stage(&right.task_id, &right_tree);
+
+    let (join, started) = fixture.next_stage(&queue).await;
+    assert!(started);
+    let worktree = fixture.stage_worktree(&join).await;
+    assert_eq!(
+        fs::read_to_string(worktree.join("left.txt")).unwrap(),
+        "left\n"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.join("right.txt")).unwrap(),
+        "right\n"
+    );
+}
+
+#[tokio::test]
+async fn a_reclaimed_stage_refuses_when_its_predecessor_changed_since_its_start() {
+    let fixture = Fixture::new().await;
+    let queue = fixture
+        .stage_queue(stage_plan(
+            "reclaim",
+            &[("first", &[]), ("second", &["first"])],
+        ))
+        .await;
+    let (first, _) = fixture.next_stage(&queue).await;
+    let worktree = fixture
+        .verified_stage(&first, &[("first.txt", "verified\n")])
+        .await;
+    let (second, started) = fixture.next_stage(&queue).await;
+    assert!(started);
+    let base = second.task["base"].as_str().unwrap().to_owned();
+
+    let (again, started) = fixture.next_stage(&queue).await;
+    assert!(started);
+    assert_eq!(again.task_id, second.task_id);
+    assert_eq!(again.base.as_deref(), Some(base.as_str()));
+    assert_eq!(again.after[0].verified_head.as_deref(), Some(base.as_str()));
+    assert_eq!(again.task["base"].as_str(), Some(base.as_str()));
+
+    fs::write(worktree.join("first.txt"), "verified again, differently\n").unwrap();
+    fixture.verify_stage(&first.task_id, &worktree);
+    let (changed, started) = fixture.next_stage(&queue).await;
+    assert!(!started);
+    assert_eq!(changed.task_id, second.task_id);
+    let nodes = stage_nodes(&queue).await;
+    assert_eq!(
+        nodes["second"].phase,
+        goblins_core::portfolio_queue::Phase::Stopped
+    );
+    assert_eq!(
+        nodes["second"].reason.as_deref(),
+        Some(
+            "the verified head of stage first changed after this stage's start was recorded, so this stage does not start from either head"
+        )
+    );
+    assert_ne!(nodes["first"].verified_head.as_deref(), Some(base.as_str()));
+    assert!(fixture.tasks.get(&second.task_id).await.is_err());
 }

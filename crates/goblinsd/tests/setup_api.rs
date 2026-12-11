@@ -60,12 +60,16 @@ struct Fixture {
 
 impl Fixture {
     async fn new(present: &[&str], pkexec: &str) -> Self {
+        Self::with_herdr(present, pkexec, PEER).await
+    }
+
+    async fn with_herdr(present: &[&str], pkexec: &str, peer: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| root.path().join(name);
         for folder in ["tools", "bin"] {
             fs::create_dir(path(folder)).unwrap();
         }
-        written(&path("tools/hc"), &PEER.replace("\r\n", "\n"));
+        written(&path("tools/hc"), &peer.replace("\r\n", "\n"));
         for command in present {
             executable(&path("bin").join(command), "echo 1.2.3");
         }
@@ -167,14 +171,17 @@ impl Fixture {
     }
 }
 
-fn found(setup: &Value, id: &str) -> bool {
+fn dependency<'a>(setup: &'a Value, id: &str) -> &'a Value {
     setup["dependencies"]
         .as_array()
         .unwrap()
         .iter()
         .find(|dependency| dependency["id"] == id)
-        .unwrap_or_else(|| panic!("{id} is not listed: {setup}"))["found"]
-        == true
+        .unwrap_or_else(|| panic!("{id} is not listed: {setup}"))
+}
+
+fn found(setup: &Value, id: &str) -> bool {
+    dependency(setup, id)["found"] == true
 }
 
 #[tokio::test]
@@ -199,6 +206,9 @@ async fn the_setup_names_what_is_missing_and_one_press_installs_it_as_administra
         }])
     );
     assert!(!found(&before, "pasta"));
+    assert_eq!(dependency(&before, "herdr_core")["version"], "0.1.23");
+    assert_eq!(dependency(&before, "herdr_core")["is_current"], true);
+    assert_eq!(dependency(&before, "browser")["name"], "Browser");
     assert_eq!(pressed, StatusCode::OK, "{prepared}");
     assert_eq!(prepared["prepared"], json!({"outcome": "installed"}));
     assert!(
@@ -252,5 +262,37 @@ async fn a_step_that_is_not_offered_or_a_caller_without_the_owner_token_is_refus
     assert_eq!(by_hand, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(unknown_field, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(without_token, StatusCode::FORBIDDEN);
+    assert_eq!(fixture.asked_for_the_password(), "");
+}
+
+#[tokio::test]
+async fn an_out_of_date_herdr_core_is_named_with_its_one_step_and_no_press_installs_it() {
+    let present = ["git", "node", "npm", "uv", "bwrap", "Xvfb", "pasta"];
+    let older = PEER.replace("'version': '0.1.23'", "'version': '0.1.20'");
+    assert_ne!(older, PEER, "the fixture peer names its version");
+    let fixture = Fixture::with_herdr(&present, RUNS_WHAT_IT_IS_GIVEN, &older).await;
+
+    let (listed_status, setup) = fixture.call("GET", "/v2/setup", None).await;
+    let (pressed, refused) = fixture.press("herdr_core").await;
+
+    assert_eq!(listed_status, StatusCode::OK, "{setup}");
+    let herdr = dependency(&setup, "herdr_core");
+    assert_eq!(herdr["is_current"], false, "{setup}");
+    assert_eq!(herdr["version"], "0.1.20");
+    assert!(
+        herdr["detail"].as_str().unwrap().contains("0.1.20"),
+        "{herdr}"
+    );
+    assert_eq!(setup["preparation"].as_array().unwrap().len(), 1, "{setup}");
+    assert_eq!(setup["preparation"][0]["id"], "herdr_core");
+    assert_eq!(setup["preparation"][0]["title"], "Update Herdr Core");
+    assert_eq!(setup["preparation"][0]["needs_administrator"], false);
+    assert!(
+        setup["preparation"][0]["by_hand"]
+            .as_str()
+            .unwrap()
+            .contains("update Code Goblins")
+    );
+    assert_eq!(pressed, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(fixture.asked_for_the_password(), "");
 }

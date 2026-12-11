@@ -4,7 +4,13 @@
 //! runs only on the owner's press, through the package manager, never a terminal.
 
 use anyhow::{Result, bail};
-use goblins_core::{controller::executable_path, secrets::Host, state::StateError};
+use goblins_core::{
+    browser::CHROMIUM_VARIABLE,
+    controller::executable_path,
+    herdr::{HerdrError, PINNED_VERSION},
+    secrets::Host,
+    state::StateError,
+};
 use serde::Serialize;
 use std::{
     ffi::OsString,
@@ -18,6 +24,9 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const KEYS_IN_THE_ENGINES_FILE: &str = "keys are kept in Goblins's own owner-only encrypted file inside WSL; the Linux keyring is not used, so no keyring program is looked for";
 pub const INSTALL: &str = "install";
 pub const BY_HAND: &str = "by_hand";
+pub const UPDATE_HERDR_CORE: &str = "herdr_core";
+const HERDR_CORE_BY_HAND: &str =
+    "Code Goblins carries the Herdr Core it needs: update Code Goblins, then open it again";
 const HOMEBREW: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
 const NOT_AUTHORIZED: [i32; 2] = [126, 127];
 
@@ -29,6 +38,7 @@ pub struct Dependency {
     pub version: Option<String>,
     /// What was looked for, or why a version could not be read.
     pub detail: Option<String>,
+    pub is_current: Option<bool>,
 }
 
 /// The first run of digits and dots with at least one dot, such as `2.43.0`
@@ -78,6 +88,7 @@ async fn described(
                     .is_none()
                     .then(|| format!("{} did not report a version", looked_for.display())),
                 version,
+                is_current: None,
             }
         }
         None => Dependency {
@@ -86,6 +97,7 @@ async fn described(
             found: false,
             version: None,
             detail: Some(format!("{} was not found", looked_for.display())),
+            is_current: None,
         },
     }
 }
@@ -107,6 +119,7 @@ pub async fn keyring(host: Host) -> Dependency {
             found: true,
             version: None,
             detail: Some(KEYS_IN_THE_ENGINES_FILE.to_owned()),
+            is_current: None,
         };
     }
     let client = if cfg!(target_os = "macos") {
@@ -121,6 +134,47 @@ pub async fn keyring(host: Host) -> Dependency {
         format!("its client program {client} was not found")
     });
     found
+}
+
+pub async fn browser(executable: Option<&Path>) -> Dependency {
+    match executable {
+        Some(path) => program("browser", "Browser", path).await,
+        None => Dependency {
+            id: "browser",
+            name: "Browser",
+            found: false,
+            version: None,
+            detail: Some(format!("{CHROMIUM_VARIABLE} is not set")),
+            is_current: None,
+        },
+    }
+}
+
+pub fn herdr_core(answer: std::result::Result<String, HerdrError>) -> Dependency {
+    let (version, is_current, detail) = match answer {
+        Ok(version) => {
+            let is_current = version == PINNED_VERSION;
+            (
+                Some(version),
+                Some(is_current),
+                format!("requires {PINNED_VERSION}"),
+            )
+        }
+        Err(HerdrError::Incompatible { reason, version }) if version != PINNED_VERSION => (
+            Some(version),
+            Some(false),
+            format!("requires {PINNED_VERSION}; it answered, but {reason}"),
+        ),
+        Err(error) => (None, None, format!("did not answer: {error}")),
+    };
+    Dependency {
+        id: "herdr_core",
+        name: "Herdr Core",
+        found: true,
+        version,
+        detail: Some(detail),
+        is_current,
+    }
 }
 
 struct Need {
@@ -348,6 +402,18 @@ impl Machine {
                 by_hand: Some(how),
             });
         }
+        let herdr_is_old = found.iter().any(|dependency| {
+            dependency.id == "herdr_core" && dependency.is_current == Some(false)
+        });
+        if herdr_is_old {
+            steps.push(Step {
+                id: UPDATE_HERDR_CORE,
+                title: "Update Herdr Core".into(),
+                prepares: vec!["herdr_core"],
+                needs_administrator: false,
+                by_hand: Some(HERDR_CORE_BY_HAND.to_owned()),
+            });
+        }
         steps
     }
 
@@ -512,6 +578,91 @@ mod tests {
         assert!(store.found);
         assert_eq!(store.version, None);
         assert_eq!(store.detail.as_deref(), Some(KEYS_IN_THE_ENGINES_FILE));
+    }
+
+    #[tokio::test]
+    async fn a_browser_is_found_where_its_variable_points_and_named_missing_without_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let chromium = directory.path().join("chrome-headless-shell");
+        script(&chromium, "echo Chromium 131.0.6778.85").await;
+
+        let found = browser(Some(&chromium)).await;
+        let unset = browser(None).await;
+
+        assert_eq!((found.id, found.found), ("browser", true));
+        assert_eq!(found.version.as_deref(), Some("131.0.6778.85"));
+        assert_eq!(
+            found.is_current, None,
+            "nothing pins the browser's version yet"
+        );
+        assert!(!unset.found);
+        assert_eq!(unset.detail.as_deref(), Some("GOBLINS_CHROMIUM is not set"));
+    }
+
+    fn refused_at(version: &str, reason: &str) -> HerdrError {
+        HerdrError::Incompatible {
+            reason: reason.into(),
+            version: version.into(),
+        }
+    }
+
+    #[test]
+    fn herdr_core_is_out_of_date_only_when_it_reports_another_version() {
+        let pinned = herdr_core(Ok(PINNED_VERSION.to_owned()));
+        let older = herdr_core(Err(refused_at(
+            "0.1.20",
+            "got generation 1, version 0.1.20, framed false",
+        )));
+        let lacking = herdr_core(Err(refused_at(
+            PINNED_VERSION,
+            "missing method terminal.kill",
+        )));
+        let silent = herdr_core(Err(HerdrError::Protocol {
+            reason: "closed".into(),
+            raw: None,
+        }));
+
+        assert_eq!(pinned.is_current, Some(true));
+        assert_eq!(pinned.version.as_deref(), Some(PINNED_VERSION));
+        assert_eq!(older.is_current, Some(false));
+        assert_eq!(older.version.as_deref(), Some("0.1.20"));
+        assert!(older.detail.unwrap().contains("version 0.1.20"));
+        assert_eq!((lacking.is_current, lacking.version), (None, None));
+        assert!(lacking.detail.unwrap().starts_with("did not answer"));
+        assert_eq!((silent.is_current, silent.version), (None, None));
+        assert!(silent.detail.unwrap().starts_with("did not answer"));
+    }
+
+    #[test]
+    fn an_out_of_date_herdr_core_adds_one_step_the_owner_takes_by_updating_the_app() {
+        let machine = Machine {
+            platform: Platform::Linux,
+            search_path: OsString::new(),
+            installer: None,
+        };
+        let current = [herdr_core(Ok(PINNED_VERSION.to_owned()))];
+        let older = [herdr_core(Err(refused_at("0.1.20", "version 0.1.20")))];
+        let lacking = [herdr_core(Err(refused_at(
+            PINNED_VERSION,
+            "missing method terminal.kill",
+        )))];
+
+        assert_eq!(machine.plan(&current), []);
+        assert_eq!(
+            machine.plan(&lacking),
+            [],
+            "no update fixes a core that answers at the pinned version"
+        );
+        assert_eq!(
+            machine.plan(&older),
+            [Step {
+                id: UPDATE_HERDR_CORE,
+                title: "Update Herdr Core".into(),
+                prepares: vec!["herdr_core"],
+                needs_administrator: false,
+                by_hand: Some(HERDR_CORE_BY_HAND.to_owned()),
+            }]
+        );
     }
 
     #[tokio::test]

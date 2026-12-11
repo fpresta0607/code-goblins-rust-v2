@@ -438,6 +438,11 @@ async fn every_key_route_keeps_the_key_out_of_answers_records_and_errors() {
     assert!(saved["key"].get("suffix").is_none());
     assert!(saved["key"]["updated_at_ms"].as_i64().is_some());
     assert_eq!(key_row(&listed, "openrouter")["is_set"], true);
+    assert!(key_row(&listed, "openrouter").get("suffix").is_none());
+    assert_eq!(
+        key_row(&listed, "openrouter")["updated_at_ms"],
+        saved["key"]["updated_at_ms"]
+    );
     assert_eq!(agent["agent"]["state"], "ready");
     assert_eq!(received["key"], ACCEPTED_VALUE);
     assert_eq!(overview["agents"][0]["state"], "ready");
