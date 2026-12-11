@@ -11,35 +11,25 @@ function memory(): PreferenceStorage & { stored: Map<string, string> } {
 function engine(entries: Record<string, string> = {}, isRefusing = () => false) {
   const kept = new Map(Object.entries(entries));
   const sent: [string, string][] = [];
+  const answers: (() => void)[] = [];
   const keeper: KeptEngine = {
     read: async () => Object.fromEntries(kept),
-    keep: async (key, value) => {
+    keep: (key, value) => {
       sent.push([key, value]);
-      if (isRefusing()) throw new Error("engine stopping");
-      kept.set(key, value);
+      return new Promise((resolve, reject) => {
+        answers.push(() => {
+          if (isRefusing()) return reject(new Error("engine stopping"));
+          kept.set(key, value);
+          resolve();
+        });
+      });
     },
   };
-  return { keeper, kept, sent };
-}
-
-function manualTimers() {
-  let pending: (() => void) | null = null;
-  return {
-    timers: {
-      set: (run: () => void) => {
-        pending = run;
-        return run;
-      },
-      clear: () => {
-        pending = null;
-      },
-    },
-    elapse: () => {
-      const run = pending;
-      pending = null;
-      run?.();
-    },
+  const answer = async () => {
+    answers.shift()?.();
+    await settled();
   };
+  return { keeper, kept, sent, answer };
 }
 
 const settled = () => new Promise((resolve) => setImmediate(resolve));
@@ -54,48 +44,46 @@ test("a new origin starts from the drafts and layout the engine kept", async () 
   assert.equal(local.getItem("goblins-tiles"), '{"tiles":["ceo"]}');
 });
 
-test("typing writes locally at once and keeps only the newest value after a pause", async () => {
+test("typing writes locally at once and sends only the newest value once the last send lands", async () => {
   const local = memory();
-  const { keeper, sent } = engine();
-  const { timers, elapse } = manualTimers();
-  const storage = keptStorage(local, keeper, timers);
+  const { keeper, sent, kept, answer } = engine();
+  const storage = keptStorage(local, keeper);
 
   storage.setItem("goblins-drafts", "[h]");
   storage.setItem("goblins-drafts", "[hi]");
-  assert.equal(storage.getItem("goblins-drafts"), "[hi]");
-  assert.deepEqual(sent, []);
-  elapse();
-  await settled();
+  storage.setItem("goblins-drafts", "[hi!]");
+  assert.equal(storage.getItem("goblins-drafts"), "[hi!]");
+  assert.deepEqual(sent, [["goblins-drafts", "[h]"]]);
+  await answer();
+  await answer();
 
-  assert.deepEqual(sent, [["goblins-drafts", "[hi]"]]);
+  assert.deepEqual(sent, [["goblins-drafts", "[h]"], ["goblins-drafts", "[hi!]"]]);
+  assert.equal(kept.get("goblins-drafts"), "[hi!]");
 });
 
-test("a write the engine refused is sent again with the next one", async () => {
+test("a write the engine refused is sent again with the next write of that entry", async () => {
   let isRefusing = true;
-  const { keeper, kept } = engine({}, () => isRefusing);
-  const { timers, elapse } = manualTimers();
-  const storage = keptStorage(memory(), keeper, timers);
+  const { keeper, kept, sent, answer } = engine({}, () => isRefusing);
+  const storage = keptStorage(memory(), keeper);
 
   storage.setItem("goblins-tiles", "{1}");
-  elapse();
-  await settled();
+  await answer();
+  assert.deepEqual(sent, [["goblins-tiles", "{1}"]]);
   isRefusing = false;
-  storage.setItem("goblins-drafts", "[x]");
-  elapse();
-  await settled();
+  storage.setItem("goblins-tiles", "{2}");
+  await answer();
 
-  assert.deepEqual(Object.fromEntries(kept), { "goblins-tiles": "{1}", "goblins-drafts": "[x]" });
+  assert.deepEqual(Object.fromEntries(kept), { "goblins-tiles": "{2}" });
 });
 
-test("leaving the page sends what is waiting without the pause", async () => {
+test("entries do not wait for each other", async () => {
   const { keeper, sent } = engine();
-  const storage = keptStorage(memory(), keeper, manualTimers().timers);
+  const storage = keptStorage(memory(), keeper);
 
-  storage.setItem("goblins-tour", "done");
-  storage.flush();
-  await settled();
+  storage.setItem("goblins-tiles", "{}");
+  storage.setItem("goblins-drafts", "[]");
 
-  assert.deepEqual(sent, [["goblins-tour", "done"]]);
+  assert.deepEqual(sent, [["goblins-tiles", "{}"], ["goblins-drafts", "[]"]]);
 });
 
 test("the engine keeper sends the owner token and refuses an answer that is not the contract", async () => {

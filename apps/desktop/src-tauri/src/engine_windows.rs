@@ -40,7 +40,6 @@ const PROOF: Duration = Duration::from_secs(5);
 const DOWNLOAD: Duration = Duration::from_secs(30 * 60);
 /// The shell is closing and nobody is watching, so it does not linger.
 const EXIT: Duration = Duration::from_secs(10);
-/// The engine's own stop waits up to 20 seconds for it to go, inside a 40 second bound.
 const QUIET_STOP: Duration = Duration::from_secs(50);
 const RECORD_FILE: &str = "windows-setup.json";
 const RESTART_ARGUMENTS: [&str; 5] = ["/r", "/t", "0", "/d", "p:4:2"];
@@ -705,9 +704,6 @@ impl Engine {
         })
     }
 
-    /// Asks the engine, through its own client inside Ubuntu, to stop when no
-    /// turn or job is running or queued. Without an engine this shell reached
-    /// there is nothing to stop.
     pub fn stop_when_quiet(&self) -> Quiet {
         let Some(target) = self
             .reached

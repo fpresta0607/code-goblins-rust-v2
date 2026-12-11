@@ -188,8 +188,6 @@ stop() {
   if [ -e "/proc/$pid" ]; then echo "stopped=timeout"; else echo "stopped=yes"; fi
 }
 
-# The engine's own client asks it to stop when nothing runs and returns once
-# it has gone. Only the outcome and the counts leave this distribution.
 quiet_stop() {
   locate
   if [ "$engine" = stopped ]; then

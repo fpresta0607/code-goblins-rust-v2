@@ -754,8 +754,6 @@ pub fn is_engine(answers: &Answers, from_port: Option<&str>) -> bool {
             == 0
 }
 
-/// The answer of the host script's `quiet-stop`. Anything else is unconfirmed,
-/// so the engine is treated as running.
 pub fn quiet(answers: &Answers) -> Quiet {
     let count = |name: &str| answers.get(name)?.parse::<u64>().ok();
     match answers.get("quiet").map(String::as_str) {

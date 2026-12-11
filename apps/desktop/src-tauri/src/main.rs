@@ -64,7 +64,6 @@ fn show(app: &AppHandle, page: Url, title: &str) {
     }
 }
 
-/// What the Workshop menu and the offline page ask of the engine.
 #[derive(Clone, Copy)]
 enum Lifecycle {
     Connect { is_pressed: bool },
@@ -81,8 +80,6 @@ fn refresh(app: &AppHandle, is_pressed: bool) {
     drive(app, Lifecycle::Connect { is_pressed });
 }
 
-/// One lifecycle action at a time. A stop goes through the engine's own
-/// client, which stops it only when no turn or job is running or queued.
 fn drive(app: &AppHandle, action: Lifecycle) {
     if app.state::<Shell>().busy.swap(true, Ordering::AcqRel) {
         return;
@@ -108,8 +105,6 @@ fn drive(app: &AppHandle, action: Lifecycle) {
     });
 }
 
-/// Shows the outcome of a stop or a refused restart and ends the action. A
-/// stopped engine leaves Home for the page that offers to start it again.
 fn report(app: &AppHandle, stopped: Option<Problem>, line: &str) {
     let main = app.clone();
     let title = format!("Code Goblins | {line}");
@@ -198,9 +193,6 @@ fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected
     }
 }
 
-/// On Windows and macOS the tray brings the window back, so closing it hides
-/// it and the app stays in the tray. Linux desktops do not all show a tray,
-/// so there closing the window still quits.
 const KEEPS_RUNNING_IN_TRAY: bool = cfg!(any(windows, target_os = "macos"));
 
 fn hide_on_close<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, is_in_tray: bool) {
@@ -434,8 +426,6 @@ fn main() {
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "reconnect" => refresh(app, false),
-            // Home keeps its session in the tab and its drafts and layout in
-            // the engine, so a reload restores them and starts no agent.
             "reload" => {
                 if let Some(window) = app.get_webview_window("workshop") {
                     let _ = window.reload();
@@ -472,8 +462,6 @@ mod tests {
         test::{mock_builder, mock_context, noop_assets},
     };
 
-    /// Closes the only window and reports whether that asked the app to exit
-    /// before the event loop went on with the window still open.
     fn does_closing_end_the_app(is_in_tray: bool) -> bool {
         let app = mock_builder().build(mock_context(noop_assets())).unwrap();
         let window = WebviewWindowBuilder::new(&app, "workshop", WebviewUrl::default())

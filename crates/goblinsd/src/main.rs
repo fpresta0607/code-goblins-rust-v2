@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use goblins_core::{
-    controller::ensure_private_dir,
+    controller::{StateLock, ensure_private_dir},
     resources::{ResourcePolicy, ResourceRequest},
     secrets::read_owner_only,
     session::{SessionService, SessionStartRequest},
@@ -19,7 +19,6 @@ use uuid::Uuid;
 
 const MAX_CONNECTION_RECORD_BYTES: u64 = 64 * 1024;
 const NO_ENGINE: &str = "no running controller; start goblinsd serve first";
-/// `goblinsd stop --when-quiet` found work running or queued and left the engine running.
 const ENGINE_BUSY_EXIT: i32 = 75;
 
 mod commands;
@@ -862,14 +861,11 @@ async fn stop_when_quiet(state_dir: &Path) -> Result<()> {
         status.is_success(),
         "controller refused request ({status}): {value}"
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while connection_record(state_dir)?.is_some() {
-        ensure!(
-            std::time::Instant::now() < deadline,
-            "the engine agreed to stop and is still running after 20 seconds"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let state_dir = state_dir.to_path_buf();
+    let gone = tokio::task::spawn_blocking(move || StateLock::wait_until_free(&state_dir));
+    tokio::time::timeout(Duration::from_secs(20), gone)
+        .await
+        .context("the engine agreed to stop and is still running after 20 seconds")???;
     show(value)
 }
 

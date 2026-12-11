@@ -1,5 +1,3 @@
-//! The engine's own life cycle as the desktop shell drives it, and what Home
-//! keeps between visits.
 use crate::control::Control;
 use axum::{
     Json, Router,
@@ -23,8 +21,6 @@ pub fn routes() -> Router<Control> {
         .route("/v2/engine/stop-when-quiet", post(stop_when_quiet))
 }
 
-/// A stop the engine asked of itself. While it is fenced, the engine takes no
-/// new work, so a quiet engine stays quiet until it has stopped.
 #[derive(Default)]
 pub struct EngineStop {
     is_fenced: AtomicBool,
@@ -74,8 +70,6 @@ async fn keep_ui_state(State(control): State<Control>, Json(entry): Json<KeepEnt
     }
 }
 
-/// Stops the engine only when no turn and no job is running or queued, and
-/// otherwise says what it waits for. Herdr-owned terminals are never touched.
 async fn stop_when_quiet(State(control): State<Control>) -> Response {
     let stop = &control.app.engine_stop;
     stop.is_fenced.store(true, Ordering::Release);

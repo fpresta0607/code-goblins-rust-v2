@@ -132,8 +132,6 @@ impl Engine {
     /// The controller is this user's own process here and outlives the shell.
     pub fn shell_exited(&self) {}
 
-    /// Asks the engine, through its own client, to stop when no turn or job
-    /// is running or queued. The client returns once the engine has gone.
     pub fn stop_when_quiet(&self) -> Quiet {
         if fs::symlink_metadata(self.state.join("connection.json")).is_err() {
             return Quiet::NotRunning;
@@ -224,8 +222,6 @@ mod tests {
             fs::create_dir_all(resources.join("runtime")).unwrap();
             fs::write(state.join("connection.json"), "{}").unwrap();
             if let Some(client) = client {
-                // Written by another process, so no open handle of this one
-                // keeps the script busy when it runs.
                 let written = Command::new("/bin/sh")
                     .args(["-c", "printf '%s' \"$1\" > \"$0\" && chmod 700 \"$0\""])
                     .arg(resources.join("runtime/goblinsd"))

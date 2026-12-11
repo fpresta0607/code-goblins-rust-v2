@@ -75,13 +75,11 @@ impl Problem {
         )
     }
 
-    /// Not a fault: the owner stopped the engine, and the page offers to start it.
     pub fn engine_stopped() -> Self {
         Self::new("engine-stopped", "The engine is stopped")
     }
 }
 
-/// What came of asking the engine to stop when nothing runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quiet {
     Stopped,
@@ -91,11 +89,9 @@ pub enum Quiet {
         active_jobs: u64,
         queued_jobs: u64,
     },
-    /// No answer that says the engine stopped, so it is treated as running.
     Unconfirmed,
 }
 
-/// `goblinsd stop --when-quiet` exits with this when work is running or queued.
 #[cfg(any(unix, test))]
 pub const ENGINE_BUSY_EXIT: i32 = 75;
 
@@ -104,8 +100,6 @@ fn counted(count: u64, one: &str, many: &str) -> String {
 }
 
 impl Quiet {
-    /// Reads the engine's own stop command: its exit code and, when it
-    /// refused, the counts it printed.
     #[cfg(any(unix, test))]
     pub fn from_command(code: Option<i32>, stdout: &[u8]) -> Self {
         match code {
@@ -124,7 +118,6 @@ impl Quiet {
         }
     }
 
-    /// The title line for a stop or restart that did not happen.
     pub fn refusal(self, action: &str) -> String {
         match self {
             Self::Busy {

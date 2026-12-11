@@ -1,6 +1,3 @@
-//! What Home keeps between visits: drafts, the tile layout and its other
-//! preferences. The engine keeps them, because browser storage belongs to an
-//! origin and the engine listens on a new port at each start.
 use crate::state::{StateError, StateStore};
 use rusqlite::params;
 use std::collections::BTreeMap;

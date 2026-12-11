@@ -298,7 +298,6 @@ try {
   const keptKeys = ["goblins-tiles", "goblins-drafts"];
   const local = await page.evaluate((keys) => keys.map((key) => localStorage.getItem(key)), keptKeys);
   await expect.poll(() => keptKeys.map((key) => fixture.uiState.get(key) ?? null), { message: "the engine keeps the layout and the drafts" }).toEqual(local);
-  // The engine listens on a new port at each start, and a new origin has empty storage: a new context is that origin.
   const nextPort = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
   nextPort.on("pageerror", (error) => errors.push(error.message));
   await fixture.install(nextPort);

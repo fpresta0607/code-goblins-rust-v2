@@ -54,7 +54,6 @@ struct Engine {
 }
 
 impl Engine {
-    /// An engine on the state folder under `root`, listening on a new port.
     async fn start(root: &Path) -> Self {
         let tools = root.join("tools");
         if !tools.exists() {

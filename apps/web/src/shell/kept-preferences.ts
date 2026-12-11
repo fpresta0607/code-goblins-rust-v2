@@ -1,10 +1,6 @@
 import { z } from "zod";
 import type { PreferenceStorage } from "./preferences";
 
-/* Browser storage belongs to one origin, and the engine listens on a new port at each start.
-   So every preference Home writes, drafts and the tile layout among them, is also kept by the
-   engine, and the next origin starts from what the engine kept. */
-
 const PATH = "/v2/ui-state";
 const keptSchema = z.object({ entries: z.record(z.string(), z.string()) });
 
@@ -34,43 +30,37 @@ export function engineKeeper(token: string, fetcher: typeof fetch = fetch): Kept
   };
 }
 
-/** Puts what the engine kept into this origin's storage before Home first reads it. */
 export async function restoreKept(engine: KeptEngine, storage: PreferenceStorage): Promise<void> {
   for (const [key, value] of Object.entries(await engine.read())) storage.setItem(key, value);
 }
 
-type Timers = { set: (run: () => void, ms: number) => unknown; clear: (handle: unknown) => void };
-
-const WINDOW_TIMERS: Timers = {
-  set: (run, ms) => window.setTimeout(run, ms),
-  clear: (handle) => window.clearTimeout(handle as number),
-};
-
-export const KEEP_DELAY_MS = 400;
-
-/** Writes go to this origin's storage at once and to the engine after a pause in typing.
-    A write the engine refused is sent again with the next one, so the newest value wins. */
-export function keptStorage(local: PreferenceStorage, engine: KeptEngine, timers: Timers = WINDOW_TIMERS) {
+export function keptStorage(local: PreferenceStorage, engine: KeptEngine): PreferenceStorage {
   const waiting = new Map<string, string>();
-  let timer: unknown = null;
-  const flush = () => {
-    timer = null;
-    const sending = [...waiting];
-    waiting.clear();
-    for (const [key, value] of sending) {
-      engine.keep(key, value).catch(() => {
-        if (!waiting.has(key)) waiting.set(key, value);
-      });
-    }
+  const sending = new Set<string>();
+  const send = (key: string) => {
+    const value = waiting.get(key);
+    if (value === undefined || sending.has(key)) return;
+    waiting.delete(key);
+    sending.add(key);
+    engine
+      .keep(key, value)
+      .then(
+        () => {
+          sending.delete(key);
+          send(key);
+        },
+        () => {
+          sending.delete(key);
+          if (!waiting.has(key)) waiting.set(key, value);
+        },
+      );
   };
   return {
-    getItem: (key: string) => local.getItem(key),
-    setItem: (key: string, value: string) => {
+    getItem: (key) => local.getItem(key),
+    setItem: (key, value) => {
       local.setItem(key, value);
       waiting.set(key, value);
-      if (timer !== null) timers.clear(timer);
-      timer = timers.set(flush, KEEP_DELAY_MS);
+      send(key);
     },
-    flush,
   };
 }

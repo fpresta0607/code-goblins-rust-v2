@@ -51,6 +51,26 @@ impl StateLock {
         }
         Ok(Self(lock))
     }
+
+    pub fn wait_until_free(state_dir: &Path) -> Result<()> {
+        let lock = private_file(&state_dir.join(LOCK_FILE), false)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the descriptor stays open until the end of this function.
+            let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+            ensure!(
+                rc == 0,
+                "waiting for the engine to let go of its state failed: {}",
+                std::io::Error::last_os_error()
+            );
+            // SAFETY: the descriptor stays open until the end of this function.
+            unsafe {
+                libc::flock(lock.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+        Ok(())
+    }
 }
 
 pub const LOCK_FILE: &str = "controller.lock";
