@@ -11,7 +11,8 @@ Each piece is one branch from the integration tip and one pull request into `fea
 No gate box is ticked: the contract wants evidence on a commit reachable from `main`, and each piece still leaves live or platform proof open.
 
 The owner returned to the desktop session at 16:27 UTC on December 11.
-From then on the desktop session works the checklist from the top and the cloud session from the bottom, so the two never meet; the cloud session claims nothing beyond the open pull requests below until it says so here.
+From then on the desktop session works the checklist from the top and the cloud session from the bottom, so the two never meet; the cloud session claims nothing beyond the open pull requests below and the items it lists here as claimed.
+At 17:08 UTC the owner asked the cloud session to take items from the bottom; it claims H05's Debian package (Herdr Core inside it and its dependencies, `passt` and Bubblewrap among them, with no signed release run) and the engine side of H07's remainder (each agent's program and package versions, and the preference that applies agent and connector updates by themselves when idle).
 
 Merged into `feat/v2-integration`:
 
