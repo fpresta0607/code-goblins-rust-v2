@@ -3,6 +3,70 @@
 This section is the place to start for anyone, human or agent, who picks this work up.
 The sections below it are older checkpoints and are kept for history; where they disagree with this section, this section is right.
 
+## Pickup from the cloud session of December 11
+
+A cloud session worked beside the desktop session on December 11, on the owner's word to close the gates outside the desktop session's lanes, verify each piece and merge it into `feat/v2-integration`.
+It kept away from the permission modes (B09, B10, C08), the Git tile (pull request 86, E05, G06), the owner step cards and the decision queue, and from `harness/service.rs`, the ACP fixture, `tasks/landing.rs` and `tile-layout.ts`.
+Each piece is one branch from the integration tip and one pull request into `feat/v2-integration`, reviewed by an independent reviewer with its findings fixed.
+No gate box is ticked: the contract wants evidence on a commit reachable from `main`, and each piece still leaves live or platform proof open.
+
+The owner returned to the desktop session at 16:27 UTC on December 11 and asked the cloud session to take the checklist from the bottom.
+The line between the two sessions is written in issue 98: the desktop session holds A to E plus G01, the tester-sandbox and spent-budget parts of G04 and G06's screens; the cloud session holds the rest of F to H, including all of H07 with the signed desktop updater and rollback, and G06's engine remainder once pull request 86 merges.
+At 19:59 UTC the owner asked both sessions to stop and push, and at 20:03 UTC asked the cloud session to carry on while it had usage and to leave this handoff.
+
+Merged into `feat/v2-integration`, each checked together with the integration tip before it merged:
+
+- Pull request 88, `feat/settings-composer-keys`: T3's send key, follow-up behaviour and text size in Settings, General.
+- Pull request 89, `feat/g04-independent-repair` (G04 in part). Still open: the tester's sandbox without source, and the spent-budget card (desktop session).
+- Pull request 90, `feat/a04-stage-heads` (A04 in part): stage heads from verified snapshots, joined with `merge-tree`.
+- Pull request 91, `test/e02-e10-design-proof` (E02, E10 in part): the Crew tile at 20 and 5 goblins, a touch walk and a light-theme contrast walk.
+- Pull request 92, `feat/h06-setup-in-first-run` (H06): the first run's "This computer" card. Still open: a one-press Herdr Core or Chrome update and clean-machine runs.
+- Pull request 93, `feat/b08-account-models` (B08 in part): per-account models with prices and context size. The rest of B08 is the desktop session's.
+- Pull request 94, `feat/h07-updates-route` (H07, engine): `/v2/updates` with per-agent and apply-all presses.
+- Pull request 96, `docs/h11-readme-current` (H11 in part). Still open: the final screenshots.
+- Pull request 97, `feat/e11-keys-and-diagnostics` (E11 in part): key rows show no characters of a key; a Diagnostics section in Settings, This computer.
+
+Merged after the owner's word to carry on, each checked together with the integration tip, which by then held pull request 86:
+
+- Pull request 101, `feat/h08-restore-clone-archive` (H08): archive months checked as the engine's own plain files at every open, a backup with a newer or foreign archive month refused whole, a clone forgets the phone address, and a test that the tick archives a settled quest. Still open: chats with no quest and the CEO chat's old turns are not archived, no installer runs `goblinsd uninstall`, no screen offers backup, and no clean-machine run.
+- Pull request 99, `feat/h05-deb-herdr-core` (H05): the Linux job packages the pinned Herdr Core, checks the package (Tauri writes its paths without a leading `./`) and requires a first launch on the packaged Herdr Core; every job passed on b2e9506f, the first run of that smoke. Still open for H05: a signed release run and clean installs.
+- Pull request 100, `feat/h07-agent-programs` (H07, engine): each agent's program as its own update row in the state `elsewhere`, and the setting that applies adapter updates by themselves when idle on the six-hourly check, re-asked before each agent. Its `linux` jobs had failed because the test fixture made the agent's folder with the default mode and the install refuses a folder that is not 0700; 5b3daafc creates it private, and every job passed there.
+
+Open: pull request 95, `docs/cloud-pickup-dec-11`, this section, which merges last.
+
+Not started: H07's signed desktop updater and rollback. It needs the owner's updater key pair (the private key and its password as repository secrets, the public key in the config) before any signed run; a local start in the cloud container was abandoned at a dependency edit and not pushed.
+Pull requests from both sessions add rows to `OWNER_ROUTES` in `phone.rs`; whichever merges later takes a one-line merge there.
+The cloud container has no Chromium, Bubblewrap or WebKit, so about 154 goblinsd tests that start the sandbox or reach a blocked host fail there and pass in CI; compare failures with the integration tip, not with zero.
+
+## Remaining to complete, for whichever session picks it up
+
+The owner asked on December 11 at 20:03 UTC for this list, so that any session can carry on without reading the rest of the day.
+Follow the line in issue 98 while both sessions run; once one stops, the other may take its items, after checking the open pull requests of the other session for the same files.
+Every gate box stays unticked until its evidence sits on a commit reachable from `main`, and nothing merges into `main` or is published without the owner's word.
+
+Cloud lane (rest of F to H):
+
+1. All of the cloud session's pull requests are merged into `feat/v2-integration`. The `settings.browser.mjs` failure at "Your phone connects here: it fills its panel" comes and goes (it failed on 96 and 8ba8d3fc, passed on b2e9506f); whoever fixes it first, the fix is to wait for the panel's height to settle after `setViewportSize`.
+2. H07, the signed desktop updater and rollback (design in "Design for the app update and its rollback"). Blocked on the owner: an updater key pair, with the private key and its password stored as repository secrets and the public key written into the Tauri config. With the key in place: the Tauri updater plugin, a signed `latest.json` from the release job, a rollback that keeps the previous build and returns to it when the first launch fails its checks, and a test of both paths.
+3. H08 leftovers: archive chats with no quest and the CEO chat's old turns; have each installer run `goblinsd uninstall`; a backup and restore entry in Settings; a clean-machine run.
+4. H06 leftovers: one press to install or update Herdr Core and Chrome from the "This computer" card; clean-machine runs on Ubuntu and on Windows with WSL2.
+5. H05: a signed release run of the Linux and Windows installers and clean installs from them; the macOS installer built and signed as a pre-release. Needs the owner's signing certificates.
+6. G06 engine remainder after pull request 86's screens: the hold, the train and exact-head merge authority as the engine's own records (design in "Design for the Critical stop, tier stages, landing and the merge train").
+7. G04 engine remainder outside the desktop lane, and G09's evidence: compare each gate's acceptance text in `docs/production-acceptance.md` with what is merged and record what is still missing.
+8. H11: the final screenshots, taken from the release build once the screens stop changing.
+9. H12: publication from `main` on the SIQstack website, only on the owner's explicit approval.
+
+Desktop lane (A to E, plus G01, G04's tester sandbox and spent-budget card, and G06's screens), as issue 98 lists them: A01, A02, A04's rest, A05, A07, B01 to B05, B08's rest, B09, B10, C01, C04, C05, C07, C08, D02, D04, D05, D07, E01 to E03, E05, E07, E09 to E11, and G01.
+
+Owner-only steps, none of which a session can do: the updater key pair and signing certificates (H05, H07); live sign-ins for each agent's account (B02, B04, B05); clean machines for the install runs (H05, H06, H08); the timing of the merge of `feat/v2-integration` into `main`; publication (H12).
+
+Things to know before starting:
+
+- The cloud container has no Chromium, Bubblewrap or WebKit; about 154 goblinsd tests fail there and pass in CI, so compare with the integration tip, not with zero.
+- `CARGO_TARGET_DIR` is shared between worktrees, so touch the changed `.rs` files before a build.
+- `scripts/test_repo_rules.py` only lets comment lines, timers, process starts and engine sleeps go down per file, forbids the em dash, and rejects a pipe into `grep -q` under `pipefail`.
+- `OWNER_ROUTES` in `phone.rs` must classify every owner route; both lanes add rows there, so expect a one-line merge.
+
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed; its tip is the commit that carries this text.
@@ -785,7 +849,7 @@ What each open gate still lacks:
 - E08: no revise route (in flight); the question card sends no annotation; no number keys; only four card kinds where V1 had eleven; no answer history; no native notifier.
 - E09: charts and tables have no open action and no tile kind.
 - E10: the light theme has no scenes; rendered contrast is measured in the night theme only; no suite emulates touch.
-- E11: accounts, usage, updates, storage, CEO choices and compact routes (in flight); diagnostics only on the legacy page; no step cards for a missing key, a locked keyring or an expired sign-in; catalog sign-in still routes on a declared state; no project environment file linked into worktrees; key rows show the last four characters.
+- E11: accounts, usage, updates, storage, CEO choices and compact routes (in flight); diagnostics in Settings, This computer (pull request 97); no step cards for a missing key, a locked keyring or an expired sign-in; catalog sign-in still routes on a declared state; no project environment file linked into worktrees; key rows show no characters of a key (pull request 97).
 - E12, E13: the goblin screen and computer use (engine in flight, tile queued).
 - F06: each worktree builds its own target folder and no package store is shared or linked at worktree creation.
 - G01: size limits, repair budgets and the model for each role are constants, not policy; no contract template per tier; helpers get no tier.
@@ -793,10 +857,10 @@ What each open gate still lacks:
 - G06: Deep and Critical landing, the hold and the train (in flight, engine and web); no installation name on branches or receipts; the default branch comes from a cached ref; a squash landing is recognised only from this engine's own receipt.
 - G09: the storage view, the limit and housekeeping (in flight on `wip/retention`).
 - H01 to H04: the phone's engine side (pull request 47), its web side (queued), push and the Tailscale reader (not started).
-- H05: the Debian package carries no Herdr Core and declares no dependency, so a clean Linux install stops at the first launch; the release workflow has never run signed; then clean installs.
-- H06: on Linux and macOS setup only reports and installs nothing; `passt` is in no package list.
-- H07: the desktop updater is unwired and has no plugin; `/v2/updates` (in flight); only the adapter of an agent is versioned.
-- H08: restore, clone with a new identity, scheduled archiving and uninstall (cloud session `wip/backup-uninstall`).
+- H05: the Debian package carries the Herdr Core 0.1.23 whose checksum the build verified and depends on git, bubblewrap, passt and xvfb; `scripts/check-linux-package.py` fails a package without them in the release job and in the Linux job of `native-desktop.yml`, whose smoke now starts the installed app with no engine running and requires its own engine on the packaged Herdr Core; that smoke passed on a runner for the first time on pull request 99, the release workflow has never run signed, then clean installs.
+- H06: on Linux and macOS setup only reports and installs nothing; the Debian package now depends on `passt` (H05), and no other package list has it.
+- H07: built on `feat/h07-agent-programs`: each agent's program is recorded with its installed and offered version (catalog `agent-programs.json`, table `agent_programs_v1`, `program_finding` never calls a program current because its adapter is), an owner-installed program keeps its own update command, and the setting to apply agent and connector updates by themselves when idle (off by default, `/v2/updates/preference`, `may_apply_now` never picks the app or a busy agent). Wired together on the same branch: every check, `GET /v2/updates` and both presses included, reads the agents' programs at once, one cold read per agent at a time (a reading is kept as long as a fetched registry, 15 minutes by default, and taken again when the adapter changes), and lists each with `part` `program`, its installed and offered version, the state `elsewhere` (Goblins never applies it) and the reason, such as the owner's update command, or as unchecked with the reason, a failed reading included; adapter rows say `part` `adapter`. The web reads `part` (optional, so an older engine still parses), keys rows by kind, id and part, and shows a program row with its name, both versions and the reason, with no button and outside Update all and the notice. The controller's one-second tick claims a check every six hours without a new timer, runs it apart from the tick, and when the setting is on and Away is off applies only what `may_apply_now` allows through the per-agent press path; just before each agent it asks again whether the agent is idle, the setting is still on and Away is still off, and stops the agents after it otherwise. Operation IDs are `auto.` and a digest of the check's time and the agent, so each attempt is in `agent_operations` like a press; an error mid-pass keeps what the pass already applied or refused, and the tick prints the applied, the refused and why a pass stopped. Still open: a refusal kept where the owner sees it, not only printed; starter programs installed into versioned folders of their own; running an owner's update command; proving an applied automatic update and a busy agent left alone on a machine with Bubblewrap; the desktop updater is unwired and has no plugin.
+- H08: snapshot, same-machine restore, clone (new identity, cache namespaces, bridge tokens and phone address; phones and workers revoked), per-module versions that refuse a newer state or backup, an owner-only database and archive months, the scheduled archive of settled quests on the controller's tick and `goblinsd uninstall` are built and tested (`backup.rs`, `backup/restore.rs`, `archive.rs`, `uninstall.rs`, `tests/state_backup.rs`, `tests/safe_uninstall.rs`, `goblinsd/tests/storage_api.rs`); still missing: chats and sessions that belong to no quest, and the bound CEO chat's old turns, are never archived, so their rows and turn folders grow with history; the Windows MSI and the Linux package do not run `goblinsd uninstall` and no screen offers backup, restore or uninstall; the restore test that mounts a folder needs Bubblewrap; a restore and uninstall on a clean machine are not recorded.
 - H11, H12: final screenshots, the line that the Mac follows, the website change and a publish step.
 
 Work nobody holds yet, one branch each, in the order it should start:
@@ -817,7 +881,7 @@ Work nobody holds yet, one branch each, in the order it should start:
 14. Delivery hardening (G01, G04, G06), after the landing train merges.
 15. Shared caches (F06); needs a Linux host with user namespaces.
 16. Phone push and the Tailscale reader (H03, H04), after pull request 47 merges.
-17. Install path (H05, H06, H07): Herdr Core in the Debian package, setup steps on Unix, the three-part agent update.
+17. Install path (H05, H06, H07): a clean install of the Debian package on a Linux desktop, setup steps on Unix, the three-part agent update.
 18. Desktop lifecycle and the app updater (E01, E08, H07); needs Windows and macOS runs and a signed release.
 19. The macOS sandbox (B10); needs a Mac.
 20. The WSL sign-in callback (B04); needs Windows.
