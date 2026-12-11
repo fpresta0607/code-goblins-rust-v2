@@ -571,3 +571,53 @@ async fn compiled_daemon_native_and_interactive_mcp_sessions_survive_restart_wit
         "internal-harness-interactive"
     );
 }
+
+#[tokio::test]
+async fn the_compiled_daemon_stops_when_quiet_and_its_next_start_keeps_home_state() {
+    let mut daemon = Daemon::start().await;
+    daemon
+        .client
+        .put(format!("{}/v2/ui-state", daemon.origin()))
+        .header("Origin", daemon.origin())
+        .header("X-Goblins-Token", &daemon.info().instance)
+        .json(&json!({"key": "goblins-drafts", "value": "[[\"ceo\",\"kept\"]]"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let stopped = Command::new(env!("CARGO_BIN_EXE_goblinsd"))
+        .arg("--state-dir")
+        .arg(daemon.root.path().join("state"))
+        .args(["stop", "--when-quiet"])
+        .output()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let exited = loop {
+        if let Some(status) = daemon.child.as_mut().unwrap().try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "{}", daemon.log());
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    daemon.child = None;
+    daemon.connection = None;
+    daemon.spawn().await;
+    let kept = daemon.request(Method::GET, "/v2/ui-state", None).await;
+
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stopped.stdout).unwrap(),
+        json!({"stopped": true})
+    );
+    assert!(exited.success(), "{}", daemon.log());
+    assert_eq!(
+        kept,
+        json!({"entries": {"goblins-drafts": "[[\"ceo\",\"kept\"]]"}})
+    );
+}

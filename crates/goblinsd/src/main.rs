@@ -19,6 +19,8 @@ use uuid::Uuid;
 
 const MAX_CONNECTION_RECORD_BYTES: u64 = 64 * 1024;
 const NO_ENGINE: &str = "no running controller; start goblinsd serve first";
+/// `goblinsd stop --when-quiet` found work running or queued and left the engine running.
+const ENGINE_BUSY_EXIT: i32 = 75;
 
 mod commands;
 mod decide_command;
@@ -91,6 +93,13 @@ enum Command {
     },
     /// Inspect resource headroom, reservations, queue and enforcement capabilities.
     Resources,
+    #[command(
+        about = "Stop the engine when no turn or job is running or queued; otherwise print what it waits for, leave it running and exit with 75"
+    )]
+    Stop {
+        #[arg(long, required = true)]
+        when_quiet: bool,
+    },
     /// List agent distributions from the official ACP registry.
     AcpRegistry,
     /// Install agents from the ACP registry and inspect them.
@@ -575,6 +584,7 @@ async fn main() -> Result<()> {
             state_commands::uninstall(state_dir, install_dir, remove_data, backup, confirm).await?,
         )?,
         Command::Resources => show(call(&state_dir, "GET", "/v2/resources", None).await?)?,
+        Command::Stop { .. } => stop_when_quiet(&state_dir).await?,
         Command::Doctor => show(call(&state_dir, "GET", "/v2/doctor", None).await?)?,
         Command::Setup => show(call(&state_dir, "GET", "/v2/setup", None).await?)?,
         Command::Open { print } => {
@@ -830,6 +840,37 @@ async fn connection(state_dir: &Path) -> Result<ProvenEngine> {
         .await
         .context("the program at the recorded address did not prove it is this Goblins engine, so nothing was sent to it")?
         .context(NO_ENGINE)
+}
+
+async fn stop_when_quiet(state_dir: &Path) -> Result<()> {
+    let response = connection(state_dir)
+        .await?
+        .request(
+            "POST".parse()?,
+            "/v2/engine/stop-when-quiet",
+            Duration::from_secs(30),
+        )?
+        .send()
+        .await?;
+    let status = response.status();
+    let value: Value = response.json().await?;
+    if status == reqwest::StatusCode::CONFLICT {
+        show(value)?;
+        std::process::exit(ENGINE_BUSY_EXIT);
+    }
+    ensure!(
+        status.is_success(),
+        "controller refused request ({status}): {value}"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while connection_record(state_dir)?.is_some() {
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "the engine agreed to stop and is still running after 20 seconds"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    show(value)
 }
 
 async fn call(state_dir: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value> {

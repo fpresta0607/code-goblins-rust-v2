@@ -103,6 +103,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::screens_api::routes())
         .merge(crate::usage_api::routes())
         .merge(crate::storage_api::routes())
+        .merge(crate::engine_api::routes())
 }
 
 async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {
@@ -163,6 +164,15 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
     let mutation = request.method() != Method::GET && request.method() != Method::HEAD;
     if mutation && origin != Some(expected_origin.as_str()) {
         return Some(refused("mutations require the local Origin"));
+    }
+    if mutation && control.app.engine_stop.is_fenced() {
+        return Some(
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"the engine is stopping and takes no new work"})),
+            )
+                .into_response(),
+        );
     }
     let path = request.uri().path();
     let terminal_upgrade = path.starts_with("/v2/sessions/") && path.ends_with("/terminal/ws");
@@ -506,6 +516,9 @@ async fn static_file(
 /// the later steps still run. Workflow graphs are not advanced here: tasks and
 /// portfolio plans are the single orchestration path.
 pub async fn tick(control: &Control) {
+    if control.app.engine_stop.is_fenced() {
+        return;
+    }
     if let Err(error) = control.sessions.tick().await {
         eprintln!("admission: {error:#}");
     }
@@ -597,17 +610,18 @@ pub async fn serve(
             }
         })
     };
+    let asked_to_stop = control.app.engine_stop.requested();
     let shutdown = async move {
         #[cfg(unix)]
         {
             let mut term =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("register SIGTERM");
-            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {}, () = asked_to_stop => {} }
         }
         #[cfg(not(unix))]
         {
-            let _ = tokio::signal::ctrl_c().await;
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, () = asked_to_stop => {} }
         }
         stopping.store(true, Ordering::Relaxed);
     };
