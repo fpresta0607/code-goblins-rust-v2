@@ -916,6 +916,7 @@ fn rows(database: &Path, table: &str) -> i64 {
 const ORCHESTRATION: &str = "SELECT namespace FROM orchestration_meta_v1";
 const SEMANTIC: &str = "SELECT namespace FROM semantic_namespace_v1";
 const BRIDGED: &str = "chat_bridges_v1";
+const PHONE_ADDRESS: &str = "phone_listener_v1";
 
 async fn a_backup_holding_caches_and_tokens() -> Fixture {
     let fixture = Fixture::new();
@@ -929,7 +930,8 @@ async fn a_backup_holding_caches_and_tokens() -> Fixture {
              INSERT INTO orchestration_cache_digests_v1(scope,revision,digest) VALUES('project',1,'digest');
              INSERT INTO redis_indexes_v1(name,model,dimension,created_at_ms,last_used_ms) VALUES('index','model',8,1,1);
              INSERT INTO mobile_devices_v1(id,label,scope,created_at_ms,expires_at_ms,status,token_hash,kind,key_hash)
-             VALUES('phone','Phone','[]',1,9000000000000,'paired','token','owner_phone','key');",
+             VALUES('phone','Phone','[]',1,9000000000000,'paired','token','owner_phone','key');
+             INSERT INTO phone_listener_v1(singleton,origin,port) VALUES(1,'https://original.example.ts.net',47100);",
         )
         .unwrap();
     backup::write(&fixture.state, &fixture.backup).unwrap();
@@ -961,10 +963,16 @@ async fn a_clone_is_a_new_installation_with_its_own_cache_namespaces_and_none_of
         "orchestration_cache_digests_v1",
         "redis_indexes_v1",
         "semantic_manifest_v1",
+        PHONE_ADDRESS,
     ] {
         assert_eq!(rows(&copy, table), 0, "{table}");
     }
     assert_eq!(rows(&original, BRIDGED), 1, "the original keeps its own");
+    assert_eq!(
+        rows(&original, PHONE_ADDRESS),
+        1,
+        "the original keeps its own"
+    );
     assert_eq!(
         one(
             &copy,
@@ -1002,6 +1010,11 @@ async fn a_clone_never_runs_as_the_original_installation_and_two_clones_are_two_
     assert_eq!(
         same, original,
         "a restore on the same machine keeps its identity"
+    );
+    assert_eq!(
+        rows(&restored_here.join(backup::DATABASE), PHONE_ADDRESS),
+        1,
+        "a restore on the same machine keeps its phone address"
     );
 }
 
