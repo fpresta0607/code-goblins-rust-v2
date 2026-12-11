@@ -15,7 +15,9 @@
       "head": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
       "reason": null,
       "note": null,
-      "deadline_ms": null
+      "deadline_ms": null,
+      "pull_request_url": "https://github.com/acme/atlas/pull/41",
+      "checks": "passed"
     },
     {
       "id": "land-export",
@@ -27,7 +29,9 @@
       "head": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
       "reason": "the remote rejected the push: branch `goblins/export` already exists on the remote with different commits; use a new branch name or reconcile it with the remote",
       "note": null,
-      "deadline_ms": null
+      "deadline_ms": null,
+      "pull_request_url": null,
+      "checks": "failed"
     },
     {
       "id": "land-sign-in",
@@ -39,7 +43,9 @@
       "head": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
       "reason": "task sign-in is Critical: touches the sign-in path, so the owner approves head 3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c in the Command Center before it merges",
       "note": null,
-      "deadline_ms": null
+      "deadline_ms": null,
+      "pull_request_url": "https://github.com/acme/atlas/pull/44",
+      "checks": "passed"
     },
     {
       "id": "land-search",
@@ -51,7 +57,9 @@
       "head": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
       "reason": "its merge queue step did not finish by its deadline; the last attempt said: the host did not answer",
       "note": null,
-      "deadline_ms": null
+      "deadline_ms": null,
+      "pull_request_url": "https://github.com/acme/atlas/pull/45",
+      "checks": "pending"
     },
     {
       "id": "land-docs",
@@ -63,7 +71,9 @@
       "head": null,
       "reason": null,
       "note": null,
-      "deadline_ms": null
+      "deadline_ms": null,
+      "pull_request_url": null,
+      "checks": "pending"
     }
   ],
   "open_not_listed": 0

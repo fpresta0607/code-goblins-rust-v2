@@ -85,6 +85,8 @@ const ACCEPTED: readonly (readonly [string, unknown])[] = [
   ["a head of a SHA-256 repository", withEntry({ head: "ab".repeat(32) })],
   ["512 entries", { ...PINNED, entries: entries(512) }],
   ["a landing id of 96 bytes", withEntry({ id: "l".repeat(96) })],
+  ["an entry with its pull request", withEntry({ pull_request_url: "https://github.com/acme/atlas/pull/41" })],
+  ...["passed", "failed", "pending"].map((checks): readonly [string, unknown] => [`an entry whose checks ${checks}`, withEntry({ checks })]),
 ];
 
 for (const [name, value] of ACCEPTED) {
@@ -102,6 +104,10 @@ const REFUSED: readonly (readonly [string, unknown])[] = [
   ["a count of hidden entries below zero", { ...PINNED, open_not_listed: -1 }],
   ["a count of hidden entries between numbers", { ...PINNED, open_not_listed: 1.5 }],
   ["a state the engine does not write", withEntry({ state: "cleaned_up" })],
+  ["an entry without its checks", withEntry({ checks: undefined })],
+  ["checks the engine does not write", withEntry({ checks: "green" })],
+  ["a pull request address that is not https", withEntry({ pull_request_url: "javascript:alert(1)" })],
+  ["a pull request address with a line break", withEntry({ pull_request_url: `https://github.com/a${LINE_BREAK}b` })],
   ["a lander the engine does not name", withEntry({ lander: "goblin" })],
   ["a position of 0", withEntry({ position: 0 })],
   ["a position between numbers", withEntry({ position: 2.5 })],

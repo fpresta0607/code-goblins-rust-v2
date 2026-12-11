@@ -1080,6 +1080,38 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
     f.application.phone.stop().await;
 }
 
+#[tokio::test]
+async fn a_phone_reads_the_git_tile_but_only_the_desktop_refreshes_it() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+
+    let (pulls, _, pulls_body) = f
+        .phone("GET", "/v2/git/pull-requests", &phone.credential(), None)
+        .await;
+    let (issues, _, _) = f
+        .phone("GET", "/v2/git/issues", &phone.credential(), None)
+        .await;
+    let (refresh, _, refresh_body) = f
+        .phone(
+            "POST",
+            "/v2/git/refresh",
+            &phone.credential(),
+            Some(json!({})),
+        )
+        .await;
+    let (owner_refresh, listing) = f.owner("POST", "/v2/git/refresh", Some(json!({}))).await;
+
+    assert_eq!(pulls, StatusCode::OK);
+    assert_eq!(json_of(&pulls_body)["pull_requests"], json!([]));
+    assert_eq!(issues, StatusCode::OK);
+    assert_eq!(refresh, StatusCode::FORBIDDEN);
+    assert!(is_refusal(refresh, &refresh_body));
+    assert_eq!(owner_refresh, StatusCode::OK, "{listing}");
+    assert_eq!(listing["error"], Value::Null);
+    f.application.phone.stop().await;
+}
+
 async fn read_head(stream: &mut tokio::net::TcpStream) -> String {
     let mut head = Vec::new();
     let mut byte = [0_u8; 1];

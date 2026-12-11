@@ -74,7 +74,7 @@ Each has an automated check, and a change that fails a check is not done.
 
 | Rule | Check |
 |---|---|
-| No disclosure carets or dropdown arrows. No `<details>`. A foldable row is clickable as a whole and shows its count | Source lint |
+| No disclosure carets or dropdown arrows, except one down chevron after a tile's title when that title opens a menu. No `<details>`. A foldable row is clickable as a whole and shows its count | Source lint |
 | No pill shapes. State is a mark (moving pips, an alert, a check) or the goblin's movement, never a badge | Source lint (`rounded-full` on portraits and radios only) |
 | No dot or bullet separators between pieces of metadata. One secondary line per row | Source lint |
 | No truncated primary labels. Titles are written short and wrap to two lines. Tiles have a minimum width and reflow | Browser check for clipped text |

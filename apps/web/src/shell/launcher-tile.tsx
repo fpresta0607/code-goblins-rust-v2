@@ -24,7 +24,7 @@ const TOOL_RESULTS: Readonly<Record<LauncherTool, { icon: IconName; title: strin
   help: { icon: "spark", title: "Help", detail: "Ways to start, keys", content: { kind: "help" } },
   quests: { icon: "task", title: "Quests", detail: "Stages, checks, rules", content: { kind: "quests", questId: null } },
   files: { icon: "folder", title: "Files", detail: "Folders, pictures", content: { kind: "files", projectId: null, path: null } },
-  git: { icon: "repo", title: "Git", detail: "Changes, history", content: { kind: "git", projectId: null, selection: null } },
+  git: { icon: "repo", title: "Git", detail: "Pull requests, issues", content: { kind: "git", section: "pull-requests", projectId: null, selection: null } },
 };
 
 type LauncherTileProps = {

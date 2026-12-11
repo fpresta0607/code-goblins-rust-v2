@@ -1,5 +1,8 @@
+import { readIssues, readPullRequests } from "../git-hosting-api";
+import { issueRow, pullRequestRow } from "../shell/git-hosting-model";
 import { changeRow, changeViews, fileDiffViews, historyRow, parseDiff, parseStatus } from "../shell/git-model";
-import type { ChangeRowView, DiffLine, FileDiffView, HistoryRowView, NoteView } from "../ui/git/git-types";
+import type { ChangeRowView, DiffLine, FileDiffView, HistoryRowView, IssueRowView, NoteView, PullRequestRowView } from "../ui/git/git-types";
+import HOSTED from "./git-hosting.json";
 
 const NOW = Date.UTC(2026, 11, 8, 12);
 const HOUR = 3_600_000;
@@ -43,3 +46,11 @@ export const HISTORY_ROWS: readonly HistoryRowView[] = [
 export const COMMIT_FILES: readonly FileDiffView[] = fileDiffViews(parseDiff(DIFF));
 
 export const SESSION_NOTES: ReadonlyMap<number, readonly NoteView[]> = new Map([[8, [{ id: "note-1", text: "Sixty seconds early is enough for the slow phones" }]]]);
+
+const HOSTED_AT = Date.UTC(2026, 11, 9, 12);
+const HOSTED_NAMES: Readonly<Record<string, string>> = { atlas: "Atlas", studio: "Studio" };
+const hostedName = (projectId: string) => HOSTED_NAMES[projectId] ?? projectId;
+
+export const PULL_REQUESTS = readPullRequests({ pull_requests: HOSTED.pull_requests, fetched_at_ms: HOSTED.fetched_at_ms, error: null }).rows;
+export const PULL_REQUEST_ROWS: readonly PullRequestRowView[] = PULL_REQUESTS.map((row) => pullRequestRow(row, hostedName, HOSTED_AT));
+export const ISSUE_ROWS: readonly IssueRowView[] = readIssues({ issues: HOSTED.issues, fetched_at_ms: HOSTED.fetched_at_ms, error: null }).rows.map((row) => issueRow(row, hostedName, HOSTED_AT));

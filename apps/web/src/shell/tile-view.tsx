@@ -40,7 +40,7 @@ export function TileView({ tile }: { tile: Tile }) {
     case "files":
       return <FilesTile key={content.projectId} tileId={tile.id} projectId={content.projectId} path={content.path} />;
     case "git":
-      return <GitTile key={content.projectId} tileId={tile.id} projectId={content.projectId} selection={content.selection} />;
+      return <GitTile key={`${content.section}:${content.projectId}`} tileId={tile.id} section={content.section} projectId={content.projectId} selection={content.selection} />;
     case "launcher":
       return <LauncherTile tile={tile} content={content} />;
   }

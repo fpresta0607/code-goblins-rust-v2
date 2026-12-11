@@ -12,6 +12,7 @@ type TileFrameProps = {
   "data-feature": FeatureMark;
   lead: ReactNode;
   name: string;
+  heading?: ReactNode;
   detail?: ReactNode;
   meter?: ReactNode;
   action?: ReactNode;
@@ -22,13 +23,13 @@ type TileFrameProps = {
 };
 
 /** A tile's one thin title line on the desktop, and the top bar of the focused pane on a phone. */
-export function TileFrame({ tileId, "data-feature": feature, lead, name, detail, meter, action, hasNewTile = true, children, footer, onKeyDown }: TileFrameProps) {
+export function TileFrame({ tileId, "data-feature": feature, lead, name, heading, detail, meter, action, hasNewTile = true, children, footer, onKeyDown }: TileFrameProps) {
   const { isPhone, tiles, showHome } = useShell();
   const swap = useTileSwap(tileId, tiles);
   if (isPhone) {
     return (
       <>
-        <PhoneTopBar lead={lead} name={name} detail={detail} onBack={showHome} />
+        <PhoneTopBar lead={lead} name={name} heading={heading} detail={detail} onBack={showHome} />
         <div data-feature={feature} className="min-h-0 flex-1 overflow-auto">{children}</div>
         {footer}
       </>
@@ -51,6 +52,7 @@ export function TileFrame({ tileId, "data-feature": feature, lead, name, detail,
       }}
       lead={lead}
       name={name}
+      heading={heading}
       detail={detail}
       action={
         <>

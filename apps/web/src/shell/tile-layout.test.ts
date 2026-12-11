@@ -221,10 +221,24 @@ test("Files and Git tiles survive storage, with the project, file, change or com
   const contents = [
     { kind: "files", projectId: null, path: null },
     { kind: "files", projectId: "atlas", path: "src/main.rs" },
-    { kind: "git", projectId: null, selection: null },
-    { kind: "git", projectId: "task-login-fix", selection: { kind: "change", path: "src/auth/session.rs" } },
-    { kind: "git", projectId: "atlas", selection: { kind: "commit", id: "4f2a91c" } },
-    { kind: "git", projectId: "studio", selection: null },
+    { kind: "git", section: "pull-requests", projectId: null, selection: null },
+    { kind: "git", section: "changes", projectId: "task-login-fix", selection: { kind: "change", path: "src/auth/session.rs" } },
+    { kind: "git", section: "changes", projectId: "atlas", selection: { kind: "commit", id: "4f2a91c" } },
+    { kind: "git", section: "changes", projectId: "studio", selection: null },
+  ] as const;
+  contents.forEach((content, index) => {
+    layout = openTile(layout, { id: `t${index}`, content }, null, "right", createId);
+  });
+  assert.deepEqual(listTiles(readTileLayout(serializeTileLayout(layout))).map((tile) => tile.content), contents);
+});
+
+test("a Git tile survives storage on each of its sections and on a pull request", () => {
+  const createId = ids();
+  let layout = EMPTY_LAYOUT;
+  const contents = [
+    { kind: "git", section: "pull-requests", projectId: null, selection: { kind: "pull-request", projectId: "atlas", number: 48 } },
+    { kind: "git", section: "merge-train", projectId: null, selection: null },
+    { kind: "git", section: "issues", projectId: null, selection: null },
   ] as const;
   contents.forEach((content, index) => {
     layout = openTile(layout, { id: `t${index}`, content }, null, "right", createId);
@@ -239,6 +253,9 @@ const SELECTION_CASES: readonly (readonly [GitSelection | null, GitSelection | n
   [{ kind: "change", path: "a.rs" }, { kind: "change", path: "b.rs" }, false],
   [{ kind: "commit", id: "4f2a91c" }, { kind: "commit", id: "4f2a91c" }, true],
   [{ kind: "commit", id: "4f2a91c" }, { kind: "change", path: "4f2a91c" }, false],
+  [{ kind: "pull-request", projectId: "atlas", number: 48 }, { kind: "pull-request", projectId: "atlas", number: 48 }, true],
+  [{ kind: "pull-request", projectId: "atlas", number: 48 }, { kind: "pull-request", projectId: "studio", number: 48 }, false],
+  [{ kind: "pull-request", projectId: "atlas", number: 48 }, { kind: "pull-request", projectId: "atlas", number: 47 }, false],
 ];
 
 for (const [a, b, expected] of SELECTION_CASES) {
@@ -250,9 +267,12 @@ for (const [a, b, expected] of SELECTION_CASES) {
 const UNREADABLE: readonly { name: string; stored: string | null }[] = [
   { name: "a files tile opened on a file with no project", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "files", projectId: null, path: "README.md" } } }, maximizedId: null }) },
   { name: "a files tile opened on something that is not a path", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "files", projectId: "atlas", path: 3 } } }, maximizedId: null }) },
-  { name: "a git tile with no project field", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", selection: null } } }, maximizedId: null }) },
-  { name: "a git tile opened on something that is neither a change nor a commit", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", projectId: "atlas", selection: { kind: "branch", name: "main" } } } }, maximizedId: null }) },
-  { name: "a git tile showing a change with no project", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", projectId: null, selection: { kind: "change", path: "a.rs" } } } }, maximizedId: null }) },
+  { name: "a git tile with no project field", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", section: "changes", selection: null } } }, maximizedId: null }) },
+  { name: "a git tile with no section", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", projectId: "atlas", selection: null } } }, maximizedId: null }) },
+  { name: "a git tile on a section it does not have", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", section: "releases", projectId: null, selection: null } } }, maximizedId: null }) },
+  { name: "a git tile opened on something that is neither a change nor a commit", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", section: "changes", projectId: "atlas", selection: { kind: "branch", name: "main" } } } }, maximizedId: null }) },
+  { name: "a git tile showing a change with no project", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", section: "changes", projectId: null, selection: { kind: "change", path: "a.rs" } } } }, maximizedId: null }) },
+  { name: "a git tile showing a pull request numbered zero", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "git", section: "pull-requests", projectId: null, selection: { kind: "pull-request", projectId: "atlas", number: 0 } } } }, maximizedId: null }) },
   { name: "a usage tile opened on something that is not a chat", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "usage", chatId: 7 } } }, maximizedId: null }) },
   { name: "a quests tile opened on something that is not a quest", stored: JSON.stringify({ root: { type: "tile", tile: { id: "a", content: { kind: "quests", questId: ["login"] } } }, maximizedId: null }) },
   { name: "nothing stored", stored: null },
