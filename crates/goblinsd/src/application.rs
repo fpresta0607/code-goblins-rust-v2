@@ -20,7 +20,8 @@ use goblins_core::{
     gates::{GateService, RunGate},
     github_reads::GitHubReads,
     harness::{
-        ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, Sandbox, SandboxPolicy,
+        ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, Sandbox, SandboxMode,
+        SandboxPolicy,
     },
     integrations::{
         BrowserControlProtocol, Capability, DriverSupport, HarnessProtocol, HarnessVendor,
@@ -624,7 +625,7 @@ impl Application {
                 project_id: request.project_id,
                 server_ids: resolved.mcp_servers.iter().map(|s| s.id.clone()).collect(),
                 browser_ids: resolved.browser.iter().map(|b| b.id.clone()).collect(),
-                read_only: false,
+                read_only: request.sandbox.mode == SandboxMode::ProjectReadonly,
             })
             .await?;
         let options = HarnessOptions {

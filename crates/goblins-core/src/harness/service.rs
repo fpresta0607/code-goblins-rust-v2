@@ -11,6 +11,7 @@ use crate::{
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
@@ -63,6 +64,13 @@ CREATE TRIGGER chat_permissions_end_with_their_chat AFTER DELETE ON harness_chat
 END;",
         "CREATE TABLE chat_commands_v1(chat_id TEXT NOT NULL,id TEXT NOT NULL,stored TEXT NOT NULL,PRIMARY KEY(chat_id,id));
 CREATE TRIGGER chat_commands_end_with_their_chat AFTER DELETE ON harness_chats BEGIN DELETE FROM chat_commands_v1 WHERE chat_id=OLD.id; END;",
+        "DROP TRIGGER chat_permissions_end_with_their_chat;
+DROP TABLE chat_allowed_kinds_v1;
+CREATE TABLE chat_allowed_operations_v1(chat_id TEXT NOT NULL,operation TEXT NOT NULL,allowed_at_ms INTEGER NOT NULL,PRIMARY KEY(chat_id,operation));
+CREATE TRIGGER chat_permissions_end_with_their_chat AFTER DELETE ON harness_chats BEGIN
+    DELETE FROM chat_permission_modes_v1 WHERE chat_id=OLD.id;
+    DELETE FROM chat_allowed_operations_v1 WHERE chat_id=OLD.id;
+END;",
     ],
 };
 
@@ -352,9 +360,16 @@ impl ChatService {
             ends_at_ms: now_ms() + OUTSIDE_SANDBOX_LIFETIME_MS,
         };
         let stored = grant.clone();
-        self.store
+        let refusal = self
+            .store
             .call(move |db, _| {
-                db.execute(
+                let tx = db.transaction()?;
+                if let Some(refusal) =
+                    crate::away::owners_step_refusal(&tx, "Letting a chat work outside the sandbox")?
+                {
+                    return Ok(Some(refusal));
+                }
+                tx.execute(
                     "INSERT OR REPLACE INTO full_access_grants_v2(chat_id,instance_id,cwd,granted_at_ms,ends_at_ms) VALUES(?1,?2,?3,?4,?5)",
                     params![
                         stored.chat_id,
@@ -364,10 +379,14 @@ impl ChatService {
                         stored.ends_at_ms
                     ],
                 )?;
-                Ok(())
+                tx.commit()?;
+                Ok(None)
             })
             .await?;
-        Ok(grant)
+        match refusal {
+            Some(refusal) => Err(HarnessError::Conflict(refusal)),
+            None => Ok(grant),
+        }
     }
 
     async fn live_grant(&self, chat_id: &str, instance_id: Option<&str>, cwd: &Path) -> Result<()> {
@@ -1208,29 +1227,60 @@ impl ChatService {
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| HarnessError::Invalid("unnamed approval mode".into()))?;
+        let current = chat_permissions(&self.store, chat_id).await?;
+        self.write_policies(
+            chat_id,
+            &super::ChatPermissions {
+                mode: current.mode.min(mode),
+                allowed_in_chat: BTreeSet::new(),
+            },
+        )
+        .await?;
         let id = chat_id.to_owned();
-        self.store
+        let refusal = self
+            .store
             .call(move |connection, clock| {
                 let tx = connection.transaction()?;
+                if mode == ApprovalMode::FullAccess
+                    && let Some(refusal) =
+                        crate::away::owners_step_refusal(&tx, "Giving a chat full access")?
+                {
+                    return Ok(Some(refusal));
+                }
                 tx.execute(
                     "INSERT OR REPLACE INTO chat_permission_modes_v1(chat_id,mode,set_at_ms) VALUES(?1,?2,?3)",
                     params![id, stored, clock.now_ms()],
                 )?;
-                tx.execute("DELETE FROM chat_allowed_kinds_v1 WHERE chat_id=?1", [&id])?;
+                tx.execute(
+                    "DELETE FROM chat_allowed_operations_v1 WHERE chat_id=?1",
+                    [&id],
+                )?;
                 tx.commit()?;
-                Ok(())
+                Ok(None)
             })
             .await?;
+        if let Some(refusal) = refusal {
+            return Err(HarnessError::Conflict(refusal));
+        }
         self.reach_running_turns(chat_id).await
+    }
+
+    async fn write_policies(
+        &self,
+        chat_id: &str,
+        permissions: &super::ChatPermissions,
+    ) -> Result<()> {
+        for turn in open_executions(&self.store, chat_id).await? {
+            if !turn.interactive && turn.directory.is_dir() {
+                super::permission::write_policy(&turn.directory, permissions)?;
+            }
+        }
+        Ok(())
     }
 
     async fn reach_running_turns(&self, chat_id: &str) -> Result<super::ChatPermissions> {
         let permissions = chat_permissions(&self.store, chat_id).await?;
-        for turn in open_executions(&self.store, chat_id).await? {
-            if !turn.interactive && turn.directory.is_dir() {
-                super::permission::write_policy(&turn.directory, &permissions)?;
-            }
-        }
+        self.write_policies(chat_id, &permissions).await?;
         Ok(permissions)
     }
 
@@ -1267,23 +1317,20 @@ impl ChatService {
             && turn.cancel_operation.is_none()
             && !turn.interactive;
         let request = super::permission::request(&turn.directory, turn_id, request_id)?;
-        let allowed_kind = match scope {
-            super::DecisionScope::Once => None,
+        let allowed_operations = match scope {
+            super::DecisionScope::Once => Vec::new(),
             super::DecisionScope::Chat => {
                 let allows = decision.option_index.is_some_and(|index| {
                     request.options.iter().any(|option| {
                         option.index == index && option.kind == super::PermissionKind::AllowOnce
                     })
                 });
-                if !allows
-                    || !request.is_whole
-                    || !super::ALLOWABLE_IN_CHAT.contains(&request.tool_kind.as_str())
-                {
+                if !allows || !request.is_whole || request.grant.is_empty() {
                     return Err(HarnessError::Invalid(
-                        "only an allowed command or file change of a kind the protocol names can be allowed for the rest of the chat".into(),
+                        "only a command or file change shown whole can be allowed for the rest of the chat".into(),
                     ));
                 }
-                Some(request.tool_kind.clone())
+                request.grant.clone()
             }
         };
         if let Some(existing) =
@@ -1291,24 +1338,50 @@ impl ChatService {
         {
             return Ok(existing);
         }
-        crate::decided_by::record_before_effect(
-            &self.store,
-            crate::decided_by::Decision::Permission,
-            &[chat_id, turn_id, request_id],
-            client,
-        )
-        .await?;
-        if let Some(kind) = allowed_kind {
-            let id = chat_id.to_owned();
-            self.store
-                .call(move |db, clock| {
-                    db.execute(
-                        "INSERT OR IGNORE INTO chat_allowed_kinds_v1(chat_id,kind,allowed_at_ms) VALUES(?1,?2,?3)",
-                        params![id, kind, clock.now_ms()],
+        let keys: [String; 3] = [chat_id.into(), turn_id.into(), request_id.into()];
+        let id = chat_id.to_owned();
+        let has_grants = !allowed_operations.is_empty();
+        let refusal = self
+            .store
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                if let Some(refusal) =
+                    crate::away::owners_step_refusal(&tx, "Answering a permission request")?
+                {
+                    return Ok(Some(refusal));
+                }
+                let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+                crate::decided_by::record_overwriting(
+                    &tx,
+                    crate::decided_by::Decision::Permission,
+                    &keys,
+                    &client,
+                    clock.now_ms(),
+                )?;
+                for operation in &allowed_operations {
+                    let held: i64 = tx.query_row(
+                        "SELECT count(*) FROM chat_allowed_operations_v1 WHERE chat_id=?1 AND operation<>?2",
+                        params![id, operation],
+                        |row| row.get(0),
                     )?;
-                    Ok(())
-                })
-                .await?;
+                    if held as usize >= super::permission::MAX_GRANTS {
+                        return Ok(Some(
+                            "this chat already has as many allowed operations as it can keep; choose another mode to clear them".into(),
+                        ));
+                    }
+                    tx.execute(
+                        "INSERT OR IGNORE INTO chat_allowed_operations_v1(chat_id,operation,allowed_at_ms) VALUES(?1,?2,?3)",
+                        params![id, operation, clock.now_ms()],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(None)
+            })
+            .await?;
+        if let Some(refusal) = refusal {
+            return Err(HarnessError::Conflict(refusal));
+        }
+        if has_grants {
             self.reach_running_turns(chat_id).await?;
         }
         let answered = super::permission::write(&turn.directory, request_id, decision)?;
@@ -1339,10 +1412,22 @@ impl ChatService {
                 "a command is 1 to {MAX_COMMAND} bytes of text"
             )));
         }
+        if crate::integrations::holds_credential(&request.command) {
+            return Err(HarnessError::Invalid(
+                "That command holds what looks like a credential. Save it in Settings' environment variables and use its name instead".into(),
+            ));
+        }
         let _guard = self.operations.lock().await;
         let chat = load_chat(&self.store, chat_id)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
+        if matches!(client, crate::decided_by::Client::Phone { .. })
+            && chat.spec.options.sandbox.mode == SandboxMode::OutsideSandbox
+        {
+            return Err(HarnessError::Forbidden(
+                "a phone cannot run a command in a chat that works outside the sandbox".into(),
+            ));
+        }
         let (id, key) = (chat_id.to_owned(), request.id.clone());
         let existing: Option<String> = self
             .store
@@ -2065,7 +2150,7 @@ async fn chat_permissions(store: &StateStore, chat_id: &str) -> Result<super::Ch
                 )
                 .optional()?;
             let mut statement =
-                db.prepare("SELECT kind FROM chat_allowed_kinds_v1 WHERE chat_id=?1")?;
+                db.prepare("SELECT operation FROM chat_allowed_operations_v1 WHERE chat_id=?1")?;
             let allowed = statement
                 .query_map([&id], |row| row.get(0))?
                 .collect::<std::result::Result<_, _>>()?;

@@ -1342,6 +1342,41 @@ impl Fixture {
         assert_eq!(status, StatusCode::OK, "{reply}");
     }
 
+    async fn goblin_chat(&self, id: &str, sandbox: Value) {
+        let (_, catalog) = self.owner("GET", "/v2/catalog", None).await;
+        let profile = json!({"id":"goblin","label":"Goblin","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
+        let (status, reply) = self
+            .owner(
+                "POST",
+                "/v2/catalog",
+                Some(json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}})),
+            )
+            .await;
+        assert!(status.is_success(), "{status} {reply}");
+        let (status, reply) = self
+            .owner(
+                "POST",
+                "/v2/chats",
+                Some(json!({"id":id,"project_id":"project","selection":{"mode":"explicit","profile_id":"goblin"},"sandbox":sandbox})),
+            )
+            .await;
+        assert!(status.is_success(), "{status} {reply}");
+    }
+
+    async fn phone_command(&self, phone: &Paired, chat: &str, id: &str) -> StatusCode {
+        let status = self
+            .phone(
+                "POST",
+                &format!("/v2/chats/{chat}/commands"),
+                &phone.credential(),
+                Some(json!({"id": id, "command": "echo hi"})),
+            )
+            .await
+            .0;
+        self.service.tick().await.unwrap();
+        status
+    }
+
     async fn assign_ceo(&self) {
         let (_, catalog) = self.owner("GET", "/v2/catalog", None).await;
         let profile = json!({"id":"ceo","label":"CEO","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
@@ -1410,6 +1445,46 @@ impl Fixture {
             })
             .count()
     }
+}
+
+#[tokio::test]
+async fn a_phone_cannot_start_a_process_of_its_own_choosing_and_stays_inside_the_sandbox() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    f.goblin_chat("contained", json!({"mode": "project_write"}))
+        .await;
+    let project = f.root.path().join("project").canonicalize().unwrap();
+    let (granted, reply) = f
+        .owner(
+            "POST",
+            "/v2/chats/outside/outside-sandbox",
+            Some(json!({"cwd": project})),
+        )
+        .await;
+    assert_eq!(granted, StatusCode::OK, "{reply}");
+    f.goblin_chat("outside", json!({"mode": "outside_sandbox"}))
+        .await;
+
+    let raw_from_phone = f.start_shell("raw", Some(&phone)).await;
+    let raw_from_desktop = f.start_shell("raw-desk", None).await;
+    let contained_from_phone = f.phone_command(&phone, "contained", "inside").await;
+    let outside_from_phone = f.phone_command(&phone, "outside", "outside-phone").await;
+    let (outside_from_desktop, again) = f
+        .owner(
+            "POST",
+            "/v2/chats/outside/commands",
+            Some(json!({"id": "outside-desk", "command": "echo hi"})),
+        )
+        .await;
+
+    assert_eq!(raw_from_phone, StatusCode::FORBIDDEN);
+    assert_eq!(raw_from_desktop, StatusCode::ACCEPTED);
+    assert_eq!(contained_from_phone, StatusCode::ACCEPTED);
+    assert_eq!(outside_from_phone, StatusCode::FORBIDDEN);
+    assert_eq!(outside_from_desktop, StatusCode::ACCEPTED, "{again}");
+    f.application.phone.stop().await;
 }
 
 #[tokio::test]
@@ -1999,9 +2074,12 @@ async fn a_phone_entry_lists_the_running_sessions_that_phone_started() {
     f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
     let other = f.pair_phone("Tablet").await;
+    f.register_project().await;
+    f.goblin_chat("contained", json!({"mode": "project_write"}))
+        .await;
 
-    let from_phone = f.start_shell("from-phone", Some(&phone)).await;
-    let from_other = f.start_shell("from-tablet", Some(&other)).await;
+    let from_phone = f.phone_command(&phone, "contained", "from-phone").await;
+    let from_other = f.phone_command(&other, "contained", "from-tablet").await;
     let from_desk = f.start_shell("from-desk", None).await;
     let (_, listed) = f.owner("GET", "/v2/phone", None).await;
     let entry = listed["devices"]
@@ -2026,7 +2104,11 @@ async fn a_phone_entry_lists_the_running_sessions_that_phone_started() {
     assert_eq!(entry["sessions"], json!(["from-phone"]));
     assert_eq!(revoked, StatusCode::OK);
     assert_eq!(reply["device"]["sessions"], json!(["from-phone"]));
-    assert_eq!(still["session"]["launch_state"], "running");
+    let state = still["session"]["launch_state"].as_str().unwrap();
+    assert!(
+        ["queued", "running"].contains(&state),
+        "revoking a phone ends none of its sessions: {state}"
+    );
     f.application.phone.stop().await;
 }
 

@@ -12,6 +12,8 @@ pub enum HarnessError {
     Invalid(String),
     #[error("harness request conflicts with durable state: {0}")]
     Conflict(String),
+    #[error("{0}")]
+    Forbidden(String),
     #[error("chat or turn does not exist: {0}")]
     NotFound(String),
     #[error("{0}")]
@@ -112,7 +114,7 @@ pub enum SandboxMode {
     OutsideSandbox,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalMode {
     #[default]

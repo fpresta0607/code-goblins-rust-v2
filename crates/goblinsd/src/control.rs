@@ -764,6 +764,7 @@ impl IntoResponse for ApiError {
                     StatusCode::BAD_REQUEST
                 }
                 HarnessError::Conflict(_) | HarnessError::AccountsHeld(_) => StatusCode::CONFLICT,
+                HarnessError::Forbidden(_) => StatusCode::FORBIDDEN,
                 HarnessError::NotFound(_) => StatusCode::NOT_FOUND,
                 HarnessError::Session(error) => session_error_status(error),
                 _ => StatusCode::INTERNAL_SERVER_ERROR,

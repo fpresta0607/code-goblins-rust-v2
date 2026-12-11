@@ -253,6 +253,13 @@ fn silence(db: &Connection) -> StateResult<Option<Silence>> {
     })
 }
 
+pub(crate) fn owners_step_refusal(db: &Connection, step: &str) -> StateResult<Option<String>> {
+    Ok(read_switch(db)?
+        .owners_step(step)
+        .err()
+        .map(|refusal| refusal.to_string()))
+}
+
 pub(crate) fn silenced_since(db: &Connection) -> StateResult<Option<i64>> {
     Ok(silence(db)?.map(|silence| silence.since_ms))
 }

@@ -104,7 +104,7 @@ pub const MOVED_WITH_A_TASK: [&str; 28] = [
     "harness_message_queue_v1",
     "full_access_grants_v2",
     "chat_permission_modes_v1",
-    "chat_allowed_kinds_v1",
+    "chat_allowed_operations_v1",
     "chat_commands_v1",
     "chat_bridges_v1",
     "harness_chats",
@@ -331,7 +331,7 @@ fn selection(table: &str, members: &Members) -> (String, Vec<rusqlite::types::Va
         | "harness_message_queue_v1"
         | "full_access_grants_v2"
         | "chat_permission_modes_v1"
-        | "chat_allowed_kinds_v1"
+        | "chat_allowed_operations_v1"
         | "chat_commands_v1"
         | "chat_bridges_v1" => ("chat_id", text(&members.chats)),
         "harness_chats" => ("id", text(&members.chats)),

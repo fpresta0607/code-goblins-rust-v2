@@ -1004,6 +1004,7 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
             is_whole: true,
             has_hidden_characters: false,
             is_outside_sandbox: false,
+            grant: Vec::new(),
             created_at_ms: now_ms(),
         };
         let file = directory
@@ -1019,9 +1020,8 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
     let held = f.chats.hold_permissions().await.unwrap();
     f.away.note_held_permissions(held.clone()).await.unwrap();
     let held_again = f.chats.hold_permissions().await.unwrap();
-    let answered_unseen = f
-        .chats
-        .decide_permission(
+    let answer = || {
+        f.chats.decide_permission(
             "acp-goblin",
             &turn_id,
             &cleanup.id,
@@ -1031,50 +1031,87 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
             goblins_core::harness::DecisionScope::Once,
             goblins_core::decided_by::Client::Desktop,
         )
-        .await
-        .unwrap();
+    };
+    let refused_while_held = answer().await.unwrap_err();
     f.away.turn_off(OWNER).await.unwrap();
+    let answered_after = answer().await.unwrap();
     let held_after = f.chats.hold_permissions().await.unwrap();
     let shown_after = f.chats.permissions().await.unwrap();
 
     assert!(shown_while_away.is_empty());
     assert_eq!(held.len(), 2);
     assert_eq!(held, held_again);
-    assert_eq!(answered_unseen.option_index, Some(0));
+    assert!(
+        matches!(
+            refused_while_held,
+            goblins_core::harness::HarnessError::Conflict(_)
+        ),
+        "{refused_while_held:?}"
+    );
+    assert_eq!(answered_after.option_index, Some(0));
     assert!(held_after.is_empty());
     assert_eq!(shown_after.len(), 1);
     assert_eq!(shown_after[0].request.id, migration.id);
     let report = f.away.report(None).await.unwrap();
-    let permissions = report
+    let mut needing_the_owner = report
         .needs_owner
         .iter()
-        .filter(|need| matches!(need, NeedsOwner::Permission { .. }))
+        .filter_map(|need| match need {
+            NeedsOwner::Permission { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        })
         .collect::<Vec<_>>();
-    assert_eq!(
-        permissions,
-        [&NeedsOwner::Permission {
-            chat_id: "acp-goblin".into(),
-            request_id: migration.id.clone(),
-            title: "Run the migration".into(),
-            waiting_since_ms: migration.created_at_ms,
-        }]
+    needing_the_owner.sort();
+    let mut raised = [migration.id.clone(), cleanup.id.clone()];
+    raised.sort();
+    assert_eq!(needing_the_owner, raised);
+    assert!(
+        !report
+            .done_through_owner_api
+            .iter()
+            .any(|line| matches!(line.act, Act::AnsweredPermission { .. })),
+        "nothing was answered while Away held the requests"
     );
-    let answers = report
-        .done_through_owner_api
-        .iter()
-        .filter(|line| matches!(line.act, Act::AnsweredPermission { .. }))
-        .collect::<Vec<_>>();
-    assert_eq!(answers.len(), 1);
-    assert_eq!(
-        answers[0].act,
-        Act::AnsweredPermission {
-            chat_id: "acp-goblin".into(),
-            turn_id: turn_id.clone(),
-            request_id: cleanup.id.clone(),
-            option_index: Some(0),
-        }
+}
+
+#[tokio::test]
+async fn a_grant_is_refused_where_it_is_written_even_when_the_route_checked_before_away_turned_on()
+{
+    use goblins_core::harness::{ApprovalMode, HarnessError};
+    let f = Fixture::new().await;
+    f.running_acp_turn().await;
+    let folder = f.chats.status("acp-goblin").await.unwrap().cwd;
+    f.away.turn_on(OWNER).await.unwrap();
+
+    let full_access = f
+        .chats
+        .set_approval_mode("acp-goblin", ApprovalMode::FullAccess)
+        .await
+        .unwrap_err();
+    let outside_sandbox = f
+        .chats
+        .grant_outside_sandbox("acp-goblin", &folder)
+        .await
+        .unwrap_err();
+    let narrowed = f
+        .chats
+        .set_approval_mode("acp-goblin", ApprovalMode::Supervised)
+        .await;
+    let mode = f.chats.status("acp-goblin").await.unwrap().permissions.mode;
+
+    assert!(
+        matches!(full_access, HarnessError::Conflict(_)),
+        "{full_access:?}"
     );
-    assert!(answers[0].at_ms >= cleanup.created_at_ms);
+    assert!(
+        matches!(outside_sandbox, HarnessError::Conflict(_)),
+        "{outside_sandbox:?}"
+    );
+    assert!(
+        narrowed.is_ok(),
+        "narrowing what a chat may do is never refused"
+    );
+    assert_eq!(mode, ApprovalMode::Supervised);
 }
 
 #[tokio::test]
@@ -1766,6 +1803,7 @@ async fn a_permission_records_which_client_decided_it_once() {
         is_whole: true,
         has_hidden_characters: false,
         is_outside_sandbox: false,
+        grant: Vec::new(),
         created_at_ms: now_ms(),
     };
     write_json(
@@ -1841,6 +1879,7 @@ async fn a_permission_decider_is_recorded_before_the_decision_is_written() {
         is_whole: true,
         has_hidden_characters: false,
         is_outside_sandbox: false,
+        grant: Vec::new(),
         created_at_ms: now_ms(),
     };
     write_json(

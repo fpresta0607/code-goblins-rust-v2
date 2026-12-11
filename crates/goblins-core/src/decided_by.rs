@@ -122,29 +122,24 @@ pub async fn sessions_started_by(store: &StateStore, client: &Client) -> Result<
         .await
 }
 
-pub(crate) async fn record_before_effect(
-    store: &StateStore,
+pub(crate) fn record_overwriting(
+    db: &Connection,
     decision: Decision,
     keys: &[&str],
-    client: Client,
+    client: &Client,
+    now: i64,
 ) -> Result<()> {
-    let keys: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
-    store
-        .call(move |db, clock| {
-            let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-            db.execute(
-                "INSERT INTO decided_by_v1(kind,subject,client,decided_at_ms) VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(kind,subject) DO UPDATE SET client=excluded.client,decided_at_ms=excluded.decided_at_ms",
-                params![
-                    decision.kind(),
-                    subject(&keys)?,
-                    serde_json::to_string(&client)?,
-                    clock.now_ms()
-                ],
-            )?;
-            Ok(())
-        })
-        .await
+    db.execute(
+        "INSERT INTO decided_by_v1(kind,subject,client,decided_at_ms) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(kind,subject) DO UPDATE SET client=excluded.client,decided_at_ms=excluded.decided_at_ms",
+        params![
+            decision.kind(),
+            subject(keys)?,
+            serde_json::to_string(client)?,
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

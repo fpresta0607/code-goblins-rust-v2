@@ -377,7 +377,15 @@ impl BridgeService {
             .await?
             .context("invalid or expired tool capability")?;
         self.projects.get(&scope.project_id).await?;
-        Ok(scope)
+        let chat_id = scope.chat_id.clone();
+        let reads_only = self
+            .store
+            .call(move |db, _| chat_reads_only(db, &chat_id))
+            .await?;
+        Ok(BridgeScope {
+            read_only: scope.read_only || reads_only,
+            ..scope
+        })
     }
 
     pub async fn has_uncertain_operations(&self, project_id: &str) -> Result<bool> {
@@ -1137,6 +1145,27 @@ fn empty(value: Value) -> Result<()> {
         "this tool has no arguments"
     );
     Ok(())
+}
+fn chat_reads_only(db: &rusqlite::Connection, chat_id: &str) -> Result<bool, StateError> {
+    let has_chats: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='harness_chats')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_chats {
+        return Ok(false);
+    }
+    Ok(db
+        .query_row(
+            "SELECT json_extract(stored,'$.spec.options.sandbox.mode')='project_readonly'
+                    OR COALESCE(json_extract(stored,'$.spec.options.restricted_review'),0)=1
+             FROM harness_chats WHERE id=?1",
+            [chat_id],
+            |row| row.get::<_, Option<bool>>(0),
+        )
+        .optional()?
+        .flatten()
+        .unwrap_or(false))
 }
 fn hash_token(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))

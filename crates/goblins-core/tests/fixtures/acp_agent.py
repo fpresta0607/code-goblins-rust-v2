@@ -327,10 +327,11 @@ if mode.startswith('ask-'):
     assert setup['method'] in ('session/new', 'session/load'), setup
     reply(setup, **({'sessionId': 'saved-acp'} if setup['method'] == 'session/new' else {}))
     prompt = read('session/prompt')
-    for ident, answer in enumerate(expected, start=121):
+    for ident, token in enumerate(expected, start=121):
+        answer, _, other = token.partition('_')
         send(id=ident, method='session/request_permission', params={'sessionId': 'saved-acp',
             'toolCall': {'toolCallId': 'migrate-' + str(ident), 'title': 'Run the migration', 'kind': 'execute',
-                         'rawInput': {'command': 'make migrate'}},
+                         'rawInput': {'command': 'make ' + (other or 'migrate')}},
             'options': [{'optionId': 'no', 'name': 'Reject', 'kind': 'reject_once'},
                         {'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}]})
         response = json.loads(sys.stdin.readline())

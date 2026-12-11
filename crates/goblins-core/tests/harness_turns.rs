@@ -1979,8 +1979,9 @@ async fn allowing_a_command_in_this_chat_answers_the_next_one_without_a_card() {
     let owner = async {
         let card = next_card(&sessions, &chats).await;
         decide(&chats, &card, 1, goblins_core::harness::DecisionScope::Chat).await;
+        card
     };
-    let (exit, ()) = tokio::join!(run_wrapper(&launch), owner);
+    let (exit, card) = tokio::join!(run_wrapper(&launch), owner);
 
     assert_eq!(exit.unwrap(), 0);
     let journal = fs::read_to_string(launch.parent().unwrap().join("events.jsonl")).unwrap();
@@ -1989,13 +1990,199 @@ async fn allowing_a_command_in_this_chat_answers_the_next_one_without_a_card() {
     let chat = chats.status("acp-asks").await.unwrap();
     assert_eq!(
         chat.permissions.allowed_in_chat,
-        BTreeSet::from(["execute".to_owned()])
+        card.request.grant.iter().cloned().collect::<BTreeSet<_>>()
     );
+    assert!(card.request.grant[0].starts_with("execute\0"));
     let reset = chats
         .set_approval_mode("acp-asks", goblins_core::harness::ApprovalMode::Supervised)
         .await
         .unwrap();
     assert!(reset.allowed_in_chat.is_empty());
+}
+
+async fn card_other_than(
+    sessions: &SessionService,
+    chats: &ChatService,
+    answered: &str,
+) -> goblins_core::harness::PermissionCard {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            sessions.tick().await.unwrap();
+            chats.tick().await.unwrap();
+            let waiting = chats.permissions().await.unwrap();
+            if let Some(card) = waiting.into_iter().find(|card| card.request.id != answered) {
+                break card;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a second card appears while the agent waits")
+}
+
+#[tokio::test]
+async fn allowing_one_command_in_this_chat_does_not_allow_a_different_one() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-yes-no_clean").await;
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+
+    let owner = async {
+        let first = next_card(&sessions, &chats).await;
+        decide(
+            &chats,
+            &first,
+            1,
+            goblins_core::harness::DecisionScope::Chat,
+        )
+        .await;
+        let second = card_other_than(&sessions, &chats, &first.request.id).await;
+        decide(
+            &chats,
+            &second,
+            0,
+            goblins_core::harness::DecisionScope::Once,
+        )
+        .await;
+        second
+    };
+    let (exit, second) = tokio::join!(run_wrapper(&launch), owner);
+
+    assert_eq!(exit.unwrap(), 0, "the agent asserts it was told no");
+    assert_eq!(second.request.command.as_deref(), Some("make clean"));
+    let journal = fs::read_to_string(launch.parent().unwrap().join("events.jsonl")).unwrap();
+    assert_eq!(journal.matches("\"permission_requested\"").count(), 2);
+}
+
+#[tokio::test]
+async fn a_grant_that_cannot_be_written_leaves_no_answer_and_no_record_behind() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-yes").await;
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+    let database = || rusqlite::Connection::open(root.path().join("state/state.sqlite3")).unwrap();
+
+    let owner = async {
+        let card = next_card(&sessions, &chats).await;
+        database()
+            .execute_batch(
+                "CREATE TRIGGER stop_the_grant BEFORE INSERT ON chat_allowed_operations_v1
+                 BEGIN SELECT RAISE(ABORT,'the grant cannot be written'); END;",
+            )
+            .unwrap();
+        let failed = chats
+            .decide_permission(
+                "acp-asks",
+                &card.request.turn_id,
+                &card.request.id,
+                choose(1),
+                goblins_core::harness::DecisionScope::Chat,
+                goblins_core::decided_by::Client::Desktop,
+            )
+            .await;
+        let recorded: i64 = database()
+            .query_row("SELECT count(*) FROM decided_by_v1", [], |row| row.get(0))
+            .unwrap();
+        let answer_file = launch
+            .parent()
+            .unwrap()
+            .join("permissions")
+            .join(format!("{}.decision.json", card.request.id));
+        let has_answer = answer_file.exists();
+        let is_still_waiting = chats.permissions().await.unwrap().len() == 1;
+        database()
+            .execute_batch("DROP TRIGGER stop_the_grant;")
+            .unwrap();
+        decide(&chats, &card, 1, goblins_core::harness::DecisionScope::Once).await;
+        (failed.is_err(), recorded, has_answer, is_still_waiting)
+    };
+    let (exit, (failed, recorded, has_answer, is_still_waiting)) =
+        tokio::join!(run_wrapper(&launch), owner);
+
+    assert_eq!(exit.unwrap(), 0);
+    assert!(
+        failed,
+        "the answer is refused when its grant cannot be kept"
+    );
+    assert_eq!(
+        recorded, 0,
+        "no decider is recorded for an answer that was not kept"
+    );
+    assert!(!has_answer, "no answer file may be written");
+    assert!(is_still_waiting, "the request must still be waiting");
+}
+
+#[tokio::test]
+async fn a_policy_refresh_that_fails_never_leaves_a_turn_broader_than_its_chat() {
+    use goblins_core::harness::ApprovalMode;
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-yes").await;
+    chats
+        .set_approval_mode("acp-asks", ApprovalMode::FullAccess)
+        .await
+        .unwrap();
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+    let turn = launch.parent().unwrap().to_owned();
+    let rank = |mode: &str| {
+        ["supervised", "auto_accept_edits", "full_access"]
+            .iter()
+            .position(|named| *named == mode)
+            .unwrap()
+    };
+    let wrapper_mode = || {
+        let policy: Value =
+            serde_json::from_slice(&fs::read(turn.join("permission-policy.json")).unwrap())
+                .unwrap();
+        rank(policy["mode"].as_str().unwrap())
+    };
+    assert_eq!(wrapper_mode(), rank("full_access"));
+
+    fs::set_permissions(&turn, fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = chats
+        .set_approval_mode("acp-asks", ApprovalMode::Supervised)
+        .await;
+    fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let chat_mode = chats.status("acp-asks").await.unwrap().permissions.mode;
+    assert!(failed.is_err());
+    let chat_rank = rank(serde_json::to_value(chat_mode).unwrap().as_str().unwrap());
+    assert!(
+        wrapper_mode() <= chat_rank,
+        "the wrapper must never hold more than the chat does"
+    );
+}
+
+#[tokio::test]
+async fn a_phone_cannot_run_a_command_in_a_chat_that_works_outside_the_sandbox() {
+    let root = tempfile::tempdir().unwrap();
+    let (_sessions, chats) = services(root.path()).await;
+    create_goblin(&chats, root.path(), "chat-one").await;
+    let command = |id: &str| goblins_core::harness::CommandRequest {
+        id: id.into(),
+        command: "echo hi".into(),
+    };
+    let phone = goblins_core::decided_by::Client::Phone {
+        device_id: "phone-1".into(),
+    };
+
+    let from_phone = chats
+        .run_command("chat-one", command("from-phone"), phone)
+        .await
+        .unwrap_err();
+    let from_desktop = chats
+        .run_command(
+            "chat-one",
+            command("from-desktop"),
+            goblins_core::decided_by::Client::Desktop,
+        )
+        .await;
+
+    assert!(
+        matches!(
+            from_phone,
+            goblins_core::harness::HarnessError::Forbidden(_)
+        ),
+        "{from_phone:?}"
+    );
+    assert!(from_desktop.is_ok(), "{from_desktop:?}");
 }
 
 #[tokio::test]

@@ -437,7 +437,26 @@ impl Fixture {
         self.app.clone().oneshot(request).await.unwrap().status()
     }
 
+    fn database(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.service.state_dir.join("state.sqlite3")).unwrap()
+    }
+
+    fn chats_bridge_token(&self, chat: &str) -> String {
+        let path = self
+            .service
+            .state_dir
+            .join("bridges")
+            .join(chat)
+            .join("bridge.json");
+        let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        descriptor["capability_token"].as_str().unwrap().to_owned()
+    }
+
     async fn codex_chat(&self, id: &str) {
+        self.codex_chat_in(id, json!({})).await;
+    }
+
+    async fn codex_chat_in(&self, id: &str, sandbox: Value) {
         let (_, catalog) = self.call("GET", "/v2/catalog", None).await;
         let profile = json!({"id":"codex","label":"codex","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
         let (status, updated) = self
@@ -448,10 +467,102 @@ impl Fixture {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{updated}");
-        let body = json!({"id":id,"project_id":"project","selection":{"mode":"explicit","profile_id":"codex"}});
+        let mut body = json!({"id":id,"project_id":"project","selection":{"mode":"explicit","profile_id":"codex"}});
+        if !sandbox.is_null() && sandbox != json!({}) {
+            body["sandbox"] = sandbox;
+        }
         let (status, created) = self.call("POST", "/v2/chats", Some(body)).await;
         assert_eq!(status, StatusCode::OK, "{created}");
     }
+}
+
+#[tokio::test]
+async fn a_plan_chats_bridge_only_reads_and_a_chat_made_plan_loses_its_writes() {
+    let f = Fixture::new().await;
+    f.register().await;
+    f.codex_chat_in("chat-plan", json!({"mode": "project_readonly"}))
+        .await;
+    f.codex_chat("chat-work").await;
+    let plan_token = f.chats_bridge_token("chat-plan");
+    let work_token = f.chats_bridge_token("chat-work");
+    let ask = |id: &str| {
+        json!({"name": "goblins_ask_owner",
+               "arguments": {"id": id, "prompt": "Ship it?", "choices": ["Yes", "No"], "recommended": 0}})
+    };
+
+    let plan = f
+        .as_agent(&plan_token, "/v2/agent/tools/call", ask("plan-asks"))
+        .await;
+    let work = f
+        .as_agent(&work_token, "/v2/agent/tools/call", ask("work-asks"))
+        .await;
+    f.database()
+        .execute(
+            "UPDATE harness_chats SET stored=json_set(stored,'$.spec.options.sandbox.mode','project_readonly') WHERE id='chat-work'",
+            [],
+        )
+        .unwrap();
+    let narrowed = f
+        .as_agent(&work_token, "/v2/agent/tools/call", ask("work-asks-again"))
+        .await;
+
+    assert!(
+        !plan.is_success(),
+        "a Plan chat's bridge cannot ask the owner"
+    );
+    assert!(work.is_success(), "a standard chat's bridge still can");
+    assert!(
+        !narrowed.is_success(),
+        "a live token narrows when its chat becomes Plan"
+    );
+}
+
+#[tokio::test]
+async fn the_owners_command_is_refused_when_it_holds_a_credential() {
+    let f = Fixture::new().await;
+    f.register().await;
+    f.codex_chat("chat-secrets").await;
+    let route = "/v2/chats/chat-secrets/commands";
+    let token = ["gh", "p_"].concat() + &"a1".repeat(18);
+
+    let (refused, reason) = f
+        .call(
+            "POST",
+            route,
+            Some(json!({"id": "with-token", "command": format!("curl -H 'X-Token: {token}' example.org")})),
+        )
+        .await;
+    let (plain, _) = f
+        .call(
+            "POST",
+            route,
+            Some(json!({"id": "plain", "command": "curl -H \"Authorization: Bearer $TOKEN\" example.org"})),
+        )
+        .await;
+    let stored: i64 = f
+        .database()
+        .query_row(
+            "SELECT count(*) FROM chat_commands_v1 WHERE id='with-token'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    assert_eq!(refused, StatusCode::BAD_REQUEST, "{reason}");
+    assert!(
+        reason["error"]
+            .as_str()
+            .unwrap()
+            .contains("Settings' environment variables"),
+        "{reason}"
+    );
+    assert!(!reason.to_string().contains(&token));
+    assert_eq!(stored, 0, "a refused command is not recorded");
+    assert_eq!(
+        plain,
+        StatusCode::ACCEPTED,
+        "a variable's name is not a credential"
+    );
 }
 
 #[tokio::test]

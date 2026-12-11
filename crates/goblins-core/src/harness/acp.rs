@@ -673,6 +673,7 @@ fn open_permission(
         is_whole: described.is_whole,
         has_hidden_characters: described.has_hidden_characters,
         is_outside_sandbox: reach.is_outside_sandbox,
+        grant: described.grant,
         options: display,
         created_at_ms: crate::state::now_ms(),
     };
