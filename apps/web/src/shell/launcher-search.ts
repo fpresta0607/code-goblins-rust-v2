@@ -21,7 +21,7 @@ const TOOL_WORDS: readonly { kind: LauncherTool; words: string }[] = [
   { kind: "help", words: "help shortcuts keys" },
   { kind: "quests", words: "quests stages checks rules evidence" },
   { kind: "files", words: "files folders pictures images browse" },
-  { kind: "git", words: "git changes diff history commits merge ship pull branch" },
+  { kind: "git", words: "git changes diff history commits merge train ship pull pr issues branch" },
 ];
 const AWAY_REPORT_WORDS = "away report return decided while you were away";
 const LAUNCHER_SETTINGS = SETTINGS_ENTRIES.filter((entry) => !entry.isListedElsewhere);

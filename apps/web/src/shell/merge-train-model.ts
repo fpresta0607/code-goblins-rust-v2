@@ -1,4 +1,5 @@
 import type { EntryState, Removal, Train, TrainEntry } from "../merge-train-api.ts";
+import type { CheckResult } from "../ui/check-result.ts";
 import { formatFinished, formatReset } from "../ui/figure-format.ts";
 import type { GoblinState } from "../ui/goblin-art.ts";
 import type { LandingCardView, TrainGroupView, TrainReasonView, TrainRowView } from "../ui/train/train-types.ts";
@@ -43,6 +44,7 @@ const NO_VISIBLE_CHARACTER =
   /^[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200d\u2060-\u2064\u206a-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]*$/u;
 const REMOVABLE: ReadonlySet<EntryState> = new Set(["queued", "verifying", "requested", "uncertain", "awaiting_owner"]);
 const ENDED: ReadonlySet<EntryState> = new Set(["landed", "failed", "removed"]);
+const CHECK_RESULTS: Readonly<Record<TrainEntry["checks"], CheckResult>> = { passed: "passed", failed: "failed", pending: "not_run" };
 const MARKS: Readonly<Record<EntryState, GoblinState>> = {
   queued: "idle",
   committing: "working",
@@ -165,6 +167,8 @@ function rowView(entry: TrainEntry, entries: readonly TrainEntry[], quests: Ques
     reason: reasonView(entry),
     note: shownText(entry.note),
     canRemove: isFresh && canRemove(entry),
+    checks: CHECK_RESULTS[entry.checks],
+    pullRequestUrl: entry.pull_request_url,
   };
 }
 
