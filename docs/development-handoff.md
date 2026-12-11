@@ -793,8 +793,8 @@ What each open gate still lacks:
 - G06: Deep and Critical landing, the hold and the train (in flight, engine and web); no installation name on branches or receipts; the default branch comes from a cached ref; a squash landing is recognised only from this engine's own receipt.
 - G09: the storage view, the limit and housekeeping (in flight on `wip/retention`).
 - H01 to H04: the phone's engine side (pull request 47), its web side (queued), push and the Tailscale reader (not started).
-- H05: the Debian package carries no Herdr Core and declares no dependency, so a clean Linux install stops at the first launch; the release workflow has never run signed; then clean installs.
-- H06: on Linux and macOS setup only reports and installs nothing; `passt` is in no package list.
+- H05: the Debian package carries the Herdr Core 0.1.23 whose checksum the build verified and depends on git, bubblewrap, passt and xvfb; `scripts/check-linux-package.py` fails a package without them in the release job and in the Linux job of `native-desktop.yml`, whose smoke now starts the installed app with no engine running and requires its own engine on the packaged Herdr Core; that smoke has not run on a runner yet, the release workflow has never run signed, then clean installs.
+- H06: on Linux and macOS setup only reports and installs nothing; the Debian package now depends on `passt` (H05), and no other package list has it.
 - H07: the desktop updater is unwired and has no plugin; `/v2/updates` (in flight); only the adapter of an agent is versioned.
 - H08: snapshot, same-machine restore, clone (new identity, cache namespaces, bridge tokens and phone address; phones and workers revoked), per-module versions that refuse a newer state or backup, an owner-only database and archive months, the scheduled archive of settled quests on the controller's tick and `goblinsd uninstall` are built and tested (`backup.rs`, `backup/restore.rs`, `archive.rs`, `uninstall.rs`, `tests/state_backup.rs`, `tests/safe_uninstall.rs`, `goblinsd/tests/storage_api.rs`); still missing: chats and sessions that belong to no quest, and the bound CEO chat's old turns, are never archived, so their rows and turn folders grow with history; the Windows MSI and the Linux package do not run `goblinsd uninstall` and no screen offers backup, restore or uninstall; the restore test that mounts a folder needs Bubblewrap; a restore and uninstall on a clean machine are not recorded.
 - H11, H12: final screenshots, the line that the Mac follows, the website change and a publish step.
@@ -817,7 +817,7 @@ Work nobody holds yet, one branch each, in the order it should start:
 14. Delivery hardening (G01, G04, G06), after the landing train merges.
 15. Shared caches (F06); needs a Linux host with user namespaces.
 16. Phone push and the Tailscale reader (H03, H04), after pull request 47 merges.
-17. Install path (H05, H06, H07): Herdr Core in the Debian package, setup steps on Unix, the three-part agent update.
+17. Install path (H05, H06, H07): a clean install of the Debian package on a Linux desktop, setup steps on Unix, the three-part agent update.
 18. Desktop lifecycle and the app updater (E01, E08, H07); needs Windows and macOS runs and a signed release.
 19. The macOS sandbox (B10); needs a Mac.
 20. The WSL sign-in callback (B04); needs Windows.
