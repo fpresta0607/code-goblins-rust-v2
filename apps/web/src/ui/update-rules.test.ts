@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGENT_UPDATE, APP_UPDATE, UPDATES_IN_FLIGHT, UPDATES_NONE, UPDATES_SEVERAL } from "../gallery/settings-fixtures.ts";
+import { AGENT_UPDATE, APP_UPDATE, PROGRAM_UPDATE, UPDATES_IN_FLIGHT, UPDATES_NONE, UPDATES_SEVERAL, UPDATES_WITH_PROGRAM } from "../gallery/settings-fixtures.ts";
 import type { PendingUpdate } from "../settings-api.ts";
-import { appStatus, orderUpdates, updateActionLabel, updateDetail, updateNotice, updateStateLabel } from "./update-rules.ts";
+import { appStatus, isAppliedElsewhere, orderUpdates, readyUpdates, updateActionLabel, updateDetail, updateKey, updateNotice, updateStateLabel } from "./update-rules.ts";
 
 const NOW = Date.UTC(2026, 11, 8, 12);
 
@@ -28,11 +28,12 @@ const STATES: readonly { state: PendingUpdate["state"]; label: string; action: s
   { state: "applying", label: "installing", action: null },
   { state: "waiting", label: "waiting", action: null },
   { state: "failed", label: "rolled back", action: "Retry" },
+  { state: "elsewhere", label: "updated outside Goblins", action: null },
 ];
 for (const { state, label, action } of STATES) {
   test(`a ${state} update is labelled "${label}" and offers ${action ?? "no action"}`, () => {
     assert.equal(updateStateLabel(state), label);
-    assert.equal(updateActionLabel(state), action);
+    assert.equal(updateActionLabel({ ...AGENT_UPDATE, state }), action);
   });
 }
 
@@ -76,4 +77,31 @@ test("updateNotice counts several updates and names them in order", () => {
 test("updateNotice is silent when nothing is ready to apply", () => {
   assert.equal(updateNotice([]), null);
   assert.equal(updateNotice(UPDATES_IN_FLIGHT.updates), null);
+});
+
+test("an agent's program names both versions and what updates it, and offers no action", () => {
+  assert.equal(updateDetail(PROGRAM_UPDATE), "0.177.1 is out, Goblins does not run this program's own update yet; it updates with: codex update");
+  assert.equal(updateActionLabel(PROGRAM_UPDATE), null);
+  assert.equal(isAppliedElsewhere(PROGRAM_UPDATE), true);
+});
+
+test("a program row never reads as waiting for a quiet moment, whatever state an engine gives it", () => {
+  for (const state of ["ready", "applying", "waiting", "failed"] as const) {
+    const program = { ...PROGRAM_UPDATE, state };
+    assert.equal(updateActionLabel(program), null, state);
+    assert.equal(updateDetail(program), updateDetail(PROGRAM_UPDATE), state);
+  }
+});
+
+test("a program row is neither applied with the rest nor counted in the notice", () => {
+  const readyProgram = { ...PROGRAM_UPDATE, state: "ready" as const };
+  assert.deepEqual(readyUpdates([...UPDATES_WITH_PROGRAM.updates, readyProgram]).map(updateKey), ["agent-codex-adapter"]);
+  assert.deepEqual(updateNotice(UPDATES_WITH_PROGRAM.updates), { title: "Codex 0.148.0", detail: "resume survives compaction", actionLabel: "Update" });
+  assert.equal(updateNotice([PROGRAM_UPDATE]), null);
+});
+
+test("an agent's adapter and program rows have their own keys, and a row without a part keeps one", () => {
+  const keys = UPDATES_WITH_PROGRAM.updates.map(updateKey);
+  assert.deepEqual(keys, ["agent-codex-program", "agent-codex-adapter"]);
+  assert.equal(updateKey(AGENT_UPDATE), "agent-codex-whole");
 });

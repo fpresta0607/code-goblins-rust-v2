@@ -1,7 +1,7 @@
 import { UpdateNotice } from "../ui/settings/update-notice";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
-import { UPDATES_IN_FLIGHT, UPDATES_NONE, UPDATES_ONE, UPDATES_SEVERAL } from "./settings-fixtures";
+import { UPDATES_IN_FLIGHT, UPDATES_NONE, UPDATES_ONE, UPDATES_SEVERAL, UPDATES_WITH_PROGRAM } from "./settings-fixtures";
 import { StateGrid } from "./state-grid";
 import { StateTile } from "./state-tile";
 import { UpdatesFixture } from "./updates-fixture";
@@ -21,6 +21,9 @@ export function UpdatesStates() {
         </StateTile>
         <StateTile icon="settings" name="Settings" detail="updates in flight">
           <UpdatesFixture report={UPDATES_IN_FLIGHT} isAutomatic />
+        </StateTile>
+        <StateTile icon="settings" name="Settings" detail="an agent program">
+          <UpdatesFixture report={UPDATES_WITH_PROGRAM} isAutomatic={false} />
         </StateTile>
       </StateGrid>
       <GalleryGroup title="Update notice">

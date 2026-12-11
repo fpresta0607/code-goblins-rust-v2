@@ -8,6 +8,7 @@ use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     ceo_wake::{CeoWake, WAKE_ID_PREFIX},
     controller::write_json,
+    decided_by::Client,
     gates::GateService,
     harness::{ChatCreateRequest, ChatService, HarnessKind, QueueAction, TurnRequest, TurnState},
     integrations::IntegrationService,
@@ -83,10 +84,25 @@ struct Fixture {
 impl Fixture {
     /// A registered project and a CEO conversation that is not yet assigned.
     async fn new() -> Self {
-        let executable = peer();
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join(PROJECT);
         fs::create_dir(&source).unwrap();
+        let fixture = Self::open(root).await;
+        fixture
+            .projects
+            .register(RegisterProject {
+                id: PROJECT.into(),
+                name: "Source".into(),
+                cwd: source,
+            })
+            .await
+            .unwrap();
+        fixture.create_chat(CEO).await;
+        fixture
+    }
+
+    async fn open(root: TempDir) -> Self {
+        let executable = peer();
         let state_dir = root.path().join("state");
         let sessions = SessionService::open(
             &state_dir,
@@ -106,14 +122,6 @@ impl Fixture {
         .unwrap();
         let store = sessions.store.clone();
         let projects = ProjectService::open(store.clone(), state_dir.clone())
-            .await
-            .unwrap();
-        projects
-            .register(RegisterProject {
-                id: PROJECT.into(),
-                name: "Source".into(),
-                cwd: source.clone(),
-            })
             .await
             .unwrap();
         let catalog = IntegrationService::open(store.clone()).await.unwrap();
@@ -157,7 +165,7 @@ impl Fixture {
         let questions = QuestionInbox::open(store.clone()).await.unwrap();
         Orchestration::open(store.clone()).await.unwrap();
         let wake = CeoWake::open(store).await.unwrap();
-        let fixture = Self {
+        Self {
             root,
             database: state_dir.join("state.sqlite3"),
             sessions,
@@ -169,9 +177,28 @@ impl Fixture {
             wake,
             projects,
             tasks,
-        };
-        fixture.create_chat(CEO).await;
-        fixture
+        }
+    }
+
+    async fn restart(self) -> Self {
+        let Self {
+            root,
+            database,
+            sessions,
+            chats,
+            bridge,
+            portfolio,
+            proposals,
+            questions,
+            wake,
+            projects,
+            tasks,
+        } = self;
+        drop((
+            database, sessions, chats, bridge, portfolio, proposals, questions, wake, projects,
+            tasks,
+        ));
+        Self::open(root).await
     }
 
     async fn create_chat(&self, id: &str) {
@@ -692,6 +719,171 @@ async fn a_goblins_open_question_frees_the_one_builder_slot_until_it_is_answered
     );
     f.tick().await;
     assert_eq!(f.wakes().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_restart_and_two_clients_leave_one_decision_and_one_wake_for_the_question_and_each_finish()
+ {
+    let f = Fixture::started().await;
+    f.register("alpha", "Alpha").await;
+    f.register("beta", "Beta").await;
+    f.tick().await;
+    let node = |id: &str, project: &str, priority: i32| NodeSpec {
+        id: id.into(),
+        priority,
+        depends_on: Vec::new(),
+        task: json!({"project_id":project,"title":id,"instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}),
+        follows: None,
+        assignment: None,
+    };
+    f.proposals
+        .submit(PlanSpec {
+            nodes: vec![
+                node("asks", "alpha", 100),
+                node("eligible", "beta", 50),
+                node("last", PROJECT, 10),
+            ],
+            ..plan()
+        })
+        .await
+        .unwrap();
+    let asks = f.advance().await.unwrap();
+    f.task_in("alpha", &asks.task_id, "implementing");
+    let goblin = BridgeScope {
+        chat_id: format!("worker-{}", asks.task_id),
+        project_id: format!("worktree-{}", asks.task_id),
+        ..f.ceo_scope()
+    };
+    f.tool(
+        &goblin,
+        "goblins_ask_owner",
+        json!({"id":"schema","prompt":"Which schema?","choices":["Keep","Replace"]}),
+    )
+    .await;
+    let eligible = f.advance().await.unwrap();
+    f.task_in("beta", &eligible.task_id, "implementing");
+    f.tick().await;
+    let question_wake = f.dispatch_wake().await;
+    f.complete_turn(&question_wake).await;
+    let plans_before = f.proposals.list().await.unwrap();
+    let cards_before = serde_json::to_value(f.questions.cards().await.unwrap()).unwrap();
+    let task_ids_before = task_ids(&f);
+
+    let f = f.restart().await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    assert_eq!(eligible.task["project_id"], "beta");
+    assert_eq!(f.proposals.list().await.unwrap(), plans_before);
+    assert_eq!(
+        serde_json::to_value(f.questions.cards().await.unwrap()).unwrap(),
+        cards_before
+    );
+    assert_eq!(task_ids(&f), task_ids_before);
+    assert_eq!(f.wakes().await.len(), 1);
+    assert!(f.advance().await.is_none());
+    let blocked = f.node("asks").await;
+    assert_eq!(blocked.phase, Phase::Linked);
+    assert_eq!(blocked.task_id, asks.task_id);
+    assert_eq!(blocked.reason.as_deref(), Some(HELD_BY_A_QUESTION));
+    let running = f.node("eligible").await;
+    assert_eq!(running.phase, Phase::Linked);
+    assert_eq!(running.task_id, eligible.task_id);
+    assert_eq!(f.node("last").await.reason.as_deref(), Some(SLOT_TAKEN));
+
+    let card = f.questions.cards().await.unwrap().remove(0);
+    let phone = Client::Phone {
+        device_id: "phone-1".into(),
+    };
+    let answer = |client: Client, index: usize| {
+        f.questions.answer(
+            card.question.project_id.clone(),
+            card.question.id.clone(),
+            Answer::Choice { index },
+            client,
+        )
+    };
+    let (from_phone, from_desktop) =
+        tokio::join!(answer(phone.clone(), 0), answer(Client::Desktop, 1));
+    let decided: Vec<_> = [(phone, 0, from_phone), (Client::Desktop, 1, from_desktop)]
+        .into_iter()
+        .filter(|(_, _, result)| result.is_ok())
+        .collect();
+    assert_eq!(decided.len(), 1);
+    let (winner, choice, result) = &decided[0];
+    assert_eq!(result.as_ref().unwrap().as_ref(), Some(winner));
+    let late = answer(Client::Desktop, 1 - choice).await;
+    assert!(late.is_err());
+    let recorded = f.questions.cards().await.unwrap().remove(0);
+    assert_eq!(recorded.decided_by.as_ref(), Some(winner));
+    assert_eq!(recorded.answer, Some(Answer::Choice { index: *choice }));
+    let delivered = f
+        .tool(&goblin, "goblins_owner_decision", json!({"id":"schema"}))
+        .await;
+    assert_eq!(delivered["answer"], json!({"kind":"choice","index":choice}));
+    let reread = f
+        .tool(&goblin, "goblins_owner_decision", json!({"id":"schema"}))
+        .await;
+    assert_eq!(reread, delivered);
+    assert!(f.advance().await.is_none());
+    let continued = f.node("asks").await;
+    assert_eq!(continued.phase, Phase::Linked);
+    assert_eq!(continued.task_id, asks.task_id);
+    assert_eq!(continued.reason, None);
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    assert_eq!(f.wakes().await.len(), 1);
+
+    f.task_in("beta", &eligible.task_id, "ready");
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 2, "{wakes:?}");
+    assert!(wakes[1].contains(&format!("Task {} ", eligible.task_id)));
+    assert!(f.advance().await.is_none());
+    assert_eq!(f.node("last").await.reason.as_deref(), Some(SLOT_TAKEN));
+    let finish_wake = f.dispatch_wake().await;
+    f.complete_turn(&finish_wake).await;
+    f.task_in("alpha", &asks.task_id, "ready");
+    let last = f.advance().await.unwrap();
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    assert_eq!(last.task["project_id"], PROJECT);
+    let ids = [&asks.task_id, &eligible.task_id, &last.task_id];
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        3
+    );
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 3, "{wakes:?}");
+    for id in [&asks.task_id, &eligible.task_id] {
+        let reports = wakes
+            .iter()
+            .filter(|wake| wake.contains(&format!("Task {id} ")))
+            .count();
+        assert_eq!(reports, 1, "{id}");
+    }
+    let question_reports = wakes
+        .iter()
+        .filter(|wake| wake.contains("asked the owner a question"))
+        .count();
+    assert_eq!(question_reports, 1);
+}
+
+fn task_ids(f: &Fixture) -> Vec<String> {
+    let sql = f.sql();
+    let mut statement = sql
+        .prepare("SELECT id FROM autonomous_tasks_v1 ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }
 
 #[tokio::test]

@@ -95,6 +95,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .route("/v2/sessions/{id}/events/stream", get(session_stream))
         .merge(crate::api::routes())
         .merge(crate::away_api::routes())
+        .merge(crate::update_preference_api::routes())
         .merge(crate::decision_api::routes())
         .merge(crate::environment_api::routes())
         .merge(crate::cards_api::routes())
@@ -524,6 +525,7 @@ pub async fn tick(control: &Control) {
     if let Err(error) = control.app.agents.tick().await {
         eprintln!("agents: {error:#}");
     }
+    crate::updates_api::tick(control);
 }
 
 pub async fn serve(

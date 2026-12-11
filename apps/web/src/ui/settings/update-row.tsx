@@ -16,7 +16,7 @@ type UpdateRowProps = {
 };
 
 export function UpdateRow({ update, isPrimary, isBusy = false, onApply }: UpdateRowProps) {
-  const actionLabel = updateActionLabel(update.state);
+  const actionLabel = updateActionLabel(update);
   const stateLabel = updateStateLabel(update.state);
   return (
     <AccountLine

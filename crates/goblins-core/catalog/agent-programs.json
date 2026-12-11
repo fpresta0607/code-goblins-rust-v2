@@ -1,0 +1,30 @@
+{
+  "claude-acp": {
+    "kind": "bundled",
+    "name": "Claude Code",
+    "program": "claude",
+    "version_arguments": ["--version"],
+    "package": "@anthropic-ai/claude-code"
+  },
+  "codex-acp": {
+    "kind": "package",
+    "name": "Codex",
+    "package": "@openai/codex"
+  },
+  "gemini": {
+    "kind": "adapter",
+    "name": "Gemini CLI"
+  },
+  "opencode": {
+    "kind": "adapter",
+    "name": "OpenCode"
+  },
+  "pi-acp": {
+    "kind": "owner",
+    "name": "Pi",
+    "program": "pi",
+    "version_arguments": ["--version"],
+    "package": "@earendil-works/pi-coding-agent",
+    "update_command": ["npm", "install", "--global", "@earendil-works/pi-coding-agent"]
+  }
+}

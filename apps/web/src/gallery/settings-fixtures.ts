@@ -93,6 +93,24 @@ export const UPDATES_IN_FLIGHT: UpdatesReport = {
   updates: [{ ...AGENT_UPDATE, state: "applying" }, TERMINAL_UPDATE, BROWSER_UPDATE],
 };
 
+export const PROGRAM_UPDATE: PendingUpdate = {
+  kind: "agent",
+  id: "codex",
+  part: "program",
+  name: "Codex CLI",
+  installed_version: "0.172.0",
+  available_version: "0.177.1",
+  summary: "",
+  state: "elsewhere",
+  reason: "Goblins does not run this program's own update yet; it updates with: codex update",
+  is_restart_required: false,
+};
+
+export const UPDATES_WITH_PROGRAM: UpdatesReport = {
+  ...UPDATES_NONE,
+  updates: [PROGRAM_UPDATE, { ...AGENT_UPDATE, part: "adapter" }],
+};
+
 export const AGENTS: readonly InstalledAgent[] = [
   { id: "claude-code", name: "Claude Code", version: "2.1.228", billing: "plan", state: "ready", reason: null, sign_in: null },
   { id: "codex", name: "Codex", version: "0.147.0", billing: "plan", state: "ready", reason: null, sign_in: null },
