@@ -258,7 +258,11 @@ mod tests {
         ];
 
         for (name, client, expected) in cases {
-            assert_eq!(engine_with(name, client).stop_when_quiet(), expected, "{name}");
+            assert_eq!(
+                engine_with(name, client).stop_when_quiet(),
+                expected,
+                "{name}"
+            );
         }
         let idle = engine_with("idle", None);
         fs::remove_file(idle.state.join("connection.json")).unwrap();
