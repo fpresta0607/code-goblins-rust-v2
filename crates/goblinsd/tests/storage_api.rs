@@ -225,7 +225,14 @@ async fn retention_shows_the_policy_and_refuses_to_make_protected_work_removable
         .await;
 
     assert_eq!(read, StatusCode::OK, "{policy}");
-    assert_eq!(policy["tables"].as_array().unwrap().len(), 12);
+    let tables = policy["tables"].as_array().unwrap();
+    assert_eq!(tables.len(), 13);
+    assert!(
+        tables
+            .iter()
+            .any(|rule| rule["table"] == "owner_key_requests_v1" && rule["follows"] == "engine"),
+        "{policy}"
+    );
     assert_eq!(changed, StatusCode::OK, "{longer}");
     let worktrees = longer["kinds"]
         .as_array()

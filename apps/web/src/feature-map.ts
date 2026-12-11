@@ -45,6 +45,10 @@ export type FixtureState =
   | "phone-not-running"
   | "decision-model"
   | "decision-model-unpriced"
+  | "waiting-sign-in"
+  | "waiting-key"
+  | "waiting-unreadable-card"
+  | "waiting-elicitation"
   | "new-version";
 
 export type FeatureId =
@@ -513,6 +517,10 @@ export const FEATURES = {
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },
   "decision-model-card": { name: "Decision model card", mark: "decision-model-card", state: "decision-model", reach: WAITING_CARD },
+  "sign-in-card": { name: "Sign-in card", mark: "sign-in-card", state: "waiting-sign-in", reach: WAITING_CARD },
+  "key-card": { name: "Key card", mark: "key-card", state: "waiting-key", reach: WAITING_CARD },
+  "elicitation-card": { name: "Question from an agent", mark: "elicitation-card", state: "waiting-elicitation", reach: WAITING_CARD },
+  "unreadable-card": { name: "Card that cannot be shown", mark: "unreadable-card", state: "waiting-unreadable-card", reach: WAITING_CARD },
   "plan-card": { name: "Plan review", mark: "plan-card", state: "waiting-plan", reach: WAITING_CARD },
   "plan-notes": { name: "Note on a stage", mark: "plan-notes", state: "reviewing-plan", reach: inWaitingCard(press("Retry failed charges", { isNamePrefix: true, within: "plan-card" })) },
   "plan-numbers": { name: "Numbered notes", mark: "plan-notes", state: "reviewing-plan", reach: { desktop: [OPEN_CARD_ON_DESKTOP, ...NOTE_ON_A_STAGE], phone: [OPEN_CARD_ON_PHONE, ...NOTE_ON_A_STAGE] } },

@@ -110,6 +110,8 @@ struct SensitiveRules {
     access_key_prefixes: Vec<String>,
     code_loading_names: Vec<String>,
     code_loading_prefixes: Vec<String>,
+    code_loading_fragments: Vec<String>,
+    code_loading_suffixes: Vec<String>,
 }
 
 fn rules() -> &'static SensitiveRules {
@@ -153,6 +155,14 @@ pub fn loads_code(name: &str) -> bool {
             .code_loading_prefixes
             .iter()
             .any(|prefix| upper.starts_with(prefix.as_str()))
+        || rules
+            .code_loading_fragments
+            .iter()
+            .any(|fragment| upper.contains(fragment.as_str()))
+        || rules
+            .code_loading_suffixes
+            .iter()
+            .any(|suffix| upper.ends_with(suffix.as_str()))
 }
 
 fn has_access_key_id(value: &str) -> bool {
@@ -735,10 +745,18 @@ mod tests {
             "DOTNET_STARTUP_HOOKS",
             "PS4",
             "ELECTRON_RUN_AS_NODE",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "SSH_AUTH_SOCK",
+            "REQUESTS_CA_BUNDLE",
+            "CURL_CA_BUNDLE",
+            "GIT_SSL_CAINFO",
+            "GIT_SSL_CAPATH",
+            "agent_sock",
         ] {
             assert!(loads_code(name), "{name}");
         }
-        for name in ["LOG_LEVEL", "PATHWAY", "NODE_ENV"] {
+        for name in ["LOG_LEVEL", "PATHWAY", "NODE_ENV", "SOCKET_TIMEOUT"] {
             assert!(!loads_code(name), "{name}");
         }
     }

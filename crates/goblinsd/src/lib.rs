@@ -4,6 +4,7 @@ pub mod api;
 pub mod application;
 pub mod away_api;
 pub mod browser_api;
+pub mod cards_api;
 pub mod decision_api;
 pub mod engine_challenge;
 pub mod environment_api;

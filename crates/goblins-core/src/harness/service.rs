@@ -56,6 +56,20 @@ CREATE TABLE harness_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
     ],
 };
 
+pub(crate) fn chat_executable(
+    db: &rusqlite::Connection,
+    chat_id: &str,
+) -> crate::state::Result<Option<PathBuf>> {
+    let executable: Option<Option<String>> = db
+        .query_row(
+            "SELECT json_extract(stored,'$.spec.executable') FROM harness_chats WHERE id=?1",
+            [chat_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(executable.flatten().map(PathBuf::from))
+}
+
 enum ChatRole {
     Goblin,
     Ceo { project_to_bind: Option<String> },

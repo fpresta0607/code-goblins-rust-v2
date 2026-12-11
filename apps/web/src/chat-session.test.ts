@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canSend, draftAfterSend, findActiveTakeover, findActiveTurn, ownerMessages, pendingMessages, projectOfChat, sendNowTarget, steerOutcome, stopTarget, windowTurns } from "./chat-session.ts";
+import { canSend, draftAfterSend, findActiveTakeover, findActiveTurn, ownerMessages, pendingMessages, projectOfChat, sendNowTarget, steerOutcome, stopTarget, waitsForTurn, windowTurns } from "./chat-session.ts";
 import type { Chat, ChatTakeover, ChatTurn, QueuedMessage, SteeringOperation } from "./workspace-api";
 
 const turn = (id: string, state: string): ChatTurn => ({ id, session_id: "session", state, text: id, created_at_ms: 0, updated_at_ms: 0 });
@@ -82,6 +82,21 @@ const SEND_NOW_CASES: readonly { name: string; chat: Chat | undefined; expected:
 for (const { name, chat: subject, expected } of SEND_NOW_CASES) {
   test(`send now targets ${name}`, () => {
     assert.equal(sendNowTarget(subject), expected);
+  });
+}
+
+const WAITS_FOR_TURN_CASES: readonly (readonly [string, Chat, boolean])[] = [
+  ["nothing running", chat({ message_queue: [queued("a", "pending")] }), false],
+  ["a running turn of an agent that takes no message during it", chat({ turns: [turn("now", "running")] }), true],
+  ["a running turn with messages already waiting on it", chat({ turns: [turn("now", "running")], message_queue: [queued("a", "pending")] }), true],
+  ["a running turn that takes a message now", chat({ kind: "pi", turns: [turn("now", "running")], live_steering: steering(true, "now") }), false],
+  ["a turn that takes messages but not right now", chat({ kind: "pi", turns: [turn("now", "running")], live_steering: steering(false, "now") }), true],
+  ["an uncertain turn, which needs inspection before anything runs", chat({ turns: [turn("now", "uncertain")], message_queue: [queued("a", "pending")] }), false],
+];
+
+for (const [name, subject, expected] of WAITS_FOR_TURN_CASES) {
+  test(`a new message waits for the turn: ${name}`, () => {
+    assert.equal(waitsForTurn(subject), expected);
   });
 }
 

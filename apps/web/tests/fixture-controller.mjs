@@ -84,6 +84,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/browsers(\/|$)/,
   /^\/v2\/phone(\/|$)/,
   /^\/v2\/decision-model(\/|$)/,
+  /^\/v2\/cards(\/|$)/,
   /^\/v2\/tasks\/[^/]+\/route$/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
@@ -217,6 +218,41 @@ export const staleSettings = (revision) => `the decision model settings changed 
 
 export function modelCard(id, revision, text, changes, atMs = Date.now()) {
   return { id, at_ms: atMs, digest: digestOf(JSON.stringify([revision, changes, text])), text, changes, revision };
+}
+
+export function signInCard(agentId, agentName, parts = {}) {
+  return { kind: "sign_in", id: `sign-in-${agentId}-default`, agent_id: agentId, agent_name: agentName, account: "default", cause: "not_signed_in", version: "1.0.0", created_at_ms: Date.now() - 120_000, ...parts };
+}
+
+export function keyCard(id, need, parts = {}) {
+  const receives = need.kind === "provider_key" ? `Every agent signed in with ${need.provider_name} receives it, in every project` : `Every ${need.agent_ids.join(" and ")} conversation in Atlas receives it`;
+  return { kind: "key", id, project_id: "atlas", asked_by: { role: "ceo", chat_id: "ceo-chat" }, need, receives, why: "Make the hero image", created_at_ms: Date.now() - 90_000, ...parts };
+}
+
+export function elicitationCard(id, ask, parts = {}) {
+  return { kind: "elicitation", id, agent_id: "gemini", agent_name: "Gemini CLI", account: "default", message: "Enter the code from your browser", ask, created_at_ms: Date.now() - 45_000, ...parts };
+}
+
+export function serveOwnerCards(fixture, cards = []) {
+  fixture.ownerCards = { cards, answers: [], savedSecrets: [] };
+  return fixture.ownerCards;
+}
+
+function answerOwnerCards(model, method, parts, body) {
+  if (method === "GET" && parts.length === 3) return { value: { cards: model.cards } };
+  const index = model.cards.findIndex((card) => card.id === decodeURIComponent(parts[3] ?? ""));
+  const action = parts[4];
+  if (method !== "POST" || parts.length !== 5 || !["decline", "answer"].includes(action)) return { status: 404, error: "no such card route" };
+  if (index < 0) return { status: 404, error: "card does not exist" };
+  const card = model.cards[index];
+  if (action === "decline") {
+    assert.deepEqual(body, {});
+    model.cards.splice(index, 1);
+    return { value: { declined: true } };
+  }
+  model.answers.push({ id: card.id, ...body });
+  model.cards.splice(index, 1);
+  return { value: { answered: true } };
 }
 
 export function serveDecisionModel(fixture, { settings = structuredClone(DECISION_MODEL), decisions = structuredClone(DECISION_MODEL_DECISIONS), cards = [], routes = new Map() } = {}) {
@@ -761,6 +797,7 @@ export function createFixtureController() {
     sessionStartRefusal: null,
     isServingAttachments: true,
     attachmentRefusal: null,
+    chatsTakingNoPictures: new Set(),
     attachmentUploads: [],
     queueRefusal: null,
     failedOnPurpose: new Set(),
@@ -774,6 +811,7 @@ export function createFixtureController() {
     // unless isScriptingTurns says every journal comes from this map.
     turnEvents: new Map(),
     isScriptingTurns: false,
+    observations: [],
     proposals: [],
     proposalSpecs: new Map(),
     isServingRevisions: false,
@@ -813,6 +851,7 @@ export function createFixtureController() {
     phone: null,
     whatsNewSeen: packageJson.version,
     decisionModel: null,
+    ownerCards: null,
     launchCodes: new Set(),
     launchAddress,
     sendBrowserFrame,
@@ -1053,6 +1092,28 @@ export function createFixtureController() {
           }
           value = reply.value;
         }
+        else if (parts[2] === "keys" && parts.length === 4 && method === "POST" && fixture.ownerCards) {
+          assert.deepEqual(Object.keys(body), ["secret"]);
+          fixture.ownerCards.savedSecrets.push({ provider: parts[3], secret: body.secret });
+          fixture.ownerCards.cards = fixture.ownerCards.cards.filter((card) => !(card.kind === "key" && card.need.provider === parts[3]));
+          value = { key: { provider: parts[3], provider_name: parts[3], is_set: true, used_for: [], updated_at_ms: Date.now() } };
+        }
+        else if (parts[2] === "projects" && parts[4] === "environment" && parts.length === 6 && method === "POST" && fixture.ownerCards) {
+          assert.deepEqual(Object.keys(body).sort(), ["agent_ids", "is_secret", "value"]);
+          assert.equal(body.is_secret, true);
+          fixture.ownerCards.savedSecrets.push({ project: parts[3], variable: parts[5], secret: body.value, agent_ids: body.agent_ids });
+          fixture.ownerCards.cards = fixture.ownerCards.cards.filter((card) => !(card.kind === "key" && card.need.variable === parts[5]));
+          value = { variable: { name: parts[5], updated_at_ms: Date.now(), agent_ids: [], is_secret: true } };
+        }
+        else if (parts[2] === "cards" && fixture.ownerCards) {
+          const reply = answerOwnerCards(fixture.ownerCards, method, parts, body);
+          if (reply.error) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: reply.status, json: { error: reply.error } });
+            return;
+          }
+          value = reply.value;
+        }
         else if ((parts[2] === "decision-model" || (parts[2] === "tasks" && parts[4] === "route" && parts.length === 5)) && fixture.decisionModel) {
           const reply = answerDecisionModel(fixture.decisionModel, method, parts, body, url);
           if (reply.error) {
@@ -1282,6 +1343,11 @@ export function createFixtureController() {
           const bytes = request.postDataBuffer() ?? Buffer.alloc(0);
           const id = createHash("sha256").update(bytes).digest("hex");
           const isPicture = bytes.subarray(1, 4).toString("latin1") === "PNG" || (bytes[0] === 0xff && bytes[1] === 0xd8);
+          if (isPicture && fixture.chatsTakingNoPictures.has(parts[3])) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 400, json: { error: "this agent does not take pictures" } });
+            return;
+          }
           const kind = isPicture ? "image" : bytes.includes(0) ? "file" : "text";
           const name = request.headers()["x-goblins-file-name"];
           fixture.attachmentUploads.push({ chat: parts[3], operation: parts[5], id, name, text: kind === "text" ? bytes.toString("utf8") : null });
@@ -1308,7 +1374,11 @@ export function createFixtureController() {
             value = {message};
           } else {
             const message = chat.message_queue.find(m => m.id === parts[5]);
-            assert.equal(body.expected_revision,message.revision);
+            if (!message || body.expected_revision !== message.revision) {
+              fixture.failedOnPurpose.add(url.href);
+              await route.fulfill({ status: 409, json: { error: "message changed or was already dispatched; refresh before editing" } });
+              return;
+            }
             message.revision++;
             if (body.action === "edit") message.text = body.text;
             if (body.action === "send_next") message.priority++;
@@ -1410,13 +1480,16 @@ export function createFixtureController() {
           ];
           const all = fixture.turnEvents.get(parts[5]) ?? (fixture.isScriptingTurns ? [] : stock);
           if (parts.at(-1)==="agui") {
-            const after=Number(url.searchParams.get("journal_after"));
-            const frames=[
-              {type:"RUN_STARTED",threadId:parts[3],runId:parts[5]},
-              {type:"CUSTOM",name:"goblins.journal_ready",value:{version:1,threadId:parts[3],runId:parts[5],after}},
-              {type:"CUSTOM",name:"goblins.journal_page",value:{threadId:parts[3],runId:parts[5],rows:all.filter(event=>event.seq>after).slice(0,1)}},
-            ].filter(frame=>frame.name!=="goblins.journal_page"||frame.value.rows.length);
-            await route.fulfill({contentType:"text/event-stream",body:frames.map(frame=>"data: "+JSON.stringify(frame)+"\n\n").join("")});
+            const after=Number(request.headers()["last-event-id"] ?? 0);
+            fixture.observations.push({turn:parts[5],after});
+            const row=all.find(event=>event.seq===after+1);
+            const messageId=`${parts[3]}:${parts[5]}:text:${row?.seq}`;
+            const frames=[{type:"RUN_STARTED",threadId:parts[3],runId:parts[5]}];
+            if (row?.kind==="text_delta"&&row.text) frames.push(
+              {type:"TEXT_MESSAGE_START",messageId,role:"assistant"},
+              {id:row.seq,type:"TEXT_MESSAGE_CONTENT",messageId,delta:row.text,rawEvent:row});
+            else if (row) frames.push({id:row.seq,type:"RAW",source:"goblins.journal",event:row});
+            await route.fulfill({contentType:"text/event-stream",body:frames.map(({id,...frame})=>(id?`id: ${id}\n`:"")+"data: "+JSON.stringify(frame)+"\n\n").join("")});
             return;
           }
           value = {
