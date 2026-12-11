@@ -11,6 +11,7 @@ export type Width = "desktop" | "phone";
 export type FixtureState =
   | "first-run"
   | "first-run-new"
+  | "first-run-machine"
   | "signing-in"
   | "ready"
   | "crew"
@@ -99,6 +100,7 @@ export type FeatureId =
   | "settings-playbooks"
   | "settings-phone"
   | "settings-storage"
+  | "settings-diagnostics"
   | "settings-about"
   | "empty-state"
   | "phone"
@@ -372,6 +374,7 @@ export const FEATURES = {
   "settings-playbooks": { name: "Playbooks", mark: "settings-playbooks", state: "ready", reach: inSection("Playbooks") },
   "settings-phone": { name: "Phone section", mark: "settings-phone", state: "phone-running", reach: inSection("Phone") },
   "settings-storage": { name: "Storage settings", mark: "settings-storage", state: "ready", reach: inSection("Storage") },
+  "settings-diagnostics": { name: "Diagnostics", mark: "settings-diagnostics", state: "ready", reach: inSection("Diagnostics") },
   "settings-about": { name: "About", mark: "settings-about", state: "ready", reach: inSection("About") },
   "empty-state": { name: "Empty panel", mark: "empty-state", state: "ready", reach: everywhere(OPEN_CREW) },
   phone: { name: "Phone", mark: "phone", state: "phone-running", reach: inSettings(OPEN_PHONE) },
@@ -547,6 +550,7 @@ export const FEATURES = {
     reach: { desktop: [OPEN_CARD_ON_DESKTOP, press("Maximize", { within: "command-center" })], phone: [OPEN_CARD_ON_PHONE] },
   },
   "first-run": { name: "First run", mark: "home", state: "first-run", reach: ON_HOME },
+  "first-run-machine": { name: "This computer", mark: "first-run-machine", state: "first-run-machine", reach: ON_HOME },
   "first-run-agents": { name: "Your agents", mark: "first-run-agents", state: "first-run", reach: ON_HOME },
   "first-run-more": { name: "More agents", mark: "first-run-more", state: "first-run", reach: everywhere([press("More agents", { isNamePrefix: true })]) },
   "first-run-projects": { name: "Your projects", mark: "first-run-projects", state: "first-run", reach: everywhere([CONTINUE]) },

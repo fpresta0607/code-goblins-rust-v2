@@ -1346,6 +1346,7 @@ async fn a_route_answers_404_only_when_none_is_stored_and_500_for_a_broken_polic
             implementer: None,
             repairer: None,
             adversary: None,
+            adversary_unresolved: None,
             skills: Vec::new(),
             routing: Default::default(),
             gate: RunGate {
