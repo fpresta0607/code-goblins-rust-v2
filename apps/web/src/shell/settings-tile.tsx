@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Icon } from "../Icon";
-import { applyTextZoom, persistTextZoom, readTextZoom, type TextZoom } from "../text-zoom";
+import { applyTextZoom, persistTextZoom, readTextZoom, subscribeTextZoom, type TextZoom } from "../text-zoom";
 import { failureMessage } from "../ui/loadable";
 import { AboutLinks } from "../ui/settings/about-links";
 import { ChatRows } from "../ui/settings/chat-rows";
@@ -21,11 +21,10 @@ export function SettingsTile({ tileId, section }: { tileId: string; section: Set
   const [notifications, setNotifications] = useState<NotificationsState>(() => ("Notification" in window ? Notification.permission : "unsupported"));
   const [showsFailure, setShowsFailure] = useState("");
   const sendKeys = useComposerPreferences();
-  const [textZoom, setTextZoom] = useState(() => readTextZoom(PREFERENCES));
+  const textZoom = useSyncExternalStore(subscribeTextZoom, () => readTextZoom(PREFERENCES));
   const changeTextZoom = (zoom: TextZoom) => {
     applyTextZoom(zoom, document.documentElement);
     persistTextZoom(zoom, PREFERENCES);
-    setTextZoom(zoom);
   };
   const setQuiet = (quiet: boolean) => {
     setShowsFailure("");

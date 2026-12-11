@@ -46,8 +46,16 @@ export function applyTextZoom(zoom: TextZoom, root: ZoomRoot): void {
   else root.setAttribute("data-text-zoom", String(zoom));
 }
 
+const zoomListeners = new Set<() => void>();
+
+export function subscribeTextZoom(listener: () => void): () => void {
+  zoomListeners.add(listener);
+  return () => void zoomListeners.delete(listener);
+}
+
 export function persistTextZoom(zoom: TextZoom, storage: Pick<Storage, "setItem">): void {
   storage.setItem(TEXT_ZOOM_STORAGE_KEY, String(zoom));
+  for (const listener of zoomListeners) listener();
 }
 
 export function stepTextZoom(event: ZoomKeyPress, storage: ZoomStorage, root: ZoomRoot): void {
