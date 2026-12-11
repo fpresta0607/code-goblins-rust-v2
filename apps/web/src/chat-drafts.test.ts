@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDraftStore, DRAFT_STORAGE_KEY, STORED_DRAFT_COUNT, STORED_DRAFT_LENGTH, type DraftSource } from "./chat-drafts.ts";
+import { createDraftStore, DRAFT_STORAGE_KEY, EDIT_STORAGE_KEY, STORED_DRAFT_COUNT, STORED_DRAFT_LENGTH, type DraftSource } from "./chat-drafts.ts";
 import { harmlessStorage, type PreferenceStorage } from "./shell/preferences.ts";
 
 function memoryStorage(initial: Record<string, string> = {}): PreferenceStorage & { stored: Map<string, string> } {
@@ -154,4 +154,34 @@ test("a restored draft is never a command, though it opens with the mark", () =>
   const reloaded = createDraftStore(storage);
   assert.equal(reloaded.read("pip"), "!cargo test");
   assert.equal(reloaded.isCommand("pip"), false);
+});
+
+test("an open edit of a queued message keeps its words and its revision across a reload, even when emptied", () => {
+  const storage = memoryStorage();
+  const store = createDraftStore(storage);
+  store.writeEdit("pip", "message-1", { text: "Then stop", revision: 3 });
+  store.writeEdit("pip", "message-1", { text: "", revision: 3 });
+  store.writeEdit("ceo", "message-2", { text: "Ship it", revision: 1 });
+
+  const reloaded = createDraftStore(storage);
+
+  assert.deepEqual([...reloaded.readEdits("pip")], [["message-1", { text: "", revision: 3 }]]);
+  assert.deepEqual([...reloaded.readEdits("ceo")], [["message-2", { text: "Ship it", revision: 1 }]]);
+  assert.equal(reloaded.read("pip"), "", "an edit is not the conversation's draft");
+});
+
+test("a closed edit leaves the device and an untouched conversation reads the same empty edits each time", () => {
+  const storage = memoryStorage();
+  const store = createDraftStore(storage);
+  store.writeEdit("pip", "message-1", { text: "Then stop", revision: 1 });
+  store.writeEdit("pip", "message-1", null);
+
+  assert.equal(store.readEdits("pip").size, 0);
+  assert.equal(store.readEdits("pip"), store.readEdits("moss"));
+  assert.deepEqual(JSON.parse(storage.stored.get(EDIT_STORAGE_KEY) ?? "null"), []);
+});
+
+test("stored edits that are not well formed are ignored", () => {
+  const store = createDraftStore(memoryStorage({ [EDIT_STORAGE_KEY]: JSON.stringify([["pip", "message-1", "words", "3"]]) }));
+  assert.equal(store.readEdits("pip").size, 0);
 });

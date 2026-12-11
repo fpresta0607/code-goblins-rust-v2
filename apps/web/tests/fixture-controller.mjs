@@ -797,6 +797,7 @@ export function createFixtureController() {
     sessionStartRefusal: null,
     isServingAttachments: true,
     attachmentRefusal: null,
+    chatsTakingNoPictures: new Set(),
     attachmentUploads: [],
     queueRefusal: null,
     failedOnPurpose: new Set(),
@@ -1341,6 +1342,11 @@ export function createFixtureController() {
           const bytes = request.postDataBuffer() ?? Buffer.alloc(0);
           const id = createHash("sha256").update(bytes).digest("hex");
           const isPicture = bytes.subarray(1, 4).toString("latin1") === "PNG" || (bytes[0] === 0xff && bytes[1] === 0xd8);
+          if (isPicture && fixture.chatsTakingNoPictures.has(parts[3])) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 400, json: { error: "this agent does not take pictures" } });
+            return;
+          }
           const kind = isPicture ? "image" : bytes.includes(0) ? "file" : "text";
           const name = request.headers()["x-goblins-file-name"];
           fixture.attachmentUploads.push({ chat: parts[3], operation: parts[5], id, name, text: kind === "text" ? bytes.toString("utf8") : null });
@@ -1367,7 +1373,11 @@ export function createFixtureController() {
             value = {message};
           } else {
             const message = chat.message_queue.find(m => m.id === parts[5]);
-            assert.equal(body.expected_revision,message.revision);
+            if (!message || body.expected_revision !== message.revision) {
+              fixture.failedOnPurpose.add(url.href);
+              await route.fulfill({ status: 409, json: { error: "message changed or was already dispatched; refresh before editing" } });
+              return;
+            }
             message.revision++;
             if (body.action === "edit") message.text = body.text;
             if (body.action === "send_next") message.priority++;

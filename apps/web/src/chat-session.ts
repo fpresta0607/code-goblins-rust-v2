@@ -37,6 +37,11 @@ export function sendNowTarget(chat: Chat | undefined): string | null {
   return turn?.state === "running" && steering?.available && steering.turn_id === turn.id ? turn.id : null;
 }
 
+export function waitsForTurn(chat: Chat | undefined): boolean {
+  const turn = findActiveTurn(chat);
+  return turn !== undefined && turn.state !== "uncertain" && sendNowTarget(chat) === null;
+}
+
 const STEER_STATES_BY_URGENCY: readonly SteeringOperation["state"][] = ["uncertain", "rejected", "not_sent", "pending", "accepted"];
 
 export function steerOutcome(chat: Chat | undefined): SteeringOperation["state"] | null {

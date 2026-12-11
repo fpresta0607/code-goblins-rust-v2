@@ -3,8 +3,9 @@
 use goblins_core::{
     controller::write_json,
     harness::{
-        ChatCreateRequest, ChatRecord, ChatService, TakeoverRequest, TurnRequest, TurnState,
-        choose_goblin_name, goblin_names, run_interactive, run_wrapper,
+        ChatCreateRequest, ChatRecord, ChatService, MessageQueueState, QueueAction,
+        TakeoverRequest, TurnRequest, TurnState, choose_goblin_name, goblin_names, run_interactive,
+        run_wrapper,
     },
     projects::{ProjectService, RegisterProject},
     resources::ResourcePolicy,
@@ -743,6 +744,310 @@ async fn missing_receipt_is_uncertain_and_queued_cancel_never_launches() {
     );
     chats.tick().await.unwrap();
     assert!(!root.path().join("terminals.json").exists());
+}
+
+fn launched_terminals(root: &Path) -> usize {
+    serde_json::from_slice::<Value>(&fs::read(root.join("terminals.json")).unwrap())
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .len()
+}
+
+fn request(id: &str, text: &str) -> TurnRequest {
+    TurnRequest {
+        id: id.into(),
+        text: text.into(),
+    }
+}
+
+async fn second_turn_ends(
+    root: &Path,
+    provider: Value,
+) -> (std::sync::Arc<SessionService>, std::sync::Arc<ChatService>) {
+    let (sessions, chats) = completed_chat(root).await;
+    chats
+        .turn("chat-one", request("second", "Keep going"))
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    fs::write(
+        root.join("provider.json"),
+        serde_json::to_vec(&provider).unwrap(),
+    )
+    .unwrap();
+    run_wrapper(Path::new(newest_descriptor_path(root).as_str()))
+        .await
+        .unwrap();
+    finish(root);
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    (sessions, chats)
+}
+
+fn newest_descriptor_path(root: &Path) -> String {
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+    terminals[format!("t{}", launched_terminals(root))]["argv"][2]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn queued(chats: &ChatService) -> Vec<goblins_core::harness::QueuedMessage> {
+    chats.status("chat-one").await.unwrap().message_queue
+}
+
+#[tokio::test]
+async fn a_queued_message_never_passes_an_uncertain_turn_even_when_sent_next() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    chats
+        .turn("chat-one", request("first", "Work"))
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    finish(root.path());
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    assert_eq!(
+        chats.status("chat-one").await.unwrap().turns[0].state,
+        TurnState::Uncertain
+    );
+
+    chats
+        .enqueue("chat-one", request("later", "Then this"))
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    let promoted = chats
+        .queue_action(
+            "chat-one",
+            "later",
+            QueueAction::SendNext {
+                expected_revision: 1,
+            },
+        )
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+
+    assert_eq!(promoted.revision, 2);
+    let waiting = queued(&chats).await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].state, MessageQueueState::Pending);
+    assert_eq!(
+        waiting[0].blocked_reason.as_deref(),
+        Some("An earlier invocation is uncertain; reconcile it before continuing.")
+    );
+    assert_eq!(chats.status("chat-one").await.unwrap().turns.len(), 1);
+    assert_eq!(
+        launched_terminals(root.path()),
+        1,
+        "nothing was launched again"
+    );
+}
+
+#[tokio::test]
+async fn a_queued_message_waits_after_a_failed_turn_until_the_owner_sends_it_next() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = second_turn_ends(
+        root.path(),
+        json!({"events":[{"type":"thread.started","thread_id":"stable-thread"}],"exit":1}),
+    )
+    .await;
+    let turns = chats.status("chat-one").await.unwrap().turns;
+    assert_eq!(turns[1].state, TurnState::Failed, "{:?}", turns[1]);
+
+    chats
+        .enqueue("chat-one", request("later", "Try once more"))
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let waiting = queued(&chats).await;
+    assert_eq!(
+        waiting[0].blocked_reason.as_deref(),
+        Some("Previous work needs review. Choose Send next to explicitly resume when safe.")
+    );
+    assert_eq!(
+        launched_terminals(root.path()),
+        2,
+        "a failed turn is not followed by itself"
+    );
+
+    chats
+        .queue_action(
+            "chat-one",
+            "later",
+            QueueAction::SendNext {
+                expected_revision: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let stale = chats
+        .queue_action(
+            "chat-one",
+            "later",
+            QueueAction::Cancel {
+                expected_revision: 1,
+            },
+        )
+        .await;
+    chats.tick().await.unwrap();
+
+    assert!(stale.is_err(), "a stale revision changes nothing");
+    let chat = chats.status("chat-one").await.unwrap();
+    assert!(chat.message_queue.is_empty());
+    let resumed = chat.turns.iter().find(|turn| turn.id == "later").unwrap();
+    assert_eq!(resumed.text, "Try once more");
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    assert_eq!(
+        launched_terminals(root.path()),
+        3,
+        "exactly one turn is admitted"
+    );
+    let descriptor: Value =
+        serde_json::from_slice(&fs::read(newest_descriptor_path(root.path())).unwrap()).unwrap();
+    assert_eq!(descriptor["resume_id"], "stable-thread");
+}
+
+#[tokio::test]
+async fn send_next_chosen_while_a_turn_runs_is_no_leave_to_resume_after_it_is_cancelled() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = completed_chat(root.path()).await;
+    chats
+        .turn("chat-one", request("second", "Keep going"))
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    chats
+        .enqueue("chat-one", request("later", "After that"))
+        .await
+        .unwrap();
+    chats
+        .queue_action(
+            "chat-one",
+            "later",
+            QueueAction::SendNext {
+                expected_revision: 1,
+            },
+        )
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    assert_eq!(
+        queued(&chats).await[0].blocked_reason.as_deref(),
+        Some("Waiting for the current invocation to finish.")
+    );
+
+    chats
+        .cancel("chat-one", "second", "cancel-second")
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        sessions.tick().await.unwrap();
+        chats.tick().await.unwrap();
+    }
+
+    let chat = chats.status("chat-one").await.unwrap();
+    assert_eq!(
+        chat.turns[1].state,
+        TurnState::Cancelled,
+        "{:?}",
+        chat.turns[1]
+    );
+    assert_eq!(
+        chat.turns.len(),
+        2,
+        "the cancelled turn is not followed by itself"
+    );
+    assert_eq!(chat.message_queue.len(), 1);
+    assert_eq!(chat.message_queue[0].state, MessageQueueState::Pending);
+    assert!(chat.message_queue[0].blocked_reason.is_some());
+    assert_eq!(launched_terminals(root.path()), 2);
+}
+
+#[tokio::test]
+async fn an_edit_from_a_second_client_on_an_old_revision_loses_no_text_and_sends_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = completed_chat(root.path()).await;
+    chats
+        .turn("chat-one", request("second", "Keep going"))
+        .await
+        .unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    chats
+        .enqueue("chat-one", request("later", "First words"))
+        .await
+        .unwrap();
+    let seen_by_both = queued(&chats).await[0].revision;
+
+    let first = chats
+        .queue_action(
+            "chat-one",
+            "later",
+            QueueAction::Edit {
+                expected_revision: seen_by_both,
+                text: "Words from the phone".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let second = chats
+        .queue_action(
+            "chat-one",
+            "later",
+            QueueAction::Edit {
+                expected_revision: seen_by_both,
+                text: "Words from the desk".into(),
+            },
+        )
+        .await;
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+
+    assert_eq!(first.revision, seen_by_both + 1);
+    assert!(
+        matches!(
+            second,
+            Err(goblins_core::harness::HarnessError::Conflict(_))
+        ),
+        "{:?}",
+        second.map(|message| message.text)
+    );
+    let waiting = queued(&chats).await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].text, "Words from the phone");
+    assert_eq!(waiting[0].revision, seen_by_both + 1);
+    assert_eq!(waiting[0].state, MessageQueueState::Pending);
+    assert_eq!(
+        launched_terminals(root.path()),
+        2,
+        "a conflict sends nothing"
+    );
+    let empty = chats
+        .queue_action(
+            "chat-one",
+            "later",
+            QueueAction::Edit {
+                expected_revision: first.revision,
+                text: "  ".into(),
+            },
+        )
+        .await;
+    assert!(empty.is_err());
+    assert_eq!(queued(&chats).await[0].text, "Words from the phone");
 }
 
 #[tokio::test]
@@ -2374,45 +2679,105 @@ async fn test_turn_carries_image_block() {
         ),
     ];
 
-    for (mode, is_image_supported) in [("files-image", true), ("files-plain", false)] {
-        let (_root, path) = attached_turn(mode, &files).await;
+    let (_root, path) = attached_turn("files-image", &files).await;
 
-        assert_eq!(result(&path)["state"], "completed", "{}", result(&path));
-        let seen = reported(&path);
-        let blocks = seen["blocks"].as_array().unwrap();
-        assert_eq!(blocks.len(), 3, "{mode}: {seen}");
-        assert_eq!(blocks[0]["text"], "private prompt\nwith a second line");
-        if is_image_supported {
-            assert_eq!(blocks[1]["type"], "image", "{seen}");
-            assert_eq!(blocks[1]["mimeType"], "image/png");
-            assert_eq!(
-                blocks[1]["data"],
-                base64::engine::general_purpose::STANDARD.encode(picture)
-            );
-        } else {
-            assert_eq!(blocks[1]["type"], "resource_link", "{seen}");
-        }
-        assert_eq!(blocks[2]["type"], "resource_link", "{seen}");
-        assert_eq!(blocks[2]["name"], "../notes v2.md");
-        let digest = files[1]["id"].as_str().unwrap();
-        assert_eq!(
-            blocks[2]["uri"],
-            format!("file:///tmp/goblins-attachments/{digest}.txt"),
-            "the name never becomes a path"
-        );
-        let linked = seen["linked"].as_array().unwrap().last().unwrap();
-        assert_eq!(linked["content"], "# Notes\n");
-        assert_eq!(linked["writable"], false);
-        assert!(
-            linked["beside"].as_array().unwrap().iter().all(|name| {
-                let name = name.as_str().unwrap();
-                files
-                    .iter()
-                    .any(|file| name.starts_with(file["id"].as_str().unwrap()))
-            }),
-            "only the files themselves are mounted: {linked}"
-        );
-    }
+    assert_eq!(result(&path)["state"], "completed", "{}", result(&path));
+    let seen = reported(&path);
+    let blocks = seen["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3, "{seen}");
+    assert_eq!(blocks[0]["text"], "private prompt\nwith a second line");
+    assert_eq!(blocks[1]["type"], "image", "{seen}");
+    assert_eq!(blocks[1]["mimeType"], "image/png");
+    assert_eq!(
+        blocks[1]["data"],
+        base64::engine::general_purpose::STANDARD.encode(picture)
+    );
+    assert_eq!(blocks[2]["type"], "resource_link", "{seen}");
+    assert_eq!(blocks[2]["name"], "../notes v2.md");
+    let digest = files[1]["id"].as_str().unwrap();
+    assert_eq!(
+        blocks[2]["uri"],
+        format!("file:///tmp/goblins-attachments/{digest}.txt"),
+        "the name never becomes a path"
+    );
+    let linked = seen["linked"].as_array().unwrap().last().unwrap();
+    assert_eq!(linked["content"], "# Notes\n");
+    assert_eq!(linked["writable"], false);
+    assert!(
+        linked["beside"].as_array().unwrap().iter().all(|name| {
+            let name = name.as_str().unwrap();
+            files
+                .iter()
+                .any(|file| name.starts_with(file["id"].as_str().unwrap()))
+        }),
+        "only the files themselves are mounted: {linked}"
+    );
+}
+
+#[tokio::test]
+async fn a_picture_is_never_sent_to_an_agent_that_does_not_advertise_picture_input() {
+    let stored = tempfile::tempdir().unwrap();
+    let picture = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x03\0\0\0\x02\x08\x06\0\0\0\0\0\0\0";
+    let notes = stored_file(stored.path(), "notes.md", Some("text/plain"), b"# Notes\n");
+    let diagram = stored_file(stored.path(), "diagram.png", Some("image/png"), picture);
+
+    let (_refused_root, refused) = attached_turn("files-plain", &[diagram, notes.clone()]).await;
+    let (_root, plain) = attached_turn("files-plain", &[notes]).await;
+
+    let receipt = result(&refused);
+    assert_eq!(receipt["state"], "failed", "{receipt}");
+    assert_eq!(
+        receipt["error"],
+        "The agent cannot take this message: it does not take pictures, so nothing was sent; remove the picture and send again"
+    );
+    let journal = events(&refused);
+    assert!(!journal.contains("linked"), "no prompt reached the agent");
+    let rows: Vec<Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        rows.iter()
+            .any(|row| row["kind"] == "acp_capabilities" && row["data"]["prompt_image"] == false),
+        "{journal}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["kind"] == "agent_failure" && row["data"]["category"] == "unsupported"),
+        "{journal}"
+    );
+    assert_eq!(result(&plain)["state"], "completed", "{}", result(&plain));
+    let blocks = reported(&plain)["blocks"].as_array().unwrap().clone();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[1]["type"], "resource_link");
+}
+
+#[tokio::test]
+async fn the_engine_knows_whether_an_acp_agent_takes_pictures_only_once_it_has_said_so() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = usage_chat(root.path()).await;
+    create(&chats, root.path()).await;
+    let before = chats.takes_pictures("acp-usage").await.unwrap();
+
+    run_usage_turn(root.path(), &sessions, &chats, "first", "t1").await;
+
+    assert_eq!(
+        before, None,
+        "an agent that never connected has said nothing"
+    );
+    assert_eq!(
+        chats.takes_pictures("acp-usage").await.unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        chats.takes_pictures("chat-one").await.unwrap(),
+        None,
+        "a native harness has its own picture transport"
+    );
+    assert!(matches!(
+        chats.takes_pictures("nobody").await,
+        Err(goblins_core::harness::HarnessError::NotFound(_))
+    ));
 }
 
 #[tokio::test]

@@ -2,13 +2,16 @@
 use super::{ChatService, digest, load_chat, load_takeovers, load_turns, validate_id};
 use crate::{
     harness::{
-        HarnessError, MAX_PROMPT, MessageQueueState, QueueAction, QueuedMessage, Result,
-        TurnRequest, TurnState,
+        HarnessError, HarnessKind, MAX_PROMPT, MessageQueueState, QueueAction, QueuedMessage,
+        Result, TurnRequest, TurnState,
     },
     state::{StateError, StateStore, now_ms},
 };
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
+
+const ADVERTISED_EVENTS: usize = 16;
+const ADVERTISED_TURNS: usize = 8;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct StoredMessage {
@@ -115,6 +118,27 @@ pub(super) fn mark_dispatched(
 }
 
 impl ChatService {
+    pub async fn takes_pictures(&self, chat: &str) -> Result<Option<bool>> {
+        let stored = load_chat(&self.store, chat)
+            .await?
+            .ok_or_else(|| HarnessError::NotFound(chat.into()))?;
+        if stored.spec.kind != HarnessKind::Acp {
+            return Ok(None);
+        }
+        let turns = load_turns(&self.store, chat).await?;
+        for turn in turns.iter().rev().take(ADVERTISED_TURNS) {
+            let advertised = self
+                .events(chat, &turn.record.id, 0, ADVERTISED_EVENTS)
+                .await?
+                .into_iter()
+                .find(|event| event.kind == "acp_capabilities");
+            if let Some(event) = advertised {
+                return Ok(event.data["prompt_image"].as_bool());
+            }
+        }
+        Ok(None)
+    }
+
     pub async fn enqueue(&self, chat: &str, request: TurnRequest) -> Result<QueuedMessage> {
         self.enqueue_guarded(chat, request, |_| Ok(())).await
     }

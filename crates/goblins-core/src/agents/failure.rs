@@ -18,6 +18,7 @@ pub enum FailureCategory {
     NoAnswer,
     InstallFailed,
     NoSandbox,
+    Unsupported,
     Other,
 }
 
@@ -71,6 +72,7 @@ impl AgentFailure {
             FailureCategory::NoAnswer => "The agent ended the turn without an answer",
             FailureCategory::InstallFailed => "The agent could not be installed",
             FailureCategory::NoSandbox => "The agent cannot run in its sandbox",
+            FailureCategory::Unsupported => "The agent cannot take this message",
             FailureCategory::Other => "The agent reported an error",
         };
         format!("{lead}: {}", self.message)

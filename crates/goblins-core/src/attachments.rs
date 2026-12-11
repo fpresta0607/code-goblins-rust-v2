@@ -106,6 +106,10 @@ fn is_digest(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+pub fn is_picture(bytes: &[u8]) -> bool {
+    raster(bytes).is_ok()
+}
+
 fn kind_of(bytes: &[u8]) -> Result<(AttachmentKind, Option<(u32, u32)>)> {
     if let Ok((_, width, height)) = raster(bytes) {
         if bytes.len() > MAX_PICTURE_BYTES {
