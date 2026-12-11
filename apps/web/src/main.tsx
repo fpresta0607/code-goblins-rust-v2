@@ -1,10 +1,15 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { AppRoot } from "./app-root";
-import { openOwnerSession } from "./owner-session";
+import { openOwnerSession, ownerToken } from "./owner-session";
+import { engineKeeper } from "./shell/kept-preferences";
+import { keepPreferencesInEngine } from "./shell/preferences";
 import "./styles/app.css";
 
-const opening = openOwnerSession();
+const opening = openOwnerSession().then(async (session) => {
+  if (session.isOpen) await keepPreferencesInEngine(engineKeeper(ownerToken()));
+  return session;
+});
 const root = document.getElementById("root");
 if (!root) throw new Error("Goblins Home root is missing");
 void opening.then((session) =>

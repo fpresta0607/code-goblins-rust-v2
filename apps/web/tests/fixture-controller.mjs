@@ -820,6 +820,7 @@ export function createFixtureController() {
     registry: [],
     playbooks: [],
     updates: null,
+    uiState: new Map(),
     agents: null,
     folders: createFolders(),
     gates,
@@ -1282,6 +1283,13 @@ export function createFixtureController() {
           sessions.push(session);
           value = { session };
         } else if (url.pathname === "/v2/resources") value = resources;
+        else if (url.pathname === "/v2/ui-state" && method === "GET") value = { entries: Object.fromEntries(fixture.uiState) };
+        else if (url.pathname === "/v2/ui-state" && method === "PUT") {
+          assert.deepEqual(Object.keys(body).sort(), ["key", "value"]);
+          fixture.uiState.set(body.key, body.value);
+          await route.fulfill({ status: 204, body: "" });
+          return;
+        }
         else if (url.pathname === "/v2/workflows" && method === "GET")
           value = { workflows };
         else if (url.pathname === "/v2/workflows" && method === "POST") {

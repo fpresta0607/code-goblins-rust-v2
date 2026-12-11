@@ -295,6 +295,25 @@ try {
   await usage.waitFor();
   assert.deepEqual({ pip: await pip.boundingBox(), center: await center.boundingBox(), usage: await usage.boundingBox() }, before, "the swapped layout holds across a reload");
 
+  const keptKeys = ["goblins-tiles", "goblins-drafts"];
+  const local = await page.evaluate((keys) => keys.map((key) => localStorage.getItem(key)), keptKeys);
+  await expect.poll(() => keptKeys.map((key) => fixture.uiState.get(key) ?? null), { message: "the engine keeps the layout and the drafts" }).toEqual(local);
+  // The engine listens on a new port at each start, and a new origin has empty storage: a new context is that origin.
+  const nextPort = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
+  nextPort.on("pageerror", (error) => errors.push(error.message));
+  await fixture.install(nextPort);
+  await nextPort.goto(origin);
+  const nextPip = nextPort.getByRole("region", { name: "Login tests", exact: true });
+  await nextPip.getByText(PIP_LINE, { exact: true }).waitFor();
+  await expect(nextPip.getByRole("textbox", { name: "Message Pip", exact: true }), "the draft is back on the next origin").toHaveValue(DRAFT);
+  const nextLayout = {
+    pip: await nextPip.boundingBox(),
+    center: await nextPort.getByRole("region", { name: "Command Center", exact: true }).boundingBox(),
+    usage: await nextPort.getByRole("region", { name: "Usage", exact: true }).boundingBox(),
+  };
+  assert.deepEqual(nextLayout, before, "the layout is back on the next origin");
+  await nextPort.context().close();
+
   await page.emulateMedia({ reducedMotion: "reduce" });
   const still = await focusAndReadLights(center.getByRole("button", { name: "Maximize", exact: true }));
   assert.equal(lightOn(still, "Command Center").transform, LINE_AT_REST, "with reduced motion the line rests at once");
@@ -314,7 +333,7 @@ try {
   await expect(dropMarks).toHaveCount(0);
 
   assert.deepEqual(errors, []);
-  console.log("Tile browser check passed against the fixture controller: the CEO and every tile show one still wall with no fill of their own, a tile's name has room above it, the focus light runs once and rests, dragging a title swaps two tiles side by side and across a column, each keeps its content and focus, a drop on itself or outside and Escape move nothing, Alt Shift arrows swap from the keyboard, nothing swaps while maximized or at phone width, and the feedback holds in both themes and with reduced motion.");
+  console.log("Tile browser check passed against the fixture controller: the CEO and every tile show one still wall with no fill of their own, a tile's name has room above it, the focus light runs once and rests, dragging a title swaps two tiles side by side and across a column, each keeps its content and focus, a drop on itself or outside and Escape move nothing, Alt Shift arrows swap from the keyboard, the layout and a draft come back on a new origin from what the engine kept, nothing swaps while maximized or at phone width, and the feedback holds in both themes and with reduced motion.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });
