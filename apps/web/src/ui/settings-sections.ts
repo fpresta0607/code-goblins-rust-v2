@@ -22,6 +22,9 @@ export const SETTINGS_GROUPS = [
         settings: [
           { target: "theme", name: "Theme", line: "The colors the app is drawn in", words: "appearance night light dark color" },
           { target: "quiet-shows", name: "Quiet shows", line: "Keeps goblin work out of the CEO chat", words: "mute interruptions" },
+          { target: "send-key", name: "Send key", line: "The key that sends a message", words: "enter ctrl keyboard shortcut composer newline" },
+          { target: "follow-up", name: "Follow-ups", line: "What the send key does while a goblin works", words: "queue send now steer interrupt composer" },
+          { target: "text-size", name: "Text size", line: "How large chat messages are drawn", words: "zoom font larger smaller" },
         ],
       },
       {
@@ -84,6 +87,7 @@ export const SETTINGS_GROUPS = [
         words: "disk space cache clear cleanup",
         settings: [{ target: "storage-limit", name: "Storage limit", line: "Rebuildable data is cleared past this", words: "disk cache" }],
       },
+      { id: "diagnostics", label: "Diagnostics", icon: "gauge", words: "doctor health engine runtime routing", settings: [] },
       {
         id: "about",
         label: "About",

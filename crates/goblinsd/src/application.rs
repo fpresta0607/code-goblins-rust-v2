@@ -13,8 +13,8 @@ use goblins_core::{
     checking::{CheckingTier, TierRequest, tier_at_creation},
     decision_model::{DecisionService, Settling, settle, tier_classes},
     delivery_policy::{
-        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, assess, available_skills,
-        freeze_skills,
+        DispatchChoice, DispatchPolicy, Effort, SkillSummary, TaskClass, adversary_exclusions,
+        assess, available_skills, freeze_skills,
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
@@ -47,6 +47,7 @@ const LAUNCH_CODE_LIFETIME_MS: i64 = 60_000;
 const OUTSTANDING_LAUNCH_CODES: usize = 8;
 
 pub struct Application {
+    pub machine: crate::setup::Machine,
     pub projects: Arc<ProjectService>,
     pub portfolio: goblins_core::portfolio::Portfolio,
     pub portfolio_queue: goblins_core::portfolio_queue::PortfolioQueue,
@@ -78,6 +79,10 @@ pub struct Application {
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) screen_tickets: crate::frame_socket::Tickets<String>,
     pub(crate) screen_viewers: crate::frame_socket::Viewers<String>,
+    pub sites: Arc<goblins_core::sites::SiteService>,
+    pub site_tabs: goblins_core::site_tabs::SiteTabs,
+    pub(crate) browser_tickets: crate::frame_socket::Tickets<String>,
+    pub(crate) browser_viewers: crate::frame_socket::Viewers<String>,
     pub(crate) launch_codes: LaunchCodes,
     executable: PathBuf,
     dispatch_policy_path: PathBuf,
@@ -298,6 +303,19 @@ impl Application {
         agent_config: AgentConfig,
         secrets: StoreChoice,
     ) -> Result<Arc<Self>> {
+        let machine = crate::setup::Machine::running()
+            .context("read which system the engine prepares programs on")?;
+        Self::open_with_machine(sessions, executable, origin, agent_config, secrets, machine).await
+    }
+
+    pub async fn open_with_machine(
+        sessions: Arc<SessionService>,
+        executable: PathBuf,
+        origin: String,
+        agent_config: AgentConfig,
+        secrets: StoreChoice,
+        machine: crate::setup::Machine,
+    ) -> Result<Arc<Self>> {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
@@ -438,11 +456,13 @@ impl Application {
         );
         bridge.attach_orchestration(orchestration.clone())?;
         let ceo_wake = goblins_core::ceo_wake::CeoWake::open(sessions.store.clone()).await?;
+        let disk_floor_bytes = sessions.resources().await?.policy.disk_floor_bytes;
         let housekeeping = goblins_core::housekeeping::Housekeeping::new(
             sessions.store.clone(),
             &sessions.state_dir.canonicalize()?,
             projects.clone(),
             tasks.clone(),
+            disk_floor_bytes,
         );
         let away = goblins_core::away::Away::open(sessions.store.clone()).await?;
         let speech =
@@ -464,11 +484,20 @@ impl Application {
             goblins_core::storage::Storage::open(
                 sessions.store.clone(),
                 &sessions.state_dir,
-                sessions.resources().await?.policy.disk_floor_bytes,
+                disk_floor_bytes,
             )
             .await?,
         );
+        let sites = goblins_core::sites::SiteService::new(
+            sessions.store.clone(),
+            sessions.clone(),
+            projects.clone(),
+            goblins_core::browser::Chromium::from_environment(),
+        );
         Ok(Arc::new(Self {
+            site_tabs: goblins_core::site_tabs::SiteTabs::new(sites.clone()),
+            sites,
+            machine,
             projects,
             portfolio,
             portfolio_queue,
@@ -503,6 +532,11 @@ impl Application {
             tickets: Mutex::new(BTreeMap::new()),
             screen_tickets: crate::frame_socket::Tickets::default(),
             screen_viewers: crate::frame_socket::Viewers::new(
+                crate::frame_socket::VIEWERS_PER_TARGET,
+                crate::frame_socket::VIEWERS,
+            ),
+            browser_tickets: crate::frame_socket::Tickets::default(),
+            browser_viewers: crate::frame_socket::Viewers::new(
                 crate::frame_socket::VIEWERS_PER_TARGET,
                 crate::frame_socket::VIEWERS,
             ),
@@ -684,32 +718,41 @@ impl Application {
     }
 
     async fn dispatch_portfolio(&self) -> Result<()> {
-        if let Some(dispatch) = self.portfolio_queue.advance(self.tasks.observer()?).await? {
-            let result = match dispatch.follows {
-                Some(held) => match (
-                    dispatch.task["project_id"].as_str(),
-                    dispatch.task["instruction"].as_str(),
-                ) {
-                    (Some(project_id), Some(instruction)) => {
-                        self.tasks
-                            .follow_up(
-                                &held,
-                                FollowUp {
-                                    id: dispatch.task_id.clone(),
-                                    project_id: project_id.into(),
-                                    instruction: instruction.into(),
-                                },
-                            )
-                            .await
-                    }
-                    _ => Err(anyhow::anyhow!(
-                        "follow-up node has no project or instruction"
-                    )),
-                },
-                None => match serde_json::from_value::<TaskRequest>(dispatch.task) {
-                    Ok(request) => self.create_task(request).await,
-                    Err(error) => Err(error.into()),
-                },
+        if let Some(mut dispatch) = self.portfolio_queue.advance(self.tasks.observer()?).await? {
+            let started = self
+                .tasks
+                .start_from_predecessors(&self.portfolio_queue, &mut dispatch)
+                .await;
+            let result = match (started, dispatch.follows) {
+                (Ok(false), _) => Ok(()),
+                (Err(error), _) => Err(error),
+                (Ok(true), follows) => match follows {
+                    Some(held) => match (
+                        dispatch.task["project_id"].as_str(),
+                        dispatch.task["instruction"].as_str(),
+                    ) {
+                        (Some(project_id), Some(instruction)) => {
+                            self.tasks
+                                .follow_up(
+                                    &held,
+                                    FollowUp {
+                                        id: dispatch.task_id.clone(),
+                                        project_id: project_id.into(),
+                                        instruction: instruction.into(),
+                                    },
+                                )
+                                .await
+                        }
+                        _ => Err(anyhow::anyhow!(
+                            "follow-up node has no project or instruction"
+                        )),
+                    },
+                    None => match serde_json::from_value::<TaskRequest>(dispatch.task) {
+                        Ok(request) => self.create_task(request).await,
+                        Err(error) => Err(error.into()),
+                    },
+                }
+                .map(|_| ()),
             };
             if let Err(error) = result {
                 self.portfolio_queue
@@ -952,27 +995,30 @@ impl Application {
             routing.insert("review".into(), choice);
         }
         let mut adversary = None;
+        let mut adversary_unresolved = None;
         if let Some(policy) = policy.as_ref().filter(|_| auto_reviewer) {
             let order = policy.adversary_order();
-            let implementer = routing
-                .get("implement")
-                .or_else(|| routing.get("plan"))
-                .cloned()
-                .into_iter()
-                .collect::<Vec<_>>();
-            let (agent, choice) = self
+            let checked = adversary_exclusions(&routing);
+            match self
                 .resolve_task_agent(
                     adversary_template.chat(
                         format!("{}-adversary-template", request.id),
                         request.project_id.clone(),
                     ),
                     Capability::Review,
-                    Some((policy, &order, &implementer)),
+                    Some((policy, &order, &checked)),
                 )
-                .await?;
-            adversary = Some(agent);
-            if let Some(choice) = choice {
-                routing.insert("adversarial_test".into(), choice);
+                .await
+            {
+                Ok((agent, choice)) => {
+                    adversary = Some(agent);
+                    if let Some(choice) = choice {
+                        for stage in ["security_review", "adversarial_test"] {
+                            routing.insert(stage.into(), choice.clone());
+                        }
+                    }
+                }
+                Err(error) => adversary_unresolved = Some(format!("{error:#}")),
             }
         }
         let gate = RunGate {
@@ -1001,6 +1047,7 @@ impl Application {
                 implementer,
                 repairer,
                 adversary,
+                adversary_unresolved,
                 skills,
                 routing,
                 gate,

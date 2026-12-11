@@ -101,6 +101,8 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::folders_api::routes())
         .merge(crate::phone_api::routes())
         .merge(crate::screens_api::routes())
+        .merge(crate::sites_api::routes())
+        .merge(crate::browser_api::routes())
         .merge(crate::usage_api::routes())
         .merge(crate::storage_api::routes())
 }
@@ -173,6 +175,10 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
     if screen_upgrade && origin != Some(expected_origin.as_str()) {
         return Some(refused("a screen opens only from the local Origin"));
     }
+    let browser_upgrade = path.starts_with("/v2/browsers/") && path.ends_with("/ws");
+    if browser_upgrade && origin != Some(expected_origin.as_str()) {
+        return Some(refused("a browser opens only from the local Origin"));
+    }
     // These handlers take a scoped bridge token, a single-use terminal ticket or
     // launch code, or a nonce the engine signs. None accepts the UI token.
     let capability_route = path == "/v2/agent/tools/call"
@@ -180,7 +186,8 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
         || path == "/v2/engine-proof"
         || path == crate::engine_challenge::PATH
         || terminal_upgrade
-        || screen_upgrade;
+        || screen_upgrade
+        || browser_upgrade;
     let protected = path.starts_with("/v2/") && path != "/v2/health" && !capability_route;
     let presented = header("x-goblins-token").unwrap_or_default();
     let is_instance = aws_lc_rs::constant_time::verify_slices_are_equal(
