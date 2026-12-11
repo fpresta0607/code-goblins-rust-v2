@@ -188,6 +188,37 @@ stop() {
   if [ -e "/proc/$pid" ]; then echo "stopped=timeout"; else echo "stopped=yes"; fi
 }
 
+# The engine's own client asks it to stop when nothing runs and returns once
+# it has gone. Only the outcome and the counts leave this distribution.
+quiet_stop() {
+  locate
+  if [ "$engine" = stopped ]; then
+    echo "quiet=not-running"
+    return
+  fi
+  if [ "$engine" != found ]; then
+    echo "quiet=unconfirmed"
+    return
+  fi
+  answer=$(timeout 40 "$binary" --state-dir "$state" stop --when-quiet 2>/dev/null </dev/null)
+  code=$?
+  if [ "$code" -eq 0 ]; then
+    echo "quiet=stopped"
+    return
+  fi
+  if [ "$code" -eq 75 ] && counts=$(printf '%s' "$answer" | python3 -c 'import json, sys
+value = json.load(sys.stdin)
+print(int(value["turns"]), int(value["active_jobs"]), int(value["queued_jobs"]))' 2>/dev/null); then
+    set -- $counts
+    echo "quiet=busy"
+    echo "turns=$1"
+    echo "active_jobs=$2"
+    echo "queued_jobs=$3"
+    return
+  fi
+  echo "quiet=unconfirmed"
+}
+
 main() {
   cd "$HOME" || exit 70
   umask 077
@@ -204,6 +235,7 @@ main() {
     rollback) rollback ;;
     start) start ;;
     stop) stop ;;
+    quiet-stop) quiet_stop ;;
     *) fail "unknown action" ;;
   esac
 }

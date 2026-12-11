@@ -1,7 +1,7 @@
 //! Linux and macOS: the engine is a bundled native binary on this machine.
 use crate::{
     connection, record,
-    status::{Problem, Step},
+    status::{Problem, Quiet, Step},
 };
 use std::{
     env,
@@ -131,6 +131,27 @@ impl Engine {
 
     /// The controller is this user's own process here and outlives the shell.
     pub fn shell_exited(&self) {}
+
+    /// Asks the engine, through its own client, to stop when no turn or job
+    /// is running or queued. The client returns once the engine has gone.
+    pub fn stop_when_quiet(&self) -> Quiet {
+        if fs::symlink_metadata(self.state.join("connection.json")).is_err() {
+            return Quiet::NotRunning;
+        }
+        let Ok(binary) = executable(&self.resources.join("runtime/goblinsd")) else {
+            return Quiet::Unconfirmed;
+        };
+        Command::new(binary)
+            .arg("--state-dir")
+            .arg(&self.state)
+            .args(["stop", "--when-quiet"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_or(Quiet::Unconfirmed, |output| {
+                Quiet::from_command(output.status.code(), &output.stdout)
+            })
+    }
 }
 
 fn herdr_missing() -> Problem {
@@ -189,5 +210,58 @@ mod tests {
             candidates[0],
             std::path::Path::new("/usr/lib/Code Goblins/runtime/herdr-core")
         );
+    }
+
+    #[test]
+    fn stop_engine_reports_what_the_engines_own_client_answered() {
+        use crate::status::Quiet;
+        use std::{fs, process::Command};
+        let root = tempfile::tempdir().unwrap();
+        let engine_with = |name: &str, client: Option<&str>| {
+            let state = root.path().join(name).join("state");
+            let resources = root.path().join(name).join("resources");
+            fs::create_dir_all(&state).unwrap();
+            fs::create_dir_all(resources.join("runtime")).unwrap();
+            fs::write(state.join("connection.json"), "{}").unwrap();
+            if let Some(client) = client {
+                // Written by another process, so no open handle of this one
+                // keeps the script busy when it runs.
+                let written = Command::new("/bin/sh")
+                    .args(["-c", "printf '%s' \"$1\" > \"$0\" && chmod 700 \"$0\""])
+                    .arg(resources.join("runtime/goblinsd"))
+                    .arg(client)
+                    .status()
+                    .unwrap();
+                assert!(written.success());
+            }
+            super::Engine { state, resources }
+        };
+        let cases = [
+            (
+                "stopped",
+                Some("#!/bin/sh\nprintf '{\"stopped\":true}'\n"),
+                Quiet::Stopped,
+            ),
+            (
+                "busy",
+                Some(
+                    "#!/bin/sh\nprintf '{\"turns\":1,\"active_jobs\":0,\"queued_jobs\":2}'\nexit 75\n",
+                ),
+                Quiet::Busy {
+                    turns: 1,
+                    active_jobs: 0,
+                    queued_jobs: 2,
+                },
+            ),
+            ("failed", Some("#!/bin/sh\nexit 1\n"), Quiet::Unconfirmed),
+            ("no-client", None, Quiet::Unconfirmed),
+        ];
+
+        for (name, client, expected) in cases {
+            assert_eq!(engine_with(name, client).stop_when_quiet(), expected, "{name}");
+        }
+        let idle = engine_with("idle", None);
+        fs::remove_file(idle.state.join("connection.json")).unwrap();
+        assert_eq!(idle.stop_when_quiet(), Quiet::NotRunning);
     }
 }

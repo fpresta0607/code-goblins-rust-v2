@@ -4,7 +4,7 @@
 use crate::{
     connection,
     setup::{self, Ended, Names, Subsystem, Wait},
-    status::{Problem, Step},
+    status::{Problem, Quiet, Step},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -752,6 +752,25 @@ pub fn is_engine(answers: &Answers, from_port: Option<&str>) -> bool {
             .zip(from_port.bytes())
             .fold(0, |differ, (one, other)| differ | (one ^ other))
             == 0
+}
+
+/// The answer of the host script's `quiet-stop`. Anything else is unconfirmed,
+/// so the engine is treated as running.
+pub fn quiet(answers: &Answers) -> Quiet {
+    let count = |name: &str| answers.get(name)?.parse::<u64>().ok();
+    match answers.get("quiet").map(String::as_str) {
+        Some("stopped") => Quiet::Stopped,
+        Some("not-running") => Quiet::NotRunning,
+        Some("busy") => (|| {
+            Some(Quiet::Busy {
+                turns: count("turns")?,
+                active_jobs: count("active_jobs")?,
+                queued_jobs: count("queued_jobs")?,
+            })
+        })()
+        .unwrap_or(Quiet::Unconfirmed),
+        _ => Quiet::Unconfirmed,
+    }
 }
 
 /// The shell stops only an engine it installed, and only when that engine
@@ -1869,6 +1888,32 @@ mod tests {
         ] {
             assert_eq!(should_stop(&state), expected, "{state:?}");
         }
+    }
+
+    #[test]
+    fn a_quiet_stop_is_read_only_from_the_host_scripts_own_answers() {
+        let read =
+            |stdout: &str| quiet(&answers(format!("{MARKER}\n{stdout}").as_bytes()).unwrap());
+        let cases = [
+            ("quiet=stopped\n", Quiet::Stopped),
+            ("quiet=not-running\n", Quiet::NotRunning),
+            (
+                "quiet=busy\nturns=2\nactive_jobs=1\nqueued_jobs=0\n",
+                Quiet::Busy {
+                    turns: 2,
+                    active_jobs: 1,
+                    queued_jobs: 0,
+                },
+            ),
+            ("quiet=busy\nturns=2\n", Quiet::Unconfirmed),
+            ("quiet=unconfirmed\n", Quiet::Unconfirmed),
+            ("stopped=yes\n", Quiet::Unconfirmed),
+        ];
+
+        for (stdout, expected) in cases {
+            assert_eq!(read(stdout), expected, "{stdout}");
+        }
+        assert!(HOST_SCRIPT.contains("    quiet-stop) quiet_stop ;;\n"));
     }
 
     #[test]

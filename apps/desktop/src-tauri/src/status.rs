@@ -74,6 +74,73 @@ impl Problem {
             "The engine did not give this window a launch code",
         )
     }
+
+    /// Not a fault: the owner stopped the engine, and the page offers to start it.
+    pub fn engine_stopped() -> Self {
+        Self::new("engine-stopped", "The engine is stopped")
+    }
+}
+
+/// What came of asking the engine to stop when nothing runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quiet {
+    Stopped,
+    NotRunning,
+    Busy {
+        turns: u64,
+        active_jobs: u64,
+        queued_jobs: u64,
+    },
+    /// No answer that says the engine stopped, so it is treated as running.
+    Unconfirmed,
+}
+
+/// `goblinsd stop --when-quiet` exits with this when work is running or queued.
+#[cfg(any(unix, test))]
+pub const ENGINE_BUSY_EXIT: i32 = 75;
+
+fn counted(count: u64, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+impl Quiet {
+    /// Reads the engine's own stop command: its exit code and, when it
+    /// refused, the counts it printed.
+    #[cfg(any(unix, test))]
+    pub fn from_command(code: Option<i32>, stdout: &[u8]) -> Self {
+        match code {
+            Some(0) => Self::Stopped,
+            Some(ENGINE_BUSY_EXIT) => serde_json::from_slice::<serde_json::Value>(stdout)
+                .ok()
+                .and_then(|answer| {
+                    Some(Self::Busy {
+                        turns: answer.get("turns")?.as_u64()?,
+                        active_jobs: answer.get("active_jobs")?.as_u64()?,
+                        queued_jobs: answer.get("queued_jobs")?.as_u64()?,
+                    })
+                })
+                .unwrap_or(Self::Unconfirmed),
+            _ => Self::Unconfirmed,
+        }
+    }
+
+    /// The title line for a stop or restart that did not happen.
+    pub fn refusal(self, action: &str) -> String {
+        match self {
+            Self::Busy {
+                turns,
+                active_jobs,
+                queued_jobs,
+            } => format!(
+                "{action}: the engine keeps running for {}, {} running and {} queued",
+                counted(turns, "turn", "turns"),
+                counted(active_jobs, "job", "jobs"),
+                queued_jobs
+            ),
+            Self::Unconfirmed => format!("{action}: the engine did not confirm it stopped"),
+            Self::Stopped | Self::NotRunning => action.to_string(),
+        }
+    }
 }
 
 /// The packaged page must hold a block for every anchor the shell can show,
@@ -141,6 +208,13 @@ pub mod page {
     }
 
     #[test]
+    fn a_stopped_engine_is_shown_with_one_press_to_start_it() {
+        for page in [SHELL, WINDOWS] {
+            assert_has_press(page, &Problem::engine_stopped());
+        }
+    }
+
+    #[test]
     fn both_pages_show_one_block_at_a_time_and_stay_free_of_script() {
         for page in [SHELL, WINDOWS] {
             assert!(!page.contains("<script"));
@@ -159,5 +233,53 @@ pub mod page {
             .expect("meter");
         assert_eq!(meter.matches("<i></i>").count(), 6);
         assert_eq!(WINDOWS.matches("<li>").count(), 6);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ENGINE_BUSY_EXIT, Quiet};
+
+    #[test]
+    fn the_stop_command_is_read_from_its_exit_code_and_counts() {
+        let busy =
+            br#"{"error":"busy","turns":1,"active_jobs":2,"queued_jobs":0,"waiting_for":[]}"#;
+        let cases: [(Option<i32>, &[u8], Quiet); 5] = [
+            (Some(0), b"{\"stopped\":true}", Quiet::Stopped),
+            (
+                Some(ENGINE_BUSY_EXIT),
+                busy,
+                Quiet::Busy {
+                    turns: 1,
+                    active_jobs: 2,
+                    queued_jobs: 0,
+                },
+            ),
+            (Some(ENGINE_BUSY_EXIT), b"not json", Quiet::Unconfirmed),
+            (Some(1), b"", Quiet::Unconfirmed),
+            (None, b"", Quiet::Unconfirmed),
+        ];
+
+        for (code, stdout, expected) in cases {
+            assert_eq!(Quiet::from_command(code, stdout), expected, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_what_keeps_the_engine_running() {
+        let busy = Quiet::Busy {
+            turns: 1,
+            active_jobs: 0,
+            queued_jobs: 3,
+        };
+
+        assert_eq!(
+            busy.refusal("Not stopped"),
+            "Not stopped: the engine keeps running for 1 turn, 0 jobs running and 3 queued"
+        );
+        assert_eq!(
+            Quiet::Unconfirmed.refusal("Not restarted"),
+            "Not restarted: the engine did not confirm it stopped"
+        );
     }
 }

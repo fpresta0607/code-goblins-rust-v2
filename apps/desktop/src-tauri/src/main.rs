@@ -35,21 +35,26 @@ use std::{
     thread,
 };
 use tauri::{
-    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
     menu::{MenuBuilder, SubmenuBuilder},
-    tray::TrayIconBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::NewWindowResponse,
 };
 #[cfg(target_os = "linux")]
 use webkit2gtk::{SettingsExt, WebViewExt};
 
-use crate::connection::Navigation;
+use crate::{
+    connection::Navigation,
+    status::{Problem, Quiet},
+};
 
 struct Shell {
     engine: Arc<engine::Engine>,
     origin: Arc<Mutex<Option<Url>>>,
     opening: Arc<Mutex<Option<Url>>>,
     busy: Arc<AtomicBool>,
+    keeps_in_tray: AtomicBool,
 }
 
 fn show(app: &AppHandle, page: Url, title: &str) {
@@ -59,69 +64,157 @@ fn show(app: &AppHandle, page: Url, title: &str) {
     }
 }
 
+/// What the Workshop menu and the offline page ask of the engine.
+#[derive(Clone, Copy)]
+enum Lifecycle {
+    Connect { is_pressed: bool },
+    RestartController,
+    StopEngine,
+}
+
+const CONNECTED: &str = "Code Goblins";
+const RESTARTED: &str = "Code Goblins | Controller restarted";
+
 /// Reach the engine, starting it when it is not running. The window shows one
 /// line per step, then Home or the reason with the one action to take.
 fn refresh(app: &AppHandle, is_pressed: bool) {
-    let shell = app.state::<Shell>();
-    let busy = shell.busy.clone();
-    if busy.swap(true, Ordering::AcqRel) {
+    drive(app, Lifecycle::Connect { is_pressed });
+}
+
+/// One lifecycle action at a time. A stop goes through the engine's own
+/// client, which stops it only when no turn or job is running or queued.
+fn drive(app: &AppHandle, action: Lifecycle) {
+    if app.state::<Shell>().busy.swap(true, Ordering::AcqRel) {
         return;
     }
-    let engine = shell.engine.clone();
-    let origin = shell.origin.clone();
-    let opening = shell.opening.clone();
     let app = app.clone();
     thread::spawn(move || {
-        let stepping = app.clone();
-        let result = engine.start_or_connect(
-            &move |step: status::Step| {
-                let main = stepping.clone();
-                let _ = stepping.run_on_main_thread(move || {
-                    show(
-                        &main,
-                        connection::offline_at(step.anchor),
-                        &format!("Code Goblins | {}", step.line),
-                    );
-                });
+        let engine = app.state::<Shell>().engine.clone();
+        match action {
+            Lifecycle::Connect { is_pressed } => connect(&app, &engine, is_pressed, CONNECTED),
+            Lifecycle::RestartController => match engine.stop_when_quiet() {
+                Quiet::Stopped | Quiet::NotRunning => connect(&app, &engine, false, RESTARTED),
+                refused => report(&app, None, &refused.refusal("Not restarted")),
             },
-            is_pressed,
-        );
-        let main = app.clone();
-        let completed = busy.clone();
-        if app
-            .run_on_main_thread(move || {
-                let (url, page, title) = match result {
-                    Ok(url) => (Some(url.clone()), url, "Code Goblins".to_string()),
-                    Err(problem) => {
-                        // The title carries our own reason and, for a failed
-                        // install step, the installer's one-line refusal. It never
-                        // carries agent output or a credential.
-                        eprintln!("desktop connection: {}", problem.anchor);
-                        (
-                            None,
-                            connection::reloaded(connection::offline_at(problem.anchor)),
-                            format!("Code Goblins | {}", problem.reason),
-                        )
-                    }
-                };
-                if let Ok(mut pending) = opening.lock() {
-                    pending.clone_from(&url);
+            Lifecycle::StopEngine => match engine.stop_when_quiet() {
+                Quiet::Stopped | Quiet::NotRunning => {
+                    let stopped = Problem::engine_stopped();
+                    let line = stopped.reason.clone();
+                    report(&app, Some(stopped), &line);
                 }
-                if let Ok(mut allowed) = origin.lock() {
-                    *allowed = url;
-                }
-                show(&main, page, &title);
-                if let Some(window) = main.get_webview_window("workshop") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-                completed.store(false, Ordering::Release);
-            })
-            .is_err()
-        {
-            busy.store(false, Ordering::Release);
+                refused => report(&app, None, &refused.refusal("Not stopped")),
+            },
         }
     });
+}
+
+/// Shows the outcome of a stop or a refused restart and ends the action. A
+/// stopped engine leaves Home for the page that offers to start it again.
+fn report(app: &AppHandle, stopped: Option<Problem>, line: &str) {
+    let main = app.clone();
+    let title = format!("Code Goblins | {line}");
+    let shown = app.run_on_main_thread(move || {
+        let shell = main.state::<Shell>();
+        if let Some(stopped) = stopped {
+            if let Ok(mut allowed) = shell.origin.lock() {
+                *allowed = None;
+            }
+            if let Ok(mut pending) = shell.opening.lock() {
+                *pending = None;
+            }
+            show(
+                &main,
+                connection::reloaded(connection::offline_at(stopped.anchor)),
+                &title,
+            );
+        } else if let Some(window) = main.get_webview_window("workshop") {
+            let _ = window.set_title(&title);
+        }
+        reveal(&main);
+        shell.busy.store(false, Ordering::Release);
+    });
+    if shown.is_err() {
+        app.state::<Shell>().busy.store(false, Ordering::Release);
+    }
+}
+
+fn reveal(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("workshop") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected: &'static str) {
+    let shell = app.state::<Shell>();
+    let busy = shell.busy.clone();
+    let origin = shell.origin.clone();
+    let opening = shell.opening.clone();
+    let stepping = app.clone();
+    let result = engine.start_or_connect(
+        &move |step: status::Step| {
+            let main = stepping.clone();
+            let _ = stepping.run_on_main_thread(move || {
+                show(
+                    &main,
+                    connection::offline_at(step.anchor),
+                    &format!("Code Goblins | {}", step.line),
+                );
+            });
+        },
+        is_pressed,
+    );
+    let main = app.clone();
+    let completed = busy.clone();
+    if app
+        .run_on_main_thread(move || {
+            let (url, page, title) = match result {
+                Ok(url) => (Some(url.clone()), url, connected.to_string()),
+                Err(problem) => {
+                    // The title carries our own reason and, for a failed
+                    // install step, the installer's one-line refusal. It never
+                    // carries agent output or a credential.
+                    eprintln!("desktop connection: {}", problem.anchor);
+                    (
+                        None,
+                        connection::reloaded(connection::offline_at(problem.anchor)),
+                        format!("Code Goblins | {}", problem.reason),
+                    )
+                }
+            };
+            if let Ok(mut pending) = opening.lock() {
+                pending.clone_from(&url);
+            }
+            if let Ok(mut allowed) = origin.lock() {
+                *allowed = url;
+            }
+            show(&main, page, &title);
+            reveal(&main);
+            completed.store(false, Ordering::Release);
+        })
+        .is_err()
+    {
+        busy.store(false, Ordering::Release);
+    }
+}
+
+/// On Windows and macOS the tray brings the window back, so closing it hides
+/// it and the app stays in the tray. Linux desktops do not all show a tray,
+/// so there closing the window still quits.
+const KEEPS_RUNNING_IN_TRAY: bool = cfg!(any(windows, target_os = "macos"));
+
+fn hide_on_close<R: Runtime>(app: &AppHandle<R>, event: &RunEvent, is_in_tray: bool) {
+    if let RunEvent::WindowEvent {
+        label,
+        event: WindowEvent::CloseRequested { api, .. },
+        ..
+    } = event
+        && is_in_tray
+        && let Some(window) = app.get_webview_window(label)
+    {
+        api.prevent_close();
+        let _ = window.hide();
+    }
 }
 
 #[cfg(windows)]
@@ -212,10 +305,13 @@ fn main() {
                 origin,
                 opening,
                 busy: Arc::new(AtomicBool::new(false)),
+                keeps_in_tray: AtomicBool::new(false),
             });
             let workshop = SubmenuBuilder::new(app, "Workshop")
                 .text("reconnect", "Reconnect")
                 .text("reload", "Restart UI")
+                .text("restart-controller", "Restart controller")
+                .text("stop-engine", "Stop engine")
                 .separator()
                 .text("quit", engine::QUIT_LABEL)
                 .build()?;
@@ -228,14 +324,26 @@ fn main() {
                 .text("reconnect", "Show / reconnect")
                 .text("quit", "Quit desktop")
                 .build()?;
-            if let Some(icon) = app.default_window_icon() {
-                // Not every Linux desktop provides a status-notifier host.
-                // A failed tray never makes the main window unreachable.
-                let _ = TrayIconBuilder::with_id("workshop")
+            // Not every Linux desktop provides a status-notifier host.
+            // A failed tray never makes the main window unreachable.
+            let is_in_tray = app.default_window_icon().is_some_and(|icon| {
+                TrayIconBuilder::with_id("workshop")
                     .icon(icon.clone())
                     .menu(&tray_menu)
-                    .build(app);
-            }
+                    .show_menu_on_left_click(false)
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            reveal(tray.app_handle());
+                        }
+                    })
+                    .build(app)
+                    .is_ok()
+            });
             let retry = app.handle().clone();
             let leaving = app.handle().clone();
             let shown: Arc<OnceLock<WebviewWindow>> = Arc::new(OnceLock::new());
@@ -306,6 +414,9 @@ fn main() {
                 })
                 .build()?;
             let _ = shown.set(window.clone());
+            app.state::<Shell>()
+                .keeps_in_tray
+                .store(is_in_tray && KEEPS_RUNNING_IN_TRAY, Ordering::Release);
             #[cfg(windows)]
             if let Ok(handle) = window.hwnd() {
                 engine.set_owner(handle.0 as isize);
@@ -321,20 +432,81 @@ fn main() {
             refresh(app.handle(), false);
             Ok(())
         })
-        .on_menu_event(|app, event| {
-            if event.id() == "reconnect" || event.id() == "reload" {
-                refresh(app, false);
-            } else if event.id() == "quit" {
-                // Never signals a Herdr job. What becomes of the controller
-                // is each platform's `shell_exited`.
-                app.exit(0);
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "reconnect" => refresh(app, false),
+            // Home keeps its session in the tab and its drafts and layout in
+            // the engine, so a reload restores them and starts no agent.
+            "reload" => {
+                if let Some(window) = app.get_webview_window("workshop") {
+                    let _ = window.reload();
+                }
             }
+            "restart-controller" => drive(app, Lifecycle::RestartController),
+            "stop-engine" => drive(app, Lifecycle::StopEngine),
+            // Never signals a Herdr job. What becomes of the controller is
+            // each platform's `shell_exited`.
+            "quit" => app.exit(0),
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("native Goblins shell failed")
         .run(|app, event| {
-            if let RunEvent::Exit = event {
-                app.state::<Shell>().engine.shell_exited();
+            let is_in_tray = app
+                .try_state::<Shell>()
+                .is_some_and(|shell| shell.keeps_in_tray.load(Ordering::Acquire));
+            hide_on_close(app, &event, is_in_tray);
+            match event {
+                RunEvent::Exit => app.state::<Shell>().engine.shell_exited(),
+                #[cfg(target_os = "macos")]
+                RunEvent::Reopen { .. } => reveal(app),
+                _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use tauri::{
+        Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
+        test::{mock_builder, mock_context, noop_assets},
+    };
+
+    /// Closes the only window and reports whether that asked the app to exit
+    /// before the event loop went on with the window still open.
+    fn does_closing_end_the_app(is_in_tray: bool) -> bool {
+        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        let window = WebviewWindowBuilder::new(&app, "workshop", WebviewUrl::default())
+            .build()
+            .unwrap();
+        let seen: Arc<Mutex<Option<bool>>> = Arc::default();
+        let recorded = seen.clone();
+        app.run_return(move |app, event| {
+            super::hide_on_close(app, &event, is_in_tray);
+            let mut recorded = recorded.lock().unwrap();
+            match event {
+                RunEvent::Ready => window.close().unwrap(),
+                RunEvent::ExitRequested { .. } if recorded.is_none() => *recorded = Some(true),
+                RunEvent::MainEventsCleared if recorded.is_none() => {
+                    *recorded = Some(false);
+                    app.get_webview_window("workshop")
+                        .unwrap()
+                        .destroy()
+                        .unwrap();
+                }
+                _ => {}
+            }
+        });
+        seen.lock().unwrap().expect("the loop ran")
+    }
+
+    #[test]
+    fn closing_the_last_window_keeps_the_app_in_the_tray() {
+        assert!(!does_closing_end_the_app(true));
+    }
+
+    #[test]
+    fn without_a_tray_closing_the_last_window_ends_the_app() {
+        assert!(does_closing_end_the_app(false));
+    }
 }
