@@ -22,8 +22,6 @@ pub const NOT_INSTALLED: &str =
 const IDLE_STOP: Duration = Duration::from_secs(60);
 const START_LIMIT: Duration = Duration::from_secs(20);
 const UNREACHABLE_PROXY: &str = "--proxy-server=http://127.0.0.1:9";
-// Chromium sends loopback and link-local addresses around any proxy unless
-// told otherwise; only this machine's loopback may skip the unreachable one.
 const ONLY_LOOPBACK_DIRECT: &str = "--proxy-bypass-list=<-loopback>;127.0.0.1;[::1]";
 const PIPE_IN: i32 = 3;
 const PIPE_OUT: i32 = 4;

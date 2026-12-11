@@ -87,9 +87,6 @@ fn v6(hex: &str) -> Option<IpAddr> {
     Some(IpAddr::V6(Ipv6Addr::from(bytes)))
 }
 
-/// The loopback address the browser dials to reach a listener on `ip`, for
-/// the only four addresses a site may listen on; each wildcard is reached on
-/// its own family's loopback.
 pub fn dialed(ip: IpAddr) -> Option<IpAddr> {
     match ip {
         IpAddr::V4(ip) if ip == Ipv4Addr::LOCALHOST || ip.is_unspecified() => {
