@@ -268,6 +268,11 @@ async function assertSettingsContent(page, label) {
   assert.equal(await state("Usage: no documented source").getByText(/\$/).count(), 0, `${label}: no money figure without a source`);
   await assertShown(state("Usage: context open"), ["912K of 1M", "compacts at"], label);
   await assertNamed(state("Goblin tile: context gauge"), "button", ["Context 91% full"], label);
+  const reported = state("Goblin tile: context as the agent reports it");
+  await assertNamed(reported, "button", ["Context 42% full"], label);
+  await assertShown(reported, ["84K of 200K", "The agent does not report what fills its context", "The agent reports no share at which it compacts"], label);
+  assert.ok(await reported.getByText(/^Last compacted /).first().isVisible(), `${label}: the last compaction is not shown`);
+  await assertNamed(reported, "img", ["What fills the context of Audit logs: Used 84K, Free 116K"], label);
 }
 
 async function assertSignInContent(page, label) {

@@ -13,7 +13,7 @@ export function UsageTile({ tileId, chatId }: { tileId: string; chatId: string |
     () =>
       chats.flatMap((chat) => {
         const member = memberForChat(chat.id, crewSources);
-        const context = member && chatContext({ chatId: chat.id, quest: member.title, goblinName: nameOrRole(member), persona: member.persona }, chat.usage);
+        const context = member && chatContext({ chatId: chat.id, quest: member.title, goblinName: nameOrRole(member), persona: member.persona }, chat.usage, chat.compaction);
         return context ? [context] : [];
       }),
     [chats, crewSources],

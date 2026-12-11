@@ -381,7 +381,8 @@ mod tests {
             assert!(provider.price_source.is_some() && provider.currency.is_some());
             for model in &provider.models {
                 assert!(
-                    model.prices().is_some() && model.context_tokens.is_some_and(|tokens| tokens > 0),
+                    model.prices().is_some()
+                        && model.context_tokens.is_some_and(|tokens| tokens > 0),
                     "{}",
                     model.id
                 );

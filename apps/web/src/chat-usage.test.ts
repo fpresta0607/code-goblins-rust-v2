@@ -27,6 +27,16 @@ test("a cost in something that is not a currency code is left out, and the conte
   assert.equal(context?.cost, undefined);
 });
 
+test("a compaction the host saw is kept with its time", () => {
+  assert.equal(chatContext(OWNER, USAGE, { turn_id: "turn", compacted_at_ms: 1_700_000_000_000 })?.compacted_at_ms, 1_700_000_000_000);
+});
+
+for (const compaction of [undefined, null, { turn_id: "turn" }, { turn_id: "turn", compacted_at_ms: 0 }, { turn_id: "turn", compacted_at_ms: "soon" }]) {
+  test(`${JSON.stringify(compaction)} is no compaction and leaves the context as it was`, () => {
+    assert.deepEqual(chatContext(OWNER, USAGE, compaction), chatContext(OWNER, USAGE));
+  });
+}
+
 const UNREADABLE: readonly { name: string; usage: unknown }[] = [
   { name: "no usage", usage: undefined },
   { name: "a null usage", usage: null },

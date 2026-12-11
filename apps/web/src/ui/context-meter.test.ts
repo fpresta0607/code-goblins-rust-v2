@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CONTEXTS } from "../gallery/settings-fixtures.ts";
-import { contextFigures, contextRatio, contextSegments, gaugeBlocks, isNearCompaction } from "./context-meter.ts";
+import { contextFigures, contextNotes, contextRatio, contextSegments, gaugeBlocks, isNearCompaction } from "./context-meter.ts";
 
 const [LOGIN, CHECKOUT, DEPLOY, EXPORT] = CONTEXTS;
 
@@ -45,6 +45,24 @@ test("contextSegments shows nothing free once the window is overfull", () => {
     ["Messages", 1],
     ["Free", 0],
   ]);
+});
+
+test("contextSegments calls the whole of a use the agent did not break down Used, not Other", () => {
+  const segments = contextSegments({ ...EXPORT, used_tokens: 84_000, parts: [] });
+  assert.deepEqual(segments.map((segment) => [segment.label, segment.tokens, segment.isFree]), [
+    ["Used", 84_000, false],
+    ["Free", 116_000, true],
+  ]);
+});
+
+test("contextNotes says what the agent did not report and when the host last saw it compact", () => {
+  const bare = { ...EXPORT, parts: [] };
+  assert.deepEqual(contextNotes(bare), ["The agent does not report what fills its context", "The agent reports no share at which it compacts"]);
+  assert.deepEqual(contextNotes({ ...bare, compacts_at_ratio: 0.9 }), ["The agent does not report what fills its context"]);
+  assert.deepEqual(contextNotes(LOGIN), []);
+  const compacted = contextNotes({ ...LOGIN, compacted_at_ms: Date.UTC(2026, 11, 11, 10, 32) });
+  assert.equal(compacted.length, 1);
+  assert.match(compacted[0], /^Last compacted Dec 11, 2026, /);
 });
 
 test("contextRatio is the used share of the window, capped at full", () => {

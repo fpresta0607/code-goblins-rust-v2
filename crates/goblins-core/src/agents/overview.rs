@@ -3,12 +3,12 @@
 //! every agent that could be installed. Both lists keep the registry's own
 //! order, so the first starter agent is the first one shown.
 
+use super::defaults::{AgentDefaults, startable_effort};
 use super::{
     AgentError, AgentFailure, AgentReport, AgentService, AgentState, Billing, Candidate,
     ConfigOption, FIRST_ACCOUNT, FailureCategory, PendingSignIn, Result, Stage, UpdateRecord,
     install, safe_id,
 };
-use super::defaults::{AgentDefaults, startable_effort};
 use crate::{
     decision_model::{CatalogModel, CatalogProvider, ModelCatalog, PriceList},
     harness::SandboxStatus,

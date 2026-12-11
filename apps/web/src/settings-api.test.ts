@@ -59,7 +59,7 @@ const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknow
   ...each(providerKeySchema, fixtures.KEYS),
   ...each(ceoChoiceSchema, fixtures.CEO_RUNNER_CHOICES),
   ...each(usageReportSchema, [fixtures.USAGE, fixtures.USAGE_EMPTY, fixtures.USAGE_UNSOURCED]),
-  ...each(goblinContextSchema, fixtures.CONTEXTS),
+  ...each(goblinContextSchema, [...fixtures.CONTEXTS, fixtures.CONTEXT_AS_REPORTED]),
   ...each(storageReportSchema, [fixtures.STORAGE, fixtures.STORAGE_FILLING]),
   ...each(doctorReportSchema, [fixtures.DOCTOR]),
   ...each(environmentSchema, [fixtures.ENVIRONMENT_EMPTY, fixtures.ENVIRONMENT_SHARED, fixtures.ENVIRONMENT_ATLAS, fixtures.ENVIRONMENT_WAITING]),

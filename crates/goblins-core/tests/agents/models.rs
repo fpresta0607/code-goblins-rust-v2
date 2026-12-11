@@ -104,11 +104,13 @@ async fn an_accounts_models_carry_context_price_and_the_owners_defaults_from_the
 
 #[test]
 fn a_model_is_found_by_its_id_its_makers_prefix_or_its_name_and_priced_from_one_list() {
-    let catalog = catalog(&[
-        listed("own", "Own", 1.0, 2.0, 50),
-        listed("named-elsewhere", "Fixture Large", 4.0, 8.0, 40),
-    ]
-    .join(","));
+    let catalog = catalog(
+        &[
+            listed("own", "Own", 1.0, 2.0, 50),
+            listed("named-elsewhere", "Fixture Large", 4.0, 8.0, 40),
+        ]
+        .join(","),
+    );
     let choice = |id: &str, name: &str| ReportedChoice {
         id: id.into(),
         name: name.into(),
@@ -171,20 +173,55 @@ fn the_embedded_catalog_prices_the_models_claude_code_codex_and_pi_offer() {
     let google = catalog.provider("google").unwrap().models[0].clone();
 
     for (agent, provider, ids) in [
-        ("claude-acp", "anthropic", vec![(anthropic.id.clone(), "Default".to_owned()), ("default".to_owned(), anthropic.name.clone())]),
-        ("codex-acp", "openai", vec![(openai.id.clone(), openai.name.clone())]),
-        ("pi-acp", "pi-acp", vec![(format!("google/{}", google.id), google.name.clone()), (format!("anthropic/{}", anthropic.id), anthropic.name.clone())]),
+        (
+            "claude-acp",
+            "anthropic",
+            vec![
+                (anthropic.id.clone(), "Default".to_owned()),
+                ("default".to_owned(), anthropic.name.clone()),
+            ],
+        ),
+        (
+            "codex-acp",
+            "openai",
+            vec![(openai.id.clone(), openai.name.clone())],
+        ),
+        (
+            "pi-acp",
+            "pi-acp",
+            vec![
+                (format!("google/{}", google.id), google.name.clone()),
+                (
+                    format!("anthropic/{}", anthropic.id),
+                    anthropic.name.clone(),
+                ),
+            ],
+        ),
     ] {
-        let ids: Vec<(&str, &str)> = ids.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect();
-        let shown = priced(offered(agent, &ids), &format!("{agent}.default"), provider, catalog);
+        let ids: Vec<(&str, &str)> = ids
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .collect();
+        let shown = priced(
+            offered(agent, &ids),
+            &format!("{agent}.default"),
+            provider,
+            catalog,
+        );
 
         assert!(
-            shown.models.iter().all(|model| model.input_price.is_some() && model.context_tokens.is_some()),
+            shown
+                .models
+                .iter()
+                .all(|model| model.input_price.is_some() && model.context_tokens.is_some()),
             "{agent}: {:?}",
             shown.models
         );
         let list = shown.price_list.unwrap();
-        assert_eq!((list.source.as_str(), list.currency.as_str()), ("models.dev", "USD"));
+        assert_eq!(
+            (list.source.as_str(), list.currency.as_str()),
+            ("models.dev", "USD")
+        );
         assert_eq!(&utc_time(list.dated_ms)[..10], "2026-12-11");
     }
 }

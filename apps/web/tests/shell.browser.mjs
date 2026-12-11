@@ -968,6 +968,7 @@ try {
   await commandCenter.getByRole("button", { name: "Close tile", exact: true }).click();
   await expect(pipTile.getByRole("button", { name: /^Context/ })).toHaveCount(0);
   pipChat.usage = { turn_id: pipTurn.id, used: 84_000, size: 200_000, cost: { amount: 0.42, currency: "USD" }, reported_at_ms: Date.now() };
+  pipChat.compaction = { turn_id: pipTurn.id, compacted_at_ms: Date.now() - 3_600_000 };
   const gauge = pipTile.getByRole("button", { name: "Context 42% full", exact: true });
   await gauge.waitFor();
   await gauge.click();
@@ -977,6 +978,9 @@ try {
   await expect(contextRow).toHaveAttribute("aria-expanded", "true");
   await expect(contextRow).toContainText("Pip, 84K of 200K, $0.42");
   await usage.getByText("42%", { exact: true }).first().waitFor();
+  await usage.getByText("The agent does not report what fills its context", { exact: true }).waitFor();
+  await usage.getByText("The agent reports no share at which it compacts", { exact: true }).waitFor();
+  await usage.getByText(/^Last compacted /).waitFor();
   await expect(usage.getByRole("button", { name: /^Goblin CEO/ })).toHaveCount(0);
   await expect(usage.getByRole("button", { name: "Compact now", exact: true })).toHaveCount(0);
   assert.equal(posts("/compact").length, 0);

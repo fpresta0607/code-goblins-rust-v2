@@ -76,6 +76,7 @@ An account name is 1-64 lowercase letters, digits, `_` or `-`; `default` always 
 `/v2/usage` shows a plan at its limit with the provider's words and the reset time it stated, and never a used share that no provider reported.
 It also lists GitHub Actions minutes and net cost by repository for the month, read from GitHub's billing usage report through the owner's own `gh` sign-in at most every ten minutes; a read that fails is one plain line beside the last good figures.
 An agent signed in by a saved key is charged per use, so a quest is not started on it in a month until the CEO has told the owner in the chat what it would cost and recorded his yes with `goblins_spend_allow`, quoting his newest message.
+A goblin's context meter shows the use and window the agent reports with its usage updates and when the host last saw it compact; what fills the context and the share at which it compacts are shown only when the agent reports them, and the meter says so when it does not.
 Whenever an agent is probed, each of its other accounts held by a limit or a sign-out is checked again, so one whose limit stated no reset time comes back once the agent answers.
 When every account of an agent is held, a new chat on it is refused, and routing and a task waiting for it give one reason that names each held account and until when.
 Each account keeps its own sign-in link, which only that account's sign-in can write, and `GET /v2/agents/{id}/sign-in-link` names the account the link belongs to.

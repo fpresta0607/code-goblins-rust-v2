@@ -310,6 +310,18 @@ export const CONTEXTS: readonly GoblinContext[] = [
   },
 ];
 
+/** A context as ACP agents report it: how much is used of how much, and nothing about its parts or its compaction point. */
+export const CONTEXT_AS_REPORTED: GoblinContext = {
+  chat_id: "audit",
+  quest: "Audit logs",
+  goblin_name: "Wren",
+  persona: "builder",
+  window_tokens: 200_000,
+  used_tokens: 84_000,
+  compacted_at_ms: FIXTURE_NOW - 3 * HOUR_MS,
+  parts: [],
+};
+
 export const STORAGE: StorageReport = {
   kinds: [
     { kind: "worktrees", bytes: 8_100_000_000, is_regenerable: false },

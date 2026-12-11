@@ -295,6 +295,7 @@ export interface Chat {
   cwd: string;
   model?: string | null;
   usage?: unknown;
+  compaction?: unknown;
   activity?: unknown;
   created_at_ms: number;
   updated_at_ms: number;
