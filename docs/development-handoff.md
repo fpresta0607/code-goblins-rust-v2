@@ -795,7 +795,7 @@ What each open gate still lacks:
 - H01 to H04: the phone's engine side (pull request 47), its web side (queued), push and the Tailscale reader (not started).
 - H05: the Debian package carries no Herdr Core and declares no dependency, so a clean Linux install stops at the first launch; the release workflow has never run signed; then clean installs.
 - H06: on Linux and macOS setup only reports and installs nothing; `passt` is in no package list.
-- H07: the desktop updater is unwired and has no plugin; `/v2/updates` (in flight); only the adapter of an agent is versioned.
+- H07: built on `feat/h07-agent-programs`: each agent's program is recorded with its installed and offered version (catalog `agent-programs.json`, table `agent_programs_v1`, `program_finding` never calls a program current because its adapter is), an owner-installed program keeps its own update command, and the setting to apply agent and connector updates by themselves when idle (off by default, `/v2/updates/preference`, `may_apply_now` never picks the app or a busy agent). Still open: `/v2/updates` (in flight) has to use the program finding and the setting once both are merged, a six-hourly program reading and an apply on the tick; starter programs installed into versioned folders of their own; running an owner's update command; the desktop updater is unwired and has no plugin.
 - H08: restore, clone with a new identity, scheduled archiving and uninstall (cloud session `wip/backup-uninstall`).
 - H11, H12: final screenshots, the line that the Mac follows, the website change and a publish step.
 
