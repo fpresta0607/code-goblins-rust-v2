@@ -328,12 +328,13 @@ mod tests {
             find("default", "Default (recommended)", "claude-code"),
             None
         );
-        for id in ["z-ai/glm-5.4", "openrouter/z-ai/glm-5.4"] {
-            assert_eq!(
-                catalog.find(id, "", "openrouter"),
-                catalog.providers["openrouter"].models.get("z-ai/glm-5.4"),
-                "{id}"
-            );
+        let (routed, listed) = catalog.providers["openrouter"]
+            .models
+            .iter()
+            .find(|(id, _)| id.contains('/'))
+            .expect("OpenRouter lists models under their makers");
+        for id in [routed.clone(), format!("openrouter/{routed}")] {
+            assert_eq!(catalog.find(&id, "", "openrouter"), Some(listed), "{id}");
         }
     }
 }
