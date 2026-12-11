@@ -243,7 +243,12 @@ async fn retention_shows_the_policy_and_refuses_to_make_protected_work_removable
 
     assert_eq!(read, StatusCode::OK, "{policy}");
     let tables = policy["tables"].as_array().unwrap();
-    assert_eq!(tables.len(), 13);
+    assert_eq!(tables.len(), 14);
+    assert!(
+        tables
+            .iter()
+            .any(|rule| rule["table"] == "agent_programs_v1" && rule["follows"] == "engine"),
+    );
     assert!(
         tables
             .iter()
