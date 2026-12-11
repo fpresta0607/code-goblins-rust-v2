@@ -11,12 +11,17 @@ on:
       - 'scripts/native-desktop-smoke-macos.sh'
       - 'scripts/macos-window.swift'
       - 'scripts/mark-msi-program.py'
+      - 'scripts/check-linux-package.py'
       - '.github/workflows/native-desktop.yml'
       - '.github/workflows/check-windows-installer-content.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  HERDR_URL: https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz
+  HERDR_SHA256: c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d
 
 concurrency:
   group: desktop-candidate-${{ github.ref }}
@@ -65,6 +70,18 @@ jobs:
           cp LICENSE apps/desktop/src-tauri/runtime/LICENSE
           cp apps/web/NOTICE.md apps/desktop/src-tauri/runtime/NOTICE.md
           cp apps/web/src/assets/pixelify-sans-OFL.txt apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt apps/desktop/src-tauri/runtime/
+      - name: Carry the verified Herdr Core into the Debian package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          herdr="$RUNNER_TEMP/verified-herdr"
+          mkdir "$herdr"
+          curl --fail --silent --show-error --location --max-time 60 "$HERDR_URL" -o "$herdr/herdr.tar.gz"
+          printf '%s  %s\n' "$HERDR_SHA256" "$herdr/herdr.tar.gz" | sha256sum --check --strict
+          tar -xzf "$herdr/herdr.tar.gz" -C "$herdr" herdr-core
+          "$herdr/herdr-core" --version
+          install -m 755 "$herdr/herdr-core" apps/desktop/src-tauri/runtime/herdr-core
       - name: Install pinned Tauri CLI and prepare native icons
         working-directory: apps/desktop
         run: |
@@ -94,25 +111,20 @@ jobs:
       - name: Bundle development desktop
         working-directory: apps/desktop
         run: cargo tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
-      - name: Linux install and visible native WebView smoke
+      - name: Linux package check, install and visible native WebView smoke
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           package="$(find apps/desktop/src-tauri/target/release/bundle -name '*.deb' -type f -print)"
           test -f "$package"
+          python3 scripts/check-linux-package.py "$package" --herdr "$RUNNER_TEMP/verified-herdr/herdr-core"
           sudo apt-get install -y "$(realpath "$package")"
           mkdir -m 700 "$RUNNER_TEMP/goblins-native-state"
           export GOBLINS_STATE_DIR="$RUNNER_TEMP/goblins-native-state"
           export SCREENSHOT="$RUNNER_TEMP/goblins-native-offline.png"
           export GOBLINS_TEST_RUNTIME="/usr/lib/Code Goblins/runtime"
-          mkdir -p "$RUNNER_TEMP/native-herdr"
-          curl --fail --silent --show-error --location --max-time 60 \
-            https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz \
-            -o "$RUNNER_TEMP/native-herdr/herdr.tar.gz"
-          (cd "$RUNNER_TEMP/native-herdr" && printf '%s\n' 'c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  herdr.tar.gz' | sha256sum --check)
-          tar -xzf "$RUNNER_TEMP/native-herdr/herdr.tar.gz" -C "$RUNNER_TEMP/native-herdr" herdr-core
-          export GOBLINS_TEST_HERDR="$RUNNER_TEMP/native-herdr/herdr-core"
+          export GOBLINS_TEST_HERDR="$GOBLINS_TEST_RUNTIME/herdr-core"
           "$GOBLINS_TEST_HERDR" --version
           # Use software rendering for the isolated test display, not as a
           # production runtime default. Capture the actual mapped window.

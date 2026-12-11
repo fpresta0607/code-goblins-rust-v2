@@ -25,7 +25,9 @@ async fn recorded_with(programs: Value) -> Fixture {
 fn record(fixture: Fixture) -> Fixture {
     let folder = fixture.folder("fixture-agent", "1.0.0");
     let package = folder.join("node_modules/@fixture/fixture-agent");
-    fs::create_dir_all(&package).unwrap();
+    std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
+        .create(&package)
+        .unwrap();
     fs::write(
         package.join("package.json"),
         json!({"name": "@fixture/fixture-agent", "version": "1.0.0"}).to_string(),

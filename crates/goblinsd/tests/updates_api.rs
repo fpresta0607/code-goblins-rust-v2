@@ -25,7 +25,7 @@ use std::{
     cell::Cell,
     collections::BTreeMap,
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
@@ -207,7 +207,11 @@ impl Fixture {
         let state = fixture.root.path().join("state").canonicalize().unwrap();
         let folder = state.join("agents/fixture-agent/1.0.0");
         let package = folder.join("node_modules/@fixture/fixture-agent");
-        fs::create_dir_all(&package).unwrap();
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&package)
+            .unwrap();
         fs::write(
             package.join("package.json"),
             json!({"name": "@fixture/fixture-agent", "version": "1.0.0"}).to_string(),

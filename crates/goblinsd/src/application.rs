@@ -18,6 +18,7 @@ use goblins_core::{
     },
     environment::EnvironmentService,
     gates::{GateService, RunGate},
+    github_reads::GitHubReads,
     harness::{
         ChatCreateRequest, ChatService, HarnessOptions, McpBridgeConfig, Sandbox, SandboxPolicy,
     },
@@ -88,6 +89,7 @@ pub struct Application {
     dispatch_policy_path: PathBuf,
     pub decision_model: Arc<DecisionService>,
     pub update_checks: goblins_core::auto_update::CheckSchedule,
+    pub github: GitHubReads,
 }
 
 pub(crate) struct TerminalTicket {
@@ -494,6 +496,7 @@ impl Application {
             goblins_core::browser::Chromium::from_environment(),
         );
         Ok(Arc::new(Self {
+            github: GitHubReads::new(sessions.store.clone(), projects.clone()),
             site_tabs: goblins_core::site_tabs::SiteTabs::new(sites.clone()),
             sites,
             machine,
