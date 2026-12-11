@@ -6,8 +6,10 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
 };
 use goblins_core::{
+    agents::{AgentConfig, Fetch, FetchFuture},
     phone::{DEFAULT_PORT, PhoneSettings},
     resources::ResourcePolicy,
+    secrets::StoreChoice,
     session::SessionService,
     workflow::WorkflowService,
 };
@@ -22,6 +24,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::Write,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, OnceLock, atomic::AtomicBool},
@@ -180,10 +183,14 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("runtime.json"), br#"{"terminals":[]}"#).unwrap();
         fs::create_dir(root.path().join("project")).unwrap();
-        Self::open(root, Vec::new()).await
+        Self::open(root, Vec::new(), None).await
     }
 
-    async fn open(root: TempDir, ports: Vec<tokio::net::TcpSocket>) -> Self {
+    async fn open(
+        root: TempDir,
+        ports: Vec<tokio::net::TcpSocket>,
+        agents: Option<AgentConfig>,
+    ) -> Self {
         let service = SessionService::open(
             &root.path().join("state"),
             &peer_executable(),
@@ -200,13 +207,26 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let application = Application::open(
-            service.clone(),
-            std::env::current_exe().unwrap(),
-            OWNER_ORIGIN.into(),
-        )
-        .await
-        .unwrap();
+        let application = match agents {
+            None => Application::open(
+                service.clone(),
+                std::env::current_exe().unwrap(),
+                OWNER_ORIGIN.into(),
+            )
+            .await
+            .unwrap(),
+            Some(config) => Application::open_with_agents(
+                service.clone(),
+                PathBuf::from(env!("CARGO_BIN_EXE_goblinsd")),
+                OWNER_ORIGIN.into(),
+                config,
+                StoreChoice::File {
+                    directory: root.path().join("secrets"),
+                },
+            )
+            .await
+            .unwrap(),
+        };
         let token = owner_token();
         let control = Control {
             app: application.clone(),
@@ -251,7 +271,7 @@ impl Fixture {
         } = self;
         application.phone.stop().await;
         drop((owner, control, application, service));
-        Self::open(root, ports.into_inner().unwrap()).await
+        Self::open(root, ports.into_inner().unwrap(), None).await
     }
 
     async fn owner(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -981,6 +1001,8 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
     f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
     let named = [
+        ("POST", "/v2/cards/{id}/decline"),
+        ("POST", "/v2/cards/{id}/answer"),
         ("GET", "/v2/keys"),
         ("POST", "/v2/keys/{provider}"),
         ("POST", "/v2/keys/{provider}/remove"),
@@ -1037,6 +1059,7 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
     let (allowed, _, _) = f
         .phone("GET", "/v2/questions", &phone.credential(), None)
         .await;
+    let (sees_cards, _, cards) = f.phone("GET", "/v2/cards", &phone.credential(), None).await;
     let (_, listed) = f.owner("GET", "/v2/phone", None).await;
 
     for (method, path) in named {
@@ -1051,6 +1074,8 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         assert_eq!(with_token, StatusCode::FORBIDDEN, "{method} {path}");
     }
     assert_eq!(allowed, StatusCode::OK);
+    assert_eq!(sees_cards, StatusCode::OK);
+    assert_eq!(json_of(&cards), json!({"cards": []}));
     assert_eq!(listed["devices"].as_array().unwrap().len(), 1);
     f.application.phone.stop().await;
 }
@@ -1928,4 +1953,137 @@ async fn a_phone_entry_lists_the_running_sessions_that_phone_started() {
     assert_eq!(reply["device"]["sessions"], json!(["from-phone"]));
     assert_eq!(still["session"]["launch_state"], "running");
     f.application.phone.stop().await;
+}
+
+const FAKE_NPM: &str = include_str!("../../goblins-core/tests/fixtures/fake_npm.py");
+const FAKE_AGENT: &str = include_str!("../../goblins-core/tests/fixtures/acp_agent.py");
+const REGISTRY_URL: &str = "https://registry.fixture.invalid/registry.json";
+
+struct LocalRegistry(PathBuf);
+
+impl Fetch for LocalRegistry {
+    fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, _limit: u64) -> FetchFuture<'a> {
+        Box::pin(async move {
+            anyhow::ensure!(url == REGISTRY_URL, "the fixture network is offline");
+            fs::copy(&self.0, destination)?;
+            Ok(())
+        })
+    }
+}
+
+fn writable(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            writable(&entry.path());
+        }
+    }
+}
+
+impl Fixture {
+    async fn with_asking_agent(asked: Value) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("runtime.json"), br#"{"terminals":[]}"#).unwrap();
+        let npm = root.path().join("npm");
+        let agent = json!(FAKE_AGENT.replace("\r\n", "\n"));
+        fs::write(
+            &npm,
+            FAKE_NPM.replace("\r\n", "\n").replacen(
+                "#!/usr/bin/python3\n",
+                &format!("#!/usr/bin/python3\nCHANNEL = None\nAGENT = {agent}\n"),
+                1,
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&npm, fs::Permissions::from_mode(0o700)).unwrap();
+        let registry = root.path().join("registry.json");
+        let listed = json!({"version": "1.0.0", "agents": [{
+            "id": "fixture-agent", "name": "Fixture Agent", "version": "1.0.0",
+            "description": "A fixture agent",
+            "distribution": {"npx": {
+                "package": "@fixture/fixture-agent@1.0.0", "args": ["agent-auth-ask"],
+                "env": {"FAKE_ELICIT": asked.to_string()}
+            }}
+        }]});
+        fs::write(&registry, listed.to_string()).unwrap();
+        let config = AgentConfig {
+            npm,
+            registry_url: REGISTRY_URL.into(),
+            fetch: Arc::new(LocalRegistry(registry)),
+            probe_timeout: std::time::Duration::from_secs(60),
+            ..AgentConfig::default()
+        };
+        Self::open(root, Vec::new(), Some(config)).await
+    }
+}
+
+#[tokio::test]
+async fn a_phone_sees_only_the_host_of_an_address_an_agent_asks_to_open() {
+    let device = format!(
+        "https://login.example.com/device?user_code={}&state={}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let f = Fixture::with_asking_agent(json!({
+        "mode": "url", "elicitationId": "device", "url": device, "message": "Approve the device"
+    }))
+    .await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    let (installed, install) = f
+        .owner(
+            "POST",
+            "/v2/agents/fixture-agent/install",
+            Some(json!({"operation_id": "press-1"})),
+        )
+        .await;
+    assert_eq!(installed, StatusCode::OK, "{install}");
+    let press = f.owner(
+        "POST",
+        "/v2/agents/fixture-agent/sign-in",
+        Some(json!({"operation_id": "press-2", "method_id": "login"})),
+    );
+    tokio::pin!(press);
+    let card = loop {
+        tokio::select! {
+            ended = &mut press => panic!("the sign-in ended before it asked: {ended:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        let (_, listed) = f.owner("GET", "/v2/cards", None).await;
+        let asked = listed["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| card["kind"] == "elicitation")
+            .cloned();
+        if let Some(card) = asked {
+            break card;
+        }
+    };
+
+    let (status, _, seen) = f.phone("GET", "/v2/cards", &phone.credential(), None).await;
+    let answer = format!("/v2/cards/{}/answer", card["id"].as_str().unwrap());
+    let (cancelled, _) = f
+        .owner("POST", &answer, Some(json!({"action": "cancel"})))
+        .await;
+    let (signed, _) = press.await;
+
+    assert_eq!(card["ask"]["url"], device);
+    assert_eq!(status, StatusCode::OK);
+    let seen = json_of(&seen);
+    let mut on_the_phone = card.clone();
+    on_the_phone["ask"] = json!({"kind": "host_only", "host": "login.example.com"});
+    assert_eq!(
+        seen["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| card["kind"] == "elicitation"),
+        Some(&on_the_phone)
+    );
+    assert!(!seen.to_string().contains("/device"), "{seen}");
+    assert_eq!(cancelled, StatusCode::OK);
+    assert_eq!(signed, StatusCode::OK);
+    f.application.phone.stop().await;
+    writable(f.root.path());
 }

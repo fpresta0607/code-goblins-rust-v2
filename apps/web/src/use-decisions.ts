@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DecisionModelLink, ModelCard } from "./decision-model-api";
 import { buildDecisionQueue, cardPosition, commandCenterCards, type Decision, type ModelProposal } from "./decision-queue";
 import type { OperationIntents } from "./operation-intents";
+import type { ElicitationAnswer, ElicitationCard, KeyCard, OwnerCard, OwnerCardsClient, SignInCard, UnreadableCard } from "./owner-cards-api";
 import type { LandingNeed } from "./shell/merge-train-model";
 import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanReviewDraft } from "./plan-notes";
 import { useReloadWhenChanged } from "./shell/use-reload-when-changed";
@@ -12,11 +13,12 @@ import type { AcpPermission, Approval, OwnerDecision, OwnerQuestion, PortfolioPr
 export const POLL_INTERVAL_MS = 2500;
 const NO_PROPOSALS: readonly PortfolioProposalSummary[] = [];
 const NO_MODEL_PROPOSALS: readonly ModelProposal[] = [];
+const NO_OWNER_CARDS: readonly OwnerCard[] = [];
 
 /** Everything waiting on the owner, read from the controller, and the calls
  * that answer it. An answer is sent once; the card leaves when the controller
  * stops reporting it, not when the request returns. */
-export function useDecisions(api: WorkspaceClient, intents: OperationIntents, decisionModel: DecisionModelLink, landings: readonly LandingNeed[]) {
+export function useDecisions(api: WorkspaceClient, intents: OperationIntents, decisionModel: DecisionModelLink, landings: readonly LandingNeed[], ownerCards: OwnerCardsClient) {
   const sources = usePolled(async (signal) => {
     const [permissions, questions, approvals, proposals, plans] = await Promise.all([
       api.acpPermissions(signal),
@@ -40,13 +42,29 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
     }
   }, POLL_INTERVAL_MS);
   useReloadWhenChanged(String(decisionModel.version), modelProposals.refresh);
+  const ownerCardsServed = useRef(false);
+  const owned = usePolled(async (signal): Promise<readonly OwnerCard[]> => {
+    try {
+      const cards = await ownerCards.cards(signal);
+      ownerCardsServed.current = true;
+      return cards;
+    } catch (error) {
+      if (loadableFromError(error).status === "unavailable" && !ownerCardsServed.current) return NO_OWNER_CARDS;
+      throw new Error(failureWithStatus(error));
+    }
+  }, POLL_INTERVAL_MS);
+  const allOwnerCards = owned.value ?? NO_OWNER_CARDS;
+  const signIns: readonly SignInCard[] = useMemo(() => allOwnerCards.filter((card): card is SignInCard => card.kind === "sign_in"), [allOwnerCards]);
+  const keys: readonly KeyCard[] = useMemo(() => allOwnerCards.filter((card): card is KeyCard => card.kind === "key"), [allOwnerCards]);
+  const elicitations: readonly ElicitationCard[] = useMemo(() => allOwnerCards.filter((card): card is ElicitationCard => card.kind === "elicitation"), [allOwnerCards]);
+  const unreadables: readonly UnreadableCard[] = useMemo(() => allOwnerCards.filter((card): card is UnreadableCard => card.kind === "unreadable"), [allOwnerCards]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewDrafts] = useState(() => new Map<string, PlanReviewDraft>());
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const isInFlight = useRef(false);
   const { value, refresh } = sources;
   const modelValue = modelProposals.value ?? NO_MODEL_PROPOSALS;
-  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings }, Date.now()) : []), [value, modelValue, landings]);
+  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings, signIns, keys, elicitations, unreadables }, Date.now()) : []), [value, modelValue, landings, signIns, keys, elicitations, unreadables]);
 
   // A card the owner is looking at is pinned by its ID: one arriving ahead of it must not slide under a pending click.
   const [pinnedId, setPinnedId] = useState<string | null>(null);
@@ -73,6 +91,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
       isInFlight.current = false;
       setBusyId(null);
       refresh();
+      owned.refresh();
     }
   };
 
@@ -86,6 +105,8 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
     isLoading: sources.isLoading,
     error: sources.error,
     modelError: modelProposals.error,
+    cardsError: owned.error,
+    refreshCards: owned.refresh,
     busyId,
     failure,
     reviewDrafts,
@@ -100,6 +121,9 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
           decisionModel.invalidate();
         }
       }),
+    answerElicitation: (id: string, card: ElicitationCard, given: ElicitationAnswer) => answer(id, async () => (await ownerCards.answer(card, given), true)),
+    declineKey: (id: string, card: KeyCard) => answer(id, async () => (await ownerCards.declineKey(card), true)),
+    dismissCard: (id: string, card: UnreadableCard) => answer(id, async () => (await ownerCards.dismiss(card), true)),
     approvePlan: (id: string, proposal: PortfolioProposalSummary) => answer(id, () => api.approveProposal(proposal.id)),
     declinePlan: (id: string, proposal: PortfolioProposalSummary, note: string) => answer(id, () => api.declineProposal(proposal.id, note.trim() || null)),
     revisePlan: (id: string, proposal: PortfolioProposalSummary, revision: number, notes: readonly PlanNote[]) =>

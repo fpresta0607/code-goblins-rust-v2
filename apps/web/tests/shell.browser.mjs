@@ -675,6 +675,10 @@ try {
   await pipTile.getByRole("img", { name: "1 of 3 done" }).waitFor();
   await pipTile.getByRole("group", { name: "Suite" }).getByText("14", { exact: true }).waitFor();
   await pipTile.getByRole("status").filter({ hasText: "Working" }).waitFor();
+  const pipReconnects = () => fixture.observations.filter((observation) => observation.turn === pipTurn.id).map((observation) => observation.after);
+  await expect.poll(pipReconnects, { message: "every dropped stream reconnects after the last row it delivered" }).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  await expect(pipTile.getByText("The refresh timer starts after the token has expired.", { exact: true }), "a reconnect repeats no row").toHaveCount(1);
+  await expect(pipTile.getByText("cargo test login", { exact: true })).toHaveCount(1);
   await expect.poll(() => placement(pipTile, ceo), { message: "the tile opens to the right of the CEO" }).toBe("right");
   await pipRow.click();
   await expect(page.getByRole("region", { name: "Login tests", exact: true })).toHaveCount(1);

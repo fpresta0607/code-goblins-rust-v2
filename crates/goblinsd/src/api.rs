@@ -1339,6 +1339,11 @@ async fn upload_attachment(
         .context("X-Goblins-File-Name names the upload")?;
     let name = std::str::from_utf8(name.as_bytes())?;
     let project = chat_project(&c, &id).await?;
+    if goblins_core::attachments::is_picture(&body)
+        && c.app.chats.takes_pictures(&id).await? == Some(false)
+    {
+        return Err(anyhow::anyhow!("this agent does not take pictures").into());
+    }
     Ok(Json(json!({
         "attachment": c.app.attachments.upload(&id, &project, &operation, name, &body).await?
     })))

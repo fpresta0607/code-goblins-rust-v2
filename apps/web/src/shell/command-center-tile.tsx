@@ -12,6 +12,10 @@ import { LandingDecisionCard } from "./landing-decision-card";
 import { PermissionDecisionCard } from "./permission-decision-card";
 import { PlanDecisionCard } from "./plan-decision-card";
 import { QuestionDecisionCard } from "./question-decision-card";
+import { ElicitationDecisionCard } from "./elicitation-decision-card";
+import { UnreadableDecisionCard } from "./unreadable-decision-card";
+import { KeyDecisionCard } from "./key-decision-card";
+import { SignInDecisionCard } from "./sign-in-decision-card";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
@@ -34,6 +38,7 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
     !decisions.error &&
     !leftFailure &&
     !decisions.modelError &&
+    !decisions.cardsError &&
     trainGroups(mergeTrains.trains, crewSources.tasks, String, Date.now()).length === 0;
 
   return (
@@ -49,8 +54,13 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
           {current?.kind === "approval" && <ApprovalDecisionCard key={current.id} decision={current} pager={pager} />}
           {current?.kind === "decision-model" && <ModelDecisionCard key={current.id} decision={current} pager={pager} />}
           {current?.kind === "landing" && <LandingDecisionCard key={current.id} decision={current} pager={pager} tileId={tileId} />}
+          {current?.kind === "sign-in" && <SignInDecisionCard key={current.id} decision={current} pager={pager} />}
+          {current?.kind === "key" && <KeyDecisionCard key={current.id} decision={current} pager={pager} />}
+          {current?.kind === "elicitation" && <ElicitationDecisionCard key={current.id} decision={current} pager={pager} />}
+          {current?.kind === "unreadable" && <UnreadableDecisionCard key={current.id} decision={current} pager={pager} />}
           {(failure || leftFailure) && <StatusLine tone="danger" text={failure || leftFailure} />}
           {decisions.modelError && !decisions.error && <StatusLine tone="danger" text={decisions.modelError} />}
+          {decisions.cardsError && !decisions.error && <StatusLine tone="danger" text={decisions.cardsError} />}
           {!current && <StatusLine text={decisions.isLoading ? "Checking for cards" : decisions.error || "Nothing needs you"} tone={decisions.error ? "danger" : "muted"} />}
           <CommandCenterTrain tileId={tileId} />
         </CommandCenterPanel>

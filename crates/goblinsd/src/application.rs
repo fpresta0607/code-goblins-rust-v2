@@ -71,6 +71,7 @@ pub struct Application {
     pub tasks: Arc<TaskService>,
     pub shows: goblins_core::shows::ShowsService,
     pub speech: goblins_core::speech::SpeechService,
+    pub key_requests: goblins_core::owner_cards::KeyRequests,
     pub attachments: goblins_core::attachments::AttachmentService,
     pub computer: Arc<goblins_core::computer::ComputerService>,
     pub storage: Arc<goblins_core::storage::Storage>,
@@ -463,6 +464,11 @@ impl Application {
                 .await?;
         let shows =
             goblins_core::shows::ShowsService::new(sessions.store.clone(), projects.clone());
+        let key_requests = goblins_core::owner_cards::KeyRequests::new(
+            sessions.store.clone(),
+            projects.clone(),
+            &sessions.state_dir,
+        );
         let attachments = goblins_core::attachments::AttachmentService::open(
             sessions.store.clone(),
             &sessions.state_dir,
@@ -501,6 +507,7 @@ impl Application {
             tasks,
             shows,
             speech,
+            key_requests,
             attachments,
             computer,
             storage,
@@ -628,6 +635,14 @@ impl Application {
                 self.chats.tick().await.map_err(anyhow::Error::from),
             ),
             ("gates", self.gates.tick().await),
+            (
+                "owner keys",
+                self.key_requests
+                    .cards(&self.environment)
+                    .await
+                    .map(drop)
+                    .map_err(anyhow::Error::from),
+            ),
             ("tasks", self.tasks.tick().await),
             ("landing", self.tasks.tick_landing().await),
             ("portfolio", self.dispatch_portfolio().await),

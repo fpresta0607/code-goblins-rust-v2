@@ -142,7 +142,12 @@
     "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
     "DOTNET_STARTUP_HOOKS",
     "PS4",
-    "ELECTRON_RUN_AS_NODE"
+    "ELECTRON_RUN_AS_NODE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SSH_AUTH_SOCK"
   ],
-  "code_loading_prefixes": ["LD_", "DYLD_", "GIT_CONFIG", "CARGO_TARGET_"]
+  "code_loading_prefixes": ["LD_", "DYLD_", "GIT_CONFIG", "CARGO_TARGET_"],
+  "code_loading_fragments": ["CA_BUNDLE", "CAINFO", "CAPATH"],
+  "code_loading_suffixes": ["_SOCK"]
 }
