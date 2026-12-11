@@ -749,7 +749,6 @@ try {
       tool_kind: "execute",
       options: [{ index: 0, kind: "allow_once", label: "Run tests" }, { index: 1, kind: "reject_once", label: "Deny" }],
       created_at_ms: Date.now(),
-      expires_at_ms: Date.now() + 300000,
     },
   ];
   const greenButton = crew.getByRole("button", { name: "Command Center, 2 waiting", exact: true });
@@ -790,10 +789,10 @@ try {
   await expect(ceo.getByText(/cards wait in the Command Center$/)).toHaveCount(0);
   await expect(ceo.getByRole("button", { name: /^Command Center/ })).toHaveCount(0);
 
-  // The last card needs no pager. Run allows the request once, through the permission API.
+  // The last card needs no pager. Allow once allows the request once, through the permission API.
   await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();
   await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
-  await commandCenter.getByRole("button", { name: "Run", exact: true }).click();
+  await commandCenter.getByRole("button", { name: "Allow once", exact: true }).click();
   await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   assert.deepEqual(fixture.permissionChoice, { option_index: 0 });
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();

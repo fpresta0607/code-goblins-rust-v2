@@ -1,18 +1,16 @@
-import { useMemo } from "react";
-import { shellStart } from "../shell-command";
-import { createTerminalClient } from "../terminal-api";
 import type { Chat } from "../workspace-api";
 import { useShell } from "./shell-context";
 
+/** The owner's own `!` command: the engine starts it in the chat's folder under
+ * the chat's sandbox and records it, and it never reaches the goblin. */
 export function useShellRun(chat: Chat | undefined, anchorId: string | null): ((command: string) => Promise<void>) | undefined {
-  const { token, tiles, commandIntents } = useShell();
-  const client = useMemo(() => createTerminalClient(token), [token]);
+  const { api, tiles, commandIntents } = useShell();
   if (!chat) return undefined;
   const { id, cwd } = chat;
   return async (command) => {
     const scope = `command:${id}`;
-    const session = await client.start(shellStart(commandIntents.operation(scope, { cwd, command }), cwd, command));
+    const started = await api.runCommand(id, { id: commandIntents.operation(scope, { cwd, command }), command });
     commandIntents.complete(scope);
-    tiles.open({ kind: "terminal", sessionId: session.id }, anchorId);
+    tiles.open({ kind: "terminal", sessionId: started.session_id }, anchorId);
   };
 }

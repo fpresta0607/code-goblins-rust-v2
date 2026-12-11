@@ -369,7 +369,7 @@ try {
   await review("mention-unserved");
   await pipField.fill("");
 
-  const starts = () => posts("/v2/sessions");
+  const starts = () => posts("/commands");
   const messagesBeforeShell = posts("/queue").length + posts("/steer").length;
   const run = pipTile.getByRole("button", { name: "Run", exact: true });
   pipChat.live_steering.available = true;
@@ -398,11 +398,11 @@ try {
   await expect(pipTile.getByText("no job slot is free", { exact: true })).toHaveCount(0);
   assert.equal(starts().length, 2);
   const started = starts().at(-1).body;
-  assert.deepEqual(Object.keys(started).sort(), ["argv", "cwd", "id"], "a command sends only what the engine's session start accepts");
+  assert.deepEqual(Object.keys(started).sort(), ["command", "id"], "a command sends only the words and an ID; the engine picks the folder and the sandbox");
   assert.match(started.id, /^terminal-[0-9a-f-]{36}$/);
   assert.equal(started.id, refused.id, "the same command sent again keeps its ID, so the engine can refuse a repeat");
-  assert.equal(started.cwd, pipChat.cwd);
-  assert.deepEqual(started.argv, ["bash", "-lc", "cargo test login"]);
+  assert.equal(starts().at(-1).path, `/v2/chats/${pipChat.id}/commands`);
+  assert.equal(started.command, "cargo test login");
   assert.equal(posts("/queue").length + posts("/steer").length, messagesBeforeShell, "a command never reaches the goblin");
   await terminal.getByRole("button", { name: "Close tile", exact: true }).click();
   await pipTile.getByRole("group", { name: "Next step", exact: true }).getByRole("button", { name: "!rm -rf build", exact: true }).click();
@@ -414,8 +414,8 @@ try {
   await expect(ceo.getByRole("button", { name: "Run", exact: true })).toBeEnabled();
   await dockField.press("Enter");
   await terminal.getByText("Starting", { exact: true }).waitFor();
-  assert.deepEqual(starts().at(-1).body.argv, ["bash", "-lc", "git status"]);
-  assert.equal(starts().at(-1).body.cwd, ceoChat.cwd);
+  assert.equal(starts().at(-1).body.command, "git status");
+  assert.equal(starts().at(-1).path, `/v2/chats/${ceoChat.id}/commands`);
   await expect(dockField).toHaveValue("");
   await terminal.getByRole("button", { name: "Close tile", exact: true }).click();
   pipChat.live_steering.available = false;
@@ -427,8 +427,8 @@ try {
   await pipTile.getByRole("button", { name: "Close tile", exact: true }).click();
   await crew.getByRole("button", { name: /^Login tests/ }).click();
   await pipField.press("Enter");
-  await expect.poll(() => starts().filter((request) => request.body.argv.at(-1) === "date").length).toBe(2);
-  const [first, again] = starts().filter((request) => request.body.argv.at(-1) === "date").map((request) => request.body.id);
+  await expect.poll(() => starts().filter((request) => request.body.command === "date").length).toBe(2);
+  const [first, again] = starts().filter((request) => request.body.command === "date").map((request) => request.body.id);
   assert.equal(again, first, "a command whose tile was closed and reopened keeps its ID");
   fixture.sessionStartRefusal = null;
   await pipField.fill("");

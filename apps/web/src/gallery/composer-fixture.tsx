@@ -6,6 +6,7 @@ import { Composer } from "../ui/composer";
 import type { ComposerMode } from "../ui/composer-mode";
 import type { MentionGoblin } from "../ui/goblin-mentions";
 import type { Loadable } from "../ui/loadable";
+import type { ApprovalMode } from "../workspace-api";
 import { commandDraft, slashItems, slashQuery } from "../ui/slash-commands";
 import { noop } from "./fixtures";
 
@@ -24,6 +25,7 @@ type ComposerFixtureProps = {
   canAttach?: boolean;
   isTurnRunning?: boolean;
   canSendNow?: boolean;
+  initialPermissionMode?: ApprovalMode;
 };
 
 const NOTHING_ATTACHED: readonly DraftAttachment[] = [];
@@ -41,8 +43,10 @@ export function ComposerFixture({
   canAttach = true,
   isTurnRunning = false,
   canSendNow = false,
+  initialPermissionMode,
 }: ComposerFixtureProps) {
   const [mode, setMode] = useState(initialMode);
+  const [permissionMode, setPermissionMode] = useState(initialPermissionMode);
   const [rows, setRows] = useState(attached);
   const [draft, setDraft] = useState(initialDraft);
   const switched = SWITCHED[mode];
@@ -54,6 +58,7 @@ export function ComposerFixture({
       mode={mode}
       draft={draft}
       isCommand={shellCommand(draft) !== null}
+      permission={permissionMode && { mode: permissionMode, onChoose: setPermissionMode }}
       placeholder={placeholder}
       slash={slash}
       mention={files && { files, goblins, onRetry: noop }}

@@ -254,14 +254,13 @@ try {
       tool_kind: "execute",
       options: [{ index: 0, kind: "allow_once", label: "Run" }, { index: 1, kind: "reject_once", label: "Deny" }],
       created_at_ms: Date.now(),
-      expires_at_ms: Date.now() + 300000,
     },
   ];
   const startsBeforeRunCard = starts().length;
   await crew.getByRole("button", { name: "Command Center, 1 waiting", exact: true }).click();
   const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
   await commandCenter.getByText("rm -rf build && cargo test", { exact: true }).waitFor();
-  await commandCenter.getByRole("button", { name: "Run", exact: true }).click();
+  await commandCenter.getByRole("button", { name: "Allow once", exact: true }).click();
   await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   assert.deepEqual(fixture.permissionChoice, { option_index: 0 });
   assert.equal(starts().length, startsBeforeRunCard, "a goblin's description of a command never runs in the owner's shell");

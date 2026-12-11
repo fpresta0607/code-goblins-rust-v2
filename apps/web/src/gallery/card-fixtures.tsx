@@ -28,6 +28,22 @@ export const RUN_FACTS: readonly CardFact[] = [
   { icon: "shield", text: "Changes the staging database" },
 ];
 
+export const PERMISSION_FACTS: readonly CardFact[] = [
+  { icon: "wrench", text: "Execute" },
+  { icon: "folder", text: "/projects/shop-api" },
+];
+
+export const OUTSIDE_FACTS: readonly CardFact[] = [
+  { icon: "wrench", text: "Execute" },
+  { icon: "folder", text: "/home/owner/notes" },
+  { icon: "warning", tone: "waiting", text: "Outside the sandbox" },
+];
+
+export const CHANGE_FACTS: readonly CardFact[] = [
+  { icon: "wrench", text: "Edit" },
+  { icon: "folder", text: "/projects/shop-api" },
+];
+
 export const STEP_FACTS: readonly CardFact[] = [{ icon: "shield", text: "Kept in your keychain. Goblins never see it." }];
 
 export const REVIEW_FACTS: readonly CardFact[] = [

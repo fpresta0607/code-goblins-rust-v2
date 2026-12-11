@@ -57,6 +57,13 @@ export function ComposerSection() {
           <ComposerFixture variant="dock" initialMode="away" placeholder="Tell the CEO" />
         </div>
       </GalleryGroup>
+      <GalleryGroup title="A conversation's permission mode sits beside attach: Supervised, Auto-accept edits, and Full access, which is confirmed first">
+        <div className="grid max-w-composer gap-4">
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Message Pip" initialPermissionMode="supervised" />
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Message Pip" initialPermissionMode="auto_accept_edits" />
+          <ComposerFixture variant="dock" initialMode="ask" placeholder="Message Pip" initialPermissionMode="full_access" />
+        </div>
+      </GalleryGroup>
       <GalleryGroup title="Nothing to send, and attach and dictate unavailable">
         <div className="grid max-w-composer gap-4">
           <Composer variant="dock" mode="ask" draft="" placeholder="Tell the CEO" canSend={false} onDraftChange={noop} onSend={noop} />

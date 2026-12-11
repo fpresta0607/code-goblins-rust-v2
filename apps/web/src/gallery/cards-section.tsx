@@ -1,8 +1,11 @@
 import { ReviewCard } from "../ui/cards/review-card";
+import { diffRows } from "../line-diff";
+import { PermissionCard } from "../ui/cards/permission-card";
 import { RunCard } from "../ui/cards/run-card";
+import { DiffBlock } from "../ui/stream/diff-block";
 import { BarList } from "../ui/stream/bar-list";
 import { AwayReportFixture } from "./away-report-fixture";
-import { AWAY_NEEDS, AWAY_PROBLEMS, REVIEW_FACTS, RUN_FACTS } from "./card-fixtures";
+import { AWAY_NEEDS, AWAY_PROBLEMS, CHANGE_FACTS, OUTSIDE_FACTS, PERMISSION_FACTS, REVIEW_FACTS, RUN_FACTS } from "./card-fixtures";
 import { noop } from "./fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { GallerySection } from "./gallery-section";
@@ -27,6 +30,23 @@ export function CardsSection() {
             <StepCardFixture kind="sign-in" />
             <StepCardFixture kind="key" />
           </div>
+        </div>
+      </GalleryGroup>
+
+      <GalleryGroup title="Permission: a command, a file change, and a command from outside the sandbox">
+        <div className="grid grid-cols-3 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+          <PermissionCard persona="operations" asker="Rook" command="npm run migrate -- --env staging" facts={PERMISSION_FACTS} onCopy={noop} onDecline={noop} onAllowInChat={noop} onAllowOnce={noop} />
+          <PermissionCard
+            persona="builder"
+            asker="Pip"
+            command={null}
+            changes={<DiffBlock path="/projects/shop-api/src/form.rs" rows={diffRows("let total = 0;\n", "let total = cart.sum();\n")} />}
+            facts={CHANGE_FACTS}
+            onDecline={noop}
+            onAllowInChat={noop}
+            onAllowOnce={noop}
+          />
+          <PermissionCard persona="operations" asker="Rook" command="git -C ~/notes pull" facts={OUTSIDE_FACTS} onCopy={noop} onDecline={noop} onAllowOnce={noop} />
         </div>
       </GalleryGroup>
 

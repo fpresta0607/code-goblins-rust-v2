@@ -521,6 +521,24 @@ export function isUnservedRoute(address) {
   return UNSERVED_ROUTES.some((pattern) => pattern.test(pathname));
 }
 
+const APPROVAL_MODES = ["supervised", "auto_accept_edits", "full_access"];
+
+/** A permission request as the engine serves it: a test names only what it is about. */
+export function permissionRequest(parts) {
+  return {
+    command: parts.tool_kind === "execute" ? parts.title : null,
+    folder: "/projects/atlas",
+    paths: [],
+    paths_unknown: false,
+    changes: [],
+    is_whole: true,
+    has_hidden_characters: false,
+    is_outside_sandbox: false,
+    can_allow_in_chat: ["execute", "edit", "delete", "move", "fetch"].includes(parts.tool_kind),
+    ...parts,
+  };
+}
+
 export function createFixtureController() {
   const requests = [],
     frames = [];
@@ -771,9 +789,9 @@ export function createFixtureController() {
     turn_id: "fixture-turn",
     title: "Run scoped tests",
     tool_kind: "execute",
+    command: "cargo test --locked scoped",
     options: [{index: 0, kind: "allow_once", label: "Run tests"}, {index: 1, kind: "reject_once", label: "Deny"}],
     created_at_ms: Date.now(),
-    expires_at_ms: Date.now() + 300000,
   };
   const sshProfiles = new Map();
   const observedSessions = new Set();
@@ -805,6 +823,9 @@ export function createFixtureController() {
     // ACP permission requests still waiting, and the last decision posted for one.
     permissions: [acpPermission],
     permissionChoice: undefined,
+    // Permission modes the owner chose, and a refusal the next choice meets.
+    modeChoices: [],
+    modeRefusal: null,
     // The state a turn starts in. The default is a turn that has already finished.
     nextTurnState: "completed",
     // Journal rows by turn ID. A turn with no entry replays the stock journal,
@@ -1137,7 +1158,33 @@ export function createFixtureController() {
           await route.fulfill({ status: 200, body: bytes, headers: { "content-type": picture.type, "x-goblins-sha256": parts[4], "x-goblins-image-width": String(picture.width), "x-goblins-image-height": String(picture.height) } });
           return;
         }
-        else if (url.pathname === "/v2/acp/permissions") value = { permissions: fixture.permissions };
+        else if (url.pathname === "/v2/acp/permissions") value = { permissions: fixture.permissions.map(permissionRequest) };
+        else if (parts[2] === "chats" && parts[4] === "permission-mode" && method === "POST") {
+          const chat = chats.find((c) => c.id === parts[3]);
+          assert.ok(chat, "a mode is set only on a listed chat");
+          assert.ok(APPROVAL_MODES.includes(body.mode), `an engine mode, not ${body.mode}`);
+          fixture.modeChoices.push({ chat_id: chat.id, mode: body.mode });
+          if (fixture.modeRefusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: fixture.modeRefusal } });
+            return;
+          }
+          chat.permissions = { mode: body.mode, allowed_in_chat: [] };
+          value = { permissions: chat.permissions };
+        }
+        else if (parts[2] === "chats" && parts[4] === "commands" && method === "POST") {
+          const chat = chats.find((c) => c.id === parts[3]);
+          assert.ok(chat, "a command runs only in a listed chat");
+          if (fixture.sessionStartRefusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: fixture.sessionStartRefusal } });
+            return;
+          }
+          if (!sessions.some((session) => session.id === body.id)) {
+            sessions.push({ ...sessions[0], id: body.id, cwd: chat.cwd, launch_state: "queued", address: null, reservation_held: false });
+          }
+          value = { command: { id: body.id, chat_id: chat.id, command: body.command, cwd: chat.cwd, sandbox: chat.sandbox ?? "project_write", session_id: body.id, created_at_ms: Date.now() } };
+        }
         else if (parts[2] === "chats" && parts[4] === "turns" && parts[6] === "permissions" && method === "POST") {
           const permission = fixture.permissions.find(p => p.chat_id === parts[3] && p.turn_id === parts[5] && p.id === parts[7]);
           assert.ok(permission, "permission decisions must name a waiting request");

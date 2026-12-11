@@ -16,7 +16,6 @@ const ceoPermission = () => ({
   tool_kind: "execute",
   options: [{ index: 0, kind: "allow_once", label: "Run tests" }, { index: 1, kind: "reject_once", label: "Deny" }],
   created_at_ms: Date.now(),
-  expires_at_ms: Date.now() + 600_000,
 });
 
 function stubPlatform() {

@@ -20,6 +20,7 @@ import { Tour } from "./tour";
 import { isTourShown } from "./tour-model";
 import type { Speaker } from "./turn-stream";
 import type { ComposerVoice } from "./use-composer-dictation";
+import { usePermissionMode } from "./use-permission-mode";
 
 const CEO_SPEAKER: Speaker = { persona: "ceo", name: "CEO" };
 
@@ -39,6 +40,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
   const { away, decisions, isPhone, tiles, tour, moveTour, shows } = useShell();
   const dockRef = useRef<HTMLDivElement>(null);
   const shown = useMemo(() => chatShows(shows, areShowsHeld(away.mode)), [shows, away.mode]);
+  const mode = usePermissionMode(chat);
   useEffect(() => {
     if (!isPhone) dockRef.current?.querySelector("textarea")?.focus();
   }, [focusRevision, isPhone]);
@@ -52,7 +54,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
   }
 
   const isCentered = !isPhone && tiles.tiles.length === 0;
-  const failure = session.error || slash.error || connectionError;
+  const failure = session.error || slash.error || mode.error || connectionError;
   const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
   const waiting = waitingLine(decisions.queue);
   return (
@@ -104,6 +106,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
           mention={mention}
           history={session.history}
           isCommand={session.isCommand}
+          permission={mode.permission}
           onDraftChange={session.setDraft}
           onModeSwitch={away.switchMode}
           attachments={session.attached}

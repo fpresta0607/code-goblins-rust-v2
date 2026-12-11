@@ -16,6 +16,7 @@ import { Keycap } from "./keycap";
 import type { Loadable } from "./loadable";
 import { MentionMenu } from "./mention-menu";
 import { ModeButton } from "./mode-button";
+import { PermissionModePicker, type ComposerPermission } from "./permission-mode-picker";
 import { SEND_KEY_LABELS, sendKeyKind } from "./send-key-kind";
 import { SlashMenu, type SlashItem } from "./slash-menu";
 
@@ -45,6 +46,8 @@ type ComposerProps = {
   mode: ComposerMode;
   draft: string;
   isCommand?: boolean;
+  /** The conversation's permission mode, for an agent that asks before it acts. */
+  permission?: ComposerPermission;
   placeholder: string;
   canSend?: boolean;
   slash?: ComposerSlash;
@@ -98,6 +101,7 @@ export function Composer({
   mode,
   draft,
   isCommand = false,
+  permission,
   placeholder,
   canSend = true,
   slash,
@@ -312,11 +316,12 @@ export function Composer({
 
   if (!isHero) {
     return (
-      <div data-mode={mode} {...dropHandlers} className={joinClasses("relative grid gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}>
+      <div data-mode={mode} {...dropHandlers} className={joinClasses("@container relative grid gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}>
         {menuPanel}
         {attached}
           <div className="flex min-w-0 items-center gap-1">
           {attachButton(false)}
+          {permission && <PermissionModePicker {...permission} />}
           {field}
           {dictate(false)}
           {keyKind === "now" ? (

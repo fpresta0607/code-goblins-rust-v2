@@ -102,7 +102,7 @@ function AcpPermissionCard({ card, disabled, refresh }: {
   const [choice, setChoice] = useState<{ index: number | null } | null>(null);
   const locked = useRef(false);
   const decide = async (index: number | null) => {
-    if (disabled || locked.current || Date.now() >= card.expires_at_ms) return;
+    if (disabled || locked.current) return;
     locked.current = true;
     setBusy(true);
     setError("");
@@ -118,14 +118,13 @@ function AcpPermissionCard({ card, disabled, refresh }: {
       setBusy(false);
     }
   };
-  const unavailable = disabled || busy || Date.now() >= card.expires_at_ms;
+  const unavailable = disabled || busy;
   return <article className="attention-card decision-card">
     <header className="decision-card-heading"><GoblinPortrait role="planner" /><div>
       <small>ACP · {card.chat_id}</small><h3>Agent permission request</h3>
     </div><Status value="awaiting_approval" /></header>
     <p><strong>{card.title}</strong> ({card.tool_kind})</p>
     <p className="muted small">Agent-reported description, not independently verified command arguments. A choice applies only to this contained turn. No persistent permission is granted. If uncertain, cancel and ask the agent for details.</p>
-    <p className="muted small">Expires at {new Date(card.expires_at_ms).toLocaleTimeString()}.</p>
     {!choice && <div className="decision-actions">
       {card.options.map(option => <button type="button" key={option.index}
         disabled={unavailable} onClick={() => void decide(option.index)}>

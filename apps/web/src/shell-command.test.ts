@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { shellCommand, shellStart } from "./shell-command.ts";
+import { shellCommand } from "./shell-command.ts";
 
 const COMMANDS: readonly (readonly [string, string, string | null])[] = [
   ["a draft that opens with an exclamation mark is a command", "!cargo test", "cargo test"],
@@ -19,7 +19,3 @@ for (const [name, draft, expected] of COMMANDS) {
     assert.equal(shellCommand(draft), expected);
   });
 }
-
-test("a command starts one shell in the conversation's folder and nothing else", () => {
-  assert.deepEqual(shellStart("terminal-1", "/projects/atlas", "cargo test login"), { id: "terminal-1", cwd: "/projects/atlas", argv: ["bash", "-lc", "cargo test login"] });
-});

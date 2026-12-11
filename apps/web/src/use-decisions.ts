@@ -8,7 +8,7 @@ import { notesRefusal, reviseInput, type NotesRefusal, type PlanNote, type PlanR
 import { useReloadWhenChanged } from "./shell/use-reload-when-changed";
 import { failureWithStatus, loadableFromError } from "./ui/loadable";
 import { errorMessage, usePolled } from "./use-polled";
-import type { AcpPermission, Approval, OwnerDecision, OwnerQuestion, PortfolioProposalSummary, WorkspaceClient } from "./workspace-api";
+import type { AcpPermission, Approval, DecisionScope, OwnerDecision, OwnerQuestion, PortfolioProposalSummary, WorkspaceClient } from "./workspace-api";
 
 export const POLL_INTERVAL_MS = 2500;
 const NO_PROPOSALS: readonly PortfolioProposalSummary[] = [];
@@ -64,7 +64,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
   const isInFlight = useRef(false);
   const { value, refresh } = sources;
   const modelValue = modelProposals.value ?? NO_MODEL_PROPOSALS;
-  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings, signIns, keys, elicitations, unreadables }, Date.now()) : []), [value, modelValue, landings, signIns, keys, elicitations, unreadables]);
+  const queue: readonly Decision[] = useMemo(() => (value ? buildDecisionQueue({ ...value, modelProposals: modelValue, landings, signIns, keys, elicitations, unreadables }) : []), [value, modelValue, landings, signIns, keys, elicitations, unreadables]);
 
   // A card the owner is looking at is pinned by its ID: one arriving ahead of it must not slide under a pending click.
   const [pinnedId, setPinnedId] = useState<string | null>(null);
@@ -111,7 +111,8 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
     failure,
     reviewDrafts,
     answerQuestion: (id: string, question: OwnerQuestion, decision: OwnerDecision) => answer(id, () => api.answerQuestion(question, decision)),
-    decidePermission: (id: string, permission: AcpPermission, optionIndex: number | null) => answer(id, () => api.decideAcpPermission(permission, optionIndex)),
+    decidePermission: (id: string, permission: AcpPermission, optionIndex: number | null, scope: DecisionScope = "once") =>
+      answer(id, () => api.decideAcpPermission(permission, optionIndex, scope)),
     decideApproval: (id: string, approval: Approval, isApproved: boolean) => answer(id, () => api.decideApproval(approval, isApproved)),
     settleModelCard: (id: string, card: ModelCard, isApplied: boolean) =>
       answer(id, async () => {

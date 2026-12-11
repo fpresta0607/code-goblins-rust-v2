@@ -946,7 +946,6 @@ export function addCrew(fixture) {
         tool_kind: "execute",
         options: [{ index: 0, kind: "allow_once", label: "Run tests" }, { index: 1, kind: "reject_once", label: "Deny" }],
         created_at_ms: Date.now(),
-        expires_at_ms: Date.now() + 300_000,
       });
     }
     return { chatId, name, quest: CREW_QUESTS[index], questId: `quest-${index}`, stage: STAGE_NAMES[kind] };
@@ -1114,7 +1113,6 @@ const FIXTURE_STATES = {
         tool_kind: "execute",
         options: [{ index: 0, kind: "allow_once", label: "Run tests" }, { index: 1, kind: "reject_once", label: "Deny" }],
         created_at_ms: Date.now(),
-        expires_at_ms: Date.now() + 300_000,
       },
     ];
   },

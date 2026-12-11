@@ -294,6 +294,8 @@ export interface Chat {
   kind: "claude_code" | "codex" | "pi" | "acp";
   cwd: string;
   model?: string | null;
+  sandbox?: SandboxMode;
+  permissions?: ChatPermissions;
   usage?: unknown;
   activity?: unknown;
   created_at_ms: number;
@@ -369,16 +371,52 @@ export interface McpCall {
   result: unknown;
   error: string | null;
 }
+export interface FileChange {
+  path: string;
+  old_text: string | null;
+  new_text: string | null;
+  is_cut: boolean;
+}
+
+/** What an agent asks to do, exactly as it will run. It waits as long as the agent's turn runs. */
 export interface AcpPermission {
   id: string;
   chat_id: string;
   turn_id: string;
   title: string;
   tool_kind: string;
+  command: string | null;
+  folder: string;
+  paths: string[];
+  paths_unknown: boolean;
+  changes: FileChange[];
+  is_whole: boolean;
+  has_hidden_characters: boolean;
+  is_outside_sandbox: boolean;
+  can_allow_in_chat: boolean;
   options: { index: number; kind: "allow_once" | "reject_once"; label: string }[];
   created_at_ms: number;
-  expires_at_ms: number;
 }
+
+export type ApprovalMode = "supervised" | "auto_accept_edits" | "full_access";
+export type DecisionScope = "once" | "chat";
+
+export interface ChatPermissions {
+  mode: ApprovalMode;
+  allowed_in_chat: string[];
+}
+
+export interface CommandRecord {
+  id: string;
+  chat_id: string;
+  command: string;
+  cwd: string;
+  sandbox: SandboxMode;
+  session_id: string;
+  created_at_ms: number;
+}
+
+export type SandboxMode = "project_readonly" | "project_write" | "outside_sandbox";
 
 export interface AcpListing {
   id: string;
@@ -553,8 +591,12 @@ export function createWorkspaceClient(token: string) {
       record<MobileDevice>(await request(`/mobile/devices/${segment(id)}/revoke`, {}), "device"),
     acpPermissions: async (signal?: AbortSignal) =>
       list<AcpPermission>(await request("/acp/permissions", undefined, signal), "permissions"),
-    decideAcpPermission: async (permission: AcpPermission, option_index: number | null) =>
-      request(`/chats/${segment(permission.chat_id)}/turns/${segment(permission.turn_id)}/permissions/${segment(permission.id)}`, { option_index }),
+    decideAcpPermission: async (permission: AcpPermission, option_index: number | null, scope: DecisionScope = "once") =>
+      request(`/chats/${segment(permission.chat_id)}/turns/${segment(permission.turn_id)}/permissions/${segment(permission.id)}`, scope === "once" ? { option_index } : { option_index, scope }),
+    setPermissionMode: async (chat: string, mode: ApprovalMode) =>
+      record<ChatPermissions>(await request(`/chats/${segment(chat)}/permission-mode`, { mode }), "permissions"),
+    runCommand: async (chat: string, input: { id: string; command: string }) =>
+      record<CommandRecord>(await request(`/chats/${segment(chat)}/commands`, input), "command"),
     acpDoctor: async (signal?: AbortSignal) =>
       object(await request("/doctor", undefined, signal)) as unknown as AcpDoctorReport,
     accountQuotas: async (signal?: AbortSignal) =>

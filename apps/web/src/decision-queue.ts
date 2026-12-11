@@ -39,18 +39,16 @@ export type DecisionSources = {
 const byAge = (a: TimedDecision, b: TimedDecision) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id);
 
 /** Everything waiting on the owner, one card at a time. A permission request
- * expires, so those come first, soonest deadline on top; the rest wait oldest first. */
-export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Decision[] {
+ * holds an agent's turn, so those come first, oldest on top; the rest wait oldest first. */
+export function buildDecisionQueue(sources: DecisionSources): Decision[] {
   const permissions = sources.permissions
-    .filter((permission) => permission.expires_at_ms > nowMs)
-    .slice()
-    .sort((a, b) => a.expires_at_ms - b.expires_at_ms || a.id.localeCompare(b.id))
     .map((permission): TimedDecision => ({
       kind: "permission",
       id: `permission:${permission.chat_id}:${permission.turn_id}:${permission.id}`,
       createdAtMs: permission.created_at_ms,
       permission,
-    }));
+    }))
+    .sort(byAge);
   const questions = sources.questions
     .filter((question) => question.answer === null)
     .map((question): TimedDecision => ({ kind: "question", id: `question:${question.project_id}:${question.id}`, createdAtMs: question.created_at_ms, question }));

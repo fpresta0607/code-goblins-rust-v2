@@ -23,6 +23,7 @@ import { goblinShows } from "./shows-model";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
 import { useComposerDictation } from "./use-composer-dictation";
+import { usePermissionMode } from "./use-permission-mode";
 import { useShellRun } from "./use-shell-run";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
@@ -38,6 +39,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
   const pane = useMemo<DictationPane>(() => ({ kind: "tile", tileId }), [tileId]);
   const voice = useComposerDictation(dictation, { key: chat?.id, pane, projectId, draft: session.draft, setDraft: session.setDraft });
   const ownShows = useMemo(() => goblinShows(shows, chatId), [shows, chatId]);
+  const mode = usePermissionMode(chat);
 
   if (!chat || !member) {
     return (
@@ -54,7 +56,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
   const placeholder = `Message ${nameOrRole(member)}`;
   const onStop = session.canStop ? session.stop : undefined;
   const context = chatContext({ chatId: chat.id, quest: member.title, goblinName: nameOrRole(member), persona: member.persona }, chat.usage);
-  const failure = session.error || slash.error;
+  const failure = session.error || slash.error || mode.error;
   const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
 
   return (
@@ -82,6 +84,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
               mention={mention}
               history={session.history}
               isCommand={session.isCommand}
+              permission={mode.permission}
               onDraftChange={session.setDraft}
               onModeSwitch={away.switchMode}
               attachments={session.attached}

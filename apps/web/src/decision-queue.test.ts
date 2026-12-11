@@ -14,12 +14,20 @@ const permission = (id: string, parts: Partial<AcpPermission> = {}): AcpPermissi
   turn_id: "turn",
   title: "Run scoped tests",
   tool_kind: "execute",
+  command: "cargo test --locked",
+  folder: "/work/atlas",
+  paths: [],
+  paths_unknown: false,
+  changes: [],
+  is_whole: true,
+  has_hidden_characters: false,
+  is_outside_sandbox: false,
+  can_allow_in_chat: true,
   options: [
     { index: 0, kind: "allow_once", label: "Run tests" },
     { index: 1, kind: "reject_once", label: "Deny" },
   ],
   created_at_ms: NOW - 1000,
-  expires_at_ms: NOW + 60_000,
   ...parts,
 });
 const question = (id: string, parts: Partial<OwnerQuestion> = {}): OwnerQuestion => ({
@@ -54,16 +62,16 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   ...parts,
 });
 const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], signIns: [], keys: [], elicitations: [], unreadables: [], ...parts });
-const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts), NOW).map((decision) => decision.id);
+const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts)).map((decision) => decision.id);
 
 test("nothing waiting is an empty queue", () => {
-  assert.deepEqual(buildDecisionQueue(sources(), NOW), []);
+  assert.deepEqual(buildDecisionQueue(sources()), []);
 });
 
-test("permission requests come first, soonest deadline on top, then the rest oldest first", () => {
+test("permission requests come first, oldest on top, then the rest oldest first", () => {
   assert.deepEqual(
     ids({
-      permissions: [permission("late", { expires_at_ms: NOW + 90_000 }), permission("soon", { expires_at_ms: NOW + 10_000 })],
+      permissions: [permission("late", { created_at_ms: NOW - 100 }), permission("soon", { created_at_ms: NOW - 90_000 })],
       questions: [question("oldest", { created_at_ms: NOW - 9000 })],
       approvals: [approval("newest", { created_at_ms: NOW - 1000 })],
       proposals: [proposal("middle", { created_at_ms: NOW - 4000 })],
@@ -75,7 +83,7 @@ test("permission requests come first, soonest deadline on top, then the rest old
 test("a decision model proposal waits among the rest by its age, with the settings it was read against", () => {
   const model = readDecisionModel(SETTINGS);
   const card = { id: "card-1", at_ms: NOW - 6000, digest: "d".repeat(64), text: "The CEO proposes.", changes: { project_ids: [] } };
-  const queue = buildDecisionQueue(sources({ questions: [question("oldest", { created_at_ms: NOW - 9000 })], approvals: [approval("newest")], modelProposals: [{ card, model }] }), NOW);
+  const queue = buildDecisionQueue(sources({ questions: [question("oldest", { created_at_ms: NOW - 9000 })], approvals: [approval("newest")], modelProposals: [{ card, model }] }));
   assert.deepEqual(
     queue.map((decision) => decision.id),
     ["question:atlas:oldest", "decision-model:card-1", "approval:newest"],
@@ -106,9 +114,9 @@ test("a landing keeps its card id when its need changes", () => {
 });
 
 test("a pinned landing stays the card shown when its need changes and it moves", () => {
-  const before = buildDecisionQueue(sources({ landings: [landing("land-parked", "awaiting_owner"), landing("land-search", "uncertain")] }), NOW);
+  const before = buildDecisionQueue(sources({ landings: [landing("land-parked", "awaiting_owner"), landing("land-search", "uncertain")] }));
   const pinnedId = before[1].id;
-  const after = buildDecisionQueue(sources({ landings: [landing("land-search", "possible_merge"), landing("land-parked", "awaiting_owner")] }), NOW);
+  const after = buildDecisionQueue(sources({ landings: [landing("land-search", "possible_merge"), landing("land-parked", "awaiting_owner")] }));
   const cards = commandCenterCards(after, [], pinnedId, 1);
   const shown = cards[cardPosition(cards, pinnedId, 1)];
   assert.equal(shown.kind === "landing" && shown.landing.entry.id, "land-search");
@@ -122,7 +130,6 @@ test("cards of the same age keep a stable order", () => {
 
 const EXCLUDED: readonly { name: string; parts: Partial<DecisionSources> }[] = [
   { name: "an answered question", parts: { questions: [question("done", { answer: { kind: "skip" } })] } },
-  { name: "an expired permission request", parts: { permissions: [permission("old", { expires_at_ms: NOW })] } },
   { name: "a tool call that is no longer awaiting approval", parts: { approvals: [approval("ran", { state: "complete" })] } },
   { name: "a proposal whose plan was already submitted", parts: { proposals: [proposal("p")], submittedPlanIds: ["plan-p"] } },
   { name: "a proposal the owner approved", parts: { proposals: [proposal("p", { state: "approved", resolved_at_ms: NOW })] } },
@@ -145,7 +152,7 @@ const POSITION_CASES: readonly { name: string; selectedId: string | null; lastPo
 
 for (const { name, selectedId, lastPosition, expected } of POSITION_CASES) {
   test(`the pager ${name}`, () => {
-    const queue = buildDecisionQueue(sources({ questions: ["a", "b", "c"].map((id, index) => question(id, { created_at_ms: index })) }), NOW);
+    const queue = buildDecisionQueue(sources({ questions: ["a", "b", "c"].map((id, index) => question(id, { created_at_ms: index })) }));
     assert.equal(cardPosition(queue, selectedId, lastPosition), expected);
   });
 }
@@ -157,7 +164,7 @@ test("the pager rests at zero on an empty queue", () => {
 test("an answered plan stays where it was while its card is on screen, and nowhere else", () => {
   const declined = proposal("p", { state: "declined", resolved_at_ms: NOW, note: "Two is enough" });
   const proposals = [declined, proposal("other", { state: "approved", resolved_at_ms: NOW })];
-  const queue = buildDecisionQueue(sources({ questions: [question("a", { created_at_ms: 1 }), question("b", { created_at_ms: 2 })], proposals }), NOW);
+  const queue = buildDecisionQueue(sources({ questions: [question("a", { created_at_ms: 1 }), question("b", { created_at_ms: 2 })], proposals }));
   assert.deepEqual(queue.map((decision) => decision.id), ["question:atlas:a", "question:atlas:b"]);
 
   const shown = commandCenterCards(queue, proposals, "plan:p", 1);
@@ -182,7 +189,7 @@ test("a plan proposed again under its ID waits again", () => {
 
 test("a plan still waiting is in the queue once, never added again", () => {
   const proposals = [proposal("p")];
-  const queue = buildDecisionQueue(sources({ proposals }), NOW);
+  const queue = buildDecisionQueue(sources({ proposals }));
   assert.equal(commandCenterCards(queue, proposals, "plan:p", 0), queue);
 });
 
