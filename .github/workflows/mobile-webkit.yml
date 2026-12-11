@@ -36,6 +36,9 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
       - name: Build real mobile gateway
         run: |
+          for source in /etc/apt/sources.list.d/*; do
+            if grep -qF packages.microsoft.com "$source"; then sudo rm -f "$source"; fi
+          done
           cargo build --locked -p goblinsd
           npm --prefix apps/web ci --include=dev
           (cd apps/web && npx --no-install playwright install --with-deps webkit)
