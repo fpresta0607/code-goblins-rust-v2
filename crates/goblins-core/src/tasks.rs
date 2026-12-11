@@ -700,16 +700,26 @@ impl TaskService {
             }
         }
         let implementer = request.implementer.as_ref().unwrap_or(&request.worker);
-        ensure!(
-            !is_same_agent(&request.reviewer, implementer),
-            "the reviewer must run on a different harness or model than the implementer"
-        );
+        let repairer = request.repairer.as_ref().unwrap_or(&request.worker);
+        for (author, role) in [(implementer, "implementer"), (repairer, "repairer")] {
+            ensure!(
+                !is_same_agent(&request.reviewer, author),
+                "the reviewer must run on a different harness or model than the {role}"
+            );
+            ensure!(
+                !request
+                    .adversary
+                    .as_ref()
+                    .is_some_and(|adversary| is_same_agent(adversary, author)),
+                "the adversary must run on a different harness or model than the {role}"
+            );
+        }
         ensure!(
             !request
                 .adversary
                 .as_ref()
-                .is_some_and(|adversary| is_same_agent(adversary, implementer)),
-            "the adversary must run on a different harness or model than the implementer"
+                .is_some_and(|adversary| is_same_agent(adversary, &request.reviewer)),
+            "the adversary must run on a different harness or model than the reviewer"
         );
         for reviewer in [&mut request.reviewer]
             .into_iter()
@@ -2843,7 +2853,9 @@ fn is_same_agent(first: &ChatCreateRequest, second: &ChatCreateRequest) -> bool 
 
 fn stage_template(spec: &CreateTask, kind: TaskStepKind) -> &ChatCreateRequest {
     match kind {
-        TaskStepKind::AdversarialTest => spec.adversary.as_ref().unwrap_or(&spec.reviewer),
+        TaskStepKind::SecurityReview | TaskStepKind::AdversarialTest => {
+            spec.adversary.as_ref().unwrap_or(&spec.reviewer)
+        }
         _ if kind.is_review() => &spec.reviewer,
         TaskStepKind::Implement => spec.implementer.as_ref().unwrap_or(&spec.worker),
         TaskStepKind::Repair => spec.repairer.as_ref().unwrap_or(&spec.worker),
@@ -2913,7 +2925,7 @@ mod tests {
     }
 
     #[test]
-    fn each_stage_runs_on_its_own_template_and_the_adversary_on_the_escalation_one() {
+    fn each_stage_runs_on_its_own_template_and_both_risk_checks_on_the_escalation_one() {
         let mut spec = CreateTask {
             id: "task".into(),
             project_id: "project".into(),
@@ -2943,7 +2955,7 @@ mod tests {
             (TaskStepKind::Repair, "repairer"),
             (TaskStepKind::Review, "reviewer"),
             (TaskStepKind::ProductTest, "reviewer"),
-            (TaskStepKind::SecurityReview, "reviewer"),
+            (TaskStepKind::SecurityReview, "adversary"),
             (TaskStepKind::AdversarialTest, "adversary"),
         ];
         for (kind, id) in cases {
@@ -2952,9 +2964,8 @@ mod tests {
 
         spec.adversary = None;
 
-        assert_eq!(
-            stage_template(&spec, TaskStepKind::AdversarialTest).id,
-            "reviewer"
-        );
+        for kind in [TaskStepKind::SecurityReview, TaskStepKind::AdversarialTest] {
+            assert_eq!(stage_template(&spec, kind).id, "reviewer", "{kind:?}");
+        }
     }
 }

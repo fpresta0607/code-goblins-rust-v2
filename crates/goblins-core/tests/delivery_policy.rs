@@ -1,13 +1,14 @@
 use goblins_core::{
     checking::CheckingTier,
     delivery_policy::{
-        Assessment, DispatchPolicy, TaskClass, available_skills, classify, freeze_skills,
-        validate_skills,
+        Assessment, DispatchPolicy, TaskClass, adversary_exclusions, available_skills, classify,
+        freeze_skills, validate_skills,
     },
     integrations::{HarnessProtocol, HarnessVendor, RouteCandidate},
     tasks::TaskStepKind,
 };
 use serde_json::json;
+use std::collections::BTreeMap;
 
 fn policy() -> DispatchPolicy {
     serde_json::from_value(json!({
@@ -196,6 +197,67 @@ fn the_adversary_is_never_the_implementers_model() {
 
     assert_eq!(deep_work.class.minimum_tier(), CheckingTier::Deep);
     assert_eq!(lead.selected, "deep");
+    assert_eq!(adversary.selected, "alternate");
+}
+#[test]
+fn the_adversary_is_neither_an_author_nor_the_reviewers_model() {
+    let mut p = policy();
+    p.review_lane = "deep".into();
+    p.roles.get_mut("build").unwrap().review.clear();
+    p.validate().unwrap();
+    let both = [
+        candidate("codex", HarnessVendor::Codex, true),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+    let lead = p
+        .choose(
+            &p.lead_order(Assessment::of(TaskClass::Build)),
+            &both,
+            400_000,
+            &[],
+        )
+        .unwrap();
+    let mut routing = BTreeMap::from([("plan".to_owned(), lead.clone())]);
+    for (stage, kind) in [
+        ("implement", TaskStepKind::Implement),
+        ("repair", TaskStepKind::Repair),
+    ] {
+        let choice = p
+            .choose(&p.role_order(&lead, kind), &both, 400_000, &[])
+            .unwrap();
+        routing.insert(stage.into(), choice);
+    }
+    let writers = adversary_exclusions(&routing);
+    let reviewer = p
+        .choose(
+            &p.role_order(&lead, TaskStepKind::Review),
+            &both,
+            400_000,
+            &writers,
+        )
+        .unwrap();
+    routing.insert("review".into(), reviewer.clone());
+    routing.insert("adversarial_test".into(), reviewer.clone());
+
+    let beside_the_reviewer = p
+        .choose(&p.adversary_order(), &both, 400_000, &writers)
+        .unwrap();
+    let adversary = p
+        .choose(
+            &p.adversary_order(),
+            &both,
+            400_000,
+            &adversary_exclusions(&routing),
+        )
+        .unwrap();
+
+    assert_eq!(adversary_exclusions(&routing).len(), 4);
+    assert_eq!(
+        [&routing["implement"].selected, &routing["repair"].selected],
+        ["small", "build"]
+    );
+    assert_eq!(reviewer.selected, "deep");
+    assert_eq!(beside_the_reviewer.selected, "deep");
     assert_eq!(adversary.selected, "alternate");
 }
 #[test]

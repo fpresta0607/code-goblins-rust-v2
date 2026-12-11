@@ -4081,6 +4081,51 @@ async fn an_adversary_on_the_implementers_agent_is_refused_at_creation() {
 }
 
 #[tokio::test]
+async fn a_checker_on_the_repairers_agent_or_an_adversary_on_the_reviewers_is_refused_at_creation()
+{
+    let fixture = Fixture::new().await;
+    let with = |repairer: &str, adversary: Option<&str>| {
+        let mut request = fixture.request();
+        let mut repair = request.worker.clone();
+        repair.id = "repair-template".into();
+        repair.model = Some(repairer.into());
+        request.repairer = Some(repair);
+        request.adversary = adversary.map(|model| {
+            let mut adversary = request.reviewer.clone();
+            adversary.id = "adversary-template".into();
+            adversary.model = Some(model.into());
+            adversary
+        });
+        request
+    };
+    let cases = [
+        (
+            with("fixture-reviewer", None),
+            "the reviewer must run on a different harness or model than the repairer",
+        ),
+        (
+            with("fixture-repairer", Some("fixture-repairer")),
+            "the adversary must run on a different harness or model than the repairer",
+        ),
+        (
+            with("fixture-repairer", Some("fixture-reviewer")),
+            "the adversary must run on a different harness or model than the reviewer",
+        ),
+    ];
+
+    for (request, refusal) in cases {
+        let refused = fixture.tasks.create(request).await.unwrap_err();
+        assert!(refused.to_string().contains(refusal), "{refused:#}");
+    }
+    let created = fixture
+        .tasks
+        .create(with("fixture-repairer", Some("fixture-adversary")))
+        .await;
+
+    assert!(created.is_ok(), "{created:?}");
+}
+
+#[tokio::test]
 async fn a_review_stage_reads_only_the_notes_the_owner_pinned_and_planning_keeps_its_pack() {
     let fixture = Fixture::new().await;
     fs::create_dir_all(fixture.source.join(".goblins/notes")).unwrap();

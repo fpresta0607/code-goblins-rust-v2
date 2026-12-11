@@ -541,6 +541,12 @@ impl DispatchPolicy {
         bail!("no eligible configured lane: {}", notes.join("; "))
     }
 }
+pub fn adversary_exclusions(routing: &BTreeMap<String, DispatchChoice>) -> Vec<DispatchChoice> {
+    ["plan", "implement", "repair", "review"]
+        .into_iter()
+        .filter_map(|stage| routing.get(stage).cloned())
+        .collect()
+}
 fn unique(order: Vec<String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     order
