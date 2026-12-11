@@ -876,6 +876,7 @@ async fn the_setup_status_names_each_dependency_the_ceo_and_the_projects() {
             "xvfb",
             "pasta",
             "herdr_core",
+            "browser",
             "keyring"
         ]
     );
