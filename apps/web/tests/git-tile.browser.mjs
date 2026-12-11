@@ -268,8 +268,12 @@ try {
   await tile.getByText("Pull requests show here", { exact: true }).waitFor();
   await review("git-empty", "Pull requests", () => tile.getByText("Pull requests show here", { exact: true }), () => expectCentredEmpty("Pull requests show here"));
   await chooseSection("Pull requests", "Issues");
-  for (const viewport of [DESKTOP, PHONE]) {
+  for (const [viewport, crewCount] of [
+    [DESKTOP, 1],
+    [PHONE, 0],
+  ]) {
     await page.setViewportSize(viewport);
+    await expect(crew).toHaveCount(crewCount);
     await expectCentredEmpty("Issues show here");
   }
   await page.setViewportSize(DESKTOP);
