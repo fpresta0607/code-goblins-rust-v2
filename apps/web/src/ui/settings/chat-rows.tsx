@@ -46,9 +46,9 @@ export function ChatRows({ preferences, onPreferencesChange, textZoom, onTextZoo
         </div>
       </SettingRow>
       <SettingRow {...sizeRow} onReset={textZoom === 0 ? undefined : () => onTextZoomChange(0)}>
-        <IconButton icon="minus" label="Smaller text" disabled={smaller === null} onClick={smaller === null ? undefined : () => onTextZoomChange(smaller)} />
-        <span className="font-semibold whitespace-nowrap">{textZoomName(textZoom)}</span>
-        <IconButton icon="plus" label="Larger text" disabled={larger === null} onClick={larger === null ? undefined : () => onTextZoomChange(larger)} />
+        <IconButton icon="minus" label="Smaller text" aria-disabled={smaller === null} onClick={smaller === null ? undefined : () => onTextZoomChange(smaller)} />
+        <span className="w-16 text-center font-semibold whitespace-nowrap">{textZoomName(textZoom)}</span>
+        <IconButton icon="plus" label="Larger text" aria-disabled={larger === null} onClick={larger === null ? undefined : () => onTextZoomChange(larger)} />
       </SettingRow>
     </>
   );

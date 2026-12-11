@@ -215,7 +215,7 @@ try {
   await expect(quiet).toHaveAttribute("aria-checked", "false");
   const general = section(settings, "General");
   const sendKey = general.getByRole("radiogroup", { name: "Send key", exact: true });
-  const during = general.getByRole("radiogroup", { name: "During a turn", exact: true });
+  const during = general.getByRole("radiogroup", { name: "Follow-ups", exact: true });
   await expect(sendKey.getByRole("radio", { name: "Enter", exact: true })).toHaveAttribute("aria-checked", "true");
   await expect(during.getByRole("radio", { name: "Queue", exact: true })).toHaveAttribute("aria-checked", "true");
   await expect(general.getByText("Normal", { exact: true })).toBeVisible();
@@ -224,10 +224,10 @@ try {
   await general.getByRole("button", { name: "Larger text", exact: true }).click();
   await expect(general.getByText("Large", { exact: true })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-text-zoom", "1");
-  for (const name of ["Send key", "During a turn", "Text size"]) await expect(general.getByRole("button", { name: `Reset ${name}`, exact: true })).toBeVisible();
+  for (const name of ["Send key", "Follow-ups", "Text size"]) await expect(general.getByRole("button", { name: `Reset ${name}`, exact: true })).toBeVisible();
   assert.deepEqual(await page.evaluate(() => [localStorage.getItem("goblins-send-key"), localStorage.getItem("goblins-follow-up")]), ["ctrl-enter", "now"]);
   await bothThemes(page, "settings-general-desktop");
-  for (const name of ["Send key", "During a turn", "Text size"]) await general.getByRole("button", { name: `Reset ${name}`, exact: true }).click();
+  for (const name of ["Send key", "Follow-ups", "Text size"]) await general.getByRole("button", { name: `Reset ${name}`, exact: true }).click();
   await expect(sendKey.getByRole("radio", { name: "Enter", exact: true })).toHaveAttribute("aria-checked", "true");
   await expect(during.getByRole("radio", { name: "Queue", exact: true })).toHaveAttribute("aria-checked", "true");
   await expect(page.locator("html")).not.toHaveAttribute("data-text-zoom", /./);

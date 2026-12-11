@@ -15,13 +15,22 @@ import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 import { setComposerPreferences, useComposerPreferences } from "./use-composer-preferences";
 
+function followTextZoom(listener: () => void): () => void {
+  const stop = subscribeTextZoom(listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    stop();
+    window.removeEventListener("storage", listener);
+  };
+}
+
 /** Settings on the running engine, with what the shell itself owns put into their sections. */
 export function SettingsTile({ tileId, section }: { tileId: string; section: SettingsSectionId | null }) {
   const { token, theme, setTheme, tiles, shows, showsClient, refresh, whatsNew, setUpCeo } = useShell();
   const [notifications, setNotifications] = useState<NotificationsState>(() => ("Notification" in window ? Notification.permission : "unsupported"));
   const [showsFailure, setShowsFailure] = useState("");
   const sendKeys = useComposerPreferences();
-  const textZoom = useSyncExternalStore(subscribeTextZoom, () => readTextZoom(PREFERENCES));
+  const textZoom = useSyncExternalStore(followTextZoom, () => readTextZoom(PREFERENCES));
   const changeTextZoom = (zoom: TextZoom) => {
     applyTextZoom(zoom, document.documentElement);
     persistTextZoom(zoom, PREFERENCES);

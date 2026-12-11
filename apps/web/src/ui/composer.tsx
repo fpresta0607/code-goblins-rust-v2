@@ -198,7 +198,7 @@ export function Composer({
     onDraftChange(step.draft);
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const sendAction = sendKeyAction(event, sendKeys, onSendNow !== undefined);
     if (event.key === "Escape") {
       const action = escapeAction({ isMenuOpen: menu !== null, canDismiss: onDismiss !== undefined, canStop: onStop !== undefined });
