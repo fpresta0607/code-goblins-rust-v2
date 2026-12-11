@@ -974,10 +974,11 @@ impl Application {
             routing.insert("review".into(), choice);
         }
         let mut adversary = None;
+        let mut adversary_unresolved = None;
         if let Some(policy) = policy.as_ref().filter(|_| auto_reviewer) {
             let order = policy.adversary_order();
             let checked = adversary_exclusions(&routing);
-            let (agent, choice) = self
+            match self
                 .resolve_task_agent(
                     adversary_template.chat(
                         format!("{}-adversary-template", request.id),
@@ -986,10 +987,17 @@ impl Application {
                     Capability::Review,
                     Some((policy, &order, &checked)),
                 )
-                .await?;
-            adversary = Some(agent);
-            if let Some(choice) = choice {
-                routing.insert("adversarial_test".into(), choice);
+                .await
+            {
+                Ok((agent, choice)) => {
+                    adversary = Some(agent);
+                    if let Some(choice) = choice {
+                        for stage in ["security_review", "adversarial_test"] {
+                            routing.insert(stage.into(), choice.clone());
+                        }
+                    }
+                }
+                Err(error) => adversary_unresolved = Some(format!("{error:#}")),
             }
         }
         let gate = RunGate {
@@ -1017,6 +1025,7 @@ impl Application {
                 implementer,
                 repairer,
                 adversary,
+                adversary_unresolved,
                 skills,
                 routing,
                 gate,

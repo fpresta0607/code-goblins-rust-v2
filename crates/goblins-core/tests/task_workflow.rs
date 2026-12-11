@@ -289,6 +289,7 @@ impl Fixture {
             implementer: None,
             repairer: None,
             adversary: None,
+            adversary_unresolved: None,
             skills: Vec::new(),
             routing: Default::default(),
             gate: RunGate {
@@ -4123,6 +4124,46 @@ async fn a_checker_on_the_repairers_agent_or_an_adversary_on_the_reviewers_is_re
         .await;
 
     assert!(created.is_ok(), "{created:?}");
+}
+
+#[tokio::test]
+async fn a_policy_that_finds_no_adversary_refuses_only_a_critical_task() {
+    let fixture = Fixture::new().await;
+    commit_files(
+        &fixture.source,
+        &[
+            (".goblins/rules.json", r#"{"risk_paths":["src/money"]}"#),
+            ("src/money/a.rs", "pub fn a() {}\n"),
+        ],
+    );
+    let reason = "no eligible configured lane: deep is already chosen to repair";
+    let with = |id: &str, touches: &[&str]| {
+        let mut request = fixture.request();
+        request.id = id.into();
+        request.adversary_unresolved = Some(reason.into());
+        request.tiering.touches = touches.iter().map(|touch| (*touch).into()).collect();
+        request
+    };
+
+    let critical = fixture
+        .tasks
+        .create(with("critical", &["src/money/a.rs"]))
+        .await
+        .unwrap_err()
+        .to_string();
+    let standard = fixture
+        .tasks
+        .create(with("standard", &[]))
+        .await
+        .unwrap()
+        .checking
+        .unwrap();
+
+    assert!(
+        critical.contains("a critical task needs an adversary") && critical.contains(reason),
+        "{critical}"
+    );
+    assert_eq!(standard.tier, CheckingTier::Standard, "{standard:?}");
 }
 
 #[tokio::test]
