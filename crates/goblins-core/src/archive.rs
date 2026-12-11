@@ -463,6 +463,25 @@ fn month_file(root: &Path, month: &str) -> Result<PathBuf> {
     Ok(folder.join(format!("{month}.sqlite3")))
 }
 
+pub(crate) enum MonthState {
+    Foreign,
+    Newer(i64),
+    Readable(&'static [&'static str]),
+}
+
+pub(crate) fn month_state(connection: &Connection) -> rusqlite::Result<MonthState> {
+    let application_id: i64 =
+        connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    if application_id != 0 && application_id != ARCHIVE_APPLICATION_ID {
+        return Ok(MonthState::Foreign);
+    }
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok(usize::try_from(version)
+        .ok()
+        .and_then(|applied| MONTH_SCHEMA.migrations.get(applied..))
+        .map_or(MonthState::Newer(version), MonthState::Readable))
+}
+
 fn open_month(root: &Path, month: &str) -> Result<Connection> {
     let path = month_file(root, month)?;
     if std::fs::symlink_metadata(&path).is_ok_and(|found| found.file_type().is_symlink()) {
@@ -483,22 +502,19 @@ fn open_month(root: &Path, month: &str) -> Result<Connection> {
             .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     let connection = Connection::open(&path)?;
-    let application_id: i64 =
-        connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
-    if application_id != 0 && application_id != ARCHIVE_APPLICATION_ID {
-        return Err(ArchiveError::Invalid(
-            "the archive month is not a Goblins archive".into(),
-        ));
-    }
-    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let pending = usize::try_from(version)
-        .ok()
-        .and_then(|applied| MONTH_SCHEMA.migrations.get(applied..))
-        .ok_or_else(|| {
-            ArchiveError::Invalid(format!(
+    let pending = match month_state(&connection)? {
+        MonthState::Foreign => {
+            return Err(ArchiveError::Invalid(
+                "the archive month is not a Goblins archive".into(),
+            ));
+        }
+        MonthState::Newer(_) => {
+            return Err(ArchiveError::Invalid(format!(
                 "the archive month {month} was written by a newer build"
-            ))
-        })?;
+            )));
+        }
+        MonthState::Readable(pending) => pending,
+    };
     if !pending.is_empty() {
         let tx = connection.unchecked_transaction()?;
         for migration in pending {

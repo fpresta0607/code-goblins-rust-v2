@@ -3,7 +3,7 @@ mod restore;
 pub use restore::{Restored, clone, finish_interrupted_restore, restore};
 
 use crate::{
-    archive::{FOLDER as ARCHIVE, is_month},
+    archive::{FOLDER as ARCHIVE, MONTH_SCHEMA, MonthState, is_month, month_state},
     controller::{LOCK_FILE, ensure_private_dir, write_private},
     state::{self, APPLICATION_ID},
 };
@@ -173,6 +173,25 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
         recorded == manifest.schema,
         "the backup's manifest does not describe its database"
     );
+    for entry in manifest
+        .files
+        .iter()
+        .filter(|entry| is_archived_month(&entry.path))
+    {
+        let month = Connection::open_with_flags(
+            directory.join(&entry.path),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        match month_state(&month)? {
+            MonthState::Foreign => bail!("the backup's {} is not a Goblins archive", entry.path),
+            MonthState::Newer(version) => bail!(
+                "this backup was written by a newer Goblins: its {} is at version {version}, and this build knows versions up to {}; {NEWER_STEP}",
+                entry.path,
+                MONTH_SCHEMA.migrations.len()
+            ),
+            MonthState::Readable(_) => {}
+        }
+    }
     Ok(manifest)
 }
 
