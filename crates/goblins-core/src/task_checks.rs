@@ -96,6 +96,8 @@ pub struct Evidence {
 pub struct AttachmentDigest {
     pub name: String,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_picture: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -819,9 +821,19 @@ fn review_check(
                     attachments: review
                         .attachments
                         .into_iter()
-                        .map(|attachment| AttachmentDigest {
-                            sha256: hex::encode(Sha256::digest(attachment.text.as_bytes())),
-                            name: attachment.name,
+                        .map(|attachment| match attachment.picture {
+                            Some(picture) => AttachmentDigest {
+                                name: attachment.name,
+                                sha256: picture,
+                                is_picture: true,
+                            },
+                            None => AttachmentDigest {
+                                name: attachment.name,
+                                sha256: hex::encode(Sha256::digest(
+                                    attachment.text.unwrap_or_default().as_bytes(),
+                                )),
+                                is_picture: false,
+                            },
                         })
                         .collect(),
                 },

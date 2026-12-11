@@ -1,14 +1,15 @@
 //! Checking tiers: how much verification a change earns. The tier is derived
 //! from the task class, the changed paths and size, and can only be raised.
 
-use crate::{delivery_policy::TaskClass, tasks::TaskStepKind};
+use crate::{
+    delivery_policy::{TaskClass, tier_policy},
+    tasks::TaskStepKind,
+};
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell, ops::RangeInclusive};
 
-pub const MECHANICAL_MAX_LINES: u32 = 50;
 pub const MAX_ACCEPTANCE_CHECKS: usize = 32;
 const GLOBSTAR: &[u8] = b"**";
-pub const LARGE_DIFF_LINES: u32 = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +68,7 @@ pub struct TierRequest {
     pub touches: Vec<String>,
     pub floor: Option<CheckingTier>,
     pub risk_paths: Vec<String>,
+    pub parent: Option<String>,
 }
 
 impl TierRequest {
@@ -389,9 +391,11 @@ fn decide_by_change(input: &TierInput) -> TierDecision {
     }
 
     let mut reasons = Vec::new();
-    if input.changed_lines > LARGE_DIFF_LINES {
+    if let Some(limit) = tier_policy(CheckingTier::Standard).max_changed_lines
+        && input.changed_lines > limit
+    {
         reasons.push(format!(
-            "large diff: {} lines exceeds {LARGE_DIFF_LINES}",
+            "large diff: {} lines exceeds the standard tier's limit of {limit}",
             input.changed_lines
         ));
     }
@@ -418,7 +422,9 @@ fn decide_by_change(input: &TierInput) -> TierDecision {
         };
     }
 
-    let is_small = input.changed_lines <= MECHANICAL_MAX_LINES;
+    let mechanical_limit = tier_policy(CheckingTier::Mechanical).max_changed_lines;
+    let is_small = mechanical_limit.is_some_and(|limit| input.changed_lines <= limit);
+    let limit = mechanical_limit.unwrap_or_default();
     let is_docs_or_config = !paths.is_empty()
         && paths
             .iter()
@@ -426,22 +432,25 @@ fn decide_by_change(input: &TierInput) -> TierDecision {
     if is_small && is_docs_or_config {
         return TierDecision {
             tier: CheckingTier::Mechanical,
-            reasons: vec![format!(
-                "docs or config change of {MECHANICAL_MAX_LINES} lines or fewer"
-            )],
+            reasons: vec![format!("docs or config change of {limit} lines or fewer")],
         };
     }
     if is_small && input.class == TaskClass::Mechanical {
         return TierDecision {
             tier: CheckingTier::Mechanical,
-            reasons: vec![format!(
-                "exact transformation of {MECHANICAL_MAX_LINES} lines or fewer"
-            )],
+            reasons: vec![format!("exact transformation of {limit} lines or fewer")],
         };
+    }
+    let mut reasons = vec!["ordinary change with no risk path".into()];
+    if input.changed_lines > limit && (is_docs_or_config || input.class == TaskClass::Mechanical) {
+        reasons.push(format!(
+            "{} lines exceeds the mechanical tier's limit of {limit}",
+            input.changed_lines
+        ));
     }
     TierDecision {
         tier: CheckingTier::Standard,
-        reasons: vec!["ordinary change with no risk path".into()],
+        reasons,
     }
 }
 
@@ -546,19 +555,18 @@ pub fn next_tier_stage(tier: CheckingTier, passed: &[TaskStepKind]) -> Option<Ta
 }
 
 pub fn acceptance_checks_wanted(tier: CheckingTier) -> Option<RangeInclusive<usize>> {
-    match tier {
-        CheckingTier::Mechanical => None,
-        CheckingTier::Standard => Some(3..=5),
-        CheckingTier::Deep | CheckingTier::Critical => Some(3..=MAX_ACCEPTANCE_CHECKS),
-    }
+    tier_policy(tier)
+        .acceptance_checks
+        .as_ref()
+        .map(|count| count.min..=count.max)
+}
+
+pub fn contract_template(tier: CheckingTier) -> Option<&'static str> {
+    tier_policy(tier).contract.as_deref()
 }
 
 pub fn repair_budget(tier: CheckingTier) -> u32 {
-    match tier {
-        CheckingTier::Mechanical => 1,
-        CheckingTier::Standard => 2,
-        CheckingTier::Deep | CheckingTier::Critical => 3,
-    }
+    tier_policy(tier).repairs
 }
 
 pub fn requires_owner(tier: CheckingTier) -> bool {
@@ -571,6 +579,10 @@ mod tests {
 
     fn paths(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).into()).collect()
+    }
+
+    fn limit(tier: CheckingTier) -> u32 {
+        tier_policy(tier).max_changed_lines.unwrap()
     }
 
     fn decide_for(
@@ -730,7 +742,7 @@ mod tests {
         let ordinary = ["src/lib.rs"];
         let cases = [
             (
-                LARGE_DIFF_LINES + 1,
+                limit(CheckingTier::Standard) + 1,
                 false,
                 false,
                 TaskClass::Build,
@@ -762,7 +774,7 @@ mod tests {
         let decision = decide_for(
             TaskClass::Build,
             &["src/lib.rs"],
-            LARGE_DIFF_LINES,
+            limit(CheckingTier::Standard),
             false,
             false,
             &[],
@@ -797,10 +809,11 @@ mod tests {
 
     #[test]
     fn small_docs_and_config_changes_are_mechanical() {
+        let mechanical = limit(CheckingTier::Mechanical);
         let cases = [
             (
                 vec!["README.md"],
-                50,
+                mechanical,
                 TaskClass::Build,
                 CheckingTier::Mechanical,
             ),
@@ -818,7 +831,7 @@ mod tests {
             ),
             (
                 vec!["README.md"],
-                51,
+                mechanical + 1,
                 TaskClass::Build,
                 CheckingTier::Standard,
             ),
@@ -836,13 +849,13 @@ mod tests {
             ),
             (
                 vec!["src/lib.rs"],
-                50,
+                mechanical,
                 TaskClass::Mechanical,
                 CheckingTier::Mechanical,
             ),
             (
                 vec!["src/lib.rs"],
-                51,
+                mechanical + 1,
                 TaskClass::Mechanical,
                 CheckingTier::Standard,
             ),
@@ -852,6 +865,29 @@ mod tests {
             let decision = decide_for(class, &changed, lines, false, false, &[]);
             assert_eq!(decision.tier, expected, "{changed:?} {lines} {class:?}");
         }
+    }
+
+    #[test]
+    fn a_change_over_the_mechanical_limit_is_standard_and_says_which_limit_it_passed() {
+        let over = limit(CheckingTier::Mechanical) + 1;
+        for (class, changed) in [
+            (TaskClass::Mechanical, "src/lib.rs"),
+            (TaskClass::Build, "README.md"),
+        ] {
+            let decision = decide_for(class, &[changed], over, false, false, &[]);
+
+            assert_eq!(decision.tier, CheckingTier::Standard, "{changed}");
+            assert!(
+                decision.reasons.contains(&format!(
+                    "{over} lines exceeds the mechanical tier's limit of {}",
+                    limit(CheckingTier::Mechanical)
+                )),
+                "{:?}",
+                decision.reasons
+            );
+        }
+        let ordinary = decide_for(TaskClass::Build, &["src/lib.rs"], over, false, false, &[]);
+        assert_eq!(ordinary.reasons, ["ordinary change with no risk path"]);
     }
 
     #[test]
@@ -866,7 +902,7 @@ mod tests {
             ),
             (
                 vec!["src/lib.rs"],
-                LARGE_DIFF_LINES + 1,
+                limit(CheckingTier::Standard) + 1,
                 false,
                 false,
                 CheckingTier::Deep,
@@ -1114,7 +1150,27 @@ mod tests {
             assert_eq!(stages(tier), expected_stages, "{tier:?}");
             assert_eq!(repair_budget(tier), budget, "{tier:?}");
             assert_eq!(requires_owner(tier), owner, "{tier:?}");
+            assert_eq!(
+                contract_template(tier).is_some(),
+                expected_stages.contains(&AcceptanceFirst),
+                "{tier:?}"
+            );
         }
+        assert_eq!(
+            [CheckingTier::Mechanical, CheckingTier::Standard].map(limit),
+            [50, 400]
+        );
+        assert_eq!(tier_policy(CheckingTier::Deep).max_changed_lines, None);
+        assert_eq!(tier_policy(CheckingTier::Critical).max_changed_lines, None);
+        assert_eq!(
+            acceptance_checks_wanted(CheckingTier::Standard),
+            Some(3..=5)
+        );
+        assert!(
+            contract_template(CheckingTier::Critical)
+                .unwrap()
+                .contains("risk path")
+        );
     }
 
     #[test]

@@ -3,9 +3,9 @@
 use goblins_core::retention::DAY_MS;
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
-    checking::CheckingTier,
+    checking::{CheckingTier, contract_template},
     controller::write_json,
-    delivery_policy::TaskClass,
+    delivery_policy::{TaskClass, tier_policy},
     gates::{GateService, RunGate},
     harness::{
         ChatCreateRequest, ChatService, HarnessKind, choose_goblin_name, goblin_names, run_wrapper,
@@ -4358,4 +4358,381 @@ async fn cancelling_a_task_closes_the_cards_its_conversations_asked_for() {
 
     let key = agent_tool(&fixture, &scope, "goblins_ask_for_key", key).await;
     assert_eq!(key.unwrap()["state"], "declined");
+}
+
+const MECHANICAL_ASK: &str = "Correct the typos in the README.";
+
+#[tokio::test]
+async fn a_repair_that_runs_out_of_its_tiers_budget_stops_with_a_plain_reason() {
+    let ordinary = "Implement the requested fixture change and test it.";
+    let cases = [
+        (
+            MECHANICAL_ASK,
+            Vec::new(),
+            Vec::new(),
+            CheckingTier::Mechanical,
+        ),
+        (ordinary, Vec::new(), Vec::new(), CheckingTier::Standard),
+        (
+            ordinary,
+            vec![TaskClass::Architecture],
+            Vec::new(),
+            CheckingTier::Deep,
+        ),
+        (
+            ordinary,
+            Vec::new(),
+            vec!["src/auth".to_owned()],
+            CheckingTier::Critical,
+        ),
+    ];
+    for (instruction, classes, touches, tier) in cases {
+        let budget = tier_policy(tier).repairs;
+        let fixture = Fixture::new().await;
+        let mut request = fixture.request();
+        request.instruction = instruction.into();
+        request.tiering.classes = classes;
+        request.tiering.touches = touches;
+        let created = fixture.tasks.create(request).await.unwrap();
+        fixture
+            .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+            .await;
+        fixture
+            .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+            .await;
+        for _ in 0..budget {
+            fixture.finish_gate(1).await;
+            fixture
+                .finish_chat(TaskStepKind::Repair, Some("Applied one bounded repair."))
+                .await;
+        }
+
+        fixture.finish_gate(1).await;
+
+        let task = fixture.active().await;
+        assert_eq!(created.checking.unwrap().tier, tier);
+        assert_eq!(task.state, TaskState::NeedsAttention, "{tier:?}");
+        assert_eq!(task.repairs_used, budget, "{tier:?}");
+        assert_eq!(
+            task.last_error.as_deref(),
+            Some(
+                format!(
+                    "The task stopped: its {} checking allows {budget} automatic repair{} and all of them are used, yet the last check still failed. Inspect the gate or review before making another code change.",
+                    tier.name(),
+                    if budget == 1 { "" } else { "s" }
+                )
+                .as_str()
+            )
+        );
+        let launches = fixture.calls("terminal.run");
+        fixture.tick().await;
+        assert_eq!(fixture.calls("terminal.run"), launches, "{tier:?}");
+    }
+}
+
+const REFUSED_AGAIN: &str = r#"{"verdict":"changes_requested","summary":"It still breaks.","findings":["Empty input still crashes the fixture."]}"#;
+
+#[tokio::test]
+async fn a_review_that_refuses_the_same_candidate_twice_stops_the_task_before_its_budget_is_spent()
+{
+    for is_repair_a_change in [false, true] {
+        let fixture = Fixture::new().await;
+        fixture.through_implementation().await;
+        fixture.finish_gate(0).await;
+        fixture
+            .finish_chat(TaskStepKind::Review, Some(BROKEN))
+            .await;
+        let repairing = fixture.wait_running(TaskStepKind::Repair).await;
+        if is_repair_a_change {
+            fs::write(
+                repairing.worktree.unwrap().path.join("README.md"),
+                "repaired\n",
+            )
+            .unwrap();
+        }
+        fixture
+            .finish_chat(TaskStepKind::Repair, Some("Repaired the empty input."))
+            .await;
+        fixture.finish_gate(0).await;
+
+        fixture
+            .finish_chat(TaskStepKind::Review, Some(REFUSED_AGAIN))
+            .await;
+
+        let task = fixture.active().await;
+        assert!(
+            tier_policy(task.checking.as_ref().unwrap().tier).repairs > 1,
+            "the budget alone would allow another repair"
+        );
+        if is_repair_a_change {
+            assert_eq!(task.state, TaskState::Repairing, "{:?}", task.last_error);
+            assert_eq!(task.repairs_used, 2);
+        } else {
+            assert_eq!(task.state, TaskState::NeedsAttention);
+            assert_eq!(task.repairs_used, 1);
+            let reason = task.last_error.unwrap();
+            assert!(
+                reason.starts_with(
+                    "The task stopped: the independent review refused the same candidate"
+                ) && reason.contains("a second time, so the last repair changed nothing"),
+                "{reason}"
+            );
+            assert_eq!(task.steps.last().unwrap().kind, TaskStepKind::Review);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_child_task_inherits_its_parents_tier_and_never_goes_below_it() {
+    let fixture = Fixture::new().await;
+    let mut parent = fixture.request();
+    parent.id = "parent".into();
+    parent.tiering.touches = vec!["src/auth".into()];
+    let parent = fixture.tasks.create(parent).await.unwrap();
+    let mut child = fixture.request();
+    child.id = "child".into();
+    child.instruction = MECHANICAL_ASK.into();
+    child.tiering.parent = Some("parent".into());
+    let mut orphan = fixture.request();
+    orphan.id = "orphan".into();
+    orphan.tiering.parent = Some("missing".into());
+    let mut alone = fixture.request();
+    alone.id = "alone".into();
+    alone.instruction = MECHANICAL_ASK.into();
+
+    let child = fixture.tasks.create(child).await.unwrap();
+    let orphan = fixture.tasks.create(orphan).await.unwrap_err();
+    let alone = fixture.tasks.create(alone).await.unwrap();
+
+    assert_eq!(parent.checking.unwrap().tier, CheckingTier::Critical);
+    assert_eq!(alone.checking.unwrap().tier, CheckingTier::Mechanical);
+    let checking = child.checking.unwrap();
+    assert_eq!(checking.tier, CheckingTier::Critical);
+    assert!(
+        checking
+            .reasons
+            .contains(&"inherits the critical tier of its parent task parent".to_owned()),
+        "{:?}",
+        checking.reasons
+    );
+    assert!(
+        orphan
+            .to_string()
+            .contains("the parent task missing is not known"),
+        "{orphan}"
+    );
+}
+
+#[tokio::test]
+async fn a_change_over_the_mechanical_size_limit_raises_its_task_at_the_gate() {
+    let limit = tier_policy(CheckingTier::Mechanical)
+        .max_changed_lines
+        .unwrap();
+    let fixture = Fixture::new().await;
+    let mut request = fixture.request();
+    request.instruction = MECHANICAL_ASK.into();
+    let created = fixture.tasks.create(request).await.unwrap();
+
+    fixture
+        .gate_after_implementing(|worktree| {
+            fs::write(
+                worktree.join("README.md"),
+                "corrected line\n".repeat(limit as usize + 1),
+            )
+            .unwrap();
+        })
+        .await;
+
+    let checking = fixture.active().await.checking.unwrap();
+    assert_eq!(created.checking.unwrap().tier, CheckingTier::Mechanical);
+    assert_eq!(checking.tier, CheckingTier::Standard);
+    let raise = checking.raises.last().unwrap();
+    assert_eq!(
+        (raise.from, raise.to),
+        (CheckingTier::Mechanical, CheckingTier::Standard)
+    );
+    assert!(
+        raise.reasons.iter().any(|reason| reason.ends_with(&format!(
+            "lines exceeds the mechanical tier's limit of {limit}"
+        ))),
+        "{:?}",
+        raise.reasons
+    );
+}
+
+#[tokio::test]
+async fn each_tier_plans_with_its_own_contract_from_the_policy() {
+    let cases = [
+        (MECHANICAL_ASK, None, CheckingTier::Mechanical),
+        (
+            "Implement the requested fixture change and test it.",
+            None,
+            CheckingTier::Standard,
+        ),
+        (
+            "Implement the requested fixture change and test it.",
+            Some(CheckingTier::Deep),
+            CheckingTier::Deep,
+        ),
+        (
+            "Implement the requested fixture change and test it.",
+            Some(CheckingTier::Critical),
+            CheckingTier::Critical,
+        ),
+    ];
+    for (instruction, floor, tier) in cases {
+        let fixture = Fixture::new().await;
+        let mut request = fixture.request();
+        request.instruction = instruction.into();
+        request.tiering.floor = floor;
+        fixture.tasks.create(request).await.unwrap();
+
+        fixture.wait_running(TaskStepKind::Plan).await;
+
+        let prompt = fixture.last_action()["turn"]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let own = contract_template(tier);
+        match own {
+            Some(contract) => assert!(
+                prompt.contains(contract) && prompt.contains("Acceptance checks:"),
+                "{tier:?}: {prompt}"
+            ),
+            None => assert!(!prompt.contains("Acceptance checks:"), "{tier:?}: {prompt}"),
+        }
+        for other in CheckingTier::ALL.into_iter().filter_map(contract_template) {
+            if !own.is_some_and(|own| own.contains(other)) {
+                assert!(
+                    !prompt.contains(other),
+                    "{tier:?} carries another tier's contract"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_product_tester_gets_only_the_built_product_and_its_screen_never_the_source() {
+    let fixture = Fixture::new().await;
+    commit_files(
+        &fixture.source,
+        &[(".goblins/rules.json", r#"{"product": ["dist"]}"#)],
+    );
+    fixture.reviewed_at(CheckingTier::Deep).await;
+    let testing = fixture.wait_running(TaskStepKind::ProductTest).await;
+    let action = fixture.last_action();
+    let scope = |step: usize| BridgeScope {
+        chat_id: testing.steps[step].chat_id.clone().unwrap(),
+        project_id: testing.worktree_project_id.clone(),
+        server_ids: BTreeSet::new(),
+        browser_ids: BTreeSet::new(),
+        read_only: true,
+    };
+    let (reviewer, tester) = (scope(3), scope(4));
+
+    let tester_reads = agent_tool(
+        &fixture,
+        &tester,
+        "goblins_file_read",
+        json!({"path": "README.md"}),
+    )
+    .await;
+    let tester_lists = agent_tool(&fixture, &tester, "goblins_changes", json!({})).await;
+    let reviewer_reads = agent_tool(
+        &fixture,
+        &reviewer,
+        "goblins_file_read",
+        json!({"path": "README.md"}),
+    )
+    .await;
+    let tools = agent_tool(&fixture, &tester, "goblins_tools", json!({}))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (testing.steps[3].kind, testing.steps[4].kind),
+        (TaskStepKind::Review, TaskStepKind::ProductTest)
+    );
+    assert_eq!(
+        action["request"]["options"]["sandbox"],
+        json!({"mode": "project_readonly", "network": "shared", "product": ["dist"]})
+    );
+    assert!(
+        action["turn"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("This sandbox holds only these folders of the worktree, read-only: dist.")
+    );
+    for refused in [tester_reads, tester_lists] {
+        let refusal = refused.unwrap_err().to_string();
+        assert!(
+            refusal.contains("a product tester uses the product and never the project's source"),
+            "{refusal}"
+        );
+    }
+    assert!(reviewer_reads.is_ok(), "{reviewer_reads:?}");
+    assert_eq!(tools["product_only"], true);
+}
+
+fn took_picture(fixture: &Fixture, task: &TaskRecord, sha256: &str) {
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO computer_actions_v1(project_id,operation_id,chat_id,digest,action,state,picture,error,created_at_ms,updated_at_ms)
+             VALUES(?1,'screenshot-1',?2,'digest','{}','complete',?3,NULL,0,0)",
+            params![
+                task.worktree_project_id,
+                task.steps.last().unwrap().chat_id.as_deref().unwrap(),
+                json!({"sha256": sha256, "media_type": "image/png", "width": 8, "height": 8})
+                    .to_string()
+            ],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_product_test_rests_on_a_picture_it_took_and_never_on_one_it_did_not() {
+    let taken = hex::encode(Sha256::digest(b"the screen after the change"));
+    let other = hex::encode(Sha256::digest(b"a picture from elsewhere"));
+    for (attached, is_accepted) in [(&taken, true), (&other, false)] {
+        let fixture = Fixture::new().await;
+        fixture.reviewed_at(CheckingTier::Deep).await;
+        let testing = fixture.wait_running(TaskStepKind::ProductTest).await;
+        took_picture(&fixture, &testing, &taken);
+        let verdict = json!({
+            "verdict": "approved",
+            "summary": "The screen shows the change.",
+            "findings": [],
+            "attachments": [{"name": "the screen", "picture": attached}]
+        })
+        .to_string();
+
+        fixture
+            .finish_chat(TaskStepKind::ProductTest, Some(&verdict))
+            .await;
+
+        let task = fixture.active().await;
+        if is_accepted {
+            assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+            let product = named_check(
+                &stage_checks(&fixture.checks().await, "product_test", 0),
+                "review:product-test",
+            );
+            assert_eq!(
+                product["evidence"]["attachments"],
+                json!([{"name": "the screen", "sha256": taken, "is_picture": true}])
+            );
+        } else {
+            assert_eq!(task.state, TaskState::NeedsAttention);
+            assert!(
+                task.last_error
+                    .as_deref()
+                    .unwrap()
+                    .contains("attached a picture it did not take of its quest's screen"),
+                "{:?}",
+                task.last_error
+            );
+        }
+    }
 }

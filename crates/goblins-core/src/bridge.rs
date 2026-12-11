@@ -42,6 +42,8 @@ use std::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+const PRODUCT_TESTER_TOOLS: [&str; 2] = ["goblins_tools", "goblins_computer"];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BridgeScope {
@@ -183,6 +185,21 @@ impl BridgeService {
             "computer use already attached"
         );
         Ok(())
+    }
+
+    async fn is_product_tester(&self, scope: &BridgeScope) -> Result<bool> {
+        if !scope.read_only {
+            return Ok(false);
+        }
+        let tasks = self
+            .tasks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("task service handle is unusable"))?
+            .upgrade();
+        match tasks {
+            Some(tasks) => tasks.is_product_tester(&scope.chat_id).await,
+            None => Ok(false),
+        }
     }
 
     async fn computer_allowed(&self, scope: &BridgeScope) -> Result<bool> {
@@ -507,6 +524,12 @@ impl BridgeService {
     }
 
     pub async fn call(&self, scope: &BridgeScope, call: AgentToolCall) -> Result<Value> {
+        ensure!(
+            PRODUCT_TESTER_TOOLS.contains(&call.name.as_str())
+                || !self.is_product_tester(scope).await?,
+            "a product tester uses the product and never the project's source, so {} is not available to it",
+            call.name
+        );
         // Unknown fields, especially `approved`, never become policy authority.
         let args = Value::Object(call.arguments);
         match call.name.as_str() {
@@ -1093,7 +1116,10 @@ impl BridgeService {
             }
             "goblins_tools" => {
                 empty(args)?;
-                Ok(json!({"computer": self.computer_allowed(scope).await?}))
+                Ok(json!({
+                    "computer": self.computer_allowed(scope).await?,
+                    "product_only": self.is_product_tester(scope).await?,
+                }))
             }
             "goblins_computer" => {
                 let computer = self
@@ -1517,14 +1543,21 @@ impl ServerHandler for LocalBridge {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, McpError> {
-        let computer = self
+        let allowed = self
             .request(CallToolRequestParams::new("goblins_tools"))
             .await
-            .is_ok_and(|allowed| allowed["computer"] == true);
+            .ok();
+        let computer = allowed
+            .as_ref()
+            .is_some_and(|allowed| allowed["computer"] == true);
+        let product_only = allowed
+            .as_ref()
+            .is_some_and(|allowed| allowed["product_only"] == true);
         Ok(ListToolsResult::with_all_items(
             tools()
                 .into_iter()
                 .filter(|tool| computer || tool.name != "goblins_computer")
+                .filter(|tool| !product_only || PRODUCT_TESTER_TOOLS.contains(&tool.name.as_ref()))
                 .collect(),
         ))
     }

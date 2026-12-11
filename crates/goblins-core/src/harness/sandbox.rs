@@ -14,6 +14,7 @@ use std::{
 
 const START_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_SAID: usize = 400;
+pub(crate) const MAX_PRODUCT_FOLDERS: usize = 16;
 const INSTALL_STEP: &str =
     "Install Bubblewrap (on Ubuntu: sudo apt install bubblewrap), then restart Goblins";
 const NAMESPACES_STEP: &str =
@@ -671,6 +672,23 @@ fn home_arguments(args: &mut Vec<String>, home: &Path) {
 }
 
 pub(super) fn validate(policy: &SandboxPolicy, cwd: &Path) -> Result<()> {
+    if let Some(folders) = &policy.product {
+        let is_plain_folder = |folder: &String| {
+            let path = Path::new(folder);
+            path.components().count() > 0
+                && path.components().all(|component| {
+                    matches!(component, std::path::Component::Normal(name) if name != ".git")
+                })
+        };
+        if policy.mode != SandboxMode::ProjectReadonly
+            || folders.len() > MAX_PRODUCT_FOLDERS
+            || !folders.iter().all(is_plain_folder)
+        {
+            return Err(HarnessError::Invalid(format!(
+                "a product-only sandbox is read-only and names at most {MAX_PRODUCT_FOLDERS} plain folders inside its worktree"
+            )));
+        }
+    }
     if policy.mode == SandboxMode::FullAccess {
         return Ok(());
     }
@@ -745,7 +763,12 @@ pub(super) async fn contain(
     }
     let program = sandbox.program()?;
     let state = state.canonicalize()?;
-    let mut readable = project_records(projects, &state, cwd).await?;
+    let mut readable = if options.sandbox.product.is_some() {
+        admit_project(&state, cwd)?;
+        Vec::new()
+    } else {
+        project_records(projects, &state, cwd).await?
+    };
     let mut home = None;
     let mut launching = None;
     let agents = state.join("agents");
@@ -871,13 +894,7 @@ pub(super) fn prepare(
         }
     };
     home_arguments(&mut args, &home);
-    bind(
-        &mut args,
-        &d.cwd,
-        &d.cwd,
-        policy.mode == SandboxMode::ProjectWrite,
-    );
-    git_arguments(&mut args, &d.cwd)?;
+    project_arguments(&mut args, &d.cwd, policy)?;
     tool_arguments(&mut args, tools, &[]);
     for file in &d.attachments {
         bind(&mut args, &file.source, &d.attached_path(file), false);
@@ -915,6 +932,31 @@ pub(super) fn prepare(
         program,
         d.interactive,
     ))
+}
+
+fn project_arguments(args: &mut Vec<String>, cwd: &Path, policy: &SandboxPolicy) -> Result<()> {
+    let Some(folders) = &policy.product else {
+        bind(args, cwd, cwd, policy.mode == SandboxMode::ProjectWrite);
+        return git_arguments(args, cwd);
+    };
+    args.extend(["--dir".into(), cwd.to_string_lossy().into_owned()]);
+    let root = cwd.canonicalize()?;
+    for folder in folders {
+        let path = cwd.join(folder);
+        match path.canonicalize() {
+            Ok(real) if real == root.join(folder) && real.is_dir() => {
+                bind(args, &real, &path, false)
+            }
+            Ok(_) => {
+                return Err(HarnessError::Invalid(format!(
+                    "the product folder {folder} is a link or not a folder, and a product tester sees only real folders of the built product"
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> {
@@ -1439,6 +1481,140 @@ mod tests {
             .unwrap();
 
             assert_eq!(ran.status.success(), reaches, "{sockets:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn reads_in_worktree(worktree: &Path, policy: &SandboxPolicy, file: &str) -> bool {
+        let mut arguments = base_arguments(SandboxNetwork::Shared, true);
+        project_arguments(&mut arguments, worktree, policy).unwrap();
+        arguments.extend([
+            "--chdir".into(),
+            worktree.to_string_lossy().into_owned(),
+            "--".into(),
+            "/usr/bin/python3".into(),
+            "-c".into(),
+            "import sys\nopen(sys.argv[1]).read()".into(),
+            file.into(),
+        ]);
+        tokio::time::timeout(
+            SANDBOX_HANG_LIMIT,
+            crate::agents::async_agent_process("bwrap")
+                .args(arguments)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .status
+        .success()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn test_a_product_tester_reads_the_built_product_and_never_a_source_file() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().join("worktree");
+        for (file, text) in [
+            ("src/lib.rs", "fn main() {}\n"),
+            ("README.md", "notes\n"),
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("dist/app.txt", "built\n"),
+        ] {
+            std::fs::create_dir_all(worktree.join(file).parent().unwrap()).unwrap();
+            std::fs::write(worktree.join(file), text).unwrap();
+        }
+        let tester = SandboxPolicy {
+            mode: SandboxMode::ProjectReadonly,
+            product: Some(vec!["dist".into(), "not-built-yet".into()]),
+            ..Default::default()
+        };
+        let reviewer = SandboxPolicy {
+            mode: SandboxMode::ProjectReadonly,
+            ..Default::default()
+        };
+        let cases = [
+            ("dist/app.txt", true, true),
+            ("src/lib.rs", false, true),
+            ("README.md", false, true),
+            (".git/HEAD", false, true),
+        ];
+
+        for (file, tester_reads, reviewer_reads) in cases {
+            assert_eq!(
+                reads_in_worktree(&worktree, &tester, file).await,
+                tester_reads,
+                "tester {file}"
+            );
+            assert_eq!(
+                reads_in_worktree(&worktree, &reviewer, file).await,
+                reviewer_reads,
+                "reviewer {file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_product_folder_that_links_into_the_source_or_leaves_the_worktree_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().join("worktree");
+        std::fs::create_dir_all(worktree.join("src")).unwrap();
+        std::fs::write(worktree.join("dist"), "a file, not a folder").unwrap();
+        std::os::unix::fs::symlink(worktree.join("src"), worktree.join("linked")).unwrap();
+        std::os::unix::fs::symlink(root.path(), worktree.join("outside")).unwrap();
+
+        for folder in ["linked", "outside", "dist"] {
+            let policy = SandboxPolicy {
+                mode: SandboxMode::ProjectReadonly,
+                product: Some(vec![folder.into()]),
+                ..Default::default()
+            };
+
+            assert!(
+                project_arguments(&mut Vec::new(), &worktree, &policy).is_err(),
+                "{folder}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_product_only_sandbox_is_read_only_and_names_plain_folders() {
+        let cwd = Path::new("/srv/goblins/worktree");
+        let policy = |mode, folders: &[&str]| SandboxPolicy {
+            mode,
+            product: Some(folders.iter().map(|folder| (*folder).into()).collect()),
+            ..Default::default()
+        };
+        let many: Vec<String> = (0..=MAX_PRODUCT_FOLDERS)
+            .map(|n| format!("out{n}"))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let cases = [
+            (
+                policy(SandboxMode::ProjectReadonly, &["dist", "target/release"]),
+                true,
+            ),
+            (policy(SandboxMode::ProjectWrite, &["dist"]), false),
+            (policy(SandboxMode::FullAccess, &["dist"]), false),
+            (policy(SandboxMode::ProjectReadonly, &["../source"]), false),
+            (policy(SandboxMode::ProjectReadonly, &["/etc"]), false),
+            (policy(SandboxMode::ProjectReadonly, &["."]), false),
+            (policy(SandboxMode::ProjectReadonly, &[""]), false),
+            (policy(SandboxMode::ProjectReadonly, &[".git"]), false),
+            (policy(SandboxMode::ProjectReadonly, &many), false),
+        ];
+
+        for (policy, is_valid) in cases {
+            assert_eq!(
+                validate(&policy, cwd).is_ok(),
+                is_valid,
+                "{:?} {:?}",
+                policy.mode,
+                policy.product
+            );
         }
     }
 

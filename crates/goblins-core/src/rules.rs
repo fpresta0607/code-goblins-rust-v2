@@ -40,6 +40,8 @@ pub struct RulesFile {
     pub risk_paths: Vec<String>,
     #[serde(default)]
     pub features: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub product: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +215,20 @@ impl RulesFile {
                 .try_for_each(|entry| validate_pattern(entry))?;
         }
         self.validate_scope(&self.risk_paths)?;
+        ensure!(
+            self.product.len() <= crate::harness::MAX_PRODUCT_FOLDERS,
+            "{RULES_PATH} names more than {} product folders",
+            crate::harness::MAX_PRODUCT_FOLDERS
+        );
+        for folder in &self.product {
+            validate_pattern(folder)?;
+            ensure!(
+                !folder.contains(['*', '?', '['])
+                    && !folder.split('/').any(|segment| segment == ".git"),
+                "{RULES_PATH}: the product folder {} must be a plain folder of the worktree",
+                shown(folder)
+            );
+        }
         let mut ids = BTreeSet::new();
         for rule in &self.rules {
             validate_id(rule.id())

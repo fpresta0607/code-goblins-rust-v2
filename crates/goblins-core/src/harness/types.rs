@@ -136,6 +136,8 @@ pub struct SandboxPolicy {
     pub mode: SandboxMode,
     #[serde(default)]
     pub network: SandboxNetwork,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

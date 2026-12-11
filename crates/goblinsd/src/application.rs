@@ -238,6 +238,8 @@ pub struct TaskRequest {
     pub class: Option<TaskClass>,
     #[serde(default)]
     pub tier_floor: Option<CheckingTier>,
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 impl TaskAgent {
     fn automatic(&self) -> bool {
@@ -831,6 +833,16 @@ impl Application {
             .unwrap_or_default();
         let creation_classes: Vec<TaskClass> =
             request.class.into_iter().chain(asked.class).collect();
+        let parent_tier = match &request.parent {
+            Some(parent) => Some(
+                self.tasks
+                    .get(parent)
+                    .await?
+                    .checking
+                    .map_or(CheckingTier::Critical, |checking| checking.tier),
+            ),
+            None => None,
+        };
         let settled = settle(Settling {
             rules,
             declared: request.class,
@@ -840,7 +852,7 @@ impl Application {
                 rules.class,
                 &creation_classes,
                 &request.touches,
-                request.tier_floor,
+                request.tier_floor.max(parent_tier),
                 &risk_paths,
             )
             .tier,
@@ -975,6 +987,7 @@ impl Application {
             touches: request.touches,
             floor: request.tier_floor,
             risk_paths,
+            parent: request.parent,
         };
         self.tasks
             .create(CreateTask {
