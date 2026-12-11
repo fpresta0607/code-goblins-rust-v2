@@ -567,6 +567,41 @@ impl Fixture {
             .await;
         self.finish_gate(0).await;
     }
+    async fn gate_producing(&self, change: impl FnOnce(&Path), output: &[(&str, &str)]) {
+        self.finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+            .await;
+        let implementing = self.wait_running(TaskStepKind::Implement).await;
+        change(&implementing.worktree.unwrap().path);
+        self.finish_chat(TaskStepKind::Implement, Some("Implemented."))
+            .await;
+        let task = self.wait_running(TaskStepKind::Verify).await;
+        let gate = self
+            .gates
+            .get(
+                &task.worktree_project_id,
+                task.steps.last().unwrap().gate_id.as_deref().unwrap(),
+            )
+            .await
+            .unwrap();
+        let build = self
+            .gate_folder(&task.worktree_project_id)
+            .join("product-builds")
+            .join(&gate.session_id);
+        for (path, text) in output {
+            let file = build.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, text).unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        self.finish_gate(0).await;
+    }
+    fn gate_folder(&self, worktree_project_id: &str) -> PathBuf {
+        self.database
+            .parent()
+            .unwrap()
+            .join("gates")
+            .join(worktree_project_id)
+    }
     async fn checks(&self) -> Value {
         serde_json::to_value(self.tasks.checks("task").await.unwrap()).unwrap()
     }
@@ -2880,21 +2915,32 @@ async fn lowering_a_count_passes_and_raising_one_fails_until_the_owner_decides()
 #[tokio::test]
 async fn an_implementer_needs_the_owners_decision_to_change_the_product_path() {
     let fixture = Fixture::new().await;
-    commit_files(&fixture.source, &[
-        (".goblins/rules.json", r#"{"product":["dist"]}"#),
-    ]);
+    commit_files(
+        &fixture.source,
+        &[(".goblins/rules.json", r#"{"product":["dist"]}"#)],
+    );
     fixture.start().await;
 
-    fixture.gate_after_implementing(|worktree| {
-        fs::create_dir(worktree.join("dist")).unwrap();
-        fs::write(worktree.join("dist/result.txt"), "product").unwrap();
-        fs::write(worktree.join(".goblins/rules.json"), r#"{"product":["out"]}"#).unwrap();
-    }).await;
+    fixture
+        .gate_producing(
+            |worktree| {
+                fs::write(
+                    worktree.join(".goblins/rules.json"),
+                    r#"{"product":["out"]}"#,
+                )
+                .unwrap();
+            },
+            &[("dist/result.txt", "product")],
+        )
+        .await;
 
     let verify = stage_checks(&fixture.checks().await, "verify", 0);
     let edit = named_check(&verify, "engine:rules-file");
     assert_eq!(edit["result"], "failed", "{edit}");
-    assert_eq!(edit["evidence"]["decisions_needed"][0]["kind"], "rules_file");
+    assert_eq!(
+        edit["evidence"]["decisions_needed"][0]["kind"],
+        "rules_file"
+    );
     assert!(fixture.active().await.verified_fingerprint.is_none());
 }
 
@@ -4623,13 +4669,23 @@ async fn a_repair_that_leaves_the_reported_lines_unchanged_stops_on_the_next_ref
     let fixture = Fixture::new().await;
     fixture.through_implementation().await;
     fixture.finish_gate(0).await;
-    fixture.finish_chat(TaskStepKind::Review, Some(REFUSED)).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(REFUSED))
+        .await;
     let repair = fixture.wait_running(TaskStepKind::Repair).await;
-    fs::write(repair.worktree.unwrap().path.join("notes.txt"), "unrelated\n").unwrap();
-    fixture.finish_chat(TaskStepKind::Repair, Some("Edited the notes.")).await;
+    fs::write(
+        repair.worktree.unwrap().path.join("notes.txt"),
+        "unrelated\n",
+    )
+    .unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Repair, Some("Edited the notes."))
+        .await;
     fixture.finish_gate(0).await;
 
-    fixture.finish_chat(TaskStepKind::Review, Some(REFUSED)).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(REFUSED))
+        .await;
 
     let task = fixture.active().await;
     assert_eq!(task.state, TaskState::NeedsAttention);
@@ -4642,13 +4698,21 @@ async fn a_repeat_refusal_marks_the_budget_spent_when_no_repairs_remain() {
     let fixture = Fixture::new().await;
     fixture.through_implementation().await;
     fixture.finish_gate(1).await;
-    fixture.finish_chat(TaskStepKind::Repair, Some("Repaired the check.")).await;
+    fixture
+        .finish_chat(TaskStepKind::Repair, Some("Repaired the check."))
+        .await;
     fixture.finish_gate(0).await;
-    fixture.finish_chat(TaskStepKind::Review, Some(BROKEN)).await;
-    fixture.finish_chat(TaskStepKind::Repair, Some("Repaired the input.")).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(BROKEN))
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Repair, Some("Repaired the input."))
+        .await;
     fixture.finish_gate(0).await;
 
-    fixture.finish_chat(TaskStepKind::Review, Some(BROKEN)).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(BROKEN))
+        .await;
 
     let task = fixture.active().await;
     assert_eq!(task.state, TaskState::NeedsAttention);
@@ -4714,7 +4778,10 @@ async fn a_child_rechecks_the_parent_tier_at_its_gate() {
     fixture.gate_after_implementing(|_| {}).await;
 
     assert_eq!(created.checking.unwrap().tier, CheckingTier::Standard);
-    assert_eq!(fixture.active().await.checking.unwrap().tier, CheckingTier::Critical);
+    assert_eq!(
+        fixture.active().await.checking.unwrap().tier,
+        CheckingTier::Critical
+    );
 }
 
 #[tokio::test]
@@ -4727,14 +4794,20 @@ async fn tier_limits_include_text_with_attributes_and_binary_changes() {
         commit_files(&fixture.source, &[("fixture.dat", "base\n")]);
         fixture.start().await;
 
-        fixture.gate_after_implementing(|worktree| {
-            if attributes {
-                fs::write(worktree.join(".gitattributes"), "fixture.dat -diff\n").unwrap();
-            }
-            fs::write(worktree.join("fixture.dat"), content).unwrap();
-        }).await;
+        fixture
+            .gate_after_implementing(|worktree| {
+                if attributes {
+                    fs::write(worktree.join(".gitattributes"), "fixture.dat -diff\n").unwrap();
+                }
+                fs::write(worktree.join("fixture.dat"), content).unwrap();
+            })
+            .await;
 
-        assert_eq!(fixture.active().await.checking.unwrap().tier, CheckingTier::Deep);
+        assert_eq!(
+            fixture.active().await.checking.unwrap().tier,
+            CheckingTier::Deep,
+            "attributes: {attributes}"
+        );
     }
 }
 
@@ -4830,20 +4903,25 @@ async fn each_tier_plans_with_its_own_contract_from_the_policy() {
 #[tokio::test]
 async fn the_product_command_runs_outside_the_testers_sandbox() {
     let fixture = Fixture::new().await;
-    commit_files(&fixture.source, &[
-        (".goblins/rules.json", r#"{"product":["dist"]}"#),
-        (".gitignore", "/dist/\n"),
-    ]);
+    commit_files(
+        &fixture.source,
+        &[
+            (".goblins/rules.json", r#"{"product":["dist"]}"#),
+            (".gitignore", "/dist/\n"),
+        ],
+    );
     let mut request = fixture.request();
     request.tiering.floor = Some(CheckingTier::Deep);
     fixture.tasks.create(request).await.unwrap();
-    fixture.gate_after_implementing(|worktree| {
-        fs::create_dir(worktree.join("dist")).unwrap();
-        let product = worktree.join("dist/check");
-        fs::write(&product, "#!/bin/sh\nprintf 'product interface\\n'\n").unwrap();
-        fs::set_permissions(product, fs::Permissions::from_mode(0o755)).unwrap();
-    }).await;
-    fixture.finish_chat(TaskStepKind::Review, Some(APPROVED)).await;
+    fixture
+        .gate_producing(
+            |_| {},
+            &[("dist/check", "#!/bin/sh\nprintf 'product interface\\n'\n")],
+        )
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
     let testing = fixture.wait_running(TaskStepKind::ProductTest).await;
     let tester = BridgeScope {
         chat_id: testing.steps.last().unwrap().chat_id.clone().unwrap(),
@@ -4853,53 +4931,91 @@ async fn the_product_command_runs_outside_the_testers_sandbox() {
         read_only: true,
     };
 
-    let result = agent_tool(&fixture, &tester, "goblins_product", json!({
-        "path": "dist/check",
-        "args": []
-    })).await.unwrap();
+    let live = fixture.active().await.worktree.unwrap().path.join("dist");
+    fs::create_dir_all(&live).unwrap();
+    fs::write(live.join("check"), "#!/bin/sh\nprintf 'stale\\n'\n").unwrap();
+    fs::set_permissions(live.join("check"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let result = agent_tool(
+        &fixture,
+        &tester,
+        "goblins_product",
+        json!({
+            "path": "dist/check",
+            "args": []
+        }),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(result["output"], "product interface\n");
     assert_eq!(result["exit_code"], 0);
-    assert_eq!(fixture.last_action()["request"]["options"]["sandbox"]["product"], json!([]));
+    assert_eq!(
+        fixture.last_action()["request"]["options"]["sandbox"]["product"],
+        json!([])
+    );
 }
 
 #[tokio::test]
 async fn a_missing_declared_product_stops_at_verification() {
     let fixture = Fixture::new().await;
-    commit_files(&fixture.source, &[(".goblins/rules.json", r#"{"product":["dist"]}"#)]);
+    commit_files(
+        &fixture.source,
+        &[(".goblins/rules.json", r#"{"product":["dist"]}"#)],
+    );
     fixture.through_implementation().await;
 
     fixture.finish_gate(0).await;
 
     let task = fixture.active().await;
     assert_eq!(task.state, TaskState::NeedsAttention);
-    assert!(task.last_error.unwrap().contains("declared product folder dist is missing"));
+    assert!(
+        task.last_error
+            .unwrap()
+            .contains("declared product folder dist is missing")
+    );
 }
 
 #[tokio::test]
 async fn a_gate_receipt_preserves_the_product_before_the_live_output_changes() {
     let fixture = Fixture::new().await;
-    commit_files(&fixture.source, &[
-        (".goblins/rules.json", r#"{"product":["dist"]}"#),
-        (".gitignore", "/dist/\n"),
-    ]);
+    commit_files(
+        &fixture.source,
+        &[
+            (".goblins/rules.json", r#"{"product":["dist"]}"#),
+            (".gitignore", "/dist/\n"),
+        ],
+    );
     fixture.start().await;
-    fixture.gate_after_implementing(|worktree| {
-        fs::create_dir(worktree.join("dist")).unwrap();
-        fs::write(worktree.join("dist/result.txt"), "verified output").unwrap();
-    }).await;
+    fixture
+        .gate_producing(|_| {}, &[("dist/result.txt", "verified output")])
+        .await;
     let task = fixture.active().await;
-    let gate = fixture.gates.get(&task.worktree_project_id, task.gate_id.as_deref().unwrap()).await.unwrap();
+    let gate = fixture
+        .gates
+        .get(&task.worktree_project_id, task.gate_id.as_deref().unwrap())
+        .await
+        .unwrap();
     let live = task.worktree.unwrap().path.join("dist");
+    fs::create_dir_all(&live).unwrap();
     fs::write(live.join("result.txt"), "stale output").unwrap();
-    fs::copy(live.parent().unwrap().join("README.md"), live.join("late-source.md")).unwrap();
+    fs::copy(
+        live.parent().unwrap().join("README.md"),
+        live.join("late-source.md"),
+    )
+    .unwrap();
 
     let receipt = serde_json::to_value(&gate).unwrap();
-    let snapshot = fixture.database.parent().unwrap().join("gates").join(&task.worktree_project_id)
-        .join("products").join(&gate.session_id);
+    let snapshot = fixture
+        .gate_folder(&task.worktree_project_id)
+        .join("products")
+        .join(&gate.session_id);
 
     assert_eq!(receipt["product_digest"].as_str().map(str::len), Some(64));
-    assert_eq!(fs::read_to_string(snapshot.join("dist/result.txt")).unwrap(), "verified output");
+    assert_eq!(
+        fs::read_to_string(snapshot.join("dist/result.txt")).unwrap(),
+        "verified output"
+    );
     assert!(!snapshot.join("dist/late-source.md").exists());
 }
 
@@ -4910,7 +5026,15 @@ async fn a_product_tester_gets_only_the_built_product_and_its_screen_never_the_s
         &fixture.source,
         &[(".goblins/rules.json", r#"{"product": ["dist"]}"#)],
     );
-    fixture.reviewed_at(CheckingTier::Deep).await;
+    let mut request = fixture.request();
+    request.tiering.floor = Some(CheckingTier::Deep);
+    fixture.tasks.create(request).await.unwrap();
+    fixture
+        .gate_producing(|_| {}, &[("dist/app", "built")])
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
     let testing = fixture.wait_running(TaskStepKind::ProductTest).await;
     let action = fixture.last_action();
     let scope = |step: usize| BridgeScope {
@@ -4947,13 +5071,13 @@ async fn a_product_tester_gets_only_the_built_product_and_its_screen_never_the_s
     );
     assert_eq!(
         action["request"]["options"]["sandbox"],
-        json!({"mode": "project_readonly", "network": "shared", "product": ["dist"]})
+        json!({"mode": "project_readonly", "network": "shared", "product": []})
     );
     assert!(
         action["turn"]["text"]
             .as_str()
             .unwrap()
-            .contains("This sandbox holds only these folders of the worktree, read-only: dist.")
+            .contains("The verified product folders are dist.")
     );
     for refused in [tester_reads, tester_lists] {
         let refusal = refused.unwrap_err().to_string();
@@ -5020,7 +5144,14 @@ async fn a_product_test_rests_on_a_picture_it_took_and_never_on_one_it_did_not()
                 "review:product-test",
             );
             assert_eq!(product["result"], "failed", "{product}");
-            assert_eq!(product["evidence"]["attachments"], json!([]));
+            assert!(product["evidence"]["attachments"].is_null(), "{product}");
+            assert!(
+                product["evidence"]["findings"][0]
+                    .as_str()
+                    .unwrap()
+                    .contains("attached a picture it did not take of its quest's screen"),
+                "{product}"
+            );
             assert_eq!(task.state, TaskState::NeedsAttention);
             assert!(
                 task.last_error

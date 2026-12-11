@@ -753,12 +753,17 @@ impl Application {
                         )),
                     },
                     None => match serde_json::from_value::<TaskRequest>(dispatch.task) {
-                        Ok(request) => self
-                            .create_task_with_predecessors(
+                        Ok(request) => {
+                            self.create_task_with_predecessors(
                                 request,
-                                dispatch.after.into_iter().map(|stage| stage.task_id).collect(),
+                                dispatch
+                                    .after
+                                    .into_iter()
+                                    .map(|stage| stage.task_id)
+                                    .collect(),
                             )
-                            .await,
+                            .await
+                        }
                         Err(error) => Err(error.into()),
                     },
                 }
@@ -862,7 +867,8 @@ impl Application {
         &self,
         request: TaskRequest,
     ) -> Result<goblins_core::tasks::TaskRecord> {
-        self.create_task_with_predecessors(request, Vec::new()).await
+        self.create_task_with_predecessors(request, Vec::new())
+            .await
     }
 
     async fn create_task_with_predecessors(
@@ -894,8 +900,13 @@ impl Application {
             .unwrap_or_default();
         let creation_classes: Vec<TaskClass> =
             request.class.into_iter().chain(asked.class).collect();
-        let parent_tier = self.tasks
-            .lineage_tier(&request.project_id, request.parent.as_deref(), &predecessors)
+        let parent_tier = self
+            .tasks
+            .lineage_tier(
+                &request.project_id,
+                request.parent.as_deref(),
+                &predecessors,
+            )
             .await?
             .map(|(_, tier)| tier);
         let settled = settle(Settling {
@@ -1048,24 +1059,27 @@ impl Application {
             parent: request.parent,
         };
         self.tasks
-            .create_with_predecessors(CreateTask {
-                id: request.id,
-                project_id: request.project_id,
-                title: request.title,
-                instruction: request.instruction,
-                base: request.base,
-                worker,
-                reviewer,
-                implementer,
-                repairer,
-                adversary,
-                adversary_unresolved,
-                skills,
-                routing,
-                gate,
-                repair_budget: request.repair_budget,
-                tiering,
-            }, predecessors)
+            .create_with_predecessors(
+                CreateTask {
+                    id: request.id,
+                    project_id: request.project_id,
+                    title: request.title,
+                    instruction: request.instruction,
+                    base: request.base,
+                    worker,
+                    reviewer,
+                    implementer,
+                    repairer,
+                    adversary,
+                    adversary_unresolved,
+                    skills,
+                    routing,
+                    gate,
+                    repair_budget: request.repair_budget,
+                    tiering,
+                },
+                predecessors,
+            )
             .await
     }
 }

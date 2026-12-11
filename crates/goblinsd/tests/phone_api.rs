@@ -2058,10 +2058,13 @@ async fn the_owner_sees_a_spent_budget_card_but_the_paired_phone_does_not() {
         "steps": [], "repairs_used": 2, "repairs_by_signature": {}, "freshness_restarts": 0,
         "cleanup": "retained", "is_budget_spent": true, "created_at_ms": 1, "updated_at_ms": 2
     }});
-    rusqlite::Connection::open(f.root.path().join("state/state.sqlite3")).unwrap().execute(
-        "INSERT INTO autonomous_tasks_v1 (id, stored) VALUES ('spent', ?1)",
-        [task.to_string()],
-    ).unwrap();
+    rusqlite::Connection::open(f.root.path().join("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO autonomous_tasks_v1 (id, stored) VALUES ('spent', ?1)",
+            [task.to_string()],
+        )
+        .unwrap();
 
     let (owner_status, owner) = f.owner("GET", "/v2/cards", None).await;
     let (phone_status, _, seen) = f.phone("GET", "/v2/cards", &phone.credential(), None).await;

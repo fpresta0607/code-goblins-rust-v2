@@ -1130,10 +1130,16 @@ impl BridgeService {
                     args: Vec<String>,
                 }
                 let a: Args = serde_json::from_value(args)?;
-                ensure!(self.is_product_tester(scope).await?, "only the product tester can run verified product commands");
-                let tasks = self.tasks.lock()
+                ensure!(
+                    self.is_product_tester(scope).await?,
+                    "only the product tester can run verified product commands"
+                );
+                let tasks = self
+                    .tasks
+                    .lock()
                     .map_err(|_| anyhow::anyhow!("task service handle is unusable"))?
-                    .upgrade().context("task service is not attached")?;
+                    .upgrade()
+                    .context("task service is not attached")?;
                 tasks.run_product(scope, &a.path, &a.args).await
             }
             "goblins_computer" => {

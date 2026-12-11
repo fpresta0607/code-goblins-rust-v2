@@ -298,10 +298,12 @@ impl ChatService {
                 &self.projects,
                 &self.sessions.state_dir,
                 project_id,
-                cwd,
+                super::sandbox::GateWorkspace {
+                    cwd,
+                    product_mounts,
+                },
                 argv,
                 &tools,
-                product_mounts,
             )
             .await
     }

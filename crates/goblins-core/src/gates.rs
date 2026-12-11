@@ -389,11 +389,17 @@ impl GateService {
                             let captured = if gate.product_folders.is_empty() {
                                 Ok(None)
                             } else {
-                                let root = product::location(&self.sessions.state_dir, &gate.record.project_id);
+                                let root = product::location(
+                                    &self.sessions.state_dir,
+                                    &gate.record.project_id,
+                                );
                                 let session = gate.record.session_id.clone();
                                 let folders = gate.product_folders.clone();
-                                tokio::task::spawn_blocking(move || product::seal(&root, &session, &folders))
-                                    .await?.map(Some)
+                                tokio::task::spawn_blocking(move || {
+                                    product::seal(&root, &session, &folders)
+                                })
+                                .await?
+                                .map(Some)
                             };
                             match captured {
                                 Ok(digest) => {
@@ -459,8 +465,15 @@ impl GateService {
                 "gate cancellation already has another operation identity"
             );
         }
-        if ["passed", "failed", "stale", "cancelled", "uncertain"]
-            .contains(&gate.record.status.as_str())
+        if [
+            "passed",
+            "failed",
+            "stale",
+            "cancelled",
+            "uncertain",
+            "product_unavailable",
+        ]
+        .contains(&gate.record.status.as_str())
         {
             return Ok(gate.record);
         }
@@ -542,10 +555,15 @@ impl GateService {
         path: &str,
         arguments: &[String],
     ) -> Result<Value> {
-        let gate = self.assert_fresh(project_id, gate_id).await?;
-        let digest = gate.product_digest.as_ref().context("this gate has no built product")?;
+        let gate = self.get(project_id, gate_id).await?;
+        ensure!(gate.status == "passed", "gate has not passed");
+        let digest = gate
+            .product_digest
+            .as_ref()
+            .context("this gate has no built product")?;
         let snapshot = product::location(&self.sessions.state_dir, project_id)
-            .join("products").join(&gate.session_id);
+            .join("products")
+            .join(&gate.session_id);
         let launch = product::command(&snapshot, path, arguments)?;
         let sandbox = self.chats.sandbox().product_launch(&snapshot, launch)?;
         let mut command = crate::agents::async_agent_process(&sandbox.executable);

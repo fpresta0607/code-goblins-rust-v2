@@ -41,6 +41,11 @@ pub enum SandboxStatus {
     Unavailable { reason: String, step: String },
 }
 
+pub(crate) struct GateWorkspace<'a> {
+    pub cwd: &'a Path,
+    pub product_mounts: &'a [(PathBuf, PathBuf)],
+}
+
 pub struct Sandbox {
     status: SandboxStatus,
     bwrap: Option<PathBuf>,
@@ -500,11 +505,14 @@ impl Sandbox {
         projects: &crate::projects::ProjectService,
         state: &Path,
         project_id: &str,
-        cwd: &Path,
+        workspace: GateWorkspace<'_>,
         argv: &[String],
         tools: &ToolMounts,
-        product_mounts: &[(PathBuf, PathBuf)],
     ) -> Result<Vec<String>> {
+        let GateWorkspace {
+            cwd,
+            product_mounts,
+        } = workspace;
         let program = self.program()?;
         let state = state.canonicalize()?;
         let readable = project_records(projects, &state, cwd).await?;
@@ -554,7 +562,9 @@ impl Sandbox {
         args.extend(["--setenv".into(), "PATH".into(), "/usr/bin:/bin".into()]);
         bind(&mut args, snapshot, Path::new("/product"), false);
         args.extend(["--chdir".into(), "/product".into()]);
-        Ok(SandboxedCommand::contained(executable, args, command, false))
+        Ok(SandboxedCommand::contained(
+            executable, args, command, false,
+        ))
     }
 
     pub(crate) fn agent_launch(
@@ -1519,7 +1529,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn test_a_product_tester_reads_the_built_product_and_never_a_source_file() {
+    async fn test_a_product_tester_sees_no_file_of_the_worktree() {
         let root = tempfile::tempdir().unwrap();
         let worktree = root.path().join("worktree");
         for (file, text) in [
@@ -1533,55 +1543,71 @@ mod tests {
         }
         let tester = SandboxPolicy {
             mode: SandboxMode::ProjectReadonly,
-            product: Some(vec!["dist".into(), "not-built-yet".into()]),
+            product: Some(Vec::new()),
             ..Default::default()
         };
         let reviewer = SandboxPolicy {
             mode: SandboxMode::ProjectReadonly,
             ..Default::default()
         };
-        let cases = [
-            ("dist/app.txt", true, true),
-            ("src/lib.rs", false, true),
-            ("README.md", false, true),
-            (".git/HEAD", false, true),
-        ];
 
-        for (file, tester_reads, reviewer_reads) in cases {
-            assert_eq!(
-                reads_in_worktree(&worktree, &tester, file).await,
-                tester_reads,
+        for file in ["dist/app.txt", "src/lib.rs", "README.md", ".git/HEAD"] {
+            assert!(
+                !reads_in_worktree(&worktree, &tester, file).await,
                 "tester {file}"
             );
-            assert_eq!(
+            assert!(
                 reads_in_worktree(&worktree, &reviewer, file).await,
-                reviewer_reads,
                 "reviewer {file}"
             );
         }
     }
 
-    #[test]
-    fn a_product_folder_that_links_into_the_source_or_leaves_the_worktree_is_refused() {
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_code_runs_with_no_bridge_home_or_credentials() {
         let root = tempfile::tempdir().unwrap();
-        let worktree = root.path().join("worktree");
-        std::fs::create_dir_all(worktree.join("src")).unwrap();
-        std::fs::write(worktree.join("dist"), "a file, not a folder").unwrap();
-        std::os::unix::fs::symlink(worktree.join("src"), worktree.join("linked")).unwrap();
-        std::os::unix::fs::symlink(root.path(), worktree.join("outside")).unwrap();
-
-        for folder in ["linked", "outside", "dist"] {
-            let policy = SandboxPolicy {
-                mode: SandboxMode::ProjectReadonly,
-                product: Some(vec![folder.into()]),
-                ..Default::default()
-            };
-
-            assert!(
-                project_arguments(&mut Vec::new(), &worktree, &policy).is_err(),
-                "{folder}"
-            );
+        let snapshot = root.path().join("snapshot");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("app.txt"), "built\n").unwrap();
+        let bridge = root.path().join("bridges/chat/bridge.json");
+        let provider_home = root.path().join("agents/claude/home/credentials.json");
+        for file in [&bridge, &provider_home] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "secret").unwrap();
         }
+        let script = "import os, sys\nclean = set(os.environ) <= {'PATH', 'HOME', 'TMPDIR', 'PWD'}\nclean = clean and os.listdir(os.environ['HOME']) == []\nclean = clean and sorted(os.listdir('/product')) == ['app.txt']\nclean = clean and not any(os.path.exists(path) for path in sys.argv[1:])\nsys.exit(0 if clean else 1)";
+        let sandbox = Sandbox::start(Path::new("bwrap"), root.path().into()).await;
+        let launch = sandbox
+            .product_launch(
+                &snapshot,
+                vec![
+                    "/usr/bin/python3".into(),
+                    "-c".into(),
+                    script.into(),
+                    bridge.to_string_lossy().into_owned(),
+                    provider_home.to_string_lossy().into_owned(),
+                ],
+            )
+            .unwrap();
+
+        let ran = tokio::time::timeout(
+            SANDBOX_HANG_LIMIT,
+            crate::agents::async_agent_process(&launch.executable)
+                .args(launch.args)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
     }
 
     #[test]

@@ -330,7 +330,8 @@ pub(crate) async fn check_passed_gate(input: PassedGate<'_>) -> Result<GateOutco
     if changes.has_uncountable_changes
         && !crate::delivery_policy::tier_policy(decision.tier).allows_uncountable_changes
         && let Some(tier) = CheckingTier::ALL.into_iter().find(|tier| {
-            *tier > decision.tier && crate::delivery_policy::tier_policy(*tier).allows_uncountable_changes
+            *tier > decision.tier
+                && crate::delivery_policy::tier_policy(*tier).allows_uncountable_changes
         })
     {
         decision = TierDecision {
@@ -801,7 +802,12 @@ fn review_check(
         .filter(|_| is_finished)
         .and_then(|summary| parse_review(summary).ok());
     let review = match review {
-        Some(review) if review.attachments.iter().any(|attachment| attachment.picture.is_some()) => {
+        Some(review)
+            if review
+                .attachments
+                .iter()
+                .any(|attachment| attachment.picture.is_some()) =>
+        {
             Err("The review picture has no validated provenance".into())
         }
         review => Ok(review),

@@ -968,7 +968,10 @@ impl TaskService {
         }
         let mut task = self.load(task_id).await?;
         if task.record.state == TaskState::Ready && self.reverify_raised_lineage(&mut task).await? {
-            bail!(refuse(task_id, "it needs verification at its higher inherited tier"));
+            bail!(refuse(
+                task_id,
+                "it needs verification at its higher inherited tier"
+            ));
         }
         let record = &task.record;
         if record.state != TaskState::Ready {
@@ -1664,7 +1667,9 @@ impl TaskService {
         let _guard = self.operations.lock().await;
         if !matches!(due, Due::MergeStatus) {
             let mut task = self.load(&entry.task_id).await?;
-            if task.record.state == TaskState::Ready && self.reverify_raised_lineage(&mut task).await? {
+            if task.record.state == TaskState::Ready
+                && self.reverify_raised_lineage(&mut task).await?
+            {
                 return Ok(Some(Event::Failed {
                     reason: "the task needs verification at its higher inherited tier".into(),
                 }));

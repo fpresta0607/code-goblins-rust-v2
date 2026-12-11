@@ -712,7 +712,11 @@ impl TaskService {
         );
         let project = self.projects.get(&request.project_id).await?;
         let parent = self
-            .lineage_tier(&request.project_id, request.tiering.parent.as_deref(), &predecessors)
+            .lineage_tier(
+                &request.project_id,
+                request.tiering.parent.as_deref(),
+                &predecessors,
+            )
             .await?;
         for profile in [&mut request.worker, &mut request.reviewer]
             .into_iter()
@@ -1220,8 +1224,10 @@ impl TaskService {
     ) -> Result<serde_json::Value> {
         let project = scope.project_id.clone();
         let chat = scope.chat_id.clone();
-        let gate: Option<String> = self.store.call(move |db, _| {
-            Ok(db.query_row(
+        let gate: Option<String> =
+            self.store
+                .call(move |db, _| {
+                    Ok(db.query_row(
                 "SELECT json_extract(stored,'$.record.gate_id') FROM autonomous_tasks_v1
                  WHERE json_extract(stored,'$.record.worktree_project_id')=?1
                    AND json_extract(stored,'$.record.state')='reviewing'
@@ -1231,13 +1237,17 @@ impl TaskService {
                 params![project, chat],
                 |row| row.get::<_, Option<String>>(0),
             ).optional()?.flatten())
-        }).await?;
-        self.gates.run_product(
-            &scope.project_id,
-            gate.as_deref().context("this chat has no active product test and gate")?,
-            path,
-            arguments,
-        ).await
+                })
+                .await?;
+        self.gates
+            .run_product(
+                &scope.project_id,
+                gate.as_deref()
+                    .context("this chat has no active product test and gate")?,
+                path,
+                arguments,
+            )
+            .await
     }
 
     pub(crate) async fn worktree_owner(
@@ -1824,11 +1834,19 @@ impl TaskService {
             }
             Action::Gate { request } => {
                 self.refresh_lineage(task, &request.id).await?;
-                let repo = self.projects.worktree_repo(
-                    task.record.worktree.as_ref().context("task worktree is missing")?,
-                ).await?;
+                let repo = self
+                    .projects
+                    .worktree_repo(
+                        task.record
+                            .worktree
+                            .as_ref()
+                            .context("task worktree is missing")?,
+                    )
+                    .await?;
                 let product = match rules::read_at(&repo, &task.spec.base).await {
-                    Ok(Some(file)) => rules::parse(&file.bytes).map_or_else(|_| Vec::new(), |rules| rules.product),
+                    Ok(Some(file)) => {
+                        rules::parse(&file.bytes).map_or_else(|_| Vec::new(), |rules| rules.product)
+                    }
                     Ok(None) | Err(_) => Vec::new(),
                 };
                 // Reusing the exact request is a lookup if a previous dispatch
@@ -2195,7 +2213,11 @@ impl TaskService {
         };
         self.refresh_lineage(task, &gate_id).await?;
         let validation = self.ensure_pictures_were_taken(task, kind, &review).await;
-        let step = task.record.steps.last_mut().context("review stage is missing")?;
+        let step = task
+            .record
+            .steps
+            .last_mut()
+            .context("review stage is missing")?;
         if let Err(error) = &validation {
             step.state = TaskStepState::Failed;
             step.summary = Some(error.to_string());
@@ -2204,10 +2226,13 @@ impl TaskService {
             step,
             Some(gate_id.clone()),
             gate.head,
-            validation.as_ref().map(|_| Some(review.clone())).map_err(ToString::to_string),
+            validation
+                .as_ref()
+                .map(|_| Some(review.clone()))
+                .map_err(ToString::to_string),
         );
         self.check_store
-            .write(&task.record.id, &step.id, &gate_id, &[check])
+            .write(&task.record.id, &step.id, &step.id, &[check])
             .await?;
         validation?;
         task.record.review = Some(review.clone());
@@ -2252,7 +2277,8 @@ impl TaskService {
                 if !task.refused_candidates.insert(candidate.clone()) {
                     task.record.state = TaskState::NeedsAttention;
                     task.record.verified_fingerprint = None;
-                    task.record.is_budget_spent = task.record.repairs_used >= repair_limits(task).total;
+                    task.record.is_budget_spent =
+                        task.record.repairs_used >= repair_limits(task).total;
                     task.record.last_error = Some(format!(
                         "The task stopped: the {} refused the same candidate (worktree fingerprint {}) a second time, so the last repair changed nothing that was checked. Inspect the findings before making another code change.",
                         kind.name().to_lowercase(),
@@ -2260,11 +2286,14 @@ impl TaskService {
                     ));
                     return Ok(());
                 }
-                let findings = self.refusal_fingerprints(task, kind, &review.findings).await?;
+                let findings = self
+                    .refusal_fingerprints(task, kind, &review.findings)
+                    .await?;
                 if !findings.is_disjoint(&task.refused_findings) {
                     task.record.state = TaskState::NeedsAttention;
                     task.record.verified_fingerprint = None;
-                    task.record.is_budget_spent = task.record.repairs_used >= repair_limits(task).total;
+                    task.record.is_budget_spent =
+                        task.record.repairs_used >= repair_limits(task).total;
                     task.record.last_error = Some(format!(
                         "The task stopped: the {} reported the same finding on unchanged lines after repair. Inspect the findings before making another code change.",
                         kind.name().to_lowercase()
@@ -2301,36 +2330,50 @@ impl TaskService {
         if kind == TaskStepKind::ProductTest {
             return Ok(BTreeSet::new());
         }
-        let locations: Vec<_> = findings.iter().filter_map(|finding| {
-            let (path, location) = finding.split_once(':')?;
-            let (lines, _) = location.split_once(": ")?;
-            let (start, end) = lines.split_once('-').unwrap_or((lines, lines));
-            let start = start.parse::<usize>().ok()?.checked_sub(1)?;
-            let end = end.parse::<usize>().ok()?;
-            (start < end).then_some((path, start, end))
-        }).collect();
+        let locations: Vec<_> = findings
+            .iter()
+            .filter_map(|finding| {
+                let (path, location) = finding.split_once(':')?;
+                let (lines, _) = location.split_once(": ")?;
+                let (start, end) = lines.split_once('-').unwrap_or((lines, lines));
+                let start = start.parse::<usize>().ok()?.checked_sub(1)?;
+                let end = end.parse::<usize>().ok()?;
+                (start < end).then_some((path, start, end))
+            })
+            .collect();
         if locations.is_empty() {
             return Ok(BTreeSet::new());
         }
-        let repo = self.projects.worktree_repo(
-            task.record.worktree.as_ref().context("task worktree is missing")?,
-        ).await?;
+        let repo = self
+            .projects
+            .worktree_repo(
+                task.record
+                    .worktree
+                    .as_ref()
+                    .context("task worktree is missing")?,
+            )
+            .await?;
         let checkout = repo.clone();
-        let paths = tokio::task::spawn_blocking(move || workspace::candidate_paths(&checkout)).await??;
+        let paths =
+            tokio::task::spawn_blocking(move || workspace::candidate_paths(&checkout)).await??;
         let mut fingerprints = BTreeSet::new();
         for (path, start, end) in locations {
             if !paths.contains(path.as_bytes()) {
                 continue;
             }
-            let file = rules::read_worktree(repo.path(), path, rules::MAX_CHECKED_FILE_BYTES).await?;
+            let file =
+                rules::read_worktree(repo.path(), path, rules::MAX_CHECKED_FILE_BYTES).await?;
             let rules::FileState::Present { mode, content } = file else {
                 continue;
             };
             if mode == rules::FileMode::Link {
                 continue;
             }
-            let excerpts: Vec<_> = content.split_inclusive(|byte| *byte == b'\n')
-                .skip(start).take(end - start).collect();
+            let excerpts: Vec<_> = content
+                .split_inclusive(|byte| *byte == b'\n')
+                .skip(start)
+                .take(end - start)
+                .collect();
             if excerpts.len() == end - start {
                 fingerprints.insert(digest(&(kind, path, start, end, excerpts))?);
             }
@@ -2820,21 +2863,29 @@ impl TaskService {
         parent: Option<&str>,
         predecessors: &[String],
     ) -> Result<Option<(String, CheckingTier)>> {
-        let mut pending: Vec<String> = parent.map(str::to_owned).into_iter()
-            .chain(predecessors.iter().cloned()).collect();
+        let mut pending: Vec<String> = parent
+            .map(str::to_owned)
+            .into_iter()
+            .chain(predecessors.iter().cloned())
+            .collect();
         let mut visited = BTreeSet::new();
         let mut highest = None;
         while let Some(id) = pending.pop() {
             if !visited.insert(id.clone()) {
                 continue;
             }
-            let task = self.load_optional(&id).await?
+            let task = self
+                .load_optional(&id)
+                .await?
                 .with_context(|| format!("the parent task {id} is not known"))?;
             ensure!(
                 task.record.project_id == project_id,
                 "a child task stays in the project of its parent task {id}"
             );
-            let tier = task.record.checking.map_or(CheckingTier::Critical, |checking| checking.tier);
+            let tier = task
+                .record
+                .checking
+                .map_or(CheckingTier::Critical, |checking| checking.tier);
             if highest.as_ref().is_none_or(|(_, current)| tier > *current) {
                 highest = Some((id, tier));
             }
@@ -2864,7 +2915,10 @@ impl TaskService {
         checking.raise(
             checking::TierDecision {
                 tier,
-                reasons: vec![format!("inherits the {} tier of its parent task {parent}", tier.name())],
+                reasons: vec![format!(
+                    "inherits the {} tier of its parent task {parent}",
+                    tier.name()
+                )],
             },
             gate_id,
         );
