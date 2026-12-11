@@ -30,6 +30,18 @@ const ACCOUNTS = [
   account("openai-dana", "codex-acp", "openai", "OpenAI", "dana@atlas.example", { plan_name: "Plus", state: "signed_out" }),
   account("router-main", "pi-acp", "openrouter", "OpenRouter", "goblins-main", { billing: "per_use" }),
 ];
+const choice = (id, name) => ({ id, name });
+const TEAM_MODELS = {
+  models: [
+    { id: "default", name: "Default (recommended)" },
+    { id: "sonnet", name: "Claude Sonnet 5.5", context_tokens: 1_000_000, input_price: 3, output_price: 15 },
+    { id: "opus", name: "Claude Opus 5.5", context_tokens: 1_000_000, input_price: 4, output_price: 20 },
+  ],
+  modes: [choice("default", "Default"), choice("plan", "Plan")],
+  efforts: [choice("low", "Low"), choice("high", "High"), choice("max", "Max")],
+  settable_efforts: ["low", "high"],
+  price_list: { source: "models.dev", dated_ms: Date.UTC(2026, 11, 11, 12), currency: "USD" },
+};
 const KEYS = [{ provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"] }];
 const update = (kind, id, name, from, to) => ({ kind, id, name, installed_version: from, available_version: to, summary: "faster tile resize", state: "ready", is_restart_required: false });
 const UPDATES = { app_version: "2.0.0", checked_at_ms: NOW, updates: [update("app", "goblins", "Goblins", "2.0.0", "2.0.1"), update("agent", "codex-acp", "Codex", "0.147.0", "0.148.0")] };
@@ -124,11 +136,23 @@ try {
   serveShows(fixture);
   serveDecisionModel(fixture);
   let isKeysBroken = true;
+  let teamDefaults = {};
+  const defaultsSent = [];
   const page = await openPage(fixture, {
     "/v2/accounts": () => ({ body: { accounts: ACCOUNTS } }),
+    "/v2/agents/claude-acp/accounts/anthropic-team/models": () => ({ body: { ...TEAM_MODELS, defaults: teamDefaults } }),
     "/v2/keys": () => (isKeysBroken ? { status: 500, body: { error: "The keychain did not answer" } } : { body: { keys: KEYS } }),
     "/v2/storage": () => ({ body: STORAGE }),
   });
+  await page.route(
+    (url) => url.pathname === "/v2/agents/claude-acp/defaults",
+    async (route) => {
+      const sent = route.request().postDataJSON();
+      defaultsSent.push(sent);
+      teamDefaults = Object.fromEntries(Object.entries(sent).filter(([, value]) => value !== null));
+      await route.fulfill({ json: { defaults: teamDefaults } });
+    },
+  );
   const settings = settingsOf(page);
 
   await page.getByRole("button", { name: "Open", exact: true }).click();
@@ -156,6 +180,28 @@ try {
   await expect(agents.getByRole("button", { name: "Sign in dana@atlas.example", exact: true }), "a signed-out account carries the sign-in").toBeVisible();
   await expect(agents.getByRole("button", { name: "Sign in Codex", exact: true }), "so its agent does not offer it twice").toHaveCount(0);
   await bothThemes(page, "settings-agents-desktop");
+
+  const teamAccount = agents.getByRole("button", { name: /team@atlas\.example/ });
+  await teamAccount.click();
+  const models = agents.getByRole("radiogroup", { name: "Models", exact: true });
+  const sonnet = models.getByRole("radio", { name: /^Claude Sonnet 5\.5/ });
+  await expect(sonnet).toContainText("1M context, $3 in, $15 out");
+  await expect(models.getByRole("radio", { name: "Default (recommended)", exact: true }), "a model the price list does not name shows no figure").toBeVisible();
+  await expect(agents.getByText("Per million tokens, models.dev, Dec 11", { exact: true })).toBeVisible();
+  await expect(agents.getByRole("group", { name: "Model", exact: true }).getByText("Agent's own", { exact: true })).toBeVisible();
+  await expect(agents.getByRole("radiogroup", { name: "Efforts", exact: true }).getByRole("radio"), "only an effort a goblin can be started at is offered").toHaveText(["Low", "High"]);
+  await sonnet.click();
+  await expect.poll(() => defaultsSent.at(-1)).toEqual({ model: "sonnet", effort: null });
+  await expect(sonnet).toHaveAttribute("aria-checked", "true");
+  await agents.getByRole("radiogroup", { name: "Efforts", exact: true }).getByRole("radio", { name: "High", exact: true }).click();
+  await expect.poll(() => defaultsSent.at(-1)).toEqual({ model: "sonnet", effort: "high" });
+  await expect(agents.getByRole("group", { name: "Effort", exact: true }).getByText("High", { exact: true })).toBeVisible();
+  await sonnet.scrollIntoViewIfNeeded();
+  await bothThemes(page, "settings-agent-models-desktop");
+  await agents.getByRole("button", { name: "Reset Model", exact: true }).click();
+  await expect.poll(() => defaultsSent.at(-1)).toEqual({ model: null, effort: "high" });
+  await expect(sonnet).toHaveAttribute("aria-checked", "false");
+  await teamAccount.click();
 
   await agents.getByRole("button", { name: "More agents", exact: true }).click();
   await expect(agents.getByRole("button", { name: "Install OpenCode", exact: true })).toBeVisible();

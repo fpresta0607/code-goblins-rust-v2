@@ -74,6 +74,8 @@ Another account is signed in only by its own sign-in, and its sign-in check and 
 A turn run with full access uses the owner's own home and sign-in and takes no account, so a limit or a sign-out it meets changes no account's state.
 An account name is 1-64 lowercase letters, digits, `_` or `-`; `default` always names the first account, and the Windows device names `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9` are refused, so no two accounts share a home on a disk that ignores case.
 `/v2/usage` shows a plan at its limit with the provider's words and the reset time it stated, and never a used share that no provider reported.
+It also lists GitHub Actions minutes and net cost by repository for the month, read from GitHub's billing usage report through the owner's own `gh` sign-in at most every ten minutes; a read that fails is one plain line beside the last good figures.
+An agent signed in by a saved key is charged per use, so a quest is not started on it in a month until the CEO has told the owner in the chat what it would cost and recorded his yes with `goblins_spend_allow`, quoting his newest message.
 Whenever an agent is probed, each of its other accounts held by a limit or a sign-out is checked again, so one whose limit stated no reset time comes back once the agent answers.
 When every account of an agent is held, a new chat on it is refused, and routing and a task waiting for it give one reason that names each held account and until when.
 Each account keeps its own sign-in link, which only that account's sign-in can write, and `GET /v2/agents/{id}/sign-in-link` names the account the link belongs to.

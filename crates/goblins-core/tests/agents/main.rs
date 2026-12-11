@@ -8,6 +8,7 @@ mod accounts;
 mod failures;
 mod install;
 mod keys;
+mod models;
 mod overview;
 mod probe;
 mod routing;

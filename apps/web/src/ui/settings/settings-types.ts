@@ -1,5 +1,6 @@
 import type {
   Account,
+  AgentDefaults,
   AgentModels,
   AgentOverview,
   CeoChoice,
@@ -56,6 +57,8 @@ export type SettingsActions = {
   onSignInAgent: (agentId: string) => void;
   onInstallAgent: (agentId: string) => void;
   onToggleMoreAgents: () => void;
+  onSetAgentDefaults: (agentId: string, defaults: AgentDefaults) => void;
+  onRefreshPrices: () => void;
   onChooseCeo: (choiceId: string) => void;
   /** Rejects with the reason when the key was not saved. */
   onSaveKey: (provider: string, secret: string) => Promise<void>;

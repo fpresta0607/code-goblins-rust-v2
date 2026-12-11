@@ -6,7 +6,8 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    agents::{AgentConfig, Fetch, FetchFuture},
+    agents::{AgentConfig, Fetch, FetchFuture, PRICE_CATALOG_URL},
+    decision_model::{GhFuture, GhReader},
     resources::ResourcePolicy,
     session::SessionService,
     workflow::WorkflowService,
@@ -38,6 +39,28 @@ fn script(source: &str) -> String {
 }
 
 #[derive(Default)]
+struct FakeGh {
+    items: Mutex<Option<Value>>,
+    calls: Mutex<Vec<Vec<String>>>,
+}
+
+impl GhReader for FakeGh {
+    fn read<'a>(&'a self, _cwd: &'a Path, args: Vec<String>) -> GhFuture<'a> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(args.clone());
+            let items = self.items.lock().unwrap().clone();
+            let items = items.ok_or_else(|| {
+                anyhow::anyhow!("To get started with GitHub CLI, please run:  gh auth login")
+            })?;
+            Ok(match args[1].as_str() {
+                "user" => b"octo-owner\n".to_vec(),
+                _ => items.to_string().into_bytes(),
+            })
+        })
+    }
+}
+
+#[derive(Default)]
 struct LocalFetch {
     documents: Mutex<BTreeMap<String, PathBuf>>,
 }
@@ -56,6 +79,9 @@ impl Fetch for LocalFetch {
 struct Fixture {
     root: TempDir,
     app: Router,
+    application: Arc<goblinsd::application::Application>,
+    gh: Arc<FakeGh>,
+    fetch: Arc<LocalFetch>,
 }
 
 fn writable(folder: &Path) {
@@ -106,6 +132,7 @@ impl Fixture {
         )
         .unwrap();
         let fetch = Arc::new(LocalFetch::default());
+        let gh = Arc::new(FakeGh::default());
         fetch
             .documents
             .lock()
@@ -135,9 +162,10 @@ impl Fixture {
             AgentConfig {
                 npm: path("tools/npm"),
                 registry_url: REGISTRY_URL.into(),
-                fetch,
+                fetch: fetch.clone(),
                 probe_timeout: std::time::Duration::from_secs(60),
                 agent_variables,
+                gh: gh.clone(),
                 ..AgentConfig::default()
             },
             goblins_core::secrets::StoreChoice::File {
@@ -147,7 +175,7 @@ impl Fixture {
         .await
         .unwrap();
         let app = router(Control {
-            app: application,
+            app: application.clone(),
             sessions: service,
             workflows,
             connection: ConnectionInfo {
@@ -159,7 +187,13 @@ impl Fixture {
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
         });
-        Self { root, app }
+        Self {
+            root,
+            app,
+            application,
+            gh,
+            fetch,
+        }
     }
 
     async fn signed_in_twice() -> Self {
@@ -384,4 +418,417 @@ async fn an_agent_signed_in_by_a_saved_key_is_a_per_use_account_of_that_keys_pro
     assert_eq!(usage["plans"], json!([]));
     assert_eq!(usage["keys"], json!([{"provider": "openrouter"}]));
     assert!(!listed.to_string().contains(SAVED_VALUE));
+}
+
+const OWNER_YES: &str = "Yes, spend on the fixture agent this month";
+const ACCOUNT_MODELS: &str = "/v2/agents/fixture-agent/accounts/fixture-agent.default/models";
+
+fn billing_items() -> Value {
+    json!([
+        {"repositoryName": "octo-owner/site", "unitType": "Minutes", "quantity": 340, "netAmount": 0.48},
+        {"repositoryName": "octo-owner/engine", "unitType": "Minutes", "quantity": 1210, "netAmount": 2.5},
+        {"repositoryName": "octo-owner/site", "unitType": "Minutes", "quantity": 20, "netAmount": 0}
+    ])
+}
+
+impl Fixture {
+    fn sql(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.root.path().join("state/state.sqlite3")).unwrap()
+    }
+
+    fn serve(&self, url: &str, document: Value) {
+        let file = self
+            .root
+            .path()
+            .join(format!("{}.json", uuid::Uuid::new_v4()));
+        fs::write(&file, document.to_string()).unwrap();
+        self.fetch
+            .documents
+            .lock()
+            .unwrap()
+            .insert(url.into(), file);
+    }
+
+    async fn ceo_heard(&self, owner_words: &str) {
+        let project = self.root.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let (status, body) = self
+            .post(
+                "/v2/projects",
+                json!({"id": "project", "name": "Project", "cwd": project}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sql = self.sql();
+        sql.execute(
+            "INSERT INTO harness_chats(id,stored) VALUES('ceo',?1)",
+            [json!({"spec": {"executable": "/bin/true", "cwd": project}}).to_string()],
+        )
+        .unwrap();
+        sql.execute(
+            "INSERT INTO portfolio_ceo_v1(singleton,project_id,chat_id) VALUES(1,'project','ceo')",
+            [],
+        )
+        .unwrap();
+        sql.execute(
+            "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('ceo','owner-1',0,?1)",
+            [
+                json!({"record": {"id": "owner-1", "text": owner_words, "state": "completed",
+                               "session_id": "ceo-session", "updated_at_ms": 1}})
+                .to_string(),
+            ],
+        )
+        .unwrap();
+    }
+
+    async fn ceo_calls(&self, name: &str, arguments: Value) -> anyhow::Result<Value> {
+        let scope = goblins_core::bridge::BridgeScope {
+            chat_id: "ceo".into(),
+            project_id: "project".into(),
+            server_ids: Default::default(),
+            browser_ids: Default::default(),
+            read_only: false,
+        };
+        self.application.bridge.prepare(scope.clone()).await?;
+        self.application
+            .bridge
+            .call(
+                &scope,
+                goblins_core::bridge::AgentToolCall {
+                    name: name.into(),
+                    arguments: arguments.as_object().unwrap().clone(),
+                },
+            )
+            .await
+    }
+
+    async fn signed_in_by_key() -> Self {
+        let fixture = Self::running(
+            "agent-key",
+            json!({"fixture-agent": ["OPENROUTER_API_KEY"]}).to_string(),
+        )
+        .await;
+        fixture
+            .post(
+                "/v2/agents/fixture-agent/install",
+                json!({"operation_id": "press-1"}),
+            )
+            .await;
+        let (saved, key) = fixture
+            .post("/v2/keys/openrouter", json!({"secret": SAVED_VALUE}))
+            .await;
+        assert_eq!(saved, StatusCode::OK, "{key}");
+        fixture
+    }
+}
+
+#[tokio::test]
+async fn usage_lists_github_actions_minutes_and_cost_by_repository_from_the_owners_gh() {
+    let fixture = Fixture::new().await;
+    *fixture.gh.items.lock().unwrap() = Some(billing_items());
+    let month = this_month();
+
+    let (status, usage) = fixture.get(&format!("/v2/usage?month={month}")).await;
+
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    assert_eq!(
+        usage["actions"],
+        json!({"currency": "USD", "repositories": [
+            {"repository": "octo-owner/engine", "minutes": 1210.0, "cost": 2.5},
+            {"repository": "octo-owner/site", "minutes": 360.0, "cost": 0.48}
+        ]})
+    );
+    assert_eq!(usage.get("actions_failure"), None);
+    let calls = fixture.gh.calls.lock().unwrap().clone();
+    let (year, number) = month.split_once('-').unwrap();
+    assert_eq!(calls[0], ["api", "user", "--jq", ".login"]);
+    assert_eq!(
+        calls[1][1],
+        format!(
+            "/users/octo-owner/settings/billing/usage?year={year}&month={}",
+            number.trim_start_matches('0')
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_failed_github_read_is_one_plain_line_beside_the_last_good_figures() {
+    let fixture = Fixture::new().await;
+    let month = this_month();
+    let (_, never_read) = fixture.get(&format!("/v2/usage?month={month}")).await;
+    fixture
+        .sql()
+        .execute("DELETE FROM actions_usage_v1", [])
+        .unwrap();
+    *fixture.gh.items.lock().unwrap() = Some(billing_items());
+    let (_, good) = fixture.get(&format!("/v2/usage?month={month}")).await;
+    *fixture.gh.items.lock().unwrap() = None;
+    fixture
+        .sql()
+        .execute("UPDATE actions_usage_v1 SET asked_at_ms=0", [])
+        .unwrap();
+
+    let (status, kept) = fixture.get(&format!("/v2/usage?month={month}")).await;
+    let (_, again) = fixture.get(&format!("/v2/usage?month={month}")).await;
+
+    let failure = "GitHub Actions usage could not be read: To get started with GitHub CLI, please run: gh auth login";
+    assert_eq!(never_read.get("actions"), None);
+    assert_eq!(never_read["actions_failure"], failure);
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["actions"], good["actions"]);
+    assert_eq!(kept["actions_failure"], failure);
+    assert_eq!(again, kept);
+    assert_eq!(fixture.gh.calls.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn an_accounts_models_list_what_the_agent_reported_with_the_dated_catalogs_prices() {
+    let fixture = Fixture::signed_in_twice().await;
+    fixture.serve(
+        PRICE_CATALOG_URL,
+        json!({"openai": {"name": "OpenAI", "models": {"chosen": {
+            "name": "Chosen", "limit": {"context": 200000}, "cost": {"input": 3, "output": 15},
+            "modalities": {"output": ["text"]}
+        }}}}),
+    );
+
+    let (refreshed, list) = fixture
+        .call(
+            "POST",
+            "/v2/model-prices/refresh",
+            Some(OWNER_TOKEN),
+            Some(json!({})),
+        )
+        .await;
+    let (status, models) = fixture.get(ACCOUNT_MODELS).await;
+    let (missing, _) = fixture
+        .get("/v2/agents/fixture-agent/accounts/fixture-agent.nobody/models")
+        .await;
+    let (unknown, _) = fixture
+        .get("/v2/agents/nobody/accounts/nobody.default/models")
+        .await;
+
+    assert_eq!(refreshed, StatusCode::OK, "{list}");
+    assert_eq!(list["price_list"]["source"], "models.dev");
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(
+        models["models"],
+        json!([
+            {"id": "preset", "name": "preset"},
+            {"id": "chosen", "name": "chosen", "context_tokens": 200000, "input_price": 3.0, "output_price": 15.0}
+        ])
+    );
+    assert_eq!(
+        models["efforts"],
+        json!([{"id": "medium", "name": "medium"}, {"id": "high", "name": "high"}])
+    );
+    assert_eq!(models["price_list"], list["price_list"]);
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_price_refresh_that_fails_says_so_in_one_line_and_keeps_the_dated_list() {
+    let fixture = Fixture::signed_in_twice().await;
+
+    let (status, refused) = fixture
+        .call(
+            "POST",
+            "/v2/model-prices/refresh",
+            Some(OWNER_TOKEN),
+            Some(json!({})),
+        )
+        .await;
+    let (_, models) = fixture.get(ACCOUNT_MODELS).await;
+
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "The price list could not be refreshed, so the one of 2026-12-11 stays: fixture network is offline"
+    );
+    assert_eq!(models.get("price_list"), None, "{models}");
+}
+
+#[tokio::test]
+async fn the_owner_picks_a_default_model_and_effort_among_what_the_agent_offered() {
+    let fixture = Fixture::signed_in_twice().await;
+
+    let (status, saved) = fixture
+        .post(
+            "/v2/agents/fixture-agent/defaults",
+            json!({"model": "chosen", "effort": "high"}),
+        )
+        .await;
+    let (_, models) = fixture.get(ACCOUNT_MODELS).await;
+    let mut refused = Vec::new();
+    for body in [
+        json!({"model": "invented", "effort": null}),
+        json!({"model": null, "effort": "xhigh"}),
+        json!({"model": "chosen", "effort": "high", "mode": "plan"}),
+    ] {
+        refused.push(
+            fixture
+                .post("/v2/agents/fixture-agent/defaults", body)
+                .await
+                .0,
+        );
+    }
+    let (reset, cleared) = fixture
+        .post(
+            "/v2/agents/fixture-agent/defaults",
+            json!({"model": null, "effort": null}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved,
+        json!({"defaults": {"model": "chosen", "effort": "high"}})
+    );
+    assert_eq!(
+        models["defaults"],
+        json!({"model": "chosen", "effort": "high"})
+    );
+    assert_eq!(models["settable_efforts"], json!(["medium", "high"]));
+    assert_eq!(refused[0], StatusCode::BAD_REQUEST);
+    assert_eq!(refused[1], StatusCode::BAD_REQUEST);
+    assert!(refused[2].is_client_error(), "{}", refused[2]);
+    assert_eq!(reset, StatusCode::OK);
+    assert_eq!(cleared, json!({"defaults": {}}));
+}
+
+#[tokio::test]
+async fn models_defaults_and_prices_are_not_reached_without_the_owners_token() {
+    let fixture = Fixture::signed_in_twice().await;
+
+    for (method, path) in [
+        ("GET", ACCOUNT_MODELS),
+        ("POST", "/v2/agents/fixture-agent/defaults"),
+        ("POST", "/v2/model-prices/refresh"),
+    ] {
+        let body = Some(json!({"model": "chosen", "effort": null}));
+        let (missing, _) = fixture.call(method, path, None, body.clone()).await;
+        let (stale, _) = fixture
+            .call(method, path, Some("another-instance"), body)
+            .await;
+        assert_eq!(missing, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(stale, StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_quest_on_a_saved_key_waits_for_the_owners_yes_quoted_from_the_chat() {
+    let fixture = Fixture::signed_in_by_key().await;
+    fixture.ceo_heard(OWNER_YES).await;
+    let template = json!({"selection": {"mode": "explicit", "profile_id": "fixture-agent"}});
+    let quest = |id: &str| {
+        json!({"id": id, "project_id": "project", "title": "Check the notes",
+               "instruction": "Check the notes.", "worker": template, "reviewer": template,
+               "gate": {"argv": ["/bin/true"]}})
+    };
+
+    let (held, refusal) = fixture.post("/v2/tasks", quest("held")).await;
+    let warned = fixture.ceo_calls("goblins_spend", json!({})).await.unwrap();
+    let misquoted = fixture
+        .ceo_calls(
+            "goblins_spend_allow",
+            json!({"agent_id": "fixture-agent", "owner_words": "Yes, spend"}),
+        )
+        .await
+        .unwrap_err();
+    let allowed = fixture
+        .ceo_calls(
+            "goblins_spend_allow",
+            json!({"agent_id": "fixture-agent", "owner_words": OWNER_YES}),
+        )
+        .await
+        .unwrap();
+    let after = fixture.ceo_calls("goblins_spend", json!({})).await.unwrap();
+    let program = fixture
+        .application
+        .agents
+        .install_record("fixture-agent", "1.0.0")
+        .await
+        .unwrap()
+        .unwrap()
+        .program
+        .unwrap();
+    let still_held = fixture
+        .application
+        .agents
+        .spend_refusal(&program)
+        .await
+        .unwrap();
+
+    assert_eq!(held, StatusCode::CONFLICT, "{refusal}");
+    assert_eq!(
+        refusal["error"],
+        "fixture-agent runs on the owner's OpenRouter key and is charged per use; the CEO tells him in the chat what it would cost and records his yes with goblins_spend_allow before a quest starts on it"
+    );
+    assert_eq!(warned["per_use"][0]["provider_name"], "OpenRouter");
+    assert_eq!(warned["per_use"][0]["is_allowed"], false);
+    assert_eq!(warned["price_list"]["source"], "models.dev");
+    assert!(
+        misquoted.to_string().contains("owner's newest message"),
+        "{misquoted}"
+    );
+    assert_eq!(allowed["allowed"]["owner_words"], OWNER_YES);
+    assert_eq!(allowed["allowed"]["month"], this_month());
+    assert_eq!(after["per_use"][0]["is_allowed"], true);
+    assert_eq!(still_held, None);
+}
+
+#[tokio::test]
+async fn only_the_assigned_ceo_reads_spend_and_records_the_owners_yes() {
+    let fixture = Fixture::signed_in_by_key().await;
+    fixture.ceo_heard(OWNER_YES).await;
+    let scope = goblins_core::bridge::BridgeScope {
+        chat_id: "goblin".into(),
+        project_id: "project".into(),
+        server_ids: Default::default(),
+        browser_ids: Default::default(),
+        read_only: false,
+    };
+    fixture
+        .application
+        .bridge
+        .prepare(scope.clone())
+        .await
+        .unwrap();
+
+    let mut refusals = Vec::new();
+    for (name, arguments) in [
+        ("goblins_spend", json!({})),
+        (
+            "goblins_spend_allow",
+            json!({"agent_id": "fixture-agent", "owner_words": OWNER_YES}),
+        ),
+    ] {
+        refusals.push(
+            fixture
+                .application
+                .bridge
+                .call(
+                    &scope,
+                    goblins_core::bridge::AgentToolCall {
+                        name: name.into(),
+                        arguments: arguments.as_object().unwrap().clone(),
+                    },
+                )
+                .await
+                .unwrap_err(),
+        );
+    }
+    let (_, after) = (
+        (),
+        fixture.ceo_calls("goblins_spend", json!({})).await.unwrap(),
+    );
+
+    for refusal in refusals {
+        assert!(
+            refusal.to_string().contains("only the assigned CEO"),
+            "{refusal}"
+        );
+    }
+    assert_eq!(after["per_use"][0]["is_allowed"], false);
 }

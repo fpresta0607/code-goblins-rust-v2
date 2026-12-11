@@ -12,8 +12,10 @@
 //! `ready` is only ever the finding of a probe that passed.
 
 mod accounts;
+mod actions;
 mod archive;
 mod cards;
+mod defaults;
 mod elicitation;
 mod failure;
 mod install;
@@ -22,13 +24,18 @@ mod life;
 mod login;
 mod observe;
 mod overview;
+mod prices;
 mod probe;
 mod programs;
 mod sign_in;
+mod spend;
 mod update;
 pub(crate) use accounts::{AccountChoice, account_for_new_session};
 pub use accounts::{AccountState, AccountView, AgentAccount, Billing, FIRST_ACCOUNT};
+pub use actions::{ActionsReading, ActionsUsage, RepositoryMinutes, actions_by_repository};
 pub use cards::{ACCOUNT, SignInCard, SignInCause};
+pub(crate) use defaults::defaults_for_new_session;
+pub use defaults::{AccountModels, AgentDefaults, PricedChoice};
 pub use elicitation::{ElicitationAnswer, ElicitationAsk, ElicitationCard};
 pub use failure::{AgentFailure, FailureCategory, utc_time};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain as plain_words};
@@ -41,6 +48,7 @@ pub use overview::{
     AgentModels, AgentOverview, AvailableAgent, InstalledAgent, RegistrySource, ReportedChoice,
     SelectedOptions,
 };
+pub use prices::{PRICE_CATALOG_URL, PriceCatalog, PriceList, PricedModel, PricedProvider};
 pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
@@ -49,6 +57,7 @@ pub(crate) use programs::{CurrentProgram, current_program, installed_folder};
 pub use sign_in::{
     AccountSignInLink, PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link,
 };
+pub use spend::{PerUse, PlanAtLimit, SpendAllowance, SpendView};
 
 use crate::{
     controller::private_dir,
@@ -87,6 +96,9 @@ pub(crate) const SCHEMA: Schema = Schema {
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_update BEFORE UPDATE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
         "CREATE TABLE IF NOT EXISTS agent_accounts(agent_id TEXT NOT NULL,account_id TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,account_id));",
+        "CREATE TABLE agent_defaults_v1(agent_id TEXT PRIMARY KEY NOT NULL,model TEXT,effort TEXT,changed_at_ms INTEGER NOT NULL);
+         CREATE TABLE spend_allowances_v1(agent_id TEXT NOT NULL,provider TEXT NOT NULL,month TEXT NOT NULL,owner_words TEXT NOT NULL,turn_id TEXT NOT NULL,allowed_at_ms INTEGER NOT NULL,PRIMARY KEY(agent_id,provider,month));
+         CREATE TABLE actions_usage_v1(month TEXT PRIMARY KEY NOT NULL,usage TEXT CHECK(usage IS NULL OR json_valid(usage)),read_at_ms INTEGER,failure TEXT,asked_at_ms INTEGER NOT NULL);",
     ],
 };
 const MAX_REGISTRY: u64 = 4 * 1024 * 1024;
@@ -169,6 +181,7 @@ pub struct AgentConfig {
     /// How long an agent's own sign-in may take before it is given up on.
     pub sign_in_timeout: Duration,
     pub agent_variables: String,
+    pub gh: Arc<dyn crate::decision_model::GhReader>,
 }
 
 impl Default for AgentConfig {
@@ -182,6 +195,7 @@ impl Default for AgentConfig {
             probe_timeout: Duration::from_secs(15),
             sign_in_timeout: Duration::from_secs(110),
             agent_variables: AGENT_VARIABLES.into(),
+            gh: actions::default_gh(),
         }
     }
 }

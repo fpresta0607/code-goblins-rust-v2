@@ -423,6 +423,7 @@ impl Application {
         let decision_model =
             Arc::new(DecisionService::open(sessions.store.clone(), secret_store).await?);
         bridge.attach_decision_model(decision_model.clone())?;
+        bridge.attach_agents(agents.clone())?;
         let tasks = TaskService::open(
             sessions.clone(),
             chats.clone(),
@@ -976,6 +977,20 @@ impl Application {
             floor: request.tier_floor,
             risk_paths,
         };
+        for template in [
+            Some(&worker),
+            Some(&reviewer),
+            implementer.as_ref(),
+            repairer.as_ref(),
+            adversary.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(refusal) = self.agents.spend_refusal(&template.executable).await? {
+                return Err(goblins_core::state::StateError::Conflict(refusal).into());
+            }
+        }
         self.tasks
             .create(CreateTask {
                 id: request.id,

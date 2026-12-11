@@ -430,6 +430,20 @@ impl ChatService {
             ));
         }
         request.executable = executable_path(&request.executable, &request.cwd)?;
+        if request.kind == HarnessKind::Acp
+            && let Ok(agents) = self.sessions.state_dir.join("agents").canonicalize()
+            && let Some(agent) = request
+                .executable
+                .strip_prefix(&agents)
+                .ok()
+                .and_then(|inside| inside.components().next())
+                .and_then(|part| part.as_os_str().to_str())
+        {
+            let (model, effort) =
+                crate::agents::defaults_for_new_session(&self.store, agent.to_owned()).await?;
+            request.model = request.model.take().or(model);
+            request.options.effort = request.options.effort.or(effort);
+        }
         if let Some(bridge) = &mut request.options.mcp_bridge {
             bridge.command = executable_path(&bridge.command, &request.cwd)?;
         }

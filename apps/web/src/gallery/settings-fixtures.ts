@@ -199,7 +199,9 @@ export const MODELS: AgentModels = {
     { id: "medium", name: "Medium" },
     { id: "high", name: "High" },
   ],
-  price_list: { source: "models.dev", dated_ms: Date.UTC(2026, 11, 1, 12), currency: "USD" },
+  settable_efforts: ["low", "medium", "high"],
+  defaults: { model: "sonnet-5-5", effort: "high" },
+  price_list: { source: "models.dev", dated_ms: Date.UTC(2026, 11, 11, 3), currency: "USD" },
 };
 
 export const KEYS: readonly ProviderKey[] = [
@@ -235,11 +237,12 @@ export const USAGE: UsageReport = {
 
 export const USAGE_EMPTY: UsageReport = { month: "2026-12", plans: [], keys: [] };
 
-/** A plan, a key and a host that document no way to read their figures. */
+/** A plan and a key that document no way to read their figures, and a host whose last read failed. */
 export const USAGE_UNSOURCED: UsageReport = {
   month: "2026-12",
   plans: [USAGE.plans[0], { account_id: "google-dana", provider: "google", identity: "dana" }],
   keys: [{ provider: "elevenlabs", name: "voices-main" }],
+  actions_failure: "GitHub Actions usage could not be read: gh is not signed in",
 };
 
 export const CONTEXTS: readonly GoblinContext[] = [

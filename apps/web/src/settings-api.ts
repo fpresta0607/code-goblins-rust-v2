@@ -165,8 +165,8 @@ export const accountSchema = z.object({
 });
 export type Account = z.infer<typeof accountSchema>;
 
-/* Models an agent reported for one account. Proposed. Price and context size
-   come from the cached public catalog, with its date. */
+/* Models an agent reported for one account. Price and context size come from
+   the cached public catalog, with its date. */
 
 const choiceSchema = z.object({ id, name: z.string().min(1) });
 export const agentModelsSchema = z.object({
@@ -182,10 +182,13 @@ export const agentModelsSchema = z.object({
   ),
   modes: z.array(choiceSchema),
   efforts: z.array(choiceSchema),
+  settable_efforts: z.array(id),
+  defaults: z.object({ model: id.optional(), effort: id.optional() }),
   /** Absent when no model has a known price. */
   price_list: z.object({ source: z.string().min(1), dated_ms: timestamp, currency }).optional(),
 });
 export type AgentModels = z.infer<typeof agentModelsSchema>;
+export type AgentDefaults = { model: string | null; effort: string | null };
 
 /* Provider keys. Proposed. The key itself is never returned. */
 
@@ -216,8 +219,8 @@ export const ceoChoiceSchema = z.object({
 });
 export type CeoChoice = z.infer<typeof ceoChoiceSchema>;
 
-/* Usage this month. Proposed. A figure is absent where no documented
-   interface reports it, and the tile then says so. */
+/* Usage this month. A figure is absent where no documented interface
+   reports it, and the tile then says so. */
 
 export const usageReportSchema = z.object({
   /** The calendar month, as YYYY-MM. */
@@ -251,6 +254,7 @@ export const usageReportSchema = z.object({
       repositories: z.array(z.object({ repository: z.string().min(1), minutes: z.number().min(0), cost: z.number().min(0).optional() })),
     })
     .optional(),
+  actions_failure: z.string().min(1).optional(),
 });
 export type UsageReport = z.infer<typeof usageReportSchema>;
 
@@ -578,11 +582,17 @@ export function createSettingsClient(token: string) {
     signInLink: async (agentId: string, signal?: AbortSignal) => (await read(signInLinkSchema, `/agents/${segment(agentId)}/sign-in-link`, signal)).link,
     agentSignInStatus: async (agentId: string, signal?: AbortSignal) => (await read(agentSignInStatusSchema, `/agents/${segment(agentId)}`, signal)).agent,
 
-    /** Proposed. GET /v2/accounts */
+    /** Exists. GET /v2/accounts */
     accounts: async (signal?: AbortSignal) => (await read(z.object({ accounts: z.array(accountSchema) }), "/accounts", signal)).accounts,
-    /** Proposed. GET /v2/agents/{agent}/accounts/{account}/models */
+    /** Exists. GET /v2/agents/{agent}/accounts/{account}/models */
     agentModels: (agentId: string, accountId: string, signal?: AbortSignal) =>
       read(agentModelsSchema, `/agents/${segment(agentId)}/accounts/${segment(accountId)}/models`, signal),
+    setAgentDefaults: async (agentId: string, defaults: AgentDefaults) => {
+      await write(z.object({ defaults: agentModelsSchema.shape.defaults }), `/agents/${segment(agentId)}/defaults`, defaults);
+    },
+    refreshPrices: async () => {
+      await write(z.object({ price_list: z.object({ source: z.string().min(1), dated_ms: timestamp, currency }) }), "/model-prices/refresh", {});
+    },
 
     /** Proposed. GET /v2/keys */
     keys: async (signal?: AbortSignal) => (await read(z.object({ keys: z.array(providerKeySchema) }), "/keys", signal)).keys,
@@ -604,7 +614,7 @@ export function createSettingsClient(token: string) {
     setCeoRunner: async (choice_id: string, operation_id: string) =>
       (await write(z.object({ choices: z.array(ceoChoiceSchema) }), "/portfolio/ceo/runner", { choice_id, operation_id })).choices,
 
-    /** Proposed. GET /v2/usage?month=YYYY-MM */
+    /** Exists. GET /v2/usage?month=YYYY-MM */
     usage: (month: string, signal?: AbortSignal) => read(usageReportSchema, `/usage?month=${segment(month)}`, signal),
     /** Proposed. GET /v2/usage/contexts */
     goblinContexts: async (signal?: AbortSignal) => (await read(z.object({ contexts: z.array(goblinContextSchema) }), "/usage/contexts", signal)).contexts,

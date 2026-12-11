@@ -193,6 +193,9 @@ Both lists keep the registry's own order, so the first starter agent is shown fi
 The registry is fetched at most every fifteen minutes; when it cannot be fetched the starter set is listed and the reply says so.
 `GET /v2/agents/{id}/models`, or `goblinsd agent models <id>`, returns the models, modes and effort levels the running version reported at session setup, by config option category.
 It carries no price or context size, because an agent does not report them.
+`GET /v2/agents/{id}/accounts/{account}/models` adds each model's context size and price per million tokens from the models.dev catalog, with the date the catalog was taken, and the owner's default model and effort for the agent.
+A copy of the catalog is committed with the time it was taken, and `POST /v2/model-prices/refresh` fetches the live one through the engine; a refresh that fails is one plain line and the catalog in use stays.
+`POST /v2/agents/{id}/defaults` sets the model and effort a new session of the agent starts with, each among what the agent reported, and a default its running version no longer offers is left out of a new session.
 `GET /v2/setup`, or `goblinsd setup`, reports Git, Node.js, npm, uv, Bubblewrap, Herdr Core and a system keyring as found or missing with the version each prints, whether a CEO is assigned and how many projects are registered.
 A program is looked for on PATH and asked for `--version`; nothing is installed or changed.
 Herdr Core is reported by asking the running core, and a keyring by the presence of its client program, `secret-tool` or the macOS `security` tool, without opening it; under WSL no keyring program is looked for, and the key store is reported as Goblins's own encrypted file.

@@ -228,7 +228,7 @@ async function assertSettingsContent(page, label) {
   assert.equal(await state("Settings: one account").getByText("dana@atlas.example").count(), 1, `${label}: one account`);
   await assertNamed(state("Settings: several accounts"), "button", ["Sign in dana@atlas.example"], label);
   await assertNamed(state("Settings: plan at its limit"), "img", ["limit reached"], label);
-  await assertShown(state("Settings: models"), ["Opus 5.5", "$5 in, $25 out", "200K", "Default, Plan, Accept edits", "Low, Medium, High", "Per million tokens, models.dev, Dec 1"], label);
+  await assertShown(state("Settings: models"), ["Opus 5.5", "1M context, $5 in, $25 out", "200K context, $1 in, $5 out", "Sonnet 5.5", "Default, Plan, Accept edits", "High", "Per million tokens, models.dev, Dec 11"], label);
   await assertNamed(state("Settings: update available"), "button", ["Update Codex", "Sign in Gemini CLI"], label);
   assert.deepEqual(
     await state("Settings: a press in flight").getByRole("button", { name: /^(Update|Sign in|Install) / }).evaluateAll((buttons) => buttons.map((button) => button.disabled)),
@@ -262,7 +262,7 @@ async function assertSettingsContent(page, label) {
   assert.equal(await state("Usage: loading").getByRole("status").count(), 2, `${label}: usage loading`);
   assert.equal(await state("Usage: error").getByRole("alert").count(), 2, `${label}: usage error`);
   await assertShown(state("Usage: not served yet"), ["Usage is not reported yet", "Context is not reported yet"], label);
-  await assertShown(state("Usage: no documented source"), ["dana: no documented source", "voices-main: no documented source", "Minutes and cost: no documented source"], label);
+  await assertShown(state("Usage: no documented source"), ["dana: no documented source", "voices-main: no documented source", "GitHub Actions usage could not be read: gh is not signed in"], label);
   assert.equal(await state("Usage: no documented source").getByText(/\$/).count(), 0, `${label}: no money figure without a source`);
   await assertShown(state("Usage: context open"), ["912K of 1M", "compacts at"], label);
   await assertNamed(state("Goblin tile: context gauge"), "button", ["Context 91% full"], label);
@@ -306,7 +306,9 @@ async function assertSettingsBehavior(page, consoleLines) {
 
   const one = state("Settings: one account");
   await one.getByRole("button", { name: /dana@atlas\.example/ }).click();
-  await one.getByText("Per million tokens, models.dev, Dec 1").waitFor();
+  await one.getByText("Per million tokens, models.dev, Dec 11").waitFor();
+  await one.getByRole("radiogroup", { name: "Models", exact: true }).getByRole("radio", { name: /^Opus 5\.5/ }).click();
+  assert.equal(await one.getByRole("group", { name: "Model", exact: true }).getByText("Opus 5.5", { exact: true }).count(), 1, "a picked model becomes the default");
   await one.getByRole("button", { name: /dana@atlas\.example/ }).click();
   assert.equal(await one.getByText("Opus 5.5").count(), 0, "an open account closes on a second press");
 

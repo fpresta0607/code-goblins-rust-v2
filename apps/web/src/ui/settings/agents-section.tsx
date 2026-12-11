@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { Account, AgentModels, AgentOverview, PendingUpdate } from "../../settings-api";
+import type { Account, AgentDefaults, AgentModels, AgentOverview, PendingUpdate } from "../../settings-api";
 import { agentList, type ListedAgent } from "../agent-list";
 import { ListGroup } from "../list-group";
 import { LoadLine } from "../load-line";
@@ -25,6 +25,8 @@ type AgentsSectionProps = {
   now: number;
   onOpenAccount: (accountId: string | null) => void;
   onSignIn: (agentId: string) => void;
+  onSetDefaults?: (agentId: string, defaults: AgentDefaults) => void;
+  onRefreshPrices?: () => void;
   onApplyUpdate: (update: PendingUpdate) => void;
   onInstall: (agentId: string) => void;
   onToggleMoreAgents: () => void;
@@ -45,6 +47,8 @@ export function AgentsSection({ agents, accounts, models, updates, openAccountId
       onToggle={() => actions.onOpenAccount(account.id === openAccountId ? null : account.id)}
       isBusy={isBusy}
       onSignIn={() => actions.onSignIn(account.agent_id)}
+      onSetDefaults={actions.onSetDefaults ? (defaults) => actions.onSetDefaults?.(account.agent_id, defaults) : undefined}
+      onRefreshPrices={actions.onRefreshPrices}
       onRetryModels={actions.onRetryModels}
     />
   );
