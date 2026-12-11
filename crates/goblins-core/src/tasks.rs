@@ -39,6 +39,7 @@ use uuid::Uuid;
 
 mod landing;
 mod packing;
+mod stages;
 pub(crate) use landing::SCHEMA as LANDING_SCHEMA;
 pub(crate) use landing::read_hold;
 pub use landing::{
@@ -155,6 +156,8 @@ pub struct CreateTask {
     pub repairer: Option<ChatCreateRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adversary: Option<ChatCreateRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adversary_unresolved: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<FrozenSkill>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -644,6 +647,13 @@ impl TaskService {
             "autonomous code-changing repairs are capped at three total and three per signature"
         );
         validate_skills(&request.skills)?;
+        if let Some(reason) = &request.adversary_unresolved {
+            bounded_text(reason, MAX_STAGE_TEXT, false)?;
+            ensure!(
+                request.adversary.is_none(),
+                "a task names either an adversary or why none was found, not both"
+            );
+        }
         ensure!(
             request.tiering.classes.len() <= 4
                 && request.tiering.touches.len() <= MAX_TOUCHES
@@ -700,16 +710,26 @@ impl TaskService {
             }
         }
         let implementer = request.implementer.as_ref().unwrap_or(&request.worker);
-        ensure!(
-            !is_same_agent(&request.reviewer, implementer),
-            "the reviewer must run on a different harness or model than the implementer"
-        );
+        let repairer = request.repairer.as_ref().unwrap_or(&request.worker);
+        for (author, role) in [(implementer, "implementer"), (repairer, "repairer")] {
+            ensure!(
+                !is_same_agent(&request.reviewer, author),
+                "the reviewer must run on a different harness or model than the {role}"
+            );
+            ensure!(
+                !request
+                    .adversary
+                    .as_ref()
+                    .is_some_and(|adversary| is_same_agent(adversary, author)),
+                "the adversary must run on a different harness or model than the {role}"
+            );
+        }
         ensure!(
             !request
                 .adversary
                 .as_ref()
-                .is_some_and(|adversary| is_same_agent(adversary, implementer)),
-            "the adversary must run on a different harness or model than the implementer"
+                .is_some_and(|adversary| is_same_agent(adversary, &request.reviewer)),
+            "the adversary must run on a different harness or model than the reviewer"
         );
         for reviewer in [&mut request.reviewer]
             .into_iter()
@@ -769,6 +789,13 @@ impl TaskService {
         .checked()?;
         request.base = String::from_utf8(resolved)?.trim().to_owned();
         let checking = tier_at_creation(&request, &source).await?;
+        if checking.tier == CheckingTier::Critical
+            && let Some(reason) = &request.adversary_unresolved
+        {
+            bail!(
+                "a critical task needs an adversary apart from its planner, implementer, repairer and reviewer, and the dispatch policy found none: {reason}"
+            );
+        }
         let now = now_ms();
         let worktree_project_id = format!("task-{}", Uuid::new_v4().simple());
         let record = TaskRecord {
@@ -1887,7 +1914,7 @@ impl TaskService {
         );
         let id = stage_id(task, kind);
         let is_review = kind.is_review();
-        let mut request = stage_template(&task.spec, kind).clone();
+        let mut request = checked_stage_template(&task.spec, kind)?.clone();
         let source_chat = request.id.clone();
         request.id = id.clone();
         request.title = Some(format!(
@@ -2843,12 +2870,31 @@ fn is_same_agent(first: &ChatCreateRequest, second: &ChatCreateRequest) -> bool 
 
 fn stage_template(spec: &CreateTask, kind: TaskStepKind) -> &ChatCreateRequest {
     match kind {
-        TaskStepKind::AdversarialTest => spec.adversary.as_ref().unwrap_or(&spec.reviewer),
+        TaskStepKind::SecurityReview | TaskStepKind::AdversarialTest => {
+            spec.adversary.as_ref().unwrap_or(&spec.reviewer)
+        }
         _ if kind.is_review() => &spec.reviewer,
         TaskStepKind::Implement => spec.implementer.as_ref().unwrap_or(&spec.worker),
         TaskStepKind::Repair => spec.repairer.as_ref().unwrap_or(&spec.worker),
         _ => &spec.worker,
     }
+}
+
+fn checked_stage_template(spec: &CreateTask, kind: TaskStepKind) -> Result<&ChatCreateRequest> {
+    let template = stage_template(spec, kind);
+    if kind.is_review() {
+        for (author, role) in [
+            (TaskStepKind::Implement, "implementer"),
+            (TaskStepKind::Repair, "repairer"),
+        ] {
+            ensure!(
+                !is_same_agent(template, stage_template(spec, author)),
+                "{} would run on the {role}'s harness and model, so it was not started; give the task an independent checker",
+                kind.name()
+            );
+        }
+    }
+    Ok(template)
 }
 
 fn sql_states(states: &[TaskState]) -> Result<String> {
@@ -2912,9 +2958,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_stage_runs_on_its_own_template_and_the_adversary_on_the_escalation_one() {
-        let mut spec = CreateTask {
+    fn spec() -> CreateTask {
+        CreateTask {
             id: "task".into(),
             project_id: "project".into(),
             title: "Task".into(),
@@ -2925,6 +2970,7 @@ mod tests {
             implementer: Some(template("implementer")),
             repairer: Some(template("repairer")),
             adversary: Some(template("adversary")),
+            adversary_unresolved: None,
             skills: Vec::new(),
             routing: BTreeMap::new(),
             gate: RunGate {
@@ -2936,14 +2982,19 @@ mod tests {
             },
             repair_budget: RepairBudget::default(),
             tiering: TierRequest::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn each_stage_runs_on_its_own_template_and_both_risk_checks_on_the_escalation_one() {
+        let mut spec = spec();
         let cases = [
             (TaskStepKind::Plan, "worker"),
             (TaskStepKind::Implement, "implementer"),
             (TaskStepKind::Repair, "repairer"),
             (TaskStepKind::Review, "reviewer"),
             (TaskStepKind::ProductTest, "reviewer"),
-            (TaskStepKind::SecurityReview, "reviewer"),
+            (TaskStepKind::SecurityReview, "adversary"),
             (TaskStepKind::AdversarialTest, "adversary"),
         ];
         for (kind, id) in cases {
@@ -2952,9 +3003,73 @@ mod tests {
 
         spec.adversary = None;
 
+        for kind in [TaskStepKind::SecurityReview, TaskStepKind::AdversarialTest] {
+            assert_eq!(stage_template(&spec, kind).id, "reviewer", "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_checking_stage_on_an_authors_agent_is_not_started() {
+        let kinds = [
+            TaskStepKind::Plan,
+            TaskStepKind::Implement,
+            TaskStepKind::Repair,
+            TaskStepKind::Review,
+            TaskStepKind::ProductTest,
+            TaskStepKind::SecurityReview,
+            TaskStepKind::AdversarialTest,
+        ];
+        let refused = |spec: &CreateTask| {
+            kinds
+                .into_iter()
+                .filter_map(|kind| {
+                    checked_stage_template(spec, kind)
+                        .err()
+                        .map(|error| (kind, error.to_string()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut adversary_on_the_repairer = spec();
+        adversary_on_the_repairer.adversary.as_mut().unwrap().model = Some("repairer".into());
+        let mut reviewer_on_the_implementer = spec();
+        reviewer_on_the_implementer.reviewer.model = Some("implementer".into());
+        reviewer_on_the_implementer.adversary = None;
+
+        let independent = refused(&spec());
+        let risk_checks = refused(&adversary_on_the_repairer);
+        let every_check = refused(&reviewer_on_the_implementer);
+
+        assert!(independent.is_empty(), "{independent:?}");
         assert_eq!(
-            stage_template(&spec, TaskStepKind::AdversarialTest).id,
-            "reviewer"
+            risk_checks
+                .iter()
+                .map(|(kind, _)| *kind)
+                .collect::<Vec<_>>(),
+            [TaskStepKind::SecurityReview, TaskStepKind::AdversarialTest]
+        );
+        assert!(
+            risk_checks
+                .iter()
+                .all(|(_, error)| error.contains("on the repairer's harness and model")),
+            "{risk_checks:?}"
+        );
+        assert_eq!(
+            every_check
+                .iter()
+                .map(|(kind, _)| *kind)
+                .collect::<Vec<_>>(),
+            [
+                TaskStepKind::Review,
+                TaskStepKind::ProductTest,
+                TaskStepKind::SecurityReview,
+                TaskStepKind::AdversarialTest
+            ]
+        );
+        assert!(
+            every_check
+                .iter()
+                .all(|(_, error)| error.contains("on the implementer's harness and model")),
+            "{every_check:?}"
         );
     }
 }

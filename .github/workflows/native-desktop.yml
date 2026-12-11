@@ -101,7 +101,7 @@ jobs:
           set -euo pipefail
           package="$(find apps/desktop/src-tauri/target/release/bundle -name '*.deb' -type f -print)"
           test -f "$package"
-          sudo dpkg -i "$package"
+          sudo apt-get install -y "$(realpath "$package")"
           mkdir -m 700 "$RUNNER_TEMP/goblins-native-state"
           export GOBLINS_STATE_DIR="$RUNNER_TEMP/goblins-native-state"
           export SCREENSHOT="$RUNNER_TEMP/goblins-native-offline.png"

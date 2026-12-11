@@ -31,6 +31,16 @@
     ],
     "resources": {
       "runtime/": "runtime/"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "git",
+          "bubblewrap",
+          "passt",
+          "xvfb"
+        ]
+      }
     }
   }
 }

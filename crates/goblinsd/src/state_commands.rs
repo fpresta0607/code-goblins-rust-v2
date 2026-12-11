@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const IN_FLIGHT: &str = "A launch, an input or a landing that was in flight when the backup was taken shows as uncertain and is not repeated.";
+const A_CLONE: &str = "This copy is a new installation: it has its own identity and cache namespaces and none of the original's tokens, so it can run beside the original.";
 const PAIR_AGAIN: &str = "Paired phones and enrolled workers were revoked, because the backup cannot know which were revoked after it was taken. Pair or enroll each again.";
 const NEEDS_A_BACKUP: &str =
     "an uninstall takes a backup before it removes anything; name a new path for it with --backup";
@@ -21,10 +22,15 @@ pub fn backup(state_dir: &Path, to: &Path) -> Result<Value> {
     }))
 }
 
-pub fn restore(state_dir: &Path, from: &Path) -> Result<Value> {
-    let restored = backup::restore(from, state_dir)?;
+pub fn restore(state_dir: &Path, from: &Path, is_clone: bool) -> Result<Value> {
+    let restored = if is_clone {
+        backup::clone(from, state_dir)?
+    } else {
+        backup::restore(from, state_dir)?
+    };
     Ok(json!({
         "restored": restored.state_dir,
+        "clone": is_clone.then_some(A_CLONE),
         "backup_created_at_ms": restored.manifest.created_at_ms,
         "previous_state": restored.previous,
         "keys": backup::KEYS,

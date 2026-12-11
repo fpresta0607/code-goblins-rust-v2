@@ -165,7 +165,7 @@ export const accountSchema = z.object({
 });
 export type Account = z.infer<typeof accountSchema>;
 
-/* Models an agent reported for one account. Proposed. Price and context size
+/* Models an agent reported for one account. Exists. Price and context size
    come from the cached public catalog, with its date. */
 
 const choiceSchema = z.object({ id, name: z.string().min(1) });
@@ -195,8 +195,6 @@ export const providerKeySchema = z.object({
   is_set: z.boolean(),
   /** The name the provider reports for the key. Optional: not every provider names keys. */
   name: z.string().min(1).optional(),
-  /** At most the last four characters. */
-  suffix: z.string().max(4).optional(),
   used_for: z.array(z.string().min(1)),
   updated_at_ms: timestamp.optional(),
 });
@@ -293,6 +291,35 @@ export const storageReportSchema = z.object({
   held: z.array(z.object({ what: z.string().min(1), why: z.string().min(1) })).optional(),
 });
 export type StorageReport = z.infer<typeof storageReportSchema>;
+
+const bytes = z.number().int().min(0);
+
+export const doctorReportSchema = z.object({
+  version: z.string().min(1),
+  platform: z.string().min(1),
+  architecture: z.string().min(1),
+  runtime: z.object({ name: z.string().min(1), required_version: z.string().min(1) }),
+  resources: z.object({
+    snapshot: z.object({
+      total_memory_bytes: bytes.nullish(),
+      available_memory_bytes: bytes.nullish(),
+      disk_available_bytes: bytes.nullish(),
+    }),
+    policy: z.object({ disk_floor_bytes: bytes.nullish() }).nullish(),
+    budget: z.object({ memory_available_for_jobs_bytes: bytes.nullish() }).nullish(),
+    enforcement: z.object({ available: z.boolean(), backend: z.string().nullish(), reason: z.string().nullish() }),
+  }),
+  dictation: z.object({ configuration_ready: z.boolean() }),
+  harnesses: z.array(
+    z.object({
+      project_id: id,
+      routing: z.object({ selected_profile_id: z.string().nullish() }).nullish(),
+      error: z.string().nullish(),
+      acp_error: z.string().nullish(),
+    }),
+  ),
+});
+export type DoctorReport = z.infer<typeof doctorReportSchema>;
 
 /* Environment variables. Proposed. A scope returns only its own variables;
    the screen lays a project's over the ones for all projects.
@@ -580,7 +607,7 @@ export function createSettingsClient(token: string) {
 
     /** Proposed. GET /v2/accounts */
     accounts: async (signal?: AbortSignal) => (await read(z.object({ accounts: z.array(accountSchema) }), "/accounts", signal)).accounts,
-    /** Proposed. GET /v2/agents/{agent}/accounts/{account}/models */
+    /** Exists. GET /v2/agents/{agent}/accounts/{account}/models */
     agentModels: (agentId: string, accountId: string, signal?: AbortSignal) =>
       read(agentModelsSchema, `/agents/${segment(agentId)}/accounts/${segment(accountId)}/models`, signal),
 
@@ -618,6 +645,9 @@ export function createSettingsClient(token: string) {
     setStorageLimit: (regenerable_limit_bytes: number) => write(storageReportSchema, "/storage/limit", { regenerable_limit_bytes }),
     /** Exists. POST /v2/storage/clear {operation_id}. Clears regenerable data only. */
     clearStorage: (operation_id: string) => write(storageReportSchema, "/storage/clear", { operation_id }),
+
+    /** Exists. GET /v2/doctor */
+    doctor: (signal?: AbortSignal) => read(doctorReportSchema, "/doctor", signal),
 
     /** Proposed. GET /v2/environment, or GET /v2/projects/{id}/environment */
     environment: (scope: EnvironmentScope, signal?: AbortSignal) => read(environmentSchema, environmentPath(scope), signal),

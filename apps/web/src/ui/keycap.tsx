@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { Icon, type IconName } from "../Icon";
 import { joinClasses } from "./join-classes";
 
@@ -7,6 +7,7 @@ type KeycapProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "class
   icon?: IconName;
   count?: number;
   isLarge?: boolean;
+  ref?: Ref<HTMLButtonElement>;
 };
 
 export function Keycap({ children, icon, count, isLarge = false, ...buttonProps }: KeycapProps) {

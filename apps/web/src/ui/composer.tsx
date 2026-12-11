@@ -1,10 +1,11 @@
 import { useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { pasteAction, takenFiles, type AttachmentNotice, type DraftAttachment, type FolderEntry } from "../chat-attachments";
 import type { DraftSource } from "../chat-drafts";
+import { DEFAULT_COMPOSER_PREFERENCES, sendKeyAction, sendNowShortcuts, type ComposerPreferences } from "../composer-preferences";
 import type { DictationPhase } from "../dictation";
 import { COMMAND_MARK } from "../shell-command";
 import { AttachmentList } from "./attachment-list";
-import { escapeAction, isInterruptKey, isSendNowKey } from "./composer-keys";
+import { escapeAction, isInterruptKey } from "./composer-keys";
 import { isModeShortcut, type ComposerMode } from "./composer-mode";
 import { insertMention, mentionAt, mentionItems, type MentionToken } from "./file-mentions";
 import { GlyphKey } from "./glyph-key";
@@ -63,6 +64,7 @@ type ComposerProps = {
   onSendNow?: () => void;
   onStop?: () => void;
   onDismiss?: () => void;
+  sendKeys?: ComposerPreferences;
 };
 
 const NO_HISTORY: readonly string[] = [];
@@ -117,6 +119,7 @@ export function Composer({
   onSendNow,
   onStop,
   onDismiss,
+  sendKeys = DEFAULT_COMPOSER_PREFERENCES,
 }: ComposerProps) {
   const menuId = useId();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
@@ -199,7 +202,8 @@ export function Composer({
     onDraftChange(step.draft);
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const sendAction = sendKeyAction(event, sendKeys, onSendNow !== undefined);
     if (event.key === "Escape") {
       const action = escapeAction({ isMenuOpen: menu !== null, canDismiss: onDismiss !== undefined, canStop: onStop !== undefined });
       if (action === "none") return;
@@ -215,12 +219,10 @@ export function Composer({
     } else if (isModeShortcut(event)) {
       event.preventDefault();
       onModeSwitch?.();
-    } else if (isSendNowKey(event) && onSendNow) {
+    } else if (sendAction !== null) {
       event.preventDefault();
-      onSendNow();
-    } else if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      if (canSend) onSend();
+      if (sendAction === "send-now") onSendNow?.();
+      else if (canSend) onSend();
     } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !hasModifier(event) && !menu && !isCommand) {
       recallMessage(event);
     }
@@ -231,7 +233,7 @@ export function Composer({
       aria-label={placeholder}
       aria-controls={controlledIds || undefined}
       aria-expanded={slash || mention ? menu !== null : undefined}
-      aria-keyshortcuts={onSendNow ? "Control+Enter Meta+Enter" : undefined}
+      aria-keyshortcuts={onSendNow ? sendNowShortcuts(sendKeys) : undefined}
       value={draft}
       placeholder={isWaitingForTurn ? WAITING_PLACEHOLDER : placeholder}
       rows={1}

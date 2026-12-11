@@ -25,6 +25,12 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+for ((i=0;i<30;i++)); do
+  if grep -q _NET_ACTIVE_WINDOW <<< "$(xprop -root _NET_SUPPORTED 2>/dev/null || true)"; then break; fi
+  kill -0 "$wm"
+  sleep 1
+done
+grep -q _NET_ACTIVE_WINDOW <<< "$(xprop -root _NET_SUPPORTED)"
 launch_shell() {
   goblins-desktop >>"$GOBLINS_STATE_DIR/shell.log" 2>&1 &
   pid=$!

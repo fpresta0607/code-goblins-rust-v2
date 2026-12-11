@@ -37,6 +37,9 @@ export function SettingsStates() {
       <StateTile isBare icon="settings" name="Settings" detail="not served yet">
         <SettingsFixture data={SETTINGS_TODAY} initialSection="agents" />
       </StateTile>
+      <StateTile isBare icon="settings" name="Settings" detail="diagnostics">
+        <SettingsFixture data={SETTINGS_FULL} initialSection="diagnostics" />
+      </StateTile>
       <StateTile icon="settings" name="Settings" detail="storage">
         <StorageFixture />
       </StateTile>

@@ -8,6 +8,7 @@ import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
 import { Tour } from "./tour";
 import { isTourShown } from "./tour-model";
+import { useComposerPreferences } from "./use-composer-preferences";
 import type { ComposerVoice } from "./use-composer-dictation";
 
 export type HomeBlocker = { text: string; tone: "muted" | "danger"; isFirstRun: boolean };
@@ -25,6 +26,7 @@ type HomeComposerProps = {
 /** Home's one composer, or the one line that says why the CEO cannot be reached yet. */
 export function HomeComposer({ session, slash, mention, voice, blocker, connectionError, focusRevision }: HomeComposerProps) {
   const { away, isPhone, tour, moveTour } = useShell();
+  const sendKeys = useComposerPreferences();
   const frameRef = useRef<HTMLDivElement>(null);
   const isReady = blocker === null;
   useEffect(() => {
@@ -54,6 +56,7 @@ export function HomeComposer({ session, slash, mention, voice, blocker, connecti
           isWaitingForTurn={session.isWaitingForTurn}
           onSend={session.send}
           onSendNow={session.canSendNow ? session.sendNow : undefined}
+          sendKeys={sendKeys}
           onStop={session.canStop ? session.stop : undefined}
           onDismiss={isTourShown(tour) ? () => moveTour("leave") : undefined}
           onDictate={voice.onDictate}

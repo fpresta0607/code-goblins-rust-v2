@@ -13,6 +13,7 @@ import {
   ceoChoiceSchema,
   connectorSchema,
   createSettingsClient,
+  doctorReportSchema,
   environmentSchema,
   gateReceiptSchema,
   goblinContextSchema,
@@ -60,6 +61,7 @@ const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknow
   ...each(usageReportSchema, [fixtures.USAGE, fixtures.USAGE_EMPTY, fixtures.USAGE_UNSOURCED]),
   ...each(goblinContextSchema, fixtures.CONTEXTS),
   ...each(storageReportSchema, [fixtures.STORAGE, fixtures.STORAGE_FILLING]),
+  ...each(doctorReportSchema, [fixtures.DOCTOR]),
   ...each(environmentSchema, [fixtures.ENVIRONMENT_EMPTY, fixtures.ENVIRONMENT_SHARED, fixtures.ENVIRONMENT_ATLAS, fixtures.ENVIRONMENT_WAITING]),
   ...each(connectorSchema, fixtures.CONNECTORS),
   ...each(playbookSchema, fixtures.PLAYBOOKS),
@@ -74,19 +76,34 @@ test("every gallery fixture satisfies the contract unchanged", () => {
   for (const [schema, fixture] of FIXTURE_CASES) assert.deepEqual(schema.parse(fixture), fixture);
 });
 
-test("a key response never carries the key to the screen", async () => {
-  const leaked = { provider: "openrouter", provider_name: "OpenRouter", is_set: true, suffix: "alue", used_for: [], secret: "example-value" };
+test("a key response never carries the key or any part of it to the screen", async () => {
+  const leaked = { provider: "openrouter", provider_name: "OpenRouter", is_set: true, suffix: "alue", used_for: [], updated_at_ms: 1, secret: "example-value" };
   await withResponses([{ body: { keys: [leaked] } }], async () => {
     const keys = await createSettingsClient("token").keys();
-    assert.ok(!JSON.stringify(keys).includes("example-value"));
-    assert.equal(keys[0].suffix, "alue");
+    assert.ok(!JSON.stringify(keys).includes("alue"));
+    assert.deepEqual(keys, [{ provider: "openrouter", provider_name: "OpenRouter", is_set: true, used_for: [], updated_at_ms: 1 }]);
   });
 });
 
-test("a key suffix longer than four characters is refused", async () => {
-  const whole = { provider: "openrouter", provider_name: "OpenRouter", is_set: true, suffix: "example-value", used_for: [] };
-  await withResponses([{ body: { keys: [whole] } }], async () => {
-    await assert.rejects(createSettingsClient("token").keys(), (error: unknown) => error instanceof Error && !error.message.includes("example-value"));
+test("diagnostics are read from the engine's doctor and keep only what the section shows", async () => {
+  const engine = {
+    ...fixtures.DOCTOR,
+    catalog_revision: 4,
+    resources: { ...fixtures.DOCTOR.resources, snapshot: { ...fixtures.DOCTOR.resources.snapshot, disk_path: "/home/owner/.goblins" }, active_jobs: 2 },
+    features: { acp_driver: true },
+  };
+  await withResponses([{ body: engine }], async (calls) => {
+    const report = await createSettingsClient("token").doctor();
+    assert.equal(calls[0].path, "/v2/doctor");
+    assert.equal(calls[0].options.method ?? "GET", "GET");
+    assert.deepEqual(report, fixtures.DOCTOR);
+  });
+});
+
+test("a doctor report with no version is refused", async () => {
+  const { version: _version, ...unversioned } = fixtures.DOCTOR;
+  await withResponses([{ body: unversioned }], async () => {
+    await assert.rejects(createSettingsClient("token").doctor());
   });
 });
 
@@ -99,7 +116,7 @@ test("a secret variable response is stripped of any value", async () => {
 });
 
 test("saving a key sends it in the body only", async () => {
-  const saved = { provider: "openrouter", provider_name: "OpenRouter", is_set: true, suffix: "alue", used_for: [] };
+  const saved = { provider: "openrouter", provider_name: "OpenRouter", is_set: true, used_for: [], updated_at_ms: 1 };
   await withResponses([{ body: { key: saved } }], async (calls) => {
     await createSettingsClient("token").saveKey("openrouter", "example-value");
     assert.equal(calls[0].path, "/v2/keys/openrouter");

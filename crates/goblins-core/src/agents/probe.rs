@@ -100,7 +100,7 @@ pub struct SignInMethod {
     pub environment_names: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigOption {
     /// `model`, `mode` or `thought_level`.
     pub category: String,
@@ -110,7 +110,7 @@ pub struct ConfigOption {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigChoice {
     pub value: String,
     pub name: String,

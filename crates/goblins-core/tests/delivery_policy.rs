@@ -1,13 +1,14 @@
 use goblins_core::{
     checking::CheckingTier,
     delivery_policy::{
-        Assessment, DispatchPolicy, TaskClass, available_skills, classify, freeze_skills,
-        validate_skills,
+        Assessment, DispatchPolicy, TaskClass, adversary_exclusions, available_skills, classify,
+        freeze_skills, validate_skills,
     },
-    integrations::{HarnessProtocol, HarnessVendor, RouteCandidate},
+    integrations::{HarnessProtocol, HarnessVendor, Offered, RouteCandidate},
     tasks::TaskStepKind,
 };
 use serde_json::json;
+use std::collections::BTreeMap;
 
 fn policy() -> DispatchPolicy {
     serde_json::from_value(json!({
@@ -38,6 +39,25 @@ fn candidate(id: &str, vendor: HarnessVendor, eligible: bool) -> RouteCandidate 
         declared_capabilities: Default::default(),
         effective_capabilities: Default::default(),
         reasons: Vec::new(),
+        offered: Offered::default(),
+    }
+}
+
+fn offering(id: &str, models: &[&str], efforts: &[&str]) -> RouteCandidate {
+    let selected = models.first().copied().unwrap_or_default();
+    offering_for(id, models, selected, efforts)
+}
+
+fn offering_for(id: &str, models: &[&str], selected: &str, efforts: &[&str]) -> RouteCandidate {
+    let owned = |values: &[&str]| Some(values.iter().map(|value| (*value).to_owned()).collect());
+    RouteCandidate {
+        protocol: HarnessProtocol::Acp,
+        offered: Offered {
+            models: owned(models),
+            efforts: owned(efforts),
+            effort_model: Some(selected.to_owned()),
+        },
+        ..candidate(id, HarnessVendor::Codex, true)
     }
 }
 
@@ -153,6 +173,81 @@ fn routes_on_fresh_model_specific_allowance_and_fails_closed() {
     );
 }
 #[test]
+fn a_lane_whose_model_or_effort_the_agent_did_not_offer_is_passed_over_before_dispatch() {
+    let p = policy();
+    let order = p.lead_order(Assessment::of(TaskClass::Build));
+    let claude = candidate("claude", HarnessVendor::ClaudeCode, true);
+    let choose = |codex: RouteCandidate| p.choose(&order, &[codex, claude.clone()], 400_000, &[]);
+
+    let other_models = choose(offering("codex", &["deep", "small"], &["high"])).unwrap();
+    let other_efforts = choose(offering("codex", &["lead"], &["medium"])).unwrap();
+    let offered = choose(offering("codex", &["lead"], &["high"])).unwrap();
+    let nothing_offered = p.choose(&order, &[offering("codex", &[], &[])], 400_000, &[]);
+
+    assert_eq!(order, ["build", "alternate", "deep"]);
+    assert_eq!(other_models.selected, "alternate");
+    assert!(
+        other_models
+            .notes
+            .iter()
+            .any(|note| note == "build/codex: the agent did not offer the model lead"),
+        "{:?}",
+        other_models.notes
+    );
+    assert_eq!(other_efforts.selected, "alternate");
+    assert!(
+        other_efforts
+            .notes
+            .iter()
+            .any(|note| note == "build/codex: the agent did not offer the effort high"),
+        "{:?}",
+        other_efforts.notes
+    );
+    assert_eq!(
+        (offered.selected.as_str(), offered.model.as_str()),
+        ("build", "lead")
+    );
+    let refused = nothing_offered.unwrap_err().to_string();
+    assert!(
+        refused.contains("did not offer the model deep"),
+        "{refused}"
+    );
+}
+#[test]
+fn efforts_read_under_another_model_do_not_refuse_a_lane() {
+    let p = policy();
+    let order = p.lead_order(Assessment::of(TaskClass::Security));
+    let claude = candidate("claude", HarnessVendor::ClaudeCode, true);
+    let choose = |codex: RouteCandidate| p.choose(&order, &[codex, claude.clone()], 400_000, &[]);
+
+    let read_under_lead =
+        choose(offering_for("codex", &["lead", "deep"], "lead", &["high"])).unwrap();
+    let read_under_deep =
+        choose(offering_for("codex", &["lead", "deep"], "deep", &["high"])).unwrap();
+    let mut unknown_model = offering("codex", &["lead", "deep"], &["high"]);
+    unknown_model.offered.effort_model = None;
+    let read_under_none = choose(unknown_model).unwrap();
+
+    assert_eq!(order, ["deep", "alternate"]);
+    assert_eq!(
+        (
+            read_under_lead.selected.as_str(),
+            read_under_lead.model.as_str()
+        ),
+        ("deep", "deep")
+    );
+    assert_eq!(read_under_none.selected, "deep");
+    assert_eq!(read_under_deep.selected, "alternate");
+    assert!(
+        read_under_deep
+            .notes
+            .iter()
+            .any(|note| note == "deep/codex: the agent did not offer the effort xhigh"),
+        "{:?}",
+        read_under_deep.notes
+    );
+}
+#[test]
 fn the_adversary_comes_from_the_escalation_lane_and_its_fallbacks() {
     let p = policy();
     let both = [
@@ -196,6 +291,67 @@ fn the_adversary_is_never_the_implementers_model() {
 
     assert_eq!(deep_work.class.minimum_tier(), CheckingTier::Deep);
     assert_eq!(lead.selected, "deep");
+    assert_eq!(adversary.selected, "alternate");
+}
+#[test]
+fn the_adversary_is_neither_an_author_nor_the_reviewers_model() {
+    let mut p = policy();
+    p.review_lane = "deep".into();
+    p.roles.get_mut("build").unwrap().review.clear();
+    p.validate().unwrap();
+    let both = [
+        candidate("codex", HarnessVendor::Codex, true),
+        candidate("claude", HarnessVendor::ClaudeCode, true),
+    ];
+    let lead = p
+        .choose(
+            &p.lead_order(Assessment::of(TaskClass::Build)),
+            &both,
+            400_000,
+            &[],
+        )
+        .unwrap();
+    let mut routing = BTreeMap::from([("plan".to_owned(), lead.clone())]);
+    for (stage, kind) in [
+        ("implement", TaskStepKind::Implement),
+        ("repair", TaskStepKind::Repair),
+    ] {
+        let choice = p
+            .choose(&p.role_order(&lead, kind), &both, 400_000, &[])
+            .unwrap();
+        routing.insert(stage.into(), choice);
+    }
+    let writers = adversary_exclusions(&routing);
+    let reviewer = p
+        .choose(
+            &p.role_order(&lead, TaskStepKind::Review),
+            &both,
+            400_000,
+            &writers,
+        )
+        .unwrap();
+    routing.insert("review".into(), reviewer.clone());
+    routing.insert("adversarial_test".into(), reviewer.clone());
+
+    let beside_the_reviewer = p
+        .choose(&p.adversary_order(), &both, 400_000, &writers)
+        .unwrap();
+    let adversary = p
+        .choose(
+            &p.adversary_order(),
+            &both,
+            400_000,
+            &adversary_exclusions(&routing),
+        )
+        .unwrap();
+
+    assert_eq!(adversary_exclusions(&routing).len(), 4);
+    assert_eq!(
+        [&routing["implement"].selected, &routing["repair"].selected],
+        ["small", "build"]
+    );
+    assert_eq!(reviewer.selected, "deep");
+    assert_eq!(beside_the_reviewer.selected, "deep");
     assert_eq!(adversary.selected, "alternate");
 }
 #[test]

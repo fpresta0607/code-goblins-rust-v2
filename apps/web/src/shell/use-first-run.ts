@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
 import { createSettingsClient } from "../settings-api";
-import { mapLoadable } from "../ui/loadable";
+import { createSetupClient, type SetupPrepared } from "../setup-api";
+import { failureMessage, mapLoadable } from "../ui/loadable";
 import { useAgentSignIn } from "../ui/use-agent-sign-in";
 import { useLoadable } from "../ui/use-loadable";
 import { useOperationPress } from "../use-operation-press";
 import type { CeoBinding, Project, WorkspaceClient } from "../workspace-api";
-import { ceoRunners, setupAgents, type FirstRunStep, type SetupAgents } from "./first-run-cards";
+import { ceoRunners, machineLoadable, setupAgents, type FirstRunStep, type SetupAgents } from "./first-run-cards";
 import { useProjectFolders } from "./use-project-folders";
 
 type FirstRunSources = {
@@ -21,13 +22,19 @@ type FirstRunSources = {
 
 export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, openTerminal, onFinish }: FirstRunSources) {
   const client = useMemo(() => createSettingsClient(token), [token]);
-  const [step, setStep] = useState<FirstRunStep>("agents");
+  const setupClient = useMemo(() => createSetupClient(token), [token]);
+  const [step, setStep] = useState<FirstRunStep>("machine");
+  const [hasPressedInstall, setPressedInstall] = useState(false);
   const [chosenProjectId, setChosenProjectId] = useState<string | null>(null);
   const [runnerId, setRunnerId] = useState<string | null>(null);
   const [isMoreOpen, setMoreOpen] = useState(false);
   const [query, setQuery] = useState("");
   const operation = useOperationPress<FirstRunStep>();
   const overview = useLoadable(isNeeded ? client.agents : null, "agents");
+  const setup = useLoadable(isNeeded ? setupClient.statusHere : null, "setup");
+  const machine = machineLoadable(setup.state);
+  const isMachineShown = step === "machine" && (hasPressedInstall || (machine.status === "ready" && machine.data.isWaiting));
+  const shownStep: FirstRunStep = step === "machine" && !isMachineShown ? "agents" : step;
   const reported = mapLoadable(overview.state, setupAgents);
   const projectId = ceo?.project_id ?? chosenProjectId;
   const isBusy = operation.busy !== null;
@@ -74,6 +81,31 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
     });
   };
 
+  const install = () => {
+    setPressedInstall(true);
+    void operation.press({ key: "machine-install", scope: "machine" }, async () => {
+      let prepared: SetupPrepared;
+      try {
+        prepared = await setupClient.install();
+      } catch (error) {
+        setup.reload();
+        throw new Error(`Install failed: ${failureMessage(error)}`);
+      }
+      if (prepared.outcome === "installed") {
+        try {
+          setup.replace(await setupClient.statusHere());
+        } catch (error) {
+          setup.reload();
+          throw new Error(`Installed, but not read again: ${failureMessage(error)}`);
+        }
+        return;
+      }
+      setup.reload();
+      if (prepared.outcome === "refused") throw new Error(`Not installed: ${prepared.reason}`);
+      throw new Error(`Install failed: ${prepared.reason}`);
+    });
+  };
+
   const failureOn = (shown: FirstRunStep) => (operation.failure?.scope === shown ? operation.failure.message : undefined);
   const projectsView = useProjectFolders({
     token,
@@ -110,8 +142,12 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
   };
 
   return {
-    step,
+    step: shownStep,
     go: setStep,
+    machine,
+    isInstalling: operation.busy?.key === "machine-install",
+    install,
+    reloadMachine: setup.reload,
     agents,
     signInSteps: signIn.steps,
     reloadAgents: overview.reload,

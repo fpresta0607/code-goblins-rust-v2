@@ -5,6 +5,7 @@ import type {
   CeoChoice,
   CeoRunner,
   Connector,
+  DoctorReport,
   EnvironmentRequest,
   EnvironmentScope,
   PendingUpdate,
@@ -38,6 +39,7 @@ export type SettingsData = {
   connectors: Loadable<readonly Connector[]>;
   playbooks: Loadable<readonly Playbook[]>;
   storage: Loadable<StorageReport>;
+  diagnostics: Loadable<DoctorReport>;
 };
 
 export type SettingsSection = keyof SettingsData;

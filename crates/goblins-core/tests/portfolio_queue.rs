@@ -1,7 +1,7 @@
 use goblins_core::{
     portfolio_queue::{
-        NodeSpec, Observed, Phase, PlanSpec, PortfolioQueue, ProposalDecision, ProposalStatus,
-        Repeat, Tracked,
+        NodeSpec, Observed, Phase, PlanSpec, PortfolioQueue, Predecessor, ProposalDecision,
+        ProposalStatus, Repeat, StageStart, Tracked,
     },
     state::{Clock, StateStore},
     tasks::TaskState,
@@ -1180,5 +1180,140 @@ async fn a_proposal_records_which_client_decided_it_once() {
     assert_eq!(
         serde_json::to_value(&listed[0]).unwrap()["decided_by"],
         serde_json::json!({"client": "phone", "device_id": "phone-1"})
+    );
+}
+
+#[tokio::test]
+async fn a_dependent_stage_names_its_predecessors_in_its_project_and_records_their_heads() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = PortfolioQueue::open(StateStore::open(dir.path().join("db")).unwrap())
+        .await
+        .unwrap();
+    let mut plan = spec();
+    plan.max_active = 4;
+    plan.nodes = vec![
+        node("left", "alpha", 30, &[]),
+        node("right", "alpha", 20, &[]),
+        node("elsewhere", "beta", 10, &[]),
+        node("join", "alpha", 0, &["left", "right", "elsewhere"]),
+        node("after-join", "alpha", 0, &["join"]),
+    ];
+    queue.submit(plan).await.unwrap();
+    let mut tasks = BTreeMap::new();
+    let mut ids = BTreeMap::new();
+    for _ in 0..3 {
+        let dispatch = queue
+            .advance(given(seen(tasks.clone())))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(dispatch.after.is_empty());
+        assert!(dispatch.base.is_none());
+        ids.insert(
+            dispatch.task["title"].as_str().unwrap().to_owned(),
+            dispatch.task_id.clone(),
+        );
+        tasks.insert(dispatch.task_id, TaskState::Ready);
+    }
+    let join = queue
+        .advance(given(seen(tasks.clone())))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        join.after,
+        [
+            Predecessor {
+                stage: "left".into(),
+                task_id: ids["left"].clone(),
+                verified_head: None,
+            },
+            Predecessor {
+                stage: "right".into(),
+                task_id: ids["right"].clone(),
+                verified_head: None,
+            },
+        ]
+    );
+    let heads = BTreeMap::from([
+        (ids["left"].clone(), "1".repeat(40)),
+        (ids["right"].clone(), "2".repeat(40)),
+    ]);
+    queue
+        .start_from(
+            join.plan_id.clone(),
+            join.task_id.clone(),
+            StageStart::Heads {
+                heads,
+                base: "3".repeat(40),
+            },
+        )
+        .await
+        .unwrap();
+    let nodes = &queue.list().await.unwrap()[0].runs[0].nodes;
+    let recorded = |id: &str| nodes.iter().find(|node| node.id == id).unwrap().clone();
+    assert_eq!(recorded("left").verified_head, Some("1".repeat(40)));
+    assert_eq!(recorded("right").verified_head, Some("2".repeat(40)));
+    assert_eq!(recorded("elsewhere").verified_head, None);
+    assert_eq!(recorded("join").base, Some("3".repeat(40)));
+    assert_eq!(recorded("join").phase, Phase::Dispatching);
+    let reclaimed = queue
+        .advance(given(seen(tasks.clone())))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reclaimed.task_id, join.task_id);
+    assert_eq!(reclaimed.base, Some("3".repeat(40)));
+    assert_eq!(
+        reclaimed
+            .after
+            .iter()
+            .map(|predecessor| predecessor.verified_head.clone())
+            .collect::<Vec<_>>(),
+        [Some("1".repeat(40)), Some("2".repeat(40))]
+    );
+    tasks.insert(join.task_id.clone(), TaskState::Ready);
+    let last = queue
+        .advance(given(seen(tasks.clone())))
+        .await
+        .unwrap()
+        .unwrap();
+    let reason = "the verified heads of stages join and others conflict in shared.txt";
+    queue
+        .start_from(
+            last.plan_id.clone(),
+            last.task_id.clone(),
+            StageStart::Refused {
+                heads: BTreeMap::new(),
+                reason: reason.into(),
+            },
+        )
+        .await
+        .unwrap();
+    let stopped = queue.list().await.unwrap()[0].runs[0]
+        .nodes
+        .iter()
+        .find(|node| node.id == "after-join")
+        .unwrap()
+        .clone();
+    assert_eq!(stopped.phase, Phase::Stopped);
+    assert_eq!(stopped.reason.as_deref(), Some(reason));
+    assert_eq!(stopped.base, None);
+    assert_eq!(
+        stalls(&dir.path().join("db")),
+        [format!("after-join: {reason}")]
+    );
+    assert!(
+        queue
+            .start_from(
+                last.plan_id,
+                last.task_id,
+                StageStart::Heads {
+                    heads: BTreeMap::new(),
+                    base: "4".repeat(40),
+                },
+            )
+            .await
+            .is_err()
     );
 }

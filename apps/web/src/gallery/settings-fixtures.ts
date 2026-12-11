@@ -6,6 +6,7 @@ import type {
   CeoChoice,
   CeoRunner,
   Connector,
+  DoctorReport,
   Environment,
   GoblinContext,
   InstalledAgent,
@@ -203,7 +204,7 @@ export const MODELS: AgentModels = {
 };
 
 export const KEYS: readonly ProviderKey[] = [
-  { provider: "openrouter", provider_name: "OpenRouter", is_set: true, name: "goblins-main", suffix: "4f2a", used_for: ["images", "routing"] },
+  { provider: "openrouter", provider_name: "OpenRouter", is_set: true, name: "goblins-main", used_for: ["images", "routing"], updated_at_ms: Date.UTC(2026, 11, 3, 12) },
   { provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"] },
 ];
 export const KEYS_ALL_SET: readonly ProviderKey[] = [KEYS[0]];
@@ -333,6 +334,24 @@ export const STORAGE_FILLING: StorageReport = {
   reclaimable_bytes: 9_600_000_000,
   disk: { free_bytes: 3_000_000_000, floor_bytes: 1_073_741_824, level: "warn" },
   held: [{ what: "worktrees/atlas/quest-7", why: "its work has not landed" }],
+};
+
+export const DOCTOR: DoctorReport = {
+  version: "0.1.0",
+  platform: "linux",
+  architecture: "x86_64",
+  runtime: { name: "herdr-core", required_version: "0.1.23" },
+  resources: {
+    snapshot: { total_memory_bytes: 16_000_000_000, available_memory_bytes: 9_600_000_000, disk_available_bytes: 120_000_000_000 },
+    policy: { disk_floor_bytes: 1_000_000_000 },
+    budget: { memory_available_for_jobs_bytes: 6_400_000_000 },
+    enforcement: { available: false, backend: null, reason: "systemd-run is not on this computer" },
+  },
+  dictation: { configuration_ready: false },
+  harnesses: [
+    { project_id: "atlas", routing: { selected_profile_id: "claude-code" }, error: null, acp_error: null },
+    { project_id: "shop-api", routing: { selected_profile_id: null }, error: null, acp_error: null },
+  ],
 };
 
 export const PROJECTS: readonly ProjectRef[] = [

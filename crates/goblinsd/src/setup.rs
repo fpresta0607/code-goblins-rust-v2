@@ -1,15 +1,34 @@
-//! What the first-run screen asks before anything else: which of the
-//! programs Goblins relies on are on this machine, and in which version.
-//! Each is looked for on PATH and asked for its version; nothing is installed
-//! or changed, and no keyring or credential is opened.
+//! What the first-run screen asks before anything else: which programs
+//! Goblins relies on are on this machine, in which version, and how a missing
+//! one is prepared. Looking changes nothing and opens no keyring; an install
+//! runs only on the owner's press, through the package manager, never a terminal.
 
-use goblins_core::{controller::executable_path, secrets::Host};
+use anyhow::{Result, bail};
+use goblins_core::{
+    browser::CHROMIUM_VARIABLE,
+    controller::executable_path,
+    herdr::{HerdrError, PINNED_VERSION},
+    secrets::Host,
+    state::StateError,
+};
 use serde::Serialize;
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::process::Command;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const KEYS_IN_THE_ENGINES_FILE: &str = "keys are kept in Goblins's own owner-only encrypted file inside WSL; the Linux keyring is not used, so no keyring program is looked for";
+pub const INSTALL: &str = "install";
+pub const BY_HAND: &str = "by_hand";
+pub const UPDATE_HERDR_CORE: &str = "herdr_core";
+const HERDR_CORE_BY_HAND: &str =
+    "Code Goblins carries the Herdr Core it needs: update Code Goblins, then open it again";
+const HOMEBREW: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
+const NOT_AUTHORIZED: [i32; 2] = [126, 127];
 
 #[derive(Debug, Serialize)]
 pub struct Dependency {
@@ -19,6 +38,7 @@ pub struct Dependency {
     pub version: Option<String>,
     /// What was looked for, or why a version could not be read.
     pub detail: Option<String>,
+    pub is_current: Option<bool>,
 }
 
 /// The first run of digits and dots with at least one dot, such as `2.43.0`
@@ -30,10 +50,15 @@ fn first_version(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn without_a_terminal(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null());
+    command
+}
+
 pub(crate) async fn version_of(program: &Path) -> Option<String> {
-    let output = Command::new(program)
+    let output = without_a_terminal(program)
         .arg("--version")
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -46,11 +71,14 @@ pub(crate) async fn version_of(program: &Path) -> Option<String> {
         .or_else(|| first_version(&String::from_utf8_lossy(&output.stderr)))
 }
 
-/// Look for one program on PATH, or at an absolute path, and ask its version.
-pub async fn program(id: &'static str, name: &'static str, program: &Path) -> Dependency {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    match executable_path(program, &cwd) {
-        Ok(path) => {
+async fn described(
+    id: &'static str,
+    name: &'static str,
+    looked_for: &Path,
+    found: Option<PathBuf>,
+) -> Dependency {
+    match found {
+        Some(path) => {
             let version = version_of(&path).await;
             Dependency {
                 id,
@@ -58,18 +86,26 @@ pub async fn program(id: &'static str, name: &'static str, program: &Path) -> De
                 found: true,
                 detail: version
                     .is_none()
-                    .then(|| format!("{} did not report a version", program.display())),
+                    .then(|| format!("{} did not report a version", looked_for.display())),
                 version,
+                is_current: None,
             }
         }
-        Err(_) => Dependency {
+        None => Dependency {
             id,
             name,
             found: false,
             version: None,
-            detail: Some(format!("{} was not found", program.display())),
+            detail: Some(format!("{} was not found", looked_for.display())),
+            is_current: None,
         },
     }
+}
+
+/// Look for one program on PATH, or at an absolute path, and ask its version.
+pub async fn program(id: &'static str, name: &'static str, program: &Path) -> Dependency {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    described(id, name, program, executable_path(program, &cwd).ok()).await
 }
 
 /// A system keyring is looked for by its client program only: the macOS
@@ -83,6 +119,7 @@ pub async fn keyring(host: Host) -> Dependency {
             found: true,
             version: None,
             detail: Some(KEYS_IN_THE_ENGINES_FILE.to_owned()),
+            is_current: None,
         };
     }
     let client = if cfg!(target_os = "macos") {
@@ -99,26 +136,393 @@ pub async fn keyring(host: Host) -> Dependency {
     found
 }
 
-/// The programs a setup screen reports, apart from Herdr Core, which the
-/// running controller answers for.
-pub async fn programs() -> Vec<Dependency> {
-    let mut found = Vec::new();
-    for (id, name, command) in [
-        ("git", "Git", "git"),
-        ("node", "Node.js", "node"),
-        ("npm", "npm", "npm"),
-        ("uv", "uv", "uv"),
-        ("bubblewrap", "Bubblewrap", "bwrap"),
-    ] {
-        found.push(program(id, name, Path::new(command)).await);
+pub async fn browser(executable: Option<&Path>) -> Dependency {
+    match executable {
+        Some(path) => program("browser", "Browser", path).await,
+        None => Dependency {
+            id: "browser",
+            name: "Browser",
+            found: false,
+            version: None,
+            detail: Some(format!("{CHROMIUM_VARIABLE} is not set")),
+            is_current: None,
+        },
     }
-    found
+}
+
+pub fn herdr_core(answer: std::result::Result<String, HerdrError>) -> Dependency {
+    let (version, is_current, detail) = match answer {
+        Ok(version) => {
+            let is_current = version == PINNED_VERSION;
+            (
+                Some(version),
+                Some(is_current),
+                format!("requires {PINNED_VERSION}"),
+            )
+        }
+        Err(HerdrError::Incompatible { reason, version }) if version != PINNED_VERSION => (
+            Some(version),
+            Some(false),
+            format!("requires {PINNED_VERSION}; it answered, but {reason}"),
+        ),
+        Err(error) => (None, None, format!("did not answer: {error}")),
+    };
+    Dependency {
+        id: "herdr_core",
+        name: "Herdr Core",
+        found: true,
+        version,
+        detail: Some(detail),
+        is_current,
+    }
+}
+
+struct Need {
+    id: &'static str,
+    name: &'static str,
+    command: &'static str,
+    apt: Option<&'static str>,
+    brew: Option<&'static str>,
+    is_linux_only: bool,
+}
+
+static NEEDS: [Need; 7] = [
+    Need {
+        id: "git",
+        name: "Git",
+        command: "git",
+        apt: Some("git"),
+        brew: Some("git"),
+        is_linux_only: false,
+    },
+    Need {
+        id: "node",
+        name: "Node.js",
+        command: "node",
+        apt: Some("nodejs"),
+        brew: Some("node"),
+        is_linux_only: false,
+    },
+    Need {
+        id: "npm",
+        name: "npm",
+        command: "npm",
+        apt: Some("npm"),
+        brew: Some("node"),
+        is_linux_only: false,
+    },
+    Need {
+        id: "uv",
+        name: "uv",
+        command: "uv",
+        apt: None,
+        brew: Some("uv"),
+        is_linux_only: false,
+    },
+    Need {
+        id: "bubblewrap",
+        name: "Bubblewrap",
+        command: "bwrap",
+        apt: Some("bubblewrap"),
+        brew: None,
+        is_linux_only: true,
+    },
+    Need {
+        id: "xvfb",
+        name: "Xvfb",
+        command: "Xvfb",
+        apt: Some("xvfb"),
+        brew: None,
+        is_linux_only: true,
+    },
+    Need {
+        id: "pasta",
+        name: "pasta",
+        command: "pasta",
+        apt: Some("passt"),
+        brew: None,
+        is_linux_only: true,
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Linux,
+    Wsl,
+    MacOs,
+}
+
+#[derive(Clone, Debug)]
+pub enum Installer {
+    Apt { apt_get: PathBuf, pkexec: PathBuf },
+    Homebrew { brew: PathBuf },
+}
+
+#[derive(Clone, Debug)]
+pub struct Machine {
+    pub platform: Platform,
+    pub search_path: OsString,
+    pub installer: Option<Installer>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Step {
+    pub id: &'static str,
+    pub title: String,
+    pub prepares: Vec<&'static str>,
+    pub needs_administrator: bool,
+    pub by_hand: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Prepared {
+    Installed,
+    Refused { reason: String },
+    Failed { reason: String },
+}
+
+fn spoken(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+}
+
+impl Machine {
+    pub fn running() -> std::io::Result<Self> {
+        let platform = if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else if Host::running()? == Host::Wsl {
+            Platform::Wsl
+        } else {
+            Platform::Linux
+        };
+        let is_file = |path: &str| Path::new(path).is_file();
+        let installer =
+            match platform {
+                Platform::Linux if is_file("/usr/bin/apt-get") && is_file("/usr/bin/pkexec") => {
+                    Some(Installer::Apt {
+                        apt_get: PathBuf::from("/usr/bin/apt-get"),
+                        pkexec: PathBuf::from("/usr/bin/pkexec"),
+                    })
+                }
+                Platform::MacOs => HOMEBREW.into_iter().find(|brew| is_file(brew)).map(|brew| {
+                    Installer::Homebrew {
+                        brew: PathBuf::from(brew),
+                    }
+                }),
+                Platform::Linux | Platform::Wsl => None,
+            };
+        Ok(Self {
+            platform,
+            search_path: std::env::var_os("PATH").unwrap_or_default(),
+            installer,
+        })
+    }
+
+    fn needs(&self) -> impl Iterator<Item = &'static Need> {
+        let is_linux = self.platform != Platform::MacOs;
+        NEEDS
+            .iter()
+            .filter(move |need| is_linux || !need.is_linux_only)
+    }
+
+    fn find(&self, command: &str) -> Option<PathBuf> {
+        std::env::split_paths(&self.search_path)
+            .find_map(|folder| executable_path(&folder.join(command), Path::new("/")).ok())
+    }
+
+    /// The programs a setup screen reports, apart from Herdr Core, which the
+    /// running controller answers for.
+    pub async fn programs(&self) -> Vec<Dependency> {
+        let mut found = Vec::new();
+        for need in self.needs() {
+            let path = self.find(need.command);
+            found.push(described(need.id, need.name, Path::new(need.command), path).await);
+        }
+        found
+    }
+
+    fn package(&self, need: &Need) -> Option<&'static str> {
+        match &self.installer {
+            Some(Installer::Apt { .. }) => need.apt,
+            Some(Installer::Homebrew { .. }) => need.brew,
+            None => None,
+        }
+    }
+
+    fn missing(&self, found: &[Dependency]) -> Vec<&'static Need> {
+        self.needs()
+            .filter(|need| {
+                found
+                    .iter()
+                    .any(|dependency| dependency.id == need.id && !dependency.found)
+            })
+            .collect()
+    }
+
+    pub fn plan(&self, found: &[Dependency]) -> Vec<Step> {
+        let (installable, by_hand): (Vec<&Need>, Vec<&Need>) = self
+            .missing(found)
+            .into_iter()
+            .partition(|need| self.package(need).is_some());
+        let names =
+            |needs: &[&Need]| spoken(&needs.iter().map(|need| need.name).collect::<Vec<_>>());
+        let mut steps = Vec::new();
+        if !installable.is_empty() {
+            steps.push(Step {
+                id: INSTALL,
+                title: format!("Install {}", names(&installable)),
+                prepares: installable.iter().map(|need| need.id).collect(),
+                needs_administrator: matches!(self.installer, Some(Installer::Apt { .. })),
+                by_hand: None,
+            });
+        }
+        if !by_hand.is_empty() {
+            let how = match (self.platform, &self.installer) {
+                (Platform::Wsl, _) => "The Windows app prepares these in WSL when it opens: close Code Goblins and open it again".to_owned(),
+                (Platform::MacOs, None) => "Install Homebrew from brew.sh, then Goblins installs these with one press".to_owned(),
+                (_, Some(_)) => format!("The package manager has no {}; install it from its own site", names(&by_hand)),
+                (_, None) => {
+                    let packages: Vec<&str> = by_hand.iter().filter_map(|need| need.apt).collect();
+                    format!("Install them with this system's package manager: {}", packages.join(" "))
+                }
+            };
+            steps.push(Step {
+                id: BY_HAND,
+                title: format!("Install {}", names(&by_hand)),
+                prepares: by_hand.iter().map(|need| need.id).collect(),
+                needs_administrator: false,
+                by_hand: Some(how),
+            });
+        }
+        let herdr_is_old = found.iter().any(|dependency| {
+            dependency.id == "herdr_core" && dependency.is_current == Some(false)
+        });
+        if herdr_is_old {
+            steps.push(Step {
+                id: UPDATE_HERDR_CORE,
+                title: "Update Herdr Core".into(),
+                prepares: vec!["herdr_core"],
+                needs_administrator: false,
+                by_hand: Some(HERDR_CORE_BY_HAND.to_owned()),
+            });
+        }
+        steps
+    }
+
+    fn command(&self, packages: &[&str]) -> Option<(PathBuf, Vec<String>)> {
+        match self.installer.as_ref()? {
+            Installer::Apt { apt_get, pkexec } => {
+                let apt_get = quoted(apt_get);
+                let packages = packages.join(" ");
+                Some((
+                    pkexec.clone(),
+                    vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        format!(
+                            "export DEBIAN_FRONTEND=noninteractive && {apt_get} update && {apt_get} install -y --no-install-recommends {packages}"
+                        ),
+                    ],
+                ))
+            }
+            Installer::Homebrew { brew } => Some((
+                brew.clone(),
+                std::iter::once("install".to_owned())
+                    .chain(packages.iter().map(|package| (*package).to_owned()))
+                    .collect(),
+            )),
+        }
+    }
+
+    pub async fn prepare(&self, step: &str) -> Result<Prepared> {
+        if step != INSTALL {
+            bail!("{step} is not a step Goblins can run; only {INSTALL} is");
+        }
+        let missing = self.missing(&self.programs().await);
+        let installable: Vec<&Need> = missing
+            .into_iter()
+            .filter(|need| self.package(need).is_some())
+            .collect();
+        let mut packages: Vec<&str> = Vec::new();
+        for package in installable.iter().filter_map(|need| self.package(need)) {
+            if !packages.contains(&package) {
+                packages.push(package);
+            }
+        }
+        let Some((program, arguments)) = self.command(&packages).filter(|_| !packages.is_empty())
+        else {
+            return Err(StateError::Conflict(
+                "nothing is missing that Goblins can install on this machine".into(),
+            )
+            .into());
+        };
+        let ran = without_a_terminal(&program)
+            .args(&arguments)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .await;
+        let output = match ran {
+            Ok(output) => output,
+            Err(error) => {
+                return Ok(Prepared::Failed {
+                    reason: format!("{} could not be started: {error}", program.display()),
+                });
+            }
+        };
+        if output.status.success() {
+            let found = self.programs().await;
+            let still: Vec<&str> = self
+                .missing(&found)
+                .into_iter()
+                .filter(|need| installable.iter().any(|wanted| wanted.id == need.id))
+                .map(|need| need.name)
+                .collect();
+            return Ok(if still.is_empty() {
+                Prepared::Installed
+            } else {
+                Prepared::Failed {
+                    reason: format!(
+                        "the install finished, but {} still cannot be found",
+                        spoken(&still)
+                    ),
+                }
+            });
+        }
+        let is_apt = matches!(self.installer, Some(Installer::Apt { .. }));
+        if is_apt
+            && output
+                .status
+                .code()
+                .is_some_and(|code| NOT_AUTHORIZED.contains(&code))
+        {
+            return Ok(Prepared::Refused {
+                reason: "the administrator password was not given, so nothing was installed".into(),
+            });
+        }
+        let said = String::from_utf8_lossy(&output.stderr);
+        let last = said.lines().rev().find(|line| !line.trim().is_empty());
+        Ok(Prepared::Failed {
+            reason: match (last, output.status.code()) {
+                (Some(line), _) => line.trim().chars().take(500).collect(),
+                (None, Some(code)) => format!("{} ended with code {code}", program.display()),
+                (None, None) => format!("{} was stopped", program.display()),
+            },
+        })
+    }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_version_is_the_first_dotted_number_a_program_prints() {
@@ -134,12 +538,25 @@ mod tests {
         }
     }
 
+    async fn script(path: &Path, body: &str) {
+        let written = without_a_terminal(Path::new("/bin/sh"))
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod 700 \"$0\"",
+            ])
+            .arg(path)
+            .arg(body)
+            .status()
+            .await
+            .unwrap();
+        assert!(written.success());
+    }
+
     #[tokio::test]
     async fn a_program_is_reported_as_found_with_the_version_it_prints() {
         let directory = tempfile::tempdir().unwrap();
         let tool = directory.path().join("fixture-tool");
-        std::fs::write(&tool, "#!/bin/sh\necho fixture-tool version 4.5.6\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+        script(&tool, "echo fixture-tool version 4.5.6").await;
 
         let found = program("tool", "Tool", &tool).await;
         let missing = program("tool", "Tool", &directory.path().join("absent")).await;
@@ -164,11 +581,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_browser_is_found_where_its_variable_points_and_named_missing_without_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let chromium = directory.path().join("chrome-headless-shell");
+        script(&chromium, "echo Chromium 131.0.6778.85").await;
+
+        let found = browser(Some(&chromium)).await;
+        let unset = browser(None).await;
+
+        assert_eq!((found.id, found.found), ("browser", true));
+        assert_eq!(found.version.as_deref(), Some("131.0.6778.85"));
+        assert_eq!(
+            found.is_current, None,
+            "nothing pins the browser's version yet"
+        );
+        assert!(!unset.found);
+        assert_eq!(unset.detail.as_deref(), Some("GOBLINS_CHROMIUM is not set"));
+    }
+
+    fn refused_at(version: &str, reason: &str) -> HerdrError {
+        HerdrError::Incompatible {
+            reason: reason.into(),
+            version: version.into(),
+        }
+    }
+
+    #[test]
+    fn herdr_core_is_out_of_date_only_when_it_reports_another_version() {
+        let pinned = herdr_core(Ok(PINNED_VERSION.to_owned()));
+        let older = herdr_core(Err(refused_at(
+            "0.1.20",
+            "got generation 1, version 0.1.20, framed false",
+        )));
+        let lacking = herdr_core(Err(refused_at(
+            PINNED_VERSION,
+            "missing method terminal.kill",
+        )));
+        let silent = herdr_core(Err(HerdrError::Protocol {
+            reason: "closed".into(),
+            raw: None,
+        }));
+
+        assert_eq!(pinned.is_current, Some(true));
+        assert_eq!(pinned.version.as_deref(), Some(PINNED_VERSION));
+        assert_eq!(older.is_current, Some(false));
+        assert_eq!(older.version.as_deref(), Some("0.1.20"));
+        assert!(older.detail.unwrap().contains("version 0.1.20"));
+        assert_eq!((lacking.is_current, lacking.version), (None, None));
+        assert!(lacking.detail.unwrap().starts_with("did not answer"));
+        assert_eq!((silent.is_current, silent.version), (None, None));
+        assert!(silent.detail.unwrap().starts_with("did not answer"));
+    }
+
+    #[test]
+    fn an_out_of_date_herdr_core_adds_one_step_the_owner_takes_by_updating_the_app() {
+        let machine = Machine {
+            platform: Platform::Linux,
+            search_path: OsString::new(),
+            installer: None,
+        };
+        let current = [herdr_core(Ok(PINNED_VERSION.to_owned()))];
+        let older = [herdr_core(Err(refused_at("0.1.20", "version 0.1.20")))];
+        let lacking = [herdr_core(Err(refused_at(
+            PINNED_VERSION,
+            "missing method terminal.kill",
+        )))];
+
+        assert_eq!(machine.plan(&current), []);
+        assert_eq!(
+            machine.plan(&lacking),
+            [],
+            "no update fixes a core that answers at the pinned version"
+        );
+        assert_eq!(
+            machine.plan(&older),
+            [Step {
+                id: UPDATE_HERDR_CORE,
+                title: "Update Herdr Core".into(),
+                prepares: vec!["herdr_core"],
+                needs_administrator: false,
+                by_hand: Some(HERDR_CORE_BY_HAND.to_owned()),
+            }]
+        );
+    }
+
+    #[tokio::test]
     async fn a_program_that_prints_no_version_is_found_without_one() {
         let directory = tempfile::tempdir().unwrap();
         let tool = directory.path().join("quiet-tool");
-        std::fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+        script(&tool, "exit 0").await;
 
         let found = program("tool", "Tool", &tool).await;
 

@@ -1,0 +1,82 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+SPEC = importlib.util.spec_from_file_location("check_linux_package", Path(__file__).with_name("check-linux-package.py"))
+CHECK = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(CHECK)
+
+VERIFIED = b"#!/bin/sh\necho herdr-core 0.1.23\n"
+
+
+@unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb builds and reads the fixture packages")
+class CheckLinuxPackageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.herdr = self.root / "verified-herdr-core"
+        self.herdr.write_bytes(VERIFIED)
+        self.config = self.root / "tauri.conf.json"
+        self.config.write_text(json.dumps({"bundle": {"linux": {"deb": {"depends": ["git", "bubblewrap", "passt"]}}}}))
+
+    def package(self, depends, carried):
+        tree = self.root / "tree"
+        shutil.rmtree(tree, ignore_errors=True)
+        (tree / "DEBIAN").mkdir(parents=True)
+        (tree / "DEBIAN/control").write_text(
+            "Package: code-goblins\nVersion: 2.0.0\nArchitecture: amd64\nMaintainer: Fixture <fixture@example.invalid>\n"
+            f"Depends: {depends}\nDescription: fixture\n")
+        runtime = tree / "usr/lib/Code Goblins/runtime"
+        for name, (content, mode) in carried.items():
+            path = runtime / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            os.chmod(path, mode)
+        package = self.root / "code-goblins.deb"
+        subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(tree), str(package)],
+                       check=True, capture_output=True)
+        return package
+
+    def complete(self, **changed):
+        carried = {
+            "goblinsd": (b"engine", 0o755),
+            "herdr-core": (VERIFIED, 0o755),
+            "web/index.html": (b"<!doctype html>", 0o644),
+        }
+        carried.update(changed)
+        return {name: value for name, value in carried.items() if value is not None}
+
+    def test_a_package_with_the_verified_herdr_core_and_every_dependency_passes(self):
+        package = self.package("libc6 (>= 2.35), git, bubblewrap | bwrap-alt, passt", self.complete())
+
+        self.assertEqual(CHECK.problems(package, self.herdr, self.config), [])
+
+    def test_each_missing_or_wrong_part_is_named(self):
+        cases = [
+            ("git, passt", self.complete(), ["Depends does not name bubblewrap"]),
+            ("git, bubblewrap, passt", self.complete(**{"herdr-core": None}),
+             ["the package does not carry herdr-core"]),
+            ("git, bubblewrap, passt", self.complete(**{"herdr-core": (b"another build", 0o755)}),
+             ["the package carries a Herdr Core other than the verified one"]),
+            ("git, bubblewrap, passt", self.complete(**{"herdr-core": (VERIFIED, 0o644)}),
+             ["herdr-core is not executable in the package"]),
+            ("git, bubblewrap, passt", self.complete(goblinsd=None), ["the package does not carry goblinsd"]),
+        ]
+        for depends, carried, expected in cases:
+            with self.subTest(expected=expected):
+                package = self.package(depends, carried)
+
+                self.assertEqual(CHECK.problems(package, self.herdr, self.config), expected)
+
+    def test_the_release_config_makes_the_package_depend_on_what_the_engine_runs(self):
+        self.assertEqual(set(CHECK.required()), {"git", "bubblewrap", "passt", "xvfb"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,7 @@
 use crate::control::{ApiError, ApiResult, Control};
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     routing::get,
 };
 use goblins_core::{
@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/accounts", get(accounts))
+        .route(
+            "/v2/agents/{id}/accounts/{account}/models",
+            get(account_models),
+        )
         .route("/v2/usage", get(usage))
 }
 
@@ -40,6 +44,19 @@ fn is_month(text: &str) -> bool {
 
 async fn accounts(State(c): State<Control>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"accounts": c.app.agents.accounts().await?})))
+}
+
+async fn account_models(
+    State(c): State<Control>,
+    Path((agent, account)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let catalog = c.app.decision_model.catalog();
+    let models = c
+        .app
+        .agents
+        .account_models(&agent, &account, catalog)
+        .await?;
+    Ok(Json(serde_json::to_value(models)?))
 }
 
 async fn usage(

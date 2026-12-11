@@ -206,6 +206,22 @@ try {
   await expect(storage.getByText("Rebuildable data is cleared past this", { exact: true })).toBeVisible();
   await expect(storage.getByRole("button", { name: "Reset Storage limit", exact: true }), "a limit other than the shipped one can be put back").toBeVisible();
   await picture(page, "settings-storage-desktop-night");
+
+  await navRow(settings, "Diagnostics").click();
+  const diagnostics = section(settings, "Diagnostics");
+  const checks = diagnostics.getByRole("list", { name: "Checks", exact: true }).getByRole("listitem");
+  await expect(checks, "one row for each check the doctor reports and one for each project").toHaveCount(7);
+  for (const line of ["0.1.0, linux x86_64", "needs herdr-core 0.1.23", "9.6 GB free of 16 GB", "120 GB free", "systemd-run is not on this computer", "not set up", "routes to claude-code"]) {
+    await expect(diagnostics.getByText(line, { exact: true })).toBeVisible();
+  }
+  await expect(checks.filter({ hasText: "routes to claude-code" }).getByText("Atlas", { exact: true }), "a project row carries the project's name, not its id").toBeVisible();
+  await expect(checks.filter({ hasText: "Engine" }).getByRole("img", { name: "passed", exact: true })).toBeVisible();
+  await expect(checks.filter({ hasText: "Dictation" }).getByRole("img", { name: "not run", exact: true }), "a check the engine did not run is never shown as passed").toBeVisible();
+  const rechecked = page.waitForRequest((request) => new URL(request.url()).pathname === "/v2/doctor");
+  await diagnostics.getByRole("button", { name: "Check again", exact: true }).click();
+  await rechecked;
+  await expect(checks).toHaveCount(7);
+  await bothThemes(page, "settings-diagnostics-desktop");
   await navRow(settings, "General").click();
   const quiet = section(settings, "General").getByRole("checkbox", { name: "Quiet shows", exact: true });
   await expect(section(settings, "General").getByRole("button", { name: /^Reset / })).toHaveCount(0);
@@ -213,6 +229,25 @@ try {
   await expect(quiet).toHaveAttribute("aria-checked", "true");
   await section(settings, "General").getByRole("button", { name: "Reset Quiet shows", exact: true }).click();
   await expect(quiet).toHaveAttribute("aria-checked", "false");
+  const general = section(settings, "General");
+  const sendKey = general.getByRole("radiogroup", { name: "Send key", exact: true });
+  const during = general.getByRole("radiogroup", { name: "Follow-ups", exact: true });
+  await expect(sendKey.getByRole("radio", { name: "Enter", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(during.getByRole("radio", { name: "Queue", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(general.getByText("Normal", { exact: true })).toBeVisible();
+  await sendKey.getByRole("radio", { name: "Ctrl Enter", exact: true }).click();
+  await during.getByRole("radio", { name: "Send now", exact: true }).click();
+  await general.getByRole("button", { name: "Larger text", exact: true }).click();
+  await expect(general.getByText("Large", { exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-text-zoom", "1");
+  for (const name of ["Send key", "Follow-ups", "Text size"]) await expect(general.getByRole("button", { name: `Reset ${name}`, exact: true })).toBeVisible();
+  assert.deepEqual(await page.evaluate(() => [localStorage.getItem("goblins-send-key"), localStorage.getItem("goblins-follow-up")]), ["ctrl-enter", "now"]);
+  await bothThemes(page, "settings-general-desktop");
+  for (const name of ["Send key", "Follow-ups", "Text size"]) await general.getByRole("button", { name: `Reset ${name}`, exact: true }).click();
+  await expect(sendKey.getByRole("radio", { name: "Enter", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(during.getByRole("radio", { name: "Queue", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("html")).not.toHaveAttribute("data-text-zoom", /./);
+  await expect(general.getByRole("button", { name: /^Reset / })).toHaveCount(0);
   await navRow(settings, "Decision model").click();
   const decisions = section(settings, "Decision model");
   for (const line of ["A small model helps sort new work", "The model that sorts each item", "The most calls in 24 hours", "The highest price per million tokens"]) {
@@ -363,7 +398,7 @@ try {
 
   assert.deepEqual(errors, []);
   console.log(
-    "Settings browser check passed against the fixture controller: the update notice opens About, which the list marks; the sections sit in four groups under a search field, arrows move through them and slash takes the field; Claude Code, Codex and Pi come first with their accounts beneath, More agents offers only what can be installed here with no engine reason, a synonym or an agent's name opens its section with the row in view; a failed section says so and retries alone; each setting is a row with its one line, and a changed one, the decision model's cap among them, goes back to its default; the open section survives closing the tile and a reload; the launcher opens the section a search names; a narrow tile and a phone show the list first and a section over it with a back arrow; every empty panel is a goblin, one line and at most one button in the middle, with the way back to the launcher, in both themes at desktop, narrow and phone width.",
+    "Settings browser check passed against the fixture controller: the update notice opens About, which the list marks; the sections sit in four groups under a search field, arrows move through them and slash takes the field; Claude Code, Codex and Pi come first with their accounts beneath, More agents offers only what can be installed here with no engine reason, a synonym or an agent's name opens its section with the row in view; a failed section says so and retries alone; Diagnostics shows each check the engine's doctor reports with its state and reads it again on a press; each setting is a row with its one line, and a changed one, the decision model's cap among them, goes back to its default; the open section survives closing the tile and a reload; the launcher opens the section a search names; a narrow tile and a phone show the list first and a section over it with a back arrow; every empty panel is a goblin, one line and at most one button in the middle, with the way back to the launcher, in both themes at desktop, narrow and phone width.",
   );
 } finally {
   await browser.close();
