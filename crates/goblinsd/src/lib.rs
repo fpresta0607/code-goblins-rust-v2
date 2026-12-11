@@ -19,6 +19,7 @@ pub mod usage_api;
 
 pub mod acp_registry;
 pub mod setup;
+pub mod update_preference_api;
 
 pub mod mobile;
 pub mod phone;
