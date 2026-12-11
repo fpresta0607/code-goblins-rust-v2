@@ -7,7 +7,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { CEO_STEP, fixtureFor, WORKSHOP_OPENED_AT } from "./feature-driver.mjs";
-import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { createFixtureController, isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 import { contrastOverWall, failing } from "./wall-contrast.mjs";
 
@@ -150,71 +150,145 @@ try {
   setup.permissions = [];
   setup.question.answer = { kind: "skip" };
   setup.projects.length = 0;
+  const offered = (id, name, changes = {}) => ({ id, name, version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null, ...changes });
+  const REGISTRY_NAMES = [["agoragentic-acp", "Agoragentic"], ["amp-acp", "Amp"], ["antigravity-acp", "Google Antigravity"], ["auggie", "Auggie CLI"], ["autohand", "Autohand Code"], ["bob", "Bob"], ["cline", "Cline"], ["codebuddy-code", "Codebuddy Code"], ["cortex-code", "Cortex Code"], ["corust-agent", "Corust Agent"], ["crow-cli", "crow-cli"], ["cursor", "Cursor"], ["deepagents", "DeepAgents"], ["devin", "Devin"], ["dimcode", "DimCode"], ["dirac", "Dirac"], ["factory-droid", "Factory Droid"], ["fast-agent", "fast-agent"], ["gemini", "Gemini CLI"], ["github-copilot-cli", "GitHub Copilot"], ["gitlab-duo", "GitLab Duo"], ["glm-acp-agent", "GLM Agent"], ["grok-build", "Grok Build"], ["harn", "Harn"], ["junie", "Junie"], ["kilo", "Kilo"], ["kimchi", "Kimchi"], ["kimi-code", "Kimi Code"], ["kiro", "Kiro CLI"], ["minimax-code", "MiniMax Code"], ["minion-code", "Minion Code"], ["mistral-vibe", "Mistral Vibe"], ["muse-code", "Muse Code"], ["nova", "Nova"], ["poolside", "Poolside"], ["qoder", "Qoder CLI"], ["qwen-code", "Qwen Code"], ["sigit", "siGit Code"], ["stakpak", "Stakpak"], ["vtcode", "VT Code"]];
   setup.agents = {
     agents: [
-      { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null, sign_in: null },
-      { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null, sign_in: null },
+      { id: "claude-acp", name: "Claude Agent", version: "2.1.228", state: "ready", reason: null, sign_in: null },
+      { id: "codex-acp", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null, sign_in: null },
     ],
     available: [
-      { id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null },
-      { id: "goose", name: "Goose", version: "1.9.0", state: "not_installed", installable: false, unavailable_reason: "no build for this platform", reason: null },
+      ...REGISTRY_NAMES.map(([id, name]) => offered(id, name)),
+      offered("opencode", "OpenCode"),
+      offered("opencode-v2", "OpenCode (legacy ID)"),
+      offered("kimi", "Kimi CLI (Legacy)"),
+      offered("goose", "goose", { installable: false, unavailable_reason: "its archive has no published SHA-256 to pin it" }),
+      offered("pi-acp", "pi ACP"),
     ],
   };
   setup.answerSignIn = () => ({ sign_in: { outcome: "not_signed_in", method_id: null, session_id: null } });
   const setupPage = await openPage(setup);
   const setupPosts = (suffix) => setup.requests.filter((request) => request.path.endsWith(suffix));
+  const agentsCard = setupPage.locator('[data-feature="first-run-agents"]');
+  const projectsCard = setupPage.locator('[data-feature="first-run-projects"]');
+  const press = (name, on = setupPage) => on.getByRole("button", { name, exact: true }).click();
+  const fits = async (card, name) => {
+    for (const viewport of [DESKTOP, { width: 1280, height: 640 }, PHONE]) {
+      await setupPage.setViewportSize(viewport);
+      await expect(setupPage.getByRole("complementary", { name: "Crew" })).toHaveCount(viewport === PHONE ? 0 : 1);
+      const [box, way] = [await card.boundingBox(), await card.getByRole("button", { name, exact: true }).boundingBox()];
+      assert.ok(box.y >= 0 && box.y + box.height <= viewport.height - 8, `the card ends at ${box.y + box.height} in a window ${viewport.height} high`);
+      assert.ok(way.y >= 0 && way.y + way.height <= viewport.height, `${name} stays in view at ${viewport.width} by ${viewport.height}`);
+    }
+    await setupPage.setViewportSize(DESKTOP);
+  };
   await setupPage.goto(origin);
   await setupPage.getByRole("heading", { name: "Welcome to the workshop", exact: true }).waitFor();
   await setupPage.getByText("First, your agents", { exact: true }).waitFor();
-  await setupPage.getByText("found on this computer", { exact: true }).waitFor();
-  await setupPage.getByText("not available here, no build for this platform", { exact: true }).waitFor();
-  await expect(setupPage.getByRole("button", { name: /Goose/ })).toHaveCount(0);
+  await expect(agentsCard.locator("[data-mark]")).toHaveCount(3);
+  assert.deepEqual(await agentsCard.locator("[data-mark]").evaluateAll((marks) => marks.map((mark) => mark.dataset.mark)), ["claude-acp", "codex-acp", "pi-acp"], "each main agent wears its own logo");
+  await expect(agentsCard).toContainText(/Claude Code.*Codex.*Pi/s);
+  await expect(agentsCard.getByText(/Claude Agent|pi ACP|SHA-256|registry|archive/)).toHaveCount(0);
+  await expect(agentsCard.getByText("goose", { exact: true })).toHaveCount(0);
+  await expect(agentsCard.getByRole("button", { name: "Continue", exact: true })).toHaveAttribute("data-keycap", "");
   await expect(setupPage.getByRole("textbox")).toHaveCount(0);
   assert.equal(setup.requests.length, 0, "the first run reads before the owner presses anything");
   await setupPage.mouse.move(0, 0);
   await review("first-run-agents", setupPage);
-  await setupPage.getByRole("button", { name: "Install OpenCode", exact: true }).click();
-  await setupPage.getByText("installed, not checked yet", { exact: true }).waitFor();
-  await expect(setupPage.getByRole("button", { name: "Install OpenCode", exact: true })).toHaveCount(0);
-  await setupPage.getByRole("button", { name: "Sign in Codex", exact: true }).click();
-  await expect.poll(() => setupPosts("/agents/codex/sign-in").length).toBe(1);
+
+  const moreRow = agentsCard.getByRole("button", { name: /^More agents/ });
+  await expect(moreRow).toContainText("41");
+  await moreRow.click();
+  const search = agentsCard.getByRole("textbox", { name: "Search agents", exact: true });
+  await expect(search).toBeFocused();
+  await expect(agentsCard.getByRole("button", { name: /^Install / })).toHaveCount(41);
+  await expect(agentsCard.getByText(/\(legacy/i)).toHaveCount(0);
+  await fits(agentsCard, "Continue");
+  await setupPage.mouse.move(0, 0);
+  await review("first-run-more", setupPage);
+  await search.press("Escape");
+  await expect(moreRow, "Escape goes back to the row that opened the rest").toBeFocused();
+  await moreRow.press("Enter");
+  await search.fill("open");
+  await expect(agentsCard.getByRole("button", { name: /^Install / })).toHaveCount(1);
+  await press("Back", agentsCard);
+  await moreRow.click();
+  await search.fill("open");
+  await press("Install OpenCode", agentsCard);
+  await agentsCard.getByText("installed, not checked yet", { exact: true }).waitFor();
+  await expect(search, "an installed agent is shown on the card itself").toHaveCount(0);
+  await press("Sign in Codex", agentsCard);
+  await expect.poll(() => setupPosts("/agents/codex-acp/sign-in").length).toBe(1);
   assert.equal(setupPosts("/agents/opencode/install").length, 1, "an install is sent once");
-  await setupPage.getByRole("button", { name: "Continue", exact: true }).click();
+  await press("Continue", agentsCard);
 
   await setupPage.getByText("Next, your projects", { exact: true }).waitFor();
-  await setupPage.getByText("No projects yet", { exact: true }).waitFor();
-  await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
-  await setupPage.getByRole("button", { name: "Add a folder", exact: true }).click();
-  const folderField = setupPage.getByRole("textbox", { name: "Folder path", exact: true });
-  await folderField.fill("projects/atlas");
+  await projectsCard.getByText("Is this your projects folder?", { exact: true }).waitFor();
+  await expect(projectsCard.getByText("C:\\dev", { exact: true })).toBeVisible();
+  await expect(setupPage.getByRole("textbox")).toHaveCount(0);
+  await expect(projectsCard.getByRole("button", { name: "Yes", exact: true }), "one key press accepts the folder").toBeFocused();
+  await setupPage.mouse.move(0, 0);
+  await review("first-run-folder", setupPage);
+
+  await press("Choose another", projectsCard);
+  const folderBrowser = projectsCard.locator('[data-feature="first-run-browse"]');
+  const folderField = folderBrowser.getByRole("textbox", { name: "Folder path", exact: true });
+  await folderBrowser.getByRole("button", { name: "atlas", exact: false }).first().waitFor();
+  await fits(projectsCard, "Use folder");
+  await setupPage.mouse.move(0, 0);
+  await review("first-run-browse", setupPage);
+  await press("Up one folder", folderBrowser);
+  await expect(folderBrowser.getByText("C:\\", { exact: true })).toBeVisible();
+  await expect(folderBrowser.getByRole("button", { name: "Up one folder", exact: true })).toBeDisabled();
+  await folderBrowser.getByRole("button", { name: "empty", exact: true }).press("Enter");
+  await folderBrowser.getByText("No folders here", { exact: true }).waitFor();
+  await press("Home", folderBrowser);
+  await expect(folderBrowser.getByText("C:\\Users\\dana", { exact: true })).toBeVisible();
+  await folderField.fill("C:\\gone");
   await folderField.press("Enter");
-  await setupPage.getByText("Type the folder's whole path", { exact: true }).waitFor();
-  assert.equal(setupPosts("/projects").length, 0, "a folder that is not a whole path is not sent");
-  await folderField.fill("/projects/atlas");
+  await folderBrowser.getByText("Folder not found", { exact: true }).waitFor();
+  await expect(projectsCard.getByRole("button", { name: "Use folder", exact: true })).toBeDisabled();
+  await folderField.fill("c:\\DEV");
   await setupPage.getByRole("button", { name: "New tile", exact: true }).click();
   const setupCeo = setupPage.getByRole("region", { name: "CEO", exact: true });
-  await expect(setupCeo.getByRole("textbox", { name: "Folder path", exact: true })).toHaveValue("/projects/atlas");
-  setup.projectRegisterError = "the folder could not be read";
-  await setupCeo.getByRole("textbox", { name: "Folder path", exact: true }).press("Enter");
-  await setupCeo.getByText("the folder could not be read", { exact: true }).waitFor();
+  await expect(setupCeo.getByRole("textbox", { name: "Folder path", exact: true }), "the card keeps its place when it moves beside a tile").toHaveValue("c:\\DEV");
   await setupPage.getByRole("region", { name: "New tile", exact: true }).getByRole("button", { name: "Close tile", exact: true }).click();
-  await expect(folderField).toHaveValue("/projects/atlas");
-  await setupPage.getByText("the folder could not be read", { exact: true }).waitFor();
-  setup.projectRegisterError = null;
   await folderField.press("Enter");
-  await setupPage.getByText("/projects/atlas", { exact: true }).waitFor();
+  await expect(folderBrowser.getByText("C:\\dev", { exact: true })).toBeVisible();
+  await press("Use folder", projectsCard);
+
+  const choices = projectsCard.getByRole("checkbox");
+  await expect(choices).toHaveText(["atlas", "shop-api", "old-site"]);
+  assert.deepEqual(await choices.evaluateAll((boxes) => boxes.map((box) => box.getAttribute("aria-checked"))), ["true", "true", "false"], "the recently changed ones are ticked");
+  await expect(setupPage.getByText("/mnt/", { exact: false })).toHaveCount(0);
+  await setupPage.mouse.move(0, 0);
+  await review("first-run-repositories", setupPage);
+  await choices.nth(1).press("Space");
+  await expect(projectsCard.getByRole("button", { name: "Add 1 project", exact: true })).toBeEnabled();
+  await choices.nth(1).press("Space");
+  setup.projectRegisterError = "project identity already refers to another registration";
+  await press("Add 2 projects", projectsCard);
+  await projectsCard.getByText("Could not add atlas", { exact: true }).waitFor();
+  await expect(projectsCard.getByText(setup.projectRegisterError)).toHaveCount(0);
+  setup.projectRegisterError = null;
+  await press("Add 2 projects", projectsCard);
+
+  const choice = projectsCard.getByRole("radiogroup", { name: "CEO's project", exact: true });
+  await expect(choice.getByRole("radio")).toHaveText(["atlas", "shop-api"]);
+  await expect(choice.getByRole("radio", { name: "atlas" }), "the first ticked project is the CEO's").toHaveAttribute("aria-checked", "true");
   const registrations = setupPosts("/projects").map((request) => request.body);
-  assert.equal(registrations.length, 2, "the folder is sent again only when the owner asks again");
   assert.equal(registrations[1].id, registrations[0].id, "a retried folder names the same project");
-  const [registered] = registrations;
-  assert.deepEqual({ name: registered.name, cwd: registered.cwd }, { name: "atlas", cwd: "/projects/atlas" });
-  await expect(setupPage.getByRole("radio", { name: /^atlas/ })).toHaveAttribute("aria-checked", "false");
-  await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
-  await setupPage.getByRole("radio", { name: /^atlas/ }).click();
-  await expect(setupPage.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
+  assert.deepEqual(registrations.slice(1).map(({ name, cwd }) => ({ name, cwd })), [{ name: "atlas", cwd: "/mnt/c/dev/atlas" }, { name: "shop-api", cwd: "/mnt/c/dev/shop-api" }]);
+  const registered = registrations[1];
+  await press("Add more", projectsCard);
+  await expect(choices, "only what is not a project yet is offered again").toHaveText(["old-site"]);
+  await press("Back", projectsCard);
+  await projectsCard.getByText("Is this your projects folder?", { exact: true }).waitFor();
+  await press("Back", projectsCard);
+  await choice.waitFor();
   await setupPage.mouse.move(0, 0);
   await review("first-run-projects", setupPage);
-  await setupPage.getByRole("button", { name: "Continue", exact: true }).click();
+  await press("Continue", projectsCard);
 
   await setupPage.getByText("Last, who runs your CEO", { exact: true }).waitFor();
   const runners = setupPage.getByRole("radiogroup", { name: "Who runs your CEO", exact: true });
@@ -235,9 +309,43 @@ try {
   await start.click();
   await setupCeo.getByRole("textbox", { name: "Tell the CEO", exact: true }).waitFor();
   await expect(setupPage.getByText("Last, who runs your CEO", { exact: true })).toHaveCount(0);
-  assert.deepEqual(setupPosts("/portfolio/ceo/setup").map((request) => request.body), [{ project_id: registered.id, profile_id: "claude-code" }]);
+  assert.deepEqual(setupPosts("/portfolio/ceo/setup").map((request) => request.body), [{ project_id: registered.id, profile_id: "claude-acp" }]);
   assert.equal(setupPosts("/portfolio/ceo/start").length, 2, "the CEO is started again only when the owner presses Start again");
   await setupPage.close();
+
+  const bare = createFixtureController();
+  bare.permissions = [];
+  bare.question.answer = { kind: "skip" };
+  bare.projects.length = 0;
+  bare.agents = { agents: [], available: [] };
+  bare.folders.places.suggested = null;
+  const barePage = await openPage(bare);
+  const barePosts = (suffix) => bare.requests.filter((request) => request.path.endsWith(suffix));
+  const bareCard = barePage.locator('[data-feature="first-run-projects"]');
+  await barePage.goto(origin);
+  await barePage.getByText("No agents found", { exact: true }).waitFor();
+  await expect(barePage.getByRole("button", { name: "Continue", exact: true }), "setup goes on with no agent, without calling it the next step").not.toHaveAttribute("data-keycap", "");
+  await barePage.getByRole("button", { name: "Continue", exact: true }).click();
+  await bareCard.getByText("No projects folder yet", { exact: true }).waitFor();
+  await expect(bareCard.getByText("C:\\Users\\dana\\Projects", { exact: true })).toBeVisible();
+  await barePage.mouse.move(0, 0);
+  await review("first-run-no-folder", barePage);
+  await bareCard.getByRole("button", { name: "Create Projects", exact: true }).press("Enter");
+  const projectName = bareCard.getByRole("textbox", { name: "Project name", exact: true });
+  await expect(projectName).toBeFocused();
+  assert.equal(barePosts("/project-folders/default").length, 1, "one press makes the folder");
+  await barePage.mouse.move(0, 0);
+  await review("first-run-empty", barePage);
+  await projectName.fill("my/shop");
+  await projectName.press("Enter");
+  await bareCard.getByText("That name cannot be used", { exact: true }).waitFor();
+  assert.equal(barePosts("/project-folders/start").length, 0, "a name that is a path is not sent");
+  await projectName.fill("shop");
+  await projectName.press("Enter");
+  await expect(bareCard.getByRole("radio", { name: "shop" })).toHaveAttribute("aria-checked", "true");
+  assert.deepEqual(barePosts("/project-folders/start").map((request) => request.body), [{ folder: "/mnt/c/Users/dana/Projects", name: "shop" }]);
+  assert.deepEqual(barePosts("/projects").map((request) => request.body.cwd), ["/mnt/c/Users/dana/Projects/shop"]);
+  await barePage.close();
 
   // First open with no CEO and no chat: an honest Home, nothing invented.
   await page.goto(origin);
@@ -247,7 +355,7 @@ try {
   await expect(crew.getByRole("button", { name: /^CEO/ })).toContainText("not set up");
   await crew.getByText("No goblins at work", { exact: true }).waitFor();
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
-  await expect(page.locator("[data-keycap]")).toHaveText(["Continue"]);
+  await expect(page.locator("[data-keycap]"), "no agent is ready, so going on is not yet the next step").toHaveCount(0);
   assert.equal(await page.locator("html").getAttribute("data-theme"), null, "night is the default theme");
   assert.equal(await page.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), NIGHT_CANVAS);
   assert.equal(requests.length, 0, "opening the shell reads and never writes");
@@ -605,7 +713,7 @@ try {
   await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("");
   await launcher.getByRole("button", { name: "Command Center", exact: true }).click();
   const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
-  await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
+  await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   await pipTile.getByRole("button", { name: "Maximize", exact: true }).click();
   await expect(commandCenter).toBeHidden();
   await expect(ceo, "a maximized tile takes the CEO's column too").toBeHidden();
@@ -682,7 +790,7 @@ try {
   await commandCenter.getByText("cargo test login -- --nocapture", { exact: true }).waitFor();
   await expect(commandCenter.getByRole("button", { name: "Next card", exact: true })).toHaveCount(0);
   await commandCenter.getByRole("button", { name: "Run", exact: true }).click();
-  await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
+  await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   assert.deepEqual(fixture.permissionChoice, { option_index: 0 });
   await expect(crew.getByRole("button", { name: "Command Center", exact: true })).toBeVisible();
   await expect(page.locator("aside [data-keycap]")).toHaveCount(0);
@@ -795,13 +903,20 @@ try {
   ];
   await crew.getByRole("button", { name: "Settings", exact: true }).click();
   const settingsList = page.getByRole("region", { name: "Settings", exact: true });
-  for (const line of ["Updates are not reported yet", "Accounts are not reported yet", "Agents are not reported yet", "Keys are not reported yet", "Storage is not reported yet"]) {
-    await settingsList.getByText(line, { exact: true }).waitFor();
+  const reported = [
+    ["Agents", ["Accounts are not reported yet", "Agents are not reported yet"]],
+    ["Keys", ["Keys are not reported yet"]],
+    ["Storage", ["Storage is not reported yet"]],
+    ["CEO", ["claude code"]],
+    ["Playbooks", ["Bug fix"]],
+    ["Connectors", ["Browser tools"]],
+    ["About", ["Updates are not reported yet"]],
+  ];
+  for (const [name, lines] of reported) {
+    await openSettingsSection(settingsList, name);
+    for (const line of lines) await settingsList.getByRole("group", { name, exact: true }).getByText(line, { exact: true }).waitFor();
+    assert.equal(await settingsList.getByText(/[$%]|\d GB/).count(), 0, `${name} shows no figure the engine did not report`);
   }
-  await settingsList.getByRole("group", { name: "CEO", exact: true }).getByText("claude code", { exact: true }).waitFor();
-  await settingsList.getByRole("group", { name: "Playbooks", exact: true }).getByText("Bug fix", { exact: true }).waitFor();
-  await settingsList.getByRole("group", { name: "Connectors", exact: true }).getByText("Browser tools", { exact: true }).waitFor();
-  assert.equal(await settingsList.getByText(/[$%]|\d GB/).count(), 0, "Settings shows no figure the engine did not report");
   await expect(settingsList.getByRole("button", { name: /^Help/ })).toBeVisible();
   await page.mouse.move(0, 0);
   await review("settings-usage");
@@ -809,15 +924,19 @@ try {
   // Both themes: Settings switches the theme and it holds across a reload.
   await crew.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("region", { name: "Settings", exact: true });
+  await openSettingsSection(settings, "General");
   await settings.getByRole("radio", { name: "Light", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   assert.equal(await page.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), LIGHT_CANVAS);
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expect(settings.getByRole("radio", { name: "Light", exact: true })).toHaveAttribute("aria-checked", "true");
-  await settings.getByRole("radio", { name: "Night", exact: true }).click();
-  assert.equal(await page.locator("html").getAttribute("data-theme"), null);
+  await settings.getByRole("button", { name: "Reset Theme", exact: true }).click();
+  assert.equal(await page.locator("html").getAttribute("data-theme"), null, "Reset puts the theme back to night");
+  await expect(settings.getByRole("button", { name: "Reset Theme", exact: true })).toHaveCount(0);
+  await openSettingsSection(settings, "About");
   await expect(settings.getByRole("button", { name: /^Classic workspace/ })).toBeVisible();
+  await settings.getByRole("button", { name: "Close tile", exact: true }).click();
 
   // Phone width 390: one top bar, one pane, no sidebar and no bottom navigation.
   question.answer = null;

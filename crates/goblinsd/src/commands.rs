@@ -7,6 +7,7 @@ use clap::Subcommand;
 use goblins_core::{
     gates::{CommitRequest, MergeRequest, RunGate, ShipRequest},
     integrations::{CatalogDocument, RouteRequest},
+    project_folders::Machine,
     projects::WriteContext,
 };
 use serde::de::DeserializeOwned;
@@ -405,7 +406,8 @@ pub async fn project(state: &Path, command: ProjectCommand) -> Result<()> {
     let value = match command {
         ProjectCommand::Add { id, name, cwd } => {
             safe_id(&id)?;
-            let cwd = cwd
+            let cwd = Machine::running()
+                .local_if_windows(&cwd)?
                 .canonicalize()
                 .context("resolve local project directory")?;
             call(

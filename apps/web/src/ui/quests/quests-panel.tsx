@@ -1,4 +1,6 @@
 import { CrewRow } from "../crew-row";
+import { emptyPanel, type NextSteps } from "../empty-panels";
+import { EmptyState } from "../empty-state";
 import { ListGroup } from "../list-group";
 import { Loaded } from "../loaded";
 import { PanelBody } from "../panel-body";
@@ -18,6 +20,8 @@ type QuestsPanelProps = {
   openRoute: Loadable<QuestRouteView> | null;
   failure?: string;
   initialCheckId?: string;
+  steps?: NextSteps;
+  onBack?: () => void;
   onToggleQuest: (id: string) => void;
   onRetryChecks: () => void;
   onRetryRules: () => void;
@@ -27,7 +31,7 @@ type QuestsPanelProps = {
   onRetryRoute: () => void;
 };
 
-export function QuestsPanel({ groups, openQuestId, openQuest, openWork, openRoute, failure, initialCheckId, onToggleQuest, onRetryChecks, onRetryRules, onOpenQuest, onDecideOverlap, onRetryEdits, onRetryRoute }: QuestsPanelProps) {
+export function QuestsPanel({ groups, openQuestId, openQuest, openWork, openRoute, failure, initialCheckId, steps, onBack, onToggleQuest, onRetryChecks, onRetryRules, onOpenQuest, onDecideOverlap, onRetryEdits, onRetryRoute }: QuestsPanelProps) {
   const questRows = (group: QuestGroupView) =>
     group.quests.flatMap((quest) => {
       const isOpen = quest.id === openQuestId;
@@ -61,9 +65,10 @@ export function QuestsPanel({ groups, openQuestId, openQuest, openWork, openRout
       return isOpen && detail ? [row, detail] : [row];
     });
 
+  if (groups.length === 0 && !failure) return <EmptyState {...emptyPanel("quests", steps)} onBack={onBack} />;
+
   return (
     <PanelBody>
-      {groups.length === 0 && !failure && <StateLine kind="note" text="No quests yet" />}
       {groups.map((group) =>
         group.name === null ? (
           <div key={group.id} className="grid gap-1">

@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { fixtureFor, VIEWPORTS } from "./feature-driver.mjs";
-import { isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -98,6 +98,8 @@ async function pictureRow(name) {
 
 async function openSettings() {
   await crew.getByRole("button", { name: "Settings", exact: true }).click();
+  await settings.waitFor();
+  if (!(await alerts.isVisible())) await openSettingsSection(settings, "Alerts");
   await alerts.waitFor();
 }
 
@@ -128,10 +130,10 @@ try {
   assert.equal(await asked(), 0, "nothing asks for notifications on load");
 
   await openSettings();
-  await expect(alerts).toContainText("Notificationsoff");
+  await expect(alerts.getByText("A desktop notice for each new card", { exact: true })).toBeVisible();
   await pictureRow("notifications-off");
   await alerts.getByRole("button", { name: "Turn on", exact: true }).click();
-  await expect(alerts).toContainText("Notificationson");
+  await expect(alerts.getByText("on", { exact: true })).toBeVisible();
   await expect(alerts.getByRole("button")).toHaveCount(0);
   assert.equal(await asked(), 1, "one press asks once");
   await pictureRow("notifications-on");
@@ -193,7 +195,7 @@ try {
     await setPlatform(...platform);
     await page.reload();
     await openSettings();
-    await expect(alerts).toContainText(`Notifications${word}`);
+    await expect(alerts.getByText(word, { exact: true })).toBeVisible();
     await expect(alerts.getByRole("button")).toHaveCount(0);
     approvals.push(searchApproval(`approval-${name}`, 180_000));
     await nextPolls();

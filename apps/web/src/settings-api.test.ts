@@ -23,7 +23,6 @@ import {
   providerKeySchema,
   questChecksSchema,
   questPlanSchema,
-  registryAgentSchema,
   signInLinkSchema,
   storageReportSchema,
   updatesReportSchema,
@@ -54,7 +53,6 @@ const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknow
   ...each(installedAgentSchema, [...fixtures.AGENTS_EVERY_STATE, fixtures.AGENT_SIGNING_IN]),
   ...each(signInLinkSchema, [{ link: { url: fixtures.SIGN_IN_LINK } }]),
   ...each(agentOverviewSchema, [fixtures.AGENT_OVERVIEW]),
-  ...each(registryAgentSchema, fixtures.REGISTRY),
   ...each(accountSchema, fixtures.ACCOUNTS),
   ...each(agentModelsSchema, [fixtures.MODELS]),
   ...each(providerKeySchema, fixtures.KEYS),
@@ -162,7 +160,6 @@ test("the agent overview reads the engine's shape and keeps only what the screen
 
 const ICON_CASES = [
   { name: "an update", path: "/v2/updates", read: (client: ReturnType<typeof createSettingsClient>) => client.updates().then((report) => report.updates), body: (icons: readonly string[]) => ({ ...fixtures.UPDATES_NONE, updates: icons.map((icon_url, index) => ({ ...fixtures.AGENT_UPDATE, id: `agent-${index}`, icon_url })) }) },
-  { name: "a registry agent", path: "/v2/acp/registry", read: (client: ReturnType<typeof createSettingsClient>) => client.registryAgents(), body: (icons: readonly string[]) => ({ agents: icons.map((icon_url, index) => ({ ...fixtures.REGISTRY[0], id: `agent-${index}`, icon_url })) }) },
 ];
 
 for (const { name, path, read, body } of ICON_CASES) {
@@ -646,4 +643,13 @@ test("connectors come from the catalog with missing fields defaulted", async () 
   await withResponses([{ body: { revision: 3, document: { mcp_servers: [{ id: "github", label: "GitHub", transport: { kind: "http", url: "https://mcp.example" } }] } } }], async () => {
     assert.deepEqual(await createSettingsClient("token").connectors(), [{ id: "github", label: "GitHub", enabled: false, allowed_tools: [] }]);
   });
+});
+
+test("agents are read under the names their owner gives them", () => {
+  const read = agentOverviewSchema.parse({
+    agents: [{ id: "claude-acp", name: "Claude Agent", version: "1", state: "ready", reason: null, sign_in: null }],
+    available: [{ id: "pi-acp", name: "pi ACP", version: "1", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
+  });
+
+  assert.deepEqual([...read.agents, ...read.available].map((agent) => agent.name), ["Claude Code", "Pi"]);
 });

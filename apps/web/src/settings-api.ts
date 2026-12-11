@@ -13,6 +13,7 @@
  * variable travels only in the body of the request that sets it. */
 import { z } from "zod";
 import { createRequester } from "./client.ts";
+import { agentName } from "./design-system/provider-identity.ts";
 import { assignmentSchema, waitsForSchema } from "./overlap-api.ts";
 
 const id = z.string().min(1);
@@ -66,6 +67,10 @@ const billingSchema = z.enum(["plan", "per_use"]);
 
 const agentFailureSchema = z.object({ message: z.string() });
 
+function withOwnerName<Agent extends { id: string; name: string }>(agent: Agent): Agent {
+  return { ...agent, name: agentName(agent.id, agent.name) };
+}
+
 const pendingSignInSchema = z.object({ session_id: id, method_id: id, started_at_ms: timestamp });
 
 export const installedAgentSchema = z.object({
@@ -76,7 +81,7 @@ export const installedAgentSchema = z.object({
   state: z.enum(["installed", "needs_sign_in", "ready", "failed"]),
   reason: agentFailureSchema.nullable(),
   sign_in: pendingSignInSchema.nullable(),
-});
+}).transform(withOwnerName);
 export type InstalledAgent = z.infer<typeof installedAgentSchema>;
 
 export const availableAgentSchema = z.object({
@@ -87,21 +92,11 @@ export const availableAgentSchema = z.object({
   installable: z.boolean(),
   unavailable_reason: z.string().min(1).nullable(),
   reason: agentFailureSchema.nullable(),
-});
+}).transform(withOwnerName);
 export type AvailableAgent = z.infer<typeof availableAgentSchema>;
 
 export const agentOverviewSchema = z.object({ agents: z.array(installedAgentSchema), available: z.array(availableAgentSchema) });
 export type AgentOverview = z.infer<typeof agentOverviewSchema>;
-
-export const registryAgentSchema = z.object({
-  id,
-  name: z.string().min(1),
-  version: z.string().min(1),
-  description: z.string(),
-  /** Proposed addition to the existing listing. */
-  icon_url: sameOriginIconOrNone,
-});
-export type RegistryAgent = z.infer<typeof registryAgentSchema>;
 
 const signInMethodSchema = z.object({ id, name: z.string().min(1), description: z.string().nullable(), kind: z.enum(["agent", "terminal"]) });
 export type SignInMethod = z.infer<typeof signInMethodSchema>;
@@ -575,8 +570,6 @@ export function createSettingsClient(token: string) {
     setUpdatePreference: (is_automatic: boolean) => write(updatePreferenceSchema, "/updates/preference", { is_automatic }),
 
     agents: (signal?: AbortSignal) => read(agentOverviewSchema, "/agents", signal),
-    /** Exists. GET /v2/acp/registry */
-    registryAgents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(registryAgentSchema) }), "/acp/registry", signal)).agents,
     installAgent: async (agentId: string, operation_id: string) => {
       await request(`/agents/${segment(agentId)}/install`, { operation_id });
     },

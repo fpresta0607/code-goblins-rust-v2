@@ -66,6 +66,7 @@ export function ControlsSection() {
           <Pick lead={<HarnessMark harness="codex" />} label="Harness" value="Codex" onClick={noop} />
           <Pick lead={<HarnessMark harness="pi" />} label="Harness" value="Pi" onClick={noop} />
           <Pick lead={<HarnessMark harness="vercel" />} label="Provider" value="Vercel" onClick={noop} />
+          <Pick lead={<HarnessMark harness="unlisted" />} label="Harness" value="Unlisted" onClick={noop} />
           <Pick lead={<Icon name="shield" />} label="Permissions" value="Ask first" disabled />
           <TextButton onClick={noop}>Skip</TextButton>
           <TextButton onClick={noop}>Send back</TextButton>

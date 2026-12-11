@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Composer, type ComposerMention, type ComposerSlash } from "../ui/composer";
+import { emptyPanel } from "../ui/empty-panels";
 import { joinClasses } from "../ui/join-classes";
 import { stepTextZoom } from "../text-zoom";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
@@ -59,7 +60,8 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
       <SessionStream
         chat={chat}
         speaker={CEO_SPEAKER}
-        emptyText="No messages yet"
+        empty={emptyPanel("ceo")}
+        hasTrailing={session.queued.length > 0 || waiting !== null || isTourShown(tour)}
         isCentered={isCentered}
         pointsToCards={false}
         shows={shown}

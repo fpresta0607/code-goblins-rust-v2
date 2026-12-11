@@ -4,6 +4,7 @@ import { Tile } from "../ui/tile";
 import { noop } from "./fixtures";
 import { SETTINGS_FULL } from "./settings-data";
 import { SettingsFixture } from "./settings-fixture";
+import { SHELL_SLOTS } from "./settings-shell-fixture";
 import { TilePairScene } from "./tile-pair-scene";
 
 export function SettingsScene() {
@@ -15,7 +16,7 @@ export function SettingsScene() {
       openIds={["ceo"]}
     >
       <Tile lead={<Icon name="settings" />} name="Settings" onNewTile={noop} onClose={noop}>
-        <SettingsFixture data={SETTINGS_FULL} hasVariables />
+        <SettingsFixture data={SETTINGS_FULL} initialSection="agents" hasVariables slots={SHELL_SLOTS} />
       </Tile>
       <Tile lead={<Icon name="spark" />} name="Help" onNewTile={noop} onClose={noop}>
         <HelpPanel onAsk={noop} onTour={noop} onIdea={noop} onStart={noop} />

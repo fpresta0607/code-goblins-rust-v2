@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AGENT_SIGNING_IN, AGENTS_EVERY_STATE, REGISTRY } from "../gallery/settings-fixtures.ts";
+import { AGENT_SIGNING_IN, AGENTS_EVERY_STATE } from "../gallery/settings-fixtures.ts";
 import type { InstalledAgent } from "../settings-api.ts";
-import { agentAction, agentDetail, agentStateWord, availableAgents } from "./agent-detail.ts";
+import { agentAction, agentDetail, agentStateWord } from "./agent-detail.ts";
 
 const DETAILS: readonly [string, string][] = [
   ["claude-code", "2.1.228, plan, ready"],
@@ -46,9 +46,3 @@ for (const { state, hasUpdate, action } of ACTIONS) {
     assert.equal(agentAction({ id: "a", name: "A", version: "1", state, reason: null, sign_in: null }, hasUpdate), action);
   });
 }
-
-test("availableAgents lists registry agents that are not installed, by name", () => {
-  const installed = AGENTS_EVERY_STATE.filter((agent) => agent.id !== "lantern" && agent.id !== "quill");
-  assert.deepEqual(availableAgents(REGISTRY, installed).map((agent) => agent.name), ["Lantern", "Quill"]);
-  assert.deepEqual(availableAgents(REGISTRY, AGENTS_EVERY_STATE), []);
-});
