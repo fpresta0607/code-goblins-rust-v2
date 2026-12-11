@@ -228,6 +228,7 @@ pub struct Dispatch {
 pub struct Predecessor {
     pub stage: String,
     pub task_id: String,
+    pub verified_head: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1501,6 +1502,7 @@ impl PortfolioQueue {
                         .map(|other| Predecessor {
                             stage: other.id.clone(),
                             task_id: other.task_id.clone(),
+                            verified_head: other.verified_head.clone(),
                         })
                         .collect();
                     let node = &mut plan.record.runs[ri].nodes[ni];

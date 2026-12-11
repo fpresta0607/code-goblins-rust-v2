@@ -1226,10 +1226,12 @@ async fn a_dependent_stage_names_its_predecessors_in_its_project_and_records_the
             Predecessor {
                 stage: "left".into(),
                 task_id: ids["left"].clone(),
+                verified_head: None,
             },
             Predecessor {
                 stage: "right".into(),
                 task_id: ids["right"].clone(),
+                verified_head: None,
             },
         ]
     );
@@ -1262,6 +1264,14 @@ async fn a_dependent_stage_names_its_predecessors_in_its_project_and_records_the
         .unwrap();
     assert_eq!(reclaimed.task_id, join.task_id);
     assert_eq!(reclaimed.base, Some("3".repeat(40)));
+    assert_eq!(
+        reclaimed
+            .after
+            .iter()
+            .map(|predecessor| predecessor.verified_head.clone())
+            .collect::<Vec<_>>(),
+        [Some("1".repeat(40)), Some("2".repeat(40))]
+    );
     tasks.insert(join.task_id.clone(), TaskState::Ready);
     let last = queue
         .advance(given(seen(tasks.clone())))

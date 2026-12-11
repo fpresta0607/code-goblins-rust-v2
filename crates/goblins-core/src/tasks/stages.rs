@@ -1,10 +1,11 @@
-use super::{CleanupState, StoredTask, TaskService, TaskState};
+use super::{CleanupState, StoredTask, TaskService, TaskState, clip};
 use crate::{
     portfolio_queue::{Dispatch, PortfolioQueue, Predecessor, StageStart},
-    projects::{CommandOutput, git_read, run_read},
-    workspace::{self, Repo},
+    projects::{CommandOutput, git_read, run_with_input},
+    shows::visible,
+    workspace::{self, Repo, WorkspaceEntry, WorkspaceListing},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,19 +21,78 @@ const STAGE_IDENTITY: [(&str, &str); 4] = [
     ("GIT_COMMITTER_EMAIL", "goblins@localhost"),
 ];
 const MAX_NAMED_CONFLICTS: usize = 8;
+const MAX_NAMED_PATH_BYTES: usize = 96;
+const MAX_REASON_DETAIL_BYTES: usize = 256;
+const MAX_GIT_OUTPUT: usize = 32 * 1024 * 1024;
+const FOLLOW_UP_WITH_PREDECESSORS: &str = "a follow-up continues the worktree of the task it follows, so it cannot also start from the verified heads of the stages it depends on in its project; this stage does not start";
 
-async fn stage_git(repo: &Repo, index: Option<&Path>, args: &[&str]) -> Result<CommandOutput> {
+struct StageGit<'a> {
+    index: Option<&'a Path>,
+    date: Option<&'a str>,
+    input: Option<Vec<u8>>,
+}
+
+impl StageGit<'_> {
+    fn plain() -> Self {
+        Self {
+            index: None,
+            date: None,
+            input: None,
+        }
+    }
+}
+
+async fn stage_git(repo: &Repo, options: StageGit<'_>, args: &[&str]) -> Result<CommandOutput> {
     let mut command = Command::from(repo.git_command());
     command.envs(STAGE_IDENTITY);
-    if let Some(index) = index {
+    if let Some(index) = options.index {
         command.env("GIT_INDEX_FILE", index);
     }
+    if let Some(date) = options.date {
+        command
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date);
+    }
     command.args(args);
-    run_read(&mut command, 256 * 1024, Duration::from_secs(120)).await
+    run_with_input(
+        &mut command,
+        options.input,
+        MAX_GIT_OUTPUT,
+        Duration::from_secs(120),
+    )
+    .await
 }
 
 fn text(output: Vec<u8>) -> Result<String> {
     Ok(String::from_utf8(output)?.trim().to_owned())
+}
+
+fn shown(text: &str, limit: usize) -> String {
+    clip(&visible(text), limit)
+}
+
+fn detail(error: &anyhow::Error) -> String {
+    shown(&format!("{error:#}"), MAX_REASON_DETAIL_BYTES)
+}
+
+fn git_date(ms: i64) -> String {
+    format!("{} +0000", ms.max(0) / 1000)
+}
+
+fn is_object_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn quoted_path(out: &mut Vec<u8>, path: &[u8]) {
+    out.push(b'"');
+    for byte in path {
+        if *byte == b'"' || *byte == b'\\' || *byte < 0x20 || *byte == 0x7f {
+            out.extend_from_slice(format!("\\{byte:03o}").as_bytes());
+        } else {
+            out.push(*byte);
+        }
+    }
+    out.extend_from_slice(b"\"\n");
 }
 
 impl TaskService {
@@ -41,26 +101,41 @@ impl TaskService {
         queue: &PortfolioQueue,
         dispatch: &mut Dispatch,
     ) -> Result<bool> {
-        if dispatch.follows.is_some() || dispatch.after.is_empty() {
+        if dispatch.after.is_empty() {
             return Ok(true);
         }
-        let start = match &dispatch.base {
-            Some(base) => StageStart::Heads {
+        let start = if dispatch.follows.is_some() {
+            StageStart::Refused {
                 heads: BTreeMap::new(),
-                base: base.clone(),
-            },
-            None => {
-                let start = self.stage_start(&dispatch.after).await?;
-                queue
-                    .start_from(
-                        dispatch.plan_id.clone(),
-                        dispatch.task_id.clone(),
-                        start.clone(),
-                    )
-                    .await?;
-                start
+                reason: FOLLOW_UP_WITH_PREDECESSORS.into(),
+            }
+        } else {
+            let start = self.stage_start(&dispatch.after).await?;
+            match (&dispatch.base, start) {
+                (Some(base), StageStart::Heads { heads, .. }) => {
+                    match changed_since_recorded(&dispatch.after, &heads) {
+                        Some(stage) => StageStart::Refused {
+                            heads,
+                            reason: format!(
+                                "the verified head of stage {stage} changed after this stage's start was recorded, so this stage does not start from either head"
+                            ),
+                        },
+                        None => StageStart::Heads {
+                            heads,
+                            base: base.clone(),
+                        },
+                    }
+                }
+                (_, start) => start,
             }
         };
+        queue
+            .start_from(
+                dispatch.plan_id.clone(),
+                dispatch.task_id.clone(),
+                start.clone(),
+            )
+            .await?;
         match start {
             StageStart::Heads { base, .. } => {
                 dispatch.task["base"] = Value::String(base);
@@ -75,6 +150,7 @@ impl TaskService {
         let mut heads = BTreeMap::new();
         let mut ordered = Vec::new();
         let mut source = None;
+        let mut latest_ms = 0;
         for predecessor in after {
             let task = self.load(&predecessor.task_id).await?;
             match self.verified_head(&task).await? {
@@ -92,6 +168,7 @@ impl TaskService {
                     });
                 }
             }
+            latest_ms = latest_ms.max(task.record.created_at_ms);
             if source.is_none() {
                 source = Some(Repo::checkout(
                     &self.projects.get(&task.record.project_id).await?.cwd,
@@ -101,16 +178,17 @@ impl TaskService {
         let (Some(source), Some(((first, head), rest))) = (source, ordered.split_first()) else {
             bail!("a dependent stage needs at least one predecessor");
         };
+        let date = git_date(latest_ms);
         let mut base = head.clone();
         let mut merged = vec![*first];
         for (stage, head) in rest {
-            match merge_heads(&source, &base, head).await? {
+            match merge_heads(&source, &base, head, &date).await? {
                 Ok(commit) => base = commit,
-                Err(files) => {
+                Err(why) => {
                     return Ok(StageStart::Refused {
                         heads,
                         reason: format!(
-                            "the verified heads of stages {} and {stage} conflict in {files}, so this stage does not start; it never falls back to the frozen base",
+                            "the verified heads of stages {} and {stage} {why}, so this stage does not start; it never falls back to the frozen base",
                             merged.join(", ")
                         ),
                     });
@@ -137,120 +215,236 @@ impl TaskService {
             return Ok(Err("its worktree is no longer retained".into()));
         };
         let repo = self.projects.worktree_repo(worktree).await?;
-        let (info, current) = scan(&repo).await?;
-        if current != verified {
+        if let Err(reason) = self.stage_idle(task, &worktree.path).await {
+            return Ok(Err(reason));
+        }
+        let listing = match list(&repo).await {
+            Ok(listing) => listing,
+            Err(error) => {
+                return Ok(Err(format!(
+                    "its worktree could not be read: {}",
+                    detail(&error)
+                )));
+            }
+        };
+        if listing.fingerprint.digest != verified {
             return Ok(Err(
                 "its worktree no longer holds the content its verification passed on".into(),
             ));
         }
-        let Some(head) = info.head else {
-            return Ok(Err("its worktree has no commit".into()));
+        let tree = match self.snapshot_tree(&repo, &listing).await {
+            Ok(tree) => tree,
+            Err(error) => {
+                return Ok(Err(format!(
+                    "its verified files could not be recorded: {}",
+                    detail(&error)
+                )));
+            }
         };
-        let snapshot = self.snapshot(&repo, &head, &record.id).await?;
-        let (after, current) = scan(&repo).await?;
-        if current != verified || after.head.as_deref() != Some(head.as_str()) {
+        let unchanged = match list(&repo).await {
+            Ok(after) => after.fingerprint.digest == verified && after.entries == listing.entries,
+            Err(_) => false,
+        };
+        if !unchanged {
             return Ok(Err(
                 "its worktree changed while its verified head was recorded".into(),
             ));
         }
-        Ok(Ok(snapshot))
-    }
-
-    async fn snapshot(&self, repo: &Repo, head: &str, task_id: &str) -> Result<String> {
-        let folder = tempfile::Builder::new()
-            .prefix("stage-index-")
-            .tempdir_in(&self.sessions.state_dir)
-            .context("create a private index for the verified head")?;
-        let index = folder.path().join("index");
-        let index = Some(index.as_path());
-        stage_git(repo, index, &["read-tree", head])
-            .await?
-            .checked()?;
-        stage_git(repo, index, &["add", "--all", "--"])
-            .await?
-            .checked()?;
-        let tree = text(stage_git(repo, index, &["write-tree"]).await?.checked()?)?;
-        let committed = text(
-            git_read(repo, &["rev-parse", &format!("{head}^{{tree}}")], 4096)
-                .await?
-                .checked()?,
-        )?;
-        if tree == committed {
-            return Ok(head.into());
+        if let Err(reason) = self.stage_idle(task, &worktree.path).await {
+            return Ok(Err(reason));
         }
-        let message = format!("Verified head of Goblins task {task_id}");
-        text(
+        let message = format!("Verified head of Goblins task {}", record.id);
+        let date = git_date(record.created_at_ms);
+        let commit = text(
             stage_git(
-                repo,
-                None,
+                &repo,
+                StageGit {
+                    date: Some(&date),
+                    ..StageGit::plain()
+                },
                 &[
                     "commit-tree",
                     "--no-gpg-sign",
                     &tree,
                     "-p",
-                    head,
+                    &task.spec.base,
                     "-m",
                     &message,
                 ],
             )
             .await?
             .checked()?,
+        )?;
+        Ok(Ok(commit))
+    }
+
+    async fn stage_idle(&self, task: &StoredTask, worktree: &Path) -> Result<(), String> {
+        let idle = match self.ensure_idle(worktree).await {
+            Ok(()) => self.ensure_child_intents_idle(task).await,
+            Err(error) => Err(error),
+        };
+        idle.map_err(|error| format!("its worktree is not idle: {}", detail(&error)))
+    }
+
+    async fn snapshot_tree(&self, repo: &Repo, listing: &WorkspaceListing) -> Result<String> {
+        let folder = tempfile::Builder::new()
+            .prefix("stage-index-")
+            .tempdir_in(&self.sessions.state_dir)
+            .context("create a private index for the verified head")?;
+        let mut sources = Vec::new();
+        let mut records = Vec::new();
+        for (number, entry) in listing.entries.iter().enumerate() {
+            let (mode, path, source) = match entry {
+                WorkspaceEntry::File { path, executable } => (
+                    if *executable { "100755" } else { "100644" },
+                    path,
+                    listing.root.join(workspace::raw_path(path)?),
+                ),
+                WorkspaceEntry::Symlink { path, target } => {
+                    let link = folder.path().join(format!("link-{number}"));
+                    std::fs::write(&link, target).context("record a symlink target")?;
+                    ("120000", path, link)
+                }
+            };
+            quoted_path(&mut sources, &workspace::path_bytes(&source)?);
+            records.push((mode, path));
+        }
+        let hashed = String::from_utf8(
+            stage_git(
+                repo,
+                StageGit {
+                    input: Some(sources),
+                    ..StageGit::plain()
+                },
+                &["hash-object", "-w", "--no-filters", "--stdin-paths"],
+            )
+            .await?
+            .checked()?,
+        )?;
+        let objects: Vec<&str> = hashed.lines().collect();
+        ensure!(
+            objects.len() == records.len() && objects.iter().all(|oid| is_object_id(oid)),
+            "git recorded {} objects for {} files",
+            objects.len(),
+            records.len()
+        );
+        let mut info = Vec::new();
+        let mut expected = BTreeSet::new();
+        for ((mode, path), oid) in records.into_iter().zip(objects) {
+            info.extend_from_slice(format!("{mode} {oid}\t").as_bytes());
+            info.extend_from_slice(path);
+            info.push(0);
+            expected.insert((mode.as_bytes(), oid.as_bytes(), path.as_slice()));
+        }
+        let index = folder.path().join("index");
+        let indexed = || StageGit {
+            index: Some(&index),
+            ..StageGit::plain()
+        };
+        stage_git(repo, indexed(), &["read-tree", "--empty"])
+            .await?
+            .checked()?;
+        stage_git(
+            repo,
+            StageGit {
+                input: Some(info),
+                ..indexed()
+            },
+            &["update-index", "-z", "--index-info"],
+        )
+        .await?
+        .checked()?;
+        let staged = stage_git(repo, indexed(), &["ls-files", "--stage", "-z"])
+            .await?
+            .checked()?;
+        let mut found = BTreeSet::new();
+        for record in staged.split(|byte| *byte == 0).filter(|r| !r.is_empty()) {
+            let tab = record
+                .iter()
+                .position(|byte| *byte == b'\t')
+                .context("malformed staged record")?;
+            let fields: Vec<&[u8]> = record[..tab].split(|byte| *byte == b' ').collect();
+            ensure!(
+                fields.len() == 3 && fields[2] == b"0",
+                "malformed staged record"
+            );
+            found.insert((fields[0], fields[1], &record[tab + 1..]));
+        }
+        ensure!(
+            found == expected,
+            "the private index does not hold exactly the verified files"
+        );
+        text(
+            stage_git(repo, indexed(), &["write-tree"])
+                .await?
+                .checked()?,
         )
     }
 }
 
-async fn scan(repo: &Repo) -> Result<(workspace::WorkspaceInfo, String)> {
+fn changed_since_recorded<'a>(
+    after: &'a [Predecessor],
+    heads: &BTreeMap<String, String>,
+) -> Option<&'a str> {
+    after
+        .iter()
+        .find(|predecessor| heads.get(&predecessor.task_id) != predecessor.verified_head.as_ref())
+        .map(|predecessor| predecessor.stage.as_str())
+}
+
+async fn list(repo: &Repo) -> Result<WorkspaceListing> {
     let repo = repo.clone();
-    tokio::task::spawn_blocking(move || {
-        Ok::<_, anyhow::Error>((
-            workspace::inspect(&repo)?,
-            workspace::fingerprint(&repo)?.digest,
-        ))
-    })
-    .await?
+    tokio::task::spawn_blocking(move || workspace::listing(&repo)).await?
 }
 
-async fn is_ancestor(repo: &Repo, older: &str, newer: &str) -> Result<bool> {
-    match git_read(repo, &["merge-base", "--is-ancestor", older, newer], 4096)
-        .await?
-        .status
-    {
-        0 => Ok(true),
-        1 => Ok(false),
-        status => bail!("git could not compare {older} with {newer} (status {status})"),
-    }
-}
-
-async fn merge_heads(repo: &Repo, ours: &str, theirs: &str) -> Result<Result<String, String>> {
-    if is_ancestor(repo, theirs, ours).await? {
-        return Ok(Ok(ours.into()));
-    }
-    if is_ancestor(repo, ours, theirs).await? {
-        return Ok(Ok(theirs.into()));
-    }
-    let merged = git_read(
+async fn merge_heads(
+    repo: &Repo,
+    ours: &str,
+    theirs: &str,
+    date: &str,
+) -> Result<Result<String, String>> {
+    let found = git_read(repo, &["merge-base", "--all", ours, theirs], 64 * 1024).await?;
+    let bases = match found.status {
+        0 => String::from_utf8(found.stdout)?,
+        1 => String::new(),
+        status => bail!("git could not find a base for {ours} and {theirs} (status {status})"),
+    };
+    let bases: Vec<&str> = bases.split_whitespace().collect();
+    let [base] = bases.as_slice() else {
+        return Ok(Err(
+            "share no single base that Goblins chose for them".into()
+        ));
+    };
+    let merged = stage_git(
         repo,
+        StageGit::plain(),
         &[
             "merge-tree",
             "--write-tree",
+            "-z",
             "--name-only",
             "--no-messages",
+            "--merge-base",
+            base,
             ours,
             theirs,
         ],
-        256 * 1024,
     )
     .await?;
-    let output = String::from_utf8(merged.stdout)?;
-    let mut lines = output.lines();
-    let tree = lines.next().unwrap_or_default().trim().to_owned();
+    let mut fields = merged.stdout.split(|byte| *byte == 0);
+    let tree = std::str::from_utf8(fields.next().unwrap_or_default())?
+        .trim()
+        .to_owned();
     match merged.status {
         0 => {
             let message = "Merge the verified heads of the stages this stage depends on";
             Ok(Ok(text(
                 stage_git(
                     repo,
-                    None,
+                    StageGit {
+                        date: Some(date),
+                        ..StageGit::plain()
+                    },
                     &[
                         "commit-tree",
                         "--no-gpg-sign",
@@ -268,16 +462,19 @@ async fn merge_heads(repo: &Repo, ours: &str, theirs: &str) -> Result<Result<Str
             )?))
         }
         1 => {
-            let files: BTreeSet<&str> = lines.filter(|line| !line.is_empty()).collect();
-            let mut named: Vec<&str> = files.iter().take(MAX_NAMED_CONFLICTS).copied().collect();
-            let more = files.len().saturating_sub(MAX_NAMED_CONFLICTS);
-            if more > 0 {
-                named.push("and others");
+            let files: BTreeSet<&[u8]> = fields.filter(|name| !name.is_empty()).collect();
+            let mut named: Vec<String> = files
+                .iter()
+                .take(MAX_NAMED_CONFLICTS)
+                .map(|name| shown(&String::from_utf8_lossy(name), MAX_NAMED_PATH_BYTES))
+                .collect();
+            if files.len() > MAX_NAMED_CONFLICTS {
+                named.push("and others".into());
             }
             Ok(Err(if named.is_empty() {
-                "files git could not name".into()
+                "conflict in files git could not name".into()
             } else {
-                named.join(", ")
+                format!("conflict in {}", named.join(", "))
             }))
         }
         status => bail!(
