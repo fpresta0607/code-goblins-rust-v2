@@ -53,6 +53,7 @@ mod task_messages;
 pub mod tasks;
 pub mod terminal;
 pub mod uninstall;
+pub mod updates;
 pub mod v1_import;
 pub mod workflow;
 pub mod workspace;
