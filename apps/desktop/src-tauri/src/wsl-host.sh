@@ -188,6 +188,36 @@ stop() {
   if [ -e "/proc/$pid" ]; then echo "stopped=timeout"; else echo "stopped=yes"; fi
 }
 
+read_counts() {
+  python3 -c 'import json, sys
+value = json.load(sys.stdin)
+print(*(int(value[name]) for name in ("turns", "queued_messages", "active_jobs", "queued_jobs")))' 2>/dev/null
+}
+
+work() {
+  locate
+  if [ "$engine" = stopped ]; then
+    echo "work=not-running"
+    return
+  fi
+  if [ "$engine" != found ]; then
+    echo "work=unconfirmed"
+    return
+  fi
+  answer=$(timeout 40 "$binary" --state-dir "$state" work 2>/dev/null </dev/null)
+  code=$?
+  if [ "$code" -eq 0 ] && counts=$(printf '%s' "$answer" | read_counts); then
+    set -- $counts
+    echo "work=running"
+    echo "turns=$1"
+    echo "queued_messages=$2"
+    echo "active_jobs=$3"
+    echo "queued_jobs=$4"
+    return
+  fi
+  echo "work=unconfirmed"
+}
+
 quiet_stop() {
   locate
   if [ "$engine" = stopped ]; then
@@ -204,14 +234,13 @@ quiet_stop() {
     echo "quiet=stopped"
     return
   fi
-  if [ "$code" -eq 75 ] && counts=$(printf '%s' "$answer" | python3 -c 'import json, sys
-value = json.load(sys.stdin)
-print(int(value["turns"]), int(value["active_jobs"]), int(value["queued_jobs"]))' 2>/dev/null); then
+  if [ "$code" -eq 75 ] && counts=$(printf '%s' "$answer" | read_counts); then
     set -- $counts
     echo "quiet=busy"
     echo "turns=$1"
-    echo "active_jobs=$2"
-    echo "queued_jobs=$3"
+    echo "queued_messages=$2"
+    echo "active_jobs=$3"
+    echo "queued_jobs=$4"
     return
   fi
   echo "quiet=unconfirmed"
@@ -234,6 +263,7 @@ main() {
     start) start ;;
     stop) stop ;;
     quiet-stop) quiet_stop ;;
+    work) work ;;
     *) fail "unknown action" ;;
   esac
 }

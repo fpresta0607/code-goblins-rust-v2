@@ -1131,6 +1131,7 @@ dependencies = [
 name = "goblins-desktop"
 version = "2.0.0-2"
 dependencies = [
+ "gtk",
  "libc",
  "reqwest 0.12.28",
  "serde",

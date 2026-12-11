@@ -2,6 +2,7 @@
 //! in goblinsd. A window close is not an engine shutdown.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod connection;
+mod dialog;
 mod edit_menu;
 #[cfg(unix)]
 #[path = "engine_unix.rs"]
@@ -46,6 +47,7 @@ use webkit2gtk::{SettingsExt, WebViewExt};
 
 use crate::{
     connection::Navigation,
+    dialog::{Action, Plan},
     status::{Problem, Quiet},
 };
 
@@ -89,20 +91,48 @@ fn drive(app: &AppHandle, action: Lifecycle) {
         let engine = app.state::<Shell>().engine.clone();
         match action {
             Lifecycle::Connect { is_pressed } => connect(&app, &engine, is_pressed, CONNECTED),
-            Lifecycle::RestartController => match engine.stop_when_quiet() {
-                Quiet::Stopped | Quiet::NotRunning => connect(&app, &engine, false, RESTARTED),
-                refused => report(&app, None, &refused.refusal("Not restarted")),
-            },
-            Lifecycle::StopEngine => match engine.stop_when_quiet() {
-                Quiet::Stopped | Quiet::NotRunning => {
-                    let stopped = Problem::engine_stopped();
-                    let line = stopped.reason.clone();
-                    report(&app, Some(stopped), &line);
+            Lifecycle::RestartController => {
+                if is_confirmed(&app, &engine, Action::RestartController) {
+                    match engine.stop_when_quiet() {
+                        Quiet::Stopped | Quiet::NotRunning => {
+                            connect(&app, &engine, false, RESTARTED);
+                        }
+                        refused => report(&app, None, &refused.refusal("Not restarted")),
+                    }
                 }
-                refused => report(&app, None, &refused.refusal("Not stopped")),
-            },
+            }
+            Lifecycle::StopEngine => {
+                if is_confirmed(&app, &engine, Action::StopEngine) {
+                    match engine.stop_when_quiet() {
+                        Quiet::Stopped | Quiet::NotRunning => {
+                            let stopped = Problem::engine_stopped();
+                            let line = stopped.reason.clone();
+                            report(&app, Some(stopped), &line);
+                        }
+                        refused => report(&app, None, &refused.refusal("Not stopped")),
+                    }
+                }
+            }
         }
     });
+}
+
+fn is_confirmed(app: &AppHandle, engine: &engine::Engine, action: Action) -> bool {
+    match dialog::plan(action, engine.work()) {
+        Plan::Proceed => true,
+        Plan::Confirm(prompt) => {
+            let is_confirmed = dialog::ask(app, &prompt);
+            if !is_confirmed {
+                report(app, None, &action.cancelled());
+            }
+            is_confirmed
+        }
+        Plan::Refuse { prompt, line } => {
+            dialog::ask(app, &prompt);
+            report(app, None, &line);
+            false
+        }
+    }
 }
 
 fn report(app: &AppHandle, stopped: Option<Problem>, line: &str) {

@@ -11,7 +11,7 @@ use crate::{
     setup::{
         self, Ended, Event, Linux, Machine, Phase, Port, Progress, Setup, Shown, Subsystem, Wait,
     },
-    status::{Problem, Quiet, Step},
+    status::{Checked, Problem, Quiet, Step},
     wsl::{self, Answers, EngineState, Layout, Outcome, Plan, Wsl},
 };
 use std::{
@@ -702,6 +702,19 @@ impl Engine {
         wsl::proved_home(home.clone(), &answers, |code| {
             proof_from_port(&home, &nonce, &native_windows::sha256(code.as_bytes())?)
         })
+    }
+
+    pub fn work(&self) -> Checked {
+        let Some(target) = self
+            .reached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Checked::NotRunning;
+        };
+        self.host(&target, "work", &[], QUIET_STOP)
+            .map_or(Checked::Unconfirmed, |answers| wsl::work(&answers))
     }
 
     pub fn stop_when_quiet(&self) -> Quiet {

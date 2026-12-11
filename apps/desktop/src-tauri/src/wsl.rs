@@ -4,7 +4,7 @@
 use crate::{
     connection,
     setup::{self, Ended, Names, Subsystem, Wait},
-    status::{Problem, Quiet, Step},
+    status::{Checked, Problem, Quiet, Step, Work},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -754,20 +754,30 @@ pub fn is_engine(answers: &Answers, from_port: Option<&str>) -> bool {
             == 0
 }
 
-pub fn quiet(answers: &Answers) -> Quiet {
+fn counted_work(answers: &Answers) -> Option<Work> {
     let count = |name: &str| answers.get(name)?.parse::<u64>().ok();
+    Some(Work {
+        turns: count("turns")?,
+        queued_messages: count("queued_messages")?,
+        active_jobs: count("active_jobs")?,
+        queued_jobs: count("queued_jobs")?,
+    })
+}
+
+pub fn quiet(answers: &Answers) -> Quiet {
     match answers.get("quiet").map(String::as_str) {
         Some("stopped") => Quiet::Stopped,
         Some("not-running") => Quiet::NotRunning,
-        Some("busy") => (|| {
-            Some(Quiet::Busy {
-                turns: count("turns")?,
-                active_jobs: count("active_jobs")?,
-                queued_jobs: count("queued_jobs")?,
-            })
-        })()
-        .unwrap_or(Quiet::Unconfirmed),
+        Some("busy") => counted_work(answers).map_or(Quiet::Unconfirmed, Quiet::Busy),
         _ => Quiet::Unconfirmed,
+    }
+}
+
+pub fn work(answers: &Answers) -> Checked {
+    match answers.get("work").map(String::as_str) {
+        Some("not-running") => Checked::NotRunning,
+        Some("running") => counted_work(answers).map_or(Checked::Unconfirmed, Checked::Running),
+        _ => Checked::Unconfirmed,
     }
 }
 
@@ -1896,12 +1906,13 @@ mod tests {
             ("quiet=stopped\n", Quiet::Stopped),
             ("quiet=not-running\n", Quiet::NotRunning),
             (
-                "quiet=busy\nturns=2\nactive_jobs=1\nqueued_jobs=0\n",
-                Quiet::Busy {
+                "quiet=busy\nturns=2\nqueued_messages=3\nactive_jobs=1\nqueued_jobs=0\n",
+                Quiet::Busy(Work {
                     turns: 2,
+                    queued_messages: 3,
                     active_jobs: 1,
                     queued_jobs: 0,
-                },
+                }),
             ),
             ("quiet=busy\nturns=2\n", Quiet::Unconfirmed),
             ("quiet=unconfirmed\n", Quiet::Unconfirmed),
@@ -1912,6 +1923,31 @@ mod tests {
             assert_eq!(read(stdout), expected, "{stdout}");
         }
         assert!(HOST_SCRIPT.contains("    quiet-stop) quiet_stop ;;\n"));
+    }
+
+    #[test]
+    fn the_work_is_read_only_from_the_host_scripts_own_answers() {
+        let read = |stdout: &str| work(&answers(format!("{MARKER}\n{stdout}").as_bytes()).unwrap());
+        let cases = [
+            ("work=not-running\n", Checked::NotRunning),
+            (
+                "work=running\nturns=0\nqueued_messages=1\nactive_jobs=0\nqueued_jobs=2\n",
+                Checked::Running(Work {
+                    turns: 0,
+                    queued_messages: 1,
+                    active_jobs: 0,
+                    queued_jobs: 2,
+                }),
+            ),
+            ("work=running\nturns=0\n", Checked::Unconfirmed),
+            ("work=unconfirmed\n", Checked::Unconfirmed),
+            ("quiet=stopped\n", Checked::Unconfirmed),
+        ];
+
+        for (stdout, expected) in cases {
+            assert_eq!(read(stdout), expected, "{stdout}");
+        }
+        assert!(HOST_SCRIPT.contains("    work) work ;;\n"));
     }
 
     #[test]

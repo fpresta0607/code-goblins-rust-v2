@@ -1,21 +1,26 @@
 //! Linux and macOS: the engine is a bundled native binary on this machine.
 use crate::{
     connection, record,
-    status::{Problem, Quiet, Step},
+    status::{Checked, Problem, Quiet, Step},
 };
 use std::{
     env,
     fs::{self, OpenOptions},
+    io::Read,
     os::unix::{
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 use tauri::Url;
+
+const QUIET_STOP: Duration = Duration::from_secs(50);
+const MAX_ANSWER_BYTES: u64 = 64 * 1024;
 
 pub const QUIT_LABEL: &str = "Quit desktop (leave engine running)";
 
@@ -132,23 +137,67 @@ impl Engine {
     /// The controller is this user's own process here and outlives the shell.
     pub fn shell_exited(&self) {}
 
+    pub fn work(&self) -> Checked {
+        self.work_within(QUIET_STOP)
+    }
+
+    fn work_within(&self, limit: Duration) -> Checked {
+        if !self.is_recorded() {
+            return Checked::NotRunning;
+        }
+        self.ask_client("work", limit)
+            .map_or(Checked::Unconfirmed, |(code, answer)| {
+                Checked::from_command(code, &answer)
+            })
+    }
+
     pub fn stop_when_quiet(&self) -> Quiet {
-        if fs::symlink_metadata(self.state.join("connection.json")).is_err() {
+        self.stop_within(QUIET_STOP)
+    }
+
+    fn stop_within(&self, limit: Duration) -> Quiet {
+        if !self.is_recorded() {
             return Quiet::NotRunning;
         }
-        let Ok(binary) = executable(&self.resources.join("runtime/goblinsd")) else {
-            return Quiet::Unconfirmed;
-        };
-        Command::new(binary)
+        self.ask_client("stop", limit)
+            .map_or(Quiet::Unconfirmed, |(code, answer)| {
+                Quiet::from_command(code, &answer)
+            })
+    }
+
+    fn is_recorded(&self) -> bool {
+        fs::symlink_metadata(self.state.join("connection.json")).is_ok()
+    }
+
+    fn ask_client(&self, command: &str, limit: Duration) -> Option<(Option<i32>, Vec<u8>)> {
+        let binary = executable(&self.resources.join("runtime/goblinsd")).ok()?;
+        let mut child = Command::new(binary)
             .arg("--state-dir")
             .arg(&self.state)
-            .args(["stop", "--when-quiet"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map_or(Quiet::Unconfirmed, |output| {
-                Quiet::from_command(output.status.code(), &output.stdout)
+            .arg(command)
+            .args(if command == "stop" {
+                &["--when-quiet"][..]
+            } else {
+                &[]
             })
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let mut answer = Vec::new();
+            let _ = stdout.take(MAX_ANSWER_BYTES).read_to_end(&mut answer);
+            let _ = sender.send(answer);
+        });
+        if let Ok(answer) = receiver.recv_timeout(limit) {
+            return child.wait().ok().map(|status| (status.code(), answer));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        None
     }
 }
 
@@ -212,7 +261,8 @@ mod tests {
 
     #[test]
     fn stop_engine_reports_what_the_engines_own_client_answered() {
-        use crate::status::Quiet;
+        use super::Duration;
+        use crate::status::{Checked, Quiet, Work};
         use std::{fs, process::Command};
         let root = tempfile::tempdir().unwrap();
         let engine_with = |name: &str, client: Option<&str>| {
@@ -241,13 +291,14 @@ mod tests {
             (
                 "busy",
                 Some(
-                    "#!/bin/sh\nprintf '{\"turns\":1,\"active_jobs\":0,\"queued_jobs\":2}'\nexit 75\n",
+                    "#!/bin/sh\nprintf '{\"turns\":1,\"queued_messages\":0,\"active_jobs\":0,\"queued_jobs\":2}'\nexit 75\n",
                 ),
-                Quiet::Busy {
+                Quiet::Busy(Work {
                     turns: 1,
+                    queued_messages: 0,
                     active_jobs: 0,
                     queued_jobs: 2,
-                },
+                }),
             ),
             ("failed", Some("#!/bin/sh\nexit 1\n"), Quiet::Unconfirmed),
             ("no-client", None, Quiet::Unconfirmed),
@@ -260,8 +311,38 @@ mod tests {
                 "{name}"
             );
         }
+        let hung = engine_with("hung", Some("#!/bin/sh\nexec sleep 60\n"));
+        let started = std::time::Instant::now();
+        assert_eq!(
+            hung.stop_within(Duration::from_millis(500)),
+            Quiet::Unconfirmed
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "a client that never answers is left behind"
+        );
         let idle = engine_with("idle", None);
         fs::remove_file(idle.state.join("connection.json")).unwrap();
         assert_eq!(idle.stop_when_quiet(), Quiet::NotRunning);
+        assert_eq!(idle.work(), Checked::NotRunning);
+        let counting = engine_with(
+            "counting",
+            Some(
+                "#!/bin/sh\nprintf '{\"turns\":0,\"queued_messages\":1,\"active_jobs\":0,\"queued_jobs\":0}'\n",
+            ),
+        );
+        assert_eq!(
+            counting.work(),
+            Checked::Running(Work {
+                turns: 0,
+                queued_messages: 1,
+                active_jobs: 0,
+                queued_jobs: 0,
+            })
+        );
+        assert_eq!(
+            hung.work_within(Duration::from_millis(500)),
+            Checked::Unconfirmed
+        );
     }
 }
