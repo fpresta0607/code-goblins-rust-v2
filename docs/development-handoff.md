@@ -12,7 +12,7 @@ No gate box is ticked: the contract wants evidence on a commit reachable from `m
 
 The owner returned to the desktop session at 16:27 UTC on December 11 and asked the cloud session to take the checklist from the bottom.
 The line between the two sessions is written in issue 98: the desktop session holds A to E plus G01, the tester-sandbox and spent-budget parts of G04 and G06's screens; the cloud session holds the rest of F to H, including all of H07 with the signed desktop updater and rollback, and G06's engine remainder once pull request 86 merges.
-At 19:59 UTC the owner asked both sessions to stop and push; the cloud session stopped there.
+At 19:59 UTC the owner asked both sessions to stop and push, and at 20:03 UTC asked the cloud session to carry on while it had usage and to leave this handoff.
 
 Merged into `feat/v2-integration`, each checked together with the integration tip before it merged:
 
@@ -26,12 +26,15 @@ Merged into `feat/v2-integration`, each checked together with the integration ti
 - Pull request 96, `docs/h11-readme-current` (H11 in part). Still open: the final screenshots.
 - Pull request 97, `feat/e11-keys-and-diagnostics` (E11 in part): key rows show no characters of a key; a Diagnostics section in Settings, This computer.
 
-Open, not merged, each green or nearly green at the stop:
+Merged after the owner's word to carry on, each checked together with the integration tip, which by then held pull request 86:
 
-- Pull request 99, `feat/h05-deb-herdr-core` (H05): the Linux job packages the pinned Herdr Core, checks the package (Tauri writes its paths without a leading `./`) and requires a first launch on the packaged Herdr Core; its `desktop (ubuntu-24.04, deb)` job passed on b2e9506f, the first run of that smoke. Its `linux` job has failed twice at `apps/web/tests/settings.browser.mjs:338` ("Your phone connects here: it fills its panel"), as did 96's: the panel's height is read right after a viewport change; the fix belongs to the desktop session's part. Still open for H05: a signed release run and clean installs.
-- Pull request 100, `feat/h07-agent-programs` (H07, engine): each agent's program as its own update row in the state `elsewhere`, and the setting that applies adapter updates by themselves when idle on the six-hourly check, re-asked before each agent. At the stop it had a merge conflict with the integration tip in this file's H05 to H07 lines (keep H05 and H06 from 99, H07 from 100) and the `linux` job still red on 4670203b, not yet read.
-- Pull request 101, `feat/h08-restore-clone-archive` (H08): archive months checked as the engine's own plain files at every open, a backup with a newer or foreign archive month refused whole, a clone forgets the phone address, and a test that the tick archives a settled quest. All checks passed on 7973daf9. Still open: chats with no quest and the CEO chat's old turns are not archived, no installer runs `goblinsd uninstall`, no screen offers backup, and no clean-machine run.
-- Pull request 95, `docs/cloud-pickup-dec-11`: this section; merge it after the three above.
+- Pull request 101, `feat/h08-restore-clone-archive` (H08): archive months checked as the engine's own plain files at every open, a backup with a newer or foreign archive month refused whole, a clone forgets the phone address, and a test that the tick archives a settled quest. Still open: chats with no quest and the CEO chat's old turns are not archived, no installer runs `goblinsd uninstall`, no screen offers backup, and no clean-machine run.
+- Pull request 99, `feat/h05-deb-herdr-core` (H05): the Linux job packages the pinned Herdr Core, checks the package (Tauri writes its paths without a leading `./`) and requires a first launch on the packaged Herdr Core; every job passed on b2e9506f, the first run of that smoke. Still open for H05: a signed release run and clean installs.
+
+Open:
+
+- Pull request 100, `feat/h07-agent-programs` (H07, engine): each agent's program as its own update row in the state `elsewhere`, and the setting that applies adapter updates by themselves when idle on the six-hourly check, re-asked before each agent. Its `linux` jobs failed because the test fixture made the agent's folder with the default mode and the install refuses a folder that is not 0700; 5b3daafc creates it private and merges the integration tip.
+- Pull request 95, `docs/cloud-pickup-dec-11`: this section; merge it last.
 
 Not started: H07's signed desktop updater and rollback. It needs the owner's updater key pair (the private key and its password as repository secrets, the public key in the config) before any signed run; a local start in the cloud container was abandoned at a dependency edit and not pushed.
 Pull requests from both sessions add rows to `OWNER_ROUTES` in `phone.rs`; whichever merges later takes a one-line merge there.
@@ -45,7 +48,7 @@ Every gate box stays unticked until its evidence sits on a commit reachable from
 
 Cloud lane (rest of F to H):
 
-1. Pull requests 99, 100, 101 and 95, in that order: get each green against the integration tip and merge it into `feat/v2-integration`. The `settings.browser.mjs:338` failure is shared with the desktop lane; whoever fixes it first, the fix is to wait for the panel's height to settle after `setViewportSize`.
+1. Pull requests 100 and 95, in that order: get each green against the integration tip and merge it into `feat/v2-integration`. The `settings.browser.mjs` failure at "Your phone connects here: it fills its panel" comes and goes (it failed on 96 and 8ba8d3fc, passed on b2e9506f); whoever fixes it first, the fix is to wait for the panel's height to settle after `setViewportSize`.
 2. H07, the signed desktop updater and rollback (design in "Design for the app update and its rollback"). Blocked on the owner: an updater key pair, with the private key and its password stored as repository secrets and the public key written into the Tauri config. With the key in place: the Tauri updater plugin, a signed `latest.json` from the release job, a rollback that keeps the previous build and returns to it when the first launch fails its checks, and a test of both paths.
 3. H08 leftovers: archive chats with no quest and the CEO chat's old turns; have each installer run `goblinsd uninstall`; a backup and restore entry in Settings; a clean-machine run.
 4. H06 leftovers: one press to install or update Herdr Core and Chrome from the "This computer" card; clean-machine runs on Ubuntu and on Windows with WSL2.
