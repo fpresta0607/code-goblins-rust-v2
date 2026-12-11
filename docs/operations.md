@@ -175,6 +175,39 @@ goblins chat cancel app-chat turn-002 --operation-id cancel-turn-002
 
 Retain an operation ID when retrying a control request whose response was lost. Cancellation can leave partial edits. A successful provider invocation does not by itself establish verification or delivery.
 
+### When an ACP agent asks first
+
+Each ACP conversation has one permission mode, named as in T3 Code, and the owner alone chooses it.
+Supervised, the default, asks before a command and before a file change.
+Auto-accept edits asks before a command, and before a file change unless every file it names lies inside the conversation's folder, outside its `.git`, after links are followed and with no `..`.
+Full access never asks.
+A read, a search or a thought never asks, and a Plan or review conversation declines everything else with the agent's own reject option, because it may only read.
+
+```sh
+curl -X POST -H "X-Goblins-Token: $TOKEN" -H "Origin: http://127.0.0.1:PORT" \
+  -d '{"mode": "auto_accept_edits"}' http://127.0.0.1:PORT/v2/chats/app-chat/permission-mode
+```
+
+The mode is `supervised`, `auto_accept_edits` or `full_access`, and choosing one also clears what was allowed for the rest of the chat.
+A running turn takes the new mode at its next request.
+`full_access` is refused while Away is on and from a paired phone, and no agent bridge tool sets a mode, so an agent never chooses or widens its own.
+
+A request that asks waits in `GET /v2/acp/permissions` as long as its turn runs, across an engine restart, and is never answered by a clock.
+It carries the exact command, with every character that is invisible on screen written as an escape, the folder it runs in, the files it changes and a bounded part of each change.
+A command or folder too long or too odd to show whole is marked `is_whole: false` and can only be declined.
+Answer it with the index of one option it offers:
+
+```sh
+curl -X POST -H "X-Goblins-Token: $TOKEN" -H "Origin: http://127.0.0.1:PORT" \
+  -d '{"option_index": 1, "scope": "chat"}' \
+  http://127.0.0.1:PORT/v2/chats/app-chat/turns/turn-001/permissions/REQUEST_ID
+```
+
+`scope` is `once` by default.
+`chat` allows the same kind of request for the rest of the conversation, and only for an allowed command, edit, delete, move or fetch that was shown whole.
+The agent is always given its own single-use option, never one that saves its own consent, and it then runs the command itself; a decline reaches it as its reject option.
+A request from a conversation working outside the sandbox is a card like any other.
+
 ### Take over the same native conversation
 
 After a structured invocation has ended and released its resource reservation:
@@ -386,6 +419,12 @@ goblins session events local-shell
 
 Home's terminal tile attaches through Herdr's framed byte protocol. Closing a tile detaches the viewer. It does not kill the session. Terminal text is never substituted for a structured assistant transcript.
 
+A command the owner types after `!` in a conversation's composer goes to `POST /v2/chats/{id}/commands` with a body `{"id": "<operation id>", "command": "<text>"}`.
+The engine records it first, then starts `bash -lc` with it in the conversation's folder under the conversation's sandbox: the folder writable for a Standard conversation, read-only for Plan or review, the conversation's network setting, and a home of its own under `commands/<chat instance>/home` in the state folder.
+A conversation working outside the sandbox runs it outside too, under the owner's live grant.
+The command never reaches the agent.
+Sending the same ID again finds the same session, and the same ID with another command is refused.
+
 `workflow submit --id checks --file examples/workflow.json` stores a dependency graph of sessions and explicit approvals.
 The controller no longer advances workflow graphs, so a stored graph does not start or continue its nodes, and every workflow reply carries `"scheduler": "stopped"`.
 Use `task` or a portfolio plan to run work; they are the single orchestration path.
@@ -395,13 +434,14 @@ Use `task` or a portfolio plan to run work; they are the single orchestration pa
 
 Job resource requests default to admission reservations. To require OS limits, set `resources.enforcement` to `required`; the job must enter a supported systemd user scope. The controller checks delegated controllers and rejects unsupported required enforcement. A pending resource wait consumes no provider invocation. An uncertain job keeps its reservation until its lifetime is reconciled.
 
-Every chat and task agent runs in the Bubblewrap profile unless the owner granted its chat full access.
+Every chat and task agent runs in the Bubblewrap profile unless the owner let its chat work outside the sandbox.
 The `sandbox` option has a `mode` and a `network`.
-The mode is `project_readonly` for Plan, `project_write` for Standard, which is the default, or `full_access` for Full.
-`full_access` runs the agent with the owner's account and needs the owner's grant, made with `POST /v2/chats/{id}/full-access` and a body `{"cwd": "<folder>"}` before the chat is created.
+The mode is `project_readonly` for Plan, `project_write` for Standard, which is the default, or `outside_sandbox`.
+Whether the agent asks before it acts is the separate permission mode, so Full access means only that it never asks.
+`outside_sandbox` runs the agent with the owner's account and needs the owner's grant, made with `POST /v2/chats/{id}/outside-sandbox` and a body `{"cwd": "<folder>"}` before the chat is created.
 A grant covers exactly one chat and the folder it names: the chat created next under that ID takes it for its own instance, so a chat created again under the same ID, or one in another folder, does not inherit it.
 A grant ends eight hours after it was made; after that every turn and takeover of the chat is refused until the owner grants it again, and a grant is deleted with its chat.
-That route takes only the instance token and has no agent bridge tool, so a task stage or a CEO plan cannot obtain full access.
+That route takes only the instance token, is refused while Away is on and to a paired phone, and has no agent bridge tool, so a task stage or a CEO plan cannot leave the sandbox.
 `project_write` and `project_readonly` require Bubblewrap and supported Linux user namespaces.
 A request cannot name mounts.
 The engine mounts only what its own records give for the agent: the project or worktree in the chosen mode, an installed agent's writable home under `agents/<id>/home/default` in the state folder, and read-only the agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder.
@@ -419,7 +459,7 @@ At start the engine runs the profile once on `/bin/true`.
 If Bubblewrap is missing, cannot create its namespaces, lives where your account could replace it, or a session bus listens on an abstract or network socket that a sandboxed agent could reach, `GET /v2/agents` shows every agent as not ready with that one reason and one step under `sandbox`, routing refuses them, and no probe, sign-in or install starts.
 The engine looks for such a bus in its own `DBUS_SESSION_BUS_ADDRESS` and among the abstract sockets in `/proc/net/unix` whose name contains `dbus`; a bus under another name is not found.
 The Bubblewrap it found at start is used for every launch only because it and every folder above it belong to root and nobody else can write them.
-On macOS the same field says the sandbox is unavailable because the sandbox for macOS is not built yet, with the step to grant a chat full access or run Goblins on Linux or in WSL: every agent shows as not ready, routing refuses them, no probe, sign-in, install, gate, takeover or sandboxed chat starts, and only a chat under your recorded full-access grant runs, with your account's access.
+On macOS the same field says the sandbox is unavailable because the sandbox for macOS is not built yet, with the step to let a chat work outside the sandbox or run Goblins on Linux or in WSL: every agent shows as not ready, routing refuses them, no probe, sign-in, install, gate, takeover or sandboxed chat starts, and only a chat under your recorded grant to work outside the sandbox runs, with your account's access.
 
 Probes, agent sign-ins and terminal logins run in the same profile, with the agent's own home as `HOME` and working folder and its version folder read-only.
 An npm install runs in the profile too, with only its staging folder writable and a throwaway `HOME`, so npm sees neither your `~/.npmrc` nor your npm cache.

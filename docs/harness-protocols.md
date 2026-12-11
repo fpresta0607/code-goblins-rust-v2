@@ -65,7 +65,7 @@ An agent started over ACP, and its sign-in terminal, receive the saved values on
 A stream scrubber replaces every known secret value in an agent's output, and its base64, URL and percent encoded forms, with `[redacted]`.
 `allowlist` clears the actual provider child's environment and copies only named variables, then applies declared nonsecret values and explicit secret references. Private secret files must belong to the current account and deny group/other access. Secret environment references are resolved in the execution environment before clearing. Neither mode changes the user's login files.
 
-Every turn runs in the Bubblewrap profile: `project_readonly` for Plan, `project_write` for Standard, which is the default, and no sandbox only for `full_access`, which needs the owner's grant for that chat.
+Every turn runs in the Bubblewrap profile: `project_readonly` for Plan, `project_write` for Standard, which is the default, and no sandbox only for `outside_sandbox`, which needs the owner's grant for that chat.
 The profiles require Linux and Bubblewrap. They create user, PID, IPC, UTS, and mount boundaries; use a private `/proc`, `/dev`, `/tmp`, and `/run`; and mount only system runtime files, the project, individual executables and generated configs, and what the engine's own records give for the agent.
 No request can name a mount: the installed agent's version folder, the chat's bridge folder and, for a managed worktree, the Git common folder are mounted read-only, and the agent's own home under `agents/<id>/home/default` writable, because the engine recorded them.
 Inside, `HOME` is that home and the owner's `XDG_*` folders and session bus address are unset.
@@ -75,7 +75,7 @@ Pi gets only its dedicated session storage directory.
 The owner's tool stores, listed in `catalog/tool-stores.json` and changed on the owner's routes, are mounted read-only at their own paths, with their `bin` folders first on `PATH` and their home variables pointing at them; `docs/operations.md` lists them.
 A verification gate is launched as Bubblewrap itself, with `--clearenv`, the base variables, the worktree writable, its `.git` and Git common folder read-only, the tool stores and a home under `gates/<project>/home`.
 
-The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. On macOS the sandbox is unavailable until its own back end exists, so only a chat under the owner's full-access grant runs there.
+The default sandbox network setting is `shared`, so providers and the scoped local MCP bridge can connect. `disabled` adds a network namespace and cannot use the local MCP bridge without another explicit network proxy. Do not describe a shared-network profile as network isolation. User-namespace restrictions or failed Bubblewrap setup fail the invocation before the provider starts; there is no uncontained fallback. On macOS the sandbox is unavailable until its own back end exists, so only a chat working outside the sandbox under the owner's grant runs there.
 
 A subscription login made outside the sandbox is not visible inside it, and no request can mount a login folder or a runtime folder into it.
 
