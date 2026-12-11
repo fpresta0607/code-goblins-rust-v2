@@ -195,7 +195,7 @@ async function assertSettingsContent(page, label) {
     if (button) await assertNamed(shown, "button", [button], label);
     else assert.equal(await shown.locator('[data-feature="empty-state"] button').count(), 0, `${label}: ${name} offers no button`);
   }
-  await assertShown(state("Settings: diagnostics"), ["0.1.0, linux x86_64", "herdr-core 0.1.23", "9.6 GB free of 16 GB", "not set up", "routes to claude-code", "no enabled harness offers structured chat"], label);
+  await assertShown(state("Settings: diagnostics"), ["0.1.0, linux x86_64", "needs herdr-core 0.1.23", "9.6 GB free of 16 GB", "not set up", "routes to claude-code", "no agent fits"], label);
   await assertNamed(state("Settings: diagnostics"), "img", ["passed", "not run", "failed"], label);
   assert.equal(await state("Settings: loading").getByRole("status").count(), 1, `${label}: one loading line for the section`);
   assert.equal(await state("Settings: one failed section").getByRole("alert").count(), 1, `${label}: the failed section says so once`);

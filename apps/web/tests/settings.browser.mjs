@@ -211,9 +211,10 @@ try {
   const diagnostics = section(settings, "Diagnostics");
   const checks = diagnostics.getByRole("list", { name: "Checks", exact: true }).getByRole("listitem");
   await expect(checks, "one row for each check the doctor reports and one for each project").toHaveCount(7);
-  for (const line of ["0.1.0, linux x86_64", "herdr-core 0.1.23", "9.6 GB free of 16 GB", "120 GB free", "systemd-run is not on this computer", "not set up", "routes to claude-code"]) {
+  for (const line of ["0.1.0, linux x86_64", "needs herdr-core 0.1.23", "9.6 GB free of 16 GB", "120 GB free", "systemd-run is not on this computer", "not set up", "routes to claude-code"]) {
     await expect(diagnostics.getByText(line, { exact: true })).toBeVisible();
   }
+  await expect(checks.filter({ hasText: "routes to claude-code" }).getByText("Atlas", { exact: true }), "a project row carries the project's name, not its id").toBeVisible();
   await expect(checks.filter({ hasText: "Engine" }).getByRole("img", { name: "passed", exact: true })).toBeVisible();
   await expect(checks.filter({ hasText: "Dictation" }).getByRole("img", { name: "not run", exact: true }), "a check the engine did not run is never shown as passed").toBeVisible();
   const rechecked = page.waitForRequest((request) => new URL(request.url()).pathname === "/v2/doctor");

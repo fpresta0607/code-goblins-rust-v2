@@ -1,4 +1,4 @@
-import type { DoctorReport } from "../../settings-api";
+import type { DoctorReport, ProjectRef } from "../../settings-api";
 import { AccountLine } from "../cards/account-line";
 import { CHECK_BLOCK_CLASSES, RESULT_WORDS } from "../check-result";
 import { diagnosticChecks } from "../diagnostics-rules";
@@ -9,16 +9,18 @@ import { TextButton } from "../text-button";
 
 type DiagnosticsSectionProps = {
   diagnostics: Loadable<DoctorReport>;
+  projects: Loadable<readonly ProjectRef[]>;
   onRecheck: () => void;
 };
 
-export function DiagnosticsSection({ diagnostics, onRecheck }: DiagnosticsSectionProps) {
+export function DiagnosticsSection({ diagnostics, projects, onRecheck }: DiagnosticsSectionProps) {
+  const named = projects.status === "ready" ? projects.data : [];
   return (
     <Loaded state={diagnostics} unavailable="Diagnostics are not reported yet" onRetry={onRecheck}>
       {(report) => (
         <>
           <ul aria-label="Checks" className="grid gap-1">
-            {diagnosticChecks(report).map((check) => (
+            {diagnosticChecks(report, named).map((check) => (
               <li key={check.id} data-setting={`check:${check.id}`}>
                 <AccountLine
                   lead={

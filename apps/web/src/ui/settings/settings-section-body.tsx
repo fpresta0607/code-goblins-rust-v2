@@ -82,7 +82,7 @@ export function SettingsSectionBody({ section, data, view, failures, actions, no
     case "storage":
       return <StorageSection storage={data.storage} failure={failures.storage} onSetLimit={actions.onSetStorageLimit} onClear={actions.onClearStorage} onRetry={() => actions.onRetry("storage")} />;
     case "diagnostics":
-      return <DiagnosticsSection diagnostics={data.diagnostics} onRecheck={() => actions.onRetry("diagnostics")} />;
+      return <DiagnosticsSection diagnostics={data.diagnostics} projects={data.projects} onRecheck={() => actions.onRetry("diagnostics")} />;
     case "about":
       return (
         <>

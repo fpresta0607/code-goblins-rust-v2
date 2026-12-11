@@ -305,6 +305,8 @@ export const doctorReportSchema = z.object({
       available_memory_bytes: bytes.nullish(),
       disk_available_bytes: bytes.nullish(),
     }),
+    policy: z.object({ disk_floor_bytes: bytes.nullish() }).nullish(),
+    budget: z.object({ memory_available_for_jobs_bytes: bytes.nullish() }).nullish(),
     enforcement: z.object({ available: z.boolean(), backend: z.string().nullish(), reason: z.string().nullish() }),
   }),
   dictation: z.object({ configuration_ready: z.boolean() }),

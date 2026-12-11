@@ -76,7 +76,7 @@ export const SETTINGS_EMPTY: SettingsData = {
   connectors: ready([]),
   playbooks: ready([]),
   storage: ready({ ...STORAGE, kinds: STORAGE.kinds.map((entry) => ({ ...entry, bytes: 0 })) }),
-  diagnostics: ready(DOCTOR),
+  diagnostics: ready({ ...DOCTOR, harnesses: [] }),
 };
 
 export const SETTINGS_LOADING: SettingsData = everySection(LOADING);

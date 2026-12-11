@@ -343,12 +343,14 @@ export const DOCTOR: DoctorReport = {
   runtime: { name: "herdr-core", required_version: "0.1.23" },
   resources: {
     snapshot: { total_memory_bytes: 16_000_000_000, available_memory_bytes: 9_600_000_000, disk_available_bytes: 120_000_000_000 },
+    policy: { disk_floor_bytes: 1_000_000_000 },
+    budget: { memory_available_for_jobs_bytes: 6_400_000_000 },
     enforcement: { available: false, backend: null, reason: "systemd-run is not on this computer" },
   },
   dictation: { configuration_ready: false },
   harnesses: [
     { project_id: "atlas", routing: { selected_profile_id: "claude-code" }, error: null, acp_error: null },
-    { project_id: "shop-api", routing: null, error: "no enabled harness offers structured chat", acp_error: null },
+    { project_id: "shop-api", routing: { selected_profile_id: null }, error: null, acp_error: null },
   ],
 };
 

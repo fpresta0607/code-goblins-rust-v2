@@ -1,21 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DOCTOR } from "../gallery/settings-fixtures.ts";
-import type { DoctorReport } from "../settings-api.ts";
+import type { DoctorReport, ProjectRef } from "../settings-api.ts";
 import { diagnosticChecks } from "./diagnostics-rules.ts";
 
-const shown = (report: DoctorReport) => diagnosticChecks(report).map(({ name, result, detail }) => [name, result, detail]);
+const shown = (report: DoctorReport, projects: readonly ProjectRef[] = []) => diagnosticChecks(report, projects).map(({ name, result, detail }) => [name, result, detail]);
 
 test("each check the doctor reports is one row with its state and one line", () => {
   assert.deepEqual(shown(DOCTOR), [
     ["Engine", "passed", "0.1.0, linux x86_64"],
-    ["Runtime", "not_run", "herdr-core 0.1.23"],
+    ["Runtime", "not_run", "needs herdr-core 0.1.23"],
     ["Memory", "passed", "9.6 GB free of 16 GB"],
     ["Disk", "passed", "120 GB free"],
     ["Hard limits", "not_run", "systemd-run is not on this computer"],
     ["Dictation", "not_run", "not set up"],
     ["atlas", "passed", "routes to claude-code"],
-    ["shop-api", "failed", "no enabled harness offers structured chat"],
+    ["shop-api", "failed", "no agent fits"],
   ]);
 });
 
@@ -29,6 +29,33 @@ test("a figure the engine could not measure is shown as not measured, never as a
   const rows = shown(unmeasured);
   assert.deepEqual(rows[2], ["Memory", "not_run", "not measured"]);
   assert.deepEqual(rows[3], ["Disk", "not_run", "not measured"]);
+});
+
+test("disk below the policy floor fails and names the floor", () => {
+  const low = { ...DOCTOR, resources: { ...DOCTOR.resources, snapshot: { ...DOCTOR.resources.snapshot, disk_available_bytes: 400_000_000 } } };
+  assert.deepEqual(shown(low)[3], ["Disk", "failed", "400 MB free, below the 1 GB floor"]);
+  const noPolicy = { ...low, resources: { ...low.resources, policy: null } };
+  assert.deepEqual(shown(noPolicy)[3], ["Disk", "passed", "400 MB free"]);
+});
+
+test("memory fails when none is left for jobs, even with memory free", () => {
+  const full = { ...DOCTOR, resources: { ...DOCTOR.resources, budget: { memory_available_for_jobs_bytes: 0 } } };
+  assert.deepEqual(shown(full)[2], ["Memory", "failed", "9.6 GB free of 16 GB, none left for jobs"]);
+  const unknown = { ...DOCTOR, resources: { ...DOCTOR.resources, budget: { memory_available_for_jobs_bytes: null } } };
+  assert.deepEqual(shown(unknown)[2], ["Memory", "passed", "9.6 GB free of 16 GB"]);
+});
+
+test("a project row shows the project's name, and its id only when the list does not have it", () => {
+  const harnesses: DoctorReport["harnesses"] = [
+    { project_id: "project-7c1e9a40-5b2d-4f8e-9a61-3d0c2e8b4f17", routing: { selected_profile_id: "codex" }, error: null, acp_error: null },
+    { project_id: "project-unlisted", routing: { selected_profile_id: "codex" }, error: null, acp_error: null },
+  ];
+  const projects = [{ id: "project-7c1e9a40-5b2d-4f8e-9a61-3d0c2e8b4f17", name: "Checkout" }];
+  const rows = diagnosticChecks({ ...DOCTOR, harnesses }, projects).slice(6);
+  assert.deepEqual(rows.map(({ id, name }) => [id, name]), [
+    ["route:project-7c1e9a40-5b2d-4f8e-9a61-3d0c2e8b4f17", "Checkout"],
+    ["route:project-unlisted", "project-unlisted"],
+  ]);
 });
 
 test("enforced limits and set-up dictation pass with what the engine names", () => {
