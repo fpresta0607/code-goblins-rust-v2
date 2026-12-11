@@ -87,7 +87,7 @@ const landing = (id: string, need: LandingNeed["need"]): LandingNeed => ({
   projectId: "atlas",
   need,
   readFailure: null,
-  entry: { id, position: 1, task_id: id, title: id, state: need === "possible_merge" ? "removed" : need, lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+  entry: { id, position: 1, task_id: id, title: id, state: need === "possible_merge" ? "removed" : need, lander: "ceo", head: null, reason: null, note: null, deadline_ms: null, pull_request_url: null, checks: "pending" },
 });
 
 test("landings that need the owner wait after every timed card, in the order the train gives them", () => {

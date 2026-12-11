@@ -39,6 +39,8 @@ const entry = (id: string, position: number, state: EntryState, parts: Partial<T
   reason: null,
   note: null,
   deadline_ms: null,
+  pull_request_url: null,
+  checks: "pending",
   ...parts,
 });
 const train = (projectId: string, entries: readonly TrainEntry[], openNotListed = 0, hold: Hold | null = null): Train => ({ project_id: projectId, hold, entries: [...entries], open_not_listed: openNotListed });
@@ -351,6 +353,14 @@ test("a project's train becomes a group of rows with marks, reasons and removal 
     ["Login timeout fix", "Landed, position 3", "done", null, false],
   ]);
   assert.deepEqual(group.content.open[0].quest, { taskId: "sign-in", title: "Sign-in session expiry" });
+  const links = (rows: typeof group.content.open) => rows.map((row) => [row.id, row.checks, row.pullRequestUrl]);
+  assert.deepEqual(links([...group.content.open, ...group.content.ended]), [
+    ["land-sign-in", "passed", "https://github.com/acme/atlas/pull/44"],
+    ["land-search", "not_run", "https://github.com/acme/atlas/pull/45"],
+    ["land-docs", "not_run", null],
+    ["land-export", "failed", null],
+    ["land-login", "passed", "https://github.com/acme/atlas/pull/41"],
+  ]);
 });
 
 test("a train that lists no entry but counts more open ones still says how many", () => {

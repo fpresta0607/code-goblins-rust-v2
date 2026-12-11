@@ -80,9 +80,15 @@ const review = async (name, shown, widths = ["desktop", "phone"]) => {
   await expect(crew).toHaveCount(1);
 };
 
+const openChanges = async () => {
+  await page.getByRole("button", { name: "Section: Pull requests", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "Changes", exact: true }).click();
+};
+
 const openQuestWorktree = async () => {
   await crew.getByRole("button", { name: "Search", exact: true }).click();
   await page.getByRole("region", { name: "New tile", exact: true }).getByRole("button", { name: "Git", exact: true }).click();
+  await openChanges();
   const quests = tile.getByRole("group", { name: "Quests", exact: true });
   await quests.getByRole("button", { name: "Login timeout fix Atlas", exact: true }).click();
   await changes.waitFor();
@@ -94,6 +100,7 @@ try {
 
   await crew.getByRole("button", { name: "Search", exact: true }).click();
   await page.getByRole("region", { name: "New tile", exact: true }).getByRole("button", { name: "Git", exact: true }).click();
+  await openChanges();
   await tile.getByRole("group", { name: "Projects", exact: true }).getByRole("button", { name: "Atlas /projects/atlas", exact: true }).waitFor();
   await expect(tile.getByRole("group", { name: "Projects", exact: true }).getByRole("button", { name: /Login timeout fix/ }), "a quest's worktree is not a second project").toHaveCount(0);
   await review("git-chooser", () => tile.getByRole("group", { name: "Quests", exact: true }));

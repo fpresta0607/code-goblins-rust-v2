@@ -7,19 +7,20 @@ import { useShell } from "./shell-context";
 type PhoneTopBarProps = {
   lead?: ReactNode;
   name: string;
+  heading?: ReactNode;
   detail?: ReactNode;
   onBack?: () => void;
 };
 
 /** The phone's one bar: where you are, the Command Center with its count, and the new-tile plus. */
-export function PhoneTopBar({ lead, name, detail, onBack }: PhoneTopBarProps) {
+export function PhoneTopBar({ lead, name, heading, detail, onBack }: PhoneTopBarProps) {
   const { waitingCount, openCommandCenter, tiles } = useShell();
   return (
     <header className="flex flex-none items-center gap-2 bg-sunk p-2">
       {onBack ? <IconButton isStrong icon="back" label="Back" onClick={onBack} /> : <img src={appIcon} alt="" className="mx-1 size-8 flex-none" />}
       {lead}
       <span className="min-w-0">
-        <span className="block leading-snug font-semibold">{name}</span>
+        <span className="block leading-snug font-semibold">{heading ?? name}</span>
         {detail && <span className="flex items-center gap-1 text-xs text-muted">{detail}</span>}
       </span>
       <span className="flex-1" />

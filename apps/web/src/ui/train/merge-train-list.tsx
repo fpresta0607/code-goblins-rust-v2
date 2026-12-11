@@ -11,9 +11,10 @@ type MergeTrainListProps = {
   onOpenQuest: (taskId: string) => void;
   onRemove: (entryId: string) => void;
   onRetry: () => void;
+  hasHeading?: boolean;
 };
 
-export function MergeTrainList({ groups, removal, onOpenQuest, onRemove, onRetry }: MergeTrainListProps) {
+export function MergeTrainList({ groups, removal, onOpenQuest, onRemove, onRetry, hasHeading = true }: MergeTrainListProps) {
   const headingId = useId();
   const trainRow = (row: TrainRowView) => (
     <TrainRow
@@ -26,10 +27,12 @@ export function MergeTrainList({ groups, removal, onOpenQuest, onRemove, onRetry
     />
   );
   return (
-    <section aria-labelledby={headingId} data-feature="merge-train" className="grid gap-3">
-      <h3 id={headingId} className="font-semibold">
-        Merge train
-      </h3>
+    <section aria-labelledby={hasHeading ? headingId : undefined} aria-label={hasHeading ? undefined : "Merge train"} data-feature="merge-train" className="grid gap-3">
+      {hasHeading && (
+        <h3 id={headingId} className="font-semibold">
+          Merge train
+        </h3>
+      )}
       {groups.map((group) => (
         <ListGroup key={group.projectId} label={group.name}>
           {group.content.kind === "error" ? (

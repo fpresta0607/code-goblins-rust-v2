@@ -42,7 +42,11 @@ impl AgentService {
         agent: &AgentManifest,
         registry: &'static str,
     ) -> Result<AgentStatus> {
-        if status.version.as_deref() == Some(agent.version.as_str()) {
+        let in_flight = status
+            .candidate
+            .as_ref()
+            .is_some_and(|candidate| candidate.version == agent.version);
+        if in_flight || status.version.as_deref() == Some(agent.version.as_str()) {
             return Ok(status);
         }
         let requested = Event::UpdateRequested {

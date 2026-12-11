@@ -99,12 +99,14 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::environment_api::routes())
         .merge(crate::cards_api::routes())
         .merge(crate::folders_api::routes())
+        .merge(crate::git_api::routes())
         .merge(crate::phone_api::routes())
         .merge(crate::screens_api::routes())
         .merge(crate::sites_api::routes())
         .merge(crate::browser_api::routes())
         .merge(crate::usage_api::routes())
         .merge(crate::storage_api::routes())
+        .merge(crate::updates_api::routes())
 }
 
 async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {

@@ -25,13 +25,12 @@ function isSameContent(a: TileContent, b: TileContent): boolean {
   if (a.kind === "terminal" && b.kind === "terminal") return a.sessionId === b.sessionId;
   if (a.kind === "files" && b.kind === "files") return a.projectId === b.projectId && a.path === b.path;
   if (a.kind === "browser" && b.kind === "browser") return a.projectId === b.projectId;
-  if (a.kind === "git" && b.kind === "git") return a.projectId === b.projectId;
   return a.kind === b.kind;
 }
 
 function showsSame(a: TileContent, b: TileContent): boolean {
   if (a.kind === "settings" && b.kind === "settings") return a.section === b.section;
-  if (a.kind === "git" && b.kind === "git") return isSameSelection(a.selection, b.selection);
+  if (a.kind === "git" && b.kind === "git") return a.section === b.section && a.projectId === b.projectId && isSameSelection(a.selection, b.selection);
   if (a.kind === "usage" && b.kind === "usage") return a.chatId === b.chatId;
   if (a.kind === "quests" && b.kind === "quests") return a.questId === b.questId;
   if (a.kind === "connections" && b.kind === "connections") return a.connectorId === b.connectorId;

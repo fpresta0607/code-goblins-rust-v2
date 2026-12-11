@@ -18,6 +18,7 @@ import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 import type { GitSelection } from "./tile-layout";
 import { useGitDelivery } from "./use-git-delivery";
+import { GitSectionMenu } from "./git-section-menu";
 import { useGitReview } from "./use-git-review";
 import { useServedPoll } from "./use-served-poll";
 
@@ -47,7 +48,7 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
   const commitDiff = useLoadable(commit ? (signal) => client.commitDiff(project.id, commit.id, signal) : null, `commit:${commit?.id ?? ""}`);
   const select = (next: GitSelection | null) => {
     review.reset();
-    tiles.open({ kind: "git", projectId: project.id, selection: next }, tileId);
+    tiles.open({ kind: "git", section: "changes", projectId: project.id, selection: next }, tileId);
   };
 
   const refusal = isNewFile && newFile.state.status === "error" ? fileRefusal(newFile.state.message) : null;
@@ -61,6 +62,7 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
       data-feature="git"
       lead={<Icon name="repo" />}
       name="Git"
+      heading={<GitSectionMenu tileId={tileId} section="changes" />}
       detail={
         <>
           {project.name}

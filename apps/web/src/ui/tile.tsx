@@ -8,6 +8,7 @@ type TileProps = Pick<HTMLAttributes<HTMLElement>, "data-feature" | "onKeyDown" 
   tileId?: string;
   lead: ReactNode;
   name: string;
+  heading?: ReactNode;
   detail?: ReactNode;
   action?: ReactNode;
   children: ReactNode;
@@ -18,7 +19,7 @@ type TileProps = Pick<HTMLAttributes<HTMLElement>, "data-feature" | "onKeyDown" 
   onClose: () => void;
 };
 
-export function Tile({ tileId, lead, name, detail, action, children, footer, titleDrag, isDropTarget = false, onNewTile, onClose, onKeyDown, "aria-keyshortcuts": keyShortcuts, "data-feature": feature }: TileProps) {
+export function Tile({ tileId, lead, name, heading, detail, action, children, footer, titleDrag, isDropTarget = false, onNewTile, onClose, onKeyDown, "aria-keyshortcuts": keyShortcuts, "data-feature": feature }: TileProps) {
   return (
     <section
       aria-label={name}
@@ -31,7 +32,7 @@ export function Tile({ tileId, lead, name, detail, action, children, footer, tit
     >
       <header {...titleDrag} className={joinClasses("flex items-center gap-2 pt-2 pr-2 pl-3", titleDrag && "cursor-grab touch-none")}>
         <span className="grid flex-none place-items-center text-muted">{lead}</span>
-        <h2 className="font-semibold">{name}</h2>
+        <h2 className="font-semibold">{heading ?? name}</h2>
         <span className="tile-detail text-xs text-muted">{detail}</span>
         {action}
         {onNewTile && <IconButton icon="plus" label="New tile" onClick={onNewTile} />}
