@@ -1,5 +1,5 @@
 import type { AgentDefaults, AgentModels } from "../../settings-api";
-import { choiceName, modelHint, withDefault } from "../agent-models";
+import { choiceName, confirmsEffort, modelHint, withDefault } from "../agent-models";
 import { RadioOption } from "../cards/radio-option";
 import { FactList, type CardFact } from "../cards/fact-list";
 import { formatDay } from "../figure-format";
@@ -35,6 +35,7 @@ export function AccountModels({ state, isBusy = false, onSetDefaults, onRetry }:
             const choose = (part: keyof AgentDefaults, value: string | null) => onSetDefaults?.(withDefault(models, part, value));
             const isLocked = isBusy || !onSetDefaults;
             const efforts = models.efforts.filter((effort) => models.settable_efforts.includes(effort.id));
+            const isEffortConfirmed = confirmsEffort(models, models.defaults.model ?? null);
             return (
               <>
                 {models.models.length === 0 ? (
@@ -60,7 +61,8 @@ export function AccountModels({ state, isBusy = false, onSetDefaults, onRetry }:
                     </div>
                   </>
                 )}
-                {efforts.length > 0 && (
+                {efforts.length > 0 && !isEffortConfirmed && <StateLine kind="note" text={`The agent reported effort levels only for ${choiceName(models.models, models.selected?.model ?? undefined)}`} />}
+                {efforts.length > 0 && isEffortConfirmed && (
                   <>
                     <SettingRow {...settingRow("agent-effort")} onReset={models.defaults.effort && !isLocked ? () => choose("effort", null) : undefined}>
                       <span className="px-2 font-semibold">{choiceName(models.efforts, models.defaults.effort)}</span>

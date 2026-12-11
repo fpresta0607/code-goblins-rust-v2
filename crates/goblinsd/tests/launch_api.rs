@@ -86,7 +86,7 @@ fn web_build(root: &Path) -> PathBuf {
     ui.canonicalize().unwrap()
 }
 
-fn owner_routes() -> [(&'static str, String); 5] {
+fn owner_routes() -> [(&'static str, String); 7] {
     [
         ("/v2/launch-code", String::new()),
         ("/v2/away/on", String::new()),
@@ -102,6 +102,11 @@ fn owner_routes() -> [(&'static str, String); 5] {
             "/v2/projects/project/questions/question/answer",
             json!({"kind": "choice", "index": 0}).to_string(),
         ),
+        (
+            "/v2/agents/agent/defaults",
+            json!({"model": "model", "effort": null}).to_string(),
+        ),
+        ("/v2/cards/spend-request/allow", json!({}).to_string()),
     ]
 }
 

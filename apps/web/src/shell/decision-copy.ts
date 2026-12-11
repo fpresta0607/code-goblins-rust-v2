@@ -32,6 +32,8 @@ export function askedLine(decision: Decision): string {
       return "Add a key";
     case "elicitation":
       return `Answer ${decision.card.agent_name}`;
+    case "spend":
+      return `Spend on ${decision.card.provider_name}`;
     case "unreadable":
       return "A card that cannot be shown";
   }
@@ -73,6 +75,10 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
     }
     case "elicitation":
       return { persona: "general", title: decision.card.agent_name, detail: "Asks for input" };
+    case "spend": {
+      const member = memberForChat(decision.card.chat_id, sources);
+      return { persona: member?.persona ?? "general", title: member?.title ?? decision.card.quest, detail: "Asks to spend on a key" };
+    }
     case "unreadable":
       return { persona: "general", title: "Goblins", detail: "A card cannot be shown" };
     case "sign-in":

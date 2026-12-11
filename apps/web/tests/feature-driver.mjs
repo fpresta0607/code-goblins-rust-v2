@@ -7,7 +7,7 @@ import GIT_HOSTING from "../src/gallery/git-hosting.json" with { type: "json" };
 import PINNED_TRAIN from "../src/gallery/merge-train.json" with { type: "json" };
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
 import { addShowPicture, addSitePicture, awayStretch, createFixtureController, DECISION_MODEL, fixtureTab, isUnservedRoute, modelCard, origin, phoneDevice, plainPng, QUEST_ROUTE, SAMPLE_SITE_PICTURE, sampleAwayReport, serveDecisionModel, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
-import { elicitationCard, keyCard, POSSIBLE_MERGE_REMOVAL, serveOwnerCards, signInCard } from "./fixture-controller.mjs";
+import { elicitationCard, keyCard, POSSIBLE_MERGE_REMOVAL, serveOwnerCards, signInCard, spendCard } from "./fixture-controller.mjs";
 import { createSetup } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
@@ -1290,6 +1290,10 @@ const FIXTURE_STATES = {
   "waiting-key": (fixture) => {
     addCeo(fixture);
     serveOwnerCards(fixture, [keyCard("key-hero", { kind: "provider_key", provider: "openrouter", provider_name: "OpenRouter" })]);
+  },
+  "waiting-spend": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [spendCard("spend-hero")]);
   },
   "waiting-sign-in": (fixture) => {
     addCeo(fixture);

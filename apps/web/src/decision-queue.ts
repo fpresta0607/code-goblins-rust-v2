@@ -1,5 +1,5 @@
 import type { DecisionModel, ModelCard } from "./decision-model-api";
-import type { ElicitationCard, KeyCard, SignInCard, UnreadableCard } from "./owner-cards-api.ts";
+import type { ElicitationCard, KeyCard, SignInCard, SpendCard, UnreadableCard } from "./owner-cards-api.ts";
 import type { LandingNeed } from "./shell/merge-train-model.ts";
 import type { QuestionNote } from "./ui/cards/question-card";
 import { OTHER_OPTION_ID } from "./ui/question-answer.ts";
@@ -15,6 +15,7 @@ export type Decision =
   | { kind: "sign-in"; id: string; createdAtMs: number; card: SignInCard }
   | { kind: "key"; id: string; createdAtMs: number; card: KeyCard }
   | { kind: "elicitation"; id: string; createdAtMs: number; card: ElicitationCard }
+  | { kind: "spend"; id: string; createdAtMs: number; card: SpendCard }
   | { kind: "unreadable"; id: string; createdAtMs: number; card: UnreadableCard }
   | { kind: "landing"; id: string; landing: LandingNeed };
 
@@ -33,6 +34,7 @@ export type DecisionSources = {
   signIns: readonly SignInCard[];
   keys: readonly KeyCard[];
   elicitations: readonly ElicitationCard[];
+  spends: readonly SpendCard[];
   unreadables: readonly UnreadableCard[];
 };
 
@@ -64,9 +66,10 @@ export function buildDecisionQueue(sources: DecisionSources, nowMs: number): Dec
   const signIns = sources.signIns.map((card): TimedDecision => ({ kind: "sign-in", id: `sign-in:${card.id}`, createdAtMs: card.created_at_ms, card }));
   const keys = sources.keys.map((card): TimedDecision => ({ kind: "key", id: `key:${card.id}`, createdAtMs: card.created_at_ms, card }));
   const elicitations = sources.elicitations.map((card): TimedDecision => ({ kind: "elicitation", id: `elicitation:${card.id}`, createdAtMs: card.created_at_ms, card }));
+  const spends = sources.spends.map((card): TimedDecision => ({ kind: "spend", id: `spend:${card.id}`, createdAtMs: card.created_at_ms, card }));
   const unreadables = sources.unreadables.map((card): TimedDecision => ({ kind: "unreadable", id: `unreadable:${card.id}`, createdAtMs: card.created_at_ms, card }));
   const landings = sources.landings.map((landing): Decision => ({ kind: "landing", id: `landing:${landing.entry.id}`, landing }));
-  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards, ...signIns, ...keys, ...elicitations, ...unreadables].sort(byAge), ...landings];
+  return [...permissions, ...[...questions, ...approvals, ...plans, ...modelCards, ...signIns, ...keys, ...elicitations, ...spends, ...unreadables].sort(byAge), ...landings];
 }
 
 function planDecision(proposal: PortfolioProposalSummary): Extract<Decision, { kind: "plan" }> {

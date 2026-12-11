@@ -201,6 +201,7 @@ Routing passes over a lane whose model or effort level the installed agent did n
 The effort levels are those of the model selected at the probe, so they refuse only a lane that names that model; an agent ready only through named accounts offers what those accounts reported together, and nothing is refused when one of them has not reported.
 The reply also carries the owner's default model and effort for the agent and the effort levels a session can be started at.
 `POST /v2/agents/{id}/defaults` sets the model and effort a new session of the agent starts with, each among what the agent reported, and a default its running version no longer offers is left out of a new session.
+An agent reports its effort levels for the model it has selected only, so a model other than that one is saved without an effort and an effort saved beside another model starts nothing.
 `GET /v2/setup`, or `goblinsd setup`, reports Git, Node.js, npm, uv, Bubblewrap, Herdr Core and a system keyring as found or missing with the version each prints, whether a CEO is assigned and how many projects are registered.
 A program is looked for on PATH and asked for `--version`; nothing is installed or changed.
 Herdr Core is reported by asking the running core, and a keyring by the presence of its client program, `secret-tool` or the macOS `security` tool, without opening it; under WSL no keyring program is looked for, and the key store is reported as Goblins's own encrypted file.

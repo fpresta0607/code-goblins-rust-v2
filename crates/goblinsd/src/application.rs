@@ -1026,20 +1026,6 @@ impl Application {
             floor: request.tier_floor,
             risk_paths,
         };
-        for template in [
-            Some(&worker),
-            Some(&reviewer),
-            implementer.as_ref(),
-            repairer.as_ref(),
-            adversary.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Some(refusal) = self.agents.spend_refusal(&template.executable).await? {
-                return Err(goblins_core::state::StateError::Conflict(refusal).into());
-            }
-        }
         self.tasks
             .create(CreateTask {
                 id: request.id,

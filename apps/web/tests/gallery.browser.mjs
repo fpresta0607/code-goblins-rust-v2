@@ -177,6 +177,11 @@ async function assertSettingsContent(page, label) {
   await assertNamed(context, "img", ["What fills the context of Login tests: Messages 772K, Tools 47K, System 11K, Skills 10K, Memory 3K, Free 157K"], label);
   await assertNamed(context, "button", ["Compact now"], label);
 
+  const spend = scene("Spend warning");
+  await assertShown(spend, ["Pi would start on your OpenRouter key, which OpenRouter charges for every token.", "GLM 5.4, $1.40 in and $4.40 out per million tokens, OpenRouter's public model list, Dec 8", "acme/new-model, price unknown", "Allow covers this stage only"], label);
+  await assertNamed(spend, "button", ["Allow", "Decline"], label);
+  assert.equal(await spend.getByRole("textbox").count(), 1, `${label}: the only field in the spend scene is the CEO's composer, so nothing can be typed to allow a spend`);
+
   const list = state("Settings: the list");
   await assertNamed(list, "heading", ["Preferences", "Agents", "Projects", "This computer"], label);
   await assertNamed(list, "button", ["General", "Alerts", "Agents", "CEO", "Keys", "Decision model", "Variables", "Connectors", "Playbooks", "Phone", "Storage", "Diagnostics", "About, update waiting"], label);

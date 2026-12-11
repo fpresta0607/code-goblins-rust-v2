@@ -88,12 +88,33 @@ const elicitationCardSchema = z
 export type ElicitationCard = z.infer<typeof elicitationCardSchema>;
 export type ElicitationAnswer = { action: "accept"; value?: string } | { action: "decline" } | { action: "cancel" };
 
-const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema]);
+const spendCardSchema = z
+  .object({
+    kind: z.literal("spend"),
+    id,
+    task_id: id,
+    quest: line,
+    chat_id: id,
+    agent_id: id,
+    agent_name: shown(MAX_AGENT_NAME_BYTES),
+    provider: id,
+    provider_name: shown(MAX_AGENT_NAME_BYTES),
+    model: shown(MAX_LINE_BYTES).optional(),
+    model_name: shown(MAX_LINE_BYTES).optional(),
+    input_price: z.number().min(0).optional(),
+    output_price: z.number().min(0).optional(),
+    price_list: z.object({ source: shown(MAX_AGENT_NAME_BYTES), dated_ms: time, currency: z.string().regex(/^[A-Z]{3}$/) }).strict().optional(),
+    created_at_ms: time,
+  })
+  .strict();
+export type SpendCard = z.infer<typeof spendCardSchema>;
+
+const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, spendCardSchema]);
 
 export type UnreadableCard = {
   kind: "unreadable";
   id: string;
-  of: "sign_in" | "key" | "elicitation" | null;
+  of: "sign_in" | "key" | "elicitation" | "spend" | null;
   can_decline: boolean;
   created_at_ms: number;
 };
@@ -104,12 +125,12 @@ function readListed(value: unknown, index: number): OwnerCard {
   if (read.success) return read.data;
   const raw = z.record(z.unknown()).safeParse(value).data ?? {};
   const named = id.safeParse(raw.id);
-  const of = z.enum(["sign_in", "key", "elicitation"]).safeParse(raw.kind).data ?? null;
+  const of = z.enum(["sign_in", "key", "elicitation", "spend"]).safeParse(raw.kind).data ?? null;
   return {
     kind: "unreadable",
     id: named.success ? named.data : `unreadable-${index}`,
     of,
-    can_decline: named.success && (of === "key" || of === "elicitation"),
+    can_decline: named.success && (of === "key" || of === "elicitation" || of === "spend"),
     created_at_ms: time.safeParse(raw.created_at_ms).data ?? 0,
   };
 }
@@ -130,12 +151,17 @@ export function createOwnerCardsClient(token: string) {
   const decline = async (cardId: string) => {
     await request(`/cards/${segment(cardId)}/decline`, {});
   };
+  const allow = async (cardId: string) => {
+    await request(`/cards/${segment(cardId)}/allow`, {});
+  };
   const answer = async (cardId: string, given: ElicitationAnswer) => {
     await request(`/cards/${segment(cardId)}/answer`, given);
   };
   return {
     cards: async (signal?: AbortSignal) => readCards(await request("/cards", undefined, signal)),
     declineKey: (card: KeyCard) => decline(card.id),
+    allowSpend: (card: SpendCard) => allow(card.id),
+    declineSpend: (card: SpendCard) => decline(card.id),
     answer: (card: ElicitationCard, given: ElicitationAnswer) => answer(card.id, given),
     dismiss: (card: UnreadableCard) => (card.of === "elicitation" ? answer(card.id, { action: "decline" }) : decline(card.id)),
   };

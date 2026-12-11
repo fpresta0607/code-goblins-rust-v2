@@ -19,6 +19,8 @@ use uuid::Uuid;
 
 #[path = "message_queue.rs"]
 mod message_queue;
+#[path = "spend_gate.rs"]
+mod spend_gate;
 use message_queue::{StoredMessage, load_pending, load_queue};
 
 const NAMED_GOBLINS_SCHEMA: i64 = 3;
@@ -710,6 +712,15 @@ impl ChatService {
             }
             _ => Delivery::default(),
         };
+        let spend_approvals = self
+            .spend_gate(
+                chat_id,
+                &request.id,
+                &executable,
+                chat.spec.model.as_deref(),
+                &delivered,
+            )
+            .await?;
         let project = match attachments.is_empty() {
             true => None,
             false => self.projects.owner_of(&chat.spec.cwd).await?,
@@ -803,6 +814,7 @@ impl ChatService {
                     params![chat_id, turn_id, ordinal, turn_encoded],
                 )?;
                 crate::away::record_owner_turn(&tx, &chat_id, &turn_id, &text, now)?;
+                crate::agents::consume_in(&tx, &spend_approvals, now)?;
                 if let Some(project) = &project {
                     crate::attachments::use_in(&tx, project, &chat_id, &turn_id, &attachments)?;
                 }

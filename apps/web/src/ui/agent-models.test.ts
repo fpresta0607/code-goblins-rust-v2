@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { AgentModels } from "../settings-api";
-import { choiceName, modelHint, withDefault } from "./agent-models.ts";
+import { choiceName, confirmsEffort, modelHint, withDefault } from "./agent-models.ts";
 
 const MODELS: AgentModels = {
   models: [
@@ -11,6 +11,7 @@ const MODELS: AgentModels = {
   modes: [],
   efforts: [{ id: "high", name: "High" }],
   settable_efforts: ["high"],
+  selected: { model: "opus" },
   defaults: { model: "opus" },
   price_list: { source: "models.dev", dated_ms: 0, currency: "USD" },
 };
@@ -31,7 +32,22 @@ test("a choice reads as the agent named it, as the agent's own when unset, and a
   assert.equal(choiceName(MODELS.models, "retired"), "retired");
 });
 
-test("changing one part of the pick keeps the other", () => {
+test("changing one part of the pick keeps the other while the pair works", () => {
   assert.deepEqual(withDefault(MODELS, "effort", "high"), { model: "opus", effort: "high" });
   assert.deepEqual(withDefault(MODELS, "model", null), { model: null, effort: null });
+  assert.deepEqual(withDefault({ ...MODELS, defaults: { model: "opus", effort: "high" } }, "model", "opus"), { model: "opus", effort: "high" });
+  assert.deepEqual(withDefault({ ...MODELS, defaults: { effort: "high" } }, "model", null), { model: null, effort: "high" });
+});
+
+test("a model the agent did not confirm its effort levels for is saved with no effort", () => {
+  const picked = { ...MODELS, defaults: { model: "opus", effort: "high" } };
+  assert.deepEqual(withDefault(picked, "model", "local"), { model: "local", effort: null });
+  assert.deepEqual(withDefault({ ...picked, defaults: { model: "local" } }, "effort", "high"), { model: "local", effort: null });
+});
+
+test("effort levels are confirmed for no model, for the selected one, and for any model when the agent named none", () => {
+  assert.equal(confirmsEffort(MODELS, null), true);
+  assert.equal(confirmsEffort(MODELS, "opus"), true);
+  assert.equal(confirmsEffort(MODELS, "local"), false);
+  assert.equal(confirmsEffort({ ...MODELS, selected: undefined }, "local"), true);
 });

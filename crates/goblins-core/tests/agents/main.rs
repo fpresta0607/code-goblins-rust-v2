@@ -5,6 +5,7 @@
 #![cfg(target_os = "linux")]
 
 mod accounts;
+mod actions;
 mod failures;
 mod install;
 mod keys;
@@ -14,6 +15,7 @@ mod probe;
 mod routing;
 mod sandbox;
 mod sign_in;
+mod spend;
 mod update;
 
 use goblins_core::{

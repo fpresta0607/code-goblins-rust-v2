@@ -16,7 +16,12 @@ export function choiceName(choices: readonly { id: string; name: string }[], id:
   return choices.find((choice) => choice.id === id)?.name ?? id;
 }
 
+export function confirmsEffort(models: AgentModels, model: string | null): boolean {
+  return model === null || models.selected === undefined || models.selected.model === model;
+}
+
 export function withDefault(models: AgentModels, part: keyof AgentDefaults, value: string | null): AgentDefaults {
   const current: AgentDefaults = { model: models.defaults.model ?? null, effort: models.defaults.effort ?? null };
-  return { ...current, [part]: value };
+  const next = { ...current, [part]: value };
+  return confirmsEffort(models, next.model) ? next : { ...next, effort: null };
 }

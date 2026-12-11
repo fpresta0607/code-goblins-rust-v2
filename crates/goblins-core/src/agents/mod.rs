@@ -34,7 +34,7 @@ pub use accounts::{AccountState, AccountView, AgentAccount, Billing, FIRST_ACCOU
 pub use actions::{ActionsReading, ActionsUsage, RepositoryMinutes, actions_by_repository};
 pub use cards::{ACCOUNT, SignInCard, SignInCause};
 pub use defaults::AgentDefaults;
-pub(crate) use defaults::defaults_for_new_session;
+pub(crate) use defaults::{defaults_for_new_session, offered_model_in};
 pub use elicitation::{ElicitationAnswer, ElicitationAsk, ElicitationCard};
 pub use failure::{AgentFailure, FailureCategory, utc_time};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain as plain_words};
@@ -55,7 +55,8 @@ pub(crate) use programs::{CurrentProgram, current_program, installed_folder};
 pub use sign_in::{
     AccountSignInLink, PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link,
 };
-pub use spend::{PerUse, PlanAtLimit, SpendAllowance, SpendView};
+pub(crate) use spend::{Decision, SpendGate, SpendTurn, consume_in, decide_in, gate_in};
+pub use spend::{PerUse, PlanAtLimit, SpendCard, SpendRequest, SpendState, SpendView};
 
 use crate::{
     controller::private_dir,
@@ -95,8 +96,8 @@ pub(crate) const SCHEMA: Schema = Schema {
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
         "CREATE TABLE IF NOT EXISTS agent_accounts(agent_id TEXT NOT NULL,account_id TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,account_id));",
         "CREATE TABLE agent_defaults_v1(agent_id TEXT PRIMARY KEY NOT NULL,model TEXT,effort TEXT,changed_at_ms INTEGER NOT NULL);
-         CREATE TABLE spend_allowances_v1(agent_id TEXT NOT NULL,provider TEXT NOT NULL,month TEXT NOT NULL,owner_words TEXT NOT NULL,turn_id TEXT NOT NULL,allowed_at_ms INTEGER NOT NULL,PRIMARY KEY(agent_id,provider,month));
          CREATE TABLE actions_usage_v1(month TEXT PRIMARY KEY NOT NULL,usage TEXT CHECK(usage IS NULL OR json_valid(usage)),read_at_ms INTEGER,failure TEXT,asked_at_ms INTEGER NOT NULL);",
+        spend::SPEND_REQUESTS,
     ],
 };
 const MAX_REGISTRY: u64 = 4 * 1024 * 1024;
@@ -298,6 +299,7 @@ pub struct AgentService {
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
     turns_seen_until: Mutex<TurnPosition>,
+    reading_actions: Mutex<()>,
 }
 
 fn safe_id(value: &str) -> Result<()> {
@@ -455,6 +457,7 @@ impl AgentService {
             elicitations: Arc::default(),
             registry: Mutex::new(None),
             turns_seen_until: Mutex::new(TurnPosition::default()),
+            reading_actions: Mutex::new(()),
         };
         service.turns_seen_until.lock().await.updated_at_ms =
             service.journaled_turns_until().await?;

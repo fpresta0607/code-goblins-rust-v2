@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-const REVISION: &str = "v2-ceo-playbook-8";
+const REVISION: &str = "v2-ceo-playbook-9";
 const SOURCE: &str =
     "https://github.com/fpresta0607/code-goblins/tree/c6c3449e321b7509906d52c9c83b48bb6b7c21e8";
 
@@ -67,7 +67,7 @@ const PROCEDURES: &[Procedure] = &[
     Procedure {
         name: "ceo-spend",
         source: "docs/contract/dispatch.md",
-        guidance: "Before you propose work, read goblins_spend. An agent in per_use runs on the owner's saved key and its provider charges every token. When a quest would run on one he has not said yes to this month, tell him in this chat before anything is spent: which goblin would run, on which key, with which model, and its price per million tokens in and out with the date of the price list, then ask whether to spend or to wait for a plan. Record his yes with goblins_spend_allow, quoting his whole newest message; until then no quest starts on that agent, and a no means you route the work elsewhere or wait. When an account in plans_at_limit is one the work would use, say that its plan has hit its limit and when it resets, in the provider's own words. Never guess a price the list does not give.",
+        guidance: "Before you propose work, read goblins_spend. An agent in per_use runs on the owner's saved key and its provider charges every token. When a goblin's stage is about to start on such a key, Goblins itself raises a spend request and the stage waits: the owner sees a card with the goblin, the key, the model and its price per million tokens in and out at that provider's rate with the date of the price list, or price unknown, and presses Allow or Decline. One Allow starts one stage on that one key and is used up when it starts; you cannot allow it, and nothing the owner says in the chat allows it. Tell him in this chat that a card waits and why. While Away is on, decide the pending request yourself with goblins_away_decide and the subject spend, weighing allow and decline, and say what you weighed. When an account in plans_at_limit is one the work would use, say that its plan has hit its limit and when it resets, in the provider's own words. Never guess a price the list does not give.",
     },
     Procedure {
         name: "ceo-supervision",
@@ -171,19 +171,20 @@ mod tests {
     }
 
     #[test]
-    fn spend_is_told_in_the_chat_before_it_happens_and_recorded_only_on_the_owners_yes() {
+    fn spend_is_an_owner_card_the_ceo_never_allows_outside_away() {
         let spend = guidance("ceo-spend");
 
         for expected in [
             "goblins_spend",
-            "in this chat before anything is spent",
-            "price per million tokens in and out",
-            "goblins_spend_allow, quoting his whole newest message",
-            "no quest starts on that agent",
+            "presses Allow or Decline",
+            "price per million tokens in and out at that provider's rate",
+            "you cannot allow it, and nothing the owner says in the chat allows it",
+            "While Away is on, decide the pending request yourself with goblins_away_decide and the subject spend",
             "has hit its limit and when it resets",
         ] {
             assert!(spend.contains(expected), "missing: {expected}");
         }
+        assert!(!spend.contains("goblins_spend_allow"));
     }
 
     #[test]

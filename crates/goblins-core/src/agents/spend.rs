@@ -1,16 +1,72 @@
 use super::{
     AgentError, AgentService, Result,
     accounts::Billing,
-    overview::{listed, listed_price},
+    defaults::offered_model_in,
+    overview::{billed, listed_price},
     utc_time,
 };
 use crate::{
-    away::{AwayError, owners_newest_message},
     decision_model::{ModelCatalog, PriceList},
+    environment::known_provider,
+    state::{Result as StateResult, StateError},
 };
-use rusqlite::params;
-use serde::Serialize;
-use std::path::Path;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const MAX_PENDING: i64 = 16;
+
+pub(super) const SPEND_REQUESTS: &str = "CREATE TABLE spend_requests_v1(id TEXT PRIMARY KEY NOT NULL,chat_id TEXT NOT NULL,turn_id TEXT NOT NULL,task_id TEXT NOT NULL,agent_id TEXT NOT NULL,provider TEXT NOT NULL,credential_revision TEXT NOT NULL,model TEXT NOT NULL,detail TEXT NOT NULL CHECK(json_valid(detail)),state TEXT NOT NULL CHECK(state IN ('pending','approved','declined','consumed')),decided_by TEXT,created_at_ms INTEGER NOT NULL,decided_at_ms INTEGER,consumed_at_ms INTEGER);";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpendCard {
+    pub id: String,
+    pub task_id: String,
+    pub quest: String,
+    pub chat_id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub provider: String,
+    pub provider_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_price: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_price: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_list: Option<PriceList>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpendState {
+    Pending,
+    Approved,
+    Declined,
+    Consumed,
+}
+
+impl SpendState {
+    fn parse(text: &str) -> Self {
+        match text {
+            "approved" => Self::Approved,
+            "declined" => Self::Declined,
+            "consumed" => Self::Consumed,
+            _ => Self::Pending,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SpendRequest {
+    #[serde(flatten)]
+    pub card: SpendCard,
+    pub state: SpendState,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PerUse {
@@ -25,7 +81,6 @@ pub struct PerUse {
     pub output_price: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price_list: Option<PriceList>,
-    pub is_allowed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,38 +97,308 @@ pub struct SpendView {
     pub month: String,
     pub per_use: Vec<PerUse>,
     pub plans_at_limit: Vec<PlanAtLimit>,
+    pub requests: Vec<SpendRequest>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct SpendAllowance {
-    pub agent_id: String,
-    pub provider: String,
-    pub month: String,
-    pub owner_words: String,
+pub(crate) struct SpendTurn<'a> {
+    pub chat_id: &'a str,
+    pub turn_id: &'a str,
+    pub agent_id: &'a str,
+    pub model: Option<&'a str>,
+    pub keys: &'a [(String, String)],
+}
+
+pub(crate) enum SpendGate {
+    Clear(Vec<String>),
+    Held(String),
 }
 
 fn month(at_ms: i64) -> String {
     utc_time(at_ms)[..7].to_owned()
 }
 
+fn request_id(turn: &SpendTurn, provider: &str, revision: &str) -> StateResult<String> {
+    Ok(format!(
+        "spend-{}",
+        hex::encode(Sha256::digest(serde_json::to_vec(&(
+            turn.chat_id,
+            turn.turn_id,
+            turn.agent_id,
+            provider,
+            revision,
+            turn.model.unwrap_or_default(),
+        ))?))
+    ))
+}
+
+fn task_of_chat(db: &Connection, chat_id: &str) -> StateResult<Option<(String, String)>> {
+    let has_tasks: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomous_tasks_v1')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_tasks {
+        return Ok(None);
+    }
+    Ok(db
+        .query_row(
+            "SELECT id,json_extract(stored,'$.record.title') FROM autonomous_tasks_v1
+             WHERE EXISTS(SELECT 1 FROM json_each(stored,'$.record.steps') step
+                          WHERE json_extract(step.value,'$.chat_id')=?1)",
+            [chat_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
+fn agent_name(db: &Connection, agent_id: &str) -> StateResult<String> {
+    let record: Option<String> = db
+        .query_row(
+            "SELECT json_extract(record,'$.name') FROM agent_status WHERE agent_id=?1",
+            [agent_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(record.unwrap_or_else(|| agent_id.to_owned()))
+}
+
+fn needed_keys<'a>(turn: &SpendTurn<'a>, catalog: &ModelCatalog) -> Vec<&'a (String, String)> {
+    let named: Vec<_> = match turn.model {
+        Some(model) => turn
+            .keys
+            .iter()
+            .filter(|(provider, _)| billed(catalog, provider, model, "").is_some())
+            .collect(),
+        None => Vec::new(),
+    };
+    if named.len() == 1 {
+        named
+    } else {
+        turn.keys.iter().collect()
+    }
+}
+
+fn waiting_words(card: &SpendCard) -> String {
+    format!(
+        "waiting for the owner to allow spending on the {} key",
+        card.provider_name
+    )
+}
+
+pub(crate) fn gate_in(
+    db: &Connection,
+    turn: &SpendTurn,
+    catalog: &ModelCatalog,
+    now: i64,
+) -> StateResult<SpendGate> {
+    if turn.keys.is_empty() {
+        return Ok(SpendGate::Clear(Vec::new()));
+    }
+    let Some((task_id, quest)) = task_of_chat(db, turn.chat_id)? else {
+        return Ok(SpendGate::Clear(Vec::new()));
+    };
+    let mut approved = Vec::new();
+    let mut held = Vec::new();
+    for (provider, revision) in needed_keys(turn, catalog) {
+        let id = request_id(turn, provider, revision)?;
+        let found: Option<(String, String)> = db
+            .query_row(
+                "SELECT state,detail FROM spend_requests_v1 WHERE id=?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (state, card) = match found {
+            Some((state, detail)) => (
+                SpendState::parse(&state),
+                serde_json::from_str::<SpendCard>(&detail)?,
+            ),
+            None => {
+                let pending: i64 = db.query_row(
+                    "SELECT COUNT(*) FROM spend_requests_v1 WHERE state='pending'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if pending >= MAX_PENDING {
+                    return Ok(SpendGate::Held(format!(
+                        "{MAX_PENDING} spend requests already wait for the owner"
+                    )));
+                }
+                let provider_name = known_provider(provider)
+                    .map_or_else(|| provider.clone(), |provider| provider.name);
+                let model = turn.model.map(str::to_owned);
+                let listed = model
+                    .as_deref()
+                    .and_then(|model| billed(catalog, provider, model, ""));
+                let price = listed.and_then(|(listed, model)| listed_price(listed, model));
+                let card = SpendCard {
+                    id: id.clone(),
+                    task_id: task_id.clone(),
+                    quest: quest.clone(),
+                    chat_id: turn.chat_id.to_owned(),
+                    agent_id: turn.agent_id.to_owned(),
+                    agent_name: agent_name(db, turn.agent_id)?,
+                    provider: provider.clone(),
+                    provider_name,
+                    model_name: listed.map(|(_, model)| model.name.clone()),
+                    model,
+                    input_price: price.as_ref().map(|((input, _), _)| *input),
+                    output_price: price.as_ref().map(|((_, output), _)| *output),
+                    price_list: price.map(|(_, list)| list),
+                    created_at_ms: now,
+                };
+                db.execute(
+                    "INSERT INTO spend_requests_v1(id,chat_id,turn_id,task_id,agent_id,provider,credential_revision,model,detail,state,created_at_ms)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending',?10)",
+                    params![
+                        id,
+                        turn.chat_id,
+                        turn.turn_id,
+                        task_id,
+                        turn.agent_id,
+                        provider,
+                        revision,
+                        turn.model.unwrap_or_default(),
+                        serde_json::to_string(&card)?,
+                        now
+                    ],
+                )?;
+                (SpendState::Pending, card)
+            }
+        };
+        match state {
+            SpendState::Approved => approved.push(id),
+            SpendState::Pending => held.push(waiting_words(&card)),
+            SpendState::Declined => held.push(format!(
+                "the owner declined spending on the {} key for this stage",
+                card.provider_name
+            )),
+            SpendState::Consumed => held.push(format!(
+                "the owner's yes to spending on the {} key was already used by an earlier start",
+                card.provider_name
+            )),
+        }
+    }
+    Ok(if held.is_empty() {
+        SpendGate::Clear(approved)
+    } else {
+        SpendGate::Held(held.join("; "))
+    })
+}
+
+pub(crate) fn consume_in(db: &Connection, ids: &[String], now: i64) -> StateResult<()> {
+    for id in ids {
+        let changed = db.execute(
+            "UPDATE spend_requests_v1 SET state='consumed',consumed_at_ms=?2 WHERE id=?1 AND state='approved'",
+            params![id, now],
+        )?;
+        if changed != 1 {
+            return Err(StateError::Conflict(
+                "the owner's yes to this spend was already used by another start".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) enum Decision {
+    Done,
+    Missing,
+    Settled,
+}
+
+pub(crate) fn decide_in(
+    db: &Connection,
+    id: &str,
+    is_allowed: bool,
+    by: &str,
+    now: i64,
+) -> StateResult<Decision> {
+    let changed = db.execute(
+        "UPDATE spend_requests_v1 SET state=?2,decided_by=?3,decided_at_ms=?4 WHERE id=?1 AND state='pending'",
+        params![id, if is_allowed { "approved" } else { "declined" }, by, now],
+    )?;
+    if changed == 1 {
+        return Ok(Decision::Done);
+    }
+    let state: Option<String> = db
+        .query_row(
+            "SELECT state FROM spend_requests_v1 WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match state {
+        Some(_) => Decision::Settled,
+        None => Decision::Missing,
+    })
+}
+
+fn requests_in(db: &Connection, only_pending: bool) -> StateResult<Vec<SpendRequest>> {
+    let mut statement = db.prepare(&format!(
+        "SELECT state,detail FROM spend_requests_v1 {} ORDER BY created_at_ms DESC,id LIMIT 64",
+        if only_pending {
+            "WHERE state='pending'"
+        } else {
+            ""
+        }
+    ))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(state, detail)| {
+            Ok(SpendRequest {
+                card: serde_json::from_str(&detail)?,
+                state: SpendState::parse(&state),
+            })
+        })
+        .collect()
+}
+
 impl AgentService {
-    async fn allowed(&self, agent_id: &str, provider: &str, month: &str) -> Result<bool> {
-        let key = (agent_id.to_owned(), provider.to_owned(), month.to_owned());
+    pub async fn spend_cards(&self) -> Result<Vec<SpendCard>> {
         Ok(self
             .store
-            .call(move |connection, _| {
-                Ok(connection.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM spend_allowances_v1 WHERE agent_id=?1 AND provider=?2 AND month=?3)",
-                    params![key.0, key.1, key.2],
-                    |row| row.get(0),
-                )?)
+            .call(|db, _| requests_in(db, true))
+            .await?
+            .into_iter()
+            .map(|request| request.card)
+            .collect())
+    }
+
+    pub async fn decide_spend(&self, id: &str, is_allowed: bool) -> Result<()> {
+        let id = id.to_owned();
+        self.store
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                if let Err(refusal) = crate::away::read_switch(&tx)?.owners_step(if is_allowed {
+                    "Allowing a spend"
+                } else {
+                    "Declining a spend"
+                }) {
+                    return Ok(Err(AgentError::Conflict(refusal.to_string())));
+                }
+                let outcome = decide_in(&tx, &id, is_allowed, "owner", clock.now_ms())?;
+                tx.commit()?;
+                Ok(match outcome {
+                    Decision::Done => Ok(()),
+                    Decision::Missing => Err(AgentError::NotFound(format!(
+                        "no spend request is called {id}"
+                    ))),
+                    Decision::Settled => Err(AgentError::Conflict(
+                        "this spend request was already decided".into(),
+                    )),
+                })
             })
-            .await?)
+            .await?
     }
 
     pub async fn spend(&self, catalog: &ModelCatalog) -> Result<SpendView> {
         let now = self.store.now_ms();
-        let month = month(now);
         let mut per_use = Vec::new();
         let mut plans_at_limit = Vec::new();
         for account in self.accounts().await? {
@@ -91,32 +416,16 @@ impl AgentService {
                 }
                 continue;
             }
-            let reported = self.models(&account.agent_id).await?;
+            let agent_id = account.agent_id.clone();
             let model = self
-                .defaults(&account.agent_id)
-                .await?
-                .model
-                .or(reported.selected.model);
-            let named = model.as_ref().and_then(|model| {
-                reported
-                    .models
-                    .iter()
-                    .find(|choice| &choice.id == model)
-                    .map(|choice| choice.name.clone())
-            });
+                .store
+                .call(move |db, _| offered_model_in(db, &agent_id, None))
+                .await?;
             let price = model.as_ref().and_then(|model| {
-                let (provider, listed) = listed(
-                    catalog,
-                    &account.provider,
-                    model,
-                    named.as_deref().unwrap_or_default(),
-                )?;
+                let (provider, listed) = billed(catalog, &account.provider, model, "")?;
                 listed_price(provider, listed)
             });
             per_use.push(PerUse {
-                is_allowed: self
-                    .allowed(&account.agent_id, &account.provider, &month)
-                    .await?,
                 agent_id: account.agent_id,
                 provider: account.provider,
                 provider_name: account.provider_name,
@@ -127,72 +436,274 @@ impl AgentService {
             });
         }
         Ok(SpendView {
-            month,
+            month: month(now),
             per_use,
             plans_at_limit,
+            requests: self.store.call(|db, _| requests_in(db, false)).await?,
         })
     }
+}
 
-    pub async fn allow_spend(&self, agent_id: &str, owner_words: &str) -> Result<SpendAllowance> {
-        let account = self
-            .accounts()
-            .await?
-            .into_iter()
-            .find(|account| account.agent_id == agent_id && account.billing == Billing::PerUse)
-            .ok_or_else(|| AgentError::Invalid(format!("{agent_id} is not charged per use")))?;
-        let month = month(self.store.now_ms());
-        let (agent, provider, words, kept_month) = (
-            agent_id.to_owned(),
-            account.provider.clone(),
-            owner_words.to_owned(),
-            month.clone(),
-        );
-        let quoted = self
-            .store
-            .call(move |connection, clock| {
-                let message = match owners_newest_message(connection, &words, 0, |_, _| Ok(false)) {
-                    Ok(message) => message,
-                    Err(AwayError::State(error)) => return Err(error),
-                    Err(refusal) => return Ok(Err(refusal.to_string())),
-                };
-                connection.execute(
-                    "INSERT INTO spend_allowances_v1(agent_id,provider,month,owner_words,turn_id,allowed_at_ms) VALUES(?1,?2,?3,?4,?5,?6)
-                     ON CONFLICT(agent_id,provider,month) DO NOTHING",
-                    params![agent, provider, kept_month, message.words, message.turn_id, clock.now_ms()],
-                )?;
-                Ok(Ok(message.words))
-            })
-            .await?
-            .map_err(AgentError::Invalid)?;
-        Ok(SpendAllowance {
-            agent_id: agent_id.to_owned(),
-            provider: account.provider,
-            month,
-            owner_words: quoted,
-        })
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
 
-    pub async fn spend_refusal(&self, executable: &Path) -> Result<Option<String>> {
-        let Some(agent_id) = executable
-            .strip_prefix(&self.directory)
-            .ok()
-            .and_then(|inside| inside.components().next())
-            .and_then(|part| part.as_os_str().to_str())
-        else {
-            return Ok(None);
+    fn catalog() -> ModelCatalog {
+        let listed = |input: u32, output: u32| {
+            format!(
+                r#""models":[{{"id":"m","name":"M","protocol":"system_one","input_price":{input},"output_price":{output},"context_tokens":1000,"tool_call":true,"structured_output":false,"open_weights":false,"dated_ms":5}}]"#
+            )
         };
-        let month = month(self.store.now_ms());
-        for account in self.accounts().await? {
-            if account.agent_id == agent_id
-                && account.billing == Billing::PerUse
-                && !self.allowed(agent_id, &account.provider, &month).await?
-            {
-                return Ok(Some(format!(
-                    "{agent_id} runs on the owner's {} key and is charged per use; the CEO tells him in the chat what it would cost and records his yes with goblins_spend_allow before a quest starts on it",
-                    account.provider_name
-                )));
-            }
+        ModelCatalog::parse(&format!(
+            r#"{{"billing":{{"id":"billing","name":"Billing","currency":"USD","price_source":"a list",{}}},
+                "maker":{{"id":"maker","name":"Maker","currency":"USD","price_source":"a list",{}}},
+                "other":{{"id":"other","name":"Other","currency":"USD","price_source":"a list","models":[]}}}}"#,
+            listed(2, 8),
+            listed(1, 4)
+        ))
+        .unwrap()
+    }
+
+    fn quest(db: &Connection, id: &str, chats: &[&str]) {
+        let steps: Vec<_> = chats.iter().map(|chat| json!({"chat_id": chat})).collect();
+        db.execute(
+            "INSERT INTO autonomous_tasks_v1(id,stored) VALUES(?1,?2)",
+            params![
+                id,
+                json!({"record": {"title": "Fix login", "steps": steps}}).to_string()
+            ],
+        )
+        .unwrap();
+    }
+
+    fn database() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "{SPEND_REQUESTS}
+             CREATE TABLE agent_status(agent_id TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL);
+             CREATE TABLE autonomous_tasks_v1(id TEXT PRIMARY KEY,stored TEXT NOT NULL CHECK(json_valid(stored)));"
+        ))
+        .unwrap();
+        quest(&db, "quest-1", &["stage-1", "stage-2"]);
+        db
+    }
+
+    fn key(provider: &str, revision: &str) -> (String, String) {
+        (provider.to_owned(), revision.to_owned())
+    }
+
+    fn gate(
+        db: &Connection,
+        chat: &str,
+        turn: &str,
+        model: Option<&str>,
+        keys: &[(String, String)],
+    ) -> SpendGate {
+        gate_in(
+            db,
+            &SpendTurn {
+                chat_id: chat,
+                turn_id: turn,
+                agent_id: "agent",
+                model,
+                keys,
+            },
+            &catalog(),
+            10,
+        )
+        .unwrap()
+    }
+
+    fn held(gate: SpendGate) -> String {
+        match gate {
+            SpendGate::Held(reason) => reason,
+            SpendGate::Clear(_) => panic!("the stage was not held"),
         }
-        Ok(None)
+    }
+
+    fn cleared(gate: SpendGate) -> Vec<String> {
+        match gate {
+            SpendGate::Clear(approved) => approved,
+            SpendGate::Held(reason) => panic!("the stage was held: {reason}"),
+        }
+    }
+
+    fn only_request(db: &Connection) -> SpendRequest {
+        let mut every = requests_in(db, false).unwrap();
+        assert_eq!(every.len(), 1);
+        every.remove(0)
+    }
+
+    #[test]
+    fn a_stage_on_a_saved_key_waits_and_raises_one_request_however_often_it_asks() {
+        let db = database();
+        let keys = [key("billing", "r1")];
+
+        let reasons: Vec<_> = (0..3)
+            .map(|_| held(gate(&db, "stage-1", "turn-1", Some("m"), &keys)))
+            .collect();
+
+        assert!(
+            reasons.iter().all(
+                |reason| reason == "waiting for the owner to allow spending on the billing key"
+            )
+        );
+        let request = only_request(&db);
+        assert_eq!(request.state, SpendState::Pending);
+        assert_eq!(request.card.quest, "Fix login");
+        assert_eq!(request.card.task_id, "quest-1");
+        assert_eq!(request.card.chat_id, "stage-1");
+        assert_eq!(request.card.provider, "billing");
+        assert_eq!(request.card.model.as_deref(), Some("m"));
+    }
+
+    #[test]
+    fn the_request_prices_the_model_at_the_billing_providers_rate_and_never_the_makers() {
+        let db = database();
+        let keys = [key("billing", "r1")];
+
+        held(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
+        held(gate(&db, "stage-1", "turn-1", Some("maker/m"), &keys));
+
+        let mut every = requests_in(&db, false).unwrap();
+        every.sort_by_key(|request| request.card.model.clone());
+        let [billed, makers] = &every[..] else {
+            panic!("{every:?}");
+        };
+        assert_eq!(
+            (billed.card.input_price, billed.card.output_price),
+            (Some(2.0), Some(8.0))
+        );
+        assert_eq!(
+            billed
+                .card
+                .price_list
+                .as_ref()
+                .map(|list| list.source.as_str()),
+            Some("a list")
+        );
+        assert_eq!(
+            (
+                makers.card.input_price,
+                makers.card.output_price,
+                &makers.card.price_list
+            ),
+            (None, None, &None),
+            "a model the billing provider does not list has no price, not its maker's"
+        );
+    }
+
+    #[test]
+    fn an_allowed_request_starts_one_stage_once() {
+        let db = database();
+        let keys = [key("billing", "r1")];
+        held(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
+        let id = only_request(&db).card.id;
+
+        assert!(matches!(
+            decide_in(&db, &id, true, "owner", 11).unwrap(),
+            Decision::Done
+        ));
+        let approved = cleared(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
+        consume_in(&db, &approved, 12).unwrap();
+        let again = consume_in(&db, &approved, 13).unwrap_err();
+        let after = held(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
+
+        assert_eq!(approved, [id]);
+        assert!(matches!(again, StateError::Conflict(_)), "{again}");
+        assert!(after.contains("already used"), "{after}");
+        assert_eq!(only_request(&db).state, SpendState::Consumed);
+    }
+
+    #[test]
+    fn an_approval_funds_no_other_stage_key_model_or_turn() {
+        let db = database();
+        let keys = [key("billing", "r1")];
+        held(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
+        let id = only_request(&db).card.id;
+        decide_in(&db, &id, true, "owner", 11).unwrap();
+
+        for (chat, turn, model, keys) in [
+            ("stage-2", "turn-1", Some("m"), [key("billing", "r1")]),
+            ("stage-1", "turn-1", Some("m"), [key("billing", "r2")]),
+            ("stage-1", "turn-1", None, [key("billing", "r1")]),
+            ("stage-1", "turn-2", Some("m"), [key("billing", "r1")]),
+        ] {
+            held(gate(&db, chat, turn, model, &keys));
+        }
+
+        let pending = requests_in(&db, true).unwrap();
+        assert_eq!(pending.len(), 4);
+        assert!(pending.iter().all(|request| request.card.id != id));
+        assert_eq!(
+            cleared(gate(&db, "stage-1", "turn-1", Some("m"), &keys)),
+            [id]
+        );
+    }
+
+    #[test]
+    fn a_declined_request_keeps_its_stage_held_and_a_decision_is_made_once() {
+        let db = database();
+        let keys = [key("billing", "r1")];
+        held(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
+        let id = only_request(&db).card.id;
+
+        let first = decide_in(&db, &id, false, "owner", 11).unwrap();
+        let second = decide_in(&db, &id, true, "owner", 12).unwrap();
+        let missing = decide_in(&db, "spend-nothing", true, "owner", 12).unwrap();
+        let reason = held(gate(&db, "stage-1", "turn-1", Some("m"), &keys));
+
+        assert!(matches!(first, Decision::Done));
+        assert!(matches!(second, Decision::Settled));
+        assert!(matches!(missing, Decision::Missing));
+        assert_eq!(
+            reason,
+            "the owner declined spending on the billing key for this stage"
+        );
+        assert_eq!(only_request(&db).state, SpendState::Declined);
+    }
+
+    #[test]
+    fn with_several_keys_the_request_names_the_one_that_lists_the_model_or_every_one() {
+        let db = database();
+        let both = [key("billing", "r1"), key("other", "r2")];
+        let neither = [key("other", "r2"), key("elsewhere", "r3")];
+
+        held(gate(&db, "stage-1", "turn-1", Some("m"), &both));
+        held(gate(&db, "stage-2", "turn-1", Some("m"), &neither));
+
+        let mut providers: Vec<_> = requests_in(&db, false)
+            .unwrap()
+            .into_iter()
+            .map(|request| (request.card.chat_id, request.card.provider))
+            .collect();
+        providers.sort();
+        assert_eq!(
+            providers,
+            [
+                ("stage-1".to_owned(), "billing".to_owned()),
+                ("stage-2".to_owned(), "elsewhere".to_owned()),
+                ("stage-2".to_owned(), "other".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chat_that_is_no_stage_of_a_quest_or_runs_on_no_key_is_never_held() {
+        let db = database();
+
+        let no_quest = gate(
+            &db,
+            "owner-chat",
+            "turn-1",
+            Some("m"),
+            &[key("billing", "r1")],
+        );
+        let no_key = gate(&db, "stage-1", "turn-1", Some("m"), &[]);
+
+        assert!(cleared(no_quest).is_empty());
+        assert!(cleared(no_key).is_empty());
+        assert!(requests_in(&db, false).unwrap().is_empty());
     }
 }

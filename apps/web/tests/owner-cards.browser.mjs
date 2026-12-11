@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { fixtureFor, SIGN_IN_LINK, SIGN_IN_REASON, VIEWPORTS } from "./feature-driver.mjs";
-import { elicitationCard, isUnservedRoute, keyCard, origin, signInCard } from "./fixture-controller.mjs";
+import { elicitationCard, isUnservedRoute, keyCard, origin, signInCard, spendCard } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -204,6 +204,36 @@ try {
   assert.deepEqual(keyed.requests.filter((request) => request.path === "/v2/cards/key-later/decline").map((request) => request.body), [{}]);
   await keyPage.close();
 
+  const spending = fixtureFor("waiting-spend");
+  spending.ownerCards.cards.push(
+    spendCard("spend-unpriced", { model: "acme/new-model", model_name: undefined, input_price: undefined, output_price: undefined, price_list: undefined, created_at_ms: Date.now() - 30_000 }),
+  );
+  const spendPage = await openPage(spending);
+  const spendCenter = spendPage.locator('[data-feature="command-center"]');
+  const spendCardShown = spendCenter.locator('[data-feature="spend-card"]');
+  await expect
+    .poll(() => spendPage.evaluate(() => window.testNotifications), { message: "each spend card raises one notification naming the quest" })
+    .toEqual([
+      { title: "Add rate limiting to the shop API", body: "Asks to spend on a key" },
+      { title: "Add rate limiting to the shop API", body: "Asks to spend on a key" },
+    ]);
+  await openCommandCenter(spendPage);
+  await spendCardShown.waitFor();
+  await expect(spendCardShown).toContainText("Pi would start on your OpenRouter key, which OpenRouter charges for every token.");
+  await expect(spendCardShown).toContainText("GLM 5.4, $1.40 in and $4.40 out per million tokens, OpenRouter's public model list, Dec 8");
+  await expect(spendCardShown).toContainText("Allow covers this stage only");
+  await review(spendPage, "spend-card", spendCardShown);
+  assert.equal(await spendCardShown.getByRole("button", { name: "Allow", exact: true }).count(), 1, "the card offers Allow and Decline and nothing that quotes the owner");
+  await spendCardShown.getByRole("button", { name: "Allow", exact: true }).click();
+  assert.deepEqual(spending.requests.filter((request) => request.path === "/v2/cards/spend-hero/allow").map((request) => request.body), [{}]);
+  await expect(spendCardShown).toContainText("acme/new-model, price unknown");
+  await review(spendPage, "spend-card-unpriced", spendCardShown);
+  await spendCardShown.getByRole("button", { name: "Decline", exact: true }).click();
+  assert.deepEqual(spending.requests.filter((request) => request.path === "/v2/cards/spend-unpriced/decline").map((request) => request.body), [{}]);
+  await expect(spendCardShown).toHaveCount(0);
+  assert.equal(spending.requests.filter((request) => request.path.endsWith("/allow")).length, 1, "only the press on the first card allowed anything");
+  await spendPage.close();
+
   const asked = fixtureFor("waiting-elicitation");
   asked.ownerCards.cards.push(
     elicitationCard("ask-address", { kind: "address", url: DEVICE_ADDRESS, host: "login.example.com" }, { message: "Approve this device", created_at_ms: Date.now() - 30_000 }),
@@ -285,7 +315,7 @@ try {
   await before.close();
 
   assert.deepEqual(errors, []);
-  console.log("Owner cards browser check passed: an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in, and one whose sign-in expired says so with the agent's words; a key the work needs goes from a masked field straight to the key routes and nowhere else, and can be declined; an agent's request for a code or an address is answered only by the owner, and the code goes to that answer alone; a card that cannot be read says so without hiding the others.");
+  console.log("Owner cards browser check passed: an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in, and one whose sign-in expired says so with the agent's words; a stage about to start on a key charged per use waits as a card with the model and its price, allowed once by the owner pressing Allow and declined by Decline, and never by anything typed; a key the work needs goes from a masked field straight to the key routes and nowhere else, and can be declined; an agent's request for a code or an address is answered only by the owner, and the code goes to that answer alone; a card that cannot be read says so without hiding the others.");
 } catch (error) {
   if (output) await shownPage.screenshot({ path: path.join(output, "owner-cards-failure.png"), fullPage: true }).catch(() => {});
   console.error(await shownPage.locator("body").innerText().catch(() => ""));

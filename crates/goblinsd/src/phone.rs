@@ -314,6 +314,7 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("GET", "/v2/away/report", Reach::Phone),
     ("POST", "/v2/away/decisions/{seq}/change", Reach::Phone),
     ("GET", "/v2/cards", Reach::Phone),
+    ("POST", "/v2/cards/{id}/allow", Reach::Denied),
     ("POST", "/v2/cards/{id}/decline", Reach::Denied),
     ("POST", "/v2/cards/{id}/answer", Reach::Denied),
     ("GET", "/v2/keys", Reach::Denied),

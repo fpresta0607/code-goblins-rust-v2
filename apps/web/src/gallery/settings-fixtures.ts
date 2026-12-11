@@ -201,6 +201,7 @@ export const MODELS: AgentModels = {
     { id: "high", name: "High" },
   ],
   settable_efforts: ["low", "medium", "high"],
+  selected: { model: "sonnet-5-5" },
   defaults: { model: "sonnet-5-5", effort: "high" },
   price_list: { source: "models.dev", dated_ms: Date.UTC(2026, 11, 11, 3), currency: "USD" },
 };

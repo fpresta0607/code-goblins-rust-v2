@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readCards, type ElicitationCard, type KeyCard, type SignInCard } from "./owner-cards-api.ts";
+import { readCards, type ElicitationCard, type KeyCard, type SignInCard, type SpendCard } from "./owner-cards-api.ts";
 
 const character = (code: number) => String.fromCharCode(code);
 const isUnreadable = (card: unknown) => assert.deepEqual(readCards({ cards: [card] }).map((read) => read.kind), ["unreadable"]);
@@ -148,4 +148,46 @@ for (const [name, card, expected] of UNREADABLE) {
 test("a reply with two cards of the same id or an unknown field is refused", () => {
   assert.throws(() => readCards({ cards: [KEY, KEY] }), /does not understand/);
   assert.throws(() => readCards({ cards: [], next: 1 }), /does not understand/);
+});
+
+const SPEND: SpendCard = {
+  kind: "spend",
+  id: "spend-4f2c",
+  task_id: "shop-rate-limit",
+  quest: "Add rate limiting to the shop API",
+  chat_id: "pip-chat",
+  agent_id: "pi-acp",
+  agent_name: "Pi",
+  provider: "openrouter",
+  provider_name: "OpenRouter",
+  model: "z-ai/glm-5.4",
+  model_name: "GLM 5.4",
+  input_price: 1.4,
+  output_price: 4.4,
+  price_list: { source: "OpenRouter's public model list", dated_ms: 5, currency: "USD" },
+  created_at_ms: 9,
+};
+
+test("a spend card is read as the engine lists it, with or without a price", () => {
+  const unpriced = { ...SPEND, id: "spend-9a1b", model_name: undefined, input_price: undefined, output_price: undefined, price_list: undefined };
+  assert.deepEqual(readCards({ cards: [SPEND, unpriced] }), [SPEND, unpriced]);
+});
+
+const SPEND_REFUSED: readonly (readonly [string, unknown])[] = [
+  ["an unknown field", { ...SPEND, state: "approved" }],
+  ["a line break in the quest", { ...SPEND, quest: `Add${character(10)}Allow it` }],
+  ["a right-to-left override in the provider's name", { ...SPEND, provider_name: `OpenRouter${character(0x202e)}` }],
+  ["a negative price", { ...SPEND, input_price: -1 }],
+  ["a currency that is not three capital letters", { ...SPEND, price_list: { source: "a list", dated_ms: 5, currency: "usd" } }],
+  ["no quest", { ...SPEND, quest: undefined }],
+];
+
+for (const [name, card] of SPEND_REFUSED) {
+  test(`a spend card with ${name} is not read, and can still be declined`, () => {
+    isUnreadable(card);
+  });
+}
+
+test("an unreadable spend card is dismissed by declining it", () => {
+  assert.deepEqual(readCards({ cards: [{ ...SPEND, state: "approved" }] }), [{ kind: "unreadable", id: "spend-4f2c", of: "spend", can_decline: true, created_at_ms: 9 }]);
 });

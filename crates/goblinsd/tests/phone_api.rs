@@ -1001,6 +1001,7 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
     f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
     let named = [
+        ("POST", "/v2/cards/{id}/allow"),
         ("POST", "/v2/cards/{id}/decline"),
         ("POST", "/v2/cards/{id}/answer"),
         ("GET", "/v2/keys"),

@@ -799,19 +799,6 @@ impl BridgeService {
                     .catalog();
                 Ok(serde_json::to_value(self.agents()?.spend(catalog).await?)?)
             }
-            "goblins_spend_allow" => {
-                self.ensure_overseer(scope).await?;
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    agent_id: String,
-                    owner_words: String,
-                }
-                let a: Args = serde_json::from_value(args)?;
-                Ok(
-                    json!({"allowed": self.agents()?.allow_spend(&a.agent_id, &a.owner_words).await?}),
-                )
-            }
             "goblins_away_decide" => {
                 self.ensure_away_decider(scope).await?;
                 let request: DecisionRequest = serde_json::from_value(args)?;
@@ -1279,19 +1266,13 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_spend",
-            "Assigned CEO only: read what work would cost before it is proposed. per_use lists each agent signed in by the owner's saved key, which its provider charges for every token: the key's provider, the model a new session starts with, its price per million tokens in and out with the dated price list it comes from, and whether the owner already said yes this month. plans_at_limit lists each plan account at its limit with the provider's own words and when it resets. Reading grants no authority.",
+            "Assigned CEO only: read what work would cost before it is proposed. per_use lists each agent signed in by the owner's saved key, which its provider charges for every token: the key's provider, the model a new session starts with and its price per million tokens in and out at that provider's rate with the dated price list it comes from, or no price when the list has none. plans_at_limit lists each plan account at its limit with the provider's own words and when it resets. requests lists the spend requests Goblins raised when a goblin's stage was about to start on such a key: each is an owner card with Allow and Decline, and only the owner's press allows it, or your own decision while Away is on. Reading grants no authority.",
             json!({}),
             vec![],
         ),
         (
-            "goblins_spend_allow",
-            "Assigned CEO only: record the owner's yes to spending per use on one agent this month, giving his whole newest message to you in this conversation as owner_words. Before any quest would run on a per_use agent, tell him in this chat which goblin would run, on which key, with which model and at what price per million tokens in and out, and ask whether to spend or wait for a plan; record his answer only when he says yes. Goblins accepts owner_words only when they equal, apart from spacing, the whole text of his newest message here. Until then no quest starts on that agent.",
-            json!({"agent_id":string(),"owner_words":string()}),
-            vec!["agent_id", "owner_words"],
-        ),
-        (
             "goblins_away_decide",
-            "Assigned CEO only, while Away is on: decide what the owner would have been asked, act on it, and record it once with what had to be decided (question), the options you weighed (2 to 8), the one you chose (decided, exactly one of the options) and the evidence it stands on. subject is {kind:choice} for your own decision, {kind:goblin_question,project_id,question_id} to answer a goblin's question raised to you, whose choices in order are the options, from none to 12, and with none decided is your free answer, or {kind:proposal,proposal_id} for your own proposal raised to you, whose options are approve and decline. Set deletes_data to true when carrying it out deletes data: Goblins has no backup it has verified can be restored, so the step is left for the owner and nothing is decided. Keep id stable; repeating the identical call returns the record.",
+            "Assigned CEO only, while Away is on: decide what the owner would have been asked, act on it, and record it once with what had to be decided (question), the options you weighed (2 to 8), the one you chose (decided, exactly one of the options) and the evidence it stands on. subject is {kind:choice} for your own decision, {kind:goblin_question,project_id,question_id} to answer a goblin's question raised to you, whose choices in order are the options, from none to 12, and with none decided is your free answer, or {kind:proposal,proposal_id} for your own proposal raised to you, whose options are approve and decline, or {kind:spend,request_id} for a pending spend request from goblins_spend, whose options are allow and decline. Set deletes_data to true when carrying it out deletes data: Goblins has no backup it has verified can be restored, so the step is left for the owner and nothing is decided. Keep id stable; repeating the identical call returns the record.",
             json!({"id":string(),"question":string(),"options":{"type":"array","items":string()},"decided":string(),"evidence":string(),"deletes_data":{"type":"boolean"},"subject":{"type":"object"}}),
             vec![
                 "id",

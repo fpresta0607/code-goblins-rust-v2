@@ -67,7 +67,7 @@ async fn an_accounts_models_carry_context_price_and_the_owners_defaults_from_the
     let catalog = catalog(&listed("preset", "Preset", 1.25, 10.0, 20));
     fixture
         .service
-        .set_defaults("fixture-agent", defaults(Some("chosen"), Some("high")))
+        .set_defaults("fixture-agent", defaults(Some("preset"), Some("high")))
         .await
         .unwrap();
 
@@ -97,13 +97,40 @@ async fn an_accounts_models_carry_context_price_and_the_owners_defaults_from_the
     assert_eq!(listed["settable_efforts"], json!(["medium", "high"]));
     assert_eq!(
         listed["defaults"],
-        json!({"model": "chosen", "effort": "high"})
+        json!({"model": "preset", "effort": "high"})
     );
     assert!(matches!(unknown, AgentError::NotFound(_)), "{unknown}");
 }
 
+fn offered_models(ids: &[(&str, &str)]) -> AgentModels {
+    AgentModels {
+        agent_id: "fixture-agent".into(),
+        version: "1.0.0".into(),
+        models: ids
+            .iter()
+            .map(|(id, name)| ReportedChoice {
+                id: (*id).into(),
+                name: (*name).into(),
+            })
+            .collect(),
+        modes: Vec::new(),
+        efforts: vec![
+            ReportedChoice {
+                id: "high".into(),
+                name: "High".into(),
+            },
+            ReportedChoice {
+                id: "max".into(),
+                name: "Max".into(),
+            },
+        ],
+        selected: SelectedOptions::default(),
+        reported_at_ms: Some(5),
+    }
+}
+
 #[test]
-fn a_model_is_found_by_its_id_its_makers_prefix_or_its_name_and_priced_from_one_list() {
+fn a_provider_the_catalog_lists_is_the_billing_authority_and_a_makers_price_is_never_borrowed() {
     let catalog = catalog(
         &[
             listed("own", "Own", 1.0, 2.0, 50),
@@ -111,25 +138,12 @@ fn a_model_is_found_by_its_id_its_makers_prefix_or_its_name_and_priced_from_one_
         ]
         .join(","),
     );
-    let choice = |id: &str, name: &str| ReportedChoice {
-        id: id.into(),
-        name: name.into(),
-    };
-    let offered = AgentModels {
-        agent_id: "fixture-agent".into(),
-        version: "1.0.0".into(),
-        models: vec![
-            choice("own", "Own"),
-            choice("maker/deep", "Deep"),
-            choice("large", "fixture large"),
-            choice("other/far", "Far"),
-            choice("maker/missing", "Missing"),
-        ],
-        modes: Vec::new(),
-        efforts: vec![choice("high", "High"), choice("max", "Max")],
-        selected: SelectedOptions::default(),
-        reported_at_ms: Some(5),
-    };
+    let offered = offered_models(&[
+        ("own", "Own"),
+        ("large", "fixture large"),
+        ("maker/deep", "Deep"),
+        ("openrouter/own", "Own"),
+    ]);
 
     let shown = serde_json::to_value(priced(offered, ACCOUNT, "openrouter", &catalog)).unwrap();
 
@@ -137,17 +151,44 @@ fn a_model_is_found_by_its_id_its_makers_prefix_or_its_name_and_priced_from_one_
         shown["models"],
         json!([
             {"id": "own", "name": "Own", "context_tokens": 400_000, "input_price": 1.0, "output_price": 2.0},
-            {"id": "maker/deep", "name": "Deep", "context_tokens": 1_000_000, "input_price": 3.0, "output_price": 15.0},
             {"id": "large", "name": "fixture large", "context_tokens": 400_000, "input_price": 4.0, "output_price": 8.0},
+            {"id": "maker/deep", "name": "Deep"},
+            {"id": "openrouter/own", "name": "Own", "context_tokens": 400_000, "input_price": 1.0, "output_price": 2.0}
+        ])
+    );
+    assert_eq!(
+        shown["price_list"],
+        json!({"source": "models.dev", "dated_ms": 40, "currency": "USD"})
+    );
+    assert_eq!(shown["settable_efforts"], json!(["high"]));
+}
+
+#[test]
+fn an_account_of_a_provider_the_catalog_does_not_list_is_priced_by_the_maker_named_in_the_id() {
+    let catalog = catalog("");
+    let offered = offered_models(&[
+        ("maker/deep", "Deep"),
+        ("other/far", "Far"),
+        ("maker/missing", "Missing"),
+        ("deep", "Deep"),
+    ]);
+
+    let shown =
+        serde_json::to_value(priced(offered, "pi-acp.default", "pi-acp", &catalog)).unwrap();
+
+    assert_eq!(
+        shown["models"],
+        json!([
+            {"id": "maker/deep", "name": "Deep", "context_tokens": 1_000_000, "input_price": 3.0, "output_price": 15.0},
             {"id": "other/far", "name": "Far", "context_tokens": 8000},
-            {"id": "maker/missing", "name": "Missing"}
+            {"id": "maker/missing", "name": "Missing"},
+            {"id": "deep", "name": "Deep"}
         ])
     );
     assert_eq!(
         shown["price_list"],
         json!({"source": "models.dev", "dated_ms": 30, "currency": "USD"})
     );
-    assert_eq!(shown["settable_efforts"], json!(["high"]));
 }
 
 #[test]
@@ -235,6 +276,7 @@ async fn a_default_is_one_the_agent_offered_and_a_new_session_starts_with_it() {
         defaults(Some("invented"), None),
         defaults(None, Some("low")),
         defaults(None, Some("chosen")),
+        defaults(Some("chosen"), Some("high")),
     ];
     let mut refusals = Vec::new();
     for chosen in refused {
@@ -248,7 +290,7 @@ async fn a_default_is_one_the_agent_offered_and_a_new_session_starts_with_it() {
     }
     let saved = fixture
         .service
-        .set_defaults("fixture-agent", defaults(Some("chosen"), Some("high")))
+        .set_defaults("fixture-agent", defaults(Some("preset"), Some("high")))
         .await
         .unwrap();
     let after = fixture.chat_without_a_model("after").await;
@@ -268,9 +310,9 @@ async fn a_default_is_one_the_agent_offered_and_a_new_session_starts_with_it() {
         assert!(matches!(refusal, AgentError::Invalid(_)), "{refusal}");
     }
     assert_eq!(before, json!({"model": null, "effort": null}));
-    assert_eq!(saved, defaults(Some("chosen"), Some("high")));
-    assert_eq!(after, json!({"model": "chosen", "effort": "high"}));
-    assert_eq!(listed.defaults, defaults(Some("chosen"), Some("high")));
+    assert_eq!(saved, defaults(Some("preset"), Some("high")));
+    assert_eq!(after, json!({"model": "preset", "effort": "high"}));
+    assert_eq!(listed.defaults, defaults(Some("preset"), Some("high")));
     assert_eq!(reset, json!({"model": null, "effort": null}));
 }
 
@@ -291,55 +333,38 @@ async fn a_default_the_running_version_no_longer_offers_is_left_out_of_a_new_ses
 }
 
 #[tokio::test]
-async fn work_on_a_saved_key_is_held_until_the_owner_says_yes_and_a_plan_is_not() {
-    let (fixture, _) = Fixture::installed("agent-key").await;
-    let program = fixture
-        .service
-        .install_record("fixture-agent", "1.0.0")
-        .await
-        .unwrap()
-        .unwrap()
-        .program
-        .unwrap();
-    let on_a_plan = fixture.service.spend_refusal(&program).await.unwrap();
-    fixture
-        .save_key(&["or-good", "spend-check"].join("-"))
-        .await;
+async fn a_model_chosen_alone_keeps_no_effort_the_agent_never_confirmed_for_it() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
 
-    let held = fixture.service.spend_refusal(&program).await.unwrap();
-    let elsewhere = fixture
+    let saved_pair = fixture
         .service
-        .spend_refusal(&fixture.path("tools/npm"))
+        .set_defaults("fixture-agent", defaults(Some("preset"), Some("high")))
         .await
         .unwrap();
-    let spend = fixture
+    let switched = fixture
         .service
-        .spend(&catalog(&listed("preset", "Preset", 1.25, 10.0, 20)))
+        .set_defaults("fixture-agent", defaults(Some("chosen"), None))
         .await
         .unwrap();
-    let unquoted = fixture
-        .service
-        .allow_spend("fixture-agent", "Yes, spend on it")
-        .await
-        .unwrap_err();
+    let read_back = fixture.service.defaults("fixture-agent").await.unwrap();
 
-    assert_eq!(on_a_plan, None);
-    assert_eq!(
-        held.as_deref(),
-        Some(
-            "fixture-agent runs on the owner's OpenRouter key and is charged per use; the CEO tells him in the chat what it would cost and records his yes with goblins_spend_allow before a quest starts on it"
+    assert_eq!(saved_pair, defaults(Some("preset"), Some("high")));
+    assert_eq!(switched, defaults(Some("chosen"), None));
+    assert_eq!(read_back, defaults(Some("chosen"), None));
+}
+
+#[tokio::test]
+async fn an_effort_saved_beside_a_model_the_agent_did_not_confirm_it_for_starts_nothing() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    rusqlite::Connection::open(fixture.path("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO agent_defaults_v1(agent_id,model,effort,changed_at_ms) VALUES('fixture-agent','chosen','high',1)",
+            [],
         )
-    );
-    assert_eq!(elsewhere, None);
-    let listed = serde_json::to_value(&spend).unwrap();
-    assert_eq!(
-        listed["per_use"],
-        json!([{"agent_id": "fixture-agent", "provider": "openrouter", "provider_name": "OpenRouter",
-                "model": "preset", "input_price": 1.25, "output_price": 10.0,
-                "price_list": {"source": "models.dev", "dated_ms": 20, "currency": "USD"},
-                "is_allowed": false}])
-    );
-    assert_eq!(listed["plans_at_limit"], json!([]));
-    assert_eq!(listed["month"], "1970-01");
-    assert!(matches!(unquoted, AgentError::Invalid(_)), "{unquoted}");
+        .unwrap();
+
+    let started = fixture.chat_without_a_model("chat").await;
+
+    assert_eq!(started, json!({"model": "chosen", "effort": null}));
 }

@@ -165,27 +165,40 @@ fn reported(
     models
 }
 
+pub(super) fn billed<'a>(
+    catalog: &'a ModelCatalog,
+    provider: &str,
+    id: &str,
+    name: &str,
+) -> Option<(&'a CatalogProvider, &'a CatalogModel)> {
+    let own = catalog.provider(provider)?;
+    let bare = id
+        .strip_prefix(provider)
+        .and_then(|rest| rest.strip_prefix('/'));
+    [Some(id), bare]
+        .into_iter()
+        .flatten()
+        .find_map(|key| own.model(key))
+        .or_else(|| {
+            own.models
+                .iter()
+                .find(|model| model.name.eq_ignore_ascii_case(name.trim()))
+        })
+        .map(|model| (own, model))
+}
+
 pub(super) fn listed<'a>(
     catalog: &'a ModelCatalog,
     provider: &str,
     id: &str,
     name: &str,
 ) -> Option<(&'a CatalogProvider, &'a CatalogModel)> {
-    let own = catalog.provider(provider);
-    own.and_then(|own| Some((own, own.model(id)?)))
-        .or_else(|| {
-            let (maker, rest) = id.split_once('/')?;
-            let maker = catalog.provider(maker)?;
-            Some((maker, maker.model(rest)?))
-        })
-        .or_else(|| {
-            let own = own?;
-            let model = own
-                .models
-                .iter()
-                .find(|model| model.name.eq_ignore_ascii_case(name.trim()))?;
-            Some((own, model))
-        })
+    if catalog.provider(provider).is_some() {
+        return billed(catalog, provider, id, name);
+    }
+    let (maker, rest) = id.split_once('/')?;
+    let maker = catalog.provider(maker)?;
+    Some((maker, maker.model(rest)?))
 }
 
 pub(super) fn listed_price(

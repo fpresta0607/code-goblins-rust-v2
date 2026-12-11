@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/cards", get(cards))
+        .route("/v2/cards/{id}/allow", post(allow))
         .route("/v2/cards/{id}/decline", post(decline))
         .route("/v2/cards/{id}/answer", post(answer))
 }
@@ -85,6 +86,14 @@ async fn cards(
     cards.extend(
         c.app
             .agents
+            .spend_cards()
+            .await?
+            .into_iter()
+            .map(Card::Spend),
+    );
+    cards.extend(
+        c.app
+            .agents
             .sign_in_cards()
             .await?
             .into_iter()
@@ -100,7 +109,21 @@ async fn decline(
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
     body::<Nothing>(&bytes)?;
-    c.app.away.owners_step("Declining a key request").await?;
-    c.app.key_requests.decline(&id).await?;
+    if id.starts_with("spend-") {
+        c.app.agents.decide_spend(&id, false).await?;
+    } else {
+        c.app.away.owners_step("Declining a key request").await?;
+        c.app.key_requests.decline(&id).await?;
+    }
     Ok(Json(json!({ "declined": true })))
+}
+
+async fn allow(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    body::<Nothing>(&bytes)?;
+    c.app.agents.decide_spend(&id, true).await?;
+    Ok(Json(json!({ "allowed": true })))
 }
