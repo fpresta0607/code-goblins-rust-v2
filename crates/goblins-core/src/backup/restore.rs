@@ -1,4 +1,6 @@
-use super::{ARCHIVE, DATABASE, HELD, Manifest, SIDECARS, copy_measured, is_plain_name, verify};
+use super::{
+    ARCHIVE, DATABASE, HELD, IDENTITY, Manifest, SIDECARS, copy_measured, is_plain_name, verify,
+};
 use crate::{
     controller::{Held, LOCK_FILE, StateLock, ensure_private_dir, private_dir, write_json},
     state,
@@ -32,7 +34,21 @@ struct Pending {
     kept: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Installation {
+    Same,
+    Clone,
+}
+
 pub fn restore(backup: &Path, state_dir: &Path) -> Result<Restored> {
+    restore_as(backup, state_dir, Installation::Same)
+}
+
+pub fn clone(backup: &Path, state_dir: &Path) -> Result<Restored> {
+    restore_as(backup, state_dir, Installation::Clone)
+}
+
+fn restore_as(backup: &Path, state_dir: &Path, installation: Installation) -> Result<Restored> {
     let manifest = verify(backup)?;
     let backup = backup.canonicalize()?;
     let (parent, name) = target(state_dir)?;
@@ -68,19 +84,20 @@ pub fn restore(backup: &Path, state_dir: &Path) -> Result<Restored> {
         kept.display()
     );
     std::fs::DirBuilder::new().mode(0o700).create(&staging)?;
-    let swapped = stage(&backup, &manifest, &staging).and_then(|restored_state_lock| {
-        if replaces {
-            write_json(
-                &staging.join(PENDING),
-                &Pending {
-                    staging: file_name(&staging)?,
-                    kept: file_name(&kept)?,
-                },
-            )?;
-        }
-        swap(&staging, &state_dir, replaces)?;
-        Ok(restored_state_lock)
-    });
+    let swapped =
+        stage(&backup, &manifest, &staging, installation).and_then(|restored_state_lock| {
+            if replaces {
+                write_json(
+                    &staging.join(PENDING),
+                    &Pending {
+                        staging: file_name(&staging)?,
+                        kept: file_name(&kept)?,
+                    },
+                )?;
+            }
+            swap(&staging, &state_dir, replaces)?;
+            Ok(restored_state_lock)
+        });
     let _restored_state_lock = match swapped {
         Ok(lock) => lock,
         Err(error) => {
@@ -165,7 +182,12 @@ fn lock(state_dir: &Path) -> Result<StateLock> {
     })
 }
 
-fn stage(backup: &Path, manifest: &Manifest, staging: &Path) -> Result<StateLock> {
+fn stage(
+    backup: &Path,
+    manifest: &Manifest,
+    staging: &Path,
+    installation: Installation,
+) -> Result<StateLock> {
     for entry in &manifest.files {
         if let Some(folder) = Path::new(&entry.path).parent() {
             private_dir(&staging.join(folder))?;
@@ -181,6 +203,9 @@ fn stage(backup: &Path, manifest: &Manifest, staging: &Path) -> Result<StateLock
         "the restored database could not be opened; the state directory was left as it was",
     )?;
     withdraw_access(&staging.join(DATABASE))?;
+    if installation == Installation::Clone {
+        become_a_clone(staging)?;
+    }
     let lock = StateLock::take(staging)?;
     let archive = staging.join(ARCHIVE);
     if archive.is_dir() {
@@ -201,6 +226,24 @@ fn withdraw_access(database: &Path) -> Result<()> {
          UPDATE trusted_workers_v1 SET enabled=0;
          UPDATE worker_enrollments_v1 SET code_hash=NULL;
          UPDATE worker_leases_v1 SET state='uncertain' WHERE state IN ('reserved','dispatched');
+         COMMIT;",
+    )?;
+    database.close().map_err(|(_, error)| error)?;
+    Ok(())
+}
+
+fn become_a_clone(staging: &Path) -> Result<()> {
+    write_json(&staging.join(IDENTITY), &Uuid::new_v4().to_string())?;
+    let database = Connection::open(staging.join(DATABASE))?;
+    database.execute_batch(
+        "BEGIN;
+         UPDATE orchestration_meta_v1 SET namespace=lower(hex(randomblob(32)));
+         DELETE FROM orchestration_cache_digests_v1;
+         UPDATE semantic_namespace_v1 SET namespace=lower(hex(randomblob(32)));
+         DELETE FROM semantic_chunks_v1;
+         DELETE FROM semantic_manifest_v1;
+         DELETE FROM redis_indexes_v1;
+         DELETE FROM chat_bridges_v1;
          COMMIT;",
     )?;
     database.close().map_err(|(_, error)| error)?;

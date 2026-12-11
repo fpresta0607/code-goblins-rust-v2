@@ -17,8 +17,10 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     net::SocketAddr,
-    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Stdio},
     sync::{Arc, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -35,6 +37,22 @@ const CONTRACT_KINDS: [&str; 6] = [
     "history",
 ];
 
+fn write_executable(path: &Path, contents: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
 struct Fixture {
     root: TempDir,
     application: Arc<Application>,
@@ -47,8 +65,7 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let tools = root.path().join("tools");
         fs::create_dir(&tools).unwrap();
-        fs::write(tools.join("hc"), PEER.replace("\r\n", "\n")).unwrap();
-        fs::set_permissions(tools.join("hc"), fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&tools.join("hc"), &PEER.replace("\r\n", "\n"));
         let service = SessionService::open(
             &root.path().join("state"),
             &tools.join("hc"),
@@ -425,4 +442,141 @@ async fn an_archived_quest_reads_back_and_its_month_goes_only_on_the_owners_pres
             .join("state/archive/2025-01.sqlite3")
             .exists()
     );
+}
+
+const GIGABYTE: u64 = 1_000_000_000;
+
+fn measured_as(state: &std::path::Path, unit: &str, bytes: u64, modified_at_ms: i64) {
+    let db = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE storage_units_v1 SET bytes=?2,modified_at_ms=?3 WHERE unit=?1",
+            rusqlite::params![unit, bytes as i64, modified_at_ms],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "{unit} was not measured");
+}
+
+fn an_unlanded_quest_owns(state: &std::path::Path, worktree: &std::path::Path) {
+    let db = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let stored = json!({"record": {
+        "state": "ready",
+        "cleanup": "retained",
+        "updated_at_ms": SETTLED_IN_JANUARY_2025,
+        "follow_ups": [],
+        "worktree": {"id": "unlanded", "project_id": "shop", "path": worktree},
+    }});
+    db.execute(
+        "INSERT INTO autonomous_tasks_v1(id,stored) VALUES('unlanded',?1)",
+        [stored.to_string()],
+    )
+    .unwrap();
+}
+
+async fn a_whole_pass(fixture: &Fixture) {
+    for _ in 0..80 {
+        fixture
+            .application
+            .housekeeping
+            .tick(now_ms())
+            .await
+            .unwrap();
+    }
+}
+
+async fn leftovers_beside_unlanded_work(
+    fixture: &Fixture,
+    unlanded_bytes: u64,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let state = fixture.root.path().join("state").canonicalize().unwrap();
+    for scratch in ["first", "second", "third"] {
+        fs::create_dir_all(state.join("speech-tmp").join(scratch)).unwrap();
+        fs::write(state.join("speech-tmp").join(scratch).join("clip.wav"), "x").unwrap();
+    }
+    let worktree = state.join("worktrees/shop/unlanded");
+    fs::create_dir_all(&worktree).unwrap();
+    fs::write(worktree.join("draft.txt"), "unsaved\n").unwrap();
+    an_unlanded_quest_owns(&state, &worktree);
+    fixture.measured().await;
+    let now = now_ms();
+    measured_as(
+        &state,
+        "worktrees/shop/unlanded",
+        unlanded_bytes,
+        now - 5_000,
+    );
+    measured_as(&state, "speech-tmp/first", GIGABYTE, now - 4_000);
+    measured_as(&state, "speech-tmp/second", GIGABYTE, now - 3_000);
+    measured_as(&state, "speech-tmp/third", GIGABYTE, now - 2_000);
+    (state, worktree)
+}
+
+fn leftovers_left(state: &std::path::Path) -> Vec<bool> {
+    ["first", "second", "third"]
+        .map(|scratch| state.join("speech-tmp").join(scratch).exists())
+        .to_vec()
+}
+
+#[tokio::test]
+async fn unlanded_work_far_over_the_limit_clears_nothing_while_rebuildable_data_is_under_it() {
+    let fixture = Fixture::new().await;
+    let (state, worktree) = leftovers_beside_unlanded_work(&fixture, 40 * GIGABYTE).await;
+
+    let (lowered, report) = fixture
+        .call(
+            "POST",
+            "/v2/storage/limit",
+            Some(json!({"regenerable_limit_bytes": 4 * GIGABYTE})),
+        )
+        .await;
+    a_whole_pass(&fixture).await;
+
+    assert_eq!(lowered, StatusCode::OK, "{report}");
+    assert_eq!(leftovers_left(&state), [true, true, true]);
+    assert_eq!(
+        fs::read_to_string(worktree.join("draft.txt")).unwrap(),
+        "unsaved\n"
+    );
+    assert_eq!(report["regenerable_bytes"], 3 * GIGABYTE, "{report}");
+    assert_eq!(report["held_bytes"], 40 * GIGABYTE, "{report}");
+}
+
+#[tokio::test]
+async fn over_the_owners_limit_the_oldest_leftovers_go_first_until_under_and_unlanded_work_stays() {
+    let fixture = Fixture::new().await;
+    let (state, worktree) = leftovers_beside_unlanded_work(&fixture, 3 * GIGABYTE).await;
+
+    a_whole_pass(&fixture).await;
+    let under_the_seed_limit = leftovers_left(&state);
+    let (lowered, report) = fixture
+        .call(
+            "POST",
+            "/v2/storage/limit",
+            Some(json!({"regenerable_limit_bytes": GIGABYTE})),
+        )
+        .await;
+    a_whole_pass(&fixture).await;
+    let (_, after) = fixture.call("GET", "/v2/storage", None).await;
+
+    assert_eq!(under_the_seed_limit, [true, true, true]);
+    assert_eq!(lowered, StatusCode::OK, "{report}");
+    assert_eq!(report["regenerable_bytes"], 3 * GIGABYTE, "{report}");
+    assert_eq!(report["held_bytes"], 3 * GIGABYTE, "{report}");
+    assert_eq!(leftovers_left(&state), [false, false, true]);
+    assert!(state.join("speech-tmp/third/clip.wav").exists());
+    assert_eq!(
+        fs::read_to_string(worktree.join("draft.txt")).unwrap(),
+        "unsaved\n"
+    );
+    assert_eq!(after["regenerable_bytes"], GIGABYTE, "{after}");
+    assert_eq!(after["held_bytes"], 3 * GIGABYTE, "{after}");
+    let held: Vec<&str> = after["held"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["what"].as_str().unwrap())
+        .collect();
+    assert!(held.contains(&"worktrees/shop/unlanded"), "{after}");
 }

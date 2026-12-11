@@ -33,9 +33,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::{Arc, OnceLock},
 };
 use tempfile::TempDir;
@@ -64,13 +65,28 @@ for line in sys.stdin:
  print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
 "#;
 
+fn write_executable(path: &Path, contents: &str, mode: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod \"$1\" \"$0\""])
+        .arg(path)
+        .arg(mode)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
 fn peer() -> PathBuf {
     static DIRECTORY: OnceLock<TempDir> = OnceLock::new();
     let directory = DIRECTORY.get_or_init(|| {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hc");
-        fs::write(&path, PEER).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+        write_executable(&directory.path().join("hc"), PEER, "500");
         directory
     });
     directory.path().join("hc")
@@ -490,8 +506,11 @@ impl Fixture {
         let folder = self.root.path().join("stand-in");
         fs::create_dir_all(&folder).unwrap();
         let agent = folder.join("acp_agent.py");
-        fs::write(&agent, format!("#!/usr/bin/python3\n{STAND_IN_AGENT}")).unwrap();
-        fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(
+            &agent,
+            &format!("#!/usr/bin/python3\n{STAND_IN_AGENT}"),
+            "700",
+        );
         let mut request = self.request();
         request.instruction = instruction.into();
         for profile in [&mut request.worker, &mut request.reviewer] {
@@ -943,6 +962,7 @@ async fn run_a_pass_over_a_landed_quest(fixture: &Fixture) {
         &state_dir,
         fixture.projects.clone(),
         fixture.tasks.clone(),
+        0,
     );
     for _ in 0..40 {
         housekeeping.tick(ten_days_on).await.unwrap();
@@ -4295,8 +4315,11 @@ async fn a_task_whose_agent_has_every_account_held_waits_and_names_each_until_wh
         .join("agents/stand-in/1.0.0");
     fs::create_dir_all(&folder).unwrap();
     let agent = folder.join("acp_agent.py");
-    fs::write(&agent, format!("#!/usr/bin/python3\n{STAND_IN_AGENT}")).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(
+        &agent,
+        &format!("#!/usr/bin/python3\n{STAND_IN_AGENT}"),
+        "700",
+    );
     let held = json!({
         "id": "stand-in", "name": "Stand-in", "state": "failed", "version": "1.0.0",
         "reason": {"category": "usage_limit", "message": "Usage limit reached",

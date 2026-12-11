@@ -19,8 +19,10 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
+    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -50,6 +52,22 @@ impl Fetch for LocalFetch {
             Ok(())
         })
     }
+}
+
+fn write_executable(path: &Path, contents: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
 }
 
 struct Fixture {
@@ -88,9 +106,7 @@ impl Fixture {
             1,
         );
         for (name, source) in [("hc", script(PEER)), ("npm", npm)] {
-            fs::write(path("tools").join(name), source).unwrap();
-            fs::set_permissions(path("tools").join(name), fs::Permissions::from_mode(0o700))
-                .unwrap();
+            write_executable(&path("tools").join(name), &source);
         }
         fs::write(
             path("registry.json"),
@@ -742,6 +758,8 @@ async fn the_setup_status_names_each_dependency_the_ceo_and_the_projects() {
             "npm",
             "uv",
             "bubblewrap",
+            "xvfb",
+            "pasta",
             "herdr_core",
             "keyring"
         ]
@@ -754,7 +772,7 @@ async fn the_setup_status_names_each_dependency_the_ceo_and_the_projects() {
             assert_eq!(dependency["version"], Value::Null, "{dependency}");
         }
     }
-    let herdr = &dependencies[5];
+    let herdr = &dependencies[7];
     assert_eq!(herdr["found"], true);
     assert_eq!(herdr["version"], "0.1.23");
     assert_eq!(before["ceo"]["assigned"], false);

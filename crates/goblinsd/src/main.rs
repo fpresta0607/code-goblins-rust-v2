@@ -195,6 +195,11 @@ enum Command {
     Restore {
         #[arg(long, help = "The backup directory to restore")]
         from: PathBuf,
+        #[arg(
+            long,
+            help = "Restore on another machine as a new installation that runs beside the original"
+        )]
+        as_clone: bool,
     },
     #[command(
         about = "List what an uninstall removes and keeps; with --confirm, remove it after a verified backup"
@@ -558,7 +563,9 @@ async fn main() -> Result<()> {
         }
         Command::Worker { command } => worker_client::run(&state_dir, command).await?,
         Command::Backup { to } => show(state_commands::backup(&state_dir, &to)?)?,
-        Command::Restore { from } => show(state_commands::restore(&state_dir, &from)?)?,
+        Command::Restore { from, as_clone } => {
+            show(state_commands::restore(&state_dir, &from, as_clone)?)?
+        }
         Command::Uninstall {
             install_dir,
             remove_data,
