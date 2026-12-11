@@ -13,6 +13,7 @@ pub mod frame_socket;
 pub mod screens_api;
 pub mod sites_api;
 pub mod storage_api;
+pub mod updates_api;
 pub mod usage_api;
 
 pub mod acp_registry;
