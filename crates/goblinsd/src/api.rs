@@ -381,20 +381,9 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
 /// assigned, and how many projects are registered.
 async fn setup_status(State(c): State<Control>) -> ApiResult<Json<Value>> {
     let mut dependencies = c.app.machine.programs().await;
+    dependencies.push(crate::setup::herdr_core(c.sessions.runtime_version().await));
+    dependencies.push(crate::setup::browser(c.app.sites.chromium().executable()).await);
     let preparation = c.app.machine.plan(&dependencies);
-    // The controller cannot run without Herdr Core, so it is found; what is
-    // asked here is whether it answers, and with which version.
-    let herdr = c.sessions.runtime_version().await;
-    dependencies.push(crate::setup::Dependency {
-        id: "herdr_core",
-        name: "Herdr Core",
-        found: true,
-        detail: Some(match &herdr {
-            Ok(_) => format!("requires {}", goblins_core::herdr::PINNED_VERSION),
-            Err(error) => format!("did not answer: {error}"),
-        }),
-        version: herdr.ok(),
-    });
     dependencies.push(crate::setup::keyring(goblins_core::secrets::Host::running()?).await);
     let ceo = c.app.portfolio.ceo().await?;
     Ok(Json(json!({

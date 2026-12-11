@@ -196,6 +196,9 @@ It carries no price or context size, because an agent does not report them.
 `GET /v2/setup`, or `goblinsd setup`, reports Git, Node.js, npm, uv, Bubblewrap, Herdr Core and a system keyring as found or missing with the version each prints, whether a CEO is assigned and how many projects are registered.
 A program is looked for on PATH and asked for `--version`; nothing is installed or changed.
 Herdr Core is reported by asking the running core, and a keyring by the presence of its client program, `secret-tool` or the macOS `security` tool, without opening it; under WSL no keyring program is looked for, and the key store is reported as Goblins's own encrypted file.
+Herdr Core is current only at the pinned version; a core that answers with another version is reported out of date, and the plan adds one step, `herdr_core`, that says to update Code Goblins, because the app carries the verified Herdr Core and no press here installs one.
+The browser is the Chromium that `GOBLINS_CHROMIUM` names, reported found or missing with its version; nothing pins its version yet, so it is never planned.
+The first run shows this report before the agents card when the plan has a step: one press sends `POST /v2/setup/prepare` with the `install` step, and the card says when the password was refused or the install failed.
 The older registry listing at `GET /v2/acp/registry` is still sorted by name.
 
 A failure is told in plain words.

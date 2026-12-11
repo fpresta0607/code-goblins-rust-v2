@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { AGENT_SIGNING_IN } from "../gallery/settings-fixtures.ts";
 import type { FolderEntry } from "../folders-api.ts";
 import type { AgentOverview, AvailableAgent, InstalledAgent } from "../settings-api.ts";
-import { ceoRunners, isCeoRunning, recentRepositories, repositories, setupAgents } from "./first-run-cards.ts";
+import type { SetupDependency } from "../setup-api.ts";
+import { ceoRunners, isCeoRunning, recentRepositories, repositories, setupAgents, setupMachine } from "./first-run-cards.ts";
 
 const installed = (id: string, name: string, state: InstalledAgent["state"] = "ready"): InstalledAgent => ({ id, name, version: "1", state, reason: null, sign_in: null });
 const offered = (id: string, name: string, changes: Partial<AvailableAgent> = {}): AvailableAgent => ({
@@ -140,3 +141,49 @@ for (const { name, ceo, chat, isRunning } of RUNNING_CASES) {
     assert.equal(isCeoRunning(ceo, chat), isRunning);
   });
 }
+
+const dependency = (id: string, changes: Partial<SetupDependency> = {}): SetupDependency => ({ id, name: id, found: true, version: "1.0.0", detail: null, is_current: null, ...changes });
+const installStep = { id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null };
+const herdrStep = { id: "herdr_core", title: "Update Herdr Core", prepares: ["herdr_core"], needs_administrator: false, by_hand: "update Code Goblins" };
+
+test("this computer lists only what is missing or out of date, with one lit block for each program that is ready", () => {
+  const view = setupMachine({
+    dependencies: [
+      dependency("git"),
+      dependency("bubblewrap", { found: false, version: null }),
+      dependency("herdr_core", { version: null, is_current: false }),
+      dependency("browser", { found: false, version: null }),
+      dependency("node", { is_current: true }),
+    ],
+    preparation: [installStep, herdrStep],
+  });
+  assert.deepEqual(
+    view.rows.map((row) => [row.id, row.state]),
+    [
+      ["bubblewrap", "missing"],
+      ["herdr_core", "outdated"],
+      ["browser", "missing"],
+    ],
+  );
+  assert.deepEqual(view.lit, [true, false, false, false, true]);
+  assert.equal(view.readyCount, 2);
+  assert.equal(view.install, installStep);
+  assert.deepEqual(view.byHand, [herdrStep]);
+  assert.equal(view.isWaiting, true);
+});
+
+test("this computer waits for nobody when the engine plans no step, even with an optional program missing", () => {
+  const view = setupMachine({ dependencies: [dependency("git"), dependency("browser", { found: false, version: null })], preparation: [] });
+  assert.equal(view.isWaiting, false);
+  assert.equal(view.install, null);
+  assert.deepEqual(view.byHand, []);
+  assert.deepEqual(view.rows.map((row) => row.id), ["browser"]);
+});
+
+test("a step that only says how to do it by hand offers no install press", () => {
+  const byHand = { ...installStep, id: "by_hand", by_hand: "Install Homebrew from brew.sh" };
+  const view = setupMachine({ dependencies: [dependency("uv", { found: false, version: null })], preparation: [byHand] });
+  assert.equal(view.install, null);
+  assert.deepEqual(view.byHand, [byHand]);
+  assert.equal(view.isWaiting, true);
+});

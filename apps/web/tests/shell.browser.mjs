@@ -7,7 +7,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { CEO_STEP, fixtureFor, WORKSHOP_OPENED_AT } from "./feature-driver.mjs";
-import { createFixtureController, isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
+import { createFixtureController, createSetup, isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 import { contrastOverWall, failing } from "./wall-contrast.mjs";
 
@@ -346,6 +346,72 @@ try {
   assert.deepEqual(barePosts("/project-folders/start").map((request) => request.body), [{ folder: "/mnt/c/Users/dana/Projects", name: "shop" }]);
   assert.deepEqual(barePosts("/projects").map((request) => request.body.cwd), ["/mnt/c/Users/dana/Projects/shop"]);
   await barePage.close();
+
+  const machine = createFixtureController();
+  machine.permissions = [];
+  machine.question.answer = { kind: "skip" };
+  machine.projects.length = 0;
+  machine.agents = { agents: [], available: [] };
+  machine.setup = createSetup();
+  const REFUSED = "the administrator password was not given, so nothing was installed";
+  machine.setup.outcomes.push({ outcome: "refused", reason: REFUSED });
+  const machinePage = await openPage(machine);
+  const machinePresses = () => machine.requests.filter((request) => request.path === "/v2/setup/prepare");
+  const machineCard = machinePage.locator('[data-feature="first-run-machine"]');
+  await machinePage.goto(origin);
+  await machineCard.getByText("This computer", { exact: true }).waitFor();
+  await expect(machineCard.getByRole("img", { name: "7 of 10 ready", exact: true })).toBeVisible();
+  await expect(machineCard.getByText(/^(Bubblewrap|pasta|Browser)$/)).toHaveText(["Bubblewrap", "pasta", "Browser"]);
+  await expect(machineCard.getByText("Git", { exact: true }), "a program that is ready is a lit block, not a row").toHaveCount(0);
+  const install = machineCard.getByRole("button", { name: "Install", exact: true });
+  await expect(install).toHaveAttribute("data-keycap", "");
+  await expect(machineCard.getByRole("button", { name: "Continue", exact: true })).not.toHaveAttribute("data-keycap", "");
+  assert.equal(machinePresses().length, 0, "looking installs nothing");
+  await machinePage.mouse.move(0, 0);
+  await review("first-run-machine", machinePage);
+  await install.click();
+  await machineCard.getByText(`Not installed: ${REFUSED}`, { exact: true }).waitFor();
+  await expect(install, "a refused password can be given again").toBeEnabled();
+  let release;
+  machine.setup.gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  await install.click();
+  await expect(machineCard.getByRole("status")).toHaveText("Installing");
+  await expect(machineCard.getByText(`Not installed: ${REFUSED}`, { exact: true })).toHaveCount(0);
+  await expect(install, "an install in flight is not sent twice").toBeDisabled();
+  await machinePage.mouse.move(0, 0);
+  await review("first-run-machine-installing", machinePage);
+  release();
+  await expect(install).toHaveCount(0);
+  await expect(machineCard.getByRole("img", { name: "9 of 10 ready", exact: true })).toBeVisible();
+  await expect(machineCard.getByText(/^(Bubblewrap|pasta)$/)).toHaveCount(0);
+  await expect(machineCard.getByRole("status")).toHaveCount(0);
+  assert.equal(machinePresses().length, 2, "each press sends the install once");
+  const goOn = machineCard.getByRole("button", { name: "Continue", exact: true });
+  await expect(goOn, "with nothing planned, going on is the next step").toHaveAttribute("data-keycap", "");
+  await goOn.click();
+  await machinePage.getByText("First, your agents", { exact: true }).waitFor();
+
+  const herdr = machine.setup.dependencies.find((dependency) => dependency.id === "herdr_core");
+  Object.assign(herdr, { version: null, is_current: false, detail: "requires 0.1.23; it answered, but got version 0.1.20" });
+  machine.setup.preparation = [{ id: "herdr_core", title: "Update Herdr Core", prepares: ["herdr_core"], needs_administrator: false, by_hand: "Code Goblins carries the Herdr Core it needs: update Code Goblins, then open it again" }];
+  await machinePage.reload();
+  await machineCard.getByText("Update Herdr Core", { exact: true }).waitFor();
+  await expect(machineCard.getByText("out of date", { exact: true })).toBeVisible();
+  await expect(machineCard.getByText(/update Code Goblins/)).toBeVisible();
+  await expect(machineCard.getByRole("button", { name: "Install", exact: true }), "nothing here installs Herdr Core").toHaveCount(0);
+  await machinePage.mouse.move(0, 0);
+  await review("first-run-machine-herdr", machinePage);
+  await machineCard.getByRole("button", { name: "Continue", exact: true }).click();
+  await machinePage.getByText("First, your agents", { exact: true }).waitFor();
+  assert.equal(machinePresses().length, 2, "an out-of-date Herdr Core is never pressed for");
+
+  machine.setup = null;
+  await machinePage.reload();
+  await machinePage.getByText("First, your agents", { exact: true }).waitFor();
+  await expect(machineCard, "an engine that does not report setup goes straight to the agents").toHaveCount(0);
+  await machinePage.close();
 
   // First open with no CEO and no chat: an honest Home, nothing invented.
   await page.goto(origin);

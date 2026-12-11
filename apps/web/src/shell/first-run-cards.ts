@@ -1,12 +1,13 @@
 import { agentKey } from "../design-system/provider-identity.ts";
 import type { FolderEntry } from "../folders-api.ts";
 import type { AgentOverview, AvailableAgent, InstalledAgent } from "../settings-api.ts";
+import { INSTALL_STEP, type SetupDependency, type SetupReport, type SetupStep } from "../setup-api.ts";
 import type { AgentStatus } from "../ui/agent-status.ts";
 import type { SetupAgent } from "../ui/cards/setup-agents-card";
 import type { CeoChoice } from "../ui/cards/setup-ceo-card";
 import type { CeoBinding, ChatTurn } from "../workspace-api";
 
-export type FirstRunStep = "agents" | "projects" | "ceo";
+export type FirstRunStep = "machine" | "agents" | "projects" | "ceo";
 
 const MAIN_AGENTS: readonly string[] = ["claude-acp", "codex-acp", "pi-acp"];
 const LEGACY_NAME = /\s*\(legacy[^)]*\)$/i;
@@ -64,4 +65,33 @@ export function ceoRunners(overview: AgentOverview): CeoChoice[] {
 
 export function isCeoRunning(ceo: CeoBinding | null, chat: { id: string; turns: readonly ChatTurn[] } | undefined): boolean {
   return ceo !== null && chat?.id === ceo.chat_id && chat.turns.length > 0;
+}
+
+export type MachineState = "ready" | "missing" | "outdated";
+export type MachineRow = { id: string; name: string; state: MachineState; version: string | null };
+export type MachineView = {
+  rows: MachineRow[];
+  lit: boolean[];
+  readyCount: number;
+  install: SetupStep | null;
+  byHand: SetupStep[];
+  isWaiting: boolean;
+};
+
+function machineState(dependency: SetupDependency): MachineState {
+  if (!dependency.found) return "missing";
+  return dependency.is_current === false ? "outdated" : "ready";
+}
+
+export function setupMachine(report: SetupReport): MachineView {
+  const all = report.dependencies.map((dependency) => ({ id: dependency.id, name: dependency.name, state: machineState(dependency), version: dependency.version }));
+  const lit = all.map((row) => row.state === "ready");
+  return {
+    rows: all.filter((row) => row.state !== "ready"),
+    lit,
+    readyCount: lit.filter(Boolean).length,
+    install: report.preparation.find((step) => step.id === INSTALL_STEP) ?? null,
+    byHand: report.preparation.filter((step) => step.id !== INSTALL_STEP && step.by_hand !== null),
+    isWaiting: report.preparation.length > 0,
+  };
 }

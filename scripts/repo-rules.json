@@ -268,7 +268,7 @@
     "crates/goblinsd/src/acp_qualification.rs": 6,
     "crates/goblinsd/src/acp_registry.rs": 3,
     "crates/goblinsd/src/agui.rs": 12,
-    "crates/goblinsd/src/api.rs": 9,
+    "crates/goblinsd/src/api.rs": 7,
     "crates/goblinsd/src/application.rs": 15,
     "crates/goblinsd/src/commands.rs": 43,
     "crates/goblinsd/src/control.rs": 15,

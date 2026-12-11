@@ -11,6 +11,7 @@ export type Width = "desktop" | "phone";
 export type FixtureState =
   | "first-run"
   | "first-run-new"
+  | "first-run-machine"
   | "signing-in"
   | "ready"
   | "crew"
@@ -532,6 +533,7 @@ export const FEATURES = {
     reach: { desktop: [OPEN_CARD_ON_DESKTOP, press("Maximize", { within: "command-center" })], phone: [OPEN_CARD_ON_PHONE] },
   },
   "first-run": { name: "First run", mark: "home", state: "first-run", reach: ON_HOME },
+  "first-run-machine": { name: "This computer", mark: "first-run-machine", state: "first-run-machine", reach: ON_HOME },
   "first-run-agents": { name: "Your agents", mark: "first-run-agents", state: "first-run", reach: ON_HOME },
   "first-run-more": { name: "More agents", mark: "first-run-more", state: "first-run", reach: everywhere([press("More agents", { isNamePrefix: true })]) },
   "first-run-projects": { name: "Your projects", mark: "first-run-projects", state: "first-run", reach: everywhere([CONTINUE]) },
