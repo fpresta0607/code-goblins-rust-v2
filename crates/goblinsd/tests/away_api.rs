@@ -221,8 +221,15 @@ impl Fixture {
                 kind: PermissionKind::AllowOnce,
                 label: "Allow once".into(),
             }],
+            command: Some("make migrate".into()),
+            folder: "/work".into(),
+            paths: Vec::new(),
+            paths_unknown: false,
+            changes: Vec::new(),
+            is_whole: true,
+            has_hidden_characters: false,
+            is_outside_sandbox: false,
             created_at_ms: now_ms(),
-            expires_at_ms: now_ms() + 60_000,
         };
         let file = directory.join(format!("{}.request.json", request.id));
         write_json(&file, &request).unwrap();
@@ -533,7 +540,7 @@ async fn the_owners_own_steps_are_refused_while_away_is_on_or_unreadable() {
 async fn a_permission_request_raised_while_away_never_expires_when_a_later_tick_step_fails() {
     let f = Fixture::new().await;
     f.ok("POST", "/v2/away/on", None).await;
-    let (mut request, file) = f.raises_a_permission_request().await;
+    let (request, _) = f.raises_a_permission_request().await;
     f.sql()
         .execute_batch(
             "CREATE TRIGGER stop_the_wake BEFORE INSERT ON ceo_wake_v1
@@ -542,8 +549,6 @@ async fn a_permission_request_raised_while_away_never_expires_when_a_later_tick_
         .unwrap();
 
     let failed = f.application.tick().await;
-    request.expires_at_ms = now_ms() - 1;
-    write_json(&file, &request).unwrap();
     let shown_while_away = f.ok("GET", "/v2/acp/permissions", None).await;
     f.ok("POST", "/v2/away/off", None).await;
     f.sql()

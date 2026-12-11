@@ -18,7 +18,7 @@ const INSTALL_STEP: &str =
     "Install Bubblewrap (on Ubuntu: sudo apt install bubblewrap), then restart Goblins";
 const NAMESPACES_STEP: &str =
     "Allow unprivileged user namespaces, which Bubblewrap needs, then restart Goblins";
-const ENGINE_FOLDERS: [&str; 4] = ["agents", "bridges", "gates", "worktrees"];
+const ENGINE_FOLDERS: [&str; 5] = ["agents", "bridges", "commands", "gates", "worktrees"];
 const SHIMS: &str = "/run/goblins";
 const OPENER: &str = "/run/goblins/xdg-open";
 const INSTALL_HOME: &str = "/tmp/home";
@@ -70,8 +70,8 @@ fn platform_refusal(target: &str) -> Option<SandboxStatus> {
     match target {
         "linux" => None,
         "macos" => Some(unavailable(
-            "The sandbox for macOS is not built yet, so Goblins on macOS launches an agent only under your full-access grant",
-            "Grant the chat full access to run it with your account, or run Goblins on Linux or in WSL",
+            "The sandbox for macOS is not built yet, so Goblins on macOS launches an agent only outside the sandbox, under your grant",
+            "Let the chat work outside the sandbox to run it with your account, or run Goblins on Linux or in WSL",
         )),
         _ => Some(unavailable(
             "This system has no sandbox Goblins supports",
@@ -406,6 +406,15 @@ fn inner_environment<'a>(
     Ok(())
 }
 
+pub(crate) struct FolderLaunch<'a> {
+    /// Relative to the state folder, under one of the engine's own folders.
+    pub home: &'a Path,
+    pub cwd: &'a Path,
+    pub is_writable: bool,
+    pub is_terminal: bool,
+    pub network: SandboxNetwork,
+}
+
 pub(crate) struct AgentRun<'a> {
     pub is_terminal: bool,
     pub agent: &'a str,
@@ -494,32 +503,41 @@ async fn project_records(
 }
 
 impl Sandbox {
-    pub(crate) async fn gate_launch(
+    /// A command in a project folder: the folder read or written as the
+    /// launch says, the project's records read-only and a home of its own
+    /// among the engine's records.
+    pub(crate) async fn folder_launch(
         &self,
         projects: &crate::projects::ProjectService,
         state: &Path,
-        project_id: &str,
-        cwd: &Path,
+        launch: FolderLaunch<'_>,
         argv: &[String],
         tools: &ToolMounts,
     ) -> Result<Vec<String>> {
+        let FolderLaunch {
+            home,
+            cwd,
+            is_writable,
+            is_terminal,
+            network,
+        } = launch;
         let program = self.program()?;
         let state = state.canonicalize()?;
         let readable = project_records(projects, &state, cwd).await?;
-        let home = state.join("gates").join(project_id).join("home");
+        let home = state.join(home);
         crate::controller::private_dir(&home)?;
         for path in readable.iter().chain(std::iter::once(&home)) {
             admit_mount(&state, path, None)?;
         }
         let mut args = vec![program.to_string_lossy().into_owned()];
-        args.extend(base_arguments(SandboxNetwork::Shared, true));
+        args.extend(base_arguments(network, !is_terminal));
         environment_arguments(
             &mut args,
             crate::child_process::BASE_ENVIRONMENT
                 .into_iter()
                 .filter(|name| !name.to_ascii_uppercase().contains("PROXY")),
         );
-        bind(&mut args, cwd, cwd, true);
+        bind(&mut args, cwd, cwd, is_writable);
         git_arguments(&mut args, cwd)?;
         for path in &readable {
             bind(&mut args, path, path, false);
@@ -671,7 +689,7 @@ fn home_arguments(args: &mut Vec<String>, home: &Path) {
 }
 
 pub(super) fn validate(policy: &SandboxPolicy, cwd: &Path) -> Result<()> {
-    if policy.mode == SandboxMode::FullAccess {
+    if policy.mode == SandboxMode::OutsideSandbox {
         return Ok(());
     }
     validate_path(cwd)
@@ -740,7 +758,7 @@ pub(super) async fn contain(
         account,
         installed_folder,
     } = launched;
-    if options.sandbox.mode == SandboxMode::FullAccess {
+    if options.sandbox.mode == SandboxMode::OutsideSandbox {
         return Ok(Containment::Uncontained);
     }
     let program = sandbox.program()?;

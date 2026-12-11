@@ -102,18 +102,33 @@ pub struct McpBridgeConfig {
     pub args: Vec<String>,
 }
 
-/// Plan, Standard and Full; Full needs the owner's grant for the chat.
+/// Plan, the sandbox, and working outside it; outside needs the owner's grant
+/// for the chat. Whether the agent asks first is the separate `ApprovalMode`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
     ProjectReadonly,
     #[default]
     ProjectWrite,
+    OutsideSandbox,
+}
+
+/// When an agent must ask the owner before it acts, named as in T3 Code.
+/// Only the owner chooses it; an agent never can.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    /// Asks before commands and file changes.
+    #[default]
+    Supervised,
+    /// Asks before commands, and before file changes outside its folder.
+    AutoAcceptEdits,
+    /// Never asks.
     FullAccess,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FullAccessGrant {
+pub struct OutsideSandboxGrant {
     pub chat_id: String,
     pub cwd: PathBuf,
     pub granted_at_ms: i64,
@@ -223,6 +238,26 @@ pub struct ChatCreateRequest {
 pub struct TurnRequest {
     pub id: String,
     pub text: String,
+}
+
+/// A command the owner typed into a chat's composer. It runs in the chat's
+/// folder under the chat's sandbox and never reaches the agent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandRequest {
+    pub id: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommandRecord {
+    pub id: String,
+    pub chat_id: String,
+    pub command: String,
+    pub cwd: PathBuf,
+    pub sandbox: SandboxMode,
+    pub session_id: String,
+    pub created_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -439,6 +474,8 @@ pub struct ChatRecord {
     pub kind: HarnessKind,
     pub cwd: PathBuf,
     pub model: Option<String>,
+    pub sandbox: SandboxMode,
+    pub permissions: super::permission::ChatPermissions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<ChatUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

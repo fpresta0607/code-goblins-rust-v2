@@ -26,7 +26,9 @@ use goblins_core::{
     bridge::AgentToolCall,
     decided_by::{self, Client, Decision},
     gates::{CommitRequest, MergeRequest, RunGate, SaveFile, ShipRequest},
-    harness::{QueueAction, TakeoverRequest, TurnRequest},
+    harness::{
+        ApprovalMode, CommandRequest, DecisionScope, QueueAction, TakeoverRequest, TurnRequest,
+    },
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
     portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
@@ -209,7 +211,12 @@ pub fn routes() -> Router<Control> {
         .route("/v2/dispatch/quotas", get(dispatch_quotas))
         .route("/v2/chats", get(chats).post(create_chat))
         .route("/v2/chats/{id}", get(chat))
-        .route("/v2/chats/{id}/full-access", post(grant_full_access))
+        .route(
+            "/v2/chats/{id}/outside-sandbox",
+            post(grant_outside_sandbox),
+        )
+        .route("/v2/chats/{id}/permission-mode", post(set_permission_mode))
+        .route("/v2/chats/{id}/commands", post(run_owner_command))
         .route(
             "/v2/chats/{id}/attachments/{key}",
             get(attachment_picture)
@@ -510,16 +517,27 @@ async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermissionAnswer {
+    option_index: Option<usize>,
+    #[serde(default)]
+    scope: DecisionScope,
+}
+
 async fn decide_acp_permission(
     State(c): State<Control>,
     Path((id, turn, request)): Path<(String, String, String)>,
     Extension(client): Extension<Client>,
-    Json(decision): Json<goblins_core::harness::PermissionDecision>,
+    Json(answer): Json<PermissionAnswer>,
 ) -> ApiResult<Json<Value>> {
+    let decision = goblins_core::harness::PermissionDecision {
+        option_index: answer.option_index,
+    };
     let decision = c
         .app
         .chats
-        .decide_permission(&id, &turn, &request, decision, client)
+        .decide_permission(&id, &turn, &request, decision, answer.scope, client)
         .await?;
     let decided_by = decided_by::recorded(
         &c.sessions.store,
@@ -1279,22 +1297,66 @@ async fn remove_tool_store(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FullAccessRequest {
+struct OutsideSandboxRequest {
     cwd: std::path::PathBuf,
 }
 
-async fn grant_full_access(
+async fn grant_outside_sandbox(
     State(c): State<Control>,
     Path(id): Path<String>,
-    Json(request): Json<FullAccessRequest>,
+    Json(request): Json<OutsideSandboxRequest>,
 ) -> ApiResult<Json<Value>> {
     c.app
         .away
-        .owners_step("Granting a chat full access")
+        .owners_step("Letting a chat work outside the sandbox")
         .await?;
     Ok(Json(
-        json!({"grant": c.app.chats.grant_full_access(&id, &request.cwd).await?}),
+        json!({"grant": c.app.chats.grant_outside_sandbox(&id, &request.cwd).await?}),
     ))
+}
+
+/// The owner's own `!` command. It starts in a terminal in the chat's folder
+/// under the chat's sandbox, is recorded first and never reaches the agent.
+async fn run_owner_command(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Extension(client): Extension<Client>,
+    Json(request): Json<CommandRequest>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"command": c.app.chats.run_command(&id, request, client).await?})),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermissionModeRequest {
+    mode: ApprovalMode,
+}
+
+/// Full access is the owner's own choice at this desktop: never a phone's,
+/// never while Away, and no agent tool reaches this route.
+async fn set_permission_mode(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Extension(client): Extension<Client>,
+    Json(request): Json<PermissionModeRequest>,
+) -> ApiResult<Response> {
+    if request.mode == ApprovalMode::FullAccess {
+        if matches!(client, Client::Phone { .. }) {
+            return Ok((
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": "full access is chosen only at the desktop"})),
+            )
+                .into_response());
+        }
+        c.app.away.owners_step("Giving a chat full access").await?;
+    }
+    Ok(
+        Json(json!({"permissions": c.app.chats.set_approval_mode(&id, request.mode).await?}))
+            .into_response(),
+    )
 }
 async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"chat":c.app.chats.status(&id).await?})))

@@ -7,7 +7,7 @@ use crate::agents::{AgentFailure, FailureCategory, TurnFailureReport, from_agent
 use crate::harness::{
     ACTIVITY_FILE, COMPACTION_FILE, ChatActivity, ChatCompaction, ChatUsage, FAILURE_FILE,
     MAX_ACTIVITY_LABEL, PICTURE_FILE, PLAN_FILE, PlanReport, SandboxMode, USAGE_FILE,
-    permission::{self, PermissionKind, PermissionOption, PermissionRequest},
+    permission::{self, Disposition, PermissionKind, PermissionOption, PermissionRequest},
 };
 use agent_client_protocol::{
     Agent, ByteStreams, Client, Error, Handled, JsonRpcMessage, UntypedMessage,
@@ -31,7 +31,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -359,10 +359,15 @@ async fn exchange(
     let permission_directory = directory.to_owned();
     let permission_active = Arc::new(AtomicBool::new(false));
     let prompt_active = permission_active.clone();
-    let permission_held = Arc::new(AtomicBool::new(false));
-    let prompt_held = permission_held.clone();
-    let allow_owner = descriptor.options.sandbox.mode == SandboxMode::ProjectWrite
-        && !descriptor.options.restricted_review;
+    let permission_waiting = Arc::new(AtomicUsize::new(0));
+    let prompt_waiting = permission_waiting.clone();
+    let reach = Arc::new(Reach {
+        folder: descriptor.cwd.clone(),
+        may_change: descriptor.options.sandbox.mode != SandboxMode::ProjectReadonly
+            && !descriptor.options.restricted_review,
+        is_outside_sandbox: descriptor.options.sandbox.mode == SandboxMode::OutsideSandbox,
+    });
+    let may_change = reach.may_change;
     let cwd = descriptor.cwd.clone();
     let resume = descriptor.resume_id.clone().map(SessionId::new);
     let prompt = descriptor.text.clone();
@@ -411,8 +416,8 @@ async fn exchange(
                     &permissions,
                     &permission_directory,
                     &permission_active,
-                    &permission_held,
-                    allow_owner,
+                    &permission_waiting,
+                    &reach,
                 )
                 .await;
                 responder.respond(response)
@@ -440,7 +445,7 @@ async fn exchange(
                         .emit(
                             "acp_capabilities",
                             None,
-                            capability_snapshot(&advertised, allow_owner),
+                            capability_snapshot(&advertised, may_change),
                         )
                         .map_err(|_| Error::internal_error())?;
                 }
@@ -553,9 +558,9 @@ async fn exchange(
             let finished = loop {
                 match tokio::time::timeout_at(deadline, &mut prompt).await {
                     Ok(response) => break Some(response),
-                    Err(_) if prompt_held.load(Ordering::Acquire) => {
-                        deadline = tokio::time::Instant::now()
-                            + Duration::from_millis(permission::WAIT_MS as u64);
+                    // Time spent waiting on the owner is not the agent's.
+                    Err(_) if prompt_waiting.load(Ordering::Acquire) > 0 => {
+                        deadline = tokio::time::Instant::now() + prompt_timeout;
                     }
                     Err(_) => break None,
                 }
@@ -579,11 +584,19 @@ async fn exchange(
         .await
 }
 
+/// What a turn's own launch says about the requests it may answer.
+struct Reach {
+    folder: PathBuf,
+    may_change: bool,
+    is_outside_sandbox: bool,
+}
+
 // The exact offered IDs remain in memory; the durable inbox contains only
 // bounded, redacted display metadata and indices for this one SDK request.
 struct PreparedPermission {
     record: PermissionRequest,
     ids: Vec<(usize, String)>,
+    disposition: Disposition,
 }
 
 fn open_permission(
@@ -591,40 +604,23 @@ fn open_permission(
     output: &Mutex<AcpOutput>,
     directory: &Path,
     active: &AtomicBool,
-    allow_owner: bool,
+    reach: &Reach,
 ) -> Option<PreparedPermission> {
     let mut output = output.lock().ok()?;
     let journal = &mut output.journal;
     if Some(request.session_id.0.as_ref()) != journal.session_id.as_deref() {
         return None;
     }
-    if !allow_owner || !active.load(Ordering::Acquire) {
+    if !active.load(Ordering::Acquire) {
         let _ = journal.emit(
             "permission_denied",
-            Some("Permission requests require a live, contained writable ACP turn.".into()),
+            Some("The turn was not taking requests, so this one was declined.".into()),
             json!({}),
         );
         return None;
     }
     let wire = serde_json::to_value(request).ok()?;
-    let safe_text = |value: &str| -> String {
-        journal
-            .scrubber
-            .scrub(value)
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(256)
-            .collect()
-    };
-    let tool = wire.get("toolCall")?;
-    let title = safe_text(tool.get("title")?.as_str()?);
-    if title.trim().is_empty() {
-        return None;
-    }
-    let kind = tool
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
+    let described = permission::describe(wire.get("toolCall")?, &reach.folder, &journal.scrubber)?;
     let options = wire.get("options")?.as_array()?;
     if options.len() > 16 {
         return None;
@@ -646,76 +642,113 @@ fn open_permission(
         display.push(PermissionOption {
             index,
             kind,
-            label: safe_text(option.get("name")?.as_str()?),
+            label: crate::owner_cards::card_words(
+                &journal.scrubber.scrub(option.get("name")?.as_str()?),
+            )
+            .chars()
+            .take(256)
+            .collect(),
         });
     }
     if display.is_empty() {
         return None;
     }
-    let now = crate::state::now_ms();
+    let offers_allow = display
+        .iter()
+        .any(|option| option.kind == PermissionKind::AllowOnce);
+    let disposition =
+        match permission::disposition(&permission::policy(directory), reach.may_change, &described)
+        {
+            Disposition::Allow if !offers_allow => Disposition::Ask,
+            disposition => disposition,
+        };
     let record = PermissionRequest {
         id: uuid::Uuid::new_v4().to_string(),
         turn_id: journal.turn_id.clone(),
-        title,
-        tool_kind: safe_text(kind),
+        title: described.title,
+        tool_kind: described.tool_kind,
+        command: described.command,
+        folder: described.folder,
+        paths: described.paths,
+        paths_unknown: described.paths_unknown,
+        changes: described.changes,
+        is_whole: described.is_whole,
+        has_hidden_characters: described.has_hidden_characters,
+        is_outside_sandbox: reach.is_outside_sandbox,
         options: display,
-        created_at_ms: now,
-        expires_at_ms: now + permission::WAIT_MS,
+        created_at_ms: crate::state::now_ms(),
     };
-    permission::create(directory, &record).ok()?;
-    if journal
-        .emit(
-            "permission_requested",
-            None,
-            json!({"id":record.id,"title":record.title}),
-        )
-        .is_err()
-    {
-        let _ = permission::close(directory, &record.id);
-        return None;
+    if disposition == Disposition::Ask {
+        permission::create(directory, &record).ok()?;
+        if journal
+            .emit(
+                "permission_requested",
+                None,
+                json!({"id":record.id,"title":record.title}),
+            )
+            .is_err()
+        {
+            let _ = permission::close(directory, &record.id);
+            return None;
+        }
     }
-    Some(PreparedPermission { record, ids })
+    Some(PreparedPermission {
+        record,
+        ids,
+        disposition,
+    })
 }
 
+/// Answers by the chat's mode where it can, and otherwise waits on the
+/// owner for as long as the turn runs.
 async fn resolve_permission(
     request: &RequestPermissionRequest,
     output: &Mutex<AcpOutput>,
     directory: &Path,
     active: &AtomicBool,
-    held: &AtomicBool,
-    allow_owner: bool,
+    waiting: &AtomicUsize,
+    reach: &Reach,
 ) -> RequestPermissionResponse {
     let cancelled = || RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled);
-    let Some(PreparedPermission { record, ids }) =
-        open_permission(request, output, directory, active, allow_owner)
+    let Some(PreparedPermission {
+        record,
+        ids,
+        disposition,
+    }) = open_permission(request, output, directory, active, reach)
     else {
         return cancelled();
     };
-    let selected = loop {
-        if !active.load(Ordering::Acquire) {
-            break None;
-        }
-        match permission::deadline(directory, &record) {
-            Ok(Some(deadline)) if crate::state::now_ms() >= deadline => break None,
-            Ok(deadline) => held.store(deadline.is_none(), Ordering::Release),
-            Err(_) => break None,
-        }
-        match permission::decision(directory, &record.id) {
-            Ok(Some(choice)) => break choice.option_index,
-            Ok(None) => tokio::time::sleep(Duration::from_millis(200)).await,
-            Err(_) => break None,
+    let offered = |kind| {
+        record
+            .options
+            .iter()
+            .find(|option| option.kind == kind)
+            .map(|option| option.index)
+    };
+    let selected = match disposition {
+        Disposition::Allow => offered(PermissionKind::AllowOnce),
+        Disposition::Decline => offered(PermissionKind::RejectOnce),
+        Disposition::Ask => {
+            waiting.fetch_add(1, Ordering::AcqRel);
+            let selected = loop {
+                if !active.load(Ordering::Acquire) {
+                    break None;
+                }
+                match permission::decision(directory, &record.id) {
+                    Ok(Some(choice)) => break choice.option_index,
+                    Ok(None) => tokio::time::sleep(Duration::from_millis(200)).await,
+                    Err(_) => break None,
+                }
+            };
+            waiting.fetch_sub(1, Ordering::AcqRel);
+            // Close before dispatching any selected option; a choice seen
+            // after the turn stopped never answers it.
+            if permission::close(directory, &record.id).is_err() {
+                return cancelled();
+            }
+            selected.filter(|_| active.load(Ordering::Acquire))
         }
     };
-    held.store(false, Ordering::Release);
-    // Recheck after observing a durable choice; a cancelled/expired request
-    // never authorizes a new turn. Close before dispatching any selected option.
-    let selected = selected.filter(|_| {
-        active.load(Ordering::Acquire)
-            && permission::is_open(directory, &record).is_ok_and(|is_open| is_open)
-    });
-    if permission::close(directory, &record.id).is_err() {
-        return cancelled();
-    }
     let response = selected
         .and_then(|index| ids.iter().find(|(i, _)| *i == index))
         .and_then(|(_, id)| {
@@ -729,18 +762,30 @@ async fn resolve_permission(
     let Ok(mut output) = output.lock() else {
         return cancelled();
     };
-    if output
-        .journal
-        .emit(
+    let option_index = if response.is_some() { selected } else { None };
+    let emitted = match disposition {
+        Disposition::Decline => output.journal.emit(
+            "permission_denied",
+            Some(format!(
+                "This turn only reads, so {} was declined.",
+                record.title
+            )),
+            json!({"id": record.id, "option_index": option_index}),
+        ),
+        _ => output.journal.emit(
             "permission_response",
             None,
             json!({
-                "id": record.id, "option_index": if response.is_some() { selected } else { None },
-                "disposition": if response.is_some() { "selection_prepared" } else { "cancelled" }
+                "id": record.id, "option_index": option_index,
+                "disposition": match (disposition, response.is_some()) {
+                    (_, false) => "cancelled",
+                    (Disposition::Allow, true) => "allowed_by_mode",
+                    _ => "selection_prepared",
+                }
             }),
-        )
-        .is_err()
-    {
+        ),
+    };
+    if emitted.is_err() {
         return cancelled();
     }
     if active.load(Ordering::Acquire) {
@@ -1475,7 +1520,7 @@ pub(crate) fn config_snapshot(options: &[Value], source: &str) -> Value {
 
 // Only publish the known capability fields needed to explain the current
 // connection. Never copy raw authentication methods or arbitrary metadata.
-fn capability_snapshot(init: &Value, allow_owner: bool) -> Value {
+fn capability_snapshot(init: &Value, may_change: bool) -> Value {
     let supported = |path: &str| init.pointer(path).and_then(Value::as_bool) == Some(true);
     json!({
         "protocol_version": 1,
@@ -1484,7 +1529,7 @@ fn capability_snapshot(init: &Value, allow_owner: bool) -> Value {
         "prompt_audio": supported("/agentCapabilities/promptCapabilities/audio"),
         "prompt_embedded_context": supported("/agentCapabilities/promptCapabilities/embeddedContext"),
         "auth_method_count": init.get("authMethods").and_then(Value::as_array).map_or(0, Vec::len),
-        "permission_policy": if allow_owner { "owner_once" } else { "cancel_all" },
+        "permission_policy": if may_change { "chat_mode" } else { "read_only" },
         "filesystem_callbacks": false,
         "terminal_callbacks": false,
     })
@@ -1552,7 +1597,8 @@ mod tests {
         .unwrap()]);
         let request = serde_json::from_value(json!({
             "sessionId":"session",
-            "toolCall":{"toolCallId":"tool-1","title":"Run private-test-token","kind":"execute"},
+            "toolCall":{"toolCallId":"tool-1","title":"Run private-test-token","kind":"execute",
+                        "rawInput":{"command":"cargo test private-test-token"}},
             "options":[
                 {"optionId":"always","name":"Always","kind":"allow_always"},
                 {"optionId":"once","name":"Run tests","kind":"allow_once"},
@@ -1574,22 +1620,42 @@ mod tests {
         )
     }
 
+    fn reach(directory: &Path, may_change: bool) -> Reach {
+        Reach {
+            folder: directory.to_owned(),
+            may_change,
+            is_outside_sandbox: false,
+        }
+    }
+
+    fn outcome(response: RequestPermissionResponse) -> Value {
+        serde_json::to_value(response).unwrap()["outcome"].clone()
+    }
+
+    async fn first_card(directory: &Path) -> PermissionRequest {
+        loop {
+            let cards = permission::pending(directory, "turn").unwrap();
+            if let Some(card) = cards.into_iter().next() {
+                break card;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     #[tokio::test]
     async fn permission_response_matches_only_the_original_single_use_option() {
         let root = tempfile::tempdir().unwrap();
         let (output, request) = permission_fixture(root.path());
         let active = AtomicBool::new(true);
+        let waiting = AtomicUsize::new(0);
+        let here = reach(root.path(), true);
         let owner = async {
-            let cards = loop {
-                let cards = permission::pending(root.path(), "turn").unwrap();
-                if !cards.is_empty() {
-                    break cards;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            };
-            assert_eq!(cards[0].options.len(), 2);
+            let card = first_card(root.path()).await;
+            assert_eq!(card.options.len(), 2);
+            assert_eq!(card.command.as_deref(), Some("cargo test [redacted]"));
+            assert_eq!(card.folder, root.path().to_string_lossy());
             assert!(
-                !serde_json::to_string(&cards)
+                !serde_json::to_string(&card)
                     .unwrap()
                     .contains("private-test-token")
             );
@@ -1597,7 +1663,7 @@ mod tests {
                 permission::answer(
                     root.path(),
                     "turn",
-                    &cards[0].id,
+                    &card.id,
                     permission::PermissionDecision {
                         option_index: Some(0),
                     },
@@ -1608,7 +1674,7 @@ mod tests {
             permission::answer(
                 root.path(),
                 "turn",
-                &cards[0].id,
+                &card.id,
                 permission::PermissionDecision {
                     option_index: Some(1),
                 },
@@ -1616,46 +1682,39 @@ mod tests {
             )
             .unwrap();
         };
-        let held = AtomicBool::new(false);
         let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
-                resolve_permission(&request, &output, root.path(), &active, &held, true),
+                resolve_permission(&request, &output, root.path(), &active, &waiting, &here),
                 owner
             )
         })
         .await
         .unwrap();
         assert_eq!(
-            serde_json::to_value(response).unwrap()["outcome"],
+            outcome(response),
             json!({"outcome":"selected","optionId":"once"})
         );
         assert!(permission::pending(root.path(), "turn").unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn a_held_permission_marks_the_prompt_held_until_it_is_answered() {
+    async fn a_request_marks_the_prompt_waiting_until_the_owner_answers() {
         let root = tempfile::tempdir().unwrap();
         let (output, request) = permission_fixture(root.path());
         let active = AtomicBool::new(true);
-        let held = AtomicBool::new(false);
+        let waiting = AtomicUsize::new(0);
+        let here = reach(root.path(), true);
         let owner = async {
-            let cards = loop {
-                let cards = permission::pending(root.path(), "turn").unwrap();
-                if !cards.is_empty() {
-                    break cards;
-                }
-                tokio::task::yield_now().await;
-            };
-            permission::hold(root.path(), &cards[0].id).unwrap();
-            while !held.load(Ordering::Acquire) {
+            let card = first_card(root.path()).await;
+            while waiting.load(Ordering::Acquire) == 0 {
                 tokio::task::yield_now().await;
             }
             permission::answer(
                 root.path(),
                 "turn",
-                &cards[0].id,
+                &card.id,
                 permission::PermissionDecision {
-                    option_index: Some(1),
+                    option_index: Some(2),
                 },
                 true,
             )
@@ -1664,7 +1723,7 @@ mod tests {
 
         let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
-                resolve_permission(&request, &output, root.path(), &active, &held, true),
+                resolve_permission(&request, &output, root.path(), &active, &waiting, &here),
                 owner
             )
         })
@@ -1672,31 +1731,76 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            serde_json::to_value(response).unwrap()["outcome"],
-            json!({"outcome":"selected","optionId":"once"})
+            outcome(response),
+            json!({"outcome":"selected","optionId":"deny"})
         );
-        assert!(!held.load(Ordering::Acquire));
+        assert_eq!(waiting.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test]
-    async fn permissions_cancel_inactive_or_uncontained_turns() {
+    async fn full_access_allows_without_a_card_and_plan_declines() {
         let root = tempfile::tempdir().unwrap();
         let (output, request) = permission_fixture(root.path());
         let active = AtomicBool::new(true);
-        let held = AtomicBool::new(false);
-        let response =
-            resolve_permission(&request, &output, root.path(), &active, &held, false).await;
+        let waiting = AtomicUsize::new(0);
+        permission::write_policy(
+            root.path(),
+            &permission::ChatPermissions {
+                mode: crate::harness::ApprovalMode::FullAccess,
+                allowed_in_chat: Default::default(),
+            },
+        )
+        .unwrap();
+
+        let full = resolve_permission(
+            &request,
+            &output,
+            root.path(),
+            &active,
+            &waiting,
+            &reach(root.path(), true),
+        )
+        .await;
+        let plan = resolve_permission(
+            &request,
+            &output,
+            root.path(),
+            &active,
+            &waiting,
+            &reach(root.path(), false),
+        )
+        .await;
+
         assert_eq!(
-            serde_json::to_value(response).unwrap()["outcome"],
-            json!({"outcome":"cancelled"})
+            outcome(full),
+            json!({"outcome":"selected","optionId":"once"})
         );
-        active.store(false, Ordering::Release);
-        let response =
-            resolve_permission(&request, &output, root.path(), &active, &held, true).await;
         assert_eq!(
-            serde_json::to_value(response).unwrap()["outcome"],
-            json!({"outcome":"cancelled"})
+            outcome(plan),
+            json!({"outcome":"selected","optionId":"deny"})
         );
+        assert!(!root.path().join("permissions").exists());
+        let journal = std::fs::read_to_string(root.path().join("events.jsonl")).unwrap();
+        assert!(journal.contains("allowed_by_mode"));
+        assert!(journal.contains("This turn only reads"));
+    }
+
+    #[tokio::test]
+    async fn an_inactive_turn_cancels_every_request() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let active = AtomicBool::new(false);
+        let waiting = AtomicUsize::new(0);
+        let response = resolve_permission(
+            &request,
+            &output,
+            root.path(),
+            &active,
+            &waiting,
+            &reach(root.path(), true),
+        )
+        .await;
+        assert_eq!(outcome(response), json!({"outcome":"cancelled"}));
         assert!(permission::pending(root.path(), "turn").unwrap().is_empty());
     }
 

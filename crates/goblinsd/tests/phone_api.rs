@@ -1363,6 +1363,49 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn a_phone_can_change_a_chats_mode_but_never_to_full_access() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    let mode = "/v2/chats/nobody/permission-mode";
+
+    let (reached, _, _) = f
+        .phone(
+            "POST",
+            mode,
+            &phone.credential(),
+            Some(json!({"mode": "supervised"})),
+        )
+        .await;
+    let (full, _, reply) = f
+        .phone(
+            "POST",
+            mode,
+            &phone.credential(),
+            Some(json!({"mode": "full_access"})),
+        )
+        .await;
+    let (outside, _, _) = f
+        .phone(
+            "POST",
+            "/v2/chats/nobody/outside-sandbox",
+            &phone.credential(),
+            Some(json!({"cwd": "/tmp"})),
+        )
+        .await;
+
+    assert_eq!(reached, StatusCode::NOT_FOUND);
+    assert_eq!(
+        full,
+        StatusCode::FORBIDDEN,
+        "{}",
+        String::from_utf8_lossy(&reply)
+    );
+    assert_eq!(outside, StatusCode::FORBIDDEN);
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
 async fn a_phone_answer_and_a_different_desktop_answer_record_once() {
     let f = Fixture::new().await;
     f.set_up_phone().await;

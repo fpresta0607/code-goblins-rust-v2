@@ -82,7 +82,7 @@ pub(crate) const FOLDER: &str = "archive";
 const CHUNK_BYTES: u64 = 8 * 1024 * 1024;
 const MONTH_BYTES: usize = 7;
 
-pub const MOVED_WITH_A_TASK: [&str; 25] = [
+pub const MOVED_WITH_A_TASK: [&str; 28] = [
     "task_message_receipts_v1",
     "task_messages_v1",
     "chat_edits_v1",
@@ -103,6 +103,9 @@ pub const MOVED_WITH_A_TASK: [&str; 25] = [
     "harness_takeovers",
     "harness_message_queue_v1",
     "full_access_grants_v2",
+    "chat_permission_modes_v1",
+    "chat_allowed_kinds_v1",
+    "chat_commands_v1",
     "chat_bridges_v1",
     "harness_chats",
     "merge_train_v1",
@@ -327,6 +330,9 @@ fn selection(table: &str, members: &Members) -> (String, Vec<rusqlite::types::Va
         | "harness_takeovers"
         | "harness_message_queue_v1"
         | "full_access_grants_v2"
+        | "chat_permission_modes_v1"
+        | "chat_allowed_kinds_v1"
+        | "chat_commands_v1"
         | "chat_bridges_v1" => ("chat_id", text(&members.chats)),
         "harness_chats" => ("id", text(&members.chats)),
         "edit_overlaps_v1" => ("seq", number(&members.overlaps)),

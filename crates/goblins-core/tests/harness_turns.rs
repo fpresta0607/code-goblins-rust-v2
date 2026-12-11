@@ -93,7 +93,7 @@ fn descriptor(root: &Path, kind: &str, config: Value) -> PathBuf {
     fs::create_dir(&turn).unwrap();
     fs::set_permissions(&turn, fs::Permissions::from_mode(0o700)).unwrap();
     let path = turn.join("launch.json");
-    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{"sandbox":{"mode":"full_access"}},"containment":"uncontained"})).unwrap();
+    write_json(&path,&json!({"version":1,"turn_id":"t1","kind":kind,"executable":executables().0,"cwd":root,"text":"private prompt\nwith a second line","model":null,"resume_id":null,"pi_session_file":root.join("pi-session.jsonl"),"environment":{},"options":{"sandbox":{"mode":"outside_sandbox"}},"containment":"uncontained"})).unwrap();
     path
 }
 fn bwrap() -> PathBuf {
@@ -283,9 +283,9 @@ async fn create(chats: &ChatService, root: &Path) {
     create_goblin(chats, root, "chat-one").await;
 }
 async fn create_goblin(chats: &ChatService, root: &Path, id: &str) -> ChatRecord {
-    chats.grant_full_access(id, root).await.unwrap();
+    chats.grant_outside_sandbox(id, root).await.unwrap();
     let request: ChatCreateRequest = serde_json::from_value(json!({"id":id,"kind":"codex",
-        "executable":executables().0,"cwd":root,"options":{"sandbox":{"mode":"full_access"}}}))
+        "executable":executables().0,"cwd":root,"options":{"sandbox":{"mode":"outside_sandbox"}}}))
     .unwrap();
     chats.create(request).await.unwrap()
 }
@@ -1346,7 +1346,7 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
     let project = root.path().join("project");
     fs::create_dir(&project).unwrap();
     chats
-        .grant_full_access("chat-full", &project)
+        .grant_outside_sandbox("chat-full", &project)
         .await
         .unwrap();
     for (id, sandbox, mode, contained) in [
@@ -1365,8 +1365,8 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
         ),
         (
             "chat-full",
-            json!({"mode": "full_access"}),
-            "full_access",
+            json!({"mode": "outside_sandbox"}),
+            "outside_sandbox",
             false,
         ),
     ] {
@@ -1400,7 +1400,7 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
 }
 
 #[tokio::test]
-async fn full_access_is_bound_to_one_chat_instance_and_folder_until_it_ends() {
+async fn working_outside_the_sandbox_is_bound_to_one_chat_instance_and_folder_until_it_ends() {
     let root = tempfile::tempdir().unwrap();
     let (sessions, chats) = services(root.path()).await;
     let other = root.path().join("other");
@@ -1408,7 +1408,7 @@ async fn full_access_is_bound_to_one_chat_instance_and_folder_until_it_ends() {
     let request = || -> ChatCreateRequest {
         serde_json::from_value(json!({"id": "chat-full", "kind": "codex",
             "executable": executables().0, "cwd": root.path(),
-            "options": {"sandbox": {"mode": "full_access"}}}))
+            "options": {"sandbox": {"mode": "outside_sandbox"}}}))
         .unwrap()
     };
     let database = || rusqlite::Connection::open(root.path().join("state/state.sqlite3")).unwrap();
@@ -1419,10 +1419,13 @@ async fn full_access_is_bound_to_one_chat_instance_and_folder_until_it_ends() {
     let before = goblins_core::state::now_ms();
 
     let ungranted = chats.create(request()).await.unwrap_err();
-    chats.grant_full_access("chat-full", &other).await.unwrap();
+    chats
+        .grant_outside_sandbox("chat-full", &other)
+        .await
+        .unwrap();
     let elsewhere = chats.create(request()).await.unwrap_err();
     let grant = chats
-        .grant_full_access("chat-full", root.path())
+        .grant_outside_sandbox("chat-full", root.path())
         .await
         .unwrap();
     chats.create(request()).await.unwrap();
@@ -1590,12 +1593,17 @@ async fn acp_fixture_with(
         }
         configure(value);
     });
+    write_json(
+        &path.parent().unwrap().join("permission-policy.json"),
+        &json!({"mode": "full_access", "allowed_in_chat": []}),
+    )
+    .unwrap();
     run_wrapper(&path).await.unwrap();
     (root, path)
 }
 
 #[tokio::test]
-async fn acp_binds_streaming_to_the_loaded_session_and_denies_permissions() {
+async fn acp_binds_streaming_to_the_loaded_session_and_answers_by_the_chats_mode() {
     for (mode, resume) in [("new", false), ("resume", true)] {
         let (_root, path) = acp_fixture(mode, resume).await;
         let receipt = result(&path);
@@ -1603,7 +1611,9 @@ async fn acp_binds_streaming_to_the_loaded_session_and_denies_permissions() {
         assert_eq!(receipt["provider_session_id"], "saved-acp");
         let journal = events(&path);
         assert!(journal.contains("current output"));
-        assert!(journal.contains("permission_denied"));
+        assert!(journal.contains("permission yes"));
+        assert!(journal.contains("allowed_by_mode"));
+        assert!(!journal.contains("permission_requested"));
         assert!(journal.contains("acp_capabilities"));
         assert!(journal.contains("agent_plan"));
         assert!(journal.contains("fixture plan"));
@@ -1792,11 +1802,14 @@ async fn usage_chat(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::
     let script = root.join("acp-agent.py");
     fs::write(&script, ACP_FIXTURE).unwrap();
     let (sessions, chats) = services(root).await;
-    chats.grant_full_access("acp-usage", root).await.unwrap();
+    chats
+        .grant_outside_sandbox("acp-usage", root)
+        .await
+        .unwrap();
     let profile = serde_json::from_value(json!({
         "id":"acp-usage","kind":"acp","executable":"/usr/bin/python3","cwd":root,
         "options":{"acp_arguments":[script,"usage"],"timeout_seconds":10,
-                   "sandbox":{"mode":"full_access"}}
+                   "sandbox":{"mode":"outside_sandbox"}}
     }))
     .unwrap();
     chats.create(profile).await.unwrap();
@@ -1822,6 +1835,192 @@ async fn run_usage_turn(
     let launch = PathBuf::from(terminals[terminal]["argv"][2].as_str().unwrap());
     assert_eq!(run_wrapper(&launch).await.unwrap(), 0);
     launch
+}
+
+async fn asking_chat(
+    root: &Path,
+    mode: &str,
+) -> (std::sync::Arc<SessionService>, std::sync::Arc<ChatService>) {
+    let script = root.join("acp-agent.py");
+    fs::write(&script, ACP_FIXTURE).unwrap();
+    let (sessions, chats) = services(root).await;
+    chats.grant_outside_sandbox("acp-asks", root).await.unwrap();
+    let profile = serde_json::from_value(json!({
+        "id":"acp-asks","kind":"acp","executable":"/usr/bin/python3","cwd":root,
+        "options":{"acp_arguments":[script, mode],"timeout_seconds":10,
+                   "sandbox":{"mode":"outside_sandbox"}}
+    }))
+    .unwrap();
+    chats.create(profile).await.unwrap();
+    (sessions, chats)
+}
+
+/// Queues the turn and hands back the launch Herdr would run.
+async fn asking_turn(root: &Path, sessions: &SessionService, chats: &ChatService) -> PathBuf {
+    let request = TurnRequest {
+        id: "ask".into(),
+        text: "Work".into(),
+    };
+    chats.turn("acp-asks", request).await.unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.join("terminals.json")).unwrap()).unwrap();
+    PathBuf::from(terminals["t1"]["argv"][2].as_str().unwrap())
+}
+
+async fn next_card(
+    sessions: &SessionService,
+    chats: &ChatService,
+) -> goblins_core::harness::PermissionCard {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            sessions.tick().await.unwrap();
+            chats.tick().await.unwrap();
+            if let Some(card) = chats.permissions().await.unwrap().into_iter().next() {
+                break card;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a card appears while the agent waits")
+}
+
+fn choose(index: usize) -> goblins_core::harness::PermissionDecision {
+    goblins_core::harness::PermissionDecision {
+        option_index: Some(index),
+    }
+}
+
+async fn decide(
+    chats: &ChatService,
+    card: &goblins_core::harness::PermissionCard,
+    index: usize,
+    scope: goblins_core::harness::DecisionScope,
+) {
+    chats
+        .decide_permission(
+            "acp-asks",
+            &card.request.turn_id,
+            &card.request.id,
+            choose(index),
+            scope,
+            goblins_core::decided_by::Client::Desktop,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_decline_reaches_the_agent_and_a_command_asks_even_with_edits_accepted() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-no").await;
+    chats
+        .set_approval_mode(
+            "acp-asks",
+            goblins_core::harness::ApprovalMode::AutoAcceptEdits,
+        )
+        .await
+        .unwrap();
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+
+    let owner = async {
+        let card = next_card(&sessions, &chats).await;
+        decide(&chats, &card, 0, goblins_core::harness::DecisionScope::Once).await;
+        card
+    };
+    let (exit, card) = tokio::join!(run_wrapper(&launch), owner);
+
+    assert_eq!(exit.unwrap(), 0, "the agent asserts it was told no");
+    assert_eq!(card.request.command.as_deref(), Some("make migrate"));
+    assert_eq!(
+        card.request.folder,
+        root.path().canonicalize().unwrap().to_string_lossy()
+    );
+    assert!(card.request.is_outside_sandbox && card.can_allow_in_chat);
+    let journal = fs::read_to_string(launch.parent().unwrap().join("events.jsonl")).unwrap();
+    assert!(journal.contains("chose no"));
+}
+
+#[tokio::test]
+async fn a_request_is_answered_after_the_engine_restarts() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-yes").await;
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+    let state = root.path();
+
+    let owner = async move {
+        let before = next_card(&sessions, &chats).await;
+        drop(chats);
+        drop(sessions);
+        let (sessions, chats) = services(state).await;
+        let after = next_card(&sessions, &chats).await;
+        decide(
+            &chats,
+            &after,
+            1,
+            goblins_core::harness::DecisionScope::Once,
+        )
+        .await;
+        (before, after)
+    };
+    let (exit, (before, after)) = tokio::join!(run_wrapper(&launch), owner);
+
+    assert_eq!(exit.unwrap(), 0, "the agent asserts it was allowed");
+    assert_eq!(before.request.id, after.request.id);
+}
+
+#[tokio::test]
+async fn allowing_a_command_in_this_chat_answers_the_next_one_without_a_card() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-yes-yes").await;
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+
+    let owner = async {
+        let card = next_card(&sessions, &chats).await;
+        decide(&chats, &card, 1, goblins_core::harness::DecisionScope::Chat).await;
+    };
+    let (exit, ()) = tokio::join!(run_wrapper(&launch), owner);
+
+    assert_eq!(exit.unwrap(), 0);
+    let journal = fs::read_to_string(launch.parent().unwrap().join("events.jsonl")).unwrap();
+    assert_eq!(journal.matches("\"permission_requested\"").count(), 1);
+    assert!(journal.contains("allowed_by_mode"));
+    let chat = chats.status("acp-asks").await.unwrap();
+    assert_eq!(
+        chat.permissions.allowed_in_chat,
+        BTreeSet::from(["execute".to_owned()])
+    );
+    let reset = chats
+        .set_approval_mode("acp-asks", goblins_core::harness::ApprovalMode::Supervised)
+        .await
+        .unwrap();
+    assert!(reset.allowed_in_chat.is_empty());
+}
+
+#[tokio::test]
+async fn full_access_answers_without_a_card_only_after_the_owner_chooses_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = asking_chat(root.path(), "ask-yes").await;
+    let chosen_by_default = chats.status("acp-asks").await.unwrap().permissions.mode;
+    chats
+        .set_approval_mode("acp-asks", goblins_core::harness::ApprovalMode::FullAccess)
+        .await
+        .unwrap();
+    let launch = asking_turn(root.path(), &sessions, &chats).await;
+
+    let exit = run_wrapper(&launch).await;
+
+    assert_eq!(
+        chosen_by_default,
+        goblins_core::harness::ApprovalMode::Supervised
+    );
+    assert_eq!(exit.unwrap(), 0, "the agent asserts it was allowed");
+    assert!(chats.permissions().await.unwrap().is_empty());
+    let journal = fs::read_to_string(launch.parent().unwrap().join("events.jsonl")).unwrap();
+    assert!(!journal.contains("permission_requested"));
+    assert!(journal.contains("allowed_by_mode"));
 }
 
 #[tokio::test]
@@ -1933,13 +2132,13 @@ async fn an_acp_turn_reports_its_step_and_shows_its_first_plan_and_its_pictures(
         .await
         .unwrap();
     chats
-        .grant_full_access("acp-shows", root.path())
+        .grant_outside_sandbox("acp-shows", root.path())
         .await
         .unwrap();
     let profile = serde_json::from_value(json!({
         "id":"acp-shows","kind":"acp","executable":"/usr/bin/python3","cwd":root.path(),
         "options":{"acp_arguments":[script,"shows"],"timeout_seconds":10,
-                   "sandbox":{"mode":"full_access"}}
+                   "sandbox":{"mode":"outside_sandbox"}}
     }))
     .unwrap();
     chats.create(profile).await.unwrap();
@@ -2047,13 +2246,13 @@ async fn a_picture_an_acp_agent_sent_that_cannot_be_kept_leaves_a_note_on_its_sq
         .await
         .unwrap();
     chats
-        .grant_full_access("acp-unregistered", root.path())
+        .grant_outside_sandbox("acp-unregistered", root.path())
         .await
         .unwrap();
     let profile = serde_json::from_value(json!({
         "id":"acp-unregistered","kind":"acp","executable":"/usr/bin/python3","cwd":root.path(),
         "options":{"acp_arguments":[script,"shows"],"timeout_seconds":10,
-                   "sandbox":{"mode":"full_access"}}
+                   "sandbox":{"mode":"outside_sandbox"}}
     }))
     .unwrap();
     chats.create(profile).await.unwrap();
@@ -2159,8 +2358,8 @@ async fn acp_confirms_model_and_effort_before_new_and_resumed_prompts() {
 }
 
 #[tokio::test]
-async fn restricted_acp_rejects_a_writable_or_full_access_sandbox_before_launch() {
-    for mode in ["full_access", "project_write"] {
+async fn restricted_acp_rejects_a_writable_or_outside_sandbox_before_launch() {
+    for mode in ["outside_sandbox", "project_write"] {
         let root = tempfile::tempdir().unwrap();
         let path = descriptor(root.path(), "acp", json!({}));
         modify(&path, |value| {
@@ -2367,12 +2566,12 @@ async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect()
         }
         let (sessions, chats) = services(root.path()).await;
         chats
-            .grant_full_access("pi-live", root.path())
+            .grant_outside_sandbox("pi-live", root.path())
             .await
             .unwrap();
         let profile = serde_json::from_value(json!({"id":"pi-live","kind":"pi","executable":pi,
             "cwd":root.path(), "options":{"pi_rpc":true,"timeout_seconds":10,
-            "sandbox":{"mode":"full_access"}}}))
+            "sandbox":{"mode":"outside_sandbox"}}}))
         .unwrap();
         chats.create(profile).await.unwrap();
         chats

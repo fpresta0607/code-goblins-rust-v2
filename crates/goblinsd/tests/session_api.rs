@@ -406,68 +406,207 @@ async fn native_chat_routes_all_three_vendors_through_server_owned_configuration
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
-#[tokio::test]
-async fn full_access_is_granted_only_on_the_owners_route_never_through_a_bridge() {
-    let f = Fixture::new().await;
-    f.register().await;
-    let path = f
-        .application
-        .bridge
-        .prepare(goblins_core::bridge::BridgeScope {
-            chat_id: "goblin".into(),
-            project_id: "project".into(),
-            server_ids: Default::default(),
-            browser_ids: Default::default(),
-            read_only: false,
-        })
-        .await
-        .unwrap();
-    let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    let capability = descriptor["capability_token"].as_str().unwrap();
-    let with_capability = |uri: &str, body: Value| {
-        Request::builder()
+impl Fixture {
+    /// A bridge token for an agent of `chat`, as its sandbox would hold it.
+    async fn bridge_token(&self, chat: &str) -> String {
+        let path = self
+            .application
+            .bridge
+            .prepare(goblins_core::bridge::BridgeScope {
+                chat_id: chat.into(),
+                project_id: "project".into(),
+                server_ids: Default::default(),
+                browser_ids: Default::default(),
+                read_only: false,
+            })
+            .await
+            .unwrap();
+        let descriptor: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        descriptor["capability_token"].as_str().unwrap().to_owned()
+    }
+
+    async fn as_agent(&self, token: &str, uri: &str, body: Value) -> StatusCode {
+        let request = Request::builder()
             .method("POST")
             .uri(uri)
             .header("Host", "127.0.0.1:32123")
             .header("Origin", "http://127.0.0.1:32123")
-            .header("Authorization", format!("Bearer {capability}"))
+            .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
             .body(Body::from(body.to_string()))
-            .unwrap()
-    };
+            .unwrap();
+        self.app.clone().oneshot(request).await.unwrap().status()
+    }
+
+    async fn codex_chat(&self, id: &str) {
+        let (_, catalog) = self.call("GET", "/v2/catalog", None).await;
+        let profile = json!({"id":"codex","label":"codex","enabled":true,"vendor":"codex","protocol":"json_lines","executable":"/bin/echo","capabilities":["structured_chat","streaming","resume","coding","mcp_tools"]});
+        let (status, updated) = self
+            .call(
+                "POST",
+                "/v2/catalog",
+                Some(json!({"expected_revision":catalog["revision"],"document":{"harnesses":[profile]}})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+        let body = json!({"id":id,"project_id":"project","selection":{"mode":"explicit","profile_id":"codex"}});
+        let (status, created) = self.call("POST", "/v2/chats", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+    }
+}
+
+#[tokio::test]
+async fn working_outside_the_sandbox_is_granted_only_on_the_owners_route_never_through_a_bridge() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let capability = f.bridge_token("goblin").await;
 
     let by_route = f
-        .app
-        .clone()
-        .oneshot(with_capability(
-            "/v2/chats/chat-full/full-access",
+        .as_agent(
+            &capability,
+            "/v2/chats/chat-full/outside-sandbox",
             json!({"cwd": f.project}),
-        ))
-        .await
-        .unwrap();
+        )
+        .await;
     let by_tool = f
-        .app
-        .clone()
-        .oneshot(with_capability(
+        .as_agent(
+            &capability,
             "/v2/agent/tools/call",
-            json!({"name": "goblins_grant_full_access", "arguments": {"chat_id": "chat-full"}}),
-        ))
-        .await
-        .unwrap();
+            json!({"name": "goblins_grant_outside_sandbox", "arguments": {"chat_id": "chat-full"}}),
+        )
+        .await;
     let before = goblins_core::state::now_ms();
     let (status, granted) = f
         .call(
             "POST",
-            "/v2/chats/chat-full/full-access",
+            "/v2/chats/chat-full/outside-sandbox",
             Some(json!({"cwd": f.project})),
         )
         .await;
 
-    assert_eq!(by_route.status(), StatusCode::FORBIDDEN);
-    assert!(!by_tool.status().is_success());
+    assert_eq!(by_route, StatusCode::FORBIDDEN);
+    assert!(!by_tool.is_success());
     assert_eq!(status, StatusCode::OK, "{granted}");
     assert_eq!(granted["grant"]["chat_id"], "chat-full");
     assert!(granted["grant"]["granted_at_ms"].as_i64().unwrap() >= before);
+}
+
+#[tokio::test]
+async fn a_chat_asks_first_until_its_owner_chooses_and_full_access_is_never_an_agents_or_away() {
+    let f = Fixture::new().await;
+    f.register().await;
+    f.codex_chat("chat-modes").await;
+    let capability = f.bridge_token("chat-modes").await;
+    let mode = "/v2/chats/chat-modes/permission-mode";
+
+    let (_, created) = f.call("GET", "/v2/chats/chat-modes", None).await;
+    let (missing, _) = f
+        .call(
+            "POST",
+            "/v2/chats/nobody/permission-mode",
+            Some(json!({"mode": "supervised"})),
+        )
+        .await;
+    let (unnamed, _) = f.call("POST", mode, Some(json!({"mode": "never"}))).await;
+    let (accepted, edits) = f
+        .call("POST", mode, Some(json!({"mode": "auto_accept_edits"})))
+        .await;
+    let by_route = f
+        .as_agent(&capability, mode, json!({"mode": "full_access"}))
+        .await;
+    let by_tool = f
+        .as_agent(
+            &capability,
+            "/v2/agent/tools/call",
+            json!({"name": "goblins_set_permission_mode", "arguments": {"chat_id": "chat-modes", "mode": "full_access"}}),
+        )
+        .await;
+    let (away_on, _) = f.call("POST", "/v2/away/on", None).await;
+    let (while_away, refused) = f
+        .call("POST", mode, Some(json!({"mode": "full_access"})))
+        .await;
+    let (away_off, _) = f.call("POST", "/v2/away/off", None).await;
+    let (chosen, full) = f
+        .call("POST", mode, Some(json!({"mode": "full_access"})))
+        .await;
+    let (_, chat) = f.call("GET", "/v2/chats/chat-modes", None).await;
+
+    assert_eq!(created["chat"]["permissions"]["mode"], "supervised");
+    assert_eq!(created["chat"]["sandbox"], "project_write");
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    assert!(unnamed.is_client_error());
+    assert_eq!(accepted, StatusCode::OK, "{edits}");
+    assert_eq!(edits["permissions"]["mode"], "auto_accept_edits");
+    assert_eq!(by_route, StatusCode::FORBIDDEN);
+    assert!(!by_tool.is_success());
+    assert!(away_on.is_success() && away_off.is_success());
+    assert_eq!(while_away, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(chosen, StatusCode::OK, "{full}");
+    assert_eq!(chat["chat"]["permissions"]["mode"], "full_access");
+}
+
+#[tokio::test]
+async fn the_owners_command_runs_under_the_chats_sandbox_and_is_recorded_once() {
+    let f = Fixture::new().await;
+    f.register().await;
+    f.codex_chat("chat-commands").await;
+    let route = "/v2/chats/chat-commands/commands";
+    let body = json!({"id": "command-1", "command": "echo hi"});
+
+    let (started, first) = f.call("POST", route, Some(body.clone())).await;
+    let (repeated, again) = f.call("POST", route, Some(body)).await;
+    let (changed, _) = f
+        .call(
+            "POST",
+            route,
+            Some(json!({"id": "command-1", "command": "rm -rf build"})),
+        )
+        .await;
+    let (empty, _) = f
+        .call(
+            "POST",
+            route,
+            Some(json!({"id": "command-2", "command": "  "})),
+        )
+        .await;
+    let (missing, _) = f
+        .call(
+            "POST",
+            "/v2/chats/nobody/commands",
+            Some(json!({"id": "command-3", "command": "ls"})),
+        )
+        .await;
+    let (session, _) = f.call("GET", "/v2/sessions/command-1", None).await;
+    let stored: String = rusqlite::Connection::open(f.service.state_dir.join("state.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT stored FROM chat_commands_v1 WHERE chat_id='chat-commands' AND id='command-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    let argv: Vec<&str> = stored["session"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|word| word.as_str().unwrap())
+        .collect();
+    let cwd = f.project.canonicalize().unwrap();
+    let cwd = cwd.to_str().unwrap();
+
+    assert_eq!(started, StatusCode::ACCEPTED, "{first}");
+    assert_eq!(first["command"]["session_id"], "command-1");
+    assert_eq!(first["command"]["sandbox"], "project_write");
+    assert_eq!(repeated, StatusCode::ACCEPTED);
+    assert_eq!(first, again);
+    assert_eq!(changed, StatusCode::CONFLICT);
+    assert_eq!(empty, StatusCode::BAD_REQUEST);
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    assert_eq!(session, StatusCode::OK);
+    assert!(argv[0].ends_with("bwrap"), "{argv:?}");
+    assert!(argv.windows(3).any(|part| part == ["--bind", cwd, cwd]));
+    assert_eq!(argv[argv.len() - 3..], ["bash", "-lc", "echo hi"]);
 }
 
 #[tokio::test]

@@ -10,7 +10,8 @@ pub use goblin_names::{choose_goblin_name, goblin_names};
 mod mcp_config;
 mod permission;
 pub use permission::{
-    PermissionCard, PermissionDecision, PermissionKind, PermissionOption, PermissionRequest,
+    ALLOWABLE_IN_CHAT, ChatPermissions, DecisionScope, FileChange, PermissionCard,
+    PermissionDecision, PermissionKind, PermissionOption, PermissionRequest,
 };
 mod sandbox;
 pub(crate) use sandbox::{

@@ -186,7 +186,7 @@ async fn test_macos_without_a_sandbox_refuses_every_launch() {
         panic!("macOS answered {status:?}");
     };
     assert!(reason.contains("macOS"), "{reason}");
-    assert!(step.contains("full access"), "{step}");
+    assert!(step.contains("outside the sandbox"), "{step}");
     for (launch, refusal) in refused {
         let refusal = refusal.unwrap_or_else(|| panic!("the {launch} was started on macOS"));
         assert!(refusal.contains("macOS"), "{launch}: {refusal}");
@@ -197,7 +197,7 @@ async fn test_macos_without_a_sandbox_refuses_every_launch() {
 }
 
 #[tokio::test]
-async fn test_macos_runs_a_chat_only_under_the_owners_full_access_grant() {
+async fn test_macos_runs_a_chat_only_outside_the_sandbox_under_the_owners_grant() {
     let fixture = Fixture::new().await;
     let project = fixture.project();
     let provider = project.join("codex");
@@ -210,12 +210,12 @@ async fn test_macos_runs_a_chat_only_under_the_owners_full_access_grant() {
     let (chats, _) = fixture.on_macos().await;
     let chat: ChatCreateRequest = serde_json::from_value(json!({
         "id": "chat-granted", "kind": "codex", "executable": provider, "cwd": project,
-        "options": {"sandbox": {"mode": "full_access"}}
+        "options": {"sandbox": {"mode": "outside_sandbox"}}
     }))
     .unwrap();
 
     chats
-        .grant_full_access("chat-granted", &project)
+        .grant_outside_sandbox("chat-granted", &project)
         .await
         .unwrap();
     chats.create(chat).await.unwrap();

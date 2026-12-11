@@ -321,6 +321,28 @@ if mode == 'usage':
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
 
+if mode.startswith('ask-'):
+    # The same command asked for once per expected answer; the agent checks
+    # which option reached it, so a turn that ends shows what it was told.
+    expected = mode[len('ask-'):].split('-')
+    setup = json.loads(sys.stdin.readline())
+    assert setup['method'] in ('session/new', 'session/load'), setup
+    reply(setup, **({'sessionId': 'saved-acp'} if setup['method'] == 'session/new' else {}))
+    prompt = read('session/prompt')
+    for ident, answer in enumerate(expected, start=121):
+        send(id=ident, method='session/request_permission', params={'sessionId': 'saved-acp',
+            'toolCall': {'toolCallId': 'migrate-' + str(ident), 'title': 'Run the migration', 'kind': 'execute',
+                         'rawInput': {'command': 'make migrate'}},
+            'options': [{'optionId': 'no', 'name': 'Reject', 'kind': 'reject_once'},
+                        {'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}]})
+        response = json.loads(sys.stdin.readline())
+        assert response['id'] == ident, response
+        outcome = response['result']['outcome']
+        assert outcome.get('optionId', outcome['outcome']) == answer, (answer, outcome)
+        update('saved-acp', 'chose ' + answer + ' ')
+    reply(prompt, stopReason='end_turn')
+    sys.exit(0)
+
 if mode in ('resume', 'config-resume'):
     load = read('session/load')
     Path('mcp-servers.json').write_text(json.dumps(load['params']['mcpServers']))
@@ -444,8 +466,12 @@ else:
                 {'content': 'fixture plan' if sid == 'saved-acp' else 'foreign plan',
                  'priority': 'medium', 'status': 'in_progress'}]}})
     send(id=111, method='session/request_permission', params={'sessionId': 'saved-acp',
-        'toolCall': {'toolCallId': 'tool', 'title': 'fixture'},
-        'options': [{'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}]})
+        'toolCall': {'toolCallId': 'tool', 'title': 'fixture', 'kind': 'execute',
+                     'rawInput': {'command': 'make fixture'}},
+        'options': [{'optionId': 'no', 'name': 'Reject', 'kind': 'reject_once'},
+                    {'optionId': 'yes', 'name': 'Allow', 'kind': 'allow_once'}]})
     response = json.loads(sys.stdin.readline())
-    assert response['id'] == 111 and response['result']['outcome']['outcome'] == 'cancelled'
+    assert response['id'] == 111, response
+    outcome = response['result']['outcome']
+    update('saved-acp', ' permission ' + outcome.get('optionId', outcome['outcome']))
     reply(prompt, stopReason='end_turn')

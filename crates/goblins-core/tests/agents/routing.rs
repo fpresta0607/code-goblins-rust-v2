@@ -438,10 +438,13 @@ impl Fixture {
             "id": chat, "kind": "acp", "executable": record.program, "cwd": project,
             "environment": {"set": {"FAKE_AGENT_STATE": owner_state}},
             "options": {"acp_arguments": record.arguments, "timeout_seconds": 10,
-                        "sandbox": {"mode": "full_access"}}
+                        "sandbox": {"mode": "outside_sandbox"}}
         }))
         .unwrap();
-        self.chats.grant_full_access(chat, &project).await.unwrap();
+        self.chats
+            .grant_outside_sandbox(chat, &project)
+            .await
+            .unwrap();
         self.chats.create(request).await.unwrap();
         let turn = TurnRequest {
             id: "turn-1".into(),
@@ -462,7 +465,7 @@ const OWNER_AT_LIMIT: [(&str, &str); 2] = [
 ];
 
 #[tokio::test]
-async fn a_turn_run_with_full_access_charges_no_account_of_its_agent() {
+async fn a_turn_run_outside_the_sandbox_charges_no_account_of_its_agent() {
     let fixture = Fixture::signed_in_twice().await;
     fixture.at_limit("default");
     let limited = fixture.start_turn("chat-1").await;
@@ -484,7 +487,7 @@ async fn a_turn_run_with_full_access_charges_no_account_of_its_agent() {
 }
 
 #[tokio::test]
-async fn a_full_access_turn_at_a_limit_or_signed_out_leaves_the_first_account_as_it_was() {
+async fn a_turn_outside_the_sandbox_at_a_limit_or_signed_out_leaves_the_first_account_as_it_was() {
     let fixture = Fixture::signed_in_twice().await;
     let at_limit = fixture.owner_state("owner-at-limit", &OWNER_AT_LIMIT);
     let signed_out = fixture.owner_state("owner-signed-out", &[]);

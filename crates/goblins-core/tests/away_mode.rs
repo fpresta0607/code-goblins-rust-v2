@@ -996,8 +996,15 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
                 kind: PermissionKind::AllowOnce,
                 label: "Allow once".into(),
             }],
+            command: None,
+            folder: "/work".into(),
+            paths: Vec::new(),
+            paths_unknown: false,
+            changes: Vec::new(),
+            is_whole: true,
+            has_hidden_characters: false,
+            is_outside_sandbox: false,
             created_at_ms: now_ms(),
-            expires_at_ms: now_ms() + 60_000,
         };
         let file = directory
             .join("permissions")
@@ -1005,15 +1012,13 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
         write_json(&file, &request).unwrap();
         (request, file)
     };
-    let (mut migration, migration_file) = raise("Run the migration");
+    let (migration, _) = raise("Run the migration");
     let (cleanup, _) = raise("Clean the cache");
 
     let shown_while_away = f.chats.permissions().await.unwrap();
     let held = f.chats.hold_permissions().await.unwrap();
     f.away.note_held_permissions(held.clone()).await.unwrap();
-    migration.expires_at_ms = now_ms() - 1;
-    write_json(&migration_file, &migration).unwrap();
-    let held_past_its_deadline = f.chats.hold_permissions().await.unwrap();
+    let held_again = f.chats.hold_permissions().await.unwrap();
     let answered_unseen = f
         .chats
         .decide_permission(
@@ -1023,6 +1028,7 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
             PermissionDecision {
                 option_index: Some(0),
             },
+            goblins_core::harness::DecisionScope::Once,
             goblins_core::decided_by::Client::Desktop,
         )
         .await
@@ -1033,7 +1039,7 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
 
     assert!(shown_while_away.is_empty());
     assert_eq!(held.len(), 2);
-    assert_eq!(held, held_past_its_deadline);
+    assert_eq!(held, held_again);
     assert_eq!(answered_unseen.option_index, Some(0));
     assert!(held_after.is_empty());
     assert_eq!(shown_after.len(), 1);
@@ -1752,8 +1758,15 @@ async fn a_permission_records_which_client_decided_it_once() {
             kind: PermissionKind::AllowOnce,
             label: "Allow once".into(),
         }],
+        command: None,
+        folder: "/work".into(),
+        paths: Vec::new(),
+        paths_unknown: false,
+        changes: Vec::new(),
+        is_whole: true,
+        has_hidden_characters: false,
+        is_outside_sandbox: false,
         created_at_ms: now_ms(),
-        expires_at_ms: now_ms() + 60_000,
     };
     write_json(
         &directory
@@ -1776,6 +1789,7 @@ async fn a_permission_records_which_client_decided_it_once() {
             &turn_id,
             &request.id,
             allow.clone(),
+            goblins_core::harness::DecisionScope::Once,
             phone.clone(),
         )
         .await;
@@ -1786,6 +1800,7 @@ async fn a_permission_records_which_client_decided_it_once() {
             &turn_id,
             &request.id,
             allow,
+            goblins_core::harness::DecisionScope::Once,
             goblins_core::decided_by::Client::Desktop,
         )
         .await;
@@ -1818,8 +1833,15 @@ async fn a_permission_decider_is_recorded_before_the_decision_is_written() {
             kind: PermissionKind::AllowOnce,
             label: "Allow once".into(),
         }],
+        command: None,
+        folder: "/work".into(),
+        paths: Vec::new(),
+        paths_unknown: false,
+        changes: Vec::new(),
+        is_whole: true,
+        has_hidden_characters: false,
+        is_outside_sandbox: false,
         created_at_ms: now_ms(),
-        expires_at_ms: now_ms() + 60_000,
     };
     write_json(
         &permissions.join(format!("{}.request.json", request.id)),
@@ -1841,6 +1863,7 @@ async fn a_permission_decider_is_recorded_before_the_decision_is_written() {
             &turn_id,
             &request.id,
             allow.clone(),
+            goblins_core::harness::DecisionScope::Once,
             phone.clone(),
         )
         .await;
@@ -1859,6 +1882,7 @@ async fn a_permission_decider_is_recorded_before_the_decision_is_written() {
             &turn_id,
             &request.id,
             allow,
+            goblins_core::harness::DecisionScope::Once,
             goblins_core::decided_by::Client::Desktop,
         )
         .await;
