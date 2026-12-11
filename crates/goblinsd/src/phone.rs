@@ -362,6 +362,8 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("PUT", "/v2/ui-state", Reach::Denied),
     ("GET", "/v2/engine/work", Reach::Denied),
     ("POST", "/v2/engine/stop-when-quiet", Reach::Denied),
+    ("GET", "/v2/updates/preference", Reach::Phone),
+    ("POST", "/v2/updates/preference", Reach::Denied),
     ("GET", "/v2/phone", Reach::Denied),
     ("POST", "/v2/phone/setup", Reach::Denied),
     ("POST", "/v2/phone/pairing", Reach::Denied),

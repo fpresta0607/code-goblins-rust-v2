@@ -7,9 +7,10 @@ use axum::{
     routing::{get, post},
 };
 use goblins_core::{
+    auto_update::UpdatePreferences,
     herdr::{HerdrError, PINNED_VERSION},
     state::now_ms,
-    updates::{self, Kind, Sources, TerminalService, UpdatesReport},
+    updates::{self, AutomaticPass, Kind, Sources, TerminalService, UpdatesReport},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -29,6 +30,7 @@ struct Operation {
 
 async fn check(control: &Control) -> ApiResult<UpdatesReport> {
     let overview = control.app.agents.overview().await?;
+    let programs = control.app.agents.read_programs(&overview.agents).await;
     let terminal_service = match control.sessions.runtime_version().await {
         Ok(_) => TerminalService::Pinned,
         Err(HerdrError::Incompatible { reason, .. }) => TerminalService::OtherVersion(reason),
@@ -37,10 +39,77 @@ async fn check(control: &Control) -> ApiResult<UpdatesReport> {
     Ok(updates::check(Sources {
         app_version: env!("CARGO_PKG_VERSION"),
         agents: &overview.agents,
+        programs: &programs,
         registry_source: overview.registry.source,
         terminal_service,
         checked_at_ms: now_ms(),
     }))
+}
+
+pub fn tick(control: &Control) {
+    let Some(claim) = control.app.update_checks.claim(now_ms()) else {
+        return;
+    };
+    let control = control.clone();
+    tokio::spawn(async move {
+        let _claim = claim;
+        match check_and_apply(&control).await {
+            Ok(pass) => {
+                for applied in pass.applied {
+                    eprintln!(
+                        "updates: {} {} was applied by itself",
+                        applied.update.id, applied.update.available_version
+                    );
+                }
+                for refused in pass.refused {
+                    eprintln!(
+                        "updates: {} was not updated by itself: {}",
+                        refused.update.id, refused.error
+                    );
+                }
+                if let Some(reason) = pass.stopped {
+                    eprintln!("updates: the automatic pass stopped: {reason}");
+                }
+            }
+            Err(error) => eprintln!("updates: {error:#}"),
+        }
+    });
+}
+
+const AUTOMATIC_OFF: &str = "automatic updates were turned off";
+const AUTOMATIC_STEP: &str = "Updating agents by themselves";
+
+pub async fn may_update_by_itself(control: &Control) -> Result<(), String> {
+    let preference = UpdatePreferences::new(control.sessions.store.clone())
+        .get()
+        .await
+        .map_err(|error| error.to_string())?;
+    if !preference.is_automatic {
+        return Err(AUTOMATIC_OFF.to_owned());
+    }
+    control
+        .app
+        .away
+        .owners_step(AUTOMATIC_STEP)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub async fn check_and_apply(control: &Control) -> anyhow::Result<AutomaticPass> {
+    let report = check(control).await.map_err(|error| error.0)?;
+    let preference = UpdatePreferences::new(control.sessions.store.clone())
+        .get()
+        .await?;
+    if !preference.is_automatic {
+        return Ok(AutomaticPass::default());
+    }
+    control.app.away.owners_step(AUTOMATIC_STEP).await?;
+    Ok(
+        updates::apply_automatically(&control.app.agents, &report, preference, || {
+            may_update_by_itself(control)
+        })
+        .await,
+    )
 }
 
 async fn report(State(c): State<Control>) -> ApiResult<Json<UpdatesReport>> {

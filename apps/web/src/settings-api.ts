@@ -32,6 +32,7 @@ const pendingUpdateSchema = z.object({
   kind: z.enum(["app", "agent", "connector", "terminal_service", "browser"]),
   /** The part's own identifier. An update is addressed by kind and id. */
   id,
+  part: z.enum(["release", "adapter", "program", "packages"]).optional(),
   name: z.string().min(1),
   /** Optional: not every part has an icon. */
   icon_url: sameOriginIconOrNone,
@@ -39,11 +40,11 @@ const pendingUpdateSchema = z.object({
   available_version: z.string().min(1),
   /** One line on what changed. Empty when the publisher gave none. */
   summary: z.string(),
-  /** ready: can be applied. applying: installing beside the current version.
-      waiting: installed and checked, switching at the next quiet moment.
-      failed: rolled back to the installed version. */
-  state: z.enum(["ready", "applying", "waiting", "failed"]),
-  /** Why it rolled back. Present when state is failed. */
+  /** ready: can be applied. applying: installing beside the current version. waiting: checked,
+      switching at the next quiet moment. failed: rolled back. elsewhere: Goblins never applies
+      it, and the reason says what does, such as an agent program its owner updates. */
+  state: z.enum(["ready", "applying", "waiting", "failed", "elsewhere"]),
+  /** Why it rolled back, or what applies it. Present when state is failed or elsewhere. */
   reason: z.string().min(1).optional(),
   is_restart_required: z.boolean(),
 });
