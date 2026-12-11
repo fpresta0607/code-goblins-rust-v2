@@ -1089,7 +1089,7 @@ export function createFixtureController() {
         const isSpeechUpload = method === "POST" && url.pathname.endsWith("/speech");
         const isAttachmentUpload = method === "POST" && /^\/v2\/chats\/[^/]+\/attachments\/[^/]+$/.test(url.pathname);
         const body = (method === "POST" && !isSpeechUpload && !isAttachmentUpload) || method === "PUT" ? request.postDataJSON() : undefined;
-        if (body) requests.push({ path: url.pathname, body });
+        if (body && url.pathname !== "/v2/ui-state") requests.push({ path: url.pathname, body });
         if (method === "GET") reads.push({ path: url.pathname, at: Date.now() });
         let value;
         const parts = url.pathname.split("/");
