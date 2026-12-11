@@ -135,7 +135,7 @@ async function assertSettingsContent(page, label) {
   assert.equal(await agents.getByRole("button", { name: "Add an account" }).count(), 0, `${label}: an agent signs in as one account in this build, so no second one is offered`);
   await assertNamed(agents, "img", ["limit reached", "signed in"], label);
   const keys = await openSection("Keys");
-  await assertShown(keys, ["goblins-main ********4f2a, images and routing", "no key, voices"], label);
+  await assertShown(keys, ["goblins-main ********, changed Dec 3, images and routing", "no key, voices"], label);
   await assertNamed(keys, "button", ["Replace OpenRouter key", "Remove OpenRouter key", "Add key for ElevenLabs"], label);
   const about = await openSection("About");
   await assertShown(about, ["Goblins 2.0.0", "2.0.1 is ready, faster tile resize, needs a restart", "What's new", "Help", "Classic workspace"], label);
@@ -179,7 +179,7 @@ async function assertSettingsContent(page, label) {
 
   const list = state("Settings: the list");
   await assertNamed(list, "heading", ["Preferences", "Agents", "Projects", "This computer"], label);
-  await assertNamed(list, "button", ["General", "Alerts", "Agents", "CEO", "Keys", "Decision model", "Variables", "Connectors", "Playbooks", "Phone", "Storage", "About, update waiting"], label);
+  await assertNamed(list, "button", ["General", "Alerts", "Agents", "CEO", "Keys", "Decision model", "Variables", "Connectors", "Playbooks", "Phone", "Storage", "Diagnostics", "About, update waiting"], label);
   await assertNamed(list, "textbox", ["Search settings"], label);
   await assertShown(state("Settings: general"), ["The colors the app is drawn in", "Keeps goblin work out of the CEO chat"], label);
   await assertNamed(state("Settings: general"), "radio", ["Night", "Light"], label);
@@ -195,6 +195,8 @@ async function assertSettingsContent(page, label) {
     if (button) await assertNamed(shown, "button", [button], label);
     else assert.equal(await shown.locator('[data-feature="empty-state"] button').count(), 0, `${label}: ${name} offers no button`);
   }
+  await assertShown(state("Settings: diagnostics"), ["0.1.0, linux x86_64", "herdr-core 0.1.23", "9.6 GB free of 16 GB", "not set up", "routes to claude-code", "no enabled harness offers structured chat"], label);
+  await assertNamed(state("Settings: diagnostics"), "img", ["passed", "not run", "failed"], label);
   assert.equal(await state("Settings: loading").getByRole("status").count(), 1, `${label}: one loading line for the section`);
   assert.equal(await state("Settings: one failed section").getByRole("alert").count(), 1, `${label}: the failed section says so once`);
   await assertNamed(state("Settings: one failed section"), "button", ["Retry"], label);
