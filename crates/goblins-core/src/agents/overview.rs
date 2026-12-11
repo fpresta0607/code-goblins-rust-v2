@@ -4,10 +4,15 @@
 //! order, so the first starter agent is the first one shown.
 
 use super::{
-    AgentError, AgentFailure, AgentReport, AgentService, AgentState, Candidate, FailureCategory,
-    PendingSignIn, Result, Stage, UpdateRecord, install, safe_id,
+    AgentError, AgentFailure, AgentReport, AgentService, AgentState, Billing, Candidate,
+    ConfigOption, FIRST_ACCOUNT, FailureCategory, PendingSignIn, Result, Stage, UpdateRecord,
+    install, safe_id,
 };
-use crate::{harness::SandboxStatus, integrations::host_platform};
+use crate::{
+    decision_model::{ModelCatalog, PriceList},
+    harness::SandboxStatus,
+    integrations::host_platform,
+};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,6 +97,118 @@ pub struct AgentModels {
     pub efforts: Vec<ReportedChoice>,
     pub selected: SelectedOptions,
     pub reported_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PricedChoice {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_price: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_price: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountModels {
+    pub agent_id: String,
+    pub account_id: String,
+    pub version: String,
+    pub models: Vec<PricedChoice>,
+    pub modes: Vec<ReportedChoice>,
+    pub efforts: Vec<ReportedChoice>,
+    pub selected: SelectedOptions,
+    pub reported_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_list: Option<PriceList>,
+}
+
+fn reported(
+    agent_id: &str,
+    version: String,
+    options: Option<Vec<ConfigOption>>,
+    reported_at_ms: Option<i64>,
+) -> AgentModels {
+    let mut models = AgentModels {
+        agent_id: agent_id.to_owned(),
+        version,
+        models: Vec::new(),
+        modes: Vec::new(),
+        efforts: Vec::new(),
+        selected: SelectedOptions::default(),
+        reported_at_ms,
+    };
+    for option in options.unwrap_or_default() {
+        let (choices, selected) = match option.category.as_str() {
+            "model" => (&mut models.models, &mut models.selected.model),
+            "mode" => (&mut models.modes, &mut models.selected.mode),
+            "thought_level" => (&mut models.efforts, &mut models.selected.effort),
+            _ => continue,
+        };
+        *selected = Some(option.selected);
+        *choices = option
+            .choices
+            .into_iter()
+            .map(|choice| ReportedChoice {
+                id: choice.value,
+                name: choice.name,
+            })
+            .collect();
+    }
+    models
+}
+
+pub fn priced(
+    reported: AgentModels,
+    account_id: &str,
+    provider: &str,
+    catalog: &ModelCatalog,
+) -> AccountModels {
+    let listed = catalog.provider(provider);
+    let dated = listed
+        .and_then(|provider| Some((provider.price_source.clone()?, provider.currency.clone()?)));
+    let mut oldest: Option<i64> = None;
+    let models = reported
+        .models
+        .into_iter()
+        .map(|choice| {
+            let found = listed.and_then(|provider| provider.model(&choice.id));
+            let prices = found
+                .and_then(|model| Some((model.prices()?, model.dated_ms)))
+                .filter(|_| dated.is_some());
+            if let Some((_, dated_ms)) = prices {
+                oldest = Some(oldest.map_or(dated_ms, |oldest| oldest.min(dated_ms)));
+            }
+            PricedChoice {
+                id: choice.id,
+                name: choice.name,
+                context_tokens: found
+                    .and_then(|model| model.context_tokens)
+                    .filter(|tokens| *tokens > 0),
+                input_price: prices.map(|((input, _), _)| input),
+                output_price: prices.map(|((_, output), _)| output),
+            }
+        })
+        .collect();
+    AccountModels {
+        agent_id: reported.agent_id,
+        account_id: account_id.to_owned(),
+        version: reported.version,
+        models,
+        modes: reported.modes,
+        efforts: reported.efforts,
+        selected: reported.selected,
+        reported_at_ms: reported.reported_at_ms,
+        price_list: dated
+            .zip(oldest)
+            .map(|((source, currency), dated_ms)| PriceList {
+                source,
+                dated_ms,
+                currency,
+            }),
+    }
 }
 
 impl AgentService {
@@ -183,35 +300,45 @@ impl AgentService {
             .install_record(agent_id, &version)
             .await?
             .and_then(|record| record.report);
-        let mut models = AgentModels {
-            agent_id: agent_id.to_owned(),
+        let reported_at_ms = report.as_ref().map(|report| report.reported_at_ms);
+        Ok(reported(
+            agent_id,
             version,
-            models: Vec::new(),
-            modes: Vec::new(),
-            efforts: Vec::new(),
-            selected: SelectedOptions::default(),
-            reported_at_ms: report.as_ref().map(|report| report.reported_at_ms),
+            report.and_then(|report| report.config_options),
+            reported_at_ms,
+        ))
+    }
+
+    pub async fn account_models(
+        &self,
+        agent_id: &str,
+        account_id: &str,
+        catalog: &ModelCatalog,
+    ) -> Result<AccountModels> {
+        safe_id(agent_id)?;
+        let view = self
+            .accounts()
+            .await?
+            .into_iter()
+            .find(|view| view.agent_id == agent_id && view.id == account_id)
+            .ok_or_else(|| {
+                AgentError::NotFound(format!("{agent_id} has no account {account_id}"))
+            })?;
+        let named = account_id
+            .strip_prefix(agent_id)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .filter(|name| view.billing == Billing::Plan && *name != FIRST_ACCOUNT);
+        let offered = match named {
+            Some(name) => {
+                let version = self.models(agent_id).await?.version;
+                let account = self.load_account(agent_id, name).await?;
+                let (options, at) = account
+                    .map(|account| (account.config_options, account.reported_at_ms))
+                    .unwrap_or_default();
+                reported(agent_id, version, options, at)
+            }
+            None => self.models(agent_id).await?,
         };
-        for option in report
-            .and_then(|report| report.config_options)
-            .unwrap_or_default()
-        {
-            let (choices, selected) = match option.category.as_str() {
-                "model" => (&mut models.models, &mut models.selected.model),
-                "mode" => (&mut models.modes, &mut models.selected.mode),
-                "thought_level" => (&mut models.efforts, &mut models.selected.effort),
-                _ => continue,
-            };
-            *selected = Some(option.selected);
-            *choices = option
-                .choices
-                .into_iter()
-                .map(|choice| ReportedChoice {
-                    id: choice.value,
-                    name: choice.name,
-                })
-                .collect();
-        }
-        Ok(models)
+        Ok(priced(offered, account_id, &view.provider, catalog))
     }
 }

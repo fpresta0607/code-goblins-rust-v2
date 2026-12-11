@@ -53,6 +53,16 @@ pub struct AgentReadiness {
     pub reason: String,
     #[serde(default)]
     pub program: Option<PathBuf>,
+    #[serde(default)]
+    pub offered: Offered,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offered {
+    #[serde(default)]
+    pub models: Option<Vec<String>>,
+    #[serde(default)]
+    pub efforts: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -443,6 +453,8 @@ pub struct RouteCandidate {
     pub declared_capabilities: BTreeSet<Capability>,
     pub effective_capabilities: BTreeSet<Capability>,
     pub reasons: Vec<RouteReason>,
+    #[serde(default)]
+    pub offered: Offered,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

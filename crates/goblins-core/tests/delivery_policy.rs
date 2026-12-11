@@ -4,7 +4,7 @@ use goblins_core::{
         Assessment, DispatchPolicy, TaskClass, available_skills, classify, freeze_skills,
         validate_skills,
     },
-    integrations::{HarnessProtocol, HarnessVendor, RouteCandidate},
+    integrations::{HarnessProtocol, HarnessVendor, Offered, RouteCandidate},
     tasks::TaskStepKind,
 };
 use serde_json::json;
@@ -38,6 +38,19 @@ fn candidate(id: &str, vendor: HarnessVendor, eligible: bool) -> RouteCandidate 
         declared_capabilities: Default::default(),
         effective_capabilities: Default::default(),
         reasons: Vec::new(),
+        offered: Offered::default(),
+    }
+}
+
+fn offering(id: &str, models: &[&str], efforts: &[&str]) -> RouteCandidate {
+    let owned = |values: &[&str]| Some(values.iter().map(|value| (*value).to_owned()).collect());
+    RouteCandidate {
+        protocol: HarnessProtocol::Acp,
+        offered: Offered {
+            models: owned(models),
+            efforts: owned(efforts),
+        },
+        ..candidate(id, HarnessVendor::Codex, true)
     }
 }
 
@@ -150,6 +163,47 @@ fn routes_on_fresh_model_specific_allowance_and_fails_closed() {
     assert_eq!(
         p.lead_order(Assessment::of(TaskClass::Architecture)),
         vec!["deep".to_owned(), "alternate".to_owned()]
+    );
+}
+#[test]
+fn a_lane_whose_model_or_effort_the_agent_did_not_offer_is_passed_over_before_dispatch() {
+    let p = policy();
+    let order = p.lead_order(Assessment::of(TaskClass::Build));
+    let claude = candidate("claude", HarnessVendor::ClaudeCode, true);
+    let choose = |codex: RouteCandidate| p.choose(&order, &[codex, claude.clone()], 400_000, &[]);
+
+    let other_models = choose(offering("codex", &["deep", "small"], &["high"])).unwrap();
+    let other_efforts = choose(offering("codex", &["lead"], &["medium"])).unwrap();
+    let offered = choose(offering("codex", &["lead"], &["high"])).unwrap();
+    let nothing_offered = p.choose(&order, &[offering("codex", &[], &[])], 400_000, &[]);
+
+    assert_eq!(order, ["build", "alternate", "deep"]);
+    assert_eq!(other_models.selected, "alternate");
+    assert!(
+        other_models
+            .notes
+            .iter()
+            .any(|note| note == "build/codex: the agent did not offer the model lead"),
+        "{:?}",
+        other_models.notes
+    );
+    assert_eq!(other_efforts.selected, "alternate");
+    assert!(
+        other_efforts
+            .notes
+            .iter()
+            .any(|note| note == "build/codex: the agent did not offer the effort high"),
+        "{:?}",
+        other_efforts.notes
+    );
+    assert_eq!(
+        (offered.selected.as_str(), offered.model.as_str()),
+        ("build", "lead")
+    );
+    let refused = nothing_offered.unwrap_err().to_string();
+    assert!(
+        refused.contains("did not offer the model deep"),
+        "{refused}"
     );
 }
 #[test]

@@ -38,8 +38,8 @@ use life::{Event, Finding, TurnOutcome};
 pub use login::{LOGIN_COMMAND, login_command};
 pub use observe::AgentEvent;
 pub use overview::{
-    AgentModels, AgentOverview, AvailableAgent, InstalledAgent, RegistrySource, ReportedChoice,
-    SelectedOptions,
+    AccountModels, AgentModels, AgentOverview, AvailableAgent, InstalledAgent, PricedChoice,
+    RegistrySource, ReportedChoice, SelectedOptions, priced,
 };
 pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
@@ -55,8 +55,8 @@ use crate::{
     environment::{EnvironmentError, EnvironmentService},
     harness::{ChatService, HarnessError, TurnPosition},
     integrations::{
-        AgentManifest, AgentReadiness, IntegrationError, IntegrationService, harness_profile,
-        host_platform, parse_registry, seeded_agents,
+        AgentManifest, AgentReadiness, IntegrationError, IntegrationService, Offered,
+        harness_profile, host_platform, parse_registry, seeded_agents,
     },
     session::{SessionError, SessionService},
     state::{Schema, StateError, StateStore, now_ms},
@@ -340,6 +340,27 @@ fn offered<'a>(registry: &'a RegistryView, agent_id: &str) -> Result<&'a AgentMa
     Ok(agent)
 }
 
+fn reported_choices(report: Option<&AgentReport>) -> Offered {
+    let Some(options) = report.and_then(|report| report.config_options.as_deref()) else {
+        return Offered::default();
+    };
+    let listed = |category: &str| match options.iter().find(|option| option.category == category) {
+        Some(option) if option.truncated => None,
+        Some(option) => Some(
+            option
+                .choices
+                .iter()
+                .map(|choice| choice.value.clone())
+                .collect(),
+        ),
+        None => Some(Vec::new()),
+    };
+    Offered {
+        models: listed("model"),
+        efforts: listed("thought_level"),
+    }
+}
+
 impl AgentService {
     pub async fn open(
         sessions: Arc<SessionService>,
@@ -461,6 +482,9 @@ impl AgentService {
                 AgentReadiness {
                     ready,
                     reason,
+                    offered: reported_choices(
+                        record.as_ref().and_then(|record| record.report.as_ref()),
+                    ),
                     program: record.and_then(|record| record.program).filter(|_| ready),
                 },
             );

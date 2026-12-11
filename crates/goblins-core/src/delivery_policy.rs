@@ -488,6 +488,27 @@ impl DispatchPolicy {
                     notes.push(format!("{label}: effort not qualified for this driver"));
                     continue;
                 }
+                let offered = &candidate.offered;
+                if offered
+                    .models
+                    .as_ref()
+                    .is_some_and(|models| !models.contains(&lane.model))
+                {
+                    notes.push(format!(
+                        "{label}: the agent did not offer the model {}",
+                        lane.model
+                    ));
+                    continue;
+                }
+                if let (Some(effort), Some(efforts)) = (lane.effort, &offered.efforts)
+                    && !efforts.iter().any(|offered| offered == effort.as_str())
+                {
+                    notes.push(format!(
+                        "{label}: the agent did not offer the effort {}",
+                        effort.as_str()
+                    ));
+                    continue;
+                }
                 if exclude.iter().any(|c| {
                     c.vendor == candidate.vendor && c.model.eq_ignore_ascii_case(&lane.model)
                 }) {

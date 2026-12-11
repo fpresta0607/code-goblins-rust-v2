@@ -1,8 +1,9 @@
 use super::{
-    AgentError, AgentFailure, AgentService, AgentState, AgentStatus, FailureCategory,
+    AgentError, AgentFailure, AgentService, AgentState, AgentStatus, ConfigOption, FailureCategory,
     InstallRecord, Result,
     failure::utc_time,
     life::{self, Finding},
+    probe::Negotiation,
 };
 use crate::state::{StateError, StateStore};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -44,6 +45,10 @@ pub struct AgentAccount {
     pub limit: Option<AgentFailure>,
     pub checked_at_ms: Option<i64>,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_options: Option<Vec<ConfigOption>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_at_ms: Option<i64>,
 }
 
 const WINDOWS_DEVICE_NAMES: [&str; 4] = ["con", "prn", "aux", "nul"];
@@ -148,6 +153,8 @@ impl AgentAccount {
             limit: None,
             checked_at_ms: None,
             created_at_ms: now,
+            config_options: None,
+            reported_at_ms: None,
         }
     }
 
@@ -172,6 +179,8 @@ impl AgentAccount {
             limit,
             checked_at_ms: None,
             created_at_ms: 0,
+            config_options: None,
+            reported_at_ms: None,
         }
     }
 
@@ -218,11 +227,15 @@ impl AgentAccount {
             .is_some_and(|resets| resets <= now)
     }
 
-    fn checked(&mut self, finding: &Finding, now: i64) {
-        match finding {
+    fn checked(&mut self, found: &Negotiation, now: i64) {
+        match &found.finding {
             Finding::Passed => {
                 self.state = Some(AccountState::SignedIn);
                 self.limit = None;
+                if let Some(report) = &found.report {
+                    self.config_options = report.config_options.clone();
+                    self.reported_at_ms = Some(report.reported_at_ms);
+                }
             }
             Finding::RefusedForSignIn(_) => self.state = Some(AccountState::SignedOut),
             Finding::Failed(_) => return,
@@ -397,7 +410,7 @@ impl AgentService {
                 continue;
             }
             let found = self.negotiate_with(record, None, None, &account.id).await?;
-            self.account_checked(&record.agent_id, &account.id, &found.finding)
+            self.account_checked(&record.agent_id, &account.id, &found)
                 .await?;
         }
         Ok(())
@@ -407,13 +420,13 @@ impl AgentService {
         &self,
         agent_id: &str,
         account_id: &str,
-        finding: &Finding,
+        found: &Negotiation,
     ) -> Result<()> {
         let mut account = self
             .load_account(agent_id, account_id)
             .await?
             .unwrap_or_else(|| AgentAccount::opened(agent_id, account_id, self.store.now_ms()));
-        account.checked(finding, self.store.now_ms());
+        account.checked(found, self.store.now_ms());
         self.save_account(&account).await
     }
 }
