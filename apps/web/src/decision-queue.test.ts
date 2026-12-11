@@ -53,7 +53,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], signIns: [], keys: [], elicitations: [], unreadables: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], signIns: [], keys: [], elicitations: [], budgets: [], unreadables: [], ...parts });
 const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts), NOW).map((decision) => decision.id);
 
 test("nothing waiting is an empty queue", () => {
@@ -231,6 +231,11 @@ test("a permission request maps its one-time options by what they do", () => {
 test("an agent that needs a sign-in waits as one card by the age of its sign-out", () => {
   const signIn = { kind: "sign_in" as const, id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", cause: "not_signed_in" as const, created_at_ms: NOW - 6000 };
   assert.deepEqual(ids({ signIns: [signIn], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["sign-in:sign-in-codex-default", "question:atlas:q"]);
+});
+
+test("a quest whose repairs are used up waits by its age beside the other cards", () => {
+  const budget = { kind: "budget_spent" as const, id: "budget-fix", task_id: "fix", project_id: "atlas", title: "Fix the parser", repairs: 2, why: "Its checking allows 2 automatic repairs and all of them are used.", created_at_ms: NOW - 1000 };
+  assert.deepEqual(ids({ budgets: [budget], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["question:atlas:q", "budget:budget-fix"]);
 });
 
 test("a key the work needs waits by its age beside the other cards", () => {

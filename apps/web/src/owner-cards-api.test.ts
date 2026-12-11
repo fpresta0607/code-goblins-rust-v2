@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readCards, type ElicitationCard, type KeyCard, type SignInCard } from "./owner-cards-api.ts";
+import { readCards, type BudgetCard, type ElicitationCard, type KeyCard, type SignInCard } from "./owner-cards-api.ts";
 
 const character = (code: number) => String.fromCharCode(code);
 const isUnreadable = (card: unknown) => assert.deepEqual(readCards({ cards: [card] }).map((read) => read.kind), ["unreadable"]);
@@ -93,6 +93,40 @@ const KEY: KeyCard = {
   created_at_ms: 9,
 };
 
+const BUDGET: BudgetCard = {
+  kind: "budget_spent",
+  id: "budget-0123456789abcdef0123456789abcdef",
+  task_id: "fix-parser",
+  project_id: "atlas",
+  title: "Fix the parser",
+  tier: "standard",
+  repairs: 2,
+  why: "Its standard checking allows 2 automatic repairs and all of them are used, yet the last check still failed. Nothing more changes until you look at it.",
+  created_at_ms: 7,
+};
+
+test("a card for a quest whose repairs are used up is read with and without its tier", () => {
+  const { tier: _tier, ...untiered } = BUDGET;
+
+  assert.deepEqual(readCards({ cards: [BUDGET, { ...untiered, id: "budget-other" }] }), [BUDGET, { ...untiered, id: "budget-other" }]);
+});
+
+const BUDGET_REFUSED: readonly (readonly [string, unknown])[] = [
+  ["an unknown field", { ...BUDGET, resume: true }],
+  ["an unknown tier", { ...BUDGET, tier: "extreme" }],
+  ["a right-to-left override in the title", { ...BUDGET, title: `Fix${character(0x202e)} it` }],
+  ["a line break in why", { ...BUDGET, why: `Used${character(10)}up` }],
+  ["a long why", { ...BUDGET, why: "x".repeat(241) }],
+  ["a negative count of repairs", { ...BUDGET, repairs: -1 }],
+  ["no quest", { ...BUDGET, task_id: undefined }],
+];
+
+for (const [name, card] of BUDGET_REFUSED) {
+  test(`a card for used up repairs with ${name} is not read`, () => {
+    isUnreadable(card);
+  });
+}
+
 test("a key card is read for a provider key and for a project secret", () => {
   const secret: KeyCard = { ...KEY, id: "key-payments", need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: ["claude-code"] } };
   const shared: KeyCard = { ...KEY, id: "key-shared", need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: [] } };
@@ -132,6 +166,7 @@ test("one card that cannot be read leaves the others readable and can still be d
 const UNREADABLE: readonly (readonly [string, unknown, Record<string, unknown>])[] = [
   ["a sign-in, which the engine alone closes", { kind: "sign_in", id: "sign-in-codex-default" }, { of: "sign_in", can_decline: false }],
   ["an agent's question", { kind: "elicitation", id: "ask-1" }, { of: "elicitation", can_decline: true }],
+  ["a quest's used up repairs, which resolve when the quest does", { kind: "budget_spent", id: "budget-1" }, { of: "budget_spent", can_decline: false }],
   ["a card with no usable id", { kind: "key", id: "../x" }, { id: "unreadable-0", can_decline: false }],
   ["a card of a kind this screen does not know", { kind: "shell", id: "shell-1" }, { of: null, can_decline: false }],
   ["something that is not a card", 7, { id: "unreadable-0", of: null, can_decline: false }],

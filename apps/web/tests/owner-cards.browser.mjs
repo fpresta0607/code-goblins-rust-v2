@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { fixtureFor, SIGN_IN_LINK, SIGN_IN_REASON, VIEWPORTS } from "./feature-driver.mjs";
-import { elicitationCard, isUnservedRoute, keyCard, origin, signInCard } from "./fixture-controller.mjs";
+import { budgetCard, elicitationCard, isUnservedRoute, keyCard, origin, signInCard } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -254,6 +254,33 @@ try {
   await askPage.close();
 
 
+  const spent = fixtureFor("waiting-budget");
+  spent.ownerCards.cards.push(budgetCard("budget-later", { task_id: "later-quest", title: "Add the export", repairs: 1, tier: "mechanical", why: "Its mechanical checking allows 1 automatic repair and all of them are used, yet the last check still failed. Nothing more changes until you look at it.", created_at_ms: Date.now() - 20_000 }));
+  const spentPage = await openPage(spent);
+  const spentCenter = spentPage.locator('[data-feature="command-center"]');
+  const spentCard = spentCenter.locator('[data-feature="budget-card"]');
+  await expect(spentPage).toHaveTitle("(2) Goblins");
+  await expect
+    .poll(() => spentPage.evaluate(() => window.testNotifications), { message: "each card of used up repairs raises one notification titled by its quest" })
+    .toEqual([
+      { title: "Fix the parser", body: "Its repairs are used up" },
+      { title: "Add the export", body: "Its repairs are used up" },
+    ]);
+  await spentPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Command Center/ }).click();
+  await spentCard.waitFor();
+  await expect(spentCard).toContainText("Fix the parser");
+  await expect(spentCard).toContainText("Its standard checking allows 2 automatic repairs and all of them are used, yet the last check still failed.");
+  await expect(spentCard).toContainText("2 repairs used, standard checking");
+  const names = await spentCard.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent));
+  assert.deepEqual(names, ["Previous card", "Next card", "Open quest"], "the card offers no choice about the budget, only the quest itself");
+  await review(spentPage, "budget-card", spentCard);
+  await spentCard.getByRole("button", { name: "Open quest", exact: true }).click();
+  const spentQuests = spentPage.locator('[data-feature="quests"]');
+  await expect(spentQuests.getByRole("button", { name: /^Fix the parser/ }).and(spentQuests.locator("[aria-expanded]")), "the card opens its quest").toHaveAttribute("aria-expanded", "true");
+  spent.ownerCards.cards = spent.ownerCards.cards.filter((candidate) => candidate.task_id !== "fix-parser");
+  await expect(spentPage).toHaveTitle("(1) Goblins");
+  await spentPage.close();
+
   const broken = fixtureFor("waiting-unreadable-card");
   const brokenPage = await openPage(broken);
   await openCommandCenter(brokenPage);
@@ -285,7 +312,7 @@ try {
   await before.close();
 
   assert.deepEqual(errors, []);
-  console.log("Owner cards browser check passed: an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in, and one whose sign-in expired says so with the agent's words; a key the work needs goes from a masked field straight to the key routes and nowhere else, and can be declined; an agent's request for a code or an address is answered only by the owner, and the code goes to that answer alone; a card that cannot be read says so without hiding the others.");
+  console.log("Owner cards browser check passed: an agent that needs a sign-in waits as one card that starts the method it offers and closes once it is signed in, and one whose sign-in expired says so with the agent's words; a key the work needs goes from a masked field straight to the key routes and nowhere else, and can be declined; an agent's request for a code or an address is answered only by the owner, and the code goes to that answer alone; a quest whose automatic repairs are all used waits as one card that says so in plain words and opens the quest, with no other choice; a card that cannot be read says so without hiding the others.");
 } catch (error) {
   if (output) await shownPage.screenshot({ path: path.join(output, "owner-cards-failure.png"), fullPage: true }).catch(() => {});
   console.error(await shownPage.locator("body").innerText().catch(() => ""));

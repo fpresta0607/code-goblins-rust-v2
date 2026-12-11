@@ -778,6 +778,71 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn test_a_spent_repair_budget_raises_one_card_for_the_owner_until_the_quest_resumes() {
+    let f = Fixture::new().await;
+    let created = f
+        .create_task("spent", "Add a banned word to the notes.")
+        .await;
+    assert_eq!(created["checking"]["tier"], "standard");
+    f.settle_stage("spent", TaskStepKind::Plan, "Write the notes.")
+        .await;
+    f.stage("spent", TaskStepKind::Implement).await;
+    fs::write(
+        f.worktree("spent").await.join("notes.txt"),
+        "a BANNED word\n",
+    )
+    .unwrap();
+    f.settle_stage("spent", TaskStepKind::Implement, "Wrote the notes.")
+        .await;
+    let before = f.call("GET", "/v2/cards", None).await.1;
+
+    f.pass_gate("spent").await;
+    f.settle_stage("spent", TaskStepKind::Repair, "Tried again.")
+        .await;
+    f.pass_gate("spent").await;
+    let midway = f.call("GET", "/v2/cards", None).await.1;
+    f.settle_stage("spent", TaskStepKind::Repair, "Tried again.")
+        .await;
+    f.pass_gate("spent").await;
+
+    let stopped = f.application.tasks.get("spent").await.unwrap();
+    let (status, listed) = f.call("GET", "/v2/cards", None).await;
+    assert_eq!(stopped.state, TaskState::NeedsAttention);
+    assert_eq!(before["cards"], json!([]));
+    assert_eq!(midway["cards"], json!([]));
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let [card] = listed["cards"].as_array().unwrap().as_slice() else {
+        panic!("{listed}");
+    };
+    assert_eq!(card["kind"], "budget_spent");
+    assert_eq!(
+        (&card["task_id"], &card["project_id"], &card["title"]),
+        (
+            &json!("spent"),
+            &json!("project"),
+            &json!("Check the notes")
+        )
+    );
+    assert_eq!(
+        (&card["tier"], &card["repairs"]),
+        (&json!("standard"), &json!(2))
+    );
+    assert_eq!(
+        card["why"],
+        "Its standard checking allows 2 automatic repairs and all of them are used, yet the last check still failed. Nothing more changes until you look at it."
+    );
+
+    f.ok(
+        "POST",
+        "/v2/tasks/spent/resume",
+        json!({"reset_repair_budget": false}),
+    )
+    .await;
+
+    assert_eq!(f.call("GET", "/v2/cards", None).await.1["cards"], json!([]));
+}
+
+#[tokio::test]
 async fn test_owner_lands_a_ready_task_through_the_route_and_a_refusal_names_its_reason() {
     let f = Fixture::new().await;
     f.reviewed(

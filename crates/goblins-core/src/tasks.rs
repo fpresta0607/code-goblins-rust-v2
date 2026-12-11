@@ -530,6 +530,8 @@ pub struct TaskRecord {
     pub repair_epoch: u32,
     #[serde(default)]
     pub lifetime_repairs: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_budget_spent: bool,
     pub repairs_by_signature: BTreeMap<String, u32>,
     pub freshness_restarts: u32,
     pub gate_id: Option<String>,
@@ -817,6 +819,7 @@ impl TaskService {
                 .collect(),
             checking: Some(checking),
             repairs_used: 0,
+            is_budget_spent: false,
             repair_epoch: 0,
             lifetime_repairs: 0,
             repairs_by_signature: BTreeMap::new(),
@@ -1164,6 +1167,7 @@ impl TaskService {
         task.record.cleanup = CleanupState::Retained;
         task.record.verified_fingerprint = None;
         task.record.review = None;
+        task.record.is_budget_spent = false;
         task.record.last_error = None;
         if let Some((_, kind)) = unstarted {
             task.record.state = kind.state();
@@ -2282,7 +2286,8 @@ impl TaskService {
             .get(&signature)
             .unwrap_or(&0);
         let limits = repair_limits(task);
-        let stop = if task.record.repairs_used >= limits.total {
+        let is_budget_spent = task.record.repairs_used >= limits.total;
+        let stop = if is_budget_spent {
             let tier = task
                 .record
                 .checking
@@ -2304,6 +2309,7 @@ impl TaskService {
         if let Some(reason) = stop {
             task.record.state = TaskState::NeedsAttention;
             task.record.verified_fingerprint = None;
+            task.record.is_budget_spent = is_budget_spent;
             task.record.last_error = Some(reason);
             return Ok(());
         }
@@ -3273,9 +3279,9 @@ mod tests {
                                         stage_template(&request, *checker),
                                     )
                                 })
-                            }) && !request.adversary.as_ref().is_some_and(|adversary| {
-                                is_same_agent(adversary, &request.reviewer)
-                            });
+                            }) && !request.adversary.as_ref().is_some_and(
+                                |adversary| is_same_agent(adversary, &request.reviewer),
+                            );
                             assert_eq!(
                                 is_accepted, is_independent,
                                 "{worker} {reviewer} {implementer:?} {repairer:?} {adversary:?}"

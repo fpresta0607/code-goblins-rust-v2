@@ -272,6 +272,10 @@ export function keyCard(id, need, parts = {}) {
   return { kind: "key", id, project_id: "atlas", asked_by: { role: "ceo", chat_id: "ceo-chat" }, need, receives, why: "Make the hero image", created_at_ms: Date.now() - 90_000, ...parts };
 }
 
+export function budgetCard(id, parts = {}) {
+  return { kind: "budget_spent", id, task_id: "fix-parser", project_id: "atlas", title: "Fix the parser", tier: "standard", repairs: 2, why: "Its standard checking allows 2 automatic repairs and all of them are used, yet the last check still failed. Nothing more changes until you look at it.", created_at_ms: Date.now() - 60_000, ...parts };
+}
+
 export function elicitationCard(id, ask, parts = {}) {
   return { kind: "elicitation", id, agent_id: "gemini", agent_name: "Gemini CLI", account: "default", message: "Enter the code from your browser", ask, created_at_ms: Date.now() - 45_000, ...parts };
 }

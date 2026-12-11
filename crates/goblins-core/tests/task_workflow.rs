@@ -4521,6 +4521,7 @@ async fn a_repair_that_runs_out_of_its_tiers_budget_stops_with_a_plain_reason() 
         let task = fixture.active().await;
         assert_eq!(created.checking.unwrap().tier, tier);
         assert_eq!(task.state, TaskState::NeedsAttention, "{tier:?}");
+        assert!(task.is_budget_spent, "{tier:?}");
         assert_eq!(task.repairs_used, budget, "{tier:?}");
         assert_eq!(
             task.last_error.as_deref(),
@@ -4578,6 +4579,10 @@ async fn a_review_that_refuses_the_same_candidate_twice_stops_the_task_before_it
             assert_eq!(task.repairs_used, 2);
         } else {
             assert_eq!(task.state, TaskState::NeedsAttention);
+            assert!(
+                !task.is_budget_spent,
+                "a budget with repairs left is not spent"
+            );
             assert_eq!(task.repairs_used, 1);
             let reason = task.last_error.unwrap();
             assert!(
