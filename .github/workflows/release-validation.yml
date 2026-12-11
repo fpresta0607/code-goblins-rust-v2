@@ -56,9 +56,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          image=docker.io/library/redis:8.12.0
-          docker pull "$image"
-          docker image inspect --format '{{json .RepoDigests}}' "$image"
+          digest=sha256:56a1737794e36c3ebe8a4544a8ab421af3ab1a6488fb2238aec228c404933fed
+          image=
+          for source in docker.io/library/redis public.ecr.aws/docker/library/redis; do
+            if docker pull "$source@$digest"; then image="$source@$digest"; break; fi
+          done
+          [[ -n "$image" ]]
+          printf 'Redis 8.12.0 image: %s\n' "$image"
           docker run --rm -d --publish 127.0.0.1::6379 --name goblins-ci-redis "$image"
           trap 'docker rm -f goblins-ci-redis >/dev/null 2>&1 || true' EXIT
           for attempt in {1..30}; do
