@@ -7,9 +7,10 @@ use axum::{
     routing::{get, post},
 };
 use goblins_core::{
+    auto_update::UpdatePreferences,
     herdr::{HerdrError, PINNED_VERSION},
     state::now_ms,
-    updates::{self, Kind, Sources, TerminalService, UpdatesReport},
+    updates::{self, AutomaticPass, Kind, Sources, TerminalService, UpdatesReport},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -29,6 +30,7 @@ struct Operation {
 
 async fn check(control: &Control) -> ApiResult<UpdatesReport> {
     let overview = control.app.agents.overview().await?;
+    let programs = control.app.agents.read_programs(&overview.agents).await;
     let terminal_service = match control.sessions.runtime_version().await {
         Ok(_) => TerminalService::Pinned,
         Err(HerdrError::Incompatible { reason, .. }) => TerminalService::OtherVersion(reason),
@@ -37,10 +39,48 @@ async fn check(control: &Control) -> ApiResult<UpdatesReport> {
     Ok(updates::check(Sources {
         app_version: env!("CARGO_PKG_VERSION"),
         agents: &overview.agents,
+        programs: &programs,
         registry_source: overview.registry.source,
         terminal_service,
         checked_at_ms: now_ms(),
     }))
+}
+
+pub fn tick(control: &Control) {
+    let Some(claim) = control.app.update_checks.claim(now_ms()) else {
+        return;
+    };
+    let control = control.clone();
+    tokio::spawn(async move {
+        let _claim = claim;
+        match check_and_apply(&control).await {
+            Ok(pass) => {
+                for refused in pass.refused {
+                    eprintln!(
+                        "updates: {} was not updated by itself: {}",
+                        refused.update.id, refused.error
+                    );
+                }
+            }
+            Err(error) => eprintln!("updates: {error:#}"),
+        }
+    });
+}
+
+pub async fn check_and_apply(control: &Control) -> anyhow::Result<AutomaticPass> {
+    let report = check(control).await.map_err(|error| error.0)?;
+    let preference = UpdatePreferences::new(control.sessions.store.clone())
+        .get()
+        .await?;
+    if !preference.is_automatic {
+        return Ok(AutomaticPass::default());
+    }
+    control
+        .app
+        .away
+        .owners_step("Updating agents by themselves")
+        .await?;
+    Ok(updates::apply_automatically(&control.app.agents, &report, preference).await?)
 }
 
 async fn report(State(c): State<Control>) -> ApiResult<Json<UpdatesReport>> {

@@ -524,6 +524,7 @@ pub async fn tick(control: &Control) {
     if let Err(error) = control.app.agents.tick().await {
         eprintln!("agents: {error:#}");
     }
+    crate::updates_api::tick(control);
 }
 
 pub async fn serve(

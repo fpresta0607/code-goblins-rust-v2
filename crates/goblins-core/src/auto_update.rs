@@ -2,9 +2,13 @@ use crate::state::{StateError, StateStore};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 const SETTING: &str = "automatic_updates";
+pub const CHECK_EVERY_MS: i64 = 6 * 60 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +65,41 @@ pub fn may_apply_now<'a>(
             UpdateOf::App | UpdateOf::TerminalService | UpdateOf::Browser => false,
         })
         .collect()
+}
+
+#[derive(Clone, Default)]
+pub struct CheckSchedule(Arc<Mutex<Schedule>>);
+
+#[derive(Default)]
+struct Schedule {
+    next_at_ms: Option<i64>,
+    is_running: bool,
+}
+
+pub struct CheckClaim(Arc<Mutex<Schedule>>);
+
+impl CheckSchedule {
+    pub fn claim(&self, now_ms: i64) -> Option<CheckClaim> {
+        let mut schedule = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_waiting = schedule
+            .next_at_ms
+            .is_some_and(|at| now_ms < at && at - now_ms <= CHECK_EVERY_MS);
+        if schedule.is_running || is_waiting {
+            return None;
+        }
+        schedule.is_running = true;
+        schedule.next_at_ms = Some(now_ms.saturating_add(CHECK_EVERY_MS));
+        Some(CheckClaim(self.0.clone()))
+    }
+}
+
+impl Drop for CheckClaim {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_running = false;
+    }
 }
 
 pub struct UpdatePreferences(StateStore);
@@ -236,6 +275,43 @@ mod tests {
 
         assert!(chosen.is_empty());
         assert!(!UpdatePreference::default().is_automatic);
+    }
+
+    #[test]
+    fn the_first_check_is_due_at_once_and_the_next_six_hours_after_it_started() {
+        let schedule = CheckSchedule::default();
+
+        let first = schedule.claim(1_000);
+        let early = schedule.claim(1_000 + CHECK_EVERY_MS - 1).is_some();
+        drop(first);
+        let after_it_ended = schedule.claim(1_000 + CHECK_EVERY_MS - 1).is_some();
+        let due = schedule.claim(1_000 + CHECK_EVERY_MS);
+
+        assert!(!early && !after_it_ended);
+        assert!(due.is_some());
+    }
+
+    #[test]
+    fn a_check_still_running_when_the_next_is_due_is_never_joined_by_a_second() {
+        let schedule = CheckSchedule::default();
+        let slow = schedule.claim(0);
+
+        let while_running = schedule.claim(2 * CHECK_EVERY_MS).is_some();
+        drop(slow);
+        let afterwards = schedule.claim(2 * CHECK_EVERY_MS).is_some();
+
+        assert!(!while_running);
+        assert!(afterwards);
+    }
+
+    #[test]
+    fn a_clock_moved_back_past_a_whole_interval_does_not_stop_the_checks() {
+        let schedule = CheckSchedule::default();
+        drop(schedule.claim(10 * CHECK_EVERY_MS));
+
+        let moved_back = schedule.claim(CHECK_EVERY_MS).is_some();
+
+        assert!(moved_back);
     }
 
     fn store() -> (tempfile::TempDir, StateStore) {

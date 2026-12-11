@@ -1,6 +1,6 @@
 use super::{
-    AgentError, AgentService, FIRST_ACCOUNT, InstallRecord, Result, async_agent_process, install,
-    safe_id,
+    AgentError, AgentService, FIRST_ACCOUNT, InstallRecord, InstalledAgent, Result,
+    async_agent_process, install, safe_id,
 };
 use crate::{
     auto_update::Activity,
@@ -75,6 +75,12 @@ pub struct AgentProgram {
     pub offered_unread: Option<String>,
     pub update_command: Option<Vec<String>>,
     pub read_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramReading {
+    pub agent_id: String,
+    pub program: std::result::Result<AgentProgram, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -404,6 +410,33 @@ impl AgentService {
         };
         self.save_program(&program).await?;
         Ok(program)
+    }
+
+    pub async fn read_programs(&self, agents: &[InstalledAgent]) -> Vec<ProgramReading> {
+        let stored = self.programs().await.unwrap_or_default();
+        let now_ms = self.store.now_ms();
+        let max_age_ms =
+            i64::try_from(self.config.registry_max_age.as_millis()).unwrap_or(i64::MAX);
+        let mut readings = Vec::new();
+        for agent in agents {
+            let kept = stored.iter().find(|program| {
+                program.agent_id == agent.id
+                    && program.adapter_version == agent.version
+                    && (0..max_age_ms).contains(&now_ms.saturating_sub(program.read_at_ms))
+            });
+            let program = match kept {
+                Some(program) => Ok(program.clone()),
+                None => self
+                    .read_program(&agent.id)
+                    .await
+                    .map_err(|error| error.to_string()),
+            };
+            readings.push(ProgramReading {
+                agent_id: agent.id.clone(),
+                program,
+            });
+        }
+        readings
     }
 
     pub async fn programs(&self) -> Result<Vec<AgentProgram>> {

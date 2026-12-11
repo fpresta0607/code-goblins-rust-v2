@@ -19,7 +19,10 @@ async fn installed_with(programs: Value) -> Fixture {
 }
 
 async fn recorded_with(programs: Value) -> Fixture {
-    let fixture = configured(programs).await;
+    record(configured(programs).await)
+}
+
+fn record(fixture: Fixture) -> Fixture {
     let folder = fixture.folder("fixture-agent", "1.0.0");
     let package = folder.join("node_modules/@fixture/fixture-agent");
     fs::create_dir_all(&package).unwrap();
@@ -170,4 +173,67 @@ async fn an_agent_with_a_running_turn_is_not_idle_until_the_turn_ends() {
     assert!(idle.is_quiet());
     assert!(busy.agents_in_a_turn.contains("fixture-agent"));
     assert!(after.is_quiet());
+}
+
+#[tokio::test]
+async fn a_check_keeps_a_reading_as_long_as_a_fetched_registry_and_reads_again_after() {
+    let fixture = record(
+        Fixture::with(|config| {
+            config.agent_programs = json!({
+                "fixture-agent": {"kind": "package", "name": "Fixture CLI", "package": "@fixture/fixture-agent"}
+            })
+            .to_string();
+            config.package_registry_url = PACKAGES.into();
+            config.registry_max_age = std::time::Duration::from_secs(60);
+        })
+        .await,
+    );
+    let agents = fixture.service.overview().await.unwrap().agents;
+    offer(&fixture, "@fixture/fixture-agent", "1.2.0");
+
+    let first = fixture.service.read_programs(&agents).await;
+    offer(&fixture, "@fixture/fixture-agent", "1.3.0");
+    fixture.clock.advance(59_000);
+    let kept = fixture.service.read_programs(&agents).await;
+    fixture.clock.advance(1_000);
+    let again = fixture.service.read_programs(&agents).await;
+
+    let offered = |readings: &[goblins_core::agents::ProgramReading]| {
+        readings
+            .iter()
+            .map(|reading| {
+                assert_eq!(reading.agent_id, "fixture-agent");
+                reading.program.clone().unwrap().offered_version
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(offered(&first), [Some("1.2.0".to_owned())]);
+    assert_eq!(offered(&kept), [Some("1.2.0".to_owned())]);
+    assert_eq!(offered(&again), [Some("1.3.0".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_program_that_cannot_be_read_comes_back_with_the_reason_beside_the_others() {
+    let fixture = recorded_with(json!({})).await;
+    let mut agents = fixture.service.overview().await.unwrap().agents;
+    let mut missing = agents[0].clone();
+    missing.id = "missing-agent".into();
+    agents.push(missing);
+
+    let readings = fixture.service.read_programs(&agents).await;
+
+    assert_eq!(readings.len(), 2);
+    assert_eq!(
+        readings[0].program.as_ref().map(|program| program.source),
+        Ok(ProgramSource::Unknown)
+    );
+    assert_eq!(readings[1].agent_id, "missing-agent");
+    assert!(
+        readings[1]
+            .program
+            .as_ref()
+            .is_err_and(|reason| !reason.is_empty()),
+        "{:?}",
+        readings[1]
+    );
 }

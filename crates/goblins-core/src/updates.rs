@@ -1,7 +1,9 @@
 use crate::{
     agents::{
-        AgentError, AgentOverview, AgentService, CandidateStage, InstalledAgent, UpdateOutcome,
+        AgentError, AgentOverview, AgentService, CandidateStage, InstalledAgent, ProgramFinding,
+        ProgramReading, UpdateOutcome, program_finding,
     },
+    auto_update::{Activity, Pending, UpdateOf, UpdatePreference, may_apply_now},
     browser::CHROMIUM_VARIABLE,
 };
 use serde::Serialize;
@@ -14,8 +16,10 @@ const LIVE_REGISTRY: &str = "live";
 const MAX_OPERATION_ID: usize = 96;
 const APP_RELEASE_NOT_READ: &str =
     "the signed release manifest is read by the desktop updater, which this build does not run yet";
-const PROGRAM_NOT_TRACKED: &str =
-    "Goblins does not yet track the program this agent's adapter drives apart from the adapter";
+const PROGRAM_NOT_READ: &str =
+    "the version of the program this agent's adapter drives was not read in this check";
+const PROGRAM_APART: &str =
+    "Goblins does not yet install this program apart from the adapter that drives it";
 const PACKAGES_NOT_TRACKED: &str =
     "Goblins does not yet track this agent's own packages and model lists";
 const NOT_LISTED: &str = "the agent registry no longer lists this agent";
@@ -70,6 +74,7 @@ pub enum Part {
 pub struct PendingUpdate {
     pub kind: Kind,
     pub id: String,
+    pub part: Part,
     pub name: String,
     pub installed_version: String,
     pub available_version: String,
@@ -114,6 +119,7 @@ pub enum TerminalService {
 pub struct Sources<'a> {
     pub app_version: &'a str,
     pub agents: &'a [InstalledAgent],
+    pub programs: &'a [ProgramReading],
     pub registry_source: &'a str,
     pub terminal_service: TerminalService,
     pub checked_at_ms: i64,
@@ -123,6 +129,12 @@ pub struct Sources<'a> {
 pub struct Refused {
     pub update: PendingUpdate,
     pub error: AgentError,
+}
+
+#[derive(Debug, Default)]
+pub struct AutomaticPass {
+    pub applied: Vec<Applied>,
+    pub refused: Vec<Refused>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,7 +216,11 @@ pub fn check(sources: Sources<'_>) -> UpdatesReport {
             AdapterFinding::Current => {}
             AdapterFinding::Unchecked(reason) => parts.push(part(Part::Adapter, &reason)),
         }
-        parts.push(part(Part::Program, PROGRAM_NOT_TRACKED));
+        match program(agent, sources.programs) {
+            Some(Ok(update)) => updates.push(update),
+            Some(Err(unread)) => parts.push(unread),
+            None => {}
+        }
         parts.push(part(Part::Packages, PACKAGES_NOT_TRACKED));
     }
     let terminal_service = match sources.terminal_service {
@@ -250,10 +266,67 @@ pub fn check(sources: Sources<'_>) -> UpdatesReport {
     }
 }
 
+fn program(
+    agent: &InstalledAgent,
+    programs: &[ProgramReading],
+) -> Option<Result<PendingUpdate, Unchecked>> {
+    let unread = |installed: Option<&str>, reason: &str| {
+        Some(Err(unchecked(
+            Kind::Agent,
+            &agent.id,
+            &agent.name,
+            Part::Program,
+            installed,
+            reason,
+        )))
+    };
+    let Some(reading) = programs.iter().find(|reading| reading.agent_id == agent.id) else {
+        return unread(None, PROGRAM_NOT_READ);
+    };
+    let program = match &reading.program {
+        Ok(program) => program,
+        Err(error) => {
+            return unread(
+                None,
+                &format!(
+                    "the version of the program this agent's adapter drives could not be read: {error}"
+                ),
+            );
+        }
+    };
+    match program_finding(program, &agent.version, is_newer) {
+        ProgramFinding::SameAsAdapter | ProgramFinding::Current => None,
+        ProgramFinding::Unchecked(reason) => unread(program.installed_version.as_deref(), &reason),
+        ProgramFinding::Update {
+            installed,
+            offered,
+            update_command,
+        } => Some(Ok(PendingUpdate {
+            kind: Kind::Agent,
+            id: agent.id.clone(),
+            part: Part::Program,
+            name: program.name.clone().unwrap_or_else(|| agent.name.clone()),
+            installed_version: installed,
+            available_version: offered,
+            summary: String::new(),
+            state: UpdateState::Waiting,
+            reason: Some(match update_command {
+                Some(command) => format!(
+                    "Goblins does not run this program's own update yet; it updates with: {}",
+                    command.join(" ")
+                ),
+                None => PROGRAM_APART.to_owned(),
+            }),
+            is_restart_required: false,
+        })),
+    }
+}
+
 fn pending(agent: &InstalledAgent, available: &str, state: UpdateState) -> PendingUpdate {
     PendingUpdate {
         kind: Kind::Agent,
         id: agent.id.clone(),
+        part: Part::Adapter,
         name: agent.name.clone(),
         installed_version: agent.version.clone(),
         available_version: available.to_owned(),
@@ -360,13 +433,28 @@ fn valid_operation(operation_id: &str) -> Result<(), AgentError> {
     }
 }
 
-pub fn part_operation(operation_id: &str, agent_id: &str) -> Result<String, AgentError> {
+fn derived_operation(
+    prefix: &str,
+    operation_id: &str,
+    agent_id: &str,
+) -> Result<String, AgentError> {
     valid_operation(operation_id)?;
     let mut digest = Sha256::new();
     digest.update(operation_id.as_bytes());
     digest.update([0]);
     digest.update(agent_id.as_bytes());
-    Ok(format!("all.{}", &hex::encode(digest.finalize())[..32]))
+    Ok(format!(
+        "{prefix}.{}",
+        &hex::encode(digest.finalize())[..32]
+    ))
+}
+
+pub fn part_operation(operation_id: &str, agent_id: &str) -> Result<String, AgentError> {
+    derived_operation("all", operation_id, agent_id)
+}
+
+pub fn automatic_operation(checked_at_ms: i64, agent_id: &str) -> Result<String, AgentError> {
+    derived_operation("auto", &format!("automatic-{checked_at_ms}"), agent_id)
 }
 
 pub async fn apply_agent(
@@ -415,9 +503,85 @@ pub async fn apply_all(
     Ok(refused)
 }
 
+fn update_of(kind: Kind) -> UpdateOf {
+    match kind {
+        Kind::App => UpdateOf::App,
+        Kind::Agent => UpdateOf::Agent,
+        Kind::Connector => UpdateOf::Connector,
+        Kind::TerminalService => UpdateOf::TerminalService,
+        Kind::Browser => UpdateOf::Browser,
+    }
+}
+
+pub fn chosen_automatically(
+    report: &UpdatesReport,
+    preference: UpdatePreference,
+    activity: &Activity,
+) -> Vec<PendingUpdate> {
+    let pending: Vec<Pending> = report
+        .updates
+        .iter()
+        .map(|update| Pending {
+            of: update_of(update.kind),
+            id: update.id.clone(),
+            is_ready: update.state == UpdateState::Ready && update.part != Part::Program,
+        })
+        .collect();
+    may_apply_now(preference, &pending, activity)
+        .into_iter()
+        .filter_map(|chosen| {
+            report.updates.iter().find(|update| {
+                update_of(update.kind) == chosen.of
+                    && update.id == chosen.id
+                    && update.state == UpdateState::Ready
+                    && update.part != Part::Program
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+pub async fn apply_automatically(
+    agents: &AgentService,
+    report: &UpdatesReport,
+    preference: UpdatePreference,
+) -> Result<AutomaticPass, AgentError> {
+    let mut pass = AutomaticPass::default();
+    if !preference.is_automatic {
+        return Ok(pass);
+    }
+    let checked_at_ms = report.checked_at_ms.unwrap_or_default();
+    for update in chosen_automatically(report, preference, &agents.activity().await?) {
+        if update.kind != Kind::Agent {
+            pass.refused.push(Refused {
+                update,
+                error: AgentError::Unsupported(NO_CONNECTORS.into()),
+            });
+            continue;
+        }
+        let still_idle = Pending {
+            of: UpdateOf::Agent,
+            id: update.id.clone(),
+            is_ready: true,
+        };
+        let now = agents.activity().await?;
+        if may_apply_now(preference, std::slice::from_ref(&still_idle), &now).is_empty() {
+            continue;
+        }
+        let operation = automatic_operation(checked_at_ms, &update.id)?;
+        match apply_agent(agents, &update.id, &operation).await {
+            Ok(applied) => pass.applied.push(applied),
+            Err(error) => pass.refused.push(Refused { update, error }),
+        }
+    }
+    Ok(pass)
+}
+
 pub fn note_refusals(report: &mut UpdatesReport, refused: Vec<Refused>) {
     for Refused { update, error } in refused {
-        report.updates.retain(|row| row.id != update.id);
+        report
+            .updates
+            .retain(|row| !(row.id == update.id && row.part == update.part));
         match error {
             AgentError::Conflict(reason) => {
                 report.unchecked.retain(|part| {
@@ -448,8 +612,8 @@ mod tests {
     use super::*;
     use crate::{
         agents::{
-            AgentFailure, AgentState, Candidate, FailureCategory, RegistrySource, Stage,
-            UpdateRecord,
+            AgentFailure, AgentProgram, AgentState, Candidate, FailureCategory, ProgramSource,
+            RegistrySource, Stage, UpdateRecord,
         },
         harness::SandboxStatus,
     };
@@ -476,13 +640,70 @@ mod tests {
     }
 
     fn report(agents: &[InstalledAgent], registry: &str, herdr: TerminalService) -> UpdatesReport {
+        with_programs(agents, &[], registry, herdr)
+    }
+
+    fn with_programs(
+        agents: &[InstalledAgent],
+        programs: &[ProgramReading],
+        registry: &str,
+        herdr: TerminalService,
+    ) -> UpdatesReport {
         check(Sources {
             app_version: "2.0.0",
             agents,
+            programs,
             registry_source: registry,
             terminal_service: herdr,
             checked_at_ms: 42,
         })
+    }
+
+    fn reading(
+        source: ProgramSource,
+        installed: Option<&str>,
+        offered: Option<&str>,
+    ) -> ProgramReading {
+        ProgramReading {
+            agent_id: "codex".into(),
+            program: Ok(AgentProgram {
+                agent_id: "codex".into(),
+                name: Some("Codex CLI".into()),
+                source,
+                adapter_version: "1.0.0".into(),
+                installed_version: installed.map(str::to_owned),
+                installed_unread: installed.is_none().then(|| "not on the path".to_owned()),
+                offered_version: offered.map(str::to_owned),
+                offered_unread: offered.is_none().then(|| "registry offline".to_owned()),
+                update_command: None,
+                read_at_ms: 40,
+            }),
+        }
+    }
+
+    fn row(id: &str, part: Part, state: UpdateState) -> PendingUpdate {
+        PendingUpdate {
+            id: id.into(),
+            part,
+            state,
+            ..pending(&agent("1.0.0", Some("1.1.0")), "1.1.0", state)
+        }
+    }
+
+    fn with_rows(updates: Vec<PendingUpdate>) -> UpdatesReport {
+        UpdatesReport {
+            app_version: "2.0.0".into(),
+            checked_at_ms: Some(42),
+            updates,
+            unchecked: Vec::new(),
+        }
+    }
+
+    fn ids(updates: &[PendingUpdate]) -> Vec<(&str, Part)> {
+        updates
+            .iter()
+            .map(|update| (update.id.as_str(), update.part))
+            .collect()
     }
 
     fn update_of(agent: &InstalledAgent) -> PendingUpdate {
@@ -534,6 +755,7 @@ mod tests {
             [PendingUpdate {
                 kind: Kind::Agent,
                 id: "codex".into(),
+                part: Part::Adapter,
                 name: "Codex".into(),
                 installed_version: "1.0.0".into(),
                 available_version: "1.1.0".into(),
@@ -803,6 +1025,233 @@ mod tests {
         assert!(applied(&same, true).is_adapter_current);
         assert!(!applied(&same, false).is_adapter_current);
         assert!(!applied(&agent("1.0.0", Some("1.1.0")), true).is_adapter_current);
+    }
+
+    #[test]
+    fn a_program_behind_its_offer_is_listed_beside_a_current_adapter_with_both_versions() {
+        let checked = with_programs(
+            &[agent("1.0.0", Some("1.0.0"))],
+            &[reading(
+                ProgramSource::Package,
+                Some("0.172.0"),
+                Some("0.177.1"),
+            )],
+            "live",
+            TerminalService::Pinned,
+        );
+
+        assert_eq!(ids(&checked.updates), [("codex", Part::Program)]);
+        let program = &checked.updates[0];
+        assert_eq!(program.name, "Codex CLI");
+        assert_eq!(
+            (
+                program.installed_version.as_str(),
+                program.available_version.as_str()
+            ),
+            ("0.172.0", "0.177.1")
+        );
+        assert_eq!(program.state, UpdateState::Waiting);
+        assert_eq!(program.reason.as_deref(), Some(PROGRAM_APART));
+        assert_eq!(parts_of(&checked, "codex"), [(Part::Packages, None)]);
+    }
+
+    #[test]
+    fn a_program_and_its_adapter_both_behind_are_two_rows_and_only_the_adapter_is_ready() {
+        let checked = with_programs(
+            &[agent("1.0.0", Some("1.1.0"))],
+            &[reading(
+                ProgramSource::Bundled,
+                Some("2.1.0"),
+                Some("2.2.0"),
+            )],
+            "live",
+            TerminalService::Pinned,
+        );
+
+        assert_eq!(
+            ids(&checked.updates),
+            [("codex", Part::Adapter), ("codex", Part::Program)]
+        );
+        assert_eq!(
+            checked
+                .updates
+                .iter()
+                .map(|update| update.state)
+                .collect::<Vec<_>>(),
+            [UpdateState::Ready, UpdateState::Waiting]
+        );
+    }
+
+    #[test]
+    fn an_owner_program_names_the_command_that_updates_it() {
+        let mut owned = reading(ProgramSource::Owner, Some("1.8.0"), Some("1.9.1"));
+        if let Ok(program) = &mut owned.program {
+            program.update_command = Some(vec!["pi".into(), "update".into()]);
+        }
+
+        let checked = with_programs(
+            &[agent("1.0.0", Some("1.0.0"))],
+            &[owned],
+            "live",
+            TerminalService::Pinned,
+        );
+
+        let reason = checked.updates[0].reason.clone().unwrap();
+        assert!(reason.ends_with(": pi update"), "{reason}");
+    }
+
+    #[test]
+    fn a_current_program_or_one_that_is_its_adapter_adds_no_row() {
+        for source in [ProgramSource::Package, ProgramSource::Adapter] {
+            let checked = with_programs(
+                &[agent("1.0.0", Some("1.0.0"))],
+                &[reading(source, Some("0.177.1"), Some("0.177.1"))],
+                "live",
+                TerminalService::Pinned,
+            );
+
+            assert!(checked.updates.is_empty(), "{source:?}");
+            assert_eq!(parts_of(&checked, "codex"), [(Part::Packages, None)]);
+        }
+    }
+
+    #[test]
+    fn a_program_unread_or_unreadable_is_unchecked_with_its_reason_and_installed_version() {
+        let failed = ProgramReading {
+            agent_id: "codex".into(),
+            program: Err("codex is not installed".into()),
+        };
+        let offline = reading(ProgramSource::Package, Some("0.172.0"), None);
+
+        let failed = with_programs(
+            &[agent("1.0.0", Some("1.0.0"))],
+            &[failed],
+            "live",
+            TerminalService::Pinned,
+        );
+        let offline = with_programs(
+            &[agent("1.0.0", Some("1.0.0"))],
+            &[offline],
+            "live",
+            TerminalService::Pinned,
+        );
+
+        let program = |checked: &UpdatesReport| {
+            checked
+                .unchecked
+                .iter()
+                .find(|part| part.id == "codex" && part.part == Part::Program)
+                .cloned()
+                .unwrap()
+        };
+        assert!(failed.updates.is_empty() && offline.updates.is_empty());
+        assert!(program(&failed).reason.ends_with("codex is not installed"));
+        assert_eq!(program(&failed).installed_version, None);
+        assert_eq!(program(&offline).reason, "registry offline");
+        assert_eq!(
+            program(&offline).installed_version.as_deref(),
+            Some("0.172.0")
+        );
+    }
+
+    #[test]
+    fn a_program_read_beside_another_adapter_version_is_unchecked() {
+        let checked = with_programs(
+            &[agent("1.1.0", Some("1.1.0"))],
+            &[reading(
+                ProgramSource::Package,
+                Some("0.172.0"),
+                Some("0.177.1"),
+            )],
+            "live",
+            TerminalService::Pinned,
+        );
+
+        assert!(checked.updates.is_empty());
+        assert_eq!(
+            parts_of(&checked, "codex"),
+            [(Part::Program, Some("0.172.0")), (Part::Packages, None)]
+        );
+    }
+
+    #[test]
+    fn only_a_ready_adapter_of_an_idle_agent_is_chosen_automatically() {
+        let report = with_rows(vec![
+            row("codex", Part::Adapter, UpdateState::Ready),
+            row("claude", Part::Adapter, UpdateState::Ready),
+            row("pi", Part::Program, UpdateState::Ready),
+            row("gemini", Part::Adapter, UpdateState::Failed),
+            row("opencode", Part::Adapter, UpdateState::Waiting),
+            PendingUpdate {
+                kind: Kind::App,
+                part: Part::Release,
+                ..row(APP_ID, Part::Release, UpdateState::Ready)
+            },
+        ]);
+        let busy = Activity {
+            agents_in_a_turn: ["claude".to_owned()].into(),
+        };
+        let on = UpdatePreference { is_automatic: true };
+
+        let chosen = chosen_automatically(&report, on, &busy);
+        let idle = chosen_automatically(&report, on, &Activity::default());
+        let off = chosen_automatically(&report, UpdatePreference::default(), &Activity::default());
+
+        assert_eq!(ids(&chosen), [("codex", Part::Adapter)]);
+        assert_eq!(
+            ids(&idle),
+            [("codex", Part::Adapter), ("claude", Part::Adapter)]
+        );
+        assert!(off.is_empty());
+    }
+
+    #[test]
+    fn an_agent_with_a_program_row_is_still_chosen_by_its_adapter_row_alone() {
+        let report = with_rows(vec![
+            row("codex", Part::Program, UpdateState::Waiting),
+            row("codex", Part::Adapter, UpdateState::Ready),
+        ]);
+
+        let chosen = chosen_automatically(
+            &report,
+            UpdatePreference { is_automatic: true },
+            &Activity::default(),
+        );
+
+        assert_eq!(ids(&chosen), [("codex", Part::Adapter)]);
+    }
+
+    #[test]
+    fn a_refused_adapter_leaves_the_program_row_of_the_same_agent() {
+        let mut report = with_rows(vec![
+            row("codex", Part::Adapter, UpdateState::Ready),
+            row("codex", Part::Program, UpdateState::Waiting),
+        ]);
+
+        note_refusals(
+            &mut report,
+            vec![Refused {
+                update: row("codex", Part::Adapter, UpdateState::Ready),
+                error: AgentError::Failed("the probe crashed".into()),
+            }],
+        );
+
+        assert_eq!(
+            ids(&report.updates),
+            [("codex", Part::Program), ("codex", Part::Adapter)]
+        );
+        assert_eq!(report.updates[1].state, UpdateState::Failed);
+    }
+
+    #[test]
+    fn each_automatic_check_gives_each_agent_its_own_operation_apart_from_a_press() {
+        let first = automatic_operation(42, "codex").unwrap();
+
+        assert_eq!(first, automatic_operation(42, "codex").unwrap());
+        assert_ne!(first, automatic_operation(43, "codex").unwrap());
+        assert_ne!(first, automatic_operation(42, "claude").unwrap());
+        assert_ne!(first, part_operation("automatic-42", "codex").unwrap());
+        assert!(first.starts_with("auto.") && first.len() <= MAX_OPERATION_ID);
     }
 
     #[test]

@@ -47,7 +47,8 @@ pub use probe::{
 };
 pub(crate) use probe::{agent_process, async_agent_process};
 pub use program_versions::{
-    AgentProgram, PACKAGE_REGISTRY_URL, ProgramFinding, ProgramSource, program_finding,
+    AgentProgram, PACKAGE_REGISTRY_URL, ProgramFinding, ProgramReading, ProgramSource,
+    program_finding,
 };
 pub(crate) use programs::{CurrentProgram, current_program, installed_folder};
 pub use sign_in::{
