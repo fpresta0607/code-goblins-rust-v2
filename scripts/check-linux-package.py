@@ -8,7 +8,7 @@ import tarfile
 from pathlib import Path
 
 CONFIG = Path(__file__).resolve().parent.parent / "apps/desktop/src-tauri/tauri.conf.json"
-RUNTIME = "./usr/lib/Code Goblins/runtime/"
+RUNTIME = "usr/lib/Code Goblins/runtime/"
 CARRIED = ("goblinsd", "herdr-core", "web/index.html")
 
 
@@ -41,8 +41,9 @@ def problems(package, herdr, config=CONFIG):
     with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(package)], stdout=subprocess.PIPE) as files:
         with tarfile.open(fileobj=files.stdout, mode="r|") as archive:
             for member in archive:
-                name = member.name.removeprefix(RUNTIME)
-                if member.name.startswith(RUNTIME) and name in CARRIED and member.isfile():
+                path = member.name.removeprefix("./")
+                name = path.removeprefix(RUNTIME)
+                if path.startswith(RUNTIME) and name in CARRIED and member.isfile():
                     carried[name] = (member.mode, digest(archive.extractfile(member)) if name == "herdr-core" else None)
         digest(files.stdout)
     if files.returncode != 0:

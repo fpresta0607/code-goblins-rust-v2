@@ -10,6 +10,7 @@ pub mod engine_challenge;
 pub mod environment_api;
 mod folders_api;
 pub mod frame_socket;
+pub mod git_api;
 pub mod screens_api;
 pub mod sites_api;
 pub mod storage_api;
@@ -18,6 +19,7 @@ pub mod usage_api;
 
 pub mod acp_registry;
 pub mod setup;
+pub mod update_preference_api;
 
 pub mod mobile;
 pub mod phone;

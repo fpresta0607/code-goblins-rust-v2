@@ -446,7 +446,7 @@ mod tests {
         "notes",
         "secrets",
     ];
-    const TABLES_ADDED_SINCE_THE_DESIGN: [&str; 13] = [
+    const TABLES_ADDED_SINCE_THE_DESIGN: [&str; 14] = [
         "task_sessions_v1",
         "chat_edits_v1",
         "task_observations_v1",
@@ -460,6 +460,7 @@ mod tests {
         "shows_quiet_v1",
         "merge_train_ends_v1",
         "owner_key_requests_v1",
+        "agent_programs_v1",
     ];
 
     fn every_kind_and_malformed_ones() -> Policy {

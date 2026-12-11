@@ -10,6 +10,7 @@ mod install;
 mod keys;
 mod overview;
 mod probe;
+mod programs;
 mod routing;
 mod sandbox;
 mod sign_in;

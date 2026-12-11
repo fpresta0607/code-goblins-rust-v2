@@ -51,6 +51,8 @@ const SEARCH_CASES: readonly (readonly [string, readonly string[]])[] = [
   ["diff", ["Git"]],
   ["commit", ["Git"]],
   ["history", ["Git"]],
+  ["issues", ["Git"]],
+  ["pull", ["Git"]],
   ["zzz", []],
 ];
 

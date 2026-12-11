@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod archive;
 pub mod attachments;
+pub mod auto_update;
 pub mod away;
 pub mod backup;
 pub mod browser;
@@ -16,6 +17,7 @@ pub mod decision_model;
 pub mod delivery_policy;
 pub mod environment;
 pub mod gates;
+pub mod github_reads;
 pub mod harness;
 pub mod herdr;
 pub mod housekeeping;

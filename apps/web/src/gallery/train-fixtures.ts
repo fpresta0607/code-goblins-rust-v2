@@ -20,6 +20,8 @@ const landing = (id: string, position: number, title: string, state: TrainEntry[
   reason: null,
   note: null,
   deadline_ms: null,
+  pull_request_url: null,
+  checks: "pending",
   ...parts,
 });
 
