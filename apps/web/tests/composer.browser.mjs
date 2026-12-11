@@ -78,7 +78,8 @@ page.on("request", (request) => {
 await fixture.install(page);
 
 const posts = (suffix) => fixture.requests.filter((request) => request.path.endsWith(suffix));
-const storedDrafts = () => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "[]"), DRAFT_STORAGE_KEY);
+const storedDrafts = async () => JSON.parse(fixture.uiState.get(DRAFT_STORAGE_KEY) ?? "[]");
+const browserCopy = (key) => page.evaluate((stored) => localStorage.getItem(stored), key);
 const crew = page.getByRole("complementary", { name: "Crew" });
 const ceo = page.getByRole("region", { name: "CEO", exact: true });
 const heroField = page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
@@ -158,13 +159,14 @@ try {
   await page.reload();
   await expect(pipField).toHaveValue("Pip's own draft");
   await expect(dockField).toHaveValue("Draft for later");
-  assert.deepEqual(await storedDrafts(), [["ceo-chat", "Draft for later"], ["pip-chat", "Pip's own draft"]]);
+  await expect.poll(storedDrafts, { message: "the engine keeps both drafts" }).toEqual([["ceo-chat", "Draft for later"], ["pip-chat", "Pip's own draft"]]);
+  assert.equal(await browserCopy(DRAFT_STORAGE_KEY), null, "no draft sits in browser storage");
   await pipField.fill("");
-  assert.deepEqual(await storedDrafts(), [["ceo-chat", "Draft for later"]], "a cleared draft leaves the device");
+  await expect.poll(storedDrafts, { message: "a cleared draft leaves the engine" }).toEqual([["ceo-chat", "Draft for later"]]);
   await dockField.press("Enter");
   await ceo.getByText("Draft for later").waitFor();
   await expect(dockField).toHaveValue("");
-  assert.deepEqual(await storedDrafts(), [], "a sent draft leaves the device");
+  await expect.poll(storedDrafts, { message: "a sent draft leaves the engine" }).toEqual([]);
   await page.reload();
   await expect(dockField).toHaveValue("");
 
@@ -500,7 +502,7 @@ try {
   assert.ok(Buffer.byteLength(LONG_PASTE) > LONG_PASTE_BYTES);
   const attach = pipTile.getByRole("button", { name: "Attach", exact: true });
   const attached = pipTile.getByRole("list", { name: "Attachments", exact: true }).getByRole("listitem");
-  const storedAttachments = () => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "[]"), ATTACHMENT_STORAGE_KEY);
+  const storedAttachments = async () => JSON.parse(fixture.uiState.get(ATTACHMENT_STORAGE_KEY) ?? "[]");
   const choose = async (files) => {
     const choosing = page.waitForEvent("filechooser");
     await attach.click();
@@ -619,7 +621,7 @@ try {
   assert.equal(withFiles.text, "Read these before the next run");
   assert.deepEqual(withFiles.attachments, ["notes.md", "diagram.png", "pasted.txt", "caf\u00e9 table.csv"].map((name) => fixture.attachmentUploads.find((upload) => upload.name === name).id));
   assert.equal(posts("/steer").length, 1, "files never go through send now");
-  assert.deepEqual(await storedAttachments(), [], "sent files leave the device");
+  await expect.poll(storedAttachments, { message: "sent files leave the engine" }).toEqual([]);
   pipChat.live_steering.available = false;
 
   fixture.queueRefusal = "the message names a file that is not an upload of this conversation's project; attach it again";
@@ -645,7 +647,7 @@ try {
   await expect(attached.last()).toHaveText(/^page-8\.txt/);
   for (let index = 1; index <= MAX_ATTACHMENTS; index++) await pipTile.getByRole("button", { name: `Remove page-${index}.txt`, exact: true }).click();
   await expect(attached).toHaveCount(0);
-  assert.deepEqual(await storedAttachments(), []);
+  await expect.poll(storedAttachments).toEqual([]);
 
   fixture.chatsTakingNoPictures.add("pip-chat");
   await choose([{ name: "screen.png", mimeType: "image/png", buffer: Buffer.from([...PICTURE, 2]) }]);
