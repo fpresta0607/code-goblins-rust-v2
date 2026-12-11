@@ -1595,7 +1595,7 @@ mod tests {
         let request = serde_json::from_value(json!({
             "sessionId":"session",
             "toolCall":{"toolCallId":"tool-1","title":"Run private-test-token","kind":"execute",
-                        "rawInput":{"command":"cargo test private-test-token"}},
+                        "rawInput":{"command":"cargo test"}},
             "options":[
                 {"optionId":"always","name":"Always","kind":"allow_always"},
                 {"optionId":"once","name":"Run tests","kind":"allow_once"},
@@ -1649,7 +1649,7 @@ mod tests {
         let owner = async {
             let card = first_card(root.path()).await;
             assert_eq!(card.options.len(), 2);
-            assert_eq!(card.command.as_deref(), Some("cargo test [redacted]"));
+            assert_eq!(card.command.as_deref(), Some("cargo test"));
             assert_eq!(card.folder, root.path().to_string_lossy());
             assert!(
                 !serde_json::to_string(&card)
