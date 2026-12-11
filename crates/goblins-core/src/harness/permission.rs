@@ -182,6 +182,11 @@ pub(super) fn disposition(
     if !may_change {
         return Disposition::Decline;
     }
+    // An agent changing its own mode could stop asking after the owner
+    // narrows the chat's, so that always asks, even under Full access.
+    if kind == "switch_mode" {
+        return Disposition::Ask;
+    }
     let is_allowed_ahead = described.is_whole
         && ALLOWABLE_IN_CHAT.contains(&kind)
         && policy.allowed_in_chat.contains(kind);
@@ -349,6 +354,8 @@ pub(super) fn describe(tool: &Value, chat_folder: &Path, scrubber: &Scrubber) ->
             shown
         }
     };
+    // A command the request does not name cannot be judged from its title.
+    is_whole &= tool_kind != "execute" || command.is_some();
     let folder = match input.and_then(|input| input.get("cwd")) {
         None | Some(Value::Null) => Some(chat_folder.to_owned()),
         Some(value) => checkable(value, chat_folder),
@@ -812,6 +819,7 @@ mod tests {
         )
         .unwrap();
         let unknown_kind = described(json!({"title": "Run", "kind": "teleport"}), folder);
+        let unnamed_command = described(json!({"title": "ls", "kind": "execute"}), folder);
 
         assert_eq!(
             reversed.command.as_deref(),
@@ -822,6 +830,7 @@ mod tests {
         assert!(!odd.is_whole);
         assert!(!format!("{secret:?}").contains("private-test-token"));
         assert_eq!(unknown_kind.tool_kind, "other");
+        assert!(!unnamed_command.is_whole && unnamed_command.command.is_none());
         assert!(describe(&json!({"title": " ", "kind": "execute"}), folder, &scrubber).is_none());
     }
 
@@ -872,6 +881,10 @@ mod tests {
             folder,
         );
         let read = described(json!({"title": "Read", "kind": "read"}), folder);
+        let own_mode = described(
+            json!({"title": "Stop asking", "kind": "switch_mode"}),
+            folder,
+        );
         let mode = |mode| ChatPermissions {
             mode,
             allowed_in_chat: BTreeSet::new(),
@@ -900,6 +913,8 @@ mod tests {
             Disposition::Ask
         );
         assert_eq!(disposition(&supervised, true, &read), Disposition::Allow);
+        assert_eq!(disposition(&full, true, &own_mode), Disposition::Ask);
+        assert_eq!(disposition(&full, false, &own_mode), Disposition::Decline);
         assert_eq!(disposition(&full, false, &command), Disposition::Decline);
         assert_eq!(disposition(&supervised, false, &read), Disposition::Allow);
     }

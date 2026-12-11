@@ -537,6 +537,55 @@ async fn the_owners_own_steps_are_refused_while_away_is_on_or_unreadable() {
 }
 
 #[tokio::test]
+async fn a_permission_is_allowed_in_this_chat_only_for_an_offered_allow_option() {
+    let f = Fixture::new().await;
+    let (request, _) = f.raises_a_permission_request().await;
+    let route = format!(
+        "/v2/chats/acp-goblin/turns/turn-1/permissions/{}",
+        request.id
+    );
+
+    let (unnamed_scope, _) = f
+        .call(
+            "POST",
+            &route,
+            Some(json!({"option_index": 0, "scope": "forever"})),
+        )
+        .await;
+    let (unoffered, _) = f
+        .call(
+            "POST",
+            &route,
+            Some(json!({"option_index": 7, "scope": "chat"})),
+        )
+        .await;
+    let (declined_for_the_chat, _) = f
+        .call(
+            "POST",
+            &route,
+            Some(json!({"option_index": null, "scope": "chat"})),
+        )
+        .await;
+    let (allowed, answer) = f
+        .call(
+            "POST",
+            &route,
+            Some(json!({"option_index": 0, "scope": "chat"})),
+        )
+        .await;
+    let chat = f.ok("GET", "/v2/chats/acp-goblin", None).await;
+
+    assert!(unnamed_scope.is_client_error());
+    assert_eq!(unoffered, StatusCode::BAD_REQUEST);
+    assert_eq!(declined_for_the_chat, StatusCode::BAD_REQUEST);
+    assert_eq!(allowed, StatusCode::OK, "{answer}");
+    assert_eq!(
+        chat["chat"]["permissions"]["allowed_in_chat"],
+        json!(["execute"])
+    );
+}
+
+#[tokio::test]
 async fn a_permission_request_raised_while_away_never_expires_when_a_later_tick_step_fails() {
     let f = Fixture::new().await;
     f.ok("POST", "/v2/away/on", None).await;
