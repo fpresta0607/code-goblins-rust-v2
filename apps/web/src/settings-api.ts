@@ -267,7 +267,6 @@ export const goblinContextSchema = z.object({
   cost: z.object({ amount: z.number().min(0), currency }).optional(),
   /** The share at which the agent compacts. Optional: not every agent reports it. */
   compacts_at_ratio: z.number().min(0).max(1).optional(),
-  /** When the host last saw the agent compact. */
   compacted_at_ms: timestamp.optional(),
   parts: z.array(z.object({ kind: z.enum(["messages", "tools", "system", "skills", "memory"]), tokens: z.number().int().min(0) })),
 });

@@ -124,7 +124,6 @@ pub struct AccountModels {
     pub reported_at_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price_list: Option<PriceList>,
-    /// The efforts a new session of the agent can be started at.
     pub settable_efforts: Vec<String>,
     pub defaults: AgentDefaults,
 }
@@ -164,9 +163,6 @@ fn reported(
     models
 }
 
-/// The catalog entry for a model an agent offered on an account of `provider`:
-/// listed by that provider under its id or its name, or, for an id written as
-/// `maker/model`, by the maker under the rest of the id.
 pub(super) fn listed<'a>(
     catalog: &'a ModelCatalog,
     provider: &str,
@@ -190,8 +186,6 @@ pub(super) fn listed<'a>(
         })
 }
 
-/// The price per million tokens in and out of a listed model, with the list
-/// it comes from, when that list names its source and currency.
 pub(super) fn listed_price(
     provider: &CatalogProvider,
     model: &CatalogModel,

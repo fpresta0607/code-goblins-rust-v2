@@ -28,7 +28,6 @@ export function contextSegments(context: GoblinContext): ContextSegment[] {
   return [...reported, ...(other > 0 ? [segment(reported.length === 0 ? "Used" : "Other", other)] : []), segment("Free", free, true)];
 }
 
-/** What the agent did not report, in words so no estimate stands in its place, and when the host last saw it compact. */
 export function contextNotes(context: GoblinContext): string[] {
   const notes: string[] = [];
   if (context.parts.length === 0) notes.push("The agent does not report what fills its context");
