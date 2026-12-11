@@ -316,6 +316,28 @@ impl Application {
         secrets: StoreChoice,
         machine: crate::setup::Machine,
     ) -> Result<Arc<Self>> {
+        let chromium = goblins_core::browser::Chromium::new(&sessions.state_dir);
+        Self::open_with_browser(
+            sessions,
+            executable,
+            origin,
+            agent_config,
+            secrets,
+            machine,
+            chromium,
+        )
+        .await
+    }
+
+    pub async fn open_with_browser(
+        sessions: Arc<SessionService>,
+        executable: PathBuf,
+        origin: String,
+        agent_config: AgentConfig,
+        secrets: StoreChoice,
+        machine: crate::setup::Machine,
+        chromium: Arc<goblins_core::browser::Chromium>,
+    ) -> Result<Arc<Self>> {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
@@ -492,7 +514,7 @@ impl Application {
             sessions.store.clone(),
             sessions.clone(),
             projects.clone(),
-            goblins_core::browser::Chromium::from_environment(),
+            chromium,
         );
         Ok(Arc::new(Self {
             github: GitHubReads::new(sessions.store.clone(), projects.clone()),

@@ -86,7 +86,13 @@ A reviewer sandbox has a private HOME.
 No request can add a credential or runtime mount to it.
 Mounting a project does not grant the whole user's home, the whole Goblins state directory, or Windows drives.
 
-Browser preview URLs are registered origins with sandboxed frames or external links. Some sites refuse embedding. Controlled browser actions require a configured MCP provider, such as Playwright MCP. A URL registration alone is not browser control. Changing preview origins requires reloading Home's origin policy.
+On Linux x86-64 and in WSL2, the Browser tile previews running local sites from the selected project for the owner.
+Setup installs a pinned Chrome for Testing headless shell and checks the archive's SHA-256 before unpacking.
+The engine verifies the installed files before a browser start and runs the browser in Bubblewrap.
+The sandbox can read its install, system libraries and fonts, and write to its private session profile.
+The browser's isolated network forwards only TCP through a local proxy, which admits the loopback addresses of discovered sites opened or pictured by the engine.
+The tile stays unavailable when the install fails verification or its sandbox cannot start.
+Agent browser tools require a configured MCP provider such as Playwright MCP.
 
 ## What the sandbox does not buy
 

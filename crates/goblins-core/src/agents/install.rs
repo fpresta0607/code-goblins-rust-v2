@@ -426,7 +426,7 @@ async fn package(
     Ok(Path::new("node_modules").join(".bin").join(program))
 }
 
-fn sha256(reader: &mut impl Read) -> Result<String> {
+pub(crate) fn sha256(reader: &mut impl Read) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
@@ -522,7 +522,7 @@ fn tree_entries(root: &Path, folder: &Path, hasher: &mut Sha256) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn tree_digest(root: &Path) -> Result<String> {
+pub(crate) fn tree_digest(root: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     tree_entries(root, root, &mut hasher)?;
     Ok(hex::encode(hasher.finalize()))

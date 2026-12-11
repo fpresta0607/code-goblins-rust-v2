@@ -20,7 +20,7 @@ const REGULAR: u64 = 0o100_000;
 const DIRECTORY: u64 = 0o040_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Packing {
+pub(crate) enum Packing {
     Zip,
     TarGzip,
 }
@@ -409,7 +409,7 @@ fn untar(source: &mut impl Read, into: &mut Unpacking) -> Result<()> {
     }
 }
 
-pub(super) fn unpack(
+pub(crate) fn unpack(
     packing: Packing,
     archive: fs::File,
     into: &Path,

@@ -227,7 +227,7 @@ fn display_is_reachable(
     })
 }
 
-fn only_root_can_replace(program: &Path) -> bool {
+pub(crate) fn only_root_can_replace(program: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     program.ancestors().all(|path| {
         std::fs::metadata(path).is_ok_and(|found| found.uid() == 0 && found.mode() & 0o022 == 0)
@@ -917,7 +917,7 @@ pub(super) fn prepare(
     ))
 }
 
-fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> {
+pub(crate) fn namespace_arguments(is_own_session: bool) -> Vec<String> {
     let mut args = [
         "--die-with-parent",
         "--unshare-user",
@@ -940,6 +940,11 @@ fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> 
     if is_own_session {
         args.push("--new-session".into());
     }
+    args
+}
+
+fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> {
+    let mut args = namespace_arguments(is_own_session);
     if network == SandboxNetwork::Disabled {
         args.push("--unshare-net".into());
     }
@@ -981,7 +986,7 @@ fn screen_arguments(args: &mut Vec<String>, sockets: &Path, display: u16) {
     ]);
 }
 
-fn bind(args: &mut Vec<String>, source: &Path, target: &Path, writable: bool) {
+pub(crate) fn bind(args: &mut Vec<String>, source: &Path, target: &Path, writable: bool) {
     args.extend([
         if writable { "--bind" } else { "--ro-bind" }.into(),
         source.to_string_lossy().into_owned(),

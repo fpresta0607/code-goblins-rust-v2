@@ -529,7 +529,8 @@ impl SiteService {
                 .any(|site| site.address == address),
             "only a running site of a project is pictured"
         );
-        let (cdp, _lease) = self.chromium.lease().await?;
+        let (cdp, lease) = self.chromium.lease().await?;
+        lease.allow_site(address)?;
         let context = cdp
             .call(
                 "Target.createBrowserContext",
@@ -548,6 +549,7 @@ impl SiteService {
                 None,
             )
             .await;
+        drop(lease);
         match taken {
             Ok(taken) => taken,
             Err(_) => bail!("the site did not draw its first screen in time"),

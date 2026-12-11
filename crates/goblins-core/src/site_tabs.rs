@@ -197,7 +197,7 @@ pub struct ProjectView {
     project_id: String,
     sites: Arc<SiteService>,
     cdp: Arc<Cdp>,
-    _lease: Lease,
+    lease: Lease,
     context: String,
     tabs: tokio::sync::Mutex<Tabs>,
     notices: broadcast::Sender<Notice>,
@@ -356,6 +356,9 @@ impl ProjectView {
     }
 
     async fn navigate(&self, session: &str, address: &str, site: Site) -> Result<(), String> {
+        self.lease
+            .allow_site(&site.address)
+            .map_err(|error| error.to_string())?;
         if let Some(tab) = self.tabs.lock().await.by_session(session) {
             tab.site = Some(site);
             tab.seen = None;
@@ -625,7 +628,8 @@ impl ProjectView {
                 }
                 let address = event.params["request"]["url"].as_str().unwrap_or_default();
                 let mut answer = json!({"requestId": event.params["requestId"]});
-                if self.local_site(address).await.is_ok() {
+                if let Ok(site) = self.local_site(address).await {
+                    self.lease.allow_site(&site.address)?;
                     self.cdp
                         .call("Fetch.continueRequest", answer, Some(session))
                         .await?;
@@ -892,7 +896,7 @@ impl SiteTabs {
             project_id: project_id.to_owned(),
             sites: self.sites.clone(),
             cdp: cdp.clone(),
-            _lease: lease,
+            lease,
             context,
             tabs: tokio::sync::Mutex::new(Tabs::default()),
             notices,

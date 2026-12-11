@@ -382,8 +382,17 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
 async fn setup_status(State(c): State<Control>) -> ApiResult<Json<Value>> {
     let mut dependencies = c.app.machine.programs().await;
     dependencies.push(crate::setup::herdr_core(c.sessions.runtime_version().await));
-    dependencies.push(crate::setup::browser(c.app.sites.chromium().executable()).await);
-    let preparation = c.app.machine.plan(&dependencies);
+    let chromium = c.app.sites.chromium();
+    let browser = chromium.status().await;
+    dependencies.push(crate::setup::browser(chromium, &browser));
+    let mut preparation = c.app.machine.plan(&dependencies);
+    if crate::setup::should_offer_browser_install(&browser)
+        && !preparation
+            .iter()
+            .any(|step| step.id == crate::setup::INSTALL)
+    {
+        preparation.push(crate::setup::browser_step());
+    }
     dependencies.push(crate::setup::keyring(goblins_core::secrets::Host::running()?).await);
     let ceo = c.app.portfolio.ceo().await?;
     Ok(Json(json!({
@@ -412,7 +421,26 @@ async fn prepare_setup(
         .away
         .owners_step("Installing the programs Goblins needs")
         .await?;
-    let prepared = c.app.machine.prepare(&request.step).await?;
+    use crate::setup::Prepared;
+    use goblins_core::{browser::InstallStatus, state::StateError};
+    let prepared = match c.app.machine.prepare(&request.step).await {
+        Ok(prepared) => prepared,
+        Err(error) if matches!(error.downcast_ref(), Some(StateError::Conflict(_))) => {
+            let chromium = c.app.sites.chromium().clone();
+            let status = chromium.status().await;
+            if !crate::setup::should_offer_browser_install(&status) {
+                return Err(error.into());
+            }
+            let status = tokio::spawn(async move { chromium.install().await }).await?;
+            match status {
+                InstallStatus::Ready => Prepared::Installed,
+                _ => Prepared::Failed {
+                    reason: status.detail().to_owned(),
+                },
+            }
+        }
+        Err(error) => return Err(error.into()),
+    };
     Ok(Json(json!({ "prepared": prepared })))
 }
 

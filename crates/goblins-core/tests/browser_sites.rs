@@ -1,7 +1,12 @@
 #![cfg(target_os = "linux")]
 
+#[path = "fixtures/chromium.rs"]
+mod chromium;
+
+use chromium::FixtureArchive;
 use goblins_core::{
-    browser::Chromium,
+    agents::{Fetch, FetchFuture},
+    browser::{Chromium, InstallStatus},
     projects::{ProjectService, RegisterProject},
     resources::{ResourcePolicy, ResourceRequest},
     session::{SessionService, SessionStartRequest},
@@ -33,87 +38,6 @@ use tempfile::TempDir;
 
 const HERDR: &str = include_str!("fixtures/fake_herdr.py");
 const START_MS: i64 = 1_800_000_000_000;
-const STAND_IN: &str = r#"#!/usr/bin/python3
-import base64, json, os, sys
-from pathlib import Path
-log = Path(__file__).with_name('calls.jsonl')
-Path(__file__).with_name('arguments.json').write_text(json.dumps(sys.argv[1:]))
-incoming = os.fdopen(3, 'rb', buffering=0)
-outgoing = os.fdopen(4, 'wb', buffering=0)
-picture = bytes([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08]) + (400).to_bytes(2, 'big') + (640).to_bytes(2, 'big') + bytes([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9])
-frame = base64.b64encode(picture).decode()
-history = {}
-fetching = set()
-paused = {}
-count = 0
-def send(message):
-    outgoing.write(json.dumps(message).encode() + b'\0')
-def event(session, method, params):
-    send({'method': method, 'params': params, 'sessionId': session})
-def arrive(session, url):
-    history.setdefault(session, []).append(url)
-    if url.endswith('/live'):
-        event(session, 'Network.webSocketCreated', {'requestId': 'w1', 'url': 'ws' + url[4:]})
-    event(session, 'Page.frameNavigated', {'frame': {'id': 'f', 'url': url}})
-    event(session, 'Page.loadEventFired', {})
-    if url.endswith('/wander'):
-        request(session, 'http://127.0.0.1:9/')
-    if url.endswith('/flood'):
-        moved = url[:-len('flood')] + 'moved'
-        history[session].append(moved)
-        event(session, 'Page.frameNavigated', {'frame': {'id': 'f', 'url': moved}})
-        for _ in range(2000):
-            event(session, 'Network.dataReceived', {})
-def request(session, url):
-    if session not in fetching:
-        arrive(session, url)
-        return
-    paused['r%d' % count] = (session, url)
-    event(session, 'Fetch.requestPaused', {'requestId': 'r%d' % count, 'request': {'url': url}, 'resourceType': 'Document', 'frameId': 'f'})
-def read():
-    data = b''
-    while True:
-        byte = incoming.read(1)
-        if not byte:
-            sys.exit(0)
-        if byte == b'\0':
-            return json.loads(data)
-        data += byte
-while True:
-    call = read()
-    method, params, session = call['method'], call.get('params', {}), call.get('sessionId')
-    with log.open('a') as calls:
-        calls.write(json.dumps({'method': method, 'params': params, 'session': session}) + '\n')
-    count += 1
-    result = {}
-    if method == 'Browser.getVersion':
-        result = {'product': 'Stand-in/1'}
-    elif method == 'Target.createBrowserContext':
-        result = {'browserContextId': 'c%d' % count}
-    elif method == 'Target.createTarget':
-        result = {'targetId': 'T%d' % count}
-    elif method == 'Target.attachToTarget':
-        result = {'sessionId': 'S' + params['targetId'][1:]}
-    elif method == 'Page.navigate':
-        request(session, params['url'])
-        result = {'frameId': 'f'}
-    elif method == 'Fetch.enable':
-        fetching.add(session)
-    elif method == 'Fetch.continueRequest':
-        arrive(*paused.pop(params['requestId']))
-    elif method == 'Fetch.failRequest':
-        paused.pop(params['requestId'])
-    elif method == 'Page.getNavigationHistory':
-        entries = history.get(session, [])
-        result = {'currentIndex': len(entries) - 1, 'entries': [{'id': i, 'url': u} for i, u in enumerate(entries)]}
-    elif method == 'Page.startScreencast' and params.get('everyNthFrame', 1) == 1:
-        event(session, 'Page.screencastFrame', {'data': frame, 'sessionId': 1, 'metadata': {}})
-    elif method == 'Page.captureScreenshot':
-        result = {'data': frame}
-    elif method == 'Runtime.evaluate':
-        result = {'result': {'type': 'string', 'value': 'Maple Lane'}}
-    send({'id': call['id'], 'result': result})
-"#;
 
 struct TestClock(AtomicI64);
 
@@ -164,7 +88,7 @@ struct Fixture {
     projects: Arc<ProjectService>,
     sites: Arc<SiteService>,
     tabs: SiteTabs,
-    stand_in: PathBuf,
+    browser: PathBuf,
 }
 
 const CROWD_FROM_PID: u32 = 5_000_000;
@@ -212,10 +136,6 @@ impl Fixture {
         let peer = root.path().join("hc-fixture");
         fs::write(&peer, HERDR).unwrap();
         fs::set_permissions(&peer, fs::Permissions::from_mode(0o500)).unwrap();
-        let stand_in = root.path().join("browser").join("chromium");
-        fs::create_dir(stand_in.parent().unwrap()).unwrap();
-        fs::write(&stand_in, STAND_IN).unwrap();
-        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o500)).unwrap();
         let clock = Arc::new(TestClock(AtomicI64::new(START_MS)));
         let sessions = SessionService::open_with_clock(
             &root.path().join("state"),
@@ -237,11 +157,15 @@ impl Fixture {
         let projects = ProjectService::open(sessions.store.clone(), sessions.state_dir.clone())
             .await
             .unwrap();
+        let archive = FixtureArchive::stand_in();
+        let chromium = Chromium::with_source(&sessions.state_dir, archive.release, archive);
+        assert_eq!(chromium.install().await, InstallStatus::Ready);
+        let browser = sessions.state_dir.join("browser");
         let sites = SiteService::with_kernel(
             sessions.store.clone(),
             sessions.clone(),
             projects.clone(),
-            Chromium::new(Some(stand_in.clone())),
+            chromium,
             kernel,
         );
         Self {
@@ -251,7 +175,7 @@ impl Fixture {
             sessions,
             projects,
             sites,
-            stand_in,
+            browser,
         }
     }
 
@@ -335,8 +259,22 @@ impl Fixture {
         Connection::open(self.sessions.state_dir.join("state.sqlite3")).unwrap()
     }
 
+    fn profile_file(&self, name: &str) -> PathBuf {
+        let profile = fs::read_dir(&self.browser)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("profile-")
+            })
+            .expect("the running browser has a private profile");
+        profile.join(name)
+    }
+
     fn calls(&self, method: &str) -> Vec<Value> {
-        fs::read_to_string(self.stand_in.with_file_name("calls.jsonl"))
+        fs::read_to_string(self.profile_file("calls.jsonl"))
             .unwrap_or_default()
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
@@ -782,24 +720,23 @@ async fn the_tabs_read_their_pages_again_after_missing_browser_events() {
 }
 
 #[tokio::test]
-async fn the_browser_sends_link_local_addresses_through_the_unreachable_proxy() {
+async fn the_browser_routes_every_request_through_the_loopback_proxy() {
     let fixture = Fixture::new().await;
 
     let (_server, _view, _) = open_site(&fixture).await;
 
-    let arguments: Vec<String> = serde_json::from_slice(
-        &fs::read(fixture.stand_in.with_file_name("arguments.json")).unwrap(),
-    )
-    .unwrap();
-    for wanted in [
-        "--proxy-server=http://127.0.0.1:9",
-        "--proxy-bypass-list=<-loopback>;127.0.0.1;[::1]",
-    ] {
-        assert!(
-            arguments.iter().any(|argument| argument == wanted),
-            "{wanted}"
-        );
-    }
+    let arguments: Vec<String> =
+        serde_json::from_slice(&fs::read(fixture.profile_file("arguments.json")).unwrap()).unwrap();
+    assert!(
+        arguments
+            .iter()
+            .any(|argument| argument == "--proxy-bypass-list=<-loopback>")
+    );
+    assert!(
+        arguments
+            .iter()
+            .any(|argument| argument.starts_with("--proxy-server=socks5://127.0.0.1:"))
+    );
 }
 
 #[tokio::test]
@@ -853,4 +790,104 @@ async fn a_still_page_sends_its_first_frame() {
     let frame = view.frames().borrow().clone();
     assert!(frame.is_some(), "a page that draws once is shown once");
     assert_eq!(fixture.calls("Page.screencastFrameAck").len(), 1);
+}
+
+#[tokio::test]
+async fn an_archive_with_the_wrong_digest_never_installs_or_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::new("#!/chromium/dash\nexit 0\n", "../escape");
+    let chromium = Chromium::with_source(
+        root.path(),
+        goblins_core::browser::ChromiumRelease {
+            archive_sha256: "wrong digest",
+            ..archive.release
+        },
+        archive,
+    );
+
+    assert_eq!(chromium.install().await, InstallStatus::DigestMismatch);
+    assert_eq!(chromium.status().await, InstallStatus::DigestMismatch);
+    let Err(error) = chromium.lease().await else {
+        panic!("the browser used a download that failed verification");
+    };
+    assert_eq!(error.to_string(), InstallStatus::DigestMismatch.detail());
+    assert!(!root.path().join("browser/fixture").exists());
+}
+
+#[tokio::test]
+async fn a_verified_archive_cannot_unpack_a_path_outside_the_install() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::new("#!/chromium/dash\nexit 0\n", "../escape");
+    let chromium = Chromium::with_source(root.path(), archive.release, archive);
+
+    let InstallStatus::Failed(reason) = chromium.install().await else {
+        panic!("the browser unpacked a path outside the install");
+    };
+    assert!(reason.contains("leaves the install folder"), "{reason}");
+    assert!(!root.path().join("browser/fixture").exists());
+    assert_eq!(
+        fs::read_dir(root.path().join("browser")).unwrap().count(),
+        0
+    );
+}
+
+struct PausedDownload {
+    archive: Arc<FixtureArchive>,
+    requested: tokio::sync::Notify,
+    finish: tokio::sync::Notify,
+}
+
+impl Fetch for PausedDownload {
+    fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, limit: u64) -> FetchFuture<'a> {
+        Box::pin(async move {
+            self.requested.notify_one();
+            self.finish.notified().await;
+            self.archive.fetch(url, destination, limit).await
+        })
+    }
+}
+
+#[tokio::test]
+async fn setup_reports_installing_and_cannot_start_until_the_files_are_ready() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::stand_in();
+    let release = archive.release;
+    let fetch = Arc::new(PausedDownload {
+        archive,
+        requested: tokio::sync::Notify::new(),
+        finish: tokio::sync::Notify::new(),
+    });
+    let chromium = Chromium::with_source(root.path(), release, fetch.clone());
+    assert_eq!(chromium.status().await, InstallStatus::Missing);
+    let installation = {
+        let chromium = chromium.clone();
+        tokio::spawn(async move { chromium.install().await })
+    };
+    tokio::time::timeout(Duration::from_secs(15), fetch.requested.notified())
+        .await
+        .unwrap();
+
+    assert_eq!(chromium.status().await, InstallStatus::Installing);
+    assert_eq!(chromium.install().await, InstallStatus::Installing);
+    let Err(error) = chromium.lease().await else {
+        panic!("the browser started during an incomplete install");
+    };
+    assert_eq!(error.to_string(), InstallStatus::Installing.detail());
+    fetch.finish.notify_one();
+    assert_eq!(installation.await.unwrap(), InstallStatus::Ready);
+}
+
+#[tokio::test]
+async fn files_changed_after_installation_refuse_the_next_start() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::stand_in();
+    let chromium = Chromium::with_source(root.path(), archive.release, archive);
+    assert_eq!(chromium.install().await, InstallStatus::Ready);
+    fs::write(root.path().join("browser/fixture/changed"), "tampered").unwrap();
+
+    assert_eq!(chromium.status().await, InstallStatus::DigestMismatch);
+    let Err(error) = chromium.lease().await else {
+        panic!("the browser started from a tampered install");
+    };
+    assert_eq!(error.to_string(), InstallStatus::DigestMismatch.detail());
 }

@@ -1,13 +1,17 @@
 #![cfg(unix)]
 
+#[cfg(target_os = "linux")]
+#[path = "../../goblins-core/tests/fixtures/chromium.rs"]
+mod chromium;
+
 use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    agents::AgentConfig, resources::ResourcePolicy, secrets::StoreChoice, session::SessionService,
-    workflow::WorkflowService,
+    agents::AgentConfig, browser::Chromium, resources::ResourcePolicy, secrets::StoreChoice,
+    session::SessionService, workflow::WorkflowService,
 };
 use goblinsd::{
     control::{ConnectionInfo, Control, router},
@@ -94,7 +98,14 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let application = goblinsd::application::Application::open_with_machine(
+        #[cfg(target_os = "linux")]
+        let browser = {
+            let archive = chromium::FixtureArchive::stand_in();
+            Chromium::with_source(&service.state_dir, archive.release, archive)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let browser = Chromium::new(&service.state_dir);
+        let application = goblinsd::application::Application::open_with_browser(
             service.clone(),
             PathBuf::from(env!("CARGO_BIN_EXE_goblinsd")),
             "http://127.0.0.1:32123".into(),
@@ -110,6 +121,7 @@ impl Fixture {
                     pkexec: path("tools/pkexec"),
                 }),
             },
+            browser,
         )
         .await
         .unwrap();
@@ -219,7 +231,14 @@ async fn the_setup_names_what_is_missing_and_one_press_installs_it_as_administra
     for id in ["bubblewrap", "xvfb", "pasta"] {
         assert!(found(&after, id), "{after}");
     }
-    assert_eq!(after["preparation"], json!([]));
+    let next = after["preparation"].as_array().unwrap();
+    if dependency(&after, "browser")["detail"] == "Install the pinned browser in Setup" {
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0]["prepares"], json!(["browser"]));
+        assert_eq!(next[0]["needs_administrator"], false);
+    } else {
+        assert!(next.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -240,6 +259,17 @@ async fn a_step_that_is_not_offered_or_a_caller_without_the_owner_token_is_refus
     let present = ["git", "node", "npm", "uv", "bwrap", "Xvfb", "pasta"];
     let fixture = Fixture::new(&present, RUNS_WHAT_IT_IS_GIVEN).await;
 
+    let (_, setup) = fixture.call("GET", "/v2/setup", None).await;
+    if setup["preparation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|step| step["prepares"] == json!(["browser"]))
+    {
+        let (installed, reply) = fixture.press("install").await;
+        assert_eq!(installed, StatusCode::OK, "{reply}");
+        assert_eq!(reply["prepared"]["outcome"], "installed");
+    }
     let (nothing_missing, conflict) = fixture.press("install").await;
     let (by_hand, refused) = fixture.press("by_hand").await;
     let (unknown_field, _) = fixture
@@ -283,7 +313,6 @@ async fn an_out_of_date_herdr_core_is_named_with_its_one_step_and_no_press_insta
         herdr["detail"].as_str().unwrap().contains("0.1.20"),
         "{herdr}"
     );
-    assert_eq!(setup["preparation"].as_array().unwrap().len(), 1, "{setup}");
     assert_eq!(setup["preparation"][0]["id"], "herdr_core");
     assert_eq!(setup["preparation"][0]["title"], "Update Herdr Core");
     assert_eq!(setup["preparation"][0]["needs_administrator"], false);
@@ -294,5 +323,30 @@ async fn an_out_of_date_herdr_core_is_named_with_its_one_step_and_no_press_insta
             .contains("update Code Goblins")
     );
     assert_eq!(pressed, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(fixture.asked_for_the_password(), "");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn one_setup_action_installs_the_browser_without_an_administrator() {
+    let present = ["git", "node", "npm", "uv", "bwrap", "Xvfb", "pasta"];
+    let fixture = Fixture::new(&present, RUNS_WHAT_IT_IS_GIVEN).await;
+
+    let (_, before) = fixture.call("GET", "/v2/setup", None).await;
+    assert_eq!(
+        dependency(&before, "browser")["detail"],
+        "Install the pinned browser in Setup"
+    );
+    assert_eq!(before["preparation"][0]["prepares"], json!(["browser"]));
+    assert_eq!(before["preparation"][0]["needs_administrator"], false);
+
+    let (status, installed) = fixture.press("install").await;
+    let (_, after) = fixture.call("GET", "/v2/setup", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{installed}");
+    assert_eq!(installed["prepared"]["outcome"], "installed");
+    assert!(found(&after, "browser"));
+    assert_eq!(dependency(&after, "browser")["version"], "fixture");
+    assert_eq!(after["preparation"], json!([]));
     assert_eq!(fixture.asked_for_the_password(), "");
 }

@@ -5,7 +5,7 @@
 
 use anyhow::{Result, bail};
 use goblins_core::{
-    browser::CHROMIUM_VARIABLE,
+    browser::{Chromium, InstallStatus},
     controller::executable_path,
     herdr::{HerdrError, PINNED_VERSION},
     secrets::Host,
@@ -136,17 +136,32 @@ pub async fn keyring(host: Host) -> Dependency {
     found
 }
 
-pub async fn browser(executable: Option<&Path>) -> Dependency {
-    match executable {
-        Some(path) => program("browser", "Browser", path).await,
-        None => Dependency {
-            id: "browser",
-            name: "Browser",
-            found: false,
-            version: None,
-            detail: Some(format!("{CHROMIUM_VARIABLE} is not set")),
-            is_current: None,
-        },
+pub fn browser(chromium: &Chromium, status: &InstallStatus) -> Dependency {
+    let is_ready = *status == InstallStatus::Ready;
+    Dependency {
+        id: "browser",
+        name: "Browser",
+        found: is_ready,
+        version: is_ready.then(|| chromium.version().to_owned()),
+        detail: Some(status.detail().to_owned()),
+        is_current: is_ready.then_some(true),
+    }
+}
+
+pub fn should_offer_browser_install(status: &InstallStatus) -> bool {
+    matches!(
+        status,
+        InstallStatus::Missing | InstallStatus::DigestMismatch | InstallStatus::Failed(_)
+    )
+}
+
+pub fn browser_step() -> Step {
+    Step {
+        id: INSTALL,
+        title: "Install the pinned browser".into(),
+        prepares: vec!["browser"],
+        needs_administrator: false,
+        by_hand: None,
     }
 }
 
@@ -580,23 +595,32 @@ mod tests {
         assert_eq!(store.detail.as_deref(), Some(KEYS_IN_THE_ENGINES_FILE));
     }
 
-    #[tokio::test]
-    async fn a_browser_is_found_where_its_variable_points_and_named_missing_without_it() {
+    #[test]
+    fn setup_reports_each_browser_state_and_only_offers_actionable_installs() {
         let directory = tempfile::tempdir().unwrap();
-        let chromium = directory.path().join("chrome-headless-shell");
-        script(&chromium, "echo Chromium 131.0.6778.85").await;
-
-        let found = browser(Some(&chromium)).await;
-        let unset = browser(None).await;
-
-        assert_eq!((found.id, found.found), ("browser", true));
-        assert_eq!(found.version.as_deref(), Some("131.0.6778.85"));
-        assert_eq!(
-            found.is_current, None,
-            "nothing pins the browser's version yet"
-        );
-        assert!(!unset.found);
-        assert_eq!(unset.detail.as_deref(), Some("GOBLINS_CHROMIUM is not set"));
+        let chromium = Chromium::new(directory.path());
+        for (status, is_ready, may_install) in [
+            (InstallStatus::Missing, false, true),
+            (InstallStatus::Installing, false, false),
+            (InstallStatus::Ready, true, false),
+            (InstallStatus::DigestMismatch, false, true),
+            (InstallStatus::SandboxUnavailable, false, false),
+            (
+                InstallStatus::Failed("The browser download failed".into()),
+                false,
+                true,
+            ),
+        ] {
+            let dependency = browser(&chromium, &status);
+            assert_eq!(dependency.id, "browser");
+            assert_eq!(dependency.found, is_ready);
+            assert_eq!(
+                dependency.version.as_deref(),
+                is_ready.then(|| chromium.version())
+            );
+            assert_eq!(dependency.detail.as_deref(), Some(status.detail()));
+            assert_eq!(should_offer_browser_install(&status), may_install);
+        }
     }
 
     fn refused_at(version: &str, reason: &str) -> HerdrError {

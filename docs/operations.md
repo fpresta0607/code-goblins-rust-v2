@@ -141,7 +141,23 @@ The result explains why each profile is eligible or blocked. For a fixed choice,
 
 Credentials belong in the provider's own login storage, a private credential file, or a named environment variable. Catalog secret references name those locations; do not put token values in literal environment entries or command arguments. A secret file must belong to the account and deny group/other access. An `external_login` profile uses the existing provider login and removes competing provider API-key overrides where the runtime knows their names. Marking a login `declared_ready` records your declaration, not a verified remote login check.
 
-MCP registry entries use the official SDK client over stdio or streamable HTTP. Their exact `allowed_tools` list and project scope control what Goblins exposes; an empty allowlist permits no tool calls. Tools requiring approval appear in Home's approval flow. The scoped provider bridge is generated automatically for chats and never receives the global controller token. A browser URL tile is a viewer or link. Actual browser control requires a configured MCP browser server and its supported tools; registering a URL alone does not add automation.
+MCP registry entries use the official SDK client over stdio or streamable HTTP.
+Their exact `allowed_tools` list and project scope control what Goblins exposes.
+An empty allowlist permits no tool calls.
+Tools requiring approval appear in Home's approval flow.
+The scoped provider bridge is generated automatically for chats and never receives the global controller token.
+Agent browser actions use the configured MCP browser server and its supported tools.
+
+For local-site previews on Linux x86-64 and WSL2, open Setup and install the Browser when offered.
+Setup downloads the pinned Chrome for Testing headless shell into the engine's private `browser` folder and checks its SHA-256 before unpacking.
+The archive hash was computed from Google's official Linux x86-64 download when the release was pinned.
+Setup reports when the Browser is missing, installing, ready, has a digest mismatch, or cannot start its sandbox.
+Install Bubblewrap and pasta (from the `passt` package) with your system packages if the sandbox is unavailable.
+Chromium also needs its distribution's shared libraries and fonts.
+A download or integrity failure leaves the Browser off and Setup offers another install.
+Bubblewrap grants read-only access to the verified install and system libraries and fonts, and writable access to a temporary browser profile under the same private folder.
+Pasta carries one TCP port from the browser's isolated network to the engine's proxy so the Browser can render the discovered local sites the owner opens and the engine pictures.
+The proxy resolves no host names and only forwards connections to allowed loopback sites.
 
 ## Start a structured conversation
 

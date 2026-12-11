@@ -19,7 +19,9 @@ cargo build --locked --release
 Open Home with `./target/release/goblinsd --state-dir "$HOME/.local/state/goblins-v2" open`, which hands the browser the loopback address with a single-use launch code; `open --print` prints that address instead.
 The address the controller prints when it starts carries no code, so opened on its own it shows a screen that says to open Goblins again.
 Replace the Herdr path with your actual installed executable. Keep this checkout and the built executable stable while agents run.
-The Browser tile draws a project's running local sites with a Chromium headless shell that `serve` finds through `GOBLINS_CHROMIUM`; without it the tile lists the sites without pictures and says it has no browser when one is opened.
+In Setup, install the pinned Chromium to preview a project's running local sites in the Browser tile.
+The tile can list sites while the browser is unavailable.
+See [browser setup in Operations](operations.md#configure-harnesses-authentication-mcp-and-browsers) for the sandbox requirements.
 
 ## Run a signed development archive
 

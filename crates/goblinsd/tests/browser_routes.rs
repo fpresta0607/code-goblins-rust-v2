@@ -1,13 +1,23 @@
 #![cfg(target_os = "linux")]
 
+#[path = "../../goblins-core/tests/fixtures/chromium.rs"]
+mod chromium;
+
+use chromium::FixtureArchive;
 use futures_util::StreamExt;
 use goblins_core::{
-    browser::CHROMIUM_VARIABLE, projects::RegisterProject, resources::ResourcePolicy,
-    session::SessionService, workflow::WorkflowService,
+    agents::AgentConfig,
+    browser::{Chromium, InstallStatus},
+    projects::RegisterProject,
+    resources::ResourcePolicy,
+    secrets::StoreChoice,
+    session::SessionService,
+    workflow::WorkflowService,
 };
 use goblinsd::{
     application::Application,
     control::{ConnectionInfo, Control, router},
+    setup::Machine,
 };
 use serde_json::{Value, json};
 use std::{
@@ -38,6 +48,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_browser(false).await
+    }
+
+    async fn with_browser(is_installed: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let tools = root.path().join("tools");
         fs::create_dir_all(&tools).unwrap();
@@ -61,10 +75,24 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let application = Application::open(
+        let chromium = if is_installed {
+            let archive = FixtureArchive::stand_in();
+            let chromium = Chromium::with_source(&service.state_dir, archive.release, archive);
+            assert_eq!(chromium.install().await, InstallStatus::Ready);
+            chromium
+        } else {
+            Chromium::new(&service.state_dir)
+        };
+        let application = Application::open_with_browser(
             service.clone(),
             PathBuf::from(env!("CARGO_BIN_EXE_goblinsd")),
             format!("http://{address}"),
+            AgentConfig::default(),
+            StoreChoice::File {
+                directory: root.path().join("secrets"),
+            },
+            Machine::running().unwrap(),
+            chromium,
         )
         .await
         .unwrap();
@@ -264,7 +292,7 @@ fn the_socket_opens_once_per_ticket_and_says_when_no_browser_is_set_up() {
             "the_socket_opens_once_per_ticket_and_says_when_no_browser_is_set_up",
             "--nocapture",
         ])
-        .env_remove(CHROMIUM_VARIABLE)
+        .env("GOBLINS_CHROMIUM", "/usr/bin/true")
         .env(CHILD, "1")
         .output()
         .unwrap();
@@ -293,7 +321,7 @@ async fn the_socket_says_when_no_browser_is_set_up() {
         first["reason"]
             .as_str()
             .unwrap()
-            .contains(CHROMIUM_VARIABLE)
+            .contains("Install the pinned browser in Setup")
     );
     assert!(again.unwrap_err().contains("403"), "a ticket works once");
 }
@@ -309,4 +337,25 @@ async fn the_socket_refuses_no_ticket_and_another_origin() {
 
     assert!(without_ticket.unwrap_err().contains("403"));
     assert!(without_origin.unwrap_err().contains("403"));
+}
+
+#[tokio::test]
+async fn the_owner_socket_reaches_the_digest_checked_sandboxed_browser() {
+    let fixture = Fixture::with_browser(true).await;
+    let (_, reply) = fixture.ticket("atlas", true).await;
+    let mut viewer = fixture
+        .view(reply["ticket"].as_str().unwrap(), true)
+        .await
+        .unwrap();
+
+    let message = tokio::time::timeout(std::time::Duration::from_secs(25), viewer.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let Message::Text(first) = message else {
+        panic!("the browser socket sent {message:?}");
+    };
+    let first: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(first["type"], "ready", "{first}");
 }
