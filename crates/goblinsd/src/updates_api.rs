@@ -47,11 +47,15 @@ async fn check(control: &Control) -> ApiResult<UpdatesReport> {
 }
 
 pub fn tick(control: &Control) {
+    let Some(admitted) = control.app.engine_stop.admit() else {
+        return;
+    };
     let Some(claim) = control.app.update_checks.claim(now_ms()) else {
         return;
     };
     let control = control.clone();
     tokio::spawn(async move {
+        let _admitted = admitted;
         let _claim = claim;
         match check_and_apply(&control).await {
             Ok(pass) => {

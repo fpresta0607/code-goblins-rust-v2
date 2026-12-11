@@ -111,16 +111,19 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::updates_api::routes())
 }
 
-async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {
+async fn guard(State(control): State<Control>, request: Request, next: Next) -> Response {
     let mut response = if let Some(response) = authorize(&control, &request) {
         response
-    } else if let Some(_admitted) = admission(&control, &request) {
-        request
-            .extensions_mut()
-            .insert(goblins_core::decided_by::Client::Desktop);
-        next.run(request).await
     } else {
-        crate::engine_api::stopping()
+        match crate::engine_api::admitted(&control.app.engine_stop, request, true).await {
+            Ok((mut request, _admitted)) => {
+                request
+                    .extensions_mut()
+                    .insert(goblins_core::decided_by::Client::Desktop);
+                next.run(request).await
+            }
+            Err(response) => response,
+        }
     };
     response
         .headers_mut()
@@ -152,18 +155,6 @@ async fn guard(State(control): State<Control>, mut request: Request, next: Next)
     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,
         format!("{frames}default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'").parse().unwrap());
     response
-}
-
-fn admission(
-    control: &Control,
-    request: &Request,
-) -> Option<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
-    if !crate::engine_api::is_mutation(request)
-        || request.uri().path() == crate::engine_api::STOP_PATH
-    {
-        return Some(None);
-    }
-    control.app.engine_stop.admit().map(Some)
 }
 
 fn authorize(control: &Control, request: &Request) -> Option<Response> {

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 const PREFIX: &str = "ui:";
-pub const MAX_ENTRIES: usize = 64;
+pub const MAX_ENTRIES: usize = 256;
 pub const MAX_KEY_BYTES: usize = 64;
 pub const MAX_VALUE_BYTES: usize = 512 * 1024;
 
@@ -77,6 +77,16 @@ impl UiState {
 
     pub async fn put(&self, key: &str, value: &str) -> Result<()> {
         checked_key(key)?;
+        if value.is_empty() {
+            let key = format!("{PREFIX}{key}");
+            self.store
+                .call(move |db, _| {
+                    db.execute("DELETE FROM owner_settings_v1 WHERE key=?1", params![key])?;
+                    Ok(())
+                })
+                .await?;
+            return Ok(());
+        }
         if value.len() > MAX_VALUE_BYTES {
             return Err(UiStateError::Invalid(format!(
                 "a Home entry holds at most {MAX_VALUE_BYTES} bytes"
@@ -137,6 +147,21 @@ mod tests {
                 ("goblins-drafts".to_string(), "[2]".to_string()),
                 ("goblins-tiles".to_string(), "{}".to_string()),
             ])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_value_forgets_the_entry_and_leaves_the_others() {
+        let (_directory, state) = kept();
+        state.put("draft.one", "[1]").await.unwrap();
+        state.put("draft.two", "[2]").await.unwrap();
+
+        state.put("draft.one", "").await.unwrap();
+        state.put("draft.never-kept", "").await.unwrap();
+
+        assert_eq!(
+            state.entries().await.unwrap(),
+            BTreeMap::from([("draft.two".to_string(), "[2]".to_string())])
         );
     }
 

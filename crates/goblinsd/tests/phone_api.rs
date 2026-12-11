@@ -1505,6 +1505,55 @@ async fn a_phone_decision_is_refused_once_the_engine_has_declared_itself_quiet()
 }
 
 #[tokio::test]
+async fn a_phone_request_that_never_sends_its_body_does_not_delay_a_quiet_stop() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    let router = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
+    let endless = |path: &str, headers: &[(&str, &str)]| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("Host", PHONE_HOST)
+            .header("Origin", PHONE_ORIGIN)
+            .header("Content-Type", "application/json");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request
+            .body(Body::from_stream(futures_util::stream::pending::<
+                Result<axum::body::Bytes, std::io::Error>,
+            >()))
+            .unwrap()
+    };
+    let unpaired = endless("/v2/device/pair", &[]);
+    let paired = endless(
+        "/v2/projects/project/questions/ship/answer",
+        &phone.credential(),
+    );
+    let (first, second) = (router.clone(), router);
+    let held = [
+        tokio::spawn(async move { first.oneshot(unpaired).await }),
+        tokio::spawn(async move { second.oneshot(paired).await }),
+    ];
+    tokio::task::yield_now().await;
+
+    let stopped = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        f.owner("POST", "/v2/engine/stop-when-quiet", None),
+    )
+    .await;
+
+    let (status, answer) = stopped.expect("the stop does not wait for bodies that never come");
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    for request in held {
+        request.abort();
+    }
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
 async fn a_repeated_answer_after_a_lost_reply_wakes_the_ceo_once() {
     let f = Fixture::new().await;
     f.set_up_phone().await;

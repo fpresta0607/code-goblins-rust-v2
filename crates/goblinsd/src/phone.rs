@@ -464,18 +464,6 @@ async fn not_found() -> Response {
 }
 
 async fn guard(State(gate): State<Gate>, request: Request, next: Next) -> Response {
-    let _admitted = if crate::engine_api::is_mutation(&request) {
-        match gate.control.app.engine_stop.admit() {
-            Some(admitted) => Some(admitted),
-            None => {
-                let mut response = crate::engine_api::stopping();
-                secure(response.headers_mut());
-                return response;
-            }
-        }
-    } else {
-        None
-    };
     let mut response = admit(&gate, request, next).await;
     secure(response.headers_mut());
     response
@@ -546,7 +534,10 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
         .extensions_mut()
         .insert(ArrivedOnPhone(gate.stop.clone()));
     let Some(device) = caller else {
-        return next.run(request).await;
+        return match crate::engine_api::admitted(&app.engine_stop, request, false).await {
+            Ok((request, _admitted)) => next.run(request).await,
+            Err(response) => response,
+        };
     };
     app.phone_sessions.seen(&device);
     let held = device.clone();
@@ -554,6 +545,11 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
         device_id: device.id.clone(),
     });
     request.extensions_mut().insert(PhoneCaller(device));
+    let (request, _admitted) =
+        match crate::engine_api::admitted(&app.engine_stop, request, true).await {
+            Ok(admitted) => admitted,
+            Err(response) => return response,
+        };
     let response = next.run(request).await;
     let is_stream = response
         .headers()

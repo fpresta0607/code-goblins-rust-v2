@@ -439,3 +439,107 @@ async fn the_engine_says_what_it_is_running_and_only_to_its_owner() {
     assert_eq!(unauthorized, StatusCode::FORBIDDEN);
     assert!(!engine.is_asked_to_stop().await, "looking never stops it");
 }
+
+fn never_finished(
+    method: &str,
+    path: &str,
+    authorization: Option<(&str, &str)>,
+    address: SocketAddr,
+) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("Host", address.to_string())
+        .header("Origin", format!("http://{address}"))
+        .header("Content-Type", "application/json");
+    if let Some((name, value)) = authorization {
+        request = request.header(name, value);
+    }
+    request
+        .body(Body::from_stream(futures_util::stream::pending::<
+            Result<axum::body::Bytes, std::io::Error>,
+        >()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_request_that_never_sends_its_body_does_not_delay_a_quiet_stop() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let app = engine.app.clone();
+    let request = never_finished(
+        "PUT",
+        "/v2/ui-state",
+        Some(("X-Goblins-Token", OWNER_TOKEN)),
+        engine.address,
+    );
+    let held = tokio::spawn(async move { app.oneshot(request).await });
+    tokio::task::yield_now().await;
+
+    let stopped =
+        tokio::time::timeout(Duration::from_secs(5), engine.call("POST", STOP, None)).await;
+
+    let (status, answer) = stopped.expect("the stop does not wait for a body that never comes");
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    held.abort();
+}
+
+#[tokio::test]
+async fn a_request_with_a_bad_credential_and_no_body_does_not_delay_a_quiet_stop() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let app = engine.app.clone();
+    let request = never_finished(
+        "POST",
+        "/v2/agent/tools/call",
+        Some(("Authorization", "Bearer not-a-capability")),
+        engine.address,
+    );
+    let held = tokio::spawn(async move { app.oneshot(request).await });
+    tokio::task::yield_now().await;
+
+    let stopped =
+        tokio::time::timeout(Duration::from_secs(5), engine.call("POST", STOP, None)).await;
+
+    let (status, answer) = stopped.expect("the stop does not wait for an unauthenticated request");
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    held.abort();
+}
+
+#[tokio::test]
+async fn a_request_with_the_wrong_owner_token_is_refused_without_taking_a_permit() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+
+    let (status, _) = engine
+        .send("PUT", "/v2/ui-state", keep_draft(), Some("stale-token"))
+        .await;
+    let admitted = engine.application.engine_stop.admit();
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(admitted.is_some());
+}
+
+#[tokio::test]
+async fn each_chats_draft_is_its_own_entry_and_an_empty_value_forgets_it() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    for (key, value) in [
+        ("draft.ceo", "{\"at\":1}"),
+        ("draft.pip", "{\"at\":2}"),
+        ("draft.ceo", ""),
+    ] {
+        let (status, body) = engine
+            .call(
+                "PUT",
+                "/v2/ui-state",
+                Some(json!({"key": key, "value": value})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    let (_, read) = engine.call("GET", "/v2/ui-state", None).await;
+
+    assert_eq!(read, json!({"entries": {"draft.pip": "{\"at\":2}"}}));
+}

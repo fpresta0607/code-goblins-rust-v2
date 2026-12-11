@@ -854,3 +854,22 @@ async fn the_engine_tick_starts_the_periodic_check_with_the_preference_off() {
     assert_eq!(programs[0].offered_version.as_deref(), Some("1.2.0"));
     assert!(fixture.operations().is_empty());
 }
+
+#[tokio::test]
+async fn a_quiet_stop_waits_for_the_periodic_check_the_tick_started() {
+    let fixture = Fixture::recorded(packaged()).await;
+    fixture.offer("@fixture/fixture-agent", "1.2.0");
+    fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
+    let agents = &fixture.control.app.agents;
+
+    tick(&fixture.control).await;
+    let (stopped, answer) = fixture.post("/v2/engine/stop-when-quiet", json!({})).await;
+    let programs = agents.programs().await.unwrap();
+
+    assert_eq!(stopped, StatusCode::OK, "{answer}");
+    assert_eq!(
+        programs.len(),
+        1,
+        "the stop returned while the check it did not wait for was still running: {programs:?}"
+    );
+}

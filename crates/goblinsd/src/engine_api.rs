@@ -1,6 +1,7 @@
 use crate::control::Control;
 use axum::{
     Json, Router,
+    body::Body,
     extract::{Request, State},
     http::{Method, StatusCode},
     response::{IntoResponse, Response},
@@ -21,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 pub const STOP_PATH: &str = "/v2/engine/stop-when-quiet";
 const DRAIN_LIMIT: Duration = Duration::from_secs(10);
+const BODY_DEADLINE: Duration = Duration::from_secs(15);
 
 pub fn routes() -> Router<Control> {
     Router::new()
@@ -61,6 +63,56 @@ impl EngineStop {
 
 pub fn is_mutation(request: &Request) -> bool {
     request.method() != Method::GET && request.method() != Method::HEAD
+}
+
+fn body_cap(path: &str) -> usize {
+    if path.ends_with("/speech") {
+        goblins_core::speech::MAX_WAV_BYTES + 4096
+    } else if path.contains("/attachments/") {
+        goblins_core::attachments::MAX_FILE_BYTES + 4096
+    } else {
+        crate::control::MAX_BODY_BYTES
+    }
+}
+
+pub async fn admitted(
+    stop: &EngineStop,
+    request: Request,
+    is_credentialed: bool,
+) -> Result<(Request, Option<OwnedRwLockReadGuard<()>>), Response> {
+    if !is_mutation(&request) || request.uri().path() == STOP_PATH {
+        return Ok((request, None));
+    }
+    if !is_credentialed {
+        return match stop.admit() {
+            Some(_) => Ok((request, None)),
+            None => Err(stopping()),
+        };
+    }
+    let (parts, body) = request.into_parts();
+    let cap = body_cap(parts.uri.path());
+    let bytes = match tokio::time::timeout(BODY_DEADLINE, axum::body::to_bytes(body, cap)).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) => {
+            return Err(refusal(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "the request body could not be read within its limit",
+            ));
+        }
+        Err(_) => {
+            return Err(refusal(
+                StatusCode::REQUEST_TIMEOUT,
+                "the request body did not arrive in time",
+            ));
+        }
+    };
+    let Some(admitted) = stop.admit() else {
+        return Err(stopping());
+    };
+    Ok((
+        Request::from_parts(parts, Body::from(bytes)),
+        Some(admitted),
+    ))
 }
 
 pub fn stopping() -> Response {
