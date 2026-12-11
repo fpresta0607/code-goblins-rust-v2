@@ -34,6 +34,28 @@ This describes the implemented standalone workspace, not every possible feature 
   What limits a stolen phone is its expiry, revocation and the tailnet.
   Its web side and live Tailscale and physical phone qualification remain open.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
+- Sign-in cards: an installed agent whose version is not signed in, or whose session was refused for want of sign-in, is listed on `GET /v2/cards` as one sign-in card for that agent and its one account, with the reason the agent gave, cleaned and clipped.
+  One press starts the method the agent advertises over ACP through `POST /v2/agents/{id}/sign-in`; a link the agent hands out is shown for the owner's own device to open while the sign-in runs, a terminal method opens its login terminal beside the conversation, and the card closes itself once a probe finds the agent signed in.
+  While an agent's `agent` method runs, the engine takes its ACP elicitation requests: a form of one text field is a card with a masked field labelled Sign-in answer, and a web address is a card that shows the address and its host and opens it only on the owner's press, https to a public host only, never `localhost`, a single-label name or a name ending in `.local`, `.localhost`, `.internal`, `.lan` or `.home.arpa`.
+  A field card carries one line the engine writes from the agent's registry name, such as `Gemini CLI receives what you type`, and shows the agent's own title for the field and its message only as the agent's quoted words.
+  What the owner types goes only to that agent's connection through `POST /v2/cards/{id}/answer` and is held in memory only while that sign-in runs, scrubbed from what the agent prints, reports or answers during it but not from its later sessions; declining or cancelling is answered as the protocol defines, and any other form or mode is refused to the agent.
+  At most four elicitation requests from one agent wait at once, and the rest are refused to it.
+  The capability is advertised only while signing in, so an agent asks nothing during a turn, and a terminal method still takes its code in its own login terminal.
+  A sign-in that stops being accepted marks the account signed out and raises the same card with the cause `expired` and the reason the agent gave.
+- Key cards: the CEO or a goblin asks through the bridge tool `goblins_ask_for_key` for a provider key from the provider catalog or a project secret by its variable name, with why; a goblin asks only for its own project.
+  A project secret is asked for only by a name that reads as a secret, such as one holding `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `DSN`, so a name such as `RUSTFLAGS`, `HTTPS_PROXY` or `PIP_INDEX_URL` raises no card.
+  A well-known credential name, listed in `crates/goblins-core/catalog/credential-names.json` for cloud, Git host, package registry, SSH and similar variables, is refused too, and so is a name the environment store would never save because it changes which program runs, what it loads, which certificates it trusts or which agent socket it uses, such as `SSL_CERT_FILE`, a name holding `CA_BUNDLE` or one ending in `_SOCK`.
+  A project secret is saved for the asking conversation's agent together with every agent that already receives that variable, stays for every agent when it was, and the card says which saved value it replaces; a conversation that runs no installed agent cannot ask for one.
+  The card on `GET /v2/cards` names what needs the key and why, and its masked field sends the value straight to `POST /v2/keys/{provider}` or `POST /v2/projects/{id}/environment/{name}` as a secret.
+  The card also says who receives the value, and the owner can decline it through `POST /v2/cards/{id}/decline` until the key is saved.
+  While Away is on, the engine neither answers nor declines a card.
+  At most three key requests from one conversation stay open, and at most sixteen from all of them.
+  The value never enters a card, a tool reply or the engine's log, but it does reach agents: once saved it is an environment variable of the conversations the card names, which can read it, print it into their chat or send it on.
+  The card closes once the engine finds the key saved for the asker, and the tool then answers saved.
+  No bridge tool reads or answers a card.
+- Every card's text is one plain line: the engine refuses a goblin's why that holds control, hidden or direction characters or more than three marks stacked on one letter, and clips the same out of an agent's words; the Home app shows a card that breaks these rules as one that cannot be read, which the owner can put away.
+  The list holds at most sixty-four cards, and cancelling a task closes the key cards still waiting from its conversations.
+  A paired phone lists cards but sees only the host of an address an agent asks to open, and cannot answer, save or decline them.
 - State backup, restore and a safe uninstall from the command line; see [state backup, restore and uninstall](#state-backup-restore-and-uninstall).
 
 ## Execution ownership

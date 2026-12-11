@@ -53,7 +53,7 @@ const proposal = (id: string, parts: Partial<PortfolioProposalSummary> = {}): Po
   state: "pending",
   ...parts,
 });
-const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], ...parts });
+const sources = (parts: Partial<DecisionSources> = {}): DecisionSources => ({ permissions: [], questions: [], approvals: [], proposals: [], submittedPlanIds: [], modelProposals: [], landings: [], signIns: [], keys: [], elicitations: [], unreadables: [], ...parts });
 const ids = (parts: Partial<DecisionSources>) => buildDecisionQueue(sources(parts), NOW).map((decision) => decision.id);
 
 test("nothing waiting is an empty queue", () => {
@@ -226,4 +226,14 @@ test("a chosen option answers by its index and Other answers with the typed text
 test("a permission request maps its one-time options by what they do", () => {
   assert.deepEqual(permissionChoices(permission("p")), { allowIndex: 0, rejectIndex: 1 });
   assert.deepEqual(permissionChoices(permission("p", { options: [{ index: 3, kind: "reject_once", label: "No" }] })), { allowIndex: null, rejectIndex: 3 });
+});
+
+test("an agent that needs a sign-in waits as one card by the age of its sign-out", () => {
+  const signIn = { kind: "sign_in" as const, id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", cause: "not_signed_in" as const, created_at_ms: NOW - 6000 };
+  assert.deepEqual(ids({ signIns: [signIn], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["sign-in:sign-in-codex-default", "question:atlas:q"]);
+});
+
+test("a key the work needs waits by its age beside the other cards", () => {
+  const key = { kind: "key" as const, id: "key-hero", project_id: "atlas", asked_by: { role: "ceo" as const, chat_id: "ceo" }, need: { kind: "provider_key" as const, provider: "openrouter", provider_name: "OpenRouter" }, receives: "Every agent signed in with OpenRouter receives it, in every project", why: "Make the hero image", created_at_ms: NOW - 1000 };
+  assert.deepEqual(ids({ keys: [key], questions: [question("q", { created_at_ms: NOW - 5000 })] }), ["question:atlas:q", "key:key-hero"]);
 });

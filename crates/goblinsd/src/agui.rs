@@ -2,17 +2,26 @@
 use crate::control::{ApiResult, Control};
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, State},
+    http::HeaderMap,
     response::sse::{Event, KeepAlive, Sse},
 };
 use goblins_core::harness::{ChatEvent, HarnessError, TurnRecord, TurnRequest, TurnState};
 use serde::Deserialize;
-use serde_json::{Value, json};
-use std::{collections::VecDeque, convert::Infallible, sync::atomic::Ordering, time::Duration};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    convert::Infallible,
+    sync::atomic::Ordering,
+    time::Duration,
+};
 
 const PAGE: usize = 500;
+const REPLAY_PAGE: usize = 1000;
 const MAX_TEXT: usize = 1024 * 1024;
 const MAX_MESSAGES: usize = 512;
+const MAX_TELEMETRY: usize = 64 * 1024;
+const JOURNAL_SOURCE: &str = "goblins.journal";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -74,17 +83,22 @@ impl RunInput {
     }
 }
 
+struct OpenText {
+    id: String,
+    source: Option<String>,
+    text: String,
+}
+
 struct Projection {
     thread: String,
     run: String,
-    prompt: String,
-    text: String,
     cursor: u64,
-    state: Option<TurnState>,
-    telemetry: serde_json::Map<String, Value>,
-    telemetry_dirty: bool,
-    streaming_text: bool,
-    snapshot_only: bool,
+    text: Option<OpenText>,
+    last_text: Option<(String, String)>,
+    calls: BTreeMap<String, bool>,
+    permissions: BTreeMap<String, (String, u64)>,
+    telemetry: Map<String, Value>,
+    state: TurnState,
 }
 
 impl Projection {
@@ -92,157 +106,295 @@ impl Projection {
         Self {
             thread,
             run: turn.id.clone(),
-            prompt: turn.text.clone(),
-            text: String::new(),
             cursor: 0,
-            state: None,
-            telemetry: Default::default(),
-            telemetry_dirty: false,
-            streaming_text: false,
-            snapshot_only: false,
+            text: None,
+            last_text: None,
+            calls: BTreeMap::new(),
+            permissions: BTreeMap::new(),
+            telemetry: Map::new(),
+            state: turn.state,
         }
     }
 
-    fn messages(&self) -> Value {
-        let mut messages = vec![json!({
-            "id": format!("{}:{}:user", self.thread, self.run),
-            "role": "user",
-            "content": self.prompt,
-        })];
-        if !self.text.is_empty() {
-            messages.push(json!({
-                "id": self.assistant_id(),
-                "role": "assistant",
-                "content": self.text,
-            }));
-        }
-        json!({"type":"MESSAGES_SNAPSHOT","messages":messages})
+    fn id(&self, part: &str) -> String {
+        format!("{}:{}:{part}", self.thread, self.run)
     }
 
-    fn apply(&mut self, rows: &[ChatEvent]) -> anyhow::Result<bool> {
-        let mut changed = false;
-        for event in rows {
-            anyhow::ensure!(
-                event.turn_id == self.run && event.seq == self.cursor + 1,
-                "chat journal has a missing or mismatched event"
-            );
-            if let Some(text) = &event.text {
-                match event.kind.as_str() {
-                    "text_delta" => {
-                        anyhow::ensure!(
-                            self.text.len().saturating_add(text.len()) <= MAX_TEXT,
-                            "assistant output exceeds observation budget"
-                        );
-                        self.text.push_str(text);
-                        changed = true;
+    fn apply(&mut self, row: &ChatEvent) -> anyhow::Result<Vec<Value>> {
+        anyhow::ensure!(
+            row.turn_id == self.run && row.seq == self.cursor + 1,
+            "chat journal has a missing or mismatched event"
+        );
+        let mut events = self.project(row)?;
+        self.cursor = row.seq;
+        let raw = serde_json::to_value(row)?;
+        match events.last_mut() {
+            Some(last) => last["rawEvent"] = raw,
+            None => events.push(json!({"type":"RAW","source":JOURNAL_SOURCE,"event":raw})),
+        }
+        Ok(events)
+    }
+
+    fn project(&mut self, row: &ChatEvent) -> anyhow::Result<Vec<Value>> {
+        let mut out = Vec::new();
+        let data = &row.data;
+        match (row.kind.as_str(), row.text.as_deref()) {
+            ("text_delta", Some(delta)) if !delta.is_empty() => {
+                let source = data["message_id"].as_str();
+                if self
+                    .text
+                    .as_ref()
+                    .is_some_and(|open| open.source.as_deref() != source)
+                {
+                    self.close_text(&mut out);
+                }
+                if self.text.is_none() {
+                    let id = self.id(&format!("text:{}", row.seq));
+                    out.push(
+                        json!({"type":"TEXT_MESSAGE_START","messageId":id,"role":"assistant"}),
+                    );
+                    self.text = Some(OpenText {
+                        id,
+                        source: source.map(str::to_owned),
+                        text: String::new(),
+                    });
+                }
+                let open = self.text.as_mut().unwrap();
+                anyhow::ensure!(
+                    open.text.len().saturating_add(delta.len()) <= MAX_TEXT,
+                    "assistant output exceeds observation budget"
+                );
+                open.text.push_str(delta);
+                out.push(json!({"type":"TEXT_MESSAGE_CONTENT","messageId":open.id,"delta":delta}));
+            }
+            ("message", Some(text)) if !text.is_empty() => {
+                anyhow::ensure!(text.len() <= MAX_TEXT, "message exceeds observation budget");
+                match self.text.take() {
+                    // A final message that is not a continuation cannot take
+                    // back streamed text; the row still carries it whole.
+                    Some(open) => {
+                        if let Some(rest) = text
+                            .strip_prefix(open.text.as_str())
+                            .filter(|rest| !rest.is_empty())
+                        {
+                            out.push(json!({"type":"TEXT_MESSAGE_CONTENT","messageId":open.id,"delta":rest}));
+                        }
+                        out.push(json!({"type":"TEXT_MESSAGE_END","messageId":open.id}));
+                        self.last_text = Some((open.id, text.to_owned()));
                     }
-                    "message" => {
-                        anyhow::ensure!(
-                            text.len() <= MAX_TEXT,
-                            "message exceeds observation budget"
-                        );
-                        self.text.clone_from(text);
-                        changed = true;
+                    None if self
+                        .last_text
+                        .as_ref()
+                        .is_some_and(|(_, last)| last.trim() == text.trim()) => {}
+                    None => {
+                        let id = self.id(&format!("text:{}", row.seq));
+                        out.extend([
+                            json!({"type":"TEXT_MESSAGE_START","messageId":id,"role":"assistant"}),
+                            json!({"type":"TEXT_MESSAGE_CONTENT","messageId":id,"delta":text}),
+                            json!({"type":"TEXT_MESSAGE_END","messageId":id}),
+                        ]);
+                        self.last_text = Some((id, text.to_owned()));
                     }
-                    _ => {}
                 }
             }
-            // The shared journal has already scoped and redacted these
-            // observations. Keep only the latest bounded snapshot per kind.
-            let key = match event.kind.as_str() {
-                "agent_plan" => Some("agentPlan"),
-                "context_usage" => Some("contextUsage"),
-                "acp_capabilities" => Some("acpCapabilities"),
-                "configuration" => Some("configuration"),
-                "acp_config_options" => Some("acpConfigOptions"),
-                _ => None,
-            };
-            if let Some(key) = key {
-                let value = json!({"seq": event.seq, "data": event.data});
-                if value.to_string().len() <= 64 * 1024 {
-                    self.telemetry.insert(key.to_owned(), value);
-                    self.telemetry_dirty = true;
+            ("tool_start" | "tool_update" | "tool_end", _) => self.tool(row, &mut out),
+            ("permission_requested", _) => {
+                if let Some(id) = data["id"].as_str() {
+                    let title = data["title"].as_str().unwrap_or_default().to_owned();
+                    out.push(self.permission(id, &title, "open"));
+                    self.permissions.insert(id.to_owned(), (title, row.seq));
                 }
             }
-            self.cursor = event.seq;
+            ("permission_response", _) => {
+                if let Some(id) = data["id"].as_str()
+                    && let Some((title, _)) = self.permissions.remove(id)
+                {
+                    let state = if data["disposition"] == "selection_prepared" {
+                        "answered"
+                    } else {
+                        "cancelled"
+                    };
+                    out.push(self.permission(id, &title, state));
+                }
+            }
+            ("subagent", _) => {
+                if let Some(session) = data["session_id"].as_str()
+                    && data.is_object()
+                {
+                    out.push(json!({
+                        "type":"ACTIVITY_SNAPSHOT",
+                        "messageId":self.id(&format!("subagent:{session}")),
+                        "activityType":"subagent",
+                        "subagentRunId":session,
+                        "content":data
+                    }));
+                }
+            }
+            (kind, _) => {
+                if let Some(key) = telemetry_key(kind) {
+                    let value = json!({"seq": row.seq, "data": data});
+                    if value.to_string().len() <= MAX_TELEMETRY {
+                        out.push(json!({"type":"STATE_DELTA","delta":[
+                            {"op":"add","path":format!("/telemetry/{key}"),"value":value}
+                        ]}));
+                        self.telemetry.insert(key.to_owned(), value);
+                    }
+                }
+            }
         }
-        Ok(changed)
+        Ok(out)
     }
 
-    fn assistant_id(&self) -> String {
-        format!("{}:{}:assistant", self.thread, self.run)
-    }
-
-    fn emit_changes(
-        &mut self,
-        old_length: usize,
-        old_text_unchanged: bool,
-        out: &mut VecDeque<Value>,
-    ) {
-        if !old_text_unchanged {
-            self.end_text(out);
-            self.snapshot_only = true;
-        }
-        if self.snapshot_only {
-            out.push_back(self.messages());
-            return;
-        }
-        let Some(delta) = self
-            .text
-            .get(old_length..)
-            .filter(|delta| !delta.is_empty())
-        else {
-            return;
+    fn tool(&mut self, row: &ChatEvent, out: &mut Vec<Value>) {
+        let data = &row.data;
+        let call = match data["id"].as_str() {
+            Some(id) => self.id(&format!("tool:{id}")),
+            None => self.id(&format!("tool:{}", row.seq)),
         };
-        let id = self.assistant_id();
-        if !self.streaming_text {
-            out.push_back(json!({"type":"TEXT_MESSAGE_START","messageId":id,"role":"assistant"}));
-            self.streaming_text = true;
+        if !self.calls.contains_key(&call) {
+            self.close_text(out);
+            let name = ["name", "tool", "kind"]
+                .iter()
+                .find_map(|key| data[*key].as_str().filter(|name| !name.is_empty()))
+                .unwrap_or("tool");
+            let arguments = data
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| {
+                    !matches!(key.as_str(), "id" | "status" | "content" | "is_error")
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Map<_, _>>();
+            let mut start = json!({"type":"TOOL_CALL_START","toolCallId":call,"toolCallName":name});
+            if let Some((parent, _)) = &self.last_text {
+                start["parentMessageId"] = parent.clone().into();
+            }
+            out.extend([
+                start,
+                json!({"type":"TOOL_CALL_ARGS","toolCallId":call,"delta":Value::Object(arguments).to_string()}),
+                json!({"type":"TOOL_CALL_END","toolCallId":call}),
+            ]);
+            self.calls.insert(call.clone(), false);
         }
-        out.push_back(json!({"type":"TEXT_MESSAGE_CONTENT","messageId":id,"delta":delta}));
-    }
-
-    fn end_text(&mut self, out: &mut VecDeque<Value>) {
-        if self.streaming_text {
-            out.push_back(json!({"type":"TEXT_MESSAGE_END","messageId":self.assistant_id()}));
-            self.streaming_text = false;
+        if row.kind == "tool_end" && self.calls.get(&call) == Some(&false) {
+            self.close_text(out);
+            out.push(json!({
+                "type":"TOOL_CALL_RESULT",
+                "messageId":self.id(&format!("result:{}", row.seq)),
+                "toolCallId":call,
+                "content":tool_result(data),
+                "role":"tool"
+            }));
+            self.calls.insert(call, true);
         }
     }
 
-    fn state_snapshot(&mut self, state: TurnState) -> Option<Value> {
-        if self.state == Some(state) && !self.telemetry_dirty {
-            return None;
+    fn permission(&self, id: &str, title: &str, state: &str) -> Value {
+        json!({
+            "type":"ACTIVITY_SNAPSHOT",
+            "messageId":self.id(&format!("permission:{id}")),
+            "activityType":"permission",
+            "content":{"id":id,"title":title,"state":state}
+        })
+    }
+
+    fn close_text(&mut self, out: &mut Vec<Value>) {
+        if let Some(open) = self.text.take() {
+            out.push(json!({"type":"TEXT_MESSAGE_END","messageId":open.id}));
+            self.last_text = Some((open.id, open.text));
         }
-        self.state = Some(state);
-        self.telemetry_dirty = false;
-        Some(json!({
-            "type":"STATE_SNAPSHOT",
-            "snapshot":{"turnState":state, "telemetry":self.telemetry}
-        }))
     }
 
-    fn started(&self) -> Value {
-        json!({"type":"RUN_STARTED","threadId":self.thread,"runId":self.run})
+    fn started(&self) -> Vec<Value> {
+        let mut events = vec![
+            json!({"type":"RUN_STARTED","threadId":self.thread,"runId":self.run}),
+            json!({"type":"STATE_SNAPSHOT","snapshot":{"turnState":self.state,"telemetry":self.telemetry}}),
+        ];
+        // A message still open at the resume point is announced again under
+        // its own ID, so the deltas that follow append to it.
+        if let Some(open) = &self.text {
+            events
+                .push(json!({"type":"TEXT_MESSAGE_START","messageId":open.id,"role":"assistant"}));
+        }
+        events
     }
 
-    fn finished(&self) -> Value {
-        json!({"type":"RUN_FINISHED","threadId":self.thread,"runId":self.run})
+    fn state_change(&mut self, state: TurnState) -> Option<Value> {
+        (self.state != state).then(|| {
+            self.state = state;
+            json!({"type":"STATE_DELTA","delta":[{"op":"replace","path":"/turnState","value":state}]})
+        })
+    }
+
+    fn interrupts(&self, after: u64) -> Vec<Value> {
+        self.permissions
+            .iter()
+            .filter(|(_, (_, seq))| *seq > after)
+            .map(|(id, (title, _))| json!({"id":id,"reason":"tool_approval","message":title}))
+            .collect()
+    }
+
+    fn finished(&self, outcome: Value) -> Value {
+        json!({"type":"RUN_FINISHED","threadId":self.thread,"runId":self.run,"outcome":outcome})
     }
 }
 
-fn failure(message: &str) -> Value {
-    json!({"type":"RUN_ERROR","message":message})
+fn telemetry_key(kind: &str) -> Option<&'static str> {
+    match kind {
+        "agent_plan" => Some("agentPlan"),
+        "context_usage" => Some("contextUsage"),
+        "acp_capabilities" => Some("acpCapabilities"),
+        "configuration" => Some("configuration"),
+        "acp_config_options" => Some("acpConfigOptions"),
+        _ => None,
+    }
+}
+
+fn tool_result(data: &Value) -> String {
+    let text = data["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !text.is_empty() {
+        text
+    } else if data["is_error"] == true {
+        "failed".into()
+    } else {
+        data["status"].as_str().unwrap_or("completed").into()
+    }
+}
+
+fn observation_unavailable() -> Value {
+    json!({"type":"RUN_ERROR","message":"Reconnect after reconciling controller state.","code":"observation_unavailable"})
+}
+
+struct Frame {
+    id: Option<u64>,
+    event: Value,
 }
 
 struct StreamState {
     controller: Control,
     projection: Projection,
-    pending: VecDeque<Value>,
-    journal_after: Option<u64>,
+    resumed_after: u64,
+    pending: VecDeque<Frame>,
     done: bool,
 }
 
 impl StreamState {
+    fn push(&mut self, events: Vec<Value>, row: Option<u64>) {
+        let last = events.len().saturating_sub(1);
+        self.pending
+            .extend(events.into_iter().enumerate().map(|(index, event)| Frame {
+                id: row.filter(|_| index == last),
+                event,
+            }));
+    }
+
     async fn read(&mut self) -> anyhow::Result<()> {
         let p = &mut self.projection;
         let turn = self
@@ -261,91 +413,52 @@ impl StreamState {
             .chats
             .events(&p.thread, &p.run, p.cursor, PAGE)
             .await?;
-        let old_text = p.text.clone();
-        if p.apply(&rows)? {
-            p.emit_changes(
-                old_text.len(),
-                p.text.starts_with(&old_text),
-                &mut self.pending,
-            );
+        for row in &rows {
+            let events = self.projection.apply(row)?;
+            self.push(events, Some(row.seq));
         }
-        if let Some(after) = self.journal_after {
-            append_journal_pages(&p.thread, &p.run, after, &rows, &mut self.pending)?;
-        }
-        if let Some(snapshot) = p.state_snapshot(turn.state) {
-            self.pending.push_back(snapshot);
-        }
+        let p = &mut self.projection;
+        let mut events = Vec::from_iter(p.state_change(turn.state));
         // A terminal receipt is authoritative only once all journal pages
         // have been read. An uncertain turn is not a successful run.
-        if turn.state.is_terminal() && rows.len() < PAGE {
-            p.end_text(&mut self.pending);
-            self.pending.push_back(match turn.state {
-                TurnState::Completed => p.finished(),
-                TurnState::Cancelled => failure("Run cancelled."),
-                _ => failure("Run failed; inspect its recorded result."),
-            });
-            self.done = true;
+        if rows.len() < PAGE {
+            let interrupts = p.interrupts(self.resumed_after);
+            let finish = match turn.state {
+                TurnState::Completed => Some(p.finished(json!({"type":"success"}))),
+                TurnState::Cancelled => Some(p.finished(json!({"type":"cancelled"}))),
+                TurnState::Failed => Some(
+                    json!({"type":"RUN_ERROR","message":"Run failed; inspect its recorded result.","code":"failed"}),
+                ),
+                TurnState::Uncertain => Some(observation_unavailable()),
+                _ if !interrupts.is_empty() => {
+                    Some(p.finished(json!({"type":"interrupt","interrupts":interrupts})))
+                }
+                _ => None,
+            };
+            if let Some(finish) = finish {
+                p.close_text(&mut events);
+                events.push(finish);
+                self.done = true;
+            }
         }
-        if turn.state == TurnState::Uncertain && rows.len() < PAGE {
-            p.end_text(&mut self.pending);
-            self.pending.push_back(observation_unavailable());
-            self.done = true;
-        }
+        self.push(events, None);
         Ok(())
     }
-}
-
-fn observation_unavailable() -> Value {
-    json!({"type":"CUSTOM","name":"goblins.observation_unavailable","value":{"message":"Reconnect after reconciling controller state."}})
-}
-
-// Opt-in extension for the native Modern Chat renderer. Standard AG-UI
-// clients continue receiving the same text/state/lifecycle events. The
-// extension transports only the already-scoped and redacted journal rows;
-// no tool execution, new run, or permission operation is implied.
-#[derive(Deserialize)]
-pub(crate) struct ObserveQuery {
-    journal_after: Option<u64>,
-}
-
-fn append_journal_pages(
-    thread: &str,
-    run: &str,
-    after: u64,
-    rows: &[ChatEvent],
-    pending: &mut VecDeque<Value>,
-) -> anyhow::Result<()> {
-    let mut page = Vec::new();
-    let mut bytes = 0usize;
-    for row in rows.iter().filter(|row| row.seq > after) {
-        let size = serde_json::to_vec(row)?.len();
-        if !page.is_empty() && (page.len() >= 32 || bytes.saturating_add(size) > 512 * 1024) {
-            pending.push_back(journal_page(thread, run, &page));
-            page.clear();
-            bytes = 0;
-        }
-        page.push(row);
-        bytes = bytes.saturating_add(size);
-    }
-    if !page.is_empty() {
-        pending.push_back(journal_page(thread, run, &page));
-    }
-    Ok(())
-}
-
-fn journal_page(thread: &str, run: &str, rows: &[&ChatEvent]) -> Value {
-    json!({
-        "type": "CUSTOM",
-        "name": "goblins.journal_page",
-        "value": {"threadId": thread, "runId": run, "rows": rows}
-    })
 }
 
 pub(crate) async fn observe(
     State(controller): State<Control>,
     Path((thread, run)): Path<(String, String)>,
-    Query(query): Query<ObserveQuery>,
+    headers: HeaderMap,
 ) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
+    let after = match headers.get("last-event-id") {
+        Some(value) => value
+            .to_str()
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| HarnessError::Invalid("invalid Last-Event-ID".into()))?,
+        None => 0,
+    };
     let turn = controller
         .app
         .chats
@@ -355,7 +468,7 @@ pub(crate) async fn observe(
         .into_iter()
         .find(|turn| turn.id == run)
         .ok_or_else(|| anyhow::anyhow!("turn not found"))?;
-    Ok(stream(controller, thread, turn, query.journal_after))
+    Ok(stream(controller, thread, turn, after).await?)
 }
 
 pub(crate) async fn run(
@@ -364,46 +477,67 @@ pub(crate) async fn run(
 ) -> ApiResult<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
     let (thread, request) = input.into_turn()?;
     let turn = controller.app.chats.turn(&thread, request).await?;
-    Ok(stream(controller, thread, turn, None))
+    Ok(stream(controller, thread, turn, 0).await?)
 }
 
-fn stream(
+/// Replays the journal up to `after` without sending it, so a reconnect
+/// continues with the next row under the identities it was first given.
+async fn stream(
     controller: Control,
     thread: String,
     turn: TurnRecord,
-    journal_after: Option<u64>,
-) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
-    let projection = Projection::new(thread, &turn);
-    let mut pending = VecDeque::from([projection.started()]);
-    if let Some(after) = journal_after {
-        pending.push_back(json!({
-            "type":"CUSTOM",
-            "name":"goblins.journal_ready",
-            "value":{"version":1,"threadId":projection.thread,"runId":projection.run,"after":after}
-        }));
+    after: u64,
+) -> anyhow::Result<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>> {
+    let mut projection = Projection::new(thread, &turn);
+    while projection.cursor < after {
+        let limit = usize::try_from(after - projection.cursor)
+            .map_or(REPLAY_PAGE, |left| left.min(REPLAY_PAGE));
+        let rows = controller
+            .app
+            .chats
+            .events(
+                &projection.thread,
+                &projection.run,
+                projection.cursor,
+                limit,
+            )
+            .await?;
+        if rows.is_empty() {
+            return Err(HarnessError::Invalid(
+                "Last-Event-ID names an event this run has not sent".into(),
+            )
+            .into());
+        }
+        for row in &rows {
+            projection.apply(row)?;
+        }
     }
-    pending.push_back(projection.messages());
-    let state = StreamState {
+    let mut state = StreamState {
         controller,
-        projection,
-        pending,
-        journal_after,
+        resumed_after: after,
+        pending: VecDeque::new(),
         done: false,
+        projection,
     };
+    let started = state.projection.started();
+    state.push(started, None);
     let stream = futures_util::stream::unfold(state, |mut state| async move {
         loop {
             if state.controller.stopping.load(Ordering::Relaxed) {
                 return None;
             }
-            if let Some(event) = state.pending.pop_front() {
-                return Some((Ok(Event::default().data(event.to_string())), state));
+            if let Some(frame) = state.pending.pop_front() {
+                let mut event = Event::default().data(frame.event.to_string());
+                if let Some(id) = frame.id {
+                    event = event.id(id.to_string());
+                }
+                return Some((Ok(event), state));
             }
             if state.done {
                 return None;
             }
             if state.read().await.is_err() {
-                state.projection.end_text(&mut state.pending);
-                state.pending.push_back(observation_unavailable());
+                state.push(vec![observation_unavailable()], None);
                 state.done = true;
             }
             if state.pending.is_empty() {
@@ -411,7 +545,7 @@ fn stream(
             }
         }
     });
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
 }
 
 #[cfg(test)]
@@ -422,139 +556,262 @@ mod tests {
         Projection {
             thread: "chat".into(),
             run: "turn".into(),
-            prompt: "Build".into(),
-            text: String::new(),
             cursor: 0,
-            state: None,
-            telemetry: Default::default(),
-            telemetry_dirty: false,
-            streaming_text: false,
-            snapshot_only: false,
+            text: None,
+            last_text: None,
+            calls: BTreeMap::new(),
+            permissions: BTreeMap::new(),
+            telemetry: Map::new(),
+            state: TurnState::Running,
         }
     }
 
-    fn row(seq: u64, kind: &str, text: &str) -> ChatEvent {
+    fn row(seq: u64, kind: &str, text: Option<&str>, data: Value) -> ChatEvent {
         ChatEvent {
             seq,
             turn_id: "turn".into(),
             kind: kind.into(),
-            text: Some(text.into()),
-            data: json!({}),
+            text: text.map(str::to_owned),
+            data,
             created_at_ms: 0,
         }
     }
 
-    #[test]
-    fn final_provider_message_replaces_deltas_and_replays() {
-        let rows = [
-            row(1, "text_delta", "Draft"),
-            row(2, "tool_end", "Not assistant prose"),
-            row(3, "message", "Final"),
-            row(4, "text_delta", " answer"),
-        ];
-        let mut p = fixture();
-        assert!(p.apply(&rows).unwrap());
-        let expected = p.messages();
-        assert_eq!(expected["messages"][1]["content"], "Final answer");
-        let mut replay = fixture();
-        replay.apply(&rows[..2]).unwrap();
-        replay.apply(&rows[2..]).unwrap();
-        assert_eq!(replay.messages(), expected);
-        assert!(replay.apply(&rows[3..]).is_err());
+    fn journal() -> Vec<ChatEvent> {
+        vec![
+            row(1, "text_delta", Some("Looking "), json!({})),
+            row(
+                2,
+                "agent_plan",
+                None,
+                json!({"entries":[{"content":"inspect"}]}),
+            ),
+            row(3, "text_delta", Some("now."), json!({})),
+            row(
+                4,
+                "tool_start",
+                None,
+                json!({"id":"t1","name":"Edit notes","kind":"edit","status":"in_progress"}),
+            ),
+            row(
+                5,
+                "tool_update",
+                None,
+                json!({"id":"t1","status":"in_progress"}),
+            ),
+            row(
+                6,
+                "tool_end",
+                None,
+                json!({"id":"t1","status":"completed","content":[{"type":"text","text":"saved"}]}),
+            ),
+            row(
+                7,
+                "subagent",
+                None,
+                json!({"session_id":"child","title":"Helper","state":"running"}),
+            ),
+            row(
+                8,
+                "permission_requested",
+                None,
+                json!({"id":"p1","title":"Run tests"}),
+            ),
+            row(
+                9,
+                "permission_response",
+                None,
+                json!({"id":"p1","option_index":0,"disposition":"selection_prepared"}),
+            ),
+            row(10, "text_delta", Some("Done"), json!({})),
+            row(11, "message", Some("Done."), json!({})),
+            row(12, "message", Some("Done."), json!({})),
+            row(13, "usage", None, json!({"input_tokens":4})),
+        ]
+    }
+
+    fn project(p: &mut Projection, rows: &[ChatEvent]) -> Vec<Value> {
+        rows.iter().flat_map(|row| p.apply(row).unwrap()).collect()
+    }
+
+    fn carried(event: &Value) -> Option<u64> {
+        if event["type"] == "RAW" {
+            assert_eq!(event["source"], JOURNAL_SOURCE);
+            return event["event"]["seq"].as_u64();
+        }
+        event["rawEvent"]["seq"].as_u64()
     }
 
     #[test]
-    fn standard_text_events_and_authoritative_replacements_keep_one_message_id() {
+    fn every_row_is_carried_once_in_order_by_the_last_event_of_its_group() {
+        let rows = journal();
         let mut p = fixture();
-        let mut events = VecDeque::new();
-        p.apply(&[row(1, "text_delta", "Draft")]).unwrap();
-        p.emit_changes(0, true, &mut events);
-        assert_eq!(events[0]["type"], "TEXT_MESSAGE_START");
-        assert_eq!(events[0]["messageId"], "chat:turn:assistant");
-        assert_eq!(events[1]["delta"], "Draft");
-        events.clear();
-
-        p.apply(&[row(2, "message", "Final")]).unwrap();
-        p.emit_changes("Draft".len(), false, &mut events);
-        assert_eq!(events[0]["type"], "TEXT_MESSAGE_END");
-        assert_eq!(events[1]["type"], "MESSAGES_SNAPSHOT");
-        assert_eq!(events[1]["messages"][1]["id"], "chat:turn:assistant");
-        assert_eq!(events[1]["messages"][1]["content"], "Final");
+        for row in &rows {
+            let events = p.apply(row).unwrap();
+            let (last, rest) = events.split_last().unwrap();
+            assert_eq!(carried(last), Some(row.seq));
+            assert!(rest.iter().all(|event| carried(event).is_none()));
+        }
+        assert!(p.apply(&rows[0]).is_err());
     }
 
     #[test]
-    fn telemetry_snapshots_replace_and_replay_without_changing_turn_state() {
-        let mut first = row(1, "agent_plan", "");
-        first.data = json!({"entries":[{"content":"inspect","status":"pending"}]});
-        let mut second = row(2, "agent_plan", "");
-        second.data = json!({"entries":[{"content":"inspect","status":"completed"}]});
-        let mut usage = row(3, "context_usage", "");
-        usage.data = json!({"used":12,"size":100});
-        let mut p = fixture();
-        let rows = [first, second, usage];
-        p.apply(&rows[..1]).unwrap();
-        let initial = p.state_snapshot(TurnState::Running).unwrap();
-        assert_eq!(initial["snapshot"]["telemetry"]["agentPlan"]["seq"], 1);
-        p.apply(&rows[1..]).unwrap();
-        let latest = p.state_snapshot(TurnState::Running).unwrap();
-        assert_eq!(latest["snapshot"]["telemetry"]["agentPlan"]["seq"], 2);
-        assert_eq!(latest["snapshot"]["telemetry"]["contextUsage"]["seq"], 3);
-        assert!(p.state_snapshot(TurnState::Running).is_none());
-
-        let mut replay = fixture();
-        replay.apply(&rows).unwrap();
-        assert_eq!(replay.state_snapshot(TurnState::Running).unwrap(), latest);
-    }
-
-    #[test]
-    fn provider_config_replaces_previous_snapshot() {
-        let mut first = row(1, "acp_config_options", "");
-        first.data =
-            json!({"version":1,"source":"setup","options":[{"category":"model","selected":"one"}]});
-        let mut next = row(2, "acp_config_options", "");
-        next.data = json!({"version":1,"source":"update","options":[{"category":"model","selected":"two"}]});
-        let mut p = fixture();
-        p.apply(&[first, next]).unwrap();
-        let snapshot = p.state_snapshot(TurnState::Running).unwrap();
+    fn standard_events_give_each_message_and_tool_call_its_own_identity() {
+        let events = project(&mut fixture(), &journal());
+        let shape = events
+            .iter()
+            .map(|event| {
+                let id = ["messageId", "toolCallId"]
+                    .iter()
+                    .find_map(|key| event[*key].as_str())
+                    .unwrap_or_default();
+                format!("{} {id}", event["type"].as_str().unwrap())
+            })
+            .collect::<Vec<_>>();
         assert_eq!(
-            snapshot["snapshot"]["telemetry"]["acpConfigOptions"]["seq"],
+            shape,
+            [
+                "TEXT_MESSAGE_START chat:turn:text:1",
+                "TEXT_MESSAGE_CONTENT chat:turn:text:1",
+                "STATE_DELTA ",
+                "TEXT_MESSAGE_CONTENT chat:turn:text:1",
+                "TEXT_MESSAGE_END chat:turn:text:1",
+                "TOOL_CALL_START chat:turn:tool:t1",
+                "TOOL_CALL_ARGS chat:turn:tool:t1",
+                "TOOL_CALL_END chat:turn:tool:t1",
+                "RAW ",
+                "TOOL_CALL_RESULT chat:turn:result:6",
+                "ACTIVITY_SNAPSHOT chat:turn:subagent:child",
+                "ACTIVITY_SNAPSHOT chat:turn:permission:p1",
+                "ACTIVITY_SNAPSHOT chat:turn:permission:p1",
+                "TEXT_MESSAGE_START chat:turn:text:10",
+                "TEXT_MESSAGE_CONTENT chat:turn:text:10",
+                "TEXT_MESSAGE_CONTENT chat:turn:text:10",
+                "TEXT_MESSAGE_END chat:turn:text:10",
+                "RAW ",
+                "RAW ",
+            ]
+        );
+        assert_eq!(events[5]["toolCallName"], "Edit notes");
+        assert_eq!(events[5]["parentMessageId"], "chat:turn:text:1");
+        assert_eq!(
+            serde_json::from_str::<Value>(events[6]["delta"].as_str().unwrap()).unwrap(),
+            json!({"kind":"edit","name":"Edit notes"})
+        );
+        assert_eq!(events[9]["content"], "saved");
+        assert_eq!(events[9]["toolCallId"], "chat:turn:tool:t1");
+        assert_eq!(events[10]["subagentRunId"], "child");
+        assert_eq!(events[10]["content"]["title"], "Helper");
+        assert_eq!(events[11]["content"]["state"], "open");
+        assert_eq!(events[12]["content"]["state"], "answered");
+        assert_eq!(events[15]["delta"], ".");
+        assert_eq!(
+            events[2]["delta"][0]["path"], "/telemetry/agentPlan",
+            "telemetry rides the shared state"
+        );
+    }
+
+    #[test]
+    fn a_projection_resumed_at_any_row_continues_with_the_same_events() {
+        let rows = journal();
+        let whole = project(&mut fixture(), &rows);
+        for after in 0..rows.len() {
+            let mut resumed = fixture();
+            project(&mut resumed, &rows[..after]);
+            let opening = resumed.started();
+            let reopened = &opening[2..];
+            let rest = project(&mut resumed, &rows[after..]);
+            let first = whole
+                .iter()
+                .position(|event| carried(event) == Some(after as u64))
+                .map_or(0, |index| index + 1);
+            assert_eq!(rest, whole[first..], "resumed after row {after}");
+            let open = after > 0 && [1, 2, 3, 10].contains(&(after as u64));
+            assert_eq!(reopened.len(), usize::from(open), "row {after}");
+            if open {
+                assert_eq!(reopened[0]["type"], "TEXT_MESSAGE_START");
+                let id = if after < 10 {
+                    "chat:turn:text:1"
+                } else {
+                    "chat:turn:text:10"
+                };
+                assert_eq!(reopened[0]["messageId"], id);
+            }
+        }
+    }
+
+    #[test]
+    fn tool_rows_without_a_start_or_after_a_result_stay_well_formed() {
+        let mut p = fixture();
+        let events = project(
+            &mut p,
+            &[
+                row(1, "tool_end", None, json!({"id":"late","is_error":true})),
+                row(2, "tool_end", None, json!({"id":"late"})),
+                row(3, "tool_start", None, json!({"name":"unnamed"})),
+            ],
+        );
+        let kinds = events
+            .iter()
+            .map(|event| event["type"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            [
+                "TOOL_CALL_START",
+                "TOOL_CALL_ARGS",
+                "TOOL_CALL_END",
+                "TOOL_CALL_RESULT",
+                "RAW",
+                "TOOL_CALL_START",
+                "TOOL_CALL_ARGS",
+                "TOOL_CALL_END",
+            ]
+        );
+        assert_eq!(events[3]["content"], "failed");
+        assert_eq!(events[5]["toolCallId"], "chat:turn:tool:3");
+    }
+
+    #[test]
+    fn an_open_permission_interrupts_only_the_stream_that_delivered_it() {
+        let mut p = fixture();
+        project(&mut p, &journal()[..8]);
+        assert_eq!(
+            p.interrupts(0),
+            [json!({"id":"p1","reason":"tool_approval","message":"Run tests"})]
+        );
+        assert!(
+            p.interrupts(8).is_empty(),
+            "a reconnect after the request waits instead"
+        );
+        project(&mut p, &journal()[8..9]);
+        assert!(p.interrupts(0).is_empty());
+    }
+
+    #[test]
+    fn state_starts_as_a_snapshot_and_changes_as_deltas() {
+        let mut p = fixture();
+        let mut large = row(
+            1,
+            "context_usage",
+            None,
+            json!({"blob":"x".repeat(MAX_TELEMETRY)}),
+        );
+        assert_eq!(p.apply(&large).unwrap()[0]["type"], "RAW");
+        large.seq = 2;
+        large.data = json!({"used":12,"size":100});
+        p.apply(&large).unwrap();
+        let opening = p.started();
+        assert_eq!(opening[1]["snapshot"]["turnState"], "running");
+        assert_eq!(
+            opening[1]["snapshot"]["telemetry"]["contextUsage"]["seq"],
             2
         );
+        assert!(p.state_change(TurnState::Running).is_none());
         assert_eq!(
-            snapshot["snapshot"]["telemetry"]["acpConfigOptions"]["data"]["options"][0]["selected"],
-            "two"
-        );
-    }
-
-    #[test]
-    fn journal_extension_filters_resume_cursor_and_bounds_pages() {
-        let rows = (1..=70)
-            .map(|seq| row(seq, "text_delta", "x"))
-            .collect::<Vec<_>>();
-        let mut pending = VecDeque::new();
-        append_journal_pages("chat", "turn", 5, &rows, &mut pending).unwrap();
-        assert_eq!(pending.len(), 3);
-        assert_eq!(pending[0]["name"], "goblins.journal_page");
-        assert_eq!(pending[0]["value"]["threadId"], "chat");
-        assert_eq!(pending[0]["value"]["runId"], "turn");
-        assert_eq!(pending[0]["value"]["rows"][0]["seq"], 6);
-        assert_eq!(pending[0]["value"]["rows"].as_array().unwrap().len(), 32);
-        assert_eq!(pending[2]["value"]["rows"][0]["seq"], 70);
-        let mut pending = VecDeque::new();
-        append_journal_pages("chat", "turn", 70, &rows, &mut pending).unwrap();
-        assert!(pending.is_empty());
-    }
-
-    #[test]
-    fn uncertain_is_visible_but_not_completion() {
-        let mut p = fixture();
-        assert_eq!(p.started()["type"], "RUN_STARTED");
-        assert_eq!(
-            p.state_snapshot(TurnState::Uncertain).unwrap()["snapshot"]["turnState"],
+            p.state_change(TurnState::Uncertain).unwrap()["delta"][0]["value"],
             "uncertain"
         );
-        assert!(p.state_snapshot(TurnState::Uncertain).is_none());
         assert!(!TurnState::Uncertain.is_terminal());
-        assert_eq!(p.finished()["type"], "RUN_FINISHED");
     }
 }

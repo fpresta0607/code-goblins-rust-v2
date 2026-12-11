@@ -40,6 +40,8 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
+const NO_PICTURES: &str =
+    "it does not take pictures, so nothing was sent; remove the picture and send again";
 const MAX_FINAL_TEXT: usize = MAX_EVENT_LINE / 8;
 const MAX_EVENT_TEXT: usize = MAX_EVENT_LINE / 8;
 const MAX_LABEL: usize = 1024;
@@ -163,6 +165,10 @@ pub(super) async fn run(
                 &format!("the agent could not be started: {kind}"),
             ),
             true,
+        )),
+        (Err(_), None, Some(Trouble::NoPictures)) => Some((
+            AgentFailure::new(FailureCategory::Unsupported, NO_PICTURES),
+            false,
         )),
         (Err(_), None, Some(Trouble::TimedOut)) => Some((
             AgentFailure::new(
@@ -293,6 +299,7 @@ enum Trouble {
     /// The error a request to the agent ended with.
     Agent(Error),
     TimedOut,
+    NoPictures,
 }
 
 fn heard(trouble: &Mutex<Option<Trouble>>, error: Error) -> Error {
@@ -361,6 +368,9 @@ async fn exchange(
     let prompt = descriptor.text.clone();
     let with_pictures = attachment_blocks(descriptor, true);
     let as_links = attachment_blocks(descriptor, false);
+    let carries_picture = descriptor.attachments.iter().any(|file| {
+        file.is_current && matches!(file.media_type.as_deref(), Some("image/png" | "image/jpeg"))
+    });
     let model = descriptor.model.clone();
     let effort = descriptor.options.effort.map(|effort| effort.as_str());
     let prompt_timeout = Duration::from_secs(descriptor.options.timeout_seconds.unwrap_or(3600));
@@ -433,6 +443,12 @@ async fn exchange(
                             capability_snapshot(&advertised, allow_owner),
                         )
                         .map_err(|_| Error::internal_error())?;
+                }
+                if !takes_pictures && carries_picture {
+                    if let Ok(mut trouble) = trouble.lock() {
+                        *trouble = Some(Trouble::NoPictures);
+                    }
+                    return Err(Error::invalid_params());
                 }
                 let (bound, binding) = tokio::sync::oneshot::channel();
                 let bound_output = output.clone();

@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
-import { pasteAction, takenFiles, type AttachmentNotice, type DraftAttachment } from "../chat-attachments";
+import { pasteAction, takenFiles, type AttachmentNotice, type DraftAttachment, type FolderEntry } from "../chat-attachments";
 import type { DraftSource } from "../chat-drafts";
 import type { DictationPhase } from "../dictation";
 import { COMMAND_MARK } from "../shell-command";
@@ -25,7 +25,7 @@ export type ComposerAttachments = {
   rows: readonly DraftAttachment[];
   notice: AttachmentNotice | null;
   canAdd: boolean;
-  onAdd: (files: readonly File[], hasFolder?: boolean) => void;
+  onAdd: (files: readonly File[], folders?: readonly FolderEntry[]) => void;
   onPasteText: (text: string) => void;
   onRemove: (key: string) => void;
 };
@@ -53,6 +53,7 @@ type ComposerProps = {
   onDraftChange: (draft: string, source?: DraftSource) => void;
   onModeSwitch?: () => void;
   attachments?: ComposerAttachments;
+  isWaitingForTurn?: boolean;
   onDictate?: () => void;
   dictationPhase?: DictationPhase;
   onSend: () => void;
@@ -62,6 +63,7 @@ type ComposerProps = {
 };
 
 const NO_HISTORY: readonly string[] = [];
+const WAITING_PLACEHOLDER = "Waits for this turn";
 
 const DOCK_EDGES: Readonly<Record<ComposerMode, string>> = {
   checking: "border-edge",
@@ -104,6 +106,7 @@ export function Composer({
   onDraftChange,
   onModeSwitch,
   attachments,
+  isWaitingForTurn = false,
   onDictate,
   dictationPhase = "idle",
   onSend,
@@ -226,7 +229,7 @@ export function Composer({
       aria-expanded={slash || mention ? menu !== null : undefined}
       aria-keyshortcuts={onSendNow ? "Control+Enter Meta+Enter" : undefined}
       value={draft}
-      placeholder={placeholder}
+      placeholder={isWaitingForTurn ? WAITING_PLACEHOLDER : placeholder}
       rows={1}
       onChange={(event) => {
         setActiveIndex(0);
@@ -244,7 +247,7 @@ export function Composer({
         if (action === "leave" || (isCommand && action === "keep-as-file")) return;
         event.preventDefault();
         const pasted = takenFiles(clip.items);
-        if (action === "attach") attachments.onAdd(pasted.files, pasted.hasFolder);
+        if (action === "attach") attachments.onAdd(pasted.files, pasted.folders);
         else attachments.onPasteText(text);
       }}
       className={joinClasses(
@@ -268,7 +271,7 @@ export function Composer({
       event.preventDefault();
       setIsDropTarget(false);
       const dropped = takenFiles(event.dataTransfer.items);
-      attachments?.onAdd(dropped.files, dropped.hasFolder);
+      attachments?.onAdd(dropped.files, dropped.folders);
     },
   };
   const attachButton = (isLarge: boolean) => <IconButton isLarge={isLarge} isStrong icon="attach" label="Attach" disabled={!attachments?.canAdd} onClick={() => pickerRef.current?.click()} />;
@@ -312,7 +315,7 @@ export function Composer({
       <div data-mode={mode} {...dropHandlers} className={joinClasses("relative grid gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}>
         {menuPanel}
         {attached}
-        <div className="flex min-w-0 items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1">
           {attachButton(false)}
           {field}
           {dictate(false)}

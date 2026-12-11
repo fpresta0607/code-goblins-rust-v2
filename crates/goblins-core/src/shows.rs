@@ -5,11 +5,15 @@ use crate::{
     tasks::{TaskRecord, TaskStepKind, TaskStepRecord, TaskStepState},
 };
 use anyhow::{Result, anyhow, bail, ensure};
+use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, LazyLock},
+};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "shows",
@@ -1064,7 +1068,7 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-const INVISIBLE_CHARACTERS: [(char, char); 29] = [
+const INVISIBLE_CHARACTERS: [(char, char); 28] = [
     ('\u{ad}', '\u{ad}'),
     ('\u{34f}', '\u{34f}'),
     ('\u{600}', '\u{605}'),
@@ -1078,8 +1082,7 @@ const INVISIBLE_CHARACTERS: [(char, char); 29] = [
     ('\u{180b}', '\u{180e}'),
     ('\u{200b}', '\u{200f}'),
     ('\u{202a}', '\u{202e}'),
-    ('\u{2060}', '\u{2064}'),
-    ('\u{2066}', '\u{206f}'),
+    ('\u{2060}', '\u{206f}'),
     ('\u{2800}', '\u{2800}'),
     ('\u{3164}', '\u{3164}'),
     ('\u{fe00}', '\u{fe0f}'),
@@ -1103,6 +1106,9 @@ pub(crate) fn is_hidden(character: char) -> bool {
             .iter()
             .any(|(first, last)| (*first..=*last).contains(&character))
 }
+
+pub(crate) static STACKED_MARKS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\p{M}{3})\p{M}+").expect("the stacked mark pattern compiles"));
 
 pub(crate) fn visible(text: &str) -> String {
     text.chars()
@@ -1856,6 +1862,7 @@ mod tests {
             '\u{8e2}',
             '\u{180e}',
             '\u{feff}',
+            '\u{2065}',
             '\u{110bd}',
             '\u{110cd}',
             '\u{13430}',
@@ -1876,7 +1883,6 @@ mod tests {
             '\u{300}',
             '\u{4e2d}',
             '\u{1f600}',
-            '\u{2065}',
             '\u{2070}',
             '\u{fffc}',
             '\u{2027}',
