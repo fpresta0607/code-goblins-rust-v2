@@ -6,7 +6,7 @@ import { useAgentSignIn } from "../ui/use-agent-sign-in";
 import { useLoadable } from "../ui/use-loadable";
 import { useOperationPress } from "../use-operation-press";
 import type { CeoBinding, Project, WorkspaceClient } from "../workspace-api";
-import { ceoRunners, setupAgents, setupMachine, type FirstRunStep, type SetupAgents } from "./first-run-cards";
+import { ceoRunners, machineLoadable, setupAgents, type FirstRunStep, type SetupAgents } from "./first-run-cards";
 import { useProjectFolders } from "./use-project-folders";
 
 type FirstRunSources = {
@@ -31,11 +31,9 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
   const [query, setQuery] = useState("");
   const operation = useOperationPress<FirstRunStep>();
   const overview = useLoadable(isNeeded ? client.agents : null, "agents");
-  const setup = useLoadable(isNeeded ? setupClient.status : null, "setup");
-  const machine = mapLoadable(setup.state, setupMachine);
-  const isMachineShown =
-    step === "machine" &&
-    (hasPressedInstall || machine.status === "loading" || machine.status === "error" || (machine.status === "ready" && machine.data.isWaiting));
+  const setup = useLoadable(isNeeded ? setupClient.statusHere : null, "setup");
+  const machine = machineLoadable(setup.state);
+  const isMachineShown = step === "machine" && (hasPressedInstall || (machine.status === "ready" && machine.data.isWaiting));
   const shownStep: FirstRunStep = step === "machine" && !isMachineShown ? "agents" : step;
   const reported = mapLoadable(overview.state, setupAgents);
   const projectId = ceo?.project_id ?? chosenProjectId;
@@ -90,12 +88,21 @@ export function useFirstRun({ token, api, ceo, projects, isNeeded, refresh, open
       try {
         prepared = await setupClient.install();
       } catch (error) {
-        throw new Error(`Install failed: ${failureMessage(error)}`);
-      } finally {
         setup.reload();
+        throw new Error(`Install failed: ${failureMessage(error)}`);
       }
+      if (prepared.outcome === "installed") {
+        try {
+          setup.replace(await setupClient.statusHere());
+        } catch (error) {
+          setup.reload();
+          throw new Error(`Installed, but not read again: ${failureMessage(error)}`);
+        }
+        return;
+      }
+      setup.reload();
       if (prepared.outcome === "refused") throw new Error(`Not installed: ${prepared.reason}`);
-      if (prepared.outcome === "failed") throw new Error(`Install failed: ${prepared.reason}`);
+      throw new Error(`Install failed: ${prepared.reason}`);
     });
   };
 

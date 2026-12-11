@@ -29,8 +29,13 @@ export const MACHINE_REPORT: SetupReport = {
 };
 
 export const MACHINE_HERDR_OUT_OF_DATE: SetupReport = {
-  dependencies: [program("git", "Git", "2.43.0"), program("herdr_core", "Herdr Core", null, { is_current: false })],
+  dependencies: [program("git", "Git", "2.43.0"), program("herdr_core", "Herdr Core", "0.1.20", { is_current: false })],
   preparation: [{ id: "herdr_core", title: "Update Herdr Core", prepares: ["herdr_core"], needs_administrator: false, by_hand: "Code Goblins carries the Herdr Core it needs: update Code Goblins, then open it again" }],
+};
+
+export const MACHINE_HERDR_SILENT: SetupReport = {
+  dependencies: [program("git", "Git", "2.43.0"), program("pasta", "pasta", null, MISSING), program("herdr_core", "Herdr Core", null)],
+  preparation: [{ id: "install", title: "Install pasta", prepares: ["pasta"], needs_administrator: true, by_hand: null }],
 };
 
 export const MACHINE_READY: SetupReport = { dependencies: [program("git", "Git", "2.43.0"), program("herdr_core", "Herdr Core", "0.1.23", { is_current: true })], preparation: [] };

@@ -360,8 +360,9 @@ try {
   const machineCard = machinePage.locator('[data-feature="first-run-machine"]');
   await machinePage.goto(origin);
   await machineCard.getByText("This computer", { exact: true }).waitFor();
-  await expect(machineCard.getByRole("img", { name: "7 of 10 ready", exact: true })).toBeVisible();
+  await expect(machineCard.getByRole("img", { name: "7 of 9 ready", exact: true }), "an optional program no step prepares is not counted").toBeVisible();
   await expect(machineCard.getByText(/^(Bubblewrap|pasta|Browser)$/)).toHaveText(["Bubblewrap", "pasta", "Browser"]);
+  await expect(machineCard.getByText("optional", { exact: true })).toBeVisible();
   await expect(machineCard.getByText("Git", { exact: true }), "a program that is ready is a lit block, not a row").toHaveCount(0);
   const install = machineCard.getByRole("button", { name: "Install", exact: true });
   await expect(install).toHaveAttribute("data-keycap", "");
@@ -382,23 +383,36 @@ try {
   await expect(install, "an install in flight is not sent twice").toBeDisabled();
   await machinePage.mouse.move(0, 0);
   await review("first-run-machine-installing", machinePage);
+  let releaseRead;
+  machine.setup.readGate = new Promise((resolve) => {
+    releaseRead = resolve;
+  });
+  const machineReads = () => machine.setup.reads;
+  const readsBefore = machineReads();
   release();
+  await expect.poll(machineReads, { message: "an install that ends reads the setup again" }).toBeGreaterThan(readsBefore);
+  await expect(machineCard.getByRole("status")).toHaveText("Installing");
+  await expect(install, "until the fresh setup shows, the old Install cannot be pressed again").toBeDisabled();
+  assert.equal(machinePresses().length, 2, "no press goes out while the setup is read again");
+  machine.setup.readGate = null;
+  releaseRead();
   await expect(install).toHaveCount(0);
-  await expect(machineCard.getByRole("img", { name: "9 of 10 ready", exact: true })).toBeVisible();
+  await expect(machineCard.getByRole("img", { name: "9 of 9 ready", exact: true })).toBeVisible();
   await expect(machineCard.getByText(/^(Bubblewrap|pasta)$/)).toHaveCount(0);
-  await expect(machineCard.getByRole("status")).toHaveCount(0);
+  await expect(machineCard.getByRole("status"), "the status line stays, empty, once the install ends").toHaveText("");
   assert.equal(machinePresses().length, 2, "each press sends the install once");
   const goOn = machineCard.getByRole("button", { name: "Continue", exact: true });
   await expect(goOn, "with nothing planned, going on is the next step").toHaveAttribute("data-keycap", "");
+  await expect(goOn, "an install that ends hands focus to going on").toBeFocused();
   await goOn.click();
   await machinePage.getByText("First, your agents", { exact: true }).waitFor();
 
   const herdr = machine.setup.dependencies.find((dependency) => dependency.id === "herdr_core");
-  Object.assign(herdr, { version: null, is_current: false, detail: "requires 0.1.23; it answered, but got version 0.1.20" });
+  Object.assign(herdr, { version: "0.1.20", is_current: false, detail: "requires 0.1.23; it answered, but got version 0.1.20" });
   machine.setup.preparation = [{ id: "herdr_core", title: "Update Herdr Core", prepares: ["herdr_core"], needs_administrator: false, by_hand: "Code Goblins carries the Herdr Core it needs: update Code Goblins, then open it again" }];
   await machinePage.reload();
   await machineCard.getByText("Update Herdr Core", { exact: true }).waitFor();
-  await expect(machineCard.getByText("out of date", { exact: true })).toBeVisible();
+  await expect(machineCard.getByText("out of date, 0.1.20", { exact: true })).toBeVisible();
   await expect(machineCard.getByText(/update Code Goblins/)).toBeVisible();
   await expect(machineCard.getByRole("button", { name: "Install", exact: true }), "nothing here installs Herdr Core").toHaveCount(0);
   await machinePage.mouse.move(0, 0);
@@ -406,6 +420,25 @@ try {
   await machineCard.getByRole("button", { name: "Continue", exact: true }).click();
   await machinePage.getByText("First, your agents", { exact: true }).waitFor();
   assert.equal(machinePresses().length, 2, "an out-of-date Herdr Core is never pressed for");
+
+  machine.setup.isRefused = true;
+  const refusedReads = machine.setup.reads;
+  await machinePage.reload();
+  await expect.poll(() => machine.setup.reads, { message: "a phone asks for setup and is refused" }).toBeGreaterThan(refusedReads);
+  await machinePage.getByText("First, your agents", { exact: true }).waitFor();
+  await expect(machineCard, "a phone, refused setup, goes straight to the agents").toHaveCount(0);
+
+  machine.setup = createSetup();
+  let releaseSlowRead;
+  machine.setup.readGate = new Promise((resolve) => {
+    releaseSlowRead = resolve;
+  });
+  await machinePage.reload();
+  await machinePage.getByText("First, your agents", { exact: true }).waitFor();
+  await expect(machineCard, "while the setup is read, the agents card shows").toHaveCount(0);
+  machine.setup.readGate = null;
+  releaseSlowRead();
+  await machineCard.getByText("This computer", { exact: true }).waitFor();
 
   machine.setup = null;
   await machinePage.reload();

@@ -82,3 +82,17 @@ test("a refusal from the engine keeps its status", async () => {
     assert.equal(refusal.status, 409);
   });
 });
+
+test("a device the engine refuses setup to, such as a phone, reads no setup rather than an error", async () => {
+  await withResponses([{ status: 403, body: { error: "phones cannot read setup" } }], async () => {
+    assert.equal(await createSetupClient("token").statusHere(), null);
+  });
+});
+
+test("any other failure to read setup is still an error", async () => {
+  await withResponses([{ status: 500, body: { error: "the engine broke" } }], async () => {
+    const failure = await createSetupClient("token").statusHere().catch((error: unknown) => error);
+    assert.ok(failure instanceof ApiError);
+    assert.equal(failure.status, 500);
+  });
+});

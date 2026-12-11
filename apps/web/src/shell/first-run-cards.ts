@@ -3,6 +3,7 @@ import type { FolderEntry } from "../folders-api.ts";
 import type { AgentOverview, AvailableAgent, InstalledAgent } from "../settings-api.ts";
 import { INSTALL_STEP, type SetupDependency, type SetupReport, type SetupStep } from "../setup-api.ts";
 import type { AgentStatus } from "../ui/agent-status.ts";
+import { ready, type Loadable } from "../ui/loadable.ts";
 import type { SetupAgent } from "../ui/cards/setup-agents-card";
 import type { CeoChoice } from "../ui/cards/setup-ceo-card";
 import type { CeoBinding, ChatTurn } from "../workspace-api";
@@ -67,7 +68,7 @@ export function isCeoRunning(ceo: CeoBinding | null, chat: { id: string; turns: 
   return ceo !== null && chat?.id === ceo.chat_id && chat.turns.length > 0;
 }
 
-export type MachineState = "ready" | "missing" | "outdated";
+export type MachineState = "ready" | "missing" | "outdated" | "silent" | "optional";
 export type MachineRow = { id: string; name: string; state: MachineState; version: string | null };
 export type MachineView = {
   rows: MachineRow[];
@@ -78,20 +79,31 @@ export type MachineView = {
   isWaiting: boolean;
 };
 
-function machineState(dependency: SetupDependency): MachineState {
-  if (!dependency.found) return "missing";
-  return dependency.is_current === false ? "outdated" : "ready";
+const HERDR_CORE = "herdr_core";
+
+function machineState(dependency: SetupDependency, prepared: ReadonlySet<string>): MachineState {
+  if (!dependency.found) return prepared.has(dependency.id) ? "missing" : "optional";
+  if (dependency.is_current === false) return "outdated";
+  if (dependency.id === HERDR_CORE && dependency.version === null && dependency.is_current === null) return "silent";
+  return "ready";
 }
 
 export function setupMachine(report: SetupReport): MachineView {
-  const all = report.dependencies.map((dependency) => ({ id: dependency.id, name: dependency.name, state: machineState(dependency), version: dependency.version }));
-  const lit = all.map((row) => row.state === "ready");
+  const prepared = new Set(report.preparation.flatMap((step) => step.prepares));
+  const all = report.dependencies.map((dependency) => ({ id: dependency.id, name: dependency.name, state: machineState(dependency, prepared), version: dependency.version }));
+  const counted = all.filter((row) => row.state !== "optional");
+  const lit = counted.map((row) => row.state === "ready");
   return {
-    rows: all.filter((row) => row.state !== "ready"),
+    rows: [...counted.filter((row) => row.state !== "ready"), ...all.filter((row) => row.state === "optional")],
     lit,
     readyCount: lit.filter(Boolean).length,
     install: report.preparation.find((step) => step.id === INSTALL_STEP) ?? null,
     byHand: report.preparation.filter((step) => step.id !== INSTALL_STEP && step.by_hand !== null),
     isWaiting: report.preparation.length > 0,
   };
+}
+
+export function machineLoadable(state: Loadable<SetupReport | null>): Loadable<MachineView> {
+  if (state.status !== "ready") return state;
+  return state.data === null ? { status: "unavailable" } : ready(setupMachine(state.data));
 }

@@ -278,7 +278,7 @@ async fn an_out_of_date_herdr_core_is_named_with_its_one_step_and_no_press_insta
     assert_eq!(listed_status, StatusCode::OK, "{setup}");
     let herdr = dependency(&setup, "herdr_core");
     assert_eq!(herdr["is_current"], false, "{setup}");
-    assert_eq!(herdr["version"], Value::Null);
+    assert_eq!(herdr["version"], "0.1.20");
     assert!(
         herdr["detail"].as_str().unwrap().contains("0.1.20"),
         "{herdr}"

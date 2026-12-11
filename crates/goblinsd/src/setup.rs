@@ -160,8 +160,8 @@ pub fn herdr_core(answer: std::result::Result<String, HerdrError>) -> Dependency
                 format!("requires {PINNED_VERSION}"),
             )
         }
-        Err(HerdrError::Incompatible(reason)) => (
-            None,
+        Err(HerdrError::Incompatible { reason, version }) if version != PINNED_VERSION => (
+            Some(version),
             Some(false),
             format!("requires {PINNED_VERSION}; it answered, but {reason}"),
         ),
@@ -599,12 +599,23 @@ mod tests {
         assert_eq!(unset.detail.as_deref(), Some("GOBLINS_CHROMIUM is not set"));
     }
 
+    fn refused_at(version: &str, reason: &str) -> HerdrError {
+        HerdrError::Incompatible {
+            reason: reason.into(),
+            version: version.into(),
+        }
+    }
+
     #[test]
-    fn herdr_core_is_current_only_at_the_pinned_version_and_a_silent_one_is_not_judged() {
+    fn herdr_core_is_out_of_date_only_when_it_reports_another_version() {
         let pinned = herdr_core(Ok(PINNED_VERSION.to_owned()));
-        let older = herdr_core(Ok("0.1.20".to_owned()));
-        let refused = herdr_core(Err(HerdrError::Incompatible(
-            "got generation 1, version 0.1.20, framed false".into(),
+        let older = herdr_core(Err(refused_at(
+            "0.1.20",
+            "got generation 1, version 0.1.20, framed false",
+        )));
+        let lacking = herdr_core(Err(refused_at(
+            PINNED_VERSION,
+            "missing method terminal.kill",
         )));
         let silent = herdr_core(Err(HerdrError::Protocol {
             reason: "closed".into(),
@@ -614,10 +625,11 @@ mod tests {
         assert_eq!(pinned.is_current, Some(true));
         assert_eq!(pinned.version.as_deref(), Some(PINNED_VERSION));
         assert_eq!(older.is_current, Some(false));
-        assert_eq!(refused.is_current, Some(false));
-        assert_eq!(refused.version, None);
-        assert!(refused.detail.unwrap().contains("version 0.1.20"));
-        assert_eq!(silent.is_current, None);
+        assert_eq!(older.version.as_deref(), Some("0.1.20"));
+        assert!(older.detail.unwrap().contains("version 0.1.20"));
+        assert_eq!((lacking.is_current, lacking.version), (None, None));
+        assert!(lacking.detail.unwrap().starts_with("did not answer"));
+        assert_eq!((silent.is_current, silent.version), (None, None));
         assert!(silent.detail.unwrap().starts_with("did not answer"));
     }
 
@@ -629,9 +641,18 @@ mod tests {
             installer: None,
         };
         let current = [herdr_core(Ok(PINNED_VERSION.to_owned()))];
-        let older = [herdr_core(Ok("0.1.20".to_owned()))];
+        let older = [herdr_core(Err(refused_at("0.1.20", "version 0.1.20")))];
+        let lacking = [herdr_core(Err(refused_at(
+            PINNED_VERSION,
+            "missing method terminal.kill",
+        )))];
 
         assert_eq!(machine.plan(&current), []);
+        assert_eq!(
+            machine.plan(&lacking),
+            [],
+            "no update fixes a core that answers at the pinned version"
+        );
         assert_eq!(
             machine.plan(&older),
             [Step {

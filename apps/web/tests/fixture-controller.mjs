@@ -79,6 +79,9 @@ export function createSetup() {
     preparation: [{ id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null }],
     outcomes: [],
     gate: null,
+    readGate: null,
+    reads: 0,
+    isRefused: false,
   };
 }
 
@@ -1837,7 +1840,14 @@ export function createFixtureController() {
           update.state = "applying";
           value = { update };
         } else if (parts[2] === "setup" && fixture.setup) {
+          if (method === "GET") fixture.setup.reads += 1;
+          if (fixture.setup.isRefused) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 403, json: { error: "this is the desktop's alone; a phone cannot reach it" } });
+            return;
+          }
           if (method === "POST" && fixture.setup.gate) await fixture.setup.gate;
+          if (method === "GET" && fixture.setup.readGate) await fixture.setup.readGate;
           value = answerSetup(fixture, url, method, body);
         } else if (url.pathname === "/v2/agents" && method === "GET" && fixture.agents) value = fixture.agents;
         else if (parts[2] === "agents" && parts.length === 4 && method === "GET" && fixture.agents) {

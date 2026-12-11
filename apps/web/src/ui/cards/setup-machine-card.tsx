@@ -1,4 +1,4 @@
-import type { HTMLAttributes } from "react";
+import { useEffect, useRef, type HTMLAttributes } from "react";
 import { Icon } from "../../Icon";
 import type { MachineRow, MachineState, MachineView } from "../../shell/first-run-cards";
 import { DialogueFrame } from "../dialogue-frame";
@@ -17,6 +17,8 @@ const STATE_TEXT: Readonly<Record<MachineState, string>> = {
   ready: "ready",
   missing: "not found",
   outdated: "out of date",
+  silent: "no answer",
+  optional: "optional",
 };
 
 type SetupMachineCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
@@ -31,13 +33,23 @@ type SetupMachineCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"
 
 function MachineLine({ row }: { row: MachineRow }) {
   return (
-    <AccountLine lead={<Icon name="warning" className="mx-1 size-icon-lg text-muted" />} name={row.name} detail={row.version ? `${STATE_TEXT[row.state]}, ${row.version}` : STATE_TEXT[row.state]} />
+    <AccountLine
+      lead={<Icon name={row.state === "optional" ? "minus" : "warning"} className="mx-1 size-icon-lg text-muted" />}
+      name={row.name}
+      detail={row.version ? `${STATE_TEXT[row.state]}, ${row.version}` : STATE_TEXT[row.state]}
+    />
   );
 }
 
 export function SetupMachineCard({ machine, isInstalling, isBusy, failure, onInstall, onRetry, onContinue, "data-feature": feature }: SetupMachineCardProps) {
   const view = machine.status === "ready" ? machine.data : null;
   const isReady = view !== null && !view.isWaiting;
+  const continueRef = useRef<HTMLButtonElement>(null);
+  const wasInstalling = useRef(isInstalling);
+  useEffect(() => {
+    if (wasInstalling.current && !isInstalling) continueRef.current?.focus();
+    wasInstalling.current = isInstalling;
+  }, [isInstalling]);
   return (
     <DialogueFrame data-feature={feature} className="setup-card flex w-setup max-w-full flex-col" bodyClassName="flex min-h-0 flex-col gap-3 p-4">
       <CardHeader persona="ceo" state={isInstalling ? "working" : "idle"} title="This computer" />
@@ -54,21 +66,25 @@ export function SetupMachineCard({ machine, isInstalling, isBusy, failure, onIns
           )}
         </Loaded>
       </div>
-      {isInstalling && (
-        <p role="status" className="flex min-h-control-md items-center gap-2 text-muted">
-          <Pips label="installing" />
-          Installing
-        </p>
-      )}
+      <p role="status" className={isInstalling ? "flex min-h-control-md items-center gap-2 text-muted" : "sr-only"}>
+        {isInstalling && (
+          <>
+            <span aria-hidden="true">
+              <Pips label="installing" />
+            </span>
+            Installing
+          </>
+        )}
+      </p>
       {failure && <StateLine kind="error" text={failure} />}
       <CardFoot>
         {isReady ? (
-          <Keycap disabled={isBusy} onClick={onContinue}>
+          <Keycap ref={continueRef} disabled={isBusy} onClick={onContinue}>
             Continue
           </Keycap>
         ) : (
           <>
-            <TextButton disabled={isBusy} onClick={onContinue}>
+            <TextButton ref={continueRef} disabled={isBusy} onClick={onContinue}>
               Continue
             </TextButton>
             <span className="flex-1" />

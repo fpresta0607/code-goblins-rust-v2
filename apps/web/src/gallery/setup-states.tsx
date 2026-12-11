@@ -5,7 +5,7 @@ import { SETUP_AGENTS_EVERY_STATE } from "./card-fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { SetupAgentsFixture } from "./setup-agents-fixture";
 import { SetupCeoFixture } from "./setup-ceo-fixture";
-import { MACHINE_HERDR_OUT_OF_DATE, MACHINE_READY, SetupMachineFixture } from "./setup-machine-fixture";
+import { MACHINE_HERDR_OUT_OF_DATE, MACHINE_HERDR_SILENT, MACHINE_READY, SetupMachineFixture } from "./setup-machine-fixture";
 import { SetupProjectsFixture } from "./setup-projects-fixture";
 
 function SetupState({ name, children }: { name: string; children: ReactNode }) {
@@ -31,6 +31,9 @@ export function SetupStates() {
         </SetupState>
         <SetupState name="herdr core out of date">
           <SetupMachineFixture machine={ready(setupMachine(MACHINE_HERDR_OUT_OF_DATE))} />
+        </SetupState>
+        <SetupState name="herdr core not answering">
+          <SetupMachineFixture machine={ready(setupMachine(MACHINE_HERDR_SILENT))} />
         </SetupState>
         <SetupState name="computer ready">
           <SetupMachineFixture machine={ready(setupMachine(MACHINE_READY))} />

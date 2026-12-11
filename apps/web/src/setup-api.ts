@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { createRequester } from "./client.ts";
+import { ApiError, createRequester } from "./client.ts";
 
 const id = z.string().min(1);
 
@@ -43,10 +43,21 @@ function checked<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value
   return result.data;
 }
 
+const REFUSED_TO_THIS_DEVICE = 403;
+
 export function createSetupClient(token: string) {
   const request = createRequester(token);
+  const status = async (signal?: AbortSignal) => checked(setupReportSchema, await request("/setup", undefined, signal));
   return {
-    status: async (signal?: AbortSignal) => checked(setupReportSchema, await request("/setup", undefined, signal)),
+    status,
+    statusHere: async (signal?: AbortSignal): Promise<SetupReport | null> => {
+      try {
+        return await status(signal);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === REFUSED_TO_THIS_DEVICE) return null;
+        throw error;
+      }
+    },
     install: async () => checked(z.object({ prepared: preparedSchema }), await request("/setup/prepare", { step: INSTALL_STEP })).prepared,
   };
 }
