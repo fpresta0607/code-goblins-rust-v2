@@ -869,6 +869,12 @@ export function createFixtureController() {
     playbooks: [],
     updates: null,
     uiState: new Map(),
+    keptEntries: (prefix) =>
+      [...fixture.uiState]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([, value]) => JSON.parse(value))
+        .sort((one, other) => one.at - other.at)
+        .flatMap((chat) => chat.entries),
     isRefusingUiState: false,
     agents: null,
     setup: null,
@@ -1343,7 +1349,8 @@ export function createFixtureController() {
             return;
           }
           assert.deepEqual(Object.keys(body).sort(), ["key", "value"]);
-          fixture.uiState.set(body.key, body.value);
+          if (body.value === "") fixture.uiState.delete(body.key);
+          else fixture.uiState.set(body.key, body.value);
           await route.fulfill({ status: 204, body: "" });
           return;
         }

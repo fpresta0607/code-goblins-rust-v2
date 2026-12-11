@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { MAX_KEPT_VALUE_BYTES } from "../kept-limits.ts";
 import { DRAFT_STORAGE_KEY } from "../chat-drafts.ts";
 import { engineKeeper, openKeptPreferences, type KeptEngine } from "./kept-preferences.ts";
 import type { PreferenceStorage } from "./preferences.ts";
@@ -9,8 +10,8 @@ function memory(entries: Record<string, string> = {}): PreferenceStorage & { sto
   return { stored, getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => void stored.set(key, value), forget: (key) => void stored.delete(key) };
 }
 
-function engine(entries: Record<string, string> = {}, isRefusing = () => false) {
-  const kept = new Map(Object.entries(entries));
+function engine(entries: Record<string, string> = {}, isRefusing = () => false, shared = new Map(Object.entries(entries))) {
+  const kept = shared;
   const sent: [string, string][] = [];
   const answers: (() => void)[] = [];
   const keeper: KeptEngine = {
@@ -20,7 +21,8 @@ function engine(entries: Record<string, string> = {}, isRefusing = () => false) 
       return new Promise((resolve, reject) => {
         answers.push(() => {
           if (isRefusing()) return reject(new Error("engine stopping"));
-          kept.set(key, value);
+          if (value === "") kept.delete(key);
+          else kept.set(key, value);
           resolve();
         });
       });
@@ -34,11 +36,19 @@ function engine(entries: Record<string, string> = {}, isRefusing = () => false) 
 }
 
 const settled = () => new Promise((resolve) => setImmediate(resolve));
+const stored = (at: number, ...entries: unknown[]) => JSON.stringify({ at, entries });
 
 async function opened(entries: Record<string, string> = {}, local = memory(), isRefusing = () => false) {
   const fake = engine(entries, isRefusing);
   const preferences = await openKeptPreferences(fake.keeper, local, local.forget);
   return { ...fake, local, preferences };
+}
+
+async function opening(local: ReturnType<typeof memory>, fake: ReturnType<typeof engine>, answers: number) {
+  const pending = openKeptPreferences(fake.keeper, local, local.forget);
+  await settled();
+  for (let answered = 0; answered < answers; answered += 1) await fake.answer();
+  return pending;
 }
 
 test("a new origin starts from the layout the engine kept", async () => {
@@ -48,54 +58,110 @@ test("a new origin starts from the layout the engine kept", async () => {
   assert.equal(local.getItem("goblins-tiles"), '{"tiles":["ceo"]}');
 });
 
-test("restored drafts live in memory and never in this origin's browser storage", async () => {
-  const { local, preferences, sent } = await opened({ [DRAFT_STORAGE_KEY]: '[["ceo","half a thought"]]' });
+test("restored drafts are put back in the order they were written and never reach browser storage", async () => {
+  const { local, preferences } = await opened({
+    "draft.pip": stored(2, ["pip", "second"]),
+    "draft.ceo": stored(1, ["ceo", "first"]),
+  });
 
-  assert.equal(preferences.storage.getItem(DRAFT_STORAGE_KEY), '[["ceo","half a thought"]]');
-  preferences.storage.setItem(DRAFT_STORAGE_KEY, '[["ceo","more"]]');
-
-  assert.equal(preferences.storage.getItem(DRAFT_STORAGE_KEY), '[["ceo","more"]]');
+  assert.equal(preferences.storage.getItem(DRAFT_STORAGE_KEY), '[["ceo","first"],["pip","second"]]');
   assert.equal(local.getItem(DRAFT_STORAGE_KEY), null);
-  assert.deepEqual(sent, [[DRAFT_STORAGE_KEY, '[["ceo","more"]]']]);
+  assert.equal(local.getItem("draft.ceo"), null);
 });
 
-test("a legacy browser copy of the drafts moves to the engine and is then removed", async () => {
-  const local = memory({ [DRAFT_STORAGE_KEY]: '[["ceo","old"]]' });
+test("an edit to one chat sends that chat's entry only, and clearing it forgets the entry", async () => {
+  const { preferences, sent, answer } = await opened({ "draft.pip": stored(1, ["pip", "kept"]) });
+  const storage = preferences.storage;
+
+  storage.setItem(DRAFT_STORAGE_KEY, '[["pip","kept"],["ceo","hello"]]');
+  await answer();
+  storage.setItem(DRAFT_STORAGE_KEY, '[["pip","kept"]]');
+  await answer();
+
+  assert.deepEqual(
+    sent.map(([key]) => key),
+    ["draft.ceo", "draft.ceo"],
+  );
+  assert.equal(sent[1]?.[1], "");
+});
+
+test("two windows editing different chats never erase each other's drafts", async () => {
+  const shared = new Map<string, string>();
+  const one = engine({}, () => false, shared);
+  const two = engine({}, () => false, shared);
+  const first = await openKeptPreferences(one.keeper, memory(), () => {});
+  const second = await openKeptPreferences(two.keeper, memory(), () => {});
+
+  first.storage.setItem(DRAFT_STORAGE_KEY, '[["ceo","from the first window"]]');
+  second.storage.setItem(DRAFT_STORAGE_KEY, '[["pip","from the second window"]]');
+  await one.answer();
+  await two.answer();
+  second.storage.setItem(DRAFT_STORAGE_KEY, '[["pip","edited again"]]');
+  await two.answer();
+
+  assert.deepEqual(
+    [...shared.keys()].sort(),
+    ["draft.ceo", "draft.pip"],
+  );
+  assert.deepEqual(JSON.parse(shared.get("draft.ceo") ?? "{}").entries, [["ceo", "from the first window"]]);
+  assert.deepEqual(JSON.parse(shared.get("draft.pip") ?? "{}").entries, [["pip", "edited again"]]);
+});
+
+test("a legacy browser copy of the drafts moves to the engine chat by chat and is then removed", async () => {
+  const local = memory({ [DRAFT_STORAGE_KEY]: '[["ceo","old"],["pip","older"]]' });
   const fake = engine();
-  const opening = openKeptPreferences(fake.keeper, local, local.forget);
+  const pending = openKeptPreferences(fake.keeper, local, local.forget);
   await settled();
-  assert.equal(local.getItem(DRAFT_STORAGE_KEY), '[["ceo","old"]]', "the copy stays until the engine has it");
+  assert.equal(local.getItem(DRAFT_STORAGE_KEY), '[["ceo","old"],["pip","older"]]', "the copy stays until the engine has it");
   await fake.answer();
-  const preferences = await opening;
+  await fake.answer();
+  const preferences = await pending;
 
-  assert.deepEqual(Object.fromEntries(fake.kept), { [DRAFT_STORAGE_KEY]: '[["ceo","old"]]' });
+  assert.deepEqual([...fake.kept.keys()].sort(), ["draft.ceo", "draft.pip"]);
   assert.equal(local.getItem(DRAFT_STORAGE_KEY), null);
-  assert.equal(preferences.storage.getItem(DRAFT_STORAGE_KEY), '[["ceo","old"]]');
+  assert.equal(preferences.storage.getItem(DRAFT_STORAGE_KEY), '[["ceo","old"],["pip","older"]]');
 });
 
-test("a legacy copy stays when the engine refuses it, and is shown as unsaved", async () => {
+test("a legacy copy the engine refused stays, shows as unsaved, and goes after a later write is acknowledged", async () => {
+  let isRefusing = true;
   const local = memory({ [DRAFT_STORAGE_KEY]: '[["ceo","old"]]' });
-  const fake = engine({}, () => true);
-  const opening = openKeptPreferences(fake.keeper, local, local.forget);
-  await settled();
-  await fake.answer();
-  const preferences = await opening;
+  const fake = engine({}, () => isRefusing);
+  const preferences = await opening(local, fake, 1);
 
   assert.equal(local.getItem(DRAFT_STORAGE_KEY), '[["ceo","old"]]');
-  assert.equal(preferences.storage.getItem(DRAFT_STORAGE_KEY), '[["ceo","old"]]');
   assert.equal(preferences.isUnsaved(), true);
+  isRefusing = false;
+  preferences.storage.setItem(DRAFT_STORAGE_KEY, '[["ceo","old"],["pip","new"]]');
+  await fake.answer();
+  await fake.answer();
+
+  assert.equal(local.getItem(DRAFT_STORAGE_KEY), null, "no plaintext copy outlives an acknowledged write");
+  assert.deepEqual([...fake.kept.keys()].sort(), ["draft.ceo", "draft.pip"]);
+  assert.equal(preferences.isUnsaved(), false);
 });
 
-test("when the engine already holds the drafts, its copy wins and the browser copy is removed", async () => {
-  const local = memory({ [DRAFT_STORAGE_KEY]: '[["ceo","stale"]]' });
+test("a whole-entry draft key an earlier build left in the engine is split and then forgotten", async () => {
+  const fake = engine({ [DRAFT_STORAGE_KEY]: '[["ceo","kept"]]' });
+  const local = memory();
+  const preferences = await opening(local, fake, 2);
 
-  const { preferences } = await opened({ [DRAFT_STORAGE_KEY]: '[["ceo","kept"]]' }, local);
-
+  assert.deepEqual([...fake.kept.keys()], ["draft.ceo"]);
   assert.equal(preferences.storage.getItem(DRAFT_STORAGE_KEY), '[["ceo","kept"]]');
-  assert.equal(local.getItem(DRAFT_STORAGE_KEY), null);
 });
 
-test("typing writes at once and sends only the newest value once the last send lands", async () => {
+test("a value over the engine's byte limit is never sent, from an edit or from the legacy move", async () => {
+  const huge = "\u6f22".repeat(MAX_KEPT_VALUE_BYTES / 3 + 1);
+  const local = memory({ [DRAFT_STORAGE_KEY]: JSON.stringify([["old", huge]]) });
+  const fake = engine();
+  const preferences = await opening(local, fake, 0);
+  preferences.storage.setItem("goblins-tiles", huge);
+
+  assert.deepEqual(fake.sent, []);
+  assert.equal(preferences.isUnsaved(), true);
+  assert.notEqual(local.getItem(DRAFT_STORAGE_KEY), null, "what could not be moved stays where it was");
+});
+
+test("coalescing: only the newest value of an entry is sent once the last send lands", async () => {
   const { preferences, sent, kept, answer } = await opened();
   const storage = preferences.storage;
 
@@ -113,21 +179,30 @@ test("typing writes at once and sends only the newest value once the last send l
 
 test("a write the engine refused shows as unsaved until the next write of that entry lands", async () => {
   let isRefusing = true;
-  const { preferences, kept, sent, answer } = await opened({}, memory(), () => isRefusing);
+  const { preferences, kept, answer } = await opened({}, memory(), () => isRefusing);
   const heard: boolean[] = [];
   preferences.subscribe(() => heard.push(preferences.isUnsaved()));
 
-  preferences.storage.setItem(DRAFT_STORAGE_KEY, "[1]");
+  preferences.storage.setItem("goblins-tiles", "{1}");
   await answer();
   assert.equal(preferences.isUnsaved(), true);
   isRefusing = false;
-  preferences.storage.setItem(DRAFT_STORAGE_KEY, "[2]");
+  preferences.storage.setItem("goblins-tiles", "{2}");
   await answer();
 
-  assert.deepEqual(sent, [[DRAFT_STORAGE_KEY, "[1]"], [DRAFT_STORAGE_KEY, "[2]"]]);
-  assert.deepEqual(Object.fromEntries(kept), { [DRAFT_STORAGE_KEY]: "[2]" });
+  assert.deepEqual(Object.fromEntries(kept), { "goblins-tiles": "{2}" });
   assert.equal(preferences.isUnsaved(), false);
   assert.deepEqual(heard, [true, false]);
+});
+
+test("leaving the page sends what is still waiting for the last send to land", async () => {
+  const { preferences, sent } = await opened();
+
+  preferences.storage.setItem("goblins-tiles", "{1}");
+  preferences.storage.setItem("goblins-tiles", "{2}");
+  preferences.flush();
+
+  assert.deepEqual(sent, [["goblins-tiles", "{1}"], ["goblins-tiles", "{2}"]]);
 });
 
 test("entries do not wait for each other", async () => {

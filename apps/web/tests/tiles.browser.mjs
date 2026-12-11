@@ -298,7 +298,7 @@ try {
   const localTiles = await page.evaluate(() => localStorage.getItem("goblins-tiles"));
   assert.equal(await page.evaluate(() => localStorage.getItem("goblins-drafts")), null, "drafts are never written to browser storage");
   await expect.poll(() => fixture.uiState.get("goblins-tiles") ?? null, { message: "the engine keeps the layout" }).toBe(localTiles);
-  await expect.poll(() => fixture.uiState.get("goblins-drafts") ?? "", { message: "the engine keeps the drafts" }).toContain(DRAFT);
+  await expect.poll(() => JSON.stringify(fixture.keptEntries("draft.")), { message: "the engine keeps the drafts, one entry for each chat" }).toContain(DRAFT);
   const nextPort = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
   nextPort.on("pageerror", (error) => errors.push(error.message));
   await fixture.install(nextPort);
@@ -315,8 +315,8 @@ try {
   assert.equal(await nextPort.evaluate(() => localStorage.getItem("goblins-drafts")), null, "the next origin holds no copy of the drafts either");
   await nextPort.context().close();
 
-  const keptDrafts = fixture.uiState.get("goblins-drafts");
-  fixture.uiState.delete("goblins-drafts");
+  const keptDrafts = JSON.stringify(fixture.keptEntries("draft."));
+  for (const key of [...fixture.uiState.keys()].filter((key) => key.startsWith("draft."))) fixture.uiState.delete(key);
   const legacy = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
   legacy.on("pageerror", (error) => errors.push(error.message));
   await legacy.addInitScript((drafts) => localStorage.setItem("goblins-drafts", drafts), keptDrafts);
@@ -324,17 +324,30 @@ try {
   await legacy.goto(origin);
   const legacyPip = legacy.getByRole("region", { name: "Login tests", exact: true });
   await expect(legacyPip.getByRole("textbox", { name: "Message Pip", exact: true }), "a draft an older version left in browser storage is restored").toHaveValue(DRAFT);
-  await expect.poll(() => fixture.uiState.get("goblins-drafts") ?? null, { message: "the engine takes the older copy" }).toBe(keptDrafts);
+  await expect.poll(() => JSON.stringify(fixture.keptEntries("draft.")), { message: "the engine takes the older copy" }).toBe(keptDrafts);
   await expect.poll(() => legacy.evaluate(() => localStorage.getItem("goblins-drafts")), { message: "the browser copy is removed once the engine has it" }).toBeNull();
   await legacy.context().close();
 
-  const unsaved = page.getByText("Drafts and layout are not saved to the engine", { exact: true });
+  const unsaved = page.locator('[data-note="unsaved"]');
   fixture.isRefusingUiState = true;
   await pipField.fill(`${DRAFT} and more`);
   await expect(unsaved, "a draft the engine refused shows as unsaved").toBeVisible();
   fixture.isRefusingUiState = false;
   await pipField.fill(DRAFT);
   await expect(unsaved, "the notice goes once the engine has the draft").toHaveCount(0);
+
+  const secondWindow = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
+  secondWindow.on("pageerror", (error) => errors.push(error.message));
+  await fixture.install(secondWindow);
+  await secondWindow.goto(origin);
+  const secondField = secondWindow.getByRole("region", { name: "CEO", exact: true }).getByRole("textbox", { name: "Tell the CEO", exact: true });
+  await secondField.fill("From the second window");
+  await pipField.fill(`${DRAFT} edited`);
+  await expect
+    .poll(() => fixture.keptEntries("draft.").map(([, text]) => text).sort(), { message: "two windows editing different chats keep both drafts" })
+    .toEqual(["From the second window", `${DRAFT} edited`].sort());
+  await secondWindow.context().close();
+  await pipField.fill(DRAFT);
 
   await page.emulateMedia({ reducedMotion: "reduce" });
   const still = await focusAndReadLights(center.getByRole("button", { name: "Maximize", exact: true }));

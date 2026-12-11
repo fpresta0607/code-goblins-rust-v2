@@ -1,4 +1,3 @@
-import { newestWithinKeptBytes } from "./kept-limits.ts";
 import { COMMAND_MARK } from "./shell-command.ts";
 import type { PreferenceStorage } from "./shell/preferences.ts";
 
@@ -51,7 +50,7 @@ function readStoredEdits(storage: PreferenceStorage): StoredEdit[] {
 function storeDraft(storage: PreferenceStorage, chatId: string, text: string): void {
   const others = readStoredDrafts(storage).filter(([storedId]) => storedId !== chatId);
   const newestLast = text ? [...others, [chatId, text.slice(0, STORED_DRAFT_LENGTH)] as const] : others;
-  storage.setItem(DRAFT_STORAGE_KEY, newestWithinKeptBytes(newestLast, STORED_DRAFT_COUNT));
+  storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(newestLast.slice(-STORED_DRAFT_COUNT)));
 }
 
 /** Unsent text per conversation. It outlives the view that shows it and, on this
@@ -93,7 +92,7 @@ export function createDraftStore(storage: PreferenceStorage) {
       if (chatEdits.size > 0) edits.set(chatId, chatEdits);
       else edits.delete(chatId);
       const stored = [...edits].flatMap(([id, held]) => [...held].map(([message, { text, revision }]): StoredEdit => [id, message, text, revision]));
-      storage.setItem(EDIT_STORAGE_KEY, newestWithinKeptBytes(stored, STORED_DRAFT_COUNT));
+      storage.setItem(EDIT_STORAGE_KEY, JSON.stringify(stored.slice(-STORED_DRAFT_COUNT)));
       notify();
     },
     subscribe(listener: () => void): () => void {

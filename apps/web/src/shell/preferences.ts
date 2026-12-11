@@ -47,6 +47,7 @@ export const PREFERENCES: PreferenceStorage = {
 export async function keepPreferencesInEngine(engine: KeptEngine): Promise<void> {
   kept = await openKeptPreferences(engine, LOCAL, forgetLocal);
   current = kept.storage;
+  window.addEventListener("pagehide", kept.flush);
 }
 
 export const unsavedPreferences = {

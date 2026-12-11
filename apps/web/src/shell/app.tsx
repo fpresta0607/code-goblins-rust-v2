@@ -20,6 +20,7 @@ import { windowTitle } from "./attention-model";
 import { AwayReturn } from "./away-return";
 import { CeoArea } from "./ceo-area";
 import { CopiedNote } from "./copied-note";
+import { UnsavedNote } from "./unsaved-note";
 import { buildCrew, ceoState, type CrewSources } from "./crew-model";
 import { CrewSidebar } from "./crew-sidebar";
 import { DecisionAlert } from "./decision-alert";
@@ -45,7 +46,6 @@ import { useWhatsNew } from "./use-whats-new";
 import { WhatsNewPanel } from "./whats-new-panel";
 
 const SIDEBAR_STORAGE_KEY = "goblins-sidebar";
-const UNSAVED_NOTICE = "Drafts and layout are not saved to the engine";
 const ROOT_CLASSES = "ui h-dvh overflow-hidden bg-canvas font-body text-sm text-text";
 
 function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | null {
@@ -262,8 +262,7 @@ export function ShellApp() {
     (data.isLoaded ? data.error : "") ||
     (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") ||
     updateNotice.failure ||
-    away.problem ||
-    (isUnsaved ? UNSAVED_NOTICE : "");
+    away.problem;
   const unseen = isCommandCenterOpen ? undefined : queue.find((decision) => !acknowledgedIds.has(decision.id));
   const alert = away.isSilencing ? null : unseen ? (
     <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />
@@ -296,6 +295,7 @@ export function ShellApp() {
           <Wall scene={wallScene(isPhoneHome)} isVeiled />
           {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
           {copiedNote}
+          {isUnsaved && <UnsavedNote />}
           <AwayReturn />
           <WhatsNewPanel />
         </div>
@@ -322,6 +322,7 @@ export function ShellApp() {
           {ceoArea(isDesktopHome ? "home" : "chat")}
         </main>
         {copiedNote}
+        {isUnsaved && <UnsavedNote />}
         <AwayReturn />
         <WhatsNewPanel />
       </div>

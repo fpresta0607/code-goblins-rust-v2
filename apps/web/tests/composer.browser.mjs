@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
-import { ATTACHMENT_STORAGE_KEY, LONG_PASTE_BYTES, MAX_ATTACHMENTS } from "../src/chat-attachments.ts";
+import { LONG_PASTE_BYTES, MAX_ATTACHMENTS } from "../src/chat-attachments.ts";
 import { DRAFT_STORAGE_KEY } from "../src/chat-drafts.ts";
 import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
@@ -78,7 +78,7 @@ page.on("request", (request) => {
 await fixture.install(page);
 
 const posts = (suffix) => fixture.requests.filter((request) => request.path.endsWith(suffix));
-const storedDrafts = async () => JSON.parse(fixture.uiState.get(DRAFT_STORAGE_KEY) ?? "[]");
+const storedDrafts = async () => fixture.keptEntries("draft.");
 const browserCopy = (key) => page.evaluate((stored) => localStorage.getItem(stored), key);
 const crew = page.getByRole("complementary", { name: "Crew" });
 const ceo = page.getByRole("region", { name: "CEO", exact: true });
@@ -502,7 +502,7 @@ try {
   assert.ok(Buffer.byteLength(LONG_PASTE) > LONG_PASTE_BYTES);
   const attach = pipTile.getByRole("button", { name: "Attach", exact: true });
   const attached = pipTile.getByRole("list", { name: "Attachments", exact: true }).getByRole("listitem");
-  const storedAttachments = async () => JSON.parse(fixture.uiState.get(ATTACHMENT_STORAGE_KEY) ?? "[]");
+  const storedAttachments = async () => fixture.keptEntries("files.");
   const choose = async (files) => {
     const choosing = page.waitForEvent("filechooser");
     await attach.click();
