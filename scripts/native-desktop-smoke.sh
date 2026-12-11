@@ -6,23 +6,41 @@ openbox --sm-disable >"$GOBLINS_STATE_DIR/window-manager.log" 2>&1 &
 wm=$!
 pid=""
 daemon=""
+engine=""
 session="native-qualification"
+first="$(mktemp -d "${RUNNER_TEMP:-/tmp}/goblins-first-launch.XXXXXXXX")"
 project="$(mktemp -d "${RUNNER_TEMP:-/tmp}/goblins-native-project.XXXXXXXX")"
 request="$GOBLINS_STATE_DIR/native-resource-request.json"
 policy="$GOBLINS_STATE_DIR/native-policy.json"
 printf '%s\n' '{"memory_bytes":1048576,"cpu_slots":1,"disk_bytes":0,"max_processes":8,"enforcement":"admission_only"}' >"$request"
 printf '%s\n' '{"host_memory_reserve_bytes":0,"host_memory_reserve_percent":0,"memory_budget_bytes":67108864,"cpu_slot_budget":1,"max_concurrent_jobs":1,"disk_floor_bytes":0,"max_snapshot_age_ms":5000}' >"$policy"
+stop_herdr() {
+  local state="$1" name="$2" endpoint socket
+  endpoint="$(printf '%s\0%s' "$state" "$name" | sha256sum | cut -c1-32)"
+  socket="/tmp/goblins-hc-$(id -u)/$endpoint.sock"
+  if [ -S "$socket" ]; then
+    HC_SOCKET="$socket" XDG_STATE_HOME="$state/herdr" timeout 15 "$GOBLINS_TEST_HERDR" server stop
+    test ! -S "$socket"
+  fi
+}
+stop_first_engine() {
+  if [ -n "$engine" ]; then
+    kill "$engine" 2>/dev/null || true
+    for ((i=0;i<30;i++)); do
+      if ! kill -0 "$engine" 2>/dev/null; then break; fi
+      sleep 1
+    done
+    engine=""
+  fi
+  stop_herdr "$first" goblins-v2
+}
 cleanup() {
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   if [ -n "$daemon" ]; then kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true; fi
   kill "$wm" 2>/dev/null || true
   wait "$wm" 2>/dev/null || true
-  endpoint="$(printf '%s\0%s' "$GOBLINS_STATE_DIR" "$session" | sha256sum | cut -c1-32)"
-  socket="/tmp/goblins-hc-$(id -u)/$endpoint.sock"
-  if [ -S "$socket" ]; then
-    HC_SOCKET="$socket" XDG_STATE_HOME="$GOBLINS_STATE_DIR/herdr" timeout 15 "$GOBLINS_TEST_HERDR" server stop
-    test ! -S "$socket"
-  fi
+  stop_first_engine
+  stop_herdr "$GOBLINS_STATE_DIR" "$session"
 }
 trap cleanup EXIT
 for ((i=0;i<30;i++)); do
@@ -32,7 +50,7 @@ for ((i=0;i<30;i++)); do
 done
 grep -q _NET_ACTIVE_WINDOW <<< "$(xprop -root _NET_SUPPORTED)"
 launch_shell() {
-  goblins-desktop >>"$GOBLINS_STATE_DIR/shell.log" 2>&1 &
+  env "$@" goblins-desktop >>"$GOBLINS_STATE_DIR/shell.log" 2>&1 &
   pid=$!
 }
 capture_window() {
@@ -64,16 +82,32 @@ close_shell() {
   wait "$pid"
   pid=""
 }
-launch_shell
+runtime="$GOBLINS_TEST_RUNTIME"
+test -x "$runtime/goblinsd"
+test -x "$runtime/herdr-core"
+test -f "$runtime/web/index.html"
+launch_shell GOBLINS_HC="$GOBLINS_STATE_DIR/no-herdr-core"
 capture_window '^Code Goblins \| Herdr Core [0-9.]+ is not installed$' "$SCREENSHOT"
 test ! -e "$GOBLINS_STATE_DIR/connection.json"
 printf '%s\n' 'Visible offline native window and nonblank capture verified.'
 close_shell
+launch_shell GOBLINS_STATE_DIR="$first"
+capture_window '^(Code Goblins|Goblins . Home)$' "${SCREENSHOT%.png}-first-launch.png"
+started=0
+for ((i=0;i<60;i++)); do
+  kill -0 "$pid"
+  if "$runtime/goblinsd" --state-dir "$first" resources >/dev/null 2>&1; then started=1; break; fi
+  sleep 1
+done
+if [ "$started" != 1 ]; then cat "$first/desktop-engine.log" >&2 || true; fi
+test "$started" = 1
+engine="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$first/connection.json")"
+tr '\0' '\n' < "/proc/$engine/cmdline" | grep -Fx -- "$runtime/herdr-core"
+close_shell
+stop_first_engine
+printf '%s\n' 'First launch from the installed package started its own engine on the Herdr Core the package carries.'
 # Start the actual installed controller and verify reconnect through the
 # native client. No agent or provider account is used by this smoke.
-runtime="$GOBLINS_TEST_RUNTIME"
-test -x "$runtime/goblinsd"
-test -f "$runtime/web/index.html"
 "$runtime/goblinsd" --state-dir "$GOBLINS_STATE_DIR" serve --hc "$GOBLINS_TEST_HERDR" --hc-session "$session" --ui-dist "$runtime/web" --listen 127.0.0.1:0 --policy "$policy" >"$GOBLINS_STATE_DIR/controller.log" 2>&1 &
 daemon=$!
 ready=0

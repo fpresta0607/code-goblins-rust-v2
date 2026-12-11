@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,8 @@ CHECK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECK)
 
 VERIFIED = b"#!/bin/sh\necho herdr-core 0.1.23\n"
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGING_WORKFLOWS = (".github/workflows/native-desktop.yml", ".github/workflows/release.yml")
 
 
 @unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb builds and reads the fixture packages")
@@ -76,6 +79,22 @@ class CheckLinuxPackageTests(unittest.TestCase):
 
     def test_the_release_config_makes_the_package_depend_on_what_the_engine_runs(self):
         self.assertEqual(set(CHECK.required()), {"git", "bubblewrap", "passt", "xvfb"})
+
+
+class PinnedHerdrCoreTests(unittest.TestCase):
+    def test_every_workflow_that_packages_herdr_core_fetches_the_version_the_engine_pins(self):
+        engine = (ROOT / "crates/goblins-core/src/herdr.rs").read_text(encoding="utf-8")
+        pinned = re.search(r'pub const PINNED_VERSION: &str = "([^"]+)";', engine).group(1)
+        fetched = set()
+        for workflow in PACKAGING_WORKFLOWS:
+            with self.subTest(workflow=workflow):
+                text = (ROOT / workflow).read_text(encoding="utf-8")
+                url = re.search(r"^  HERDR_URL: (\S+)$", text, re.M).group(1)
+                sha = re.search(r"^  HERDR_SHA256: ([0-9a-f]{64})$", text, re.M).group(1)
+                self.assertEqual(url, f"https://releases.herdr.dev/core/{pinned}/herdr-core-linux-x86_64.tar.gz")
+                self.assertIn('sha256sum --check --strict', text)
+                fetched.add((url, sha))
+        self.assertEqual(len(fetched), 1)
 
 
 if __name__ == "__main__":
