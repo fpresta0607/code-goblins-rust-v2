@@ -1,3 +1,4 @@
+import type { CheckResult } from "../check-result";
 import type { GoblinState } from "../goblin-art";
 import type { QuestLinkView } from "../quests/edit-types";
 
@@ -13,6 +14,8 @@ export type TrainRowView = {
   reason: TrainReasonView | null;
   note: string | null;
   canRemove: boolean;
+  checks: CheckResult;
+  pullRequestUrl: string | null;
 };
 
 export type TrainGroupView = {

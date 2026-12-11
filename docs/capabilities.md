@@ -139,7 +139,7 @@ A launch, an input or a landing that was in flight when the backup was taken sho
 A restore returns the engine to the moment of the backup, so work that was still waiting to start then starts after the restore, even where the engine ran it after the backup was taken.
 Take the backup with the engine stopped when that matters.
 A restore revokes every paired phone and enrolled worker, because the backup cannot know which of them were revoked after it was taken.
-A restore keeps the installation identity in the backup; a clone that gives a copy a new identity is not built.
+A restore keeps the installation identity in the backup. `goblinsd restore --as-clone` makes a copy for another machine instead: it gets a new installation identity, new cache namespaces and no chat bridge tokens or phone address.
 
 `goblinsd --state-dir <state> uninstall` lists what it would remove and what it keeps, and removes nothing.
 With `--backup <new path> --confirm` it writes a backup, verifies it, and only then removes what it listed.

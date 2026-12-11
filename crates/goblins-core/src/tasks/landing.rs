@@ -261,6 +261,16 @@ pub struct TrainEntry {
     pub reason: Option<String>,
     pub note: Option<String>,
     pub deadline_ms: Option<i64>,
+    pub pull_request_url: Option<String>,
+    pub checks: TrainChecks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrainChecks {
+    Passed,
+    Failed,
+    Pending,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,25 +289,64 @@ pub struct Train {
     pub open_not_listed: i64,
 }
 
-impl From<Entry> for TrainEntry {
-    fn from(entry: Entry) -> Self {
-        Self {
-            id: entry.id,
-            position: entry.position,
-            task_id: entry.task_id,
-            title: clip(&visible(&entry.title), MAX_LISTED_TITLE_BYTES),
-            state: entry.state,
-            lander: entry.lander,
-            head: entry.head,
-            reason: entry
-                .reason
-                .map(|reason| clip(&visible(&reason), MAX_LISTED_TEXT_BYTES)),
-            note: entry
-                .note
-                .map(|note| clip(&visible(&note), MAX_LISTED_TEXT_BYTES)),
-            deadline_ms: entry.deadline_ms,
-        }
-    }
+fn listed_entry(db: &Connection, entry: Entry) -> StateResult<TrainEntry> {
+    let pull_request_url: Option<String> = db
+        .query_row(
+            "SELECT json_extract(data,'$.url') FROM ships_v1 WHERE project_id=?1 AND operation_id=?2",
+            params![entry.worktree_project_id, entry.operation("ship")],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let gate_status: Option<String> = match &entry.gate_id {
+        Some(gate_id) => db
+            .query_row(
+                "SELECT json_extract(data,'$.record.status') FROM gates_v1 WHERE id=?1 AND project_id IN (?2,?3)",
+                params![gate_id, entry.worktree_project_id, entry.project_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten(),
+        None => None,
+    };
+    let checks = match (entry.state, gate_status.as_deref()) {
+        (EntryState::Landed, _) | (_, Some("passed")) => TrainChecks::Passed,
+        (_, Some("failed")) => TrainChecks::Failed,
+        _ => TrainChecks::Pending,
+    };
+    Ok(TrainEntry {
+        id: entry.id,
+        position: entry.position,
+        task_id: entry.task_id,
+        title: clip(&visible(&entry.title), MAX_LISTED_TITLE_BYTES),
+        state: entry.state,
+        lander: entry.lander,
+        head: entry.head,
+        reason: entry
+            .reason
+            .map(|reason| clip(&visible(&reason), MAX_LISTED_TEXT_BYTES)),
+        note: entry
+            .note
+            .map(|note| clip(&visible(&note), MAX_LISTED_TEXT_BYTES)),
+        deadline_ms: entry.deadline_ms,
+        pull_request_url,
+        checks,
+    })
+}
+
+pub(crate) fn shipped_quests(db: &Connection) -> StateResult<HashMap<String, String>> {
+    let mut query = db.prepare(
+        "SELECT json_extract(s.data,'$.url'),m.task_id FROM merge_train_v1 m
+           JOIN ships_v1 s ON s.project_id=json_extract(m.data,'$.worktree_project_id')
+            AND (s.operation_id=m.id||'-ship' OR s.operation_id GLOB m.id||'-ship-[0-9]*')
+         WHERE json_extract(s.data,'$.url') IS NOT NULL",
+    )?;
+    let found = query
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    Ok(found)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -682,7 +731,10 @@ fn train(db: &Connection, project_id: &str) -> StateResult<Train> {
     Ok(Train {
         project_id: project_id.into(),
         hold: read_hold(db, project_id)?,
-        entries: listed.into_iter().map(TrainEntry::from).collect(),
+        entries: listed
+            .into_iter()
+            .map(|entry| listed_entry(db, entry))
+            .collect::<StateResult<_>>()?,
         open_not_listed: (open - MAX_OPEN_LISTED).max(0),
     })
 }
@@ -2045,6 +2097,7 @@ mod tests {
         for migration in crate::away::SCHEMA
             .migrations
             .iter()
+            .chain(crate::gates::SCHEMA.migrations)
             .chain(SCHEMA.migrations)
         {
             db.execute_batch(migration).unwrap();
@@ -3015,6 +3068,90 @@ mod tests {
         assert_eq!(
             first.note.as_deref(),
             Some(format!("line next{}", "n".repeat(1015)).as_str())
+        );
+    }
+
+    #[test]
+    fn a_listed_entry_links_its_pull_request_and_shows_its_gate_receipt() {
+        let db = connection();
+        let ship = |project: &str, operation: &str, url: &str| {
+            db.execute(
+                "INSERT INTO ships_v1 VALUES(?1,?2,'digest',?3)",
+                params![
+                    project,
+                    operation,
+                    serde_json::json!({ "url": url }).to_string()
+                ],
+            )
+            .unwrap();
+        };
+        let gate = |id: &str, status: &str| {
+            db.execute(
+                "INSERT INTO gates_v1 VALUES('worktree-a',?1,?2)",
+                params![
+                    id,
+                    serde_json::json!({ "record": { "status": status } }).to_string()
+                ],
+            )
+            .unwrap();
+        };
+        let mut shipped = landing("a", "p", 0);
+        shipped.position = 1;
+        shipped.state = EntryState::Requested;
+        shipped.gate_id = Some("gate-passed".into());
+        let mut failed = landing("a", "p", 1);
+        failed.position = 2;
+        failed.state = EntryState::Failed;
+        failed.gate_id = Some("gate-failed".into());
+        let mut unverified = landing("b", "p", 0);
+        unverified.position = 3;
+        for entry in [&shipped, &failed, &unverified] {
+            write_entry(&db, entry).unwrap();
+        }
+        ship(
+            "worktree-a",
+            &shipped.operation("ship"),
+            "https://github.com/acme/app/pull/7",
+        );
+        ship(
+            "worktree-b",
+            "b-0-merge",
+            "https://github.com/acme/app/pull/8",
+        );
+        gate("gate-passed", "passed");
+        gate("gate-failed", "failed");
+
+        let listed = train(&db, "p").unwrap();
+
+        let shown: Vec<(&str, Option<&str>, TrainChecks)> = listed
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.id.as_str(),
+                    entry.pull_request_url.as_deref(),
+                    entry.checks,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "a-0",
+                    Some("https://github.com/acme/app/pull/7"),
+                    TrainChecks::Passed
+                ),
+                ("a-1", None, TrainChecks::Failed),
+                ("b-0", None, TrainChecks::Pending),
+            ]
+        );
+        assert_eq!(
+            shipped_quests(&db).unwrap(),
+            HashMap::from([(
+                "https://github.com/acme/app/pull/7".to_owned(),
+                "a".to_owned()
+            )])
         );
     }
 
