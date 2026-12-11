@@ -36,7 +36,6 @@ function spendFacts(card: SpendOwnerCard): CardFact[] {
   ];
 }
 
-/** A goblin's stage about to start on a key its provider charges per use. Only a press here allows it, once. */
 export function SpendCard({ persona, title, meta, card, pager, isBusy = false, onAllow, onDecline }: SpendCardProps) {
   return (
     <DialogueFrame data-feature="spend-card">

@@ -183,7 +183,6 @@ export const agentModelsSchema = z.object({
   modes: z.array(choiceSchema),
   efforts: z.array(choiceSchema),
   settable_efforts: z.array(id),
-  /** What the agent had selected when it reported its effort levels, which are the levels of that model alone. */
   selected: z.object({ model: id.nullable() }).optional(),
   defaults: z.object({ model: id.optional(), effort: id.optional() }),
   /** Absent when no model has a known price. */
