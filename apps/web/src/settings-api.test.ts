@@ -50,7 +50,7 @@ async function withResponses<Result>(responses: readonly { status?: number; body
 const each = <Item>(schema: z.ZodType<Item, z.ZodTypeDef, unknown>, items: readonly Item[]) => items.map((item) => [schema, item] as const);
 
 const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknown>, unknown])[] = [
-  ...each(updatesReportSchema, [fixtures.UPDATES_NONE, fixtures.UPDATES_ONE, fixtures.UPDATES_TWO, fixtures.UPDATES_SEVERAL, fixtures.UPDATES_IN_FLIGHT]),
+  ...each(updatesReportSchema, [fixtures.UPDATES_NONE, fixtures.UPDATES_ONE, fixtures.UPDATES_TWO, fixtures.UPDATES_SEVERAL, fixtures.UPDATES_IN_FLIGHT, fixtures.UPDATES_WITH_PROGRAM]),
   ...each(installedAgentSchema, [...fixtures.AGENTS_EVERY_STATE, fixtures.AGENT_SIGNING_IN]),
   ...each(signInLinkSchema, [{ link: { url: fixtures.SIGN_IN_LINK } }]),
   ...each(agentOverviewSchema, [fixtures.AGENT_OVERVIEW]),
@@ -74,6 +74,14 @@ const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknow
 
 test("every gallery fixture satisfies the contract unchanged", () => {
   for (const [schema, fixture] of FIXTURE_CASES) assert.deepEqual(schema.parse(fixture), fixture);
+});
+
+test("an update row keeps every part the engine names, and a row from an older engine without one still reads", () => {
+  for (const part of ["release", "adapter", "program", "packages"] as const) {
+    assert.equal(updatesReportSchema.parse({ ...fixtures.UPDATES_NONE, updates: [{ ...fixtures.PROGRAM_UPDATE, part }] }).updates[0].part, part);
+  }
+  assert.equal(updatesReportSchema.parse(fixtures.UPDATES_TWO).updates[0].part, undefined);
+  assert.equal(updatesReportSchema.safeParse({ ...fixtures.UPDATES_NONE, updates: [{ ...fixtures.PROGRAM_UPDATE, part: "plugin" }] }).success, false);
 });
 
 test("a key response never carries the key or any part of it to the screen", async () => {

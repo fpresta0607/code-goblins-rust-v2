@@ -5,9 +5,17 @@ type UpdateState = PendingUpdate["state"];
 
 const KIND_RANKS: Readonly<Record<PendingUpdate["kind"], number>> = { app: 0, agent: 1, connector: 2, terminal_service: 2, browser: 2 };
 
-const STATE_LABELS: Readonly<Record<UpdateState, string>> = { ready: "ready", applying: "installing", waiting: "waiting", failed: "rolled back" };
+const STATE_LABELS: Readonly<Record<UpdateState, string>> = { ready: "ready", applying: "installing", waiting: "waiting", failed: "rolled back", elsewhere: "updated outside Goblins" };
 
-const ACTION_LABELS: Readonly<Record<UpdateState, string | null>> = { ready: "Update", applying: null, waiting: null, failed: "Retry" };
+const ACTION_LABELS: Readonly<Record<UpdateState, string | null>> = { ready: "Update", applying: null, waiting: null, failed: "Retry", elsewhere: null };
+
+export function isAppliedElsewhere(update: PendingUpdate): boolean {
+  return update.state === "elsewhere" || update.part === "program";
+}
+
+export function updateKey(update: PendingUpdate): string {
+  return `${update.kind}-${update.id}-${update.part ?? "whole"}`;
+}
 
 /** The app first, then agents, then the rest, each by name. */
 export function orderUpdates(updates: readonly PendingUpdate[]): PendingUpdate[] {
@@ -18,13 +26,14 @@ export function updateStateLabel(state: UpdateState): string {
   return STATE_LABELS[state];
 }
 
-/** The one action a pending update offers. None while it installs or waits. */
-export function updateActionLabel(state: UpdateState): string | null {
-  return ACTION_LABELS[state];
+/** The one action a pending update offers. None while it installs or waits, or where Goblins does not apply it. */
+export function updateActionLabel(update: PendingUpdate): string | null {
+  return isAppliedElsewhere(update) ? null : ACTION_LABELS[update.state];
 }
 
 /** The one secondary line of an update row: the new version, then what changed or where it stands. */
 export function updateDetail(update: PendingUpdate): string {
+  if (isAppliedElsewhere(update)) return [`${update.available_version} is out`, update.reason ?? ""].filter(Boolean).join(", ");
   switch (update.state) {
     case "ready":
       return [`${update.available_version} is ready`, update.summary, update.is_restart_required ? "needs a restart" : ""].filter(Boolean).join(", ");
@@ -34,6 +43,8 @@ export function updateDetail(update: PendingUpdate): string {
       return `${update.available_version} waits for a quiet moment`;
     case "failed":
       return [`${update.available_version} rolled back`, update.reason ?? ""].filter(Boolean).join(", ");
+    case "elsewhere":
+      return "";
   }
 }
 
@@ -44,7 +55,7 @@ export function appStatus(report: UpdatesReport, now: number): string {
 }
 
 export function readyUpdates(updates: readonly PendingUpdate[]): PendingUpdate[] {
-  return orderUpdates(updates).filter((update) => update.state === "ready");
+  return orderUpdates(updates).filter((update) => update.state === "ready" && !isAppliedElsewhere(update));
 }
 
 export type UpdateNoticeText = { title: string; detail: string; actionLabel: "Update" | "Open" };
