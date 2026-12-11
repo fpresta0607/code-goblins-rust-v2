@@ -2,7 +2,9 @@
 
 Status: required for the native shell release. The browser build includes Help & setup. The separate [Tauri desktop candidate](../apps/desktop/README.md) implements an offline screen, restart UI, restart controller, stop engine and quit.
 On Windows and macOS closing the last window hides it and the app stays in the tray, where a click brings it back; on Linux, where not every desktop shows a tray, closing the last window quits the shell and leaves the engine running.
-Restart controller and Stop engine go through the engine's own stop, which refuses while a turn or job is running or queued and then names the counts in the window title.
+Restart controller and Stop engine first read what the engine is running, then ask in a native dialog that shows the running and queued counts.
+While a turn, a waiting message or a job is running or queued the dialog only names it and the engine is left running; draining and cancelling that work from the dialog are not built.
+With nothing running the owner confirms, and the engine's own stop then fences new work from the desktop, the phone and the scheduler, waits for requests it already admitted, and stops only if it is still quiet.
 Drafts and the tile layout are kept by the engine, so they survive an engine restart on a new port.
 At launch it reaches the running engine or starts it without a menu choice, on every platform.
 The window shows one line per step, then Home, or the reason and the one action to take.
