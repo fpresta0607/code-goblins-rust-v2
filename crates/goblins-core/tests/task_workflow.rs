@@ -4762,6 +4762,26 @@ async fn a_child_task_inherits_its_parents_tier_and_never_goes_below_it() {
 }
 
 #[tokio::test]
+async fn a_task_that_waits_on_another_never_checks_below_it() {
+    let fixture = Fixture::new().await;
+    let mut before = fixture.request();
+    before.id = "before".into();
+    before.tiering.touches = vec!["src/auth".into()];
+    fixture.tasks.create(before).await.unwrap();
+    let mut after = fixture.request();
+    after.id = "after".into();
+    after.instruction = MECHANICAL_ASK.into();
+
+    let after = fixture
+        .tasks
+        .create_with_predecessors(after, vec!["before".into()])
+        .await
+        .unwrap();
+
+    assert_eq!(after.checking.unwrap().tier, CheckingTier::Critical);
+}
+
+#[tokio::test]
 async fn a_child_rechecks_the_parent_tier_at_its_gate() {
     let fixture = Fixture::new().await;
     let mut parent = fixture.request();

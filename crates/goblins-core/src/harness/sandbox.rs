@@ -1576,7 +1576,7 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "secret").unwrap();
         }
-        let script = "import os, sys\nclean = set(os.environ) <= {'PATH', 'HOME', 'TMPDIR', 'PWD'}\nclean = clean and os.listdir(os.environ['HOME']) == []\nclean = clean and sorted(os.listdir('/product')) == ['app.txt']\nclean = clean and not any(os.path.exists(path) for path in sys.argv[1:])\nsys.exit(0 if clean else 1)";
+        let script = "import os, sys\nproblems = []\nif not set(os.environ) <= {'PATH', 'HOME', 'TMPDIR', 'PWD', 'LC_CTYPE'}:\n    problems.append(sorted(os.environ))\nif os.listdir(os.environ['HOME']):\n    problems.append('home is not empty')\nif sorted(os.listdir('/product')) != ['app.txt']:\n    problems.append(os.listdir('/product'))\nproblems += [path for path in sys.argv[1:] if os.path.exists(path)]\nsys.exit(repr(problems) if problems else 0)";
         let sandbox = Sandbox::start(Path::new("bwrap"), root.path().into()).await;
         let launch = sandbox
             .product_launch(

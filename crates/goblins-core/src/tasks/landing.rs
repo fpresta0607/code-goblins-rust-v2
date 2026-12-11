@@ -1664,8 +1664,8 @@ impl TaskService {
     }
 
     async fn perform(&self, entry: &Entry, due: Due) -> Result<Option<Event>> {
-        let _guard = self.operations.lock().await;
         if !matches!(due, Due::MergeStatus) {
+            let _guard = self.operations.lock().await;
             let mut task = self.load(&entry.task_id).await?;
             if task.record.state == TaskState::Ready
                 && self.reverify_raised_lineage(&mut task).await?
@@ -1694,6 +1694,7 @@ impl TaskService {
                 }
             }
             Due::Update => {
+                let _guard = self.operations.lock().await;
                 let task = self.load(&entry.task_id).await?;
                 ensure!(
                     task.record.state == TaskState::Ready,

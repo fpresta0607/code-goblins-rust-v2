@@ -216,6 +216,7 @@ struct Fixture {
     source: PathBuf,
     goblin_commit: Option<(&'static str, &'static str)>,
     floor: Option<CheckingTier>,
+    parent: Option<String>,
     gate: Vec<String>,
     projects: Arc<ProjectService>,
     sessions: Arc<SessionService>,
@@ -347,6 +348,7 @@ impl Fixture {
             source,
             goblin_commit: None,
             floor: None,
+            parent: None,
             gate: vec!["/bin/true".into()],
             projects,
             sessions,
@@ -555,6 +557,7 @@ impl Fixture {
                 repair_budget: RepairBudget::default(),
                 tiering: TierRequest {
                     floor: self.floor,
+                    parent: self.parent.clone(),
                     ..Default::default()
                 },
             })
@@ -872,6 +875,12 @@ async fn run_case(name: &str, root: PathBuf) {
         "test_markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges" => {
             Box::pin(markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges(fixture))
                 .await
+        }
+        "test_a_child_whose_parent_rose_is_verified_again_before_it_lands" => {
+            Box::pin(a_child_whose_parent_rose_is_verified_again_before_it_lands(
+                fixture,
+            ))
+            .await
         }
         "test_the_update_waits_while_the_task_is_not_ready" => {
             Box::pin(the_update_waits_while_the_task_is_not_ready(fixture)).await
@@ -2425,6 +2434,46 @@ async fn markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges(fix
     assert_eq!(fixture.gh_calls("merge"), 0);
 }
 
+async fn a_child_whose_parent_rose_is_verified_again_before_it_lands(mut fixture: Fixture) {
+    let source = fixture.source.clone();
+    fixture
+        .ready_task("parent", "source", &source, PLANNED)
+        .await;
+    fixture.parent = Some("parent".into());
+    let child = fixture.ready(PLANNED).await;
+    fixture
+        .database()
+        .execute(
+            "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.checking.tier','critical') WHERE id='parent'",
+            [],
+        )
+        .unwrap();
+
+    let refused = fixture
+        .tasks
+        .land(
+            "task",
+            LandRequest {
+                id: "land-notes".into(),
+                evidence: None,
+            },
+            Lander::Owner,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(child.checking.unwrap().tier, CheckingTier::Standard);
+    assert!(
+        refused.to_string().contains("higher inherited tier"),
+        "{refused:#}"
+    );
+    let task = fixture.tasks.get("task").await.unwrap();
+    assert_ne!(task.state, TaskState::Ready);
+    assert_eq!(task.checking.unwrap().tier, CheckingTier::Critical);
+    assert!(fixture.tasks.landing("land-notes").await.is_err());
+    assert_eq!(fixture.gh_calls("merge"), 0);
+}
+
 async fn the_update_waits_while_the_task_is_not_ready(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let source = fixture.source.clone();
@@ -2748,6 +2797,11 @@ fn test_a_resumed_merge_with_conflict_markers_left_is_refused_naming_the_files()
 #[test]
 fn test_markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges() {
     isolated_case("test_markers_a_merge_of_the_tip_kept_are_refused_before_the_forge_merges");
+}
+
+#[test]
+fn test_a_child_whose_parent_rose_is_verified_again_before_it_lands() {
+    isolated_case("test_a_child_whose_parent_rose_is_verified_again_before_it_lands");
 }
 
 #[test]
