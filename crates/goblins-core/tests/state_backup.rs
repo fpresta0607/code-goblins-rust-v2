@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use goblins_core::{
+    archive::{Archive, Step},
     backup::{self, Manifest},
     controller::Controller,
     decided_by::Client,
@@ -560,6 +561,165 @@ async fn the_archived_months_are_backed_up_and_restored_with_the_database() {
         .query_row("SELECT id FROM unit", [], |row| row.get(0))
         .unwrap();
     assert_eq!(kept, "quest-old");
+}
+
+const DAY_MS: i64 = 86_400_000;
+const SETTLED_MS: i64 = 1_735_689_600_000;
+
+fn a_finished_chat_of_no_quest(state: &Path) {
+    let database = Connection::open(state.join(backup::DATABASE)).unwrap();
+    database
+        .execute(
+            "INSERT INTO projects_v1(id,name,cwd,created_at_ms) VALUES('one','One','/work/one',0)",
+            [],
+        )
+        .unwrap();
+    for (chat, at) in [("loose", SETTLED_MS), ("anchor", SETTLED_MS + 399 * DAY_MS)] {
+        let folder = state
+            .join("chats")
+            .join(format!("instance-{chat}"))
+            .join("turn");
+        database
+            .execute(
+                "INSERT INTO harness_chats(id,stored) VALUES(?1,?2)",
+                rusqlite::params![
+                    chat,
+                    json!({"instance_id": format!("instance-{chat}"), "updated_at_ms": at, "spec": {"cwd": "/work/one"}})
+                        .to_string()
+                ],
+            )
+            .unwrap();
+        database
+            .execute(
+                "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES(?1,'turn',0,?2)",
+                rusqlite::params![
+                    chat,
+                    json!({"directory": folder, "record": {"id": "turn", "state": "completed", "updated_at_ms": at}})
+                        .to_string()
+                ],
+            )
+            .unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("journal.jsonl"),
+            format!("{{\"chat\":\"{chat}\"}}\n"),
+        )
+        .unwrap();
+    }
+}
+
+async fn archive_everything(archive: &Archive) {
+    let mut cursor = None;
+    loop {
+        match archive
+            .step(cursor.clone(), SETTLED_MS + 400 * DAY_MS)
+            .await
+            .unwrap()
+        {
+            Step::Examined(next) => cursor = Some(next),
+            Step::Working => {}
+            Step::Finished => return,
+            Step::Held { why, .. } => panic!("{why}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_archived_chat_is_backed_up_restored_and_read_back() {
+    let fixture = Fixture::new();
+    let running = engine(&fixture.state).await;
+    a_finished_chat_of_no_quest(&fixture.state);
+    let archive = Archive::new(running.store.clone(), &fixture.state);
+    archive_everything(&archive).await;
+    drop(archive);
+    running.stop().await;
+    let elsewhere = fixture.root.path().join("elsewhere/state");
+
+    backup::write(&fixture.state, &fixture.backup).unwrap();
+    backup::restore(&fixture.backup, &elsewhere).unwrap();
+
+    assert_eq!(fixture.manifest()["schema"]["archive"], json!(4));
+    assert!(!elsewhere.join("chats/instance-loose").exists());
+    assert_eq!(
+        one(
+            &elsewhere.join(backup::DATABASE),
+            "SELECT group_concat(id) FROM harness_chats"
+        ),
+        "anchor"
+    );
+    let restored = engine(&elsewhere).await;
+    let archive = Archive::new(restored.store.clone(), &elsewhere);
+    let read = archive.read("chat", "loose").await.unwrap();
+    assert_eq!(read.archived.month, "2025-01");
+    assert_eq!(read.record["instance_id"], "instance-loose");
+    assert_eq!(read.turns.len(), 1);
+    let page = archive.list("chat", None).await.unwrap();
+    assert_eq!(page.units.len(), 1);
+    drop(archive);
+    restored.stop().await;
+}
+
+#[tokio::test]
+async fn a_backup_from_before_archived_chats_restores_and_its_archive_index_migrates() {
+    let fixture = Fixture::new();
+    engine(&fixture.state).await.stop().await;
+    archive_month(&fixture.state, "2025-01");
+    name_in_the_archive_index(&fixture.state, "2025-01");
+    Connection::open(fixture.state.join(backup::DATABASE))
+        .unwrap()
+        .execute_batch(
+            "DROP TRIGGER archive_keeps_turns_in_order;
+             DROP INDEX archive_chat_candidates_v1;
+             CREATE TABLE archive_index_older(
+                kind TEXT NOT NULL CHECK(kind IN ('task')),
+                id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                settled_at_ms INTEGER NOT NULL,
+                month TEXT NOT NULL,
+                bytes INTEGER NOT NULL CHECK(bytes>=0),
+                sha256 TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('copying','verifying','removing','purging','archived')),
+                next_part INTEGER NOT NULL,
+                parts INTEGER NOT NULL,
+                PRIMARY KEY(kind,id));
+             INSERT INTO archive_index_older SELECT kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts FROM archive_index_v1;
+             DROP TABLE archive_index_v1;
+             ALTER TABLE archive_index_older RENAME TO archive_index_v1;
+             CREATE INDEX archive_index_in_progress_v1 ON archive_index_v1(kind,id) WHERE state<>'archived';
+             CREATE INDEX archive_index_by_month_v1 ON archive_index_v1(month);
+             UPDATE archive_schema SET version=3;",
+        )
+        .unwrap();
+    let elsewhere = fixture.root.path().join("elsewhere/state");
+
+    backup::write(&fixture.state, &fixture.backup).unwrap();
+    backup::restore(&fixture.backup, &elsewhere).unwrap();
+    engine(&elsewhere).await.stop().await;
+
+    assert_eq!(fixture.manifest()["schema"]["archive"], json!(3));
+    let database = elsewhere.join(backup::DATABASE);
+    assert_eq!(
+        one(
+            &database,
+            "SELECT CAST(version AS TEXT) FROM archive_schema"
+        ),
+        "4"
+    );
+    assert_eq!(
+        one(
+            &database,
+            "SELECT kind||'/'||id||'/'||month||'/'||state FROM archive_index_v1"
+        ),
+        "task/quest-old/2025-01/archived"
+    );
+    Connection::open(&database)
+        .unwrap()
+        .execute(
+            "INSERT INTO archive_index_v1(kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts,chat_id)
+             VALUES('chat','later','one',0,'2025-01',1,'digest','archived',0,0,'later')",
+            [],
+        )
+        .unwrap();
 }
 
 #[tokio::test]
