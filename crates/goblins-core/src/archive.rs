@@ -472,14 +472,15 @@ fn open_month(root: &Path, month: &str) -> Result<Connection> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)?;
+            .open(&path)?
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     let connection = Connection::open(&path)?;
     let application_id: i64 =
@@ -1438,6 +1439,23 @@ mod tests {
             )
             .ok()?;
         decompressed(&body, CHUNK_BYTES).ok()
+    }
+
+    #[test]
+    fn an_archive_month_is_owner_only_whenever_it_is_opened_even_when_it_was_left_loose() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        drop(open_month(&root, "2025-01").unwrap());
+        let month = root.join(FOLDER).join("2025-01.sqlite3");
+        assert_eq!(mode(&month), 0o600);
+        std::fs::set_permissions(&month, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        drop(open_month(&root, "2025-01").unwrap());
+
+        assert_eq!(mode(&month), 0o600);
+        assert_eq!(mode(&root.join(FOLDER)), 0o700);
     }
 
     #[test]
