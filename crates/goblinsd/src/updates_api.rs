@@ -29,9 +29,9 @@ struct Operation {
 
 async fn check(control: &Control) -> ApiResult<UpdatesReport> {
     let overview = control.app.agents.overview().await?;
-    let terminal_service = match control.sessions.runtime_answer().await {
+    let terminal_service = match control.sessions.runtime_version().await {
         Ok(_) => TerminalService::Pinned,
-        Err(HerdrError::Incompatible(detail)) => TerminalService::OtherVersion(detail),
+        Err(HerdrError::Incompatible { reason, .. }) => TerminalService::OtherVersion(reason),
         Err(error) => TerminalService::Silent(error.to_string()),
     };
     Ok(updates::check(Sources {

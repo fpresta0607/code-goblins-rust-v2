@@ -6,7 +6,7 @@ import { createOwnerCardsClient } from "../owner-cards-api";
 import { createOperationIntents } from "../operation-intents";
 import { ownerToken } from "../owner-session";
 import { createShowsClient } from "../shows-api";
-import { applyTextZoom, readTextZoom } from "../text-zoom";
+import { TEXT_ZOOM_STORAGE_KEY, applyTextZoom, readTextZoom } from "../text-zoom";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import type { IdeaId } from "../ui/help/help-content";
 import { joinClasses } from "../ui/join-classes";
@@ -101,6 +101,13 @@ export function ShellApp() {
   useLayoutEffect(() => {
     applyTextZoom(readTextZoom(localStorage), document.documentElement);
     return () => applyTextZoom(0, document.documentElement);
+  }, []);
+  useEffect(() => {
+    const follow = (event: StorageEvent) => {
+      if (event.key === TEXT_ZOOM_STORAGE_KEY) applyTextZoom(readTextZoom(localStorage), document.documentElement);
+    };
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
   }, []);
   useEffect(() => persistTour(tour, PREFERENCES), [tour]);
 

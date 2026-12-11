@@ -17,7 +17,11 @@ use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    sync::Mutex,
+};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "projects",
@@ -2405,15 +2409,35 @@ pub(crate) async fn run_read(
     limit: usize,
     timeout: Duration,
 ) -> Result<CommandOutput> {
+    run_with_input(command, None, limit, timeout).await
+}
+pub(crate) async fn run_with_input(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    limit: usize,
+    timeout: Duration,
+) -> Result<CommandOutput> {
     command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = command.spawn().context("start local tool")?;
     let stdout = child.stdout.take().context("tool stdout")?;
     let stderr = child.stderr.take().context("tool stderr")?;
+    let stdin = child.stdin.take();
     let collect = async move {
+        let feed = async move {
+            if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                stdin.write_all(&input).await.context("tool stdin")?;
+                stdin.shutdown().await.context("tool stdin")?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
         async fn read(reader: impl tokio::io::AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>> {
             let mut output = Vec::new();
             reader
@@ -2426,8 +2450,8 @@ pub(crate) async fn run_read(
             );
             Ok(output)
         }
-        let (stdout, stderr, status) =
-            tokio::try_join!(read(stdout, limit), read(stderr, 64 * 1024), async {
+        let ((), stdout, stderr, status) =
+            tokio::try_join!(feed, read(stdout, limit), read(stderr, 64 * 1024), async {
                 Ok::<_, anyhow::Error>(child.wait().await?)
             })?;
         Ok::<_, anyhow::Error>(CommandOutput {

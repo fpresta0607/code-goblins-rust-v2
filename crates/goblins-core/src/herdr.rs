@@ -52,8 +52,8 @@ pub enum HerdrError {
     InvalidInput(String),
     #[error("Herdr transport I/O failed: {0}")]
     Io(#[from] std::io::Error),
-    #[error("incompatible Herdr Core: {0}")]
-    Incompatible(String),
+    #[error("incompatible Herdr Core: {reason}")]
+    Incompatible { reason: String, version: String },
     #[error(
         "Herdr core changed: expected {expected}, connected to {actual}; reconcile before acting"
     )]
@@ -609,16 +609,20 @@ impl Herdr {
             || hello.framed
             || hello.core.id.is_empty()
         {
-            return Err(HerdrError::Incompatible(format!(
-                "expected generation {PROTOCOL_GENERATION}, version {PINNED_VERSION}, plain mode and a core identity; got generation {}, version {}, framed {}",
-                hello.generation, hello.version, hello.framed
-            )));
+            return Err(HerdrError::Incompatible {
+                reason: format!(
+                    "expected generation {PROTOCOL_GENERATION}, version {PINNED_VERSION}, plain mode and a core identity; got generation {}, version {}, framed {}",
+                    hello.generation, hello.version, hello.framed
+                ),
+                version: hello.version,
+            });
         }
         for required in REQUIRED_METHODS {
             if !hello.methods.iter().any(|method| method == required) {
-                return Err(HerdrError::Incompatible(format!(
-                    "missing method {required}"
-                )));
+                return Err(HerdrError::Incompatible {
+                    reason: format!("missing method {required}"),
+                    version: hello.version,
+                });
             }
         }
         connection.hello = hello;

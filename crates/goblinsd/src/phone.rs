@@ -95,6 +95,11 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("POST", "/v2/updates/apply", Reach::Denied),
     ("POST", "/v2/updates/{kind}/{id}/apply", Reach::Denied),
     ("GET", "/v2/accounts", Reach::Denied),
+    (
+        "GET",
+        "/v2/agents/{id}/accounts/{account}/models",
+        Reach::Denied,
+    ),
     ("GET", "/v2/usage", Reach::Denied),
     ("GET", "/v2/tool-stores", Reach::Denied),
     ("POST", "/v2/tool-stores", Reach::Denied),

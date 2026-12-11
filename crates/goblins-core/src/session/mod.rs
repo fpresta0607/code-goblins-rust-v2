@@ -270,11 +270,7 @@ impl SessionService {
 
     /// The version the configured Herdr Core answers with. Asking may
     /// start the core, as any session launch would.
-    pub async fn runtime_version(&self) -> Result<String> {
-        Ok(self.runtime_answer().await?)
-    }
-
-    pub async fn runtime_answer(&self) -> herdr::Result<String> {
+    pub async fn runtime_version(&self) -> herdr::Result<String> {
         Ok(self.herdr.hello().await?.version)
     }
 

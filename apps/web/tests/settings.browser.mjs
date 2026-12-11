@@ -213,6 +213,25 @@ try {
   await expect(quiet).toHaveAttribute("aria-checked", "true");
   await section(settings, "General").getByRole("button", { name: "Reset Quiet shows", exact: true }).click();
   await expect(quiet).toHaveAttribute("aria-checked", "false");
+  const general = section(settings, "General");
+  const sendKey = general.getByRole("radiogroup", { name: "Send key", exact: true });
+  const during = general.getByRole("radiogroup", { name: "Follow-ups", exact: true });
+  await expect(sendKey.getByRole("radio", { name: "Enter", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(during.getByRole("radio", { name: "Queue", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(general.getByText("Normal", { exact: true })).toBeVisible();
+  await sendKey.getByRole("radio", { name: "Ctrl Enter", exact: true }).click();
+  await during.getByRole("radio", { name: "Send now", exact: true }).click();
+  await general.getByRole("button", { name: "Larger text", exact: true }).click();
+  await expect(general.getByText("Large", { exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-text-zoom", "1");
+  for (const name of ["Send key", "Follow-ups", "Text size"]) await expect(general.getByRole("button", { name: `Reset ${name}`, exact: true })).toBeVisible();
+  assert.deepEqual(await page.evaluate(() => [localStorage.getItem("goblins-send-key"), localStorage.getItem("goblins-follow-up")]), ["ctrl-enter", "now"]);
+  await bothThemes(page, "settings-general-desktop");
+  for (const name of ["Send key", "Follow-ups", "Text size"]) await general.getByRole("button", { name: `Reset ${name}`, exact: true }).click();
+  await expect(sendKey.getByRole("radio", { name: "Enter", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(during.getByRole("radio", { name: "Queue", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("html")).not.toHaveAttribute("data-text-zoom", /./);
+  await expect(general.getByRole("button", { name: /^Reset / })).toHaveCount(0);
   await navRow(settings, "Decision model").click();
   const decisions = section(settings, "Decision model");
   for (const line of ["A small model helps sort new work", "The model that sorts each item", "The most calls in 24 hours", "The highest price per million tokens"]) {
