@@ -523,6 +523,7 @@ export function isUnservedRoute(address) {
 
 export function createFixtureController() {
   const requests = [],
+    reads = [],
     frames = [];
   const projects = [
     { id: "atlas", name: "Atlas", cwd: "/projects/atlas", created_at_ms: 0 },
@@ -779,6 +780,7 @@ export function createFixtureController() {
   const observedSessions = new Set();
   const fixture = {
     requests,
+    reads,
     frames,
     sockets: [],
     isOffline: false,
@@ -1043,6 +1045,7 @@ export function createFixtureController() {
         const isAttachmentUpload = method === "POST" && /^\/v2\/chats\/[^/]+\/attachments\/[^/]+$/.test(url.pathname);
         const body = (method === "POST" && !isSpeechUpload && !isAttachmentUpload) || method === "PUT" ? request.postDataJSON() : undefined;
         if (body) requests.push({ path: url.pathname, body });
+        if (method === "GET") reads.push({ path: url.pathname, at: Date.now() });
         let value;
         const parts = url.pathname.split("/");
         if (parts[2] === "projects" && parts[4] === "quick-connect") {
