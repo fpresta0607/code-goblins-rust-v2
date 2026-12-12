@@ -100,7 +100,8 @@ def host(package, output):
         tools = measurements(status.read_text(encoding="ascii").splitlines())
     report = {"commit": commit, "version": version, "deb_sha256": package_hash, "image_sha256": IMAGE_SHA256,
               "guest": "Ubuntu 24.04 amd64 KVM Openbox Xvfb", "browser": browser, "tools": tools,
-              "checks": STAGES, "qualification": "unsigned, synthetic project, no sign-in, fixture polkit decision"}
+              "checks": [name for name in STAGES if name != "browser" or browser != "unavailable"],
+              "qualification": "unsigned, synthetic project, no sign-in, fixture polkit decision"}
     output.write_text(json.dumps(report, indent=2) + "\n")
 
 
@@ -245,7 +246,7 @@ def setup(browser):
     if browser != "unavailable":
         require(dependencies["browser"]["found"] and dependencies["browser"]["version"] == browser, "browser missing")
         program = STATE / "browser" / browser / "chrome-headless-shell-linux64/chrome-headless-shell"
-        require(browser in run(program, "--version"), "browser version mismatch")
+        require(browser in run(program, "--version").split(), "browser version mismatch")
 
 
 def launch():

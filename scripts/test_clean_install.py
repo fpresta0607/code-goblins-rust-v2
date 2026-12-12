@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,44 @@ SPEC.loader.exec_module(DRIVER)
 
 
 class CleanInstallTests(unittest.TestCase):
+    def test_prior_installations_prevent_clean_machine_claims(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(DRIVER.shutil, "which") as which, \
+                patch.object(DRIVER, "run") as run:
+            home = Path(directory)
+            with patch.object(DRIVER, "RUNTIME", home / "package/runtime"):
+                which.return_value = None
+                run.return_value = "base-files"
+                DRIVER.assert_absent(home)
+                which.side_effect = lambda name: name == "herdr-core"
+                with self.assertRaisesRegex(ValueError, "program"):
+                    DRIVER.assert_absent(home)
+                which.side_effect = None
+                run.return_value = "base-files\ncode-goblins"
+                with self.assertRaisesRegex(ValueError, "packaged"):
+                    DRIVER.assert_absent(home)
+                (home / ".local/state/goblins-v2").mkdir(parents=True)
+                with self.assertRaisesRegex(ValueError, "previous installation"):
+                    DRIVER.assert_absent(home)
+
+    def test_missing_or_wrong_browser_fails_after_the_candidate_gains_a_pin(self):
+        dependencies = [{"id": name, "found": True} for name in ("git", "node", "npm", "xvfb", "bubblewrap", "pasta")]
+        browser = {"id": "browser", "found": False, "version": None}
+        dependencies.extend([browser, {"id": "herdr_core", "is_current": True}])
+        with patch.object(DRIVER, "cli", side_effect=lambda _: json.dumps({"dependencies": dependencies})), \
+                patch.object(DRIVER, "run", return_value="Chrome 1.2.3.4") as run:
+            DRIVER.setup("unavailable")
+            with self.assertRaisesRegex(ValueError, "browser missing"):
+                DRIVER.setup("1.2.3.4")
+            browser.update(found=True, version="1.2.3.4")
+            DRIVER.setup("1.2.3.4")
+            for wrong in ("Chrome 1.2.3.5", "Chrome 1.2.3.40"):
+                run.return_value = wrong
+                with self.assertRaisesRegex(ValueError, "browser version mismatch"):
+                    DRIVER.setup("1.2.3.4")
+            dependencies[-1]["is_current"] = False
+            with self.assertRaisesRegex(ValueError, "packaged Herdr"):
+                DRIVER.setup("unavailable")
+
     def test_desktop_services_cannot_write_into_the_measurement_stream(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(DRIVER.subprocess, "run") as start:
             home = Path(directory)

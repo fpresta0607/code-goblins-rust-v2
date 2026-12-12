@@ -82,10 +82,13 @@ for tool in git python3 bwrap node npx openssl Xvfb pasta; do
 done
 test -x "$herdr"
 cli setup | python3 -c 'import json,sys
-rows = {r["id"]:r for r in json.load(sys.stdin)["dependencies"]}
-sys.exit(0 if rows["herdr_core"]["is_current"] and (sys.argv[1] == "unavailable" or rows["browser"]["found"]) else 1)' "$3"
+report = json.load(sys.stdin)
+rows = {r["id"]:r for r in report["dependencies"]}
+required = any("browser" in step["prepares"] for step in report["preparation"]) or rows["browser"]["is_current"] is not None
+ready = rows["browser"]["found"] and rows["browser"]["version"] == sys.argv[1]
+sys.exit(0 if rows["herdr_core"]["is_current"] and (ready or (not required and sys.argv[1] == "unavailable")) else 1)' "$3"
 if [ "$3" != unavailable ]; then
-    "$state/browser/$3/chrome-headless-shell-linux64/chrome-headless-shell" --version | grep -F "$3" >/dev/null
+    "$state/browser/$3/chrome-headless-shell-linux64/chrome-headless-shell" --version | awk -v version="$3" '{for(i=1;i<=NF;i++) if($i==version) found=1} END{exit !found}'
 fi
 if [ "$1" = Crash ]; then
     mkdir "$project"
