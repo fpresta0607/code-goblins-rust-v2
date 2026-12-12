@@ -15,6 +15,15 @@
       "dangerousDisableAssetCspModification": false
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "replace-with-the-owners-tauri-updater-public-key",
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": [

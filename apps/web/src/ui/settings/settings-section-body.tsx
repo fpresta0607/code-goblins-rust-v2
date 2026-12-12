@@ -80,7 +80,38 @@ export function SettingsSectionBody({ section, data, view, failures, actions, no
     case "playbooks":
       return <PlaybooksSection playbooks={data.playbooks} onRetry={() => actions.onRetry("playbooks")} />;
     case "storage":
-      return <StorageSection storage={data.storage} failure={failures.storage} onSetLimit={actions.onSetStorageLimit} onClear={actions.onClearStorage} onRetry={() => actions.onRetry("storage")} />;
+      return (
+        <StorageSection
+          storage={data.storage}
+          failure={failures.storage}
+          onSetLimit={actions.onSetStorageLimit}
+          onClear={actions.onClearStorage}
+          onRetry={() => actions.onRetry("storage")}
+          archive={{
+            archive: data.archive,
+            openItem: data.archivedItem,
+            openRef: view.openArchived,
+            failure: failures.archive,
+            isBusy,
+            now,
+            onOpen: actions.onOpenArchived,
+            onMore: actions.onMoreArchive,
+            onDelete: actions.onDeleteArchive,
+            onRetry: () => actions.onRetry("archive"),
+            onRetryItem: () => actions.onRetry("archivedItem"),
+          }}
+          backup={{
+            plan: data.uninstallPlan,
+            backup: data.backup,
+            isRemovingData: view.isRemovingData,
+            failure: failures.backup,
+            isBusy,
+            onBackUp: actions.onBackUp,
+            onRemoveDataChange: actions.onRemoveDataChange,
+            onRetryPlan: () => actions.onRetry("uninstallPlan"),
+          }}
+        />
+      );
     case "diagnostics":
       return <DiagnosticsSection diagnostics={data.diagnostics} projects={data.projects} onRecheck={() => actions.onRetry("diagnostics")} />;
     case "about":

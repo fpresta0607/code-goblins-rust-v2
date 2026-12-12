@@ -116,12 +116,34 @@ pub(crate) const MONTH_SCHEMA: Schema = Schema {
 };
 pub(crate) const FOLDER: &str = "archive";
 const CHUNK_BYTES: u64 = 8 * 1024 * 1024;
+pub const REPLY_BYTES: usize = 64 * 1024;
+pub const REPLIES_BYTES: usize = 1024 * 1024;
+pub const JOURNAL_BYTES_PER_READ: u64 = 64 * 1024 * 1024;
+const JOURNAL_FILE: &str = "events.jsonl";
+const QUIET_KINDS: [&str; 15] = [
+    "session",
+    "session_info",
+    "usage",
+    "context_usage",
+    "acp_capabilities",
+    "configuration",
+    "acp_config_options",
+    "available_commands",
+    "user_delta",
+    "user_content",
+    "user",
+    "started",
+    "completed",
+    "permission_response",
+    "agent_plan_removed",
+];
 const MONTH_BYTES: usize = 7;
 const TURNS_PER_UNIT: i64 = 16;
 const ENDED_TURN_STATES: [&str; 3] = ["completed", "failed", "cancelled"];
 const TURNS_CURSOR: &str = "{\"ceo_turns\":true}";
 const DONE_CURSOR: &str = "{\"done\":true}";
 const STATE_FILE_FOLDER: &str = "pi-state";
+pub const KEPT_TURN_RETRY_MS: i64 = 7 * DAY_MS;
 
 pub const MOVED_WITH_A_TASK: [&str; 26] = [
     "task_message_receipts_v1",
@@ -569,7 +591,7 @@ fn selection(table: &str, members: &Members) -> (String, Vec<rusqlite::types::Va
         "harness_chats" => ("id", text(&members.chats)),
         "chat_attachment_uses_v1" => (
             "chat_id",
-            if members.kind == Kind::Chat {
+            if members.kind != Kind::Turns {
                 text(&members.chats)
             } else {
                 Vec::new()
@@ -626,7 +648,7 @@ fn cell(value: ValueRef) -> Value {
 pub(crate) fn rows(db: &Connection, members: &Members) -> rusqlite::Result<Value> {
     let mut tables = Vec::new();
     for table in MOVED_WITH_A_TASK {
-        if table == "chat_attachment_uses_v1" && members.kind != Kind::Chat {
+        if table == "chat_attachment_uses_v1" && members.kind == Kind::Turns {
             continue;
         }
         let (filter, values) = selection(table, members);
@@ -700,7 +722,15 @@ fn remove_rows(db: &Connection, members: &Members) -> rusqlite::Result<()> {
             rusqlite::params_from_iter(values),
         )?;
     }
-    if let Some((chat, _)) = &members.turns {
+    for chat in &members.chats {
+        db.execute("DELETE FROM archive_kept_turns_v1 WHERE chat_id=?1", [chat])?;
+    }
+    if let Some((chat, turns)) = &members.turns {
+        let mut forget =
+            db.prepare("DELETE FROM archive_kept_turns_v1 WHERE chat_id=?1 AND turn_id=?2")?;
+        for turn in turns {
+            forget.execute(params![chat, turn])?;
+        }
         renumber_turns(db, chat)?;
     }
     db.execute("DELETE FROM archive_moved_v1", [])?;
@@ -1219,12 +1249,21 @@ pub struct ArchivedUnit {
     pub chat_id: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ArchivedReply {
+    pub turn_id: String,
+    pub messages: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Archived {
     pub archived: ArchivedUnit,
     pub record: Value,
     pub chats: Vec<String>,
     pub turns: Vec<Value>,
+    pub replies: Vec<ArchivedReply>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1420,27 +1459,228 @@ fn read(db: &Connection, root: &Path, kind: Kind, id: &str) -> Result<Archived> 
                 .unwrap_or(Value::Null)["record"]
                 .clone()
         }
-        Kind::Chat => column_values(&chats_table, "stored")
-            .first()
-            .map(|value| stored(value))
-            .transpose()?
-            .unwrap_or(Value::Null),
+        Kind::Chat => {
+            let mut chat = column_values(&chats_table, "stored")
+                .first()
+                .map(|value| stored(value))
+                .transpose()?
+                .unwrap_or(Value::Null);
+            if let Some(spec) = chat.get_mut("spec").and_then(Value::as_object_mut) {
+                spec.remove("environment");
+            }
+            chat
+        }
         Kind::Turns => {
             chats.extend(archived.chat_id.clone());
             json!({"chat_id": archived.chat_id, "turn_ids": rows["turns"]})
         }
     };
     let turns_table = archived_table(&rows, "harness_turns");
-    let turns = column_values(&turns_table, "stored")
+    let stored_turns = column_values(&turns_table, "stored")
         .into_iter()
-        .map(|value| stored(value).map(|turn| turn["record"].clone()))
-        .collect::<Result<_>>()?;
+        .map(stored)
+        .collect::<Result<Vec<_>>>()?;
+    let replies = replies(&archive, kind, id, &stored_turns)?;
+    let turns = stored_turns
+        .into_iter()
+        .map(|turn| turn["record"].clone())
+        .collect();
     Ok(Archived {
         archived,
         record,
         chats,
         turns,
+        replies,
     })
+}
+
+fn journal_of(stored: &Value) -> Option<String> {
+    let directory = Path::new(stored["directory"].as_str()?);
+    let name = directory.file_name()?.to_str()?;
+    let instance = directory.parent()?.file_name()?.to_str()?;
+    let folder = format!("chats/{instance}/{name}");
+    folder_parts(&folder, Kind::Turns)?;
+    Some(format!("{folder}/{JOURNAL_FILE}"))
+}
+
+#[derive(Default)]
+struct ReplyText {
+    messages: Vec<String>,
+    is_open: bool,
+}
+
+impl ReplyText {
+    fn take(&mut self, kind: &str, text: Option<String>) {
+        let text = text.unwrap_or_default();
+        match kind {
+            "text_delta" => match self.messages.last_mut() {
+                Some(last) if self.is_open => last.push_str(&text),
+                _ => {
+                    self.messages.push(text);
+                    self.is_open = true;
+                }
+            },
+            "message" => {
+                if self.is_open {
+                    if let Some(last) = self.messages.last_mut() {
+                        *last = text;
+                    }
+                } else if self
+                    .messages
+                    .last()
+                    .is_none_or(|last| last.trim() != text.trim())
+                {
+                    self.messages.push(text);
+                }
+                self.is_open = false;
+            }
+            quiet if QUIET_KINDS.contains(&quiet) => {}
+            _ => self.is_open = false,
+        }
+    }
+
+    fn bounded(self, room: usize) -> (Vec<String>, usize, Option<String>) {
+        let mut kept = Vec::new();
+        let mut used = 0;
+        let mut left_out = 0;
+        for message in self.messages.into_iter().filter(|text| !text.is_empty()) {
+            if used + message.len() <= room {
+                used += message.len();
+                kept.push(message);
+                continue;
+            }
+            let mut end = room - used;
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            if end > 0 {
+                kept.push(message[..end].to_owned());
+            }
+            left_out += message.len() - end;
+            used += end;
+        }
+        let cut = (left_out > 0).then(|| {
+            format!("the reply was cut after {used} bytes; {left_out} more bytes of it stay in the archive")
+        });
+        (kept, used, cut)
+    }
+}
+
+struct JournalBudget {
+    journal_bytes: u64,
+    reply_bytes: usize,
+}
+
+fn reply_of(
+    archive: &Connection,
+    kind: Kind,
+    id: &str,
+    turn_id: &str,
+    journal: &str,
+    budget: &mut JournalBudget,
+) -> Result<std::result::Result<ReplyText, String>> {
+    let prefix = format!("{journal}@");
+    let mut statement = archive.prepare(
+        "SELECT name,sha256,body FROM archived_parts_v1
+         WHERE kind=?1 AND id=?2 AND part>0 AND substr(name,1,?4)=?3 ORDER BY part",
+    )?;
+    let mut parts = statement.query(params![kind.name(), id, prefix, prefix.len() as i64])?;
+    let mut text = ReplyText::default();
+    let mut carry: Vec<u8> = Vec::new();
+    let mut offset = 0_u64;
+    while let Some(part) = parts.next()? {
+        let (name, sha256, body): (String, String, Vec<u8>) =
+            (part.get(0)?, part.get(1)?, part.get(2)?);
+        if name[prefix.len()..].parse::<u64>().ok() != Some(offset) {
+            return Ok(Err(
+                "the reply could not be read: a part of its journal is missing from the archive"
+                    .into(),
+            ));
+        }
+        if budget.journal_bytes == 0 {
+            return Ok(Err(format!(
+                "the reply was not read: this read already went through {JOURNAL_BYTES_PER_READ} bytes of journals"
+            )));
+        }
+        let content = decompressed(&body, CHUNK_BYTES)?;
+        if digest(&content) != sha256 {
+            return Err(ArchiveError::Conflict(format!(
+                "the archived journal of turn {turn_id} in {} does not match its digest",
+                kind.unit(id)
+            )));
+        }
+        offset += content.len() as u64;
+        budget.journal_bytes = budget.journal_bytes.saturating_sub(content.len() as u64);
+        carry.extend_from_slice(&content);
+        let mut start = 0;
+        while let Some(end) = carry[start..].iter().position(|byte| *byte == b'\n') {
+            let line = &carry[start..start + end];
+            start += end + 1;
+            let Ok(event) = serde_json::from_slice::<crate::harness::ChatEvent>(line) else {
+                return Ok(Err(
+                    "the reply could not be read: its journal holds a line that is not an event"
+                        .into(),
+                ));
+            };
+            if event.turn_id != turn_id {
+                return Ok(Err(
+                    "the reply could not be read: its journal belongs to another turn".into(),
+                ));
+            }
+            text.take(&event.kind, event.text);
+        }
+        carry.drain(..start);
+        if carry.len() > crate::harness::MAX_EVENT_LINE {
+            return Ok(Err(
+                "the reply could not be read: its journal holds a line longer than an event may be"
+                    .into(),
+            ));
+        }
+    }
+    Ok(Ok(text))
+}
+
+fn replies(
+    archive: &Connection,
+    kind: Kind,
+    id: &str,
+    stored_turns: &[Value],
+) -> Result<Vec<ArchivedReply>> {
+    let mut budget = JournalBudget {
+        journal_bytes: JOURNAL_BYTES_PER_READ,
+        reply_bytes: REPLIES_BYTES,
+    };
+    let mut found = Vec::new();
+    for turn in stored_turns {
+        let Some(turn_id) = turn["record"]["id"].as_str() else {
+            continue;
+        };
+        let mut reply = ArchivedReply {
+            turn_id: turn_id.to_owned(),
+            messages: Vec::new(),
+            cut: None,
+        };
+        if let Some(journal) = journal_of(turn) {
+            if budget.reply_bytes == 0 {
+                reply.cut = Some(format!(
+                    "the reply was not shown: this read already holds {REPLIES_BYTES} bytes of replies"
+                ));
+            } else {
+                match reply_of(archive, kind, id, turn_id, &journal, &mut budget)? {
+                    Ok(text) => {
+                        let (messages, used, cut) =
+                            text.bounded(REPLY_BYTES.min(budget.reply_bytes));
+                        budget.reply_bytes -= used;
+                        reply.messages = messages;
+                        reply.cut = cut;
+                    }
+                    Err(why) => reply.cut = Some(why),
+                }
+            }
+        }
+        found.push(reply);
+    }
+    Ok(found)
 }
 
 fn delete(
@@ -1781,7 +2021,9 @@ fn oldest_ceo_turns(
     chat: &str,
     settled_before_ms: i64,
     keep_count: u32,
+    now_ms: i64,
 ) -> rusqlite::Result<Vec<(String, i64)>> {
+    let retry_before_ms = now_ms.saturating_sub(KEPT_TURN_RETRY_MS);
     let total: i64 = db.query_row(
         "SELECT count(*) FROM harness_turns WHERE chat_id=?1",
         [chat],
@@ -1790,9 +2032,9 @@ fn oldest_ceo_turns(
     let newest: Option<i64> =
         db.query_row("SELECT MAX(rowid) FROM harness_turns", [], |row| row.get(0))?;
     let kept: i64 = db.query_row(
-        "SELECT count(*) FROM archive_kept_turns_v1 k WHERE k.chat_id=?1
+        "SELECT count(*) FROM archive_kept_turns_v1 k WHERE k.chat_id=?1 AND k.kept_at_ms>?2
            AND EXISTS(SELECT 1 FROM harness_turns t WHERE t.chat_id=k.chat_id AND t.id=k.turn_id)",
-        [chat],
+        params![chat, retry_before_ms],
         |row| row.get(0),
     )?;
     let removable = total - kept - i64::from(keep_count.max(1));
@@ -1800,10 +2042,10 @@ fn oldest_ceo_turns(
         .prepare(
             "SELECT id,rowid,json_extract(stored,'$.record.state'),json_extract(stored,'$.record.updated_at_ms')
              FROM harness_turns t WHERE chat_id=?1
-               AND NOT EXISTS(SELECT 1 FROM archive_kept_turns_v1 k WHERE k.chat_id=t.chat_id AND k.turn_id=t.id)
+               AND NOT EXISTS(SELECT 1 FROM archive_kept_turns_v1 k WHERE k.chat_id=t.chat_id AND k.turn_id=t.id AND k.kept_at_ms>?3)
              ORDER BY ordinal LIMIT ?2",
         )?
-        .query_map(params![chat, TURNS_PER_UNIT], |row| {
+        .query_map(params![chat, TURNS_PER_UNIT, retry_before_ms], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -1856,14 +2098,27 @@ fn copiable(root: &Path, folders: &[String]) -> std::result::Result<Vec<(String,
 
 fn keep_turn_live(db: &Connection, chat: &str, turn: &str, why: &str, now_ms: i64) -> Result<Step> {
     db.execute(
-        "INSERT OR IGNORE INTO archive_kept_turns_v1(chat_id,turn_id,why,kept_at_ms) VALUES(?1,?2,?3,?4)",
+        "INSERT INTO archive_kept_turns_v1(chat_id,turn_id,why,kept_at_ms) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(chat_id,turn_id) DO UPDATE SET why=excluded.why,kept_at_ms=excluded.kept_at_ms",
         params![chat, turn, why, now_ms],
     )?;
     Ok(Step::Held {
         unit: Kind::Turns.unit(&format!("{chat}/{turn}")),
         cursor: Some(TURNS_CURSOR.to_owned()),
-        why: format!("{why}; the turn stays in the CEO chat and later turns move without it"),
+        why: format!(
+            "{why}; the turn stays in the CEO chat, later turns move without it and it is tried again in {} days",
+            KEPT_TURN_RETRY_MS / DAY_MS
+        ),
     })
+}
+
+pub(crate) fn kept_ceo_turns(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT count(*) FROM archive_kept_turns_v1 k
+           WHERE EXISTS(SELECT 1 FROM harness_turns t WHERE t.chat_id=k.chat_id AND t.id=k.turn_id)",
+        [],
+        |row| row.get(0),
+    )
 }
 
 fn turns_step(
@@ -1883,7 +2138,7 @@ fn turns_step(
     else {
         return Ok(None);
     };
-    let mut batch = oldest_ceo_turns(db, &chat, settled_before_ms, keep_count)?;
+    let mut batch = oldest_ceo_turns(db, &chat, settled_before_ms, keep_count, now_ms)?;
     let Some((first_turn, _)) = batch.first().cloned() else {
         return Ok(None);
     };
@@ -2973,10 +3228,14 @@ mod tests {
     }
 
     async fn archive_collecting_held(archive: &Archive) -> Vec<String> {
+        archive_collecting_held_at(archive, NOW).await
+    }
+
+    async fn archive_collecting_held_at(archive: &Archive, now_ms: i64) -> Vec<String> {
         let mut cursor = None;
         let mut held = Vec::new();
         loop {
-            match archive.step(cursor.clone(), NOW).await.unwrap() {
+            match archive.step(cursor.clone(), now_ms).await.unwrap() {
                 Step::Examined(next) => cursor = Some(next),
                 Step::Working => {}
                 Step::Finished => return held,
@@ -3075,6 +3334,159 @@ mod tests {
         assert!(page.next.is_none());
         assert!(archive.read("task", "loose").await.is_err());
         assert!(archive.read("chats", "loose").await.is_err());
+    }
+
+    type Written<'a> = (&'a str, &'a str, &'a [(&'a str, Option<&'a str>)]);
+
+    fn journal(root: &Path, chat: &str, turn: &str, owner: &str, events: &[(&str, Option<&str>)]) {
+        let lines: String = events
+            .iter()
+            .enumerate()
+            .map(|(at, (kind, text))| {
+                let event = json!({"seq": at + 1, "turn_id": owner, "kind": kind, "text": text, "data": {}, "created_at_ms": 0});
+                format!("{event}\n")
+            })
+            .collect();
+        std::fs::write(
+            root.join(format!("chats/instance-{chat}/{turn}/events.jsonl")),
+            lines,
+        )
+        .unwrap();
+    }
+
+    async fn archived_chat(events: &[Written<'_>]) -> Archived {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        let turns: Vec<(String, &'static str, i64)> = events
+            .iter()
+            .map(|(turn, _, _)| ((*turn).to_owned(), "completed", SETTLED))
+            .collect();
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                let turns: Vec<(&str, &str, i64)> = turns
+                    .iter()
+                    .map(|(turn, state, at)| (turn.as_str(), *state, *at))
+                    .collect();
+                insert_chat(db, &at, "talk", &turns);
+                anchor(db);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for (turn, owner, written) in events {
+            journal(&root, "talk", turn, owner, written);
+        }
+        archive_all(&archive).await;
+        assert!(!root.join("chats/instance-talk").exists());
+        archive.read("chat", "talk").await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_archived_chat_reads_back_each_turns_reply_as_the_live_view_shows_it() {
+        let read = archived_chat(&[
+            (
+                "first",
+                "first",
+                &[
+                    ("user", Some("Fix the build")),
+                    ("started", None),
+                    ("text_delta", Some("Look")),
+                    ("text_delta", Some("ing now")),
+                    ("message", Some("Looking now.")),
+                    ("tool_start", None),
+                    ("thought_delta", Some("hidden reasoning")),
+                    ("text_delta", Some("Fixed ")),
+                    ("usage", None),
+                    ("text_delta", Some("it.")),
+                    ("tool_end", None),
+                    ("message", Some("Fixed it.")),
+                    ("completed", None),
+                ],
+            ),
+            (
+                "second",
+                "second",
+                &[("user", Some("Thanks")), ("message", Some("Any time."))],
+            ),
+        ])
+        .await;
+
+        assert_eq!(
+            read.replies,
+            [
+                ArchivedReply {
+                    turn_id: "first".into(),
+                    messages: vec!["Looking now.".into(), "Fixed it.".into()],
+                    cut: None,
+                },
+                ArchivedReply {
+                    turn_id: "second".into(),
+                    messages: vec!["Any time.".into()],
+                    cut: None,
+                },
+            ]
+        );
+        let shown = serde_json::to_string(&read).unwrap();
+        assert!(!shown.contains("hidden reasoning"));
+    }
+
+    #[tokio::test]
+    async fn an_archived_reply_is_cut_to_its_bound_and_says_so_and_a_foreign_journal_is_not_read() {
+        let long = "word ".repeat(REPLY_BYTES / 5 + 100);
+        let read = archived_chat(&[
+            ("long", "long", &[("message", Some(long.as_str()))]),
+            (
+                "other",
+                "someone-else",
+                &[("message", Some("belongs elsewhere"))],
+            ),
+        ])
+        .await;
+
+        let long_reply = &read.replies[0];
+        assert_eq!(long_reply.messages.concat().len(), REPLY_BYTES);
+        let cut = long_reply.cut.as_deref().unwrap();
+        assert!(
+            cut.contains(&format!("{} more bytes", long.len() - REPLY_BYTES)),
+            "{cut}"
+        );
+        assert_eq!(read.replies[1].turn_id, "other");
+        assert!(read.replies[1].messages.is_empty());
+        assert_eq!(
+            read.replies[1].cut.as_deref(),
+            Some("the reply could not be read: its journal belongs to another turn")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_replies_of_one_read_stop_at_their_bound_and_later_turns_say_why() {
+        let full = "x".repeat(REPLY_BYTES);
+        let names: Vec<String> = (0..=REPLIES_BYTES / REPLY_BYTES)
+            .map(|at| format!("turn-{at:03}"))
+            .collect();
+        let events = [("message", Some(full.as_str()))];
+        let written: Vec<Written<'_>> = names
+            .iter()
+            .map(|name| (name.as_str(), name.as_str(), &events[..]))
+            .collect();
+
+        let read = archived_chat(&written).await;
+
+        let (last, shown) = read.replies.split_last().unwrap();
+        assert_eq!(shown.len(), REPLIES_BYTES / REPLY_BYTES);
+        assert!(
+            shown
+                .iter()
+                .all(|reply| reply.messages == [full.clone()] && reply.cut.is_none())
+        );
+        assert!(last.messages.is_empty());
+        assert_eq!(
+            last.cut.as_deref(),
+            Some(format!("the reply was not shown: this read already holds {REPLIES_BYTES} bytes of replies").as_str())
+        );
     }
 
     #[tokio::test]
@@ -3640,6 +4052,167 @@ mod tests {
 
         assert!(archive_collecting_held(&archive).await.is_empty());
         assert_eq!(ceo_ordinals(&store).await.len(), 102);
+    }
+
+    #[tokio::test]
+    async fn a_kept_ceo_turn_is_tried_again_after_a_week_and_moves_once_it_can_be_copied() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let at = root.clone();
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                with_ceo(db, &at, 120, 3);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let linked = root.join("chats/instance-ceo/turn-005");
+        std::fs::remove_dir_all(&linked).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        std::fs::write(root.join("elsewhere/journal.jsonl"), "{}\n").unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), &linked).unwrap();
+        let kept_at = || {
+            count(
+                &store,
+                "SELECT kept_at_ms FROM archive_kept_turns_v1 WHERE turn_id='turn-005'",
+            )
+        };
+
+        assert_eq!(
+            archive_collecting_held(&archive).await,
+            ["ceo_turns/ceo/turn-005"]
+        );
+        assert_eq!(kept_at().await, NOW);
+        assert_eq!(ceo_ordinals(&store).await.len(), 101);
+        assert!(
+            archive_collecting_held_at(&archive, NOW + 6 * DAY_MS)
+                .await
+                .is_empty()
+        );
+        assert_eq!(kept_at().await, NOW);
+
+        let retried = NOW + KEPT_TURN_RETRY_MS;
+        assert_eq!(
+            archive_collecting_held_at(&archive, retried).await,
+            ["ceo_turns/ceo/turn-005"]
+        );
+        assert_eq!(kept_at().await, retried);
+        assert!(
+            archive_collecting_held_at(&archive, retried + DAY_MS)
+                .await
+                .is_empty()
+        );
+        assert_eq!(ceo_ordinals(&store).await[0], (0, "turn-005".to_owned()));
+        assert_eq!(
+            store.call(|db, _| Ok(kept_ceo_turns(db)?)).await.unwrap(),
+            1
+        );
+
+        std::fs::remove_file(&linked).unwrap();
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::write(linked.join("journal.jsonl"), "{\"turn\":\"turn-005\"}\n").unwrap();
+        assert!(
+            archive_collecting_held_at(&archive, retried + KEPT_TURN_RETRY_MS)
+                .await
+                .is_empty()
+        );
+
+        let live = ceo_ordinals(&store).await;
+        assert_eq!(live.len(), 100);
+        assert!(!live.iter().any(|(_, turn)| turn == "turn-005"));
+        assert!(
+            live.iter()
+                .enumerate()
+                .all(|(index, (ordinal, _))| *ordinal == index as i64)
+        );
+        assert!(!linked.exists());
+        assert_eq!(
+            count(&store, "SELECT count(*) FROM archive_kept_turns_v1").await,
+            0
+        );
+        let moved = archive.read("turns", "ceo--turn-005").await.unwrap();
+        assert_eq!(moved.turns.len(), 1);
+        assert_eq!(moved.turns[0]["id"], "turn-005");
+        assert_eq!(
+            store.call(|db, _| Ok(kept_ceo_turns(db)?)).await.unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn attachments_of_an_archived_quest_move_with_it_and_only_its_own_files_are_reclaimed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (store, archive) = opened(&root);
+        let (own, shared) = ("d".repeat(64), "e".repeat(64));
+        let (at, own_id, shared_id) = (root.clone(), own.clone(), shared.clone());
+        store
+            .call(move |db, _| {
+                insert_project(db);
+                insert_task(db, &at, "quest", SETTLED, true);
+                upload(db, &at, "chat-quest", &own_id);
+                attach(db, "chat-quest", "turn-1", &own_id);
+                upload(db, &at, "chat-quest", &shared_id);
+                attach(db, "chat-quest", "turn-1", &shared_id);
+                anchor(db);
+                attach(db, "anchor", "turn-1", &shared_id);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        archive_all(&archive).await;
+
+        assert_eq!(
+            index_state(&store, "quest").await.as_deref(),
+            Some("archived")
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM chat_attachment_uses_v1 WHERE chat_id='chat-quest'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM chat_attachment_uses_v1 WHERE chat_id='anchor'"
+            )
+            .await,
+            1
+        );
+        let archived = open_month(&root, &month_of(SETTLED)).unwrap();
+        let body: Vec<u8> = archived
+            .query_row(
+                "SELECT body FROM archived_parts_v1 WHERE kind='task' AND id='quest' AND part=0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let rows: Value =
+            serde_json::from_slice(&decompressed(&body, u64::MAX >> 1).unwrap()).unwrap();
+        let uses = archived_table(&rows, "chat_attachment_uses_v1");
+        assert_eq!(
+            column_values(&uses, "chat_id"),
+            [&json!("chat-quest"), &json!("chat-quest")]
+        );
+        let mut ids: Vec<&Value> = column_values(&uses, "id");
+        ids.sort_by_key(|id| id.as_str().map(str::to_owned));
+        assert_eq!(ids, [&json!(own), &json!(shared)]);
+        let read = archive.read("task", "quest").await.unwrap();
+        assert_eq!(read.chats, ["chat-quest"]);
+        assert_eq!(read.record["cleanup"], "removed");
+
+        let attachments = crate::attachments::AttachmentService::open(store.clone(), &root)
+            .await
+            .unwrap();
+        attachments.sweep(NOW).await.unwrap();
+        assert!(!root.join("attachments/shop").join(&own).exists());
+        assert!(root.join("attachments/shop").join(&shared).is_file());
     }
 
     #[tokio::test]

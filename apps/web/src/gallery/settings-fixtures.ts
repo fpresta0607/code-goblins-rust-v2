@@ -1,6 +1,9 @@
 import type {
   Account,
   AgentModels,
+  Archived,
+  ArchivedUnit,
+  BackupTaken,
   AgentOverview,
   AvailableAgent,
   CeoChoice,
@@ -16,9 +19,11 @@ import type {
   ProviderKey,
   SignInMethod,
   StorageReport,
+  UninstallPlan,
   UpdatesReport,
   UsageReport,
 } from "../settings-api";
+import type { ArchiveListing } from "../ui/archive-rules";
 
 const HOUR_MS = 3_600_000;
 
@@ -352,6 +357,79 @@ export const STORAGE_FILLING: StorageReport = {
   reclaimable_bytes: 9_600_000_000,
   disk: { free_bytes: 3_000_000_000, floor_bytes: 1_073_741_824, level: "warn" },
   held: [{ what: "worktrees/atlas/quest-7", why: "its work has not landed" }],
+};
+
+const archivedUnit = (kind: ArchivedUnit["kind"], id: string, project_id: string, settled_at_ms: number, bytes: number): ArchivedUnit => ({
+  kind,
+  id,
+  project_id,
+  settled_at_ms,
+  month: new Date(settled_at_ms).toISOString().slice(0, 7),
+  bytes,
+  ...(kind === "turns" ? { chat_id: "ceo" } : {}),
+});
+
+export const ARCHIVED_CHAT_UNIT = archivedUnit("chat", "chat-pip-lint", "atlas", Date.UTC(2026, 10, 18, 12), 1_400_000);
+
+export const ARCHIVE_LISTING: ArchiveListing = {
+  chat: {
+    units: [archivedUnit("chat", "chat-moss-notes", "atlas", Date.UTC(2026, 11, 2, 12), 380_000), ARCHIVED_CHAT_UNIT, archivedUnit("chat", "chat-loose", "", Date.UTC(2026, 9, 21, 12), 92_000)],
+    next: null,
+  },
+  turns: { units: [archivedUnit("turns", "ceo--turn-000", "atlas", Date.UTC(2026, 10, 3, 12), 2_600_000)], next: null },
+};
+
+export const ARCHIVED_CHAT: Archived = {
+  archived: ARCHIVED_CHAT_UNIT,
+  record: { name: "Pip", spec: { title: "Fix the lint warnings in the billing page", kind: "claude_code", model: null } },
+  turns: [
+    { id: "turn-1", state: "completed", text: "Fix the lint warnings in the billing page and keep the tests passing", created_at_ms: Date.UTC(2026, 10, 4, 12), updated_at_ms: Date.UTC(2026, 10, 4, 12) },
+    { id: "turn-2", state: "failed", text: "Run the billing tests again", error: "the agent stopped answering", created_at_ms: Date.UTC(2026, 10, 4, 13), updated_at_ms: Date.UTC(2026, 10, 4, 13) },
+  ],
+  replies: [
+    {
+      turn_id: "turn-1",
+      messages: [
+        "I'll start with the lint report for the billing page.",
+        "Fixed all six warnings in billing-page.tsx: two unused imports, three missing dependency entries and one implicit any. The billing tests still pass.",
+      ],
+    },
+    { turn_id: "turn-2", messages: [], cut: "the reply could not be read: a part of its journal is missing from the archive" },
+  ],
+};
+
+export const BACKUP_TAKEN: BackupTaken = {
+  operation_id: "backup-gallery",
+  backup: "/media/disk/goblins-backup",
+  state_dir: "/home/dana/.goblins",
+  bytes: 14_000_000,
+  files: [
+    { path: "archive/2026-11.sqlite3", bytes: 2_600_000 },
+    { path: "dispatch-policy.json", bytes: 1_200 },
+    { path: "installation.json", bytes: 400 },
+    { path: "state.sqlite3", bytes: 11_398_400 },
+  ],
+  created_at_ms: FIXTURE_NOW,
+  left_out: ["agents", "chats", "secrets", "worktrees"],
+};
+
+const STATE_DIR = "/home/dana/.goblins";
+
+export const UNINSTALL_PLAN: UninstallPlan = {
+  state_dir: STATE_DIR,
+  install_dir: "/home/dana/.local/share/goblins",
+  remove_data: true,
+  removes: [
+    { path: "/home/dana/.local/share/goblins/versions", what: "the installed engine versions" },
+    { path: `${STATE_DIR}/state.sqlite3`, what: "the engine's database with its write-ahead files; it is in the backup" },
+    { path: `${STATE_DIR}/worktrees/atlas/quest-3`, what: "a managed worktree with nothing unlanded, uncommitted or ignored in it" },
+  ],
+  keeps: [
+    { path: `${STATE_DIR}/worktrees/atlas/quest-7`, why: "it holds commits that have not landed in its project" },
+    { path: `${STATE_DIR}/secrets`, why: "saved keys; a backup does not hold them" },
+    { path: "/home/dana/projects/atlas", why: "a registered project's own repository is never touched" },
+  ],
+  notes: ["No branch is removed in any repository.", "This list was read while Goblins runs. The uninstall reads it again once Goblins has quit."],
 };
 
 export const DOCTOR: DoctorReport = {

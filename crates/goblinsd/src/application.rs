@@ -77,6 +77,7 @@ pub struct Application {
     pub computer: Arc<goblins_core::computer::ComputerService>,
     pub storage: Arc<goblins_core::storage::Storage>,
     pub housekeeping: goblins_core::housekeeping::Housekeeping,
+    pub backups: crate::storage_backup::Backups,
     pub(crate) tickets: Mutex<BTreeMap<String, TerminalTicket>>,
     pub(crate) screen_tickets: crate::frame_socket::Tickets<String>,
     pub(crate) screen_viewers: crate::frame_socket::Viewers<String>,
@@ -89,6 +90,9 @@ pub struct Application {
     dispatch_policy_path: PathBuf,
     pub decision_model: Arc<DecisionService>,
     pub update_checks: goblins_core::auto_update::CheckSchedule,
+    pub automatic_refusals: goblins_core::updates::AutomaticRefusals,
+    pub last_app_update: goblins_core::updates::LastAppUpdate,
+    pub stop_when_quiet: goblins_core::engine_stop::StopWhenQuiet,
     pub github: GitHubReads,
 }
 
@@ -493,7 +497,11 @@ impl Application {
             sessions.store.clone(),
             sessions.clone(),
             projects.clone(),
-            goblins_core::browser::Chromium::from_environment(),
+            goblins_core::browser::Chromium::new(
+                std::env::var_os(goblins_core::browser::CHROMIUM_VARIABLE)
+                    .map(PathBuf::from)
+                    .or_else(|| machine.parts.installed_browser()),
+            ),
         );
         Ok(Arc::new(Self {
             github: GitHubReads::new(sessions.store.clone(), projects.clone()),
@@ -528,11 +536,15 @@ impl Application {
             computer,
             storage,
             housekeeping,
+            backups: Default::default(),
             executable,
             dispatch_policy_path,
             decision_model,
             tickets: Mutex::new(BTreeMap::new()),
             update_checks: goblins_core::auto_update::CheckSchedule::default(),
+            automatic_refusals: goblins_core::updates::AutomaticRefusals::default(),
+            last_app_update: goblins_core::updates::LastAppUpdate::default(),
+            stop_when_quiet: goblins_core::engine_stop::StopWhenQuiet::default(),
             screen_tickets: crate::frame_socket::Tickets::default(),
             screen_viewers: crate::frame_socket::Viewers::new(
                 crate::frame_socket::VIEWERS_PER_TARGET,

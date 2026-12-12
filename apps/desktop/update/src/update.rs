@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-const RECORD_FILE: &str = "update.json";
+pub const RECORD_FILE: &str = "update.json";
 const RECORD_SCHEMA: u32 = 1;
 const CUT_OFF: &str =
     "Code Goblins started again without the new version; ask for the update again";
@@ -92,6 +92,12 @@ impl fmt::Display for Version {
     }
 }
 
+impl Version {
+    pub fn is_pre_release(&self) -> bool {
+        matches!(self.release, Release::Pre(_))
+    }
+}
+
 impl From<Version> for String {
     fn from(version: Version) -> Self {
         version.to_string()
@@ -113,8 +119,16 @@ struct UncheckedUpgrade {
 }
 
 impl Upgrade {
-    fn new(from: Version, to: Version) -> Option<Self> {
+    pub fn new(from: Version, to: Version) -> Option<Self> {
         (to > from).then_some(Self { from, to })
+    }
+
+    pub fn from(&self) -> &Version {
+        &self.from
+    }
+
+    pub fn to(&self) -> &Version {
+        &self.to
     }
 }
 
@@ -131,6 +145,8 @@ impl TryFrom<UncheckedUpgrade> for Upgrade {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Preparing {
+    Download,
+    Verify,
     Package,
     Engine,
 }
@@ -152,7 +168,7 @@ pub enum Update {
         upgrade: Upgrade,
     },
     Switched {
-        running: Version,
+        upgrade: Upgrade,
     },
     Returned {
         upgrade: Upgrade,
@@ -168,6 +184,11 @@ pub enum Update {
 pub enum Event {
     Asked {
         version: Version,
+    },
+    Downloaded,
+    Verified,
+    SignatureRefused {
+        reason: String,
     },
     PackageInstalled,
     PackageFailed {
@@ -193,7 +214,9 @@ pub fn transition(update: &Update, event: Event) -> Update {
     match (update, event) {
         (
             Update::Idle { running }
-            | Update::Switched { running }
+            | Update::Switched {
+                upgrade: Upgrade { to: running, .. },
+            }
             | Update::Returned {
                 upgrade: Upgrade { from: running, .. },
                 ..
@@ -207,9 +230,29 @@ pub fn transition(update: &Update, event: Event) -> Update {
             || update.clone(),
             |upgrade| Update::Pending {
                 upgrade,
-                preparing: Preparing::Package,
+                preparing: Preparing::Download,
             },
         ),
+        (
+            Update::Pending {
+                upgrade,
+                preparing: Preparing::Download,
+            },
+            Event::Downloaded,
+        ) => Update::Pending {
+            upgrade: upgrade.clone(),
+            preparing: Preparing::Verify,
+        },
+        (
+            Update::Pending {
+                upgrade,
+                preparing: Preparing::Verify,
+            },
+            Event::Verified,
+        ) => Update::Pending {
+            upgrade: upgrade.clone(),
+            preparing: Preparing::Package,
+        },
         (
             Update::Pending {
                 upgrade,
@@ -220,12 +263,16 @@ pub fn transition(update: &Update, event: Event) -> Update {
             upgrade: upgrade.clone(),
             preparing: Preparing::Engine,
         },
-        (Update::Pending { upgrade, .. }, Event::Restart { shell }) if shell == upgrade.to => {
+        (
             Update::Pending {
-                upgrade: upgrade.clone(),
-                preparing: Preparing::Engine,
-            }
-        }
+                upgrade,
+                preparing: Preparing::Package | Preparing::Engine,
+            },
+            Event::Restart { shell },
+        ) if shell == upgrade.to => Update::Pending {
+            upgrade: upgrade.clone(),
+            preparing: Preparing::Engine,
+        },
         (Update::Pending { upgrade, .. }, Event::Restart { .. }) => Update::RolledBack {
             upgrade: upgrade.clone(),
             reason: CUT_OFF.into(),
@@ -233,9 +280,16 @@ pub fn transition(update: &Update, event: Event) -> Update {
         (
             Update::Pending {
                 upgrade,
-                preparing: Preparing::Package,
+                preparing: Preparing::Download | Preparing::Package,
             },
             Event::PackageFailed { reason },
+        )
+        | (
+            Update::Pending {
+                upgrade,
+                preparing: Preparing::Verify,
+            },
+            Event::SignatureRefused { reason },
         )
         | (
             Update::Pending {
@@ -268,7 +322,9 @@ pub fn transition(update: &Update, event: Event) -> Update {
         (Update::Switching { upgrade }, Event::EngineAnswered { version })
             if version == upgrade.to =>
         {
-            Update::Switched { running: version }
+            Update::Switched {
+                upgrade: upgrade.clone(),
+            }
         }
         (Update::Switching { upgrade }, Event::EngineFailed { reason }) => Update::Returned {
             upgrade: upgrade.clone(),
@@ -290,6 +346,14 @@ pub struct Unreadable {
     reason: String,
 }
 
+impl Unreadable {
+    pub(crate) fn because(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
 impl fmt::Display for Unreadable {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -301,6 +365,17 @@ impl fmt::Display for Unreadable {
 }
 
 impl Update {
+    pub fn selected(&self) -> &Version {
+        match self {
+            Update::Idle { running } => running,
+            Update::Switching { upgrade } | Update::Switched { upgrade } => &upgrade.to,
+            Update::Pending { upgrade, .. }
+            | Update::WaitingForQuiet { upgrade }
+            | Update::Returned { upgrade, .. }
+            | Update::RolledBack { upgrade, .. } => &upgrade.from,
+        }
+    }
+
     pub fn decode(stored: &[u8]) -> Result<Self, Unreadable> {
         let record = serde_json::from_slice::<Record>(stored).map_err(|error| Unreadable {
             reason: error.to_string(),
@@ -353,6 +428,11 @@ mod tests {
 
     fn every_event() -> Vec<Event> {
         let mut events = vec![
+            Event::Downloaded,
+            Event::Verified,
+            Event::SignatureRefused {
+                reason: REASON.into(),
+            },
             Event::PackageInstalled,
             Event::PackageFailed {
                 reason: REASON.into(),
@@ -414,14 +494,7 @@ mod tests {
     }
 
     fn selected(update: &Update) -> &Version {
-        match update {
-            Update::Idle { running } | Update::Switched { running } => running,
-            Update::Switching { upgrade } => &upgrade.to,
-            Update::Pending { upgrade, .. }
-            | Update::WaitingForQuiet { upgrade }
-            | Update::Returned { upgrade, .. }
-            | Update::RolledBack { upgrade, .. } => &upgrade.from,
-        }
+        update.selected()
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -532,7 +605,7 @@ mod tests {
                 || *selected(&after.update) == upgrade.from;
             let is_switched = after.update
                 == Update::Switched {
-                    running: upgrade.to.clone(),
+                    upgrade: upgrade.clone(),
                 };
             assert!(
                 is_kept || is_switched,
@@ -592,7 +665,7 @@ mod tests {
                 !matches!(
                     after.update,
                     Update::Pending {
-                        preparing: Preparing::Package,
+                        preparing: Preparing::Download | Preparing::Verify | Preparing::Package,
                         ..
                     }
                 ),
@@ -675,8 +748,26 @@ mod tests {
     #[test]
     fn every_bounded_sequence_of_events_from_idle_keeps_the_update_invariants() {
         let explored = explore();
-        let kinds: [fn(&Update) -> bool; 8] = [
+        let kinds: [fn(&Update) -> bool; 10] = [
             |update| matches!(update, Update::Idle { .. }),
+            |update| {
+                matches!(
+                    update,
+                    Update::Pending {
+                        preparing: Preparing::Download,
+                        ..
+                    }
+                )
+            },
+            |update| {
+                matches!(
+                    update,
+                    Update::Pending {
+                        preparing: Preparing::Verify,
+                        ..
+                    }
+                )
+            },
             |update| {
                 matches!(
                     update,
@@ -743,32 +834,108 @@ mod tests {
         };
         vec![
             (
-                "an ask for a higher version leaves idle",
+                "an offered higher version, once asked for, leaves idle to be downloaded",
                 Update::Idle {
                     running: version(SECOND),
                 },
                 asked(),
-                pending(Preparing::Package),
+                pending(Preparing::Download),
             ),
             (
                 "an ask after a finished update starts the next one",
                 Update::Switched {
-                    running: version(SECOND),
+                    upgrade: self::upgrade(FIRST, SECOND),
                 },
                 asked(),
-                pending(Preparing::Package),
+                pending(Preparing::Download),
             ),
             (
                 "a returned version is tried again on a new ask",
                 returned.clone(),
                 asked(),
-                pending(Preparing::Package),
+                pending(Preparing::Download),
             ),
             (
                 "a rolled back version is tried again on a new ask",
                 rolled_back(REASON),
                 asked(),
+                pending(Preparing::Download),
+            ),
+            (
+                "an offered version that is not higher than the running one is refused",
+                Update::Idle {
+                    running: version(THIRD),
+                },
+                Event::Asked {
+                    version: version(SECOND),
+                },
+                Update::Idle {
+                    running: version(THIRD),
+                },
+            ),
+            (
+                "a downloaded package goes on to its signature check",
+                pending(Preparing::Download),
+                Event::Downloaded,
+                pending(Preparing::Verify),
+            ),
+            (
+                "a download that failed rolls back and says why",
+                pending(Preparing::Download),
+                Event::PackageFailed {
+                    reason: REASON.into(),
+                },
+                rolled_back(REASON),
+            ),
+            (
+                "a shell started again during the download rolls back instead of waiting",
+                pending(Preparing::Download),
+                restart(SECOND),
+                rolled_back(CUT_OFF),
+            ),
+            (
+                "a shell started at another version during the download rolls back",
+                pending(Preparing::Download),
+                restart(FIRST),
+                rolled_back(CUT_OFF),
+            ),
+            (
+                "a shell at the asked version before its package was verified rolls back",
+                pending(Preparing::Download),
+                restart(THIRD),
+                rolled_back(CUT_OFF),
+            ),
+            (
+                "a package whose signature verifies goes on to be installed",
+                pending(Preparing::Verify),
+                Event::Verified,
                 pending(Preparing::Package),
+            ),
+            (
+                "a package with a bad signature is refused and the running version stays",
+                pending(Preparing::Verify),
+                Event::SignatureRefused {
+                    reason: REASON.into(),
+                },
+                rolled_back(REASON),
+            ),
+            (
+                "a shell started again during the signature check rolls back instead of waiting",
+                pending(Preparing::Verify),
+                restart(SECOND),
+                rolled_back(CUT_OFF),
+            ),
+            (
+                "a shell started at another version during the signature check rolls back",
+                pending(Preparing::Verify),
+                restart(FIRST),
+                rolled_back(CUT_OFF),
+            ),
+            (
+                "a shell at the asked version during the signature check rolls back",
+                pending(Preparing::Verify),
+                restart(THIRD),
+                rolled_back(CUT_OFF),
             ),
             (
                 "an installed package goes on to the engine beside the old one",
@@ -841,7 +1008,7 @@ mod tests {
                     version: version(THIRD),
                 },
                 Update::Switched {
-                    running: version(THIRD),
+                    upgrade: upgrade.clone(),
                 },
             ),
             (
@@ -861,6 +1028,184 @@ mod tests {
             let after = transition(&before, event);
 
             assert_eq!(after, expected, "{behaviour}");
+        }
+    }
+
+    fn walk(start: &Update, events: Vec<Event>) -> Vec<Update> {
+        events
+            .into_iter()
+            .scan(start.clone(), |update, event| {
+                *update = transition(update, event);
+                Some(update.clone())
+            })
+            .collect()
+    }
+
+    fn installed_and_restarted() -> Vec<Event> {
+        vec![
+            Event::Asked {
+                version: version(THIRD),
+            },
+            Event::Downloaded,
+            Event::Verified,
+            Event::PackageInstalled,
+            Event::Restart {
+                shell: version(THIRD),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_signed_update_goes_from_its_offer_to_a_first_launch_that_passes_its_checks() {
+        let upgrade = upgrade(SECOND, THIRD);
+        let pending = |preparing| Update::Pending {
+            upgrade: upgrade.clone(),
+            preparing,
+        };
+        let mut events = installed_and_restarted();
+        events.extend([
+            Event::Probed,
+            quiet(),
+            Event::EngineAnswered {
+                version: version(THIRD),
+            },
+        ]);
+
+        let walked = walk(
+            &Update::Idle {
+                running: version(SECOND),
+            },
+            events,
+        );
+
+        assert_eq!(
+            walked,
+            [
+                pending(Preparing::Download),
+                pending(Preparing::Verify),
+                pending(Preparing::Package),
+                pending(Preparing::Engine),
+                pending(Preparing::Engine),
+                Update::WaitingForQuiet {
+                    upgrade: upgrade.clone()
+                },
+                Update::Switching {
+                    upgrade: upgrade.clone()
+                },
+                Update::Switched {
+                    upgrade: upgrade.clone()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_first_launch_that_fails_its_checks_returns_to_the_previous_version_until_asked_again() {
+        let failed = || Event::EngineFailed {
+            reason: REASON.into(),
+        };
+        let cases = [
+            ("the new engine failed its probe", vec![failed()]),
+            (
+                "the new engine failed to answer after the switch",
+                vec![Event::Probed, quiet(), failed()],
+            ),
+        ];
+
+        for (case, checks) in cases {
+            let mut events = installed_and_restarted();
+            events.extend(checks);
+            events.extend([
+                Event::Probed,
+                quiet(),
+                Event::EngineAnswered {
+                    version: version(THIRD),
+                },
+            ]);
+
+            let walked = walk(
+                &Update::Idle {
+                    running: version(SECOND),
+                },
+                events,
+            );
+            let settled = walked.last().expect("a walked update");
+            let asked_again = transition(
+                settled,
+                Event::Asked {
+                    version: version(THIRD),
+                },
+            );
+
+            assert!(has_returned(settled), "{case}: {settled:?}");
+            assert_eq!(*settled.selected(), version(SECOND), "{case}");
+            assert_eq!(
+                asked_again,
+                Update::Pending {
+                    upgrade: upgrade(SECOND, THIRD),
+                    preparing: Preparing::Download,
+                },
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_signature_is_refused_before_anything_is_installed() {
+        let walked = walk(
+            &Update::Idle {
+                running: version(SECOND),
+            },
+            vec![
+                Event::Asked {
+                    version: version(THIRD),
+                },
+                Event::Downloaded,
+                Event::SignatureRefused {
+                    reason: REASON.into(),
+                },
+                Event::PackageInstalled,
+                Event::Restart {
+                    shell: version(THIRD),
+                },
+            ],
+        );
+
+        assert_eq!(
+            walked.last(),
+            Some(&Update::RolledBack {
+                upgrade: upgrade(SECOND, THIRD),
+                reason: REASON.into(),
+            })
+        );
+    }
+
+    #[test]
+    fn an_older_or_equal_version_is_refused_from_every_settled_state() {
+        let settled = [
+            Update::Idle {
+                running: version(SECOND),
+            },
+            Update::Switched {
+                upgrade: upgrade(FIRST, SECOND),
+            },
+            Update::RolledBack {
+                upgrade: upgrade(SECOND, THIRD),
+                reason: REASON.into(),
+            },
+        ];
+
+        for update in settled {
+            for older in [FIRST, SECOND] {
+                let after = transition(
+                    &update,
+                    Event::Asked {
+                        version: version(older),
+                    },
+                );
+
+                assert_eq!(after, update, "{older} was taken over {update:?}");
+            }
         }
     }
 
@@ -944,7 +1289,7 @@ mod tests {
             ),
             (
                 "an unknown preparation",
-                r#"{"schema":1,"update":{"state":"pending","upgrade":{"from":"2.0.0","to":"2.1.0"},"preparing":"download"}}"#,
+                r#"{"schema":1,"update":{"state":"pending","upgrade":{"from":"2.0.0","to":"2.1.0"},"preparing":"unpacking"}}"#,
             ),
             (
                 "a return without its reason",
