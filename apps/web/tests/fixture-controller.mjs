@@ -1550,7 +1550,7 @@ export function createFixtureController() {
             const message = {id:body.id,text:body.text,state:"pending",revision:1,priority:0,created_at_ms:0,updated_at_ms:0};
             if (chat.turns.some(t => ["running","queued","cancelling","uncertain"].includes(t.state)) ||
                 chat.takeovers.some(t => ["running","queued","cancelling","uncertain"].includes(t.state))) {
-              message.blocked_reason = "Waiting for the current invocation to finish.";
+              message.blocked_reason = "Waiting for the goblin to finish its current turn.";
               chat.message_queue.push(message);
             } else {
               chat.turns.push({...message,state:fixture.nextTurnState,session_id:"api-cleanup",provider_session_id:"fixture-provider-session"});

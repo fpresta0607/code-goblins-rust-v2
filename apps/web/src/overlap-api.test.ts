@@ -107,7 +107,7 @@ const REFUSED: readonly (readonly [string, unknown])[] = [
   ["513 files", { ...EDITS, files: files(513) }],
   ["65 ranges in a file", withFile({ lines: ranges(65) })],
   ["65 ranges in an overlap", withOverlap({ quests: [{ ...UNDECIDED.quests[0], lines: ranges(65) }, UNDECIDED.quests[1]] })],
-  ["513 reports", { ...EDITS, reported: Array.from({ length: 513 }, () => EDITS.reported[0]) }],
+  ["257 reports", { ...EDITS, reported: Array.from({ length: 257 }, () => EDITS.reported[0]) }],
   ["513 overlaps", { ...EDITS, overlaps: Array.from({ length: 513 }, (_, index) => ({ ...UNDECIDED, id: `overlap-${index}` })) }],
   ["one path listed twice", { ...EDITS, files: [EDITS.files[0], EDITS.files[0]] }],
   ["one overlap listed twice", { ...EDITS, overlaps: [UNDECIDED, UNDECIDED] }],
