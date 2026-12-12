@@ -80,7 +80,7 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
         {isHistoryOpen && decisions.history.length > 0 ? (
           <AnswerHistory />
         ) : isEmpty ? (
-          <EmptyState {...emptyPanel("command-center")} onBack={tiles.backFrom(tileId)} />
+          <EmptyState {...emptyPanel("command-center", { "open-crew": () => tiles.open({ kind: "crew" }, tileId) })} onBack={tiles.backFrom(tileId)} />
         ) : current?.kind === "plan" ? (
           <PlanDecisionCard key={current.id} decision={current} pager={pager} failure={failure} />
         ) : (

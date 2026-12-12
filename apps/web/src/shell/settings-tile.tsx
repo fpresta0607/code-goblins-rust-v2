@@ -26,7 +26,7 @@ function followTextZoom(listener: () => void): () => void {
 
 /** Settings on the running engine, with what the shell itself owns put into their sections. */
 export function SettingsTile({ tileId, section }: { tileId: string; section: SettingsSectionId | null }) {
-  const { token, theme, setTheme, tiles, shows, showsClient, refresh, whatsNew, setUpCeo } = useShell();
+  const { token, theme, setTheme, tiles, shows, showsClient, refresh, whatsNew, setUpCeo, newQuest } = useShell();
   const [notifications, setNotifications] = useState<NotificationsState>(() => ("Notification" in window ? Notification.permission : "unsupported"));
   const [showsFailure, setShowsFailure] = useState("");
   const sendKeys = useComposerPreferences();
@@ -54,7 +54,12 @@ export function SettingsTile({ tileId, section }: { tileId: string; section: Set
         section={section}
         onSectionChange={showSection}
         onOpenTerminal={(sessionId) => tiles.open({ kind: "terminal", sessionId }, tileId)}
-        steps={{ "set-up-ceo": setUpCeo, "open-connections": () => tiles.open({ kind: "connections", connectorId: null }, tileId) }}
+        steps={{
+          "set-up-ceo": setUpCeo,
+          "open-connections": () => tiles.open({ kind: "connections", connectorId: null }, tileId),
+          "open-agents": () => showSection("agents"),
+          "new-quest": newQuest,
+        }}
         slots={{
           general: (
             <GeneralSection theme={theme} onThemeChange={setTheme} isQuiet={shows?.isQuiet ?? null} failure={showsFailure} onQuietChange={setQuiet}>

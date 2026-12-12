@@ -60,7 +60,7 @@ export function SettingsSectionBody({ section, data, view, failures, actions, no
     case "ceo":
       return <CeoSection ceo={data.ceo} choices={data.ceoChoices} agents={installed} failure={failures.ceo} steps={steps} onChoose={actions.onChooseCeo} onRetry={() => actions.onRetry("ceo")} />;
     case "keys":
-      return <KeysSection keys={data.keys} failure={failures.keys} onSave={actions.onSaveKey} onRemove={actions.onRemoveKey} onRetry={() => actions.onRetry("keys")} />;
+      return <KeysSection steps={steps} keys={data.keys} failure={failures.keys} onSave={actions.onSaveKey} onRemove={actions.onRemoveKey} onRetry={() => actions.onRetry("keys")} />;
     case "variables":
       return (
         <EnvironmentSection
@@ -78,7 +78,7 @@ export function SettingsSectionBody({ section, data, view, failures, actions, no
     case "connectors":
       return <ConnectorsSection connectors={data.connectors} steps={steps} onRetry={() => actions.onRetry("connectors")} />;
     case "playbooks":
-      return <PlaybooksSection playbooks={data.playbooks} onRetry={() => actions.onRetry("playbooks")} />;
+      return <PlaybooksSection steps={steps} playbooks={data.playbooks} onRetry={() => actions.onRetry("playbooks")} />;
     case "storage":
       return (
         <StorageSection

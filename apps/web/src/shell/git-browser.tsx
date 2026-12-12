@@ -124,7 +124,14 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
           ) : commit ? (
             <CommitDetail key={commit.id} readFile={(path, signal) => client.commitFile(project.id, commit.id, path, signal)} row={historyRow(commit, Date.now(), chats)} files={mapLoadable(commitDiff.state, (found) => fileDiffViews(parseDiff(found.diff)))} onRetry={commitDiff.reload} />
           ) : (
-            <EmptyState {...emptyPanel(changes && views.length === 0 ? "no-changes" : "nothing-open")} />
+            <EmptyState
+              {...emptyPanel(changes && views.length === 0 ? "no-changes" : "nothing-open", {
+                "open-change": views.length ? () => select({ kind: "change", path: views[0].path }) : undefined,
+                "open-files": () => tiles.open({ kind: "files", projectId: project.id, path: null }, tileId),
+              })}
+              isSecondary={!!delivery.step}
+              onBack={() => tiles.open({ kind: "git", section: "changes", projectId: null, selection: null }, tileId)}
+            />
           )
         }
       />

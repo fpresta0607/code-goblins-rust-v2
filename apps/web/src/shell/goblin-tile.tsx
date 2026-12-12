@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { projectOfChat } from "../chat-session";
 import { chatContext } from "../chat-usage";
 import type { DictationPane } from "../dictation";
@@ -31,6 +31,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
   const { api, token, projects, chats, crew, crewSources, drafts, attachments, intents, isFresh, refresh, isPhone, away, openUsage, dictation, shows, tiles } = useShell();
   const chat = chats.find((candidate) => candidate.id === chatId);
   const member = memberForChat(chatId, crewSources);
+  const dockRef = useRef<HTMLDivElement>(null);
   const runCommand = useShellRun(chat, tileId);
   const session = useChatSession({ api, chat, isConnected: isFresh, drafts, attachments, intents, runCommand, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
@@ -73,7 +74,7 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
           {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} className="px-4 pb-2" />}
           {failure && <StatusLine tone="danger" text={failure} className="px-4 pb-2" />}
           <DictationLine voice={voice} className="px-4 pb-2" />
-          <div className={isPhone ? "dock-safe px-3" : "composer-dock"}>
+          <div ref={dockRef} className={isPhone ? "dock-safe px-3" : "composer-dock"}>
             <Composer
               variant="dock"
               mode={away.mode}
@@ -103,7 +104,8 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
         isDense
         chat={chat}
         speaker={{ persona: member.persona, name: nameOrRole(member) }}
-        empty={{ ...emptyPanel("goblin"), persona: member.persona }}
+        empty={{ ...emptyPanel("goblin", { "message-goblin": () => dockRef.current?.querySelector("textarea")?.focus() }), persona: member.persona }}
+        onBack={tiles.backFrom(tileId)}
         hasTrailing={session.queued.length > 0}
         shows={ownShows}
         onPickChoice={(option) => session.setDraft(session.draft ? `${session.draft}\n${option}` : option)}

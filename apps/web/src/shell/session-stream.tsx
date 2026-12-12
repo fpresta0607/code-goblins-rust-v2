@@ -20,6 +20,7 @@ type SessionStreamProps = {
   chat: Chat;
   speaker: Speaker;
   empty: EmptyView;
+  onBack?: () => void;
   hasTrailing?: boolean;
   isDense?: boolean;
   isCentered?: boolean;
@@ -31,7 +32,7 @@ type SessionStreamProps = {
 };
 
 /** The one stream renderer: the CEO's conversation and every goblin's session. */
-export function SessionStream({ chat, speaker, empty, hasTrailing = false, isDense = false, isCentered = false, pointsToCards = true, shows = NO_SHOWS, onAskAboutShow, trailing, onPickChoice }: SessionStreamProps) {
+export function SessionStream({ chat, speaker, empty, onBack, hasTrailing = false, isDense = false, isCentered = false, pointsToCards = true, shows = NO_SHOWS, onAskAboutShow, trailing, onPickChoice }: SessionStreamProps) {
   const [windowSize, setWindowSize] = useState(TURN_WINDOW);
   const { visible, earlierCount } = windowTurns(chat.turns, windowSize);
   const placement = useMemo(() => placeShows(chat.turns, shows), [chat.turns, shows]);
@@ -42,7 +43,7 @@ export function SessionStream({ chat, speaker, empty, hasTrailing = false, isDen
       <div ref={scrollerRef} onScroll={onScroll} className="h-full overflow-auto">
         <div ref={contentRef} className={joinClasses(isEmpty && "flex h-full flex-col", isCentered && "mx-auto w-composer max-w-full")}>
           {isEmpty ? (
-            <EmptyState {...empty} />
+            <EmptyState {...empty} isSecondary onBack={onBack} />
           ) : (
             <Stream isDense={isDense}>
               {earlierCount > 0 && <FoldLine icon="arrow-up" label={`${earlierCount} earlier turns`} onClick={() => setWindowSize((current) => current + TURN_WINDOW)} />}

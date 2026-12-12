@@ -358,6 +358,7 @@ try {
   bare.changes.set("atlas", { head: "4f2a91c8d0b6e3a17c55e2f09b8d4a6e1c3b7f20", branch: "main", summary: "", diff: "", truncated: false });
   servePhone(bare, { origin: null, devices: [] });
   const empty = await openPage(bare, {
+    "/v2/keys": () => ({ body: { keys: [] } }),
     "/v2/usage": () => ({ body: { month: new Date().toISOString().slice(0, 7), plans: [], keys: [] } }),
     "/v2/usage/contexts": () => ({ body: { contexts: [] } }),
   });
@@ -373,8 +374,7 @@ try {
     await expect(state.locator("img")).toHaveCount(1);
     await expect(state.locator("p")).toHaveCount(0);
     const buttons = state.getByRole("button").filter({ hasNot: empty.locator("svg") });
-    await expect(state.locator("[data-keycap]")).toHaveText(button ? [button] : []);
-    assert.ok((await buttons.count()) <= 1, `${line}: one button at most`);
+    await expect(buttons).toHaveText([button]);
     const middle = await state.evaluate((node) => {
       const outer = node.getBoundingClientRect();
       const heading = node.querySelector("h3").getBoundingClientRect();
@@ -389,10 +389,10 @@ try {
     { name: "quests", tool: "Quests", line: "Quests appear here", button: "New quest" },
     { name: "usage", tool: "Usage", line: "Usage shows here", button: "New quest" },
     { name: "connections", tool: "Connections", line: "Connections live here", button: "Classic workspace" },
-    { name: "command-center", tool: "Command Center", line: "Decisions wait here", button: null },
+    { name: "command-center", tool: "Command Center", line: "Decisions wait here", button: "Open crew" },
     { name: "terminals", tool: "Terminal", line: "Terminals open here", button: "Open terminal" },
-    { name: "files", tool: "Files", project: "Atlas", line: "Files open here", button: null, isDetailPane: true },
-    { name: "git", tool: "Git", section: "Changes", project: "Atlas", line: "Changes show here", button: null, isDetailPane: true },
+    { name: "files", tool: "Files", project: "Atlas", line: "Files open here", button: "Find file", isDetailPane: true },
+    { name: "git", tool: "Git", section: "Changes", project: "Atlas", line: "Changes show here", button: "Open files", isDetailPane: true },
   ];
   for (const panel of PANELS) {
     await empty.setViewportSize(DESKTOP);
@@ -414,8 +414,24 @@ try {
       await expect(crewOf(empty)).toHaveCount(0);
       await picture(empty, `empty-${panel.name}-phone`);
       await empty.setViewportSize(DESKTOP);
+      if (panel.name === "command-center") {
+        await tile.getByRole("button", { name: panel.button, exact: true }).click();
+        const crew = empty.locator('[data-tile-id][data-feature="crew"]');
+        await expect(crew.getByRole("heading", { name: "Your crew works here" })).toBeVisible();
+        await closeTile(crew);
+      }
       await tile.getByRole("button", { name: "Back", exact: true }).click();
       await expect(launch.getByRole("textbox", { name: "Search", exact: true })).toBeVisible();
+    } else {
+      await tile.getByRole("button", { name: panel.button, exact: true }).click();
+      const search = empty.getByRole("textbox", { name: "Search files", exact: true });
+      if (panel.name === "files") await expect(search).toBeFocused();
+      else {
+        await expect(search).toBeVisible();
+        await closeTile(empty.locator('[data-tile-id][data-feature="files"]'));
+      }
+      await tile.getByRole("button", { name: "Back", exact: true }).click();
+      await expect(tile.getByRole("button", { name: /^Atlas / })).toBeVisible();
     }
     await closeTile(empty.locator("[data-tile-id]"));
     await expect(empty.locator("[data-tile-id]")).toHaveCount(0);
@@ -440,16 +456,24 @@ try {
   await picture(empty, "empty-phone-section-phone");
   await empty.setViewportSize(DESKTOP);
 
-  for (const [name, line, button] of [["Connectors", "Connections live here", "Open connections"], ["Playbooks", "Playbooks save here", null]]) {
+  for (const [name, line, button] of [["Connectors", "Connections live here", "Open connections"], ["Keys", "Keys live here", "Open agents"], ["Playbooks", "Playbooks save here", "New quest"]]) {
     await navRow(settingsOf(empty), name).click();
     await expectEmpty(settingsOf(empty), line, button);
     await picture(empty, `empty-settings-${name.toLowerCase()}-desktop-night`);
+    if (name === "Keys") {
+      await settingsOf(empty).getByRole("button", { name: button, exact: true }).click();
+      await expect(section(settingsOf(empty), "Agents")).toBeVisible();
+    }
+    if (name === "Playbooks") {
+      await settingsOf(empty).getByRole("button", { name: button, exact: true }).click();
+      await expect(empty.getByRole("textbox", { name: /^Tell the CEO/ })).toBeFocused();
+    }
   }
   await empty.context().close();
 
   assert.deepEqual(errors, []);
   console.log(
-    "Settings browser check passed against the fixture controller: the update notice opens About, which the list marks; the sections sit in four groups under a search field, arrows move through them and slash takes the field; Claude Code, Codex and Pi come first with their accounts beneath, More agents offers only what can be installed here with no engine reason, a synonym or an agent's name opens its section with the row in view; a failed section says so and retries alone; Diagnostics shows each check the engine's doctor reports with its state and reads it again on a press; each setting is a row with its one line, and a changed one, the decision model's cap among them, goes back to its default; the open section survives closing the tile and a reload; the launcher opens the section a search names; a narrow tile and a phone show the list first and a section over it with a back arrow; every empty panel is a goblin, one line and at most one button in the middle, with the way back to the launcher, in both themes at desktop, narrow and phone width.",
+    "Settings browser check passed against the fixture controller: the update notice opens About, which the list marks; the sections sit in four groups under a search field, arrows move through them and slash takes the field; Claude Code, Codex and Pi come first with their accounts beneath, More agents offers only what can be installed here with no engine reason, a synonym or an agent's name opens its section with the row in view; a failed section says so and retries alone; Diagnostics shows each check the engine's doctor reports with its state and reads it again on a press; each setting is a row with its one line, and a changed one, the decision model's cap among them, goes back to its default; the open section survives closing the tile and a reload; the launcher opens the section a search names; a narrow tile and a phone show the list first and a section over it with a back arrow; every empty panel is a goblin, one line and one button in the middle, with the way back to the launcher, in both themes at desktop, narrow and phone width.",
   );
 } finally {
   await browser.close();
