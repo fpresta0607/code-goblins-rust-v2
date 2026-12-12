@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     away::{
         Act, Away, DecisionRequest, HoldRequest, NeedsOwner, OwnersReason, Record, Requester,
@@ -60,8 +62,7 @@ fn peer() -> PathBuf {
     let directory = DIRECTORY.get_or_init(|| {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("hc");
-        fs::write(&path, PEER).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&path, PEER, "500");
         directory
     });
     directory.path().join("hc")

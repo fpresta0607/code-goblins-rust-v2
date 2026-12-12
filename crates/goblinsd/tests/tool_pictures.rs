@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope},
     projects::RegisterProject,
@@ -43,8 +45,7 @@ for line in sys.stdin:
 "#;
 
 fn executable(path: &Path, source: &str) {
-    fs::write(path, source.replace("\r\n", "\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_executable(path, source.replace("\r\n", "\n"), "700");
 }
 
 fn policy() -> ResourcePolicy {

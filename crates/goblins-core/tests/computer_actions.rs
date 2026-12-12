@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use goblins_core::{
     computer::{ComputerService, MouseButton, ScreenAction},
     harness::{Sandbox, SandboxStatus},
@@ -95,8 +97,7 @@ impl Fixture {
             .await
             .unwrap();
         let script = root.path().join("stand-in-screen");
-        fs::write(&script, STAND_IN_SCREEN).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_executable(&script, STAND_IN_SCREEN, "700");
         let sandbox = Sandbox::start(Path::new("bwrap"), root.path().join("home")).await;
         assert_eq!(sandbox.status(), &SandboxStatus::Ready);
         let screens = ScreenService::new(
