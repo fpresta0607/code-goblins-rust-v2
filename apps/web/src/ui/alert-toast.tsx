@@ -3,7 +3,7 @@ import { DialogueFrame } from "./dialogue-frame";
 import { Goblin } from "./goblin";
 import type { GoblinState } from "./goblin-art";
 import { IconButton } from "./icon-button";
-import { Keycap } from "./keycap";
+import { TextButton } from "./text-button";
 
 type AlertToastProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & {
   title: string;
@@ -22,9 +22,9 @@ export function AlertToast({ persona, state, lead, title, detail, actionLabel = 
         <span className="block leading-snug font-semibold">{title}</span>
         <span className="block text-xs text-muted">{detail}</span>
       </span>
-      <Keycap disabled={isBusy} onClick={onOpen}>
+      <TextButton disabled={isBusy} onClick={onOpen}>
         {actionLabel}
-      </Keycap>
+      </TextButton>
       <IconButton icon="close" label="Dismiss" onClick={onDismiss} />
     </DialogueFrame>
   );

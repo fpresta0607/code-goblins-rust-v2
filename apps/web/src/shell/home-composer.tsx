@@ -39,6 +39,7 @@ export function HomeComposer({ session, slash, mention, voice, blocker, connecti
   const sentNow = session.sentNow && SENT_NOW_LINES[session.sentNow];
   return (
     <>
+      <Tour onClose={() => frameRef.current?.querySelector("textarea")?.focus()} />
       <div ref={frameRef} data-feature="composer" className="grid w-composer max-w-full grid-cols-1 justify-items-center gap-2">
         <Composer
           variant="hero"
@@ -67,7 +68,6 @@ export function HomeComposer({ session, slash, mention, voice, blocker, connecti
         {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} />}
         {failure && <StatusLine tone="danger" text={failure} />}
       </div>
-      <Tour onClose={() => frameRef.current?.querySelector("textarea")?.focus()} />
     </>
   );
 }

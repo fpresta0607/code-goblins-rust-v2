@@ -20,7 +20,7 @@ export function PlanSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Radar">
-        <div className="w-composer max-w-full">
+        <div className="w-full max-w-composer">
           <RadarChart
             label="What the Design stage needs against Opus 5.5 high"
             axes={AXES}

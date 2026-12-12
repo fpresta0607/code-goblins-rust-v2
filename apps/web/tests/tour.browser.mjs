@@ -100,6 +100,11 @@ async function review(page, name, shown) {
       await page.setViewportSize(viewport);
       await expect(page.getByRole("complementary", { name: "Crew" })).toHaveCount(label === "phone" ? 0 : 1);
       await expect(shown, `${where}: shown`).toBeVisible();
+      const composer = page.locator('[data-feature="home"] [data-feature="composer"]');
+      if (name.startsWith("tour") && await composer.isVisible()) {
+        const card = await box(shown);
+        assert.ok(card.y + card.height <= (await box(composer)).y, `${where}: the composer ends Home`);
+      }
       await shown.scrollIntoViewIfNeeded();
       await settle(page);
       for (const [rule, offenders] of Object.entries(await page.evaluate(inspectUi))) assert.deepEqual(offenders, [], `${where}: ${rule}`);
