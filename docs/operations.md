@@ -152,12 +152,18 @@ For local-site previews on Linux x86-64 and WSL2, open Setup and install the Bro
 Setup downloads the pinned Chrome for Testing headless shell into the engine's private `browser` folder and checks its SHA-256 before unpacking.
 The archive hash was computed from Google's official Linux x86-64 download when the release was pinned.
 Setup reports when the Browser is missing, installing, ready, has a digest mismatch, or cannot start its sandbox.
-Install Bubblewrap and pasta (from the `passt` package) with your system packages if the sandbox is unavailable.
+Install Bubblewrap 0.8 or newer with your system packages if the sandbox is unavailable.
 Chromium also needs its distribution's shared libraries and fonts.
 A download or integrity failure leaves the Browser off and Setup offers another install.
-Bubblewrap grants read-only access to the verified install and system libraries and fonts, and writable access to a temporary browser profile under the same private folder.
-Pasta carries one TCP port from the browser's isolated network to the engine's proxy so the Browser can render the discovered local sites the owner opens and the engine pictures.
-The proxy resolves no host names and only forwards connections to allowed loopback sites.
+The engine also refuses to start the browser while its `browser` folder is readable or writable by anyone but your account, and Setup says so in one line.
+Bubblewrap grants read-only access to the verified install, system libraries and fonts, and writable access only to a size-capped in-memory profile and scratch folder.
+The browser's network namespace holds only its own loopback.
+It has no route to this computer, the local network, Tailscale, link-local addresses or the internet, so a compromised page cannot open any connection of its own.
+A relay inside the sandbox, started from the engine program itself, listens on that loopback and passes each connection over a private unix socket to the engine's proxy.
+The proxy resolves no host names and forwards only to the loopback addresses of the running local sites of the project whose view made the request.
+A tab's grants end when the tab closes or the site stops, and an idle connection is closed after five minutes.
+A system-call filter denies debugging, key, kernel-module, mount, namespace and similar calls.
+The browser cannot gain privileges, and its open files, processes, memory and core dumps are capped.
 
 ## Start a structured conversation
 
