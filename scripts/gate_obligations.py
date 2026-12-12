@@ -1,3 +1,7 @@
+"""This table lists proposed suites from the gate plan.
+Only docs/production-acceptance.md determines whether a gate is met.
+"""
+
 NATIVE = "native-linux:desktop native-macos:desktop windows-shell:build windows-installer:msi windows-content:inspection"
 CLEAN = "clean-linux:install clean-wsl:bootstrap clean-wsl:existing-user"
 LIVE = "live-linux:live-gates-final"

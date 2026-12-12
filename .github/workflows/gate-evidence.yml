@@ -2,6 +2,11 @@ name: Gate evidence
 
 on:
   pull_request:
+    paths:
+      - '.github/workflows/gate-evidence.yml'
+      - 'scripts/check-gate-results.py'
+      - 'scripts/gate_obligations.py'
+      - 'scripts/test_gate_results.py'
   workflow_dispatch:
     inputs:
       commit:
