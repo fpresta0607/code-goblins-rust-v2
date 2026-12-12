@@ -1,4 +1,4 @@
-use crate::setup::{Dependency, Prepared, Step, version_of};
+use crate::setup::{Dependency, Prepared, Step, version_of, without_a_terminal};
 use anyhow::Result;
 use goblins_core::{
     agents::{Fetch, HttpsFetch, unpack_tar_gz},
@@ -28,7 +28,6 @@ const DOWNLOAD_LIMIT: u64 = 1024 * 1024 * 1024;
 const DOWNLOAD_TIME: Duration = Duration::from_secs(900);
 const UNPACK_TIME: Duration = Duration::from_secs(300);
 const APP_FOLDER: &str = "code-goblins-v2";
-const VERSION_TRIES: usize = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pinned {
@@ -218,7 +217,7 @@ impl Parts {
 
     async fn installed(&self, part: &Part) -> Option<String> {
         let program = self.program(part).filter(|path| path.is_file())?;
-        reported_version(&program).await
+        version_of(&program).await
     }
 
     pub async fn look(&self, found: &mut [Dependency], browser: Option<&Path>) {
@@ -424,20 +423,29 @@ impl Parts {
         if !std::fs::symlink_metadata(&program).is_ok_and(|metadata| metadata.is_file()) {
             return Err(format!("the archive holds no {}", pinned.program.display()));
         }
-        executable(&program).map_err(|error| format!("it could not be made runnable: {error}"))?;
+        runnable_copy_no_engine_thread_wrote(stage, &program)
+            .await
+            .map_err(|error| format!("it could not be made runnable: {error}"))?;
         checked_version(&program, part, pinned).await?;
         swap(root, &unpacked, part, pinned).await
     }
 }
 
-async fn reported_version(program: &Path) -> Option<String> {
-    for _ in 1..VERSION_TRIES {
-        if let Some(version) = version_of(program).await {
-            return Some(version);
-        }
-        tokio::task::yield_now().await;
+async fn runnable_copy_no_engine_thread_wrote(stage: &Path, program: &Path) -> std::io::Result<()> {
+    let copy = stage.join("runnable");
+    let copied = without_a_terminal(Path::new("/bin/cp"))
+        .arg("--")
+        .arg(program)
+        .arg(&copy)
+        .status()
+        .await?;
+    if !copied.success() {
+        return Err(std::io::Error::other(format!(
+            "the copy ended with {copied}"
+        )));
     }
-    version_of(program).await
+    executable(&copy)?;
+    std::fs::rename(&copy, program)
 }
 
 async fn checked_version(
@@ -445,7 +453,7 @@ async fn checked_version(
     part: &Part,
     pinned: &Pinned,
 ) -> std::result::Result<(), String> {
-    match reported_version(program).await {
+    match version_of(program).await {
         Some(version) if version == pinned.version => Ok(()),
         Some(version) => Err(format!(
             "the new {} reports version {version}, not the pinned {}",
@@ -491,4 +499,31 @@ async fn swap(
         let _ = removed(&previous);
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[tokio::test]
+    async fn a_program_still_open_for_writing_elsewhere_runs_once_made_runnable() {
+        let stage = tempfile::tempdir().unwrap();
+        let program = stage.path().join("herdr-core");
+        let mut still_open = std::fs::File::create(&program).unwrap();
+        still_open
+            .write_all(b"#!/bin/sh\necho herdr-core 0.1.23\n")
+            .unwrap();
+        executable(&program).unwrap();
+        let unprepared = version_of(&program).await;
+
+        runnable_copy_no_engine_thread_wrote(stage.path(), &program)
+            .await
+            .unwrap();
+
+        assert_eq!(unprepared, None);
+        assert_eq!(version_of(&program).await.as_deref(), Some("0.1.23"));
+        assert!(!stage.path().join("runnable").exists());
+        drop(still_open);
+    }
 }

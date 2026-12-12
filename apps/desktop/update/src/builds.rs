@@ -268,7 +268,7 @@ mod tests {
         builds
             .tidy(
                 &Update::Switched {
-                    running: version("2.1.0"),
+                    upgrade: Upgrade::new(version("2.0.0"), version("2.1.0")).unwrap(),
                 },
                 &version("2.1.0"),
             )
