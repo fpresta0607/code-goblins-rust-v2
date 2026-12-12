@@ -349,14 +349,14 @@ async fn native_chat_routes_all_three_vendors_through_server_owned_configuration
     )
     .unwrap();
     let plan = json!({"id":"ceo-proposed","title":"Proposed work","max_active":1,"nodes":[{"id":"work","task":{"project_id":"project","title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}}]});
-    let (_, catalog) = agent_tool(
+    let (_, playbooks) = agent_tool(
         &f,
         descriptor["capability_token"].as_str().unwrap(),
         "goblins_playbooks",
         json!({"id":"plan-request"}),
     )
     .await;
-    let body = json!({"name":"goblins_propose_graph","arguments":{"id":"plan-request","plan":plan,"catalog_revision":catalog["catalog_revision"],"reason":"This is a single inventory step."}});
+    let body = json!({"name":"goblins_propose_graph","arguments":{"id":"plan-request","plan":plan,"catalog_revision":playbooks["catalog_revision"],"reason":"This is a single inventory step."}});
     let request = Request::builder()
         .method("POST")
         .uri("/v2/agent/tools/call")
