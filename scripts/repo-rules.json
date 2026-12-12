@@ -237,7 +237,7 @@
     "crates/goblins-core/src/speech.rs": 7,
     "crates/goblins-core/src/state.rs": 4,
     "crates/goblins-core/src/task_messages.rs": 3,
-    "crates/goblins-core/src/tasks.rs": 29,
+    "crates/goblins-core/src/tasks.rs": 28,
     "crates/goblins-core/src/terminal.rs": 9,
     "crates/goblins-core/src/worker_ledger.rs": 17,
     "crates/goblins-core/src/worker_ledger/inventory.rs": 1,
