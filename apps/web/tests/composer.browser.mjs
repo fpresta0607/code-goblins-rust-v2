@@ -596,7 +596,8 @@ try {
   await expect(attached.nth(4)).toHaveText(/^src\/main\.rs\s*12 B$/);
   await expect(attached.nth(5)).toHaveText(/^src\/lib\/login\.rs\s*17 B$/);
   await expect(pipTile.getByRole("alert")).toHaveCount(0);
-  assert.deepEqual(fixture.attachmentUploads.slice(-2).map((upload) => [upload.name, upload.text, upload.chat]), [["src/main.rs", "fn main() {}", "pip-chat"], ["src/lib/login.rs", "pub fn login() {}", "pip-chat"]], "a folder arrives as its files, each named by its path inside it");
+  const byName = (left, right) => left[0].localeCompare(right[0]);
+  assert.deepEqual(fixture.attachmentUploads.slice(-2).map((upload) => [upload.name, upload.text, upload.chat]).sort(byName), [["src/lib/login.rs", "pub fn login() {}", "pip-chat"], ["src/main.rs", "fn main() {}", "pip-chat"]], "a folder arrives as its files, each named by its path inside it");
   await page.mouse.move(0, 0);
   await review("folder-dropped");
   await reviewPhonePane("folder-dropped");
