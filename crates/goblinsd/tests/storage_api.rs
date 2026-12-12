@@ -405,6 +405,8 @@ async fn an_archived_quest_reads_back_and_its_month_goes_only_on_the_owners_pres
     let (missing, _) = fixture
         .call("GET", "/v2/storage/archive/task/quest-never", None)
         .await;
+    let (listed, page) = fixture.call("GET", "/v2/storage/archive/task", None).await;
+    let (unknown_kind, _) = fixture.call("GET", "/v2/storage/archive/tasks", None).await;
     let (current, refused_current) = fixture
         .call(
             "POST",
@@ -434,6 +436,10 @@ async fn an_archived_quest_reads_back_and_its_month_goes_only_on_the_owners_pres
     assert_eq!(archived["record"]["state"], "ready");
     assert_eq!(archived["archived"]["month"], "2025-01");
     assert_eq!(missing, StatusCode::NOT_FOUND);
+    assert_eq!(listed, StatusCode::OK, "{page}");
+    assert_eq!(page["units"][0]["id"], "quest-old");
+    assert_eq!(page["units"][0]["month"], "2025-01");
+    assert_eq!(unknown_kind, StatusCode::NOT_FOUND);
     assert_eq!(current, StatusCode::BAD_REQUEST, "{refused_current}");
     assert_eq!(malformed, StatusCode::BAD_REQUEST);
     assert_eq!(deleted, StatusCode::OK, "{months}");

@@ -1,7 +1,7 @@
 use crate::control::Control;
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -21,6 +21,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/storage/limit", post(set_limit))
         .route("/v2/storage/clear", post(clear))
         .route("/v2/storage/archive/delete", post(delete_archive))
+        .route("/v2/storage/archive/{kind}", get(archived_list))
         .route("/v2/storage/archive/{kind}/{id}", get(archived))
         .route(
             "/v2/storage/retention",
@@ -150,6 +151,26 @@ async fn archived(
 ) -> Reply {
     let archived = control.app.housekeeping.archive().read(&kind, &id).await?;
     Ok(Json(json!(archived)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchivedPageRequest {
+    before: Option<String>,
+}
+
+async fn archived_list(
+    State(control): State<Control>,
+    Path(kind): Path<String>,
+    Query(request): Query<ArchivedPageRequest>,
+) -> Reply {
+    let page = control
+        .app
+        .housekeeping
+        .archive()
+        .list(&kind, request.before.as_deref())
+        .await?;
+    Ok(Json(json!(page)))
 }
 
 #[derive(Deserialize)]
