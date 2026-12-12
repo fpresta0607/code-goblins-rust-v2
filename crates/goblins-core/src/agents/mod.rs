@@ -1075,7 +1075,8 @@ impl AgentService {
             self.store.drain_expired.clone(),
         )
         .await;
-        let placed = fetched.and_then(|fetched| {
+        let placed = async {
+            let fetched = fetched?;
             // A folder left here was never recorded as installed, or its program is gone.
             install::remove(&directory)?;
             std::fs::rename(&staging, &directory)?;
@@ -1087,13 +1088,16 @@ impl AgentService {
                     "the installed program points outside its install folder".into(),
                 ));
             }
+            #[cfg(unix)]
+            self.place_starter(&record).await?;
             install::seal(&directory)?;
             Ok((
                 program,
                 fetched.checksum,
                 install::tree_digest(&directory, &self.store.drain_expired)?,
             ))
-        });
+        }
+        .await;
         match placed {
             Ok((program, checksum, digest)) => {
                 record.state = InstallState::Installed;

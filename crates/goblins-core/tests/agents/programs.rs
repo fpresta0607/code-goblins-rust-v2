@@ -1,5 +1,7 @@
 use super::*;
-use goblins_core::agents::{AgentProgram, ProgramFinding, ProgramSource, program_finding};
+use goblins_core::agents::{
+    AgentProgram, AgentState, ProgramFinding, ProgramSource, program_finding,
+};
 
 const PACKAGES: &str = "https://packages.fixture.invalid";
 
@@ -77,6 +79,34 @@ fn numbered(offered: &str, installed: &str) -> Option<bool> {
             .collect::<Option<Vec<u64>>>()
     };
     Some(parts(offered)? > parts(installed)?)
+}
+
+#[tokio::test]
+async fn installing_a_starter_keeps_its_program_version_bound_to_the_probed_files() {
+    let fixture = installed_with(json!({
+        "fixture-agent": {"kind": "package", "name": "Fixture CLI", "package": "@fixture/fixture-agent"}
+    })).await;
+    let folder = fixture.folder("fixture-agent", "1.0.0");
+    let package = folder.join("node_modules/@fixture/fixture-agent");
+    let program = fixture.service.read_program("fixture-agent").await.unwrap();
+
+    assert_eq!(program.installed_version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        fs::read_link(&package).unwrap(),
+        Path::new(".goblins-programs/1.0.0/fixture-agent")
+    );
+    assert!(
+        package
+            .join("package.json")
+            .metadata()
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    assert_eq!(
+        fixture.service.probe("fixture-agent").await.unwrap().state,
+        AgentState::Ready
+    );
 }
 
 #[tokio::test]

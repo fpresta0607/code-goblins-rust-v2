@@ -338,7 +338,64 @@ pub fn program_finding(
     }
 }
 
+#[cfg(unix)]
+fn place_program(source: &Path, version: &str) -> Result<()> {
+    super::safe_version(version)?;
+    let parent = source
+        .parent()
+        .ok_or_else(|| AgentError::Install("missing program folder".into()))?;
+    let name = source
+        .file_name()
+        .ok_or_else(|| AgentError::Install("missing program name".into()))?;
+    let versions = Path::new(".goblins-programs");
+    let destination = versions.join(version);
+    let root = parent.join(versions);
+    crate::controller::private_dir(&root)?;
+    std::fs::create_dir(parent.join(&destination))?;
+    let target = destination.join(name);
+    std::fs::rename(source, parent.join(&target))?;
+    std::os::unix::fs::symlink(target, source)?;
+    Ok(())
+}
+
 impl AgentService {
+    #[cfg(unix)]
+    pub(super) async fn place_starter(&self, record: &InstallRecord) -> Result<()> {
+        let Some(spec) = self.programs.get(&record.agent_id) else {
+            return Ok(());
+        };
+        let source = match spec {
+            ProgramSpec::Package { package, .. } => {
+                record.directory.join("node_modules").join(package)
+            }
+            ProgramSpec::Bundled { program, .. } => record.directory.join(
+                install::inside(program)
+                    .ok_or_else(|| AgentError::Install("invalid bundled program path".into()))?,
+            ),
+            _ => return Ok(()),
+        };
+        if !source.try_exists()? {
+            return Ok(());
+        }
+        if source.canonicalize()? != source {
+            return Err(AgentError::Install(
+                "the starter program path contains a link".into(),
+            ));
+        }
+        let version = match spec {
+            ProgramSpec::Package { package, .. } => package_version(&record.directory, package),
+            ProgramSpec::Bundled {
+                version_arguments, ..
+            } => {
+                self.reported_version(record, &source, version_arguments)
+                    .await
+            }
+            _ => unreachable!(),
+        }
+        .map_err(AgentError::Install)?;
+        place_program(&source, &version)
+    }
+
     pub async fn read_program(&self, agent_id: &str) -> Result<AgentProgram> {
         safe_id(agent_id)?;
         let (_, record) = self.active(agent_id).await?;
@@ -680,6 +737,26 @@ mod tests {
         ] {
             assert_eq!(first_version(printed).as_deref(), expected, "{printed}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_keeps_its_own_version_and_cannot_replace_an_existing_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("cli");
+        std::fs::write(&file, "first").unwrap();
+        assert!(place_program(&file, "../elsewhere").is_err());
+        place_program(&file, "2.4.1-3").unwrap();
+        let retained = folder.path().join(".goblins-programs/2.4.1-3/cli");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "first");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, "second").unwrap();
+        assert!(place_program(&file, "2.4.1-3").is_err());
+        assert_eq!(std::fs::read_to_string(&retained).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "second");
+        place_program(&file, "2.4.1-4").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "second");
+        assert_eq!(std::fs::read_to_string(&retained).unwrap(), "first");
     }
 
     #[test]
