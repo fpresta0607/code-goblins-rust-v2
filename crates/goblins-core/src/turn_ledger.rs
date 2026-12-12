@@ -27,10 +27,11 @@ pub struct TurnAccounting {
     pub was_stalled: bool,
     pub is_slow: bool,
     pub(crate) offset: u64,
-    pub(crate) agent: Option<HarnessKind>,
-    pub(crate) model: Option<String>,
-    pub(crate) previous_cost: Option<UsageCost>,
-    pub(crate) resumed_session: Option<String>,
+    harness: Option<HarnessKind>,
+    agent: Option<String>,
+    model: Option<String>,
+    previous_cost: Option<UsageCost>,
+    resumed_session: Option<String>,
     seq: u64,
     running_since: Option<i64>,
     quiet_since: Option<i64>,
@@ -38,13 +39,15 @@ pub struct TurnAccounting {
 
 impl TurnAccounting {
     pub(crate) fn new(
-        agent: HarnessKind,
+        harness: HarnessKind,
+        agent: Option<String>,
         model: Option<String>,
         resumed_session: Option<String>,
         previous_cost: Option<UsageCost>,
     ) -> Self {
         Self {
-            agent: Some(agent),
+            harness: Some(harness),
+            agent,
             model,
             resumed_session,
             previous_cost,
@@ -65,11 +68,25 @@ impl TurnAccounting {
                 let number = |key: &str, alternate: &str| {
                     data[key].as_u64().or_else(|| data[alternate].as_u64())
                 };
-                self.input_tokens = number("input_tokens", "input");
-                self.output_tokens = number("output_tokens", "output");
-                self.cached_tokens = number("cached_input_tokens", "cache_read_input_tokens")
-                    .or_else(|| data["cacheRead"].as_u64());
-                self.cache_write_tokens = number("cache_creation_input_tokens", "cacheWrite");
+                let token_count = |previous: Option<u64>, value: Option<u64>| {
+                    if self.harness == Some(HarnessKind::Pi) {
+                        previous.unwrap_or(0).checked_add(value?)
+                    } else {
+                        value
+                    }
+                };
+                self.input_tokens = token_count(self.input_tokens, number("input_tokens", "input"));
+                self.output_tokens =
+                    token_count(self.output_tokens, number("output_tokens", "output"));
+                self.cached_tokens = token_count(
+                    self.cached_tokens,
+                    number("cached_input_tokens", "cache_read_input_tokens")
+                        .or_else(|| data["cacheRead"].as_u64()),
+                );
+                self.cache_write_tokens = token_count(
+                    self.cache_write_tokens,
+                    number("cache_creation_input_tokens", "cacheWrite"),
+                );
             }
             "context_usage" if !data["cost"].is_null() => {
                 self.session_cost = Some(serde_json::from_value(data["cost"].clone())?);
@@ -156,7 +173,7 @@ impl TurnAccounting {
             }
         }
         let reading = serde_json::json!({
-            "agent":self.agent,"chat_id":chat, "model":self.model, "state":turn.state,
+            "agent":self.agent,"harness":self.harness,"chat_id":chat, "model":self.model, "state":turn.state,
             "first_event_ms":self.first_event_ms, "last_event_ms":self.last_event_ms,
             "input_tokens":self.input_tokens,"output_tokens":self.output_tokens,
             "cached_tokens":self.cached_tokens,"cache_write_tokens":self.cache_write_tokens,

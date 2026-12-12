@@ -1944,6 +1944,13 @@ async fn acp_chat_reports_the_latest_usage_without_replaying_the_journal() {
         assert_eq!(usage(chats.clone()).await, expected);
         previous = expected;
     }
+    let month = goblins_core::agents::utc_time(sessions.store.now_ms())[..7].to_owned();
+    let totals = goblins_core::turn_ledger::summary(&sessions.store, month)
+        .await
+        .unwrap();
+    assert_eq!(totals.turns, 2);
+    assert_eq!(totals.unknown_costs, 1);
+    assert_eq!(totals.costs_micros.get("USD"), Some(&250_000));
 }
 
 #[tokio::test]

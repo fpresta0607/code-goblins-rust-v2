@@ -326,6 +326,7 @@ impl ChatService {
         validate_id(chat_id)?;
         let cwd = cwd.canonicalize()?;
         let _guard = self.operations.lock().await;
+        self.ensure_writable(chat_id).await?;
         let instance_id = match load_chat(&self.store, chat_id).await? {
             Some(chat) if chat.spec.cwd != cwd => {
                 return Err(HarnessError::Invalid(
@@ -607,17 +608,6 @@ impl ChatService {
             .call(move |db, _| {
                 let tx = db.transaction()?;
                 for chat in chats {
-                    let pending: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM harness_message_queue_v1 WHERE chat_id=?1
-                       AND json_extract(stored,'$.record.state')='pending')",
-                        [&chat],
-                        |row| row.get(0),
-                    )?;
-                    if pending {
-                        return Err(StateError::InvalidInput(
-                            "cancel pending messages before pausing this quest".into(),
-                        ));
-                    }
                     tx.execute(
                         "INSERT OR IGNORE INTO retired_task_chats_v1 VALUES(?1)",
                         [&chat],
@@ -823,6 +813,7 @@ impl ChatService {
         let now = now_ms();
         let accounting = TurnAccounting::new(
             descriptor.kind,
+            chat.name.clone(),
             descriptor.model.clone(),
             descriptor.resume_id.clone(),
             turns
@@ -865,6 +856,8 @@ impl ChatService {
         let turn_id = turn.record.id.clone();
         let text = turn.record.text.clone();
         let ordinal = turns.len() as i64;
+        let queued_turn = turn.record.clone();
+        let accounting = turn.accounting.clone();
         self.store
             .call(move |connection, _| {
                 let tx = connection.transaction()?;
@@ -872,6 +865,7 @@ impl ChatService {
                     "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES(?1,?2,?3,?4)",
                     params![chat_id, turn_id, ordinal, turn_encoded],
                 )?;
+                accounting.save(&tx, &chat_id, &queued_turn)?;
                 crate::away::record_owner_turn(&tx, &chat_id, &turn_id, &text, now)?;
                 if let Some(project) = &project {
                     crate::attachments::use_in(&tx, project, &chat_id, &turn_id, &attachments)?;
@@ -1809,6 +1803,9 @@ impl ChatService {
                     turn.accounting.observe(&event)?;
                     turn.accounting.offset += line.len() as u64;
                 }
+            }
+            if let Some(usage) = &turn.usage {
+                turn.accounting.session_cost = usage.cost.clone();
             }
             let waiting = turn.record.state == TurnState::Running
                 && !super::permission::pending(&turn.directory, &turn.record.id)?.is_empty();
