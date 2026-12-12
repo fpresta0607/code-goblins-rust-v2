@@ -657,15 +657,13 @@ pub async fn serve(
     stopping.store(true, Ordering::Relaxed);
     let mut stage = "scheduler";
     let drained = tokio::time::timeout(Duration::from_secs(10), async {
-        stop.stop_after_tick().await;
-        stage = "listeners";
         let finish = async {
             match served {
                 Some(result) => result,
                 None => servers.await,
             }
         };
-        let (result, ()) = tokio::join!(finish, control.app.phone.stop());
+        let result = finish_listeners(stop, finish, control.app.phone.stop(), &mut stage).await;
         stage = "background tasks";
         stop.drain().await;
         stage = "screen connectors";
@@ -688,6 +686,58 @@ pub async fn serve(
             )
         }
     }
+}
+
+async fn finish_listeners(
+    stop: &crate::engine_api::EngineStop,
+    servers: impl Future<Output = std::io::Result<()>>,
+    phone: impl Future<Output = ()>,
+    stage: &mut &'static str,
+) -> std::io::Result<()> {
+    let shutdown = async {
+        stop.stop_after_tick().await;
+        *stage = "listeners";
+        phone.await;
+    };
+    tokio::join!(servers, shutdown).0
+}
+
+#[tokio::test]
+async fn a_signal_stop_keeps_serving_requests_until_the_running_tick_finishes() {
+    let stop = crate::engine_api::EngineStop::default();
+    let tick = stop.scheduler.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new().route("/", get(|| async { "ready" }));
+    let server = axum::serve(listener, router).with_graceful_shutdown(stop.requested());
+    let mut stage = "scheduler";
+    let mut finishing = Box::pin(finish_listeners(
+        &stop,
+        async { server.await },
+        async {},
+        &mut stage,
+    ));
+    assert!(futures_util::poll!(&mut finishing).is_pending());
+
+    let request = async {
+        let reply = reqwest::get(format!("http://{address}/"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        drop(tick);
+        reply
+    };
+    let (served, reply) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(finishing, request)
+    })
+    .await
+    .expect("listener stalled while the scheduler was busy");
+
+    served.unwrap();
+    assert_eq!(reply, "ready");
+    assert_eq!(stage, "listeners");
 }
 
 pub struct ApiError(pub(crate) anyhow::Error);
