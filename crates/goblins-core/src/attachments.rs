@@ -535,7 +535,7 @@ impl AttachmentService {
                     .prepare(
                         "DELETE FROM chat_attachments_v1 WHERE created_at_ms<?1 AND NOT EXISTS(
                              SELECT 1 FROM chat_attachment_uses_v1 u
-                             WHERE u.project_id=chat_attachments_v1.project_id AND u.id=chat_attachments_v1.id AND u.chat_id=chat_attachments_v1.chat_id)
+                             WHERE u.project_id=chat_attachments_v1.project_id AND u.id=chat_attachments_v1.id)
                          RETURNING project_id,id",
                     )?
                     .query_map([cutoff], |row| Ok((row.get(0)?, row.get(1)?)))?
