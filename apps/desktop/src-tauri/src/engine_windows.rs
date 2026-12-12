@@ -552,17 +552,35 @@ impl Engine {
     }
 
     /// Select the previous version again after an update that did not start.
-    fn roll_back(&self, target: &Target, commit: String) -> Problem {
-        match self.host(target, "rollback", &[], ANSWER) {
-            Ok(_) => {
-                *self
-                    .rolled_back
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(commit);
-                wsl::update_rolled_back()
-            }
-            Err(detail) => wsl::rollback_failed(detail.as_deref()),
+    fn roll_back(
+        &self,
+        target: Target,
+        commit: String,
+        progress: &dyn Fn(Step),
+    ) -> Result<Url, Problem> {
+        self.host(&target, "rollback", &[("COMMIT", &commit)], INSTALL)
+            .map_err(|detail| wsl::rollback_failed(detail.as_deref()))?;
+        *self
+            .rolled_back
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(commit);
+        let mut host = self.launch(&target)?;
+        let home = self.await_engine(&target, &mut host, progress)?;
+        self.open_home(target, home, ANSWER)
+    }
+
+    fn open_selected(
+        &self,
+        target: Target,
+        home: Url,
+        candidate: Option<&str>,
+    ) -> Result<Url, Problem> {
+        let page = self.open_home(target.clone(), home, ANSWER)?;
+        if let Some(commit) = candidate {
+            self.host(&target, "confirm-update", &[("COMMIT", commit)], INSTALL)
+                .map_err(|detail| wsl::install_failed(detail.as_deref()))?;
         }
+        Ok(page)
     }
 
     fn prepare(&self, progress: &dyn Fn(Step), is_pressed: bool) -> Result<Prepared, Problem> {
@@ -613,12 +631,22 @@ impl Engine {
     ) -> Result<Url, Problem> {
         let Prepared { target, probe } = self.prepare(progress, is_pressed)?;
 
+        let shipped = self.shipped()?;
+        let returned = probe.returned.filter(|commit| {
+            shipped
+                .as_ref()
+                .is_some_and(|package| package.commit == *commit)
+        });
+        *self
+            .rolled_back
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = returned.clone();
         progress(Step::FINDING);
         match self.state(&target, ANSWER)? {
             EngineState::Running { address, .. } => {
                 progress(wsl::STEP_LOOPBACK);
                 let home = reach(address)?;
-                return self.open_home(target, home, ANSWER);
+                return self.open_selected(target, home, probe.pending.as_deref());
             }
             EngineState::Unverifiable => return Err(Problem::engine_unverified()),
             // A live engine that does not answer is never joined by a second one.
@@ -626,22 +654,16 @@ impl Engine {
             EngineState::Stopped => {}
         }
 
+        if let Some(commit) = probe.pending {
+            return self.roll_back(target, commit, progress);
+        }
         let files = self.engine_files();
         let files = files
             .to_str()
             .map(wsl::plain_path)
             .ok_or_else(Problem::engine_files_missing)?;
-        let rolled_back = self
-            .rolled_back
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
         let mut updated = None;
-        match wsl::plan(
-            self.shipped()?,
-            probe.selected.as_deref(),
-            rolled_back.as_deref(),
-        ) {
+        match wsl::plan(shipped, probe.selected.as_deref(), returned.as_deref()) {
             Plan::Nothing => return Err(Problem::engine_files_missing()),
             Plan::Keep => {}
             Plan::Install(shipped) => {
@@ -650,6 +672,7 @@ impl Engine {
                     ("RESOURCES", files),
                     ("COMMIT", shipped.commit.as_str()),
                     ("ARCHIVE", shipped.archive.as_str()),
+                    ("SELECTED", probe.selected.as_deref().unwrap_or_default()),
                 ];
                 self.host(&target, "install", &variables, INSTALL)
                     .map_err(|detail| wsl::install_failed(detail.as_deref()))?;
@@ -672,9 +695,9 @@ impl Engine {
         let mut host = self.launch(&target)?;
         progress(Step::WAITING);
         match (self.await_engine(&target, &mut host, progress), updated) {
-            (Ok(home), _) => self.open_home(target, home, ANSWER),
+            (Ok(home), commit) => self.open_selected(target, home, commit.as_deref()),
             (Err(problem), Some(commit)) if problem == Problem::engine_exited() => {
-                Err(self.roll_back(&target, commit))
+                self.roll_back(target, commit, progress)
             }
             (Err(problem), _) => Err(problem),
         }
@@ -799,7 +822,7 @@ cwd = next(item["cwd"] for item in listed["projects"] if item["id"] == project_i
             {
                 outcome = recorded.set(Update::Returned {
                     upgrade: upgrade.clone(),
-                    reason: "The new engine exited before it answered".into(),
+                    reason: wsl::update_rolled_back().reason,
                 })?;
             } else {
                 let answer = self
@@ -817,16 +840,17 @@ cwd = next(item["cwd"] for item in listed["projects"] if item["id"] == project_i
                     })?;
                 match answer.get("update").map(String::as_str) {
                     Some("current") => outcome = recorded.mark_engine_answered()?,
-                    Some("waiting") => {
+                    Some("waiting" | "manual") => {
                         recorded.apply(UpdateEvent::Probed)?;
                         if !self.watching.swap(true, Ordering::AcqRel) {
                             let engine = self.clone();
                             thread::spawn(move || {
                                 loop {
                                     match engine.state(&target, ANSWER) {
-                                        Ok(EngineState::Running { is_ours: true, .. }) => {
-                                            thread::park_timeout(Duration::from_secs(2))
-                                        }
+                                        Ok(
+                                            EngineState::Running { is_ours: true, .. }
+                                            | EngineState::Unanswered,
+                                        ) => thread::park_timeout(Duration::from_secs(2)),
                                         Ok(EngineState::Stopped) => {
                                             refresh();
                                             break;
@@ -1061,19 +1085,10 @@ mod live {
     fn live_5_an_update_that_does_not_start_is_rolled_back() {
         let engine = engine();
         let started = Instant::now();
-        let problem = engine
-            .start_or_connect(&narrate(started), false)
-            .expect_err("the update cannot start");
-        println!(
-            "{:>6} ms  {}",
-            started.elapsed().as_millis(),
-            problem.reason
-        );
-        assert_eq!(problem.anchor, "update-rolled-back");
-        // Trying again in the same run keeps the previous version.
         let url = engine
             .start_or_connect(&narrate(started), false)
-            .expect("previous version starts");
+            .expect("previous version starts without a second press");
+        assert!(engine.rolled_back.lock().unwrap().is_some());
         println!("{:>6} ms  answered at {url}", started.elapsed().as_millis());
     }
 

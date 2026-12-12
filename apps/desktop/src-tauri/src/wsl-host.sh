@@ -29,6 +29,12 @@ probe() {
   else
     echo "selection=none"
   fi
+  if [ -d "$pending" ]; then
+    printf 'pending=%s\n' "$(head -c 64 "$pending/candidate")"
+  fi
+  if [ -f "$root/returned-engine" ]; then
+    printf 'returned=%s\n' "$(head -c 64 "$root/returned-engine")"
+  fi
   if [ -x "$herdr" ]; then echo "herdr=present"; else echo "herdr=missing"; fi
 }
 
@@ -123,6 +129,16 @@ install_engine() {
     rm -rf "$stage"
     [ "$code" -eq 0 ] || fail "$message"
   fi
+  if [ -n "$SELECTED" ]; then
+    [ ! -e "$pending" ] || fail "an earlier engine switch has not finished"
+    installer select --commit "$SELECTED" >/dev/null 2>&1 || fail "the previous engine could not be verified"
+    copy=$(mktemp -d "$root/.before-switch-XXXXXX") || fail "the previous state could not be kept"
+    printf '%s' "$SELECTED" > "$copy/previous" && printf '%s' "$COMMIT" > "$copy/candidate" ||
+      fail "the engine versions could not be recorded"
+    "$root/versions/$SELECTED/bin/goblinsd" --state-dir "$state" backup --to "$copy/state" </dev/null >/dev/null 2>&1 ||
+      fail "the previous state could not be copied"
+    mv -T "$copy" "$pending" || fail "the previous state could not be kept"
+  fi
   message=$(installer select --commit "$COMMIT" 2>&1 >/dev/null) || fail "$message"
   echo "selected=$COMMIT"
 }
@@ -156,8 +172,27 @@ place_herdr() {
 }
 
 rollback() {
-  message=$(installer rollback 2>&1 >/dev/null) || fail "$message"
+  locate
+  [ "$engine" = stopped ] || fail "the engine has not stopped"
+  [ "$(head -c 64 "$pending/candidate")" = "$COMMIT" ] || fail "the interrupted engine changed"
+  previous=$(head -c 64 "$pending/previous") || fail "the previous version was not recorded"
+  installer select --commit "$previous" >/dev/null 2>&1 || fail "the previous engine could not be verified"
+  "$root/versions/$previous/bin/goblinsd" --state-dir "$state" restore --from "$pending/state" </dev/null >/dev/null 2>&1 ||
+    fail "the previous state could not be restored"
+  cp "$pending/candidate" "$root/returned-engine.new" && mv -T "$root/returned-engine.new" "$root/returned-engine" ||
+    fail "the returned version could not be recorded"
+  rm -rf "$pending" || fail "the restored copy could not be retired"
   echo "rolled_back=yes"
+}
+
+confirm_update() {
+  locate
+  [ "$engine" = found ] && [ "$owner" = desktop ] &&
+    [ "$binary" = "$root/versions/$COMMIT/bin/goblinsd" ] &&
+    [ "$(head -c 64 "$pending/candidate")" = "$COMMIT" ] ||
+    fail "the replacement engine did not confirm the switch"
+  rm -rf "$pending" || fail "the previous copy could not be retired"
+  echo "confirmed=yes"
 }
 
 # The launcher rechecks the selected version, then becomes the controller.
@@ -213,9 +248,11 @@ update_engine() {
   elif [ "$version" = "goblinsd $EXPECTED" ]; then
     echo "update=current"
   elif [ -n "$PREVIOUS" ] && [ "$version" = "goblinsd $PREVIOUS" ]; then
-    timeout 40 "$binary" --state-dir "$state" stop --when-quiet >/dev/null 2>&1 </dev/null ||
-      fail "the previous engine did not accept the quiet stop"
-    echo "update=waiting"
+    if timeout 40 "$binary" --state-dir "$state" stop --when-quiet >/dev/null 2>&1 </dev/null; then
+      echo "update=waiting"
+    else
+      echo "update=manual"
+    fi
   else
     fail "the installed engine has an unexpected version"
   fi
@@ -258,6 +295,7 @@ main() {
   umask 077
   root="$HOME/$ROOT_REL"
   state="$HOME/$STATE_REL"
+  pending="$root/pending-engine"
   herdr="$root/herdr-core/$HERDR_VERSION/herdr-core"
   echo "goblins-host=1"
   case "$ACTION" in
@@ -267,6 +305,7 @@ main() {
     install) install_engine ;;
     herdr) place_herdr ;;
     rollback) rollback ;;
+    confirm-update) confirm_update ;;
     start) start ;;
     update-engine|update-report) update_engine ;;
     stop) quiet_stop ;;

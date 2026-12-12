@@ -642,6 +642,8 @@ pub struct Probe {
     pub missing: Vec<&'static Tool>,
     /// Commit of the engine version selected for launch.
     pub selected: Option<String>,
+    pub pending: Option<String>,
+    pub returned: Option<String>,
     pub has_herdr: bool,
 }
 
@@ -671,9 +673,16 @@ pub fn probe(answers: &Answers) -> Option<Probe> {
         "missing" => false,
         _ => return None,
     };
+    let marker = |name: &str| match answers.get(name) {
+        None => Some(None),
+        Some(value) if is_commit(value) => Some(Some(value.clone())),
+        Some(_) => None,
+    };
     Some(Probe {
         missing,
         selected,
+        pending: marker("pending")?,
+        returned: marker("returned")?,
         has_herdr,
     })
 }
@@ -1624,9 +1633,33 @@ mod tests {
             Some(Probe {
                 missing: vec![],
                 selected: None,
+                pending: None,
+                returned: None,
                 has_herdr: false
             })
         );
+    }
+
+    #[test]
+    fn the_host_remembers_an_interrupted_switch_or_a_return_across_shell_restarts() {
+        let fields = |extra: &str| {
+            probe(&answers(&[PROBE, b"\n", extra.as_bytes(), b"\n"].concat()).unwrap())
+        };
+        assert_eq!(
+            fields(&format!("pending={COMMIT}"))
+                .unwrap()
+                .pending
+                .as_deref(),
+            Some(COMMIT)
+        );
+        assert_eq!(
+            fields(&format!("returned={COMMIT}"))
+                .unwrap()
+                .returned
+                .as_deref(),
+            Some(COMMIT)
+        );
+        assert!(fields("pending=other").is_none());
     }
 
     #[test]
@@ -1639,6 +1672,8 @@ mod tests {
             Some(Probe {
                 missing: vec![&TOOLS[2], &TOOLS[3], &TOOLS[4]],
                 selected: Some(COMMIT.into()),
+                pending: None,
+                returned: None,
                 has_herdr: true
             })
         );
@@ -1863,10 +1898,55 @@ mod tests {
         assert!(launched(home, &told(&format!("code={code}\n"))).is_some());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_state_restore_keeps_the_backup_until_the_previous_engine_can_return() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("install");
+        let pending = root.join("pending-engine");
+        let binary = root.join("versions").join(COMMIT).join("bin/goblinsd");
+        let candidate = "b".repeat(40);
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(pending.join("state")).unwrap();
+        std::fs::write(pending.join("candidate"), &candidate).unwrap();
+        std::fs::write(pending.join("previous"), COMMIT).unwrap();
+        let script = format!(
+            r#"{}
+installer() {{ [ "$*" = "select --commit {COMMIT}" ]; }}
+ROOT_REL=install
+STATE_REL=state
+ACTION=rollback
+COMMIT={candidate}
+main"#,
+            HOST_SCRIPT.trim_end().strip_suffix("main").unwrap()
+        );
+        let restore = || {
+            std::process::Command::new("/bin/sh")
+                .env("HOME", folder.path())
+                .args(["-c", &script])
+                .output()
+                .unwrap()
+        };
+
+        std::os::unix::fs::symlink("/bin/false", &binary).unwrap();
+        assert!(!restore().status.success());
+        assert!(pending.join("state").is_dir());
+        assert!(!root.join("returned-engine").exists());
+        std::fs::remove_file(&binary).unwrap();
+        std::os::unix::fs::symlink("/bin/true", &binary).unwrap();
+        assert!(restore().status.success());
+        assert!(!pending.exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("returned-engine")).unwrap(),
+            candidate
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_update_checks_the_running_installation_before_stop_or_report() {
         for (action, owner, version, expected) in [
+            ("update-engine", "desktop", "2.0.0-2", "update=manual"),
             ("update-engine", "desktop", "2.0.0-3", "update=waiting"),
             ("update-engine", "desktop", "2.0.0-4", "update=current"),
             ("update-engine", "desktop", "2.0.0-5", "error="),
@@ -1883,7 +1963,7 @@ timeout() {{
       --version) echo "goblinsd {version}" ;;
       --state-dir)
         case "$5" in
-          stop) [ "$6" = --when-quiet ] && [ "{version}" = "$PREVIOUS" ] ;;
+          stop) [ "$6" = --when-quiet ] && [ "{version}" = "2.0.0-3" ] ;;
           internal-update-report) [ "$(cat)" = "$REPORT" ] ;;
           *) return 1 ;;
         esac ;;
@@ -1892,6 +1972,7 @@ timeout() {{
 }}
 EXPECTED=2.0.0-4
 PREVIOUS=2.0.0-3
+if [ "{version}" = 2.0.0-2 ]; then PREVIOUS=2.0.0-2; fi
 REPORT='{{"outcome":"switched"}}'
 ACTION={action}
 main"#,
