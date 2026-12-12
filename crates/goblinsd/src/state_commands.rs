@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const IN_FLIGHT: &str = "A launch, an input or a landing that was in flight when the backup was taken shows as uncertain and is not repeated.";
-const A_CLONE: &str = "This copy is a new installation: it has its own identity and cache namespaces and none of the original's tokens, so it can run beside the original.";
+const A_CLONE: &str = "This copy is a new installation: it has its own identity and cache namespaces and none of the original's tokens, and it has no phone address until one is set for this machine, so it can run beside the original.";
 const PAIR_AGAIN: &str = "Paired phones and enrolled workers were revoked, because the backup cannot know which were revoked after it was taken. Pair or enroll each again.";
 const NEEDS_A_BACKUP: &str =
     "an uninstall takes a backup before it removes anything; name a new path for it with --backup";

@@ -7,7 +7,7 @@ import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
 import { SettingRow } from "../setting-row";
 import { StateLine } from "../state-line";
-import { appStatus, orderUpdates, readyUpdates } from "../update-rules";
+import { appStatus, isAppliedElsewhere, orderUpdates, readyUpdates, updateKey } from "../update-rules";
 import { settingRow } from "../settings-sections";
 import { UpdateMark } from "./update-mark";
 import { UpdateRow } from "./update-row";
@@ -35,11 +35,12 @@ export function UpdatesSection({ updates, isAutoUpdate, failure, isBusy = false,
           {(report) => {
             const ordered = orderUpdates(report.updates);
             const hasAppUpdate = ordered.some((update) => update.kind === "app");
+            const applicable = ordered.filter((update) => !isAppliedElsewhere(update));
             return (
               <>
                 {!hasAppUpdate && <AccountLine lead={<UpdateMark kind="app" id="goblins" />} name={`Goblins ${report.app_version}`} detail={appStatus(report, now)} />}
                 {ordered.map((update) => (
-                  <UpdateRow key={`${update.kind}-${update.id}`} update={update} isPrimary={ordered.length === 1} isBusy={isBusy} onApply={() => onApply(update)} />
+                  <UpdateRow key={updateKey(update)} update={update} isPrimary={applicable.length === 1} isBusy={isBusy} onApply={() => onApply(update)} />
                 ))}
               </>
             );

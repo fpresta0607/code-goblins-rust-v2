@@ -217,7 +217,7 @@ fn packing(url: &str) -> Result<Packing> {
     })
 }
 
-fn npm_name(name: &str) -> bool {
+pub(super) fn npm_name(name: &str) -> bool {
     let (scope, package) = match name.strip_prefix('@') {
         Some(scoped) => match scoped.split_once('/') {
             Some((scope, package)) => (Some(scope), package),
@@ -236,7 +236,7 @@ fn npm_name(name: &str) -> bool {
 }
 
 /// A path that stays inside the folder it is joined to.
-fn inside(path: &str) -> Option<PathBuf> {
+pub(super) fn inside(path: &str) -> Option<PathBuf> {
     let parts: Vec<&str> = path
         .split(['/', '\\'])
         .filter(|part| !part.is_empty() && *part != ".")

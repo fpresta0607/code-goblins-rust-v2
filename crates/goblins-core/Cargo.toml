@@ -14,6 +14,7 @@ base64 = "0.22"
 cap-std = "4.0.3"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 anyhow.workspace = true
+futures-util.workspace = true
 hex.workspace = true
 libc.workspace = true
 regex = "1"

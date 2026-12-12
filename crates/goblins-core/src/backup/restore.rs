@@ -244,6 +244,7 @@ fn become_a_clone(staging: &Path) -> Result<()> {
          DELETE FROM semantic_manifest_v1;
          DELETE FROM redis_indexes_v1;
          DELETE FROM chat_bridges_v1;
+         DELETE FROM phone_listener_v1;
          COMMIT;",
     )?;
     database.close().map_err(|(_, error)| error)?;

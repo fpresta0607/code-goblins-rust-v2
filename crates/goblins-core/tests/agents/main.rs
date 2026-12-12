@@ -12,6 +12,7 @@ mod keys;
 mod models;
 mod overview;
 mod probe;
+mod programs;
 mod routing;
 mod sandbox;
 mod sign_in;

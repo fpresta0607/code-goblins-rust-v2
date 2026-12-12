@@ -25,6 +25,7 @@ mod login;
 mod observe;
 mod overview;
 mod probe;
+mod program_versions;
 mod programs;
 mod sign_in;
 mod spend;
@@ -51,6 +52,10 @@ pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
 pub(crate) use probe::{agent_process, async_agent_process};
+pub use program_versions::{
+    AgentProgram, PACKAGE_REGISTRY_URL, ProgramFinding, ProgramReading, ProgramSource,
+    program_finding,
+};
 pub(crate) use programs::{CurrentProgram, current_program, installed_folder};
 pub use sign_in::{
     AccountSignInLink, PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link,
@@ -95,6 +100,7 @@ pub(crate) const SCHEMA: Schema = Schema {
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_update BEFORE UPDATE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
         "CREATE TABLE IF NOT EXISTS agent_accounts(agent_id TEXT NOT NULL,account_id TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,account_id));",
+        "CREATE TABLE IF NOT EXISTS agent_programs_v1(agent_id TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)));",
         "CREATE TABLE agent_defaults_v1(agent_id TEXT PRIMARY KEY NOT NULL,model TEXT,effort TEXT,changed_at_ms INTEGER NOT NULL);
          CREATE TABLE actions_usage_v1(month TEXT PRIMARY KEY NOT NULL,usage TEXT CHECK(usage IS NULL OR json_valid(usage)),read_at_ms INTEGER,failure TEXT,asked_at_ms INTEGER NOT NULL);",
         spend::SPEND_REQUESTS,
@@ -180,6 +186,8 @@ pub struct AgentConfig {
     /// How long an agent's own sign-in may take before it is given up on.
     pub sign_in_timeout: Duration,
     pub agent_variables: String,
+    pub agent_programs: String,
+    pub package_registry_url: String,
     pub gh: Arc<dyn crate::decision_model::GhReader>,
 }
 
@@ -194,6 +202,8 @@ impl Default for AgentConfig {
             probe_timeout: Duration::from_secs(15),
             sign_in_timeout: Duration::from_secs(110),
             agent_variables: AGENT_VARIABLES.into(),
+            agent_programs: program_versions::AGENT_PROGRAMS.into(),
+            package_registry_url: PACKAGE_REGISTRY_URL.into(),
             gh: actions::default_gh(),
         }
     }
@@ -290,6 +300,7 @@ pub struct AgentService {
     catalog: Arc<IntegrationService>,
     environment: Arc<EnvironmentService>,
     variables_read: BTreeMap<String, BTreeSet<String>>,
+    programs: BTreeMap<String, program_versions::ProgramSpec>,
     directory: PathBuf,
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
@@ -299,6 +310,7 @@ pub struct AgentService {
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
     turns_seen_until: Mutex<TurnPosition>,
+    program_reads: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     reading_actions: Mutex<()>,
 }
 
@@ -443,6 +455,7 @@ impl AgentService {
             serde_json::from_str(&config.agent_variables).map_err(|error| {
                 AgentError::Invalid(format!("the agent variable catalog: {error}"))
             })?;
+        let programs = program_versions::catalog(&config.agent_programs)?;
         let service = Self {
             store,
             sessions,
@@ -450,6 +463,7 @@ impl AgentService {
             catalog,
             environment,
             variables_read,
+            programs,
             directory,
             config,
             mutations: Mutex::new(()),
@@ -457,6 +471,7 @@ impl AgentService {
             elicitations: Arc::default(),
             registry: Mutex::new(None),
             turns_seen_until: Mutex::new(TurnPosition::default()),
+            program_reads: Mutex::new(BTreeMap::new()),
             reading_actions: Mutex::new(()),
         };
         service.turns_seen_until.lock().await.updated_at_ms =

@@ -802,6 +802,47 @@ async fn a_backup_from_a_newer_schema_or_format_is_refused_with_one_reason_and_o
     );
 }
 
+const ARCHIVED_MONTH: &str = "archive/2025-01.sqlite3";
+
+async fn a_backup_holding_an_archived_month_marked(application_id: i64, version: i64) -> Fixture {
+    let fixture = Fixture::new();
+    engine(&fixture.state).await.stop().await;
+    archive_month(&fixture.state, "2025-01");
+    name_in_the_archive_index(&fixture.state, "2025-01");
+    backup::write(&fixture.state, &fixture.backup).unwrap();
+    let month = Connection::open(fixture.backup.join(ARCHIVED_MONTH)).unwrap();
+    month
+        .pragma_update(None, "application_id", application_id)
+        .unwrap();
+    month.pragma_update(None, "user_version", version).unwrap();
+    drop(month);
+    fixture.list_again(ARCHIVED_MONTH);
+    fixture
+}
+
+#[tokio::test]
+async fn a_backup_whose_archived_month_a_newer_build_wrote_or_another_program_made_is_refused_whole()
+ {
+    const ARCHIVE_APPLICATION_ID: i64 = 0x4742_4841;
+    let current = a_backup_holding_an_archived_month_marked(ARCHIVE_APPLICATION_ID, 1).await;
+    backup::verify(&current.backup).unwrap();
+
+    let newer = a_backup_holding_an_archived_month_marked(ARCHIVE_APPLICATION_ID, 99).await;
+    assert_eq!(
+        newer.refused(),
+        "this backup was written by a newer Goblins: its archive/2025-01.sqlite3 is at version 99, and this build knows versions up to 1; restore it with the build that wrote it or a newer one"
+    );
+    let elsewhere = newer.root.path().join("other-machine/state");
+    assert!(backup::clone(&newer.backup, &elsewhere).is_err());
+    assert!(!elsewhere.exists());
+
+    let foreign = a_backup_holding_an_archived_month_marked(0x0102_0304, 1).await;
+    assert_eq!(
+        foreign.refused(),
+        "the backup's archive/2025-01.sqlite3 is not a Goblins archive"
+    );
+}
+
 #[tokio::test]
 async fn restoring_again_first_finishes_a_restore_that_stopped_after_the_swap() {
     let fixture = Fixture::with_a_backup().await;
@@ -875,6 +916,7 @@ fn rows(database: &Path, table: &str) -> i64 {
 const ORCHESTRATION: &str = "SELECT namespace FROM orchestration_meta_v1";
 const SEMANTIC: &str = "SELECT namespace FROM semantic_namespace_v1";
 const BRIDGED: &str = "chat_bridges_v1";
+const PHONE_ADDRESS: &str = "phone_listener_v1";
 
 async fn a_backup_holding_caches_and_tokens() -> Fixture {
     let fixture = Fixture::new();
@@ -888,7 +930,8 @@ async fn a_backup_holding_caches_and_tokens() -> Fixture {
              INSERT INTO orchestration_cache_digests_v1(scope,revision,digest) VALUES('project',1,'digest');
              INSERT INTO redis_indexes_v1(name,model,dimension,created_at_ms,last_used_ms) VALUES('index','model',8,1,1);
              INSERT INTO mobile_devices_v1(id,label,scope,created_at_ms,expires_at_ms,status,token_hash,kind,key_hash)
-             VALUES('phone','Phone','[]',1,9000000000000,'paired','token','owner_phone','key');",
+             VALUES('phone','Phone','[]',1,9000000000000,'paired','token','owner_phone','key');
+             INSERT INTO phone_listener_v1(singleton,origin,port) VALUES(1,'https://original.example.ts.net',47100);",
         )
         .unwrap();
     backup::write(&fixture.state, &fixture.backup).unwrap();
@@ -920,10 +963,16 @@ async fn a_clone_is_a_new_installation_with_its_own_cache_namespaces_and_none_of
         "orchestration_cache_digests_v1",
         "redis_indexes_v1",
         "semantic_manifest_v1",
+        PHONE_ADDRESS,
     ] {
         assert_eq!(rows(&copy, table), 0, "{table}");
     }
     assert_eq!(rows(&original, BRIDGED), 1, "the original keeps its own");
+    assert_eq!(
+        rows(&original, PHONE_ADDRESS),
+        1,
+        "the original keeps its own"
+    );
     assert_eq!(
         one(
             &copy,
@@ -961,6 +1010,11 @@ async fn a_clone_never_runs_as_the_original_installation_and_two_clones_are_two_
     assert_eq!(
         same, original,
         "a restore on the same machine keeps its identity"
+    );
+    assert_eq!(
+        rows(&restored_here.join(backup::DATABASE), PHONE_ADDRESS),
+        1,
+        "a restore on the same machine keeps its phone address"
     );
 }
 

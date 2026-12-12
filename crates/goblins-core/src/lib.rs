@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod archive;
 pub mod attachments;
+pub mod auto_update;
 pub mod away;
 pub mod backup;
 pub mod browser;

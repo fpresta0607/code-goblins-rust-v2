@@ -903,6 +903,179 @@ async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work(
     assert_eq!(f.application.tasks.list().await.unwrap().len(), 1);
 }
 
+async fn approve_a_follow_up(f: &Fixture, id: &str, task_id: &str, instruction: &str) -> Value {
+    let (status, proposed) = f
+        .ceo_tool(
+            "goblins_propose_follow_up",
+            json!({"id":id,"task_id":task_id,"project_id":"project","instruction":instruction}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{proposed}");
+    f.ok(
+        "POST",
+        &format!(
+            "/v2/portfolio/proposals/{}/approve",
+            proposed["proposal_id"].as_str().unwrap()
+        ),
+        json!({}),
+    )
+    .await;
+    proposed
+}
+
+async fn turns_of(f: &Fixture, chat_id: &str) -> Vec<goblins_core::harness::TurnRecord> {
+    f.application.chats.status(chat_id).await.unwrap().turns
+}
+
+#[tokio::test]
+async fn follow_ups_proposed_during_a_turn_wait_for_its_end_and_arrive_in_order_as_new_turns() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let proposal = f.propose("ceo-plan").await;
+    let approved = f
+        .ok(
+            "POST",
+            &format!("/v2/portfolio/proposals/{proposal}/approve"),
+            json!({}),
+        )
+        .await;
+    let task_id = approved["plan"]["runs"][0]["nodes"][0]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.handle_wake().await;
+    f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
+        .await;
+    let running = f.stage(&task_id, TaskStepKind::Implement).await;
+    let chat_id = running.chat_id.clone().unwrap();
+    let running_turn = running.turn_id.clone().unwrap();
+    let mut started = Vec::new();
+    for _ in 0..20 {
+        f.tick().await;
+        if let Ok(chat) = f.application.chats.status(&chat_id).await
+            && !chat.turns.is_empty()
+        {
+            started = chat.turns;
+            break;
+        }
+    }
+    let running_text = started[0].text.clone();
+
+    let first =
+        approve_a_follow_up(&f, "follow-up-1", &task_id, "Also cover the empty input.").await;
+    approve_a_follow_up(&f, "follow-up-2", &task_id, "Then cover the long input.").await;
+    let mut during_the_turn = Vec::new();
+    for _ in 0..5 {
+        f.tick().await;
+        during_the_turn.push(turns_of(&f, &chat_id).await);
+    }
+    let waiting = f.plans().await;
+
+    f.settle_turn(&chat_id, &running_turn, "Changed the fixture file.")
+        .await;
+    f.pass_gate(&task_id).await;
+    let review = f.stage(&task_id, TaskStepKind::Review).await;
+    let turns_before_ready = turns_of(&f, &chat_id).await;
+    f.settle_turn(
+        review.chat_id.as_deref().unwrap(),
+        review.turn_id.as_deref().unwrap(),
+        APPROVED_REVIEW,
+    )
+    .await;
+    let mut after_the_boundary = Vec::new();
+    for _ in 0..20 {
+        f.tick().await;
+        after_the_boundary = turns_of(&f, &chat_id).await;
+        if after_the_boundary.len() > 1 {
+            break;
+        }
+    }
+    let first_running = f.application.tasks.get(&task_id).await.unwrap();
+    let mut while_first_runs = Vec::new();
+    for _ in 0..5 {
+        f.tick().await;
+        while_first_runs.push(turns_of(&f, &chat_id).await);
+    }
+    f.settle_stage(
+        &task_id,
+        TaskStepKind::Implement,
+        "Covered the empty input.",
+    )
+    .await;
+    f.pass_gate(&task_id).await;
+    f.settle_stage(&task_id, TaskStepKind::Review, APPROVED_REVIEW)
+        .await;
+    let mut after_the_second_boundary = Vec::new();
+    for _ in 0..20 {
+        f.tick().await;
+        after_the_second_boundary = turns_of(&f, &chat_id).await;
+        if after_the_second_boundary.len() > 2 {
+            break;
+        }
+    }
+
+    assert_eq!(first["routes"][0]["route"], "after_current_work", "{first}");
+    assert!(!during_the_turn[0][0].state.is_terminal());
+    for turns in &during_the_turn {
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].id, running_turn);
+        assert_eq!(turns[0].text, running_text);
+        assert!(!turns[0].state.is_terminal());
+    }
+    assert!(!running_text.contains("empty input") && !running_text.contains("long input"));
+    for plan in waiting.iter().filter(|plan| plan["id"] != "ceo-plan") {
+        let node = &plan["runs"][0]["nodes"][0];
+        assert_eq!(node["phase"], "pending", "{plan}");
+        assert_eq!(
+            node["reason"], "waiting for the held task to be ready for a follow-up",
+            "{plan}"
+        );
+    }
+    assert_eq!(turns_before_ready.len(), 1);
+    assert!(turns_before_ready[0].state.is_terminal());
+    assert_eq!(after_the_boundary.len(), 2);
+    assert_eq!(after_the_boundary[0].id, running_turn);
+    assert_eq!(after_the_boundary[0].text, running_text);
+    assert!(after_the_boundary[0].state.is_terminal());
+    assert_ne!(after_the_boundary[1].id, running_turn);
+    assert!(
+        after_the_boundary[1]
+            .text
+            .contains("Also cover the empty input.")
+    );
+    assert!(
+        !after_the_boundary[1]
+            .text
+            .contains("Then cover the long input.")
+    );
+    assert_eq!(first_running.state, TaskState::Implementing);
+    for turns in &while_first_runs {
+        assert_eq!(turns.len(), 2);
+        assert!(!turns[1].state.is_terminal());
+    }
+    assert_eq!(after_the_second_boundary.len(), 3);
+    assert!(after_the_second_boundary[1].state.is_terminal());
+    assert!(
+        after_the_second_boundary[2]
+            .text
+            .contains("Then cover the long input.")
+    );
+    assert!(
+        !after_the_second_boundary[2]
+            .text
+            .contains("Also cover the empty input.")
+    );
+    let ids: Vec<_> = after_the_second_boundary
+        .iter()
+        .map(|turn| turn.id.as_str())
+        .collect();
+    assert_eq!(ids[0], running_turn);
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        3
+    );
+}
+
 #[tokio::test]
 async fn the_ceo_reads_why_admitted_work_is_still_waiting() {
     let f = Fixture::new().await;
