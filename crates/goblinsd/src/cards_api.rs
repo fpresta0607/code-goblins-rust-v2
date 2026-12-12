@@ -74,14 +74,12 @@ async fn cards(
         .map(|card| if is_phone { card.for_phone() } else { card })
         .map(Card::Elicitation)
         .collect();
-    cards.extend(
-        c.app
-            .key_requests
-            .cards(&c.app.environment)
-            .await?
-            .into_iter()
-            .map(Card::Key),
-    );
+    let mut requests = c.app.key_requests.cards(&c.app.environment).await?;
+    if is_phone {
+        let visible = c.app.chats.sandboxed_chat_ids().await?;
+        requests.retain(|card| visible.contains(card.asked_by.chat_id()));
+    }
+    cards.extend(requests.into_iter().map(Card::Key));
     cards.extend(
         c.app
             .agents

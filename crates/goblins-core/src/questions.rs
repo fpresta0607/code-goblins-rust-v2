@@ -96,10 +96,15 @@ pub(crate) fn validate(question: &Question) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn ask_in(db: &Connection, question: &Question, now: i64) -> Result<bool> {
+pub(crate) fn ask_in(
+    db: &Connection,
+    question: &Question,
+    chat_id: Option<&str>,
+    now: i64,
+) -> Result<bool> {
     let body = serde_json::to_string(question)?;
-    let inserted = db.execute("INSERT INTO owner_questions(project_id,id,question,created_at_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(project_id,id) DO NOTHING",
-        params![question.project_id, question.id, body, now])?;
+    let inserted = db.execute("INSERT INTO owner_questions(project_id,id,question,created_at_ms,chat_id) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(project_id,id) DO NOTHING",
+        params![question.project_id, question.id, body, now, chat_id])?;
     let stored: String = db.query_row(
         "SELECT question FROM owner_questions WHERE project_id=?1 AND id=?2",
         params![question.project_id, question.id],
@@ -109,6 +114,14 @@ pub(crate) fn ask_in(db: &Connection, question: &Question, now: i64) -> Result<b
         return Err(invalid(
             "question ID already identifies a different request",
         ));
+    }
+    if inserted == 0
+        && let Some(chat_id) = chat_id
+    {
+        db.execute(
+            "UPDATE owner_questions SET chat_id=?3 WHERE project_id=?1 AND id=?2 AND chat_id IS NULL",
+            params![question.project_id, question.id, chat_id],
+        )?;
     }
     Ok(inserted == 1)
 }
@@ -196,13 +209,7 @@ impl QuestionInbox {
         self.0
             .call(move |db, clock| {
                 let tx = db.transaction()?;
-                let is_new = ask_in(&tx, &question, clock.now_ms())?;
-                if let Some(chat_id) = chat_id {
-                    tx.execute(
-                        "UPDATE owner_questions SET chat_id=?3 WHERE project_id=?1 AND id=?2 AND chat_id IS NULL",
-                        params![question.project_id, question.id, chat_id],
-                    )?;
-                }
+                let is_new = ask_in(&tx, &question, chat_id.as_deref(), clock.now_ms())?;
                 also(&tx, is_new)?;
                 tx.commit()?;
                 Ok(())
@@ -221,25 +228,15 @@ impl QuestionInbox {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 crate::away::require_readable(&tx)?;
-                if matches!(client, Client::Phone { .. }) {
-                    let is_bridge_id = id.strip_prefix("agent-").is_some_and(|hash| {
-                        hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    });
-                    let is_forbidden: bool = tx.query_row(
-                        "SELECT EXISTS(
-                            SELECT 1 FROM owner_questions q LEFT JOIN harness_chats c ON c.id=q.chat_id
-                            WHERE q.project_id=?1 AND q.id=?2 AND (q.chat_id IS NOT NULL OR ?3)
-                            AND COALESCE(json_extract(c.stored,'$.spec.options.sandbox.mode'),'')
-                                NOT IN ('project_write','project_readonly')
-                        )",
-                        params![project, id, is_bridge_id],
-                        |row| row.get(0),
-                    )?;
-                    if is_forbidden {
-                        return Err(StateError::Forbidden(
-                            "a phone can only answer a goblin in a sandboxed chat".into(),
-                        ));
-                    }
+                if matches!(client, Client::Phone { .. }) && !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM owner_questions q JOIN sandboxed_chats_v1 c ON c.id=q.chat_id
+                        WHERE q.project_id=?1 AND q.id=?2)",
+                    params![project,id],
+                    |row| row.get::<_,bool>(0),
+                )? {
+                    return Err(StateError::Forbidden(
+                        "a phone can only answer a goblin in a sandboxed chat".into(),
+                    ));
                 }
                 if answer_in(&tx, &project, &id, &answer, clock.now_ms())? {
                     decided_by::record(
@@ -282,13 +279,18 @@ impl QuestionInbox {
     }
 
     pub async fn cards(&self) -> Result<Vec<Card>> {
-        self.0.call(|db, _| {
+        self.cards_for(&Client::Desktop).await
+    }
+
+    pub async fn cards_for(&self, client: &Client) -> Result<Vec<Card>> {
+        let is_phone = matches!(client, Client::Phone { .. });
+        self.0.call(move |db, _| {
             let routed_to_ceo = crate::away::silenced_items(
                 db,
                 &[crate::away::RoutedKind::Question, crate::away::RoutedKind::Held],
             )?;
-            let mut stmt = db.prepare("SELECT question,answer,created_at_ms,answered_at_ms FROM owner_questions ORDER BY (answer IS NOT NULL),created_at_ms DESC,project_id,id")?;
-            let mut rows = stmt.query([])?;
+            let mut stmt = db.prepare("SELECT question,answer,created_at_ms,answered_at_ms FROM owner_questions WHERE NOT ?1 OR chat_id IN (SELECT id FROM sandboxed_chats_v1) ORDER BY (answer IS NOT NULL),created_at_ms DESC,project_id,id")?;
+            let mut rows = stmt.query([is_phone])?;
             let mut cards = Vec::new();
             while let Some(row) = rows.next()? {
                 let body: String = row.get(0)?;

@@ -174,11 +174,14 @@ async fn status(State(c): State<Control>, headers: HeaderMap) -> Response {
         Err(_) => return internal(),
     };
     let active = |id: &str| projects.iter().any(|p| p["id"].as_str() == Some(id));
-    let tasks = match c.app.tasks.list().await {
+    let tasks = match c.app.tasks.phone_tasks().await {
         Ok(tasks) => tasks.into_iter().filter(|t| active(&t.project_id)).map(|t| json!({"id":t.id,"project_id":t.project_id,"title":t.title,"state":t.state,"updated_at_ms":t.updated_at_ms})).collect::<Vec<_>>(),
         Err(_) => return internal(),
     };
-    let questions = match c.app.questions.cards().await {
+    let client = goblins_core::decided_by::Client::Phone {
+        device_id: device.id.clone(),
+    };
+    let questions = match c.app.questions.cards_for(&client).await {
         Ok(cards) => cards
             .into_iter()
             .filter(|c| active(&c.question.project_id))

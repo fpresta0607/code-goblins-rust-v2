@@ -1546,6 +1546,15 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .0
         .is_success()
     );
+    let bridge = f.bridge_token("ceo").await;
+    let (asked, _) = agent_tool(
+        &f,
+        &bridge,
+        "goblins_ask_owner",
+        json!({"id":"confirm","prompt":"Review?","choices":["Yes"]}),
+    )
+    .await;
+    assert_eq!(asked, StatusCode::OK);
     let host = "mobile.example";
     let origin = "https://mobile.example";
     assert_eq!(
@@ -1613,6 +1622,8 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
     assert!(status.is_success());
     assert_eq!(body["projects"].as_array().unwrap().len(), 1);
     assert_eq!(body["questions"].as_array().unwrap().len(), 1);
+    let question_id = body["questions"][0]["id"].as_str().unwrap();
+    assert_eq!(body["questions"][0]["prompt"], "Review?");
     assert!(body["projects"][0].get("cwd").is_none());
     assert_eq!(
         call(
@@ -1855,7 +1866,18 @@ async fn mobile_gateway_is_separate_scoped_and_revocable() {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    let path = "/api/projects/project/questions/confirm/answer";
+    let unknown = call(
+        &gateway,
+        "POST",
+        "/api/projects/project/questions/confirm/answer",
+        host,
+        origin,
+        Some(cookie),
+        Some(json!({"kind":"skip"})),
+    )
+    .await;
+    assert_eq!(unknown.0, StatusCode::FORBIDDEN);
+    let path = &format!("/api/projects/project/questions/{question_id}/answer");
     assert!(
         call(
             &gateway,

@@ -586,6 +586,27 @@ pub struct TaskService {
     scheduler: Mutex<()>,
 }
 
+impl StoredTask {
+    fn is_contained(&self) -> bool {
+        let contained = |chat: &ChatCreateRequest| {
+            matches!(
+                chat.options.sandbox.mode,
+                SandboxMode::ProjectWrite | SandboxMode::ProjectReadonly
+            )
+        };
+        [&self.spec.worker, &self.spec.reviewer]
+            .into_iter()
+            .chain(self.spec.implementer.iter())
+            .chain(self.spec.repairer.iter())
+            .chain(self.spec.adversary.iter())
+            .all(contained)
+            && self.actions.iter().all(|action| match action {
+                Action::Chat { request, .. } => contained(request),
+                Action::Gate { .. } => true,
+            })
+    }
+}
+
 impl TaskService {
     pub async fn open(
         sessions: Arc<SessionService>,
@@ -842,6 +863,20 @@ impl TaskService {
         self.save(&stored, "task.created").await?;
         self.projects.queue_index_upkeep(&record.project_id).await?;
         Ok(record)
+    }
+
+    pub async fn phone_tasks(&self) -> Result<Vec<TaskRecord>> {
+        Ok(self
+            .all()
+            .await?
+            .into_iter()
+            .filter(StoredTask::is_contained)
+            .map(|task| task.record)
+            .collect())
+    }
+
+    pub async fn task_is_contained(&self, id: &str) -> Result<bool> {
+        Ok(self.load(id).await?.is_contained())
     }
 
     pub async fn list(&self) -> Result<Vec<TaskRecord>> {

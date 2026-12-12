@@ -665,15 +665,25 @@ impl ShowsService {
     }
 
     pub async fn page(&self, after_seq: i64) -> Result<ShowsPage> {
+        self.page_for(after_seq, &crate::decided_by::Client::Desktop)
+            .await
+    }
+
+    pub async fn page_for(
+        &self,
+        after_seq: i64,
+        client: &crate::decided_by::Client,
+    ) -> Result<ShowsPage> {
+        let is_phone = matches!(client, crate::decided_by::Client::Phone { .. });
         Ok(self
             .store
             .call(move |db, _| {
                 let is_away = crate::away::silence_id(db)?.is_some();
                 let mut statement = db.prepare(
-                    "SELECT seq,chat_id,body,in_chat,created_at_ms FROM shows_v1 WHERE seq>?1 ORDER BY seq LIMIT ?2",
+                    "SELECT seq,chat_id,body,in_chat,created_at_ms FROM shows_v1 WHERE seq>?1 AND (NOT ?3 OR chat_id IN (SELECT id FROM sandboxed_chats_v1)) ORDER BY seq LIMIT ?2",
                 )?;
                 let shows = statement
-                    .query_map(params![after_seq, POLICY.page as i64], show_row)?
+                    .query_map(params![after_seq, POLICY.page as i64,is_phone], show_row)?
                     .map(|row| {
                         let mut show = row??;
                         show.in_chat &= !is_away;
@@ -689,14 +699,25 @@ impl ShowsService {
     }
 
     pub async fn picture(&self, sha256: &str) -> Result<Option<StoredPicture>> {
+        self.picture_for(sha256, &crate::decided_by::Client::Desktop)
+            .await
+    }
+
+    pub async fn picture_for(
+        &self,
+        sha256: &str,
+        client: &crate::decided_by::Client,
+    ) -> Result<Option<StoredPicture>> {
+        let is_phone = matches!(client, crate::decided_by::Client::Phone { .. });
         let sha256 = sha256.to_owned();
         Ok(self
             .store
             .call(move |db, _| {
                 Ok(db
                     .query_row(
-                        "SELECT media_type,width,height,bytes FROM show_pictures_v1 WHERE sha256=?1 LIMIT 1",
-                        [sha256],
+                        "SELECT media_type,width,height,bytes FROM show_pictures_v1 WHERE sha256=?1
+                            AND (NOT ?2 OR chat_id IN (SELECT id FROM sandboxed_chats_v1)) LIMIT 1",
+                        params![sha256, is_phone],
                         |row| {
                             Ok(StoredPicture {
                                 media_type: row.get(0)?,

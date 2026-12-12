@@ -1007,6 +1007,12 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
     f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
     let named = [
+        ("POST", "/v2/projects/{id}/gates"),
+        ("POST", "/v2/tasks"),
+        ("POST", "/v2/portfolio/plans"),
+        ("POST", "/v2/workflows"),
+        ("POST", "/v2/workflows/{id}/nodes/{node}/approve"),
+        ("POST", "/v2/questions"),
         ("POST", "/v2/cards/{id}/decline"),
         ("POST", "/v2/cards/{id}/answer"),
         ("GET", "/v2/keys"),
@@ -1519,10 +1525,7 @@ async fn a_phone_cannot_start_a_process_of_its_own_choosing_and_stays_inside_the
         )
         .await;
 
-    assert_eq!(
-        modes,
-        [StatusCode::FORBIDDEN, StatusCode::FORBIDDEN, StatusCode::OK]
-    );
+    assert_eq!(modes, [StatusCode::FORBIDDEN; 3]);
     assert_eq!(raw_from_phone, StatusCode::FORBIDDEN);
     assert_eq!(raw_from_desktop, StatusCode::ACCEPTED);
     assert_eq!(contained_from_phone, StatusCode::ACCEPTED);
@@ -1879,6 +1882,560 @@ async fn a_phone_can_change_a_chats_mode_but_never_to_full_access() {
     f.application.phone.stop().await;
 }
 
+impl Fixture {
+    async fn repository(&self) {
+        let project = self.root.path().join("project");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&project)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        self.register_project().await;
+    }
+
+    async fn held_step(&self, chat: &str) -> String {
+        let binding = json!({"project_id":"project","chat_id":chat});
+        assert_eq!(
+            self.owner("POST", "/v2/portfolio/ceo", Some(binding))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            self.owner("POST", "/v2/away/on", None).await.0,
+            StatusCode::OK
+        );
+        let held = self.application.away.hold(serde_json::from_value(json!({
+            "id":"release","what":"private-outside-step","why":"sign_in","evidence":"Waiting on sign-in",
+            "options":["Sign in","Skip"], "recommended":"Skip"
+        })).unwrap()).await.unwrap();
+        assert_eq!(
+            self.owner("POST", "/v2/away/off", None).await.0,
+            StatusCode::OK
+        );
+        serde_json::to_value(held).unwrap()["record"]["card"]["question_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+#[tokio::test]
+async fn a_phone_cannot_start_a_project_gate() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.repository().await;
+    let path = "/v2/projects/project/gates";
+    let gate = json!({"id":"verify","argv":["/bin/true"]});
+
+    let paired = f
+        .phone("POST", path, &phone.credential(), Some(gate.clone()))
+        .await
+        .0;
+    let created = f.application.gates.list("project").await.unwrap();
+    let desktop = f.owner("POST", path, Some(gate)).await.0;
+    f.application.phone.stop().await;
+
+    assert_eq!(paired, StatusCode::FORBIDDEN);
+    assert!(created.is_empty());
+    assert_eq!(desktop, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_held_away_step_keeps_the_sandbox_of_the_ceo_that_asked() {
+    for outside in [false, true] {
+        let f = Fixture::new().await;
+        f.set_up_phone().await;
+        let phone = f.pair_phone("Pixel").await;
+        f.register_project().await;
+        let cookie = f.pair_mobile("/v2/mobile/pairing").await;
+        let chat = if outside {
+            f.outside_chat().await;
+            "outside"
+        } else {
+            f.goblin_chat("inside", json!({"mode":"project_write"}))
+                .await;
+            "inside"
+        };
+        let id = f.held_step(chat).await;
+        let path = format!("/projects/project/questions/{id}/answer");
+        let answer = json!({"kind":"custom","text":"Wait for me"});
+
+        let (_, _, status) = f
+            .phone("GET", "/api/status", &[("cookie", &cookie)], None)
+            .await;
+        let paired = f
+            .phone(
+                "POST",
+                &format!("/v2{path}"),
+                &phone.credential(),
+                Some(answer.clone()),
+            )
+            .await
+            .0;
+        let mobile = f
+            .phone(
+                "POST",
+                &format!("/api{path}"),
+                &[("cookie", &cookie)],
+                Some(answer.clone()),
+            )
+            .await
+            .0;
+        let before = f
+            .application
+            .questions
+            .decision("project".into(), id)
+            .await
+            .unwrap();
+        let desktop = f.owner("POST", &format!("/v2{path}"), Some(answer)).await.0;
+        f.application.phone.stop().await;
+
+        let expected = if outside {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!([paired, mobile], [expected; 2]);
+        assert_eq!(before.is_none(), outside);
+        assert_eq!(
+            json_of(&status)["questions"].as_array().unwrap().is_empty(),
+            outside
+        );
+        assert_eq!(desktop, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn phone_chat_views_omit_outside_turns_queue_and_live_permissions() {
+    use goblins_core::{
+        controller::{private_dir, write_json},
+        harness::{
+            ChatCreateRequest, HarnessKind, HarnessOptions, SandboxMode, SandboxPolicy, TurnRequest,
+        },
+    };
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    let project = f.root.path().join("project").canonicalize().unwrap();
+    let chats = &f.application.chats;
+    for (id, mode) in [
+        ("outside", SandboxMode::OutsideSandbox),
+        ("inside", SandboxMode::ProjectWrite),
+    ] {
+        if mode == SandboxMode::OutsideSandbox {
+            assert_eq!(
+                f.owner(
+                    "POST",
+                    "/v2/chats/outside/outside-sandbox",
+                    Some(json!({"cwd":project}))
+                )
+                .await
+                .0,
+                StatusCode::OK
+            );
+        }
+        chats
+            .create(ChatCreateRequest {
+                id: id.into(),
+                title: Some(format!("{id} title")),
+                kind: HarnessKind::Acp,
+                executable: "/bin/true".into(),
+                cwd: project.clone(),
+                model: None,
+                resources: Default::default(),
+                priority: 0,
+                environment: Default::default(),
+                options: HarnessOptions {
+                    sandbox: SandboxPolicy {
+                        mode,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        chats
+            .turn(
+                id,
+                TurnRequest {
+                    id: "first".into(),
+                    text: format!("{id} prompt"),
+                },
+            )
+            .await
+            .unwrap();
+        chats.tick().await.unwrap();
+        f.service.tick().await.unwrap();
+        chats.tick().await.unwrap();
+        let db = rusqlite::Connection::open(f.service.state_dir.join("state.sqlite3")).unwrap();
+        let directory:String=db.query_row("SELECT json_extract(stored,'$.directory') FROM harness_turns WHERE chat_id=?1 AND id='first' AND json_extract(stored,'$.record.state')='running'",[id],|row|row.get(0)).unwrap();
+        let permissions = PathBuf::from(directory).join("permissions");
+        private_dir(&permissions).unwrap();
+        let request = uuid::Uuid::new_v4().to_string();
+        write_json(&permissions.join(format!("{request}.request.json")),&json!({
+            "id":request,"turn_id":"first","title":format!("{id} edit"),"tool_kind":"edit",
+            "command":null,"folder":"/work","paths":[],"paths_unknown":true,"changes":[],
+            "is_whole":false,"has_hidden_characters":false,"is_outside_sandbox":false,"grant":null,
+            "options":[{"index":0,"kind":"reject_once","label":"Decline"}],"raw_input":null,"created_at_ms":goblins_core::state::now_ms()
+        })).unwrap();
+    }
+    assert!(
+        f.owner(
+            "POST",
+            "/v2/chats/outside/queue",
+            Some(json!({"id":"later","text":"outside queue"}))
+        )
+        .await
+        .0
+        .is_success()
+    );
+
+    let mut replies = Vec::new();
+    for path in ["/v2/chats", "/v2/chats/outside", "/v2/acp/permissions"] {
+        let (status, _, body) = f.phone("GET", path, &phone.credential(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        replies.push(json_of(&body));
+    }
+    let desktop = f.owner("GET", "/v2/chats/outside", None).await.1;
+    let all = f.owner("GET", "/v2/acp/permissions", None).await.1;
+    f.application.phone.stop().await;
+
+    assert_eq!(replies[2]["permissions"].as_array().unwrap().len(), 1);
+    let summary = &replies[1]["chat"];
+    assert_eq!(summary.as_object().unwrap().len(), 4);
+    assert_eq!(
+        summary,
+        &json!({"id":"outside","name":desktop["chat"]["name"],"sandbox":"outside_sandbox","state":"running"})
+    );
+    let list = replies[0]["chats"].as_array().unwrap();
+    assert!(list.contains(summary));
+    assert!(
+        list.iter()
+            .any(|chat| chat["turns"][0]["text"] == "inside prompt")
+    );
+    assert_eq!(replies[2]["permissions"][0]["chat_id"], "inside");
+    assert_eq!(all["permissions"].as_array().unwrap().len(), 2);
+    assert_eq!(desktop["chat"]["turns"][0]["text"], "outside prompt");
+    assert_eq!(desktop["chat"]["message_queue"][0]["text"], "outside queue");
+}
+
+#[tokio::test]
+async fn every_phone_reachable_owner_route_keeps_outside_work_private() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.repository().await;
+    f.outside_chat().await;
+    f.application
+        .shows
+        .show(
+            "outside",
+            "project",
+            serde_json::from_value(json!({
+                "id":"route","kind":"route","caption":"private-outside-show"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let question = f.held_step("outside").await;
+    let gate = json!({"id":"verify","argv":["/bin/echo","private-outside-gate"]});
+    let (status, created) = f
+        .owner("POST", "/v2/projects/project/gates", Some(gate))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let (_, catalog) = f.owner("GET", "/v2/catalog", None).await;
+    let mut document = catalog["document"].clone();
+    let mut reviewer = document["harnesses"][0].clone();
+    reviewer["id"] = json!("reviewer");
+    reviewer["executable"] = json!("/bin/cat");
+    reviewer["capabilities"] = json!(["structured_chat", "review", "resume", "mcp_tools"]);
+    document["harnesses"].as_array_mut().unwrap().push(reviewer);
+    assert_eq!(
+        f.owner(
+            "POST",
+            "/v2/catalog",
+            Some(json!({"expected_revision":catalog["revision"],"document":document}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let task = json!({"id":"quest","project_id":"project","title":"private-outside-task","instruction":"Check the notes",
+        "worker":{"selection":{"mode":"explicit","profile_id":"goblin"},"sandbox":{"mode":"outside_sandbox"}},
+        "reviewer":{"selection":{"mode":"explicit","profile_id":"reviewer"}},"gate":{"argv":["/bin/true"]}});
+    let mut inside = task.clone();
+    inside["id"] = json!("inside");
+    inside["title"] = json!("public task");
+    inside["worker"]["sandbox"]["mode"] = json!("project_write");
+    for request in [task, inside] {
+        let (status, created) = f.owner("POST", "/v2/tasks", Some(request)).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+    }
+    rusqlite::Connection::open(f.service.state_dir.join("state.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO edit_overlaps_v1(seq,project_id,first_task_id,second_task_id,path,detected_at_ms)
+             VALUES(1,'project','inside','quest','private-outside-overlap',1)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(f.start_raw("shell", None).await, StatusCode::ACCEPTED);
+    for (route, id) in [("turns", "first"), ("queue", "later")] {
+        let path = format!("/v2/chats/outside/{route}");
+        assert!(
+            f.owner(
+                "POST",
+                &path,
+                Some(json!({"id":id,"text":format!("private-outside-{id}")}))
+            )
+            .await
+            .0
+            .is_success()
+        );
+    }
+    let ssh = "/v2/projects/project/quick-connect/ssh";
+    assert_eq!(f.owner("POST",ssh,Some(json!({"id":"host","label":"Test","hostname":"host.example","username":"worker","port":22}))).await.0,StatusCode::OK);
+    let scope = goblins_core::bridge::BridgeScope {
+        chat_id: "outside".into(),
+        project_id: "project".into(),
+        server_ids: Default::default(),
+        browser_ids: Default::default(),
+        read_only: false,
+    };
+    for (name, arguments) in [
+        (
+            "goblins_ask_for_key",
+            json!({"id":"picture","provider":"openrouter","why":"private-outside-key"}),
+        ),
+        (
+            "goblins_propose_graph",
+            json!({"id":"plan","plan":{"id":"proposal","title":"private-outside-proposal","max_active":1,
+            "nodes":[{"id":"work","task":{"project_id":"project","title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}}]}}),
+        ),
+    ] {
+        f.application
+            .bridge
+            .call(
+                &scope,
+                serde_json::from_value(json!({"name":name,"arguments":arguments})).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    let proposals = f.application.portfolio_queue.proposals().await.unwrap();
+    let proposal = &proposals[0].id;
+    for route in [
+        "/v2/shows",
+        "/v2/cards",
+        "/v2/portfolio/proposals",
+        "/v2/tasks",
+        "/v2/tasks/inside/edits",
+        "/v2/questions",
+        "/v2/projects/project/gates",
+        "/v2/chats/outside",
+        "/v2/away/report",
+    ] {
+        assert!(
+            f.owner("GET", route, None)
+                .await
+                .1
+                .to_string()
+                .contains("private-outside-"),
+            "{route}"
+        );
+    }
+    let router = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
+    let mut failures = Vec::new();
+    let (status, _, edits) = f
+        .phone("GET", "/v2/tasks/inside/edits", &phone.credential(), None)
+        .await;
+    if status != StatusCode::OK || json_of(&edits)["overlaps"] != json!([]) {
+        failures.push("mixed task overlap visible".to_owned());
+    }
+    let mut routes = OWNER_ROUTES.to_vec();
+    routes.sort_by_key(|(method, pattern, _)| (*method != "GET", pattern.ends_with("/cancel")));
+    for (method, pattern, reach) in routes {
+        if reach == Reach::Denied {
+            continue;
+        }
+        let id = if pattern.starts_with("/v2/projects/{project}/questions/") {
+            question.as_str()
+        } else if pattern.starts_with("/v2/projects/") {
+            "project"
+        } else if pattern.starts_with("/v2/sessions/") {
+            "shell"
+        } else if pattern.starts_with("/v2/tasks/") {
+            "quest"
+        } else if pattern.starts_with("/v2/portfolio/overlaps/") {
+            "1"
+        } else if pattern.starts_with("/v2/portfolio/proposals/") {
+            proposal
+        } else {
+            "outside"
+        };
+        let mut path = pattern
+            .replace("{id}", id)
+            .replace("{project}", "project")
+            .replace("{project_id}", "project")
+            .replace("{chat}", "outside")
+            .replace("{chat_id}", "outside")
+            .replace("{session}", "shell")
+            .replace("{session_id}", "shell")
+            .replace("{task}", "quest")
+            .replace("{task_id}", "quest")
+            .replace("{question}", &question)
+            .replace("{question_id}", &question)
+            .replace("{message}", "later")
+            .replace("{turn}", "first")
+            .replace("{gate}", "verify")
+            .replace("{host}", "host")
+            .replace("{seq}", "1")
+            .replace("{number}", "1");
+        path = probe(&path);
+        match pattern {
+            "/v2/projects/{id}/file" | "/v2/projects/{id}/image" => {
+                path.push_str("?path=notes.txt")
+            }
+            "/v2/merge-train" => path.push_str("?project=project"),
+            "/v2/mcp/operations" | "/v2/approvals" => path.push_str("?project_id=project"),
+            _ => {}
+        }
+        let body = match pattern {
+            "/v2/chats" => {
+                json!({"id":"outside","project_id":"project","selection":{"mode":"explicit","profile_id":"goblin"},"sandbox":{"mode":"outside_sandbox"}})
+            }
+            "/v2/chats/{id}/turns"
+            | "/v2/chats/{id}/queue"
+            | "/v2/chats/{id}/turns/{turn}/steer" => json!({"id":"from-phone","text":"change"}),
+            "/v2/chats/{id}/queue/{message}" => {
+                json!({"action":"edit","expected_revision":1,"text":"change"})
+            }
+            "/v2/chats/{id}/commands" => json!({"id":"command","command":"echo hello"}),
+            "/v2/chats/{id}/permission-mode" => json!({"mode":"supervised"}),
+            "/v2/chats/{id}/turns/{turn}/permissions/{request}" => json!({"option_index":0}),
+            "/v2/portfolio/ceo/start" => json!({"project_id":"project","chat_id":"outside"}),
+            "/v2/agui" => {
+                json!({"threadId":"outside","runId":"next","messages":[{"role":"user","id":"question","content":"hello"}]})
+            }
+            "/v2/sessions/{id}/send" => json!({"operation_id":"send","text":"hello"}),
+            "/v2/sessions/{id}/operations/{operation}/acknowledge" => json!({"note":"Checked"}),
+            "/v2/sessions/{id}/terminal/ticket" => json!({"cols":80,"rows":24}),
+            "/v2/projects/{project}/questions/{id}/answer" => json!({"kind":"choice","index":0}),
+            "/v2/portfolio/overlaps/{id}/decide" => {
+                json!({"continues":"inside","reason":"Continue"})
+            }
+            "/v2/portfolio/proposals/{id}/approve" => json!({"revision":1}),
+            "/v2/portfolio/proposals/{id}/decline" => json!({"revision":1,"note":"Review later"}),
+            "/v2/tasks/{id}/resume" => json!({"instruction":"change"}),
+            "/v2/tasks/{id}/land" => json!({"id":"land"}),
+            "/v2/projects/{id}/quick-connect/ssh/{host}/open" => {
+                json!({"operation_id":format!("ssh-{}",uuid::Uuid::new_v4())})
+            }
+            "/v2/away/on" | "/v2/away/off" => json!({}),
+            _ => json!({"operation_id":"stop"}),
+        };
+        let (status, headers, reply) = through(
+            &router,
+            method,
+            &path,
+            &phone.credential(),
+            (method != "GET").then_some(body),
+        )
+        .await;
+        let is_cancel = pattern.ends_with("/cancel");
+        let is_permitted_action = is_cancel
+            || matches!(
+                pattern,
+                "/v2/away/on"
+                    | "/v2/away/off"
+                    | "/v2/projects/{id}/quick-connect/ssh/{host}/open"
+                    | "/v2/projects/{id}/repository-index"
+                    | "/v2/mcp/servers/{id}/disconnect"
+                    | "/v2/portfolio/proposals/{id}/decline"
+            );
+        let is_protected = pattern.starts_with("/v2/sessions/{id}") && reach != Reach::Ticket
+            || pattern.starts_with("/v2/chats/{id}/") && !is_cancel
+            || pattern.starts_with("/v2/tasks/{id}") && !is_cancel
+            || matches!(
+                pattern,
+                "/v2/portfolio/proposals/{id}"
+                    | "/v2/portfolio/proposals/{id}/approve"
+                    | "/v2/portfolio/overlaps/{id}/decide"
+            )
+            || matches!(
+                (method, pattern),
+                (
+                    "POST",
+                    "/v2/chats"
+                        | "/v2/portfolio/ceo/start"
+                        | "/v2/agui"
+                        | "/v2/projects/{project}/questions/{id}/answer"
+                )
+            );
+        let text = String::from_utf8_lossy(&reply);
+        let has_content = [
+            "private-outside-",
+            "fixture output",
+            r#"["/bin/echo","shell"]"#,
+        ]
+        .iter()
+        .any(|marker| text.contains(marker));
+        let is_stream = headers
+            .get("content-type")
+            .is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"));
+        if has_content
+            || (is_protected && status != StatusCode::FORBIDDEN)
+            || (method != "GET" && status.is_success() && !is_permitted_action)
+            || (is_stream && pattern != "/v2/orchestration/stream")
+            || (pattern == "/v2/portfolio/proposals/{id}/decline" && !status.is_success())
+        {
+            failures.push(format!("{method} {pattern} {status} content={has_content}"));
+        }
+    }
+    let decision = f
+        .application
+        .questions
+        .decision("project".into(), question)
+        .await
+        .unwrap();
+    let queued = f
+        .application
+        .chats
+        .status("outside")
+        .await
+        .unwrap()
+        .message_queue;
+    f.application.phone.stop().await;
+
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(decision, None);
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].text, "private-outside-later");
+}
+
 #[tokio::test]
 async fn a_phone_cannot_answer_a_question_from_an_unconfined_goblin() {
     let f = Fixture::new().await;
@@ -1954,15 +2511,12 @@ async fn a_phone_answer_and_a_different_desktop_answer_record_once() {
     f.set_up_phone().await;
     let phone = f.pair_phone("Pixel").await;
     f.register_project().await;
-    let (status, asked) = f
-        .owner(
-            "POST",
-            "/v2/questions",
-            Some(json!({"project_id":"project","id":"ship","prompt":"Ship it?","choices":["Yes","No"],"recommended":0})),
-        )
-        .await;
+    f.assign_ceo().await;
+    let (status, asked) = f.ceo_asks("ship").await;
     assert_eq!(status, StatusCode::OK, "{asked}");
-    let answer = "/v2/projects/project/questions/ship/answer";
+    let (_, questions) = f.owner("GET", "/v2/questions", None).await;
+    let id = questions["questions"][0]["id"].as_str().unwrap();
+    let answer = &format!("/v2/projects/project/questions/{id}/answer");
     let phone_client = json!({"client": "phone", "device_id": phone.id});
 
     let (on_phone, _, phone_reply) = f

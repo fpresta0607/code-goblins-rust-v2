@@ -27,7 +27,8 @@ use goblins_core::{
     decided_by::{self, Client, Decision},
     gates::{CommitRequest, MergeRequest, RunGate, SaveFile, ShipRequest},
     harness::{
-        ApprovalMode, CommandRequest, DecisionScope, QueueAction, TakeoverRequest, TurnRequest,
+        ApprovalMode, ChatRecord, CommandRequest, DecisionScope, HarnessError, QueueAction,
+        SandboxMode, TakeoverRequest, TurnRequest,
     },
     integrations::{CatalogDocument, RouteRequest},
     mcp::McpCallRequest,
@@ -561,10 +562,17 @@ async fn sign_in_link(State(c): State<Control>, Path(id): Path<String>) -> ApiRe
     Ok(Json(json!({"link": c.app.agents.sign_in_link(&id).await?})))
 }
 
-async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"permissions":c.app.chats.permissions().await?}),
-    ))
+async fn acp_permissions(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    let mut permissions = c.app.chats.permissions().await?;
+    if matches!(client, Client::Phone { .. }) {
+        let visible = c.app.chats.sandboxed_chat_ids().await?;
+        permissions
+            .retain(|card| visible.contains(&card.chat_id) && !card.request.is_outside_sandbox);
+    }
+    Ok(Json(json!({"permissions":permissions})))
 }
 
 #[derive(Deserialize)]
@@ -581,6 +589,7 @@ async fn decide_acp_permission(
     Extension(client): Extension<Client>,
     Json(answer): Json<PermissionAnswer>,
 ) -> ApiResult<Json<Value>> {
+    c.check_chat_access(&id, &client).await?;
     let decision = goblins_core::harness::PermissionDecision {
         option_index: answer.option_index,
     };
@@ -602,7 +611,13 @@ async fn decide_acp_permission(
     })))
 }
 
-async fn ceo(State(c): State<Control>) -> ApiResult<Json<Value>> {
+async fn ceo(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    if matches!(client, Client::Phone { .. }) {
+        return Ok(Json(json!({"ceo":c.app.portfolio.ceo().await?})));
+    }
     Ok(Json(json!({
         "ceo":c.app.portfolio.ceo().await?,
         "previous":c.app.portfolio.predecessors().await?,
@@ -720,18 +735,25 @@ async fn playbooks() -> ApiResult<Json<Value>> {
         json!({"playbooks": goblins_core::playbooks::builtin_summaries()?}),
     ))
 }
-async fn portfolio_proposals(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"proposals": c.app.portfolio_queue.proposals().await?}),
-    ))
+async fn portfolio_proposals(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    let mut proposals = c.app.portfolio_queue.proposals().await?;
+    if matches!(client, Client::Phone { .. }) {
+        let visible = c.app.chats.sandboxed_chat_ids().await?;
+        proposals.retain(|proposal| visible.contains(&proposal.chat_id));
+    }
+    Ok(Json(json!({"proposals":proposals})))
 }
 async fn portfolio_proposal(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"proposal": c.app.portfolio_queue.proposal(id).await?}),
-    ))
+    let proposal = c.app.portfolio_queue.proposal(id).await?;
+    c.check_chat_access(&proposal.chat_id, &client).await?;
+    Ok(Json(json!({"proposal":proposal})))
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -751,6 +773,22 @@ async fn approve_portfolio_proposal(
         serde_json::from_slice(&body).context("invalid approval")?
     };
     let proposal = c.app.portfolio_queue.proposal(id.clone()).await?;
+    c.check_chat_access(&proposal.chat_id, &client).await?;
+    if matches!(client, Client::Phone { .. }) {
+        for node in &proposal.spec.nodes {
+            if let Some(task) = &node.follows {
+                c.check_task_access(task, &client).await?;
+            } else if ["worker", "reviewer"]
+                .iter()
+                .any(|role| node.task[*role]["sandbox"]["mode"] == "outside_sandbox")
+            {
+                return Err(HarnessError::Forbidden(
+                    "a phone can only approve sandboxed work".into(),
+                )
+                .into());
+            }
+        }
+    }
     if proposal.status == ProposalStatus::Pending {
         validate_task_templates(&c, &proposal.spec).await?;
     }
@@ -775,17 +813,23 @@ async fn decline_portfolio_proposal(
     Extension(client): Extension<Client>,
     Json(r): Json<DeclineProposal>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(serde_json::to_value(
-        c.app
-            .portfolio_queue
-            .resolve(
-                id,
-                ProposalDecision::Decline { note: r.note },
-                r.revision,
-                client,
-            )
-            .await?,
-    )?))
+    let is_phone = matches!(client, Client::Phone { .. });
+    let outcome = c
+        .app
+        .portfolio_queue
+        .resolve(
+            id,
+            ProposalDecision::Decline { note: r.note },
+            r.revision,
+            client,
+        )
+        .await?;
+    if is_phone {
+        return Ok(Json(
+            json!({"proposal":{"id":outcome.proposal.id,"status":"declined"}}),
+        ));
+    }
+    Ok(Json(serde_json::to_value(outcome)?))
 }
 async fn revise_portfolio_proposal(
     State(c): State<Control>,
@@ -796,8 +840,18 @@ async fn revise_portfolio_proposal(
         json!({"proposal": c.app.portfolio_queue.revise(&c.app.chats, id, r).await?}),
     ))
 }
-async fn portfolio_plans(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"plans": c.app.portfolio_queue.list().await?})))
+async fn portfolio_plans(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    let plans = c.app.portfolio_queue.list().await?;
+    if matches!(client, Client::Phone { .. }) {
+        let summaries = plans.into_iter()
+            .map(|plan| json!({"id":plan.id,"stopped":plan.stopped,"finished_at_ms":plan.finished_at_ms}))
+            .collect::<Vec<_>>();
+        return Ok(Json(json!({"plans":summaries})));
+    }
+    Ok(Json(json!({"plans":plans})))
 }
 /// The typed checks every plan passes before admission, whether the owner
 /// submits it directly or approves a stored proposal.
@@ -841,9 +895,14 @@ async fn submit_portfolio_plan(
 }
 async fn stop_portfolio_plan(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"plan": c.app.portfolio_queue.stop(id).await?})))
+    let plan = c.app.portfolio_queue.stop(id).await?;
+    if matches!(client, Client::Phone { .. }) {
+        return Ok(Json(json!({"plan":{"id":plan.id,"stopped":plan.stopped}})));
+    }
+    Ok(Json(json!({"plan":plan})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -853,9 +912,23 @@ struct OverlapChoice {
 }
 async fn decide_overlap(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<i64>,
     Json(choice): Json<OverlapChoice>,
 ) -> ApiResult<Json<Value>> {
+    if matches!(client, Client::Phone { .. })
+        && !c
+            .task_edits_for(&choice.continues, &client)
+            .await?
+            .overlaps
+            .iter()
+            .any(|overlap| overlap.id == id)
+    {
+        return Err(HarnessError::Forbidden(
+            "a phone can only decide an overlap between sandboxed tasks".into(),
+        )
+        .into());
+    }
     let request = goblins_core::overlap::OverlapDecisionRequest {
         overlap_id: id,
         continues: choice.continues,
@@ -1046,8 +1119,13 @@ async fn orchestration_stream(
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
 }
 
-async fn questions(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"questions": c.app.questions.cards().await?})))
+async fn questions(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"questions": c.app.questions.cards_for(&client).await?}),
+    ))
 }
 async fn ask_question(
     State(c): State<Control>,
@@ -1305,13 +1383,50 @@ async fn replace_catalog(
 async fn route(State(c): State<Control>, Json(r): Json<RouteRequest>) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(c.app.catalog.route(&r).await?)?))
 }
-async fn chats(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"chats":c.app.chats.list().await?})))
+fn chat_view(chat: ChatRecord, client: &Client) -> Value {
+    if matches!(client, Client::Phone { .. }) && chat.sandbox == SandboxMode::OutsideSandbox {
+        let state = chat
+            .turns
+            .last()
+            .map(|turn| (turn.created_at_ms, turn.state))
+            .into_iter()
+            .chain(
+                chat.takeovers
+                    .last()
+                    .map(|takeover| (takeover.created_at_ms, takeover.state)),
+            )
+            .max_by_key(|(at, _)| *at)
+            .map_or(json!("idle"), |(_, state)| json!(state));
+        json!({"id":chat.id,"name":chat.name,"state":state,"sandbox":chat.sandbox})
+    } else {
+        json!(chat)
+    }
+}
+
+async fn chats(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    let chats = c
+        .app
+        .chats
+        .list()
+        .await?
+        .into_iter()
+        .map(|chat| chat_view(chat, &client))
+        .collect::<Vec<_>>();
+    Ok(Json(json!({"chats":chats})))
 }
 async fn create_chat(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Json(r): Json<CreateChat>,
 ) -> ApiResult<Json<Value>> {
+    if matches!(client, Client::Phone { .. }) && r.sandbox.mode == SandboxMode::OutsideSandbox {
+        return Err(
+            HarnessError::Forbidden("a phone can only create a sandboxed chat".into()).into(),
+        );
+    }
     let request = c.app.resolve_chat(r).await?;
     Ok(Json(json!({"chat":c.app.chats.create(request).await?})))
 }
@@ -1406,8 +1521,14 @@ async fn set_permission_mode(
     )
     .into_response())
 }
-async fn chat(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"chat":c.app.chats.status(&id).await?})))
+async fn chat(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"chat":chat_view(c.app.chats.status(&id).await?, &client)}),
+    ))
 }
 async fn chat_project(c: &Control, chat_id: &str) -> anyhow::Result<String> {
     let chat = c.app.chats.status(chat_id).await?;
@@ -1565,22 +1686,48 @@ async fn steer_turn(
 
 async fn cancel_turn(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path((id, turn)): Path<(String, String)>,
     Json(r): Json<Operation>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"turn":c.app.chats.cancel(&id,&turn,&r.operation_id).await?}),
-    ))
+    let result = c.app.chats.cancel(&id, &turn, &r.operation_id).await?;
+    if matches!(client, Client::Phone { .. }) {
+        return Ok(Json(json!({"turn":{"state":result.state}})));
+    }
+    Ok(Json(json!({"turn":result})))
 }
 
-async fn gates(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"gates":c.app.gates.list(&id).await?})))
+fn gate_view(gate: goblins_core::gates::GateRecord, client: &Client) -> Value {
+    if matches!(client, Client::Phone { .. }) {
+        json!({"id":gate.id,"project_id":gate.project_id,"status":gate.status})
+    } else {
+        json!(gate)
+    }
+}
+
+async fn gates(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let gates = c
+        .app
+        .gates
+        .list(&id)
+        .await?
+        .into_iter()
+        .map(|gate| gate_view(gate, &client))
+        .collect::<Vec<_>>();
+    Ok(Json(json!({"gates":gates})))
 }
 async fn gate(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path((id, gate)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"gate":c.app.gates.get(&id,&gate).await?})))
+    Ok(Json(
+        json!({"gate":gate_view(c.app.gates.get(&id,&gate).await?,&client)}),
+    ))
 }
 async fn run_gate(
     State(c): State<Control>,
@@ -1750,15 +1897,20 @@ struct ShowsQuery {
 
 async fn shows(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Query(query): Query<ShowsQuery>,
 ) -> ApiResult<Json<Value>> {
     let after_seq = i64::try_from(query.after_seq).context("after_seq is too large")?;
     Ok(Json(serde_json::to_value(
-        c.app.shows.page(after_seq).await?,
+        c.app.shows.page_for(after_seq, &client).await?,
     )?))
 }
 
-async fn show_picture(State(c): State<Control>, Path(sha256): Path<String>) -> ApiResult<Response> {
+async fn show_picture(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+    Path(sha256): Path<String>,
+) -> ApiResult<Response> {
     if sha256.len() != 64
         || !sha256
             .bytes()
@@ -1769,7 +1921,7 @@ async fn show_picture(State(c): State<Control>, Path(sha256): Path<String>) -> A
         )
         .into());
     }
-    let Some(picture) = c.app.shows.picture(&sha256).await? else {
+    let Some(picture) = c.app.shows.picture_for(&sha256, &client).await? else {
         let (status, error) = if c.app.shows.made_room(&sha256).await? {
             (StatusCode::GONE, goblins_core::shows::MADE_ROOM)
         } else {
@@ -2090,13 +2242,77 @@ async fn terminal_socket(
 async fn task_skills(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"skills": c.app.task_skills(&id).await?})))
 }
-async fn tasks(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"tasks":c.app.tasks.list().await?})))
+async fn tasks(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    let tasks = match client {
+        Client::Phone { .. } => c.app.tasks.phone_tasks().await?,
+        Client::Desktop => c.app.tasks.list().await?,
+    };
+    Ok(Json(json!({"tasks":tasks})))
 }
-async fn task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+
+impl Control {
+    async fn phone_task_ids(&self) -> ApiResult<std::collections::BTreeSet<String>> {
+        Ok(self
+            .app
+            .tasks
+            .phone_tasks()
+            .await?
+            .into_iter()
+            .map(|task| task.id)
+            .collect())
+    }
+
+    async fn task_edits_for(
+        &self,
+        id: &str,
+        client: &Client,
+    ) -> ApiResult<goblins_core::overlap::QuestEdits> {
+        match client {
+            Client::Phone { .. } => self.check_task_access(id, client).await?,
+            Client::Desktop => {
+                self.app.tasks.get(id).await?;
+            }
+        }
+        let mut edits = goblins_core::overlap::quest_edits(&self.sessions.store, id).await?;
+        if matches!(client, Client::Phone { .. }) && !edits.overlaps.is_empty() {
+            let visible = self.phone_task_ids().await?;
+            edits.overlaps.retain(|overlap| {
+                overlap
+                    .quests
+                    .iter()
+                    .all(|quest| visible.contains(&quest.task_id))
+            });
+        }
+        Ok(edits)
+    }
+
+    async fn check_task_access(&self, id: &str, client: &Client) -> ApiResult<()> {
+        if matches!(client, Client::Phone { .. }) && !self.app.tasks.task_is_contained(id).await? {
+            return Err(HarnessError::Forbidden(
+                "a phone can only use a task that runs inside the sandbox".into(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+async fn task(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.check_task_access(&id, &client).await?;
     Ok(Json(json!({"task":c.app.tasks.get(&id).await?})))
 }
-async fn task_checks(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn task_checks(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.check_task_access(&id, &client).await?;
     Ok(Json(serde_json::to_value(c.app.tasks.checks(&id).await?)?))
 }
 async fn task_context(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
@@ -2104,10 +2320,13 @@ async fn task_context(State(c): State<Control>, Path(id): Path<String>) -> ApiRe
         c.app.tasks.context_packs(&id).await?,
     )?))
 }
-async fn task_edits(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    c.app.tasks.get(&id).await?;
+async fn task_edits(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(
-        goblins_core::overlap::quest_edits(&c.sessions.store, &id).await?,
+        c.task_edits_for(&id, &client).await?,
     )?))
 }
 async fn project_rules(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
@@ -2143,8 +2362,16 @@ async fn create_task(
     }
     Ok(Json(json!({"task":c.app.create_task(r).await?})))
 }
-async fn cancel_task(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"task":c.app.tasks.cancel(&id).await?})))
+async fn cancel_task(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let result = c.app.tasks.cancel(&id).await?;
+    if matches!(client, Client::Phone { .. }) {
+        return Ok(Json(json!({"task":{"state":result.state}})));
+    }
+    Ok(Json(json!({"task":result})))
 }
 async fn cleanup_task(
     State(c): State<Control>,
@@ -2166,9 +2393,11 @@ struct OwnerLanding {
 }
 async fn land_task(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
     Json(request): Json<OwnerLanding>,
 ) -> ApiResult<Json<Value>> {
+    c.check_task_access(&id, &client).await?;
     c.app.away.owners_step("Landing a task").await?;
     let request = goblins_core::tasks::LandRequest {
         id: request.id,
@@ -2185,11 +2414,17 @@ struct TrainQuery {
 }
 async fn merge_train(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Query(q): Query<TrainQuery>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(serde_json::to_value(
-        c.app.tasks.train(&q.project).await?,
-    )?))
+    let mut train = c.app.tasks.train(&q.project).await?;
+    if matches!(client, Client::Phone { .. }) {
+        let visible = c.phone_task_ids().await?;
+        train
+            .entries
+            .retain(|entry| visible.contains(&entry.task_id));
+    }
+    Ok(Json(serde_json::to_value(train)?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2214,14 +2449,22 @@ async fn release_merge_train(
 }
 async fn merge_train_entry(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({"entry": c.app.tasks.landing(&id).await?})))
+    let entry = c.app.tasks.landing(&id).await?;
+    c.check_task_access(&entry.task_id, &client).await?;
+    Ok(Json(json!({"entry":entry})))
 }
 async fn remove_merge_train_entry(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    if matches!(client, Client::Phone { .. }) {
+        let entry = c.app.tasks.landing(&id).await?;
+        c.check_task_access(&entry.task_id, &client).await?;
+    }
     c.app
         .away
         .owners_step("Removing a merge train entry")
@@ -2232,11 +2475,12 @@ async fn remove_merge_train_entry(
 }
 async fn cancel_gate(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path((id, gate)): Path<(String, String)>,
     Json(r): Json<Operation>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"gate":c.app.gates.cancel(&id,&gate,&r.operation_id).await?}),
+        json!({"gate":gate_view(c.app.gates.cancel(&id,&gate,&r.operation_id).await?,&client)}),
     ))
 }
 async fn mcp_operations(
@@ -2327,9 +2571,11 @@ async fn merge_status(
 
 async fn resume_task(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
     Json(r): Json<goblins_core::tasks::ResumeTask>,
 ) -> ApiResult<Json<Value>> {
+    c.check_task_access(&id, &client).await?;
     Ok(Json(json!({"task":c.app.tasks.resume(&id,r).await?})))
 }
 
@@ -2342,15 +2588,27 @@ async fn takeover(
     c.check_chat_access(&id, &client).await?;
     Ok(Json(json!({"takeover":c.app.chats.takeover(&id,r).await?})))
 }
-async fn takeovers(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn takeovers(
+    State(c): State<Control>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    c.check_chat_access(&id, &client).await?;
     Ok(Json(json!({"takeovers":c.app.chats.takeovers(&id).await?})))
 }
 async fn cancel_takeover(
     State(c): State<Control>,
+    Extension(client): Extension<Client>,
     Path((id, takeover)): Path<(String, String)>,
     Json(r): Json<Operation>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"takeover":c.app.chats.cancel_takeover(&id,&takeover,&r.operation_id).await?}),
-    ))
+    let result = c
+        .app
+        .chats
+        .cancel_takeover(&id, &takeover, &r.operation_id)
+        .await?;
+    if matches!(client, Client::Phone { .. }) {
+        return Ok(Json(json!({"takeover":{"state":result.state}})));
+    }
+    Ok(Json(json!({"takeover":result})))
 }

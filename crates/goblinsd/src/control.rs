@@ -232,7 +232,22 @@ struct WorkflowSubmit {
 /// graphs, so a recorded state is not mistaken for progress.
 const WORKFLOW_SCHEDULER: &str = "stopped";
 
-async fn workflows(State(control): State<Control>) -> ApiResult<Json<Value>> {
+async fn workflows(
+    State(control): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    if matches!(client, Client::Phone { .. }) {
+        let workflows = control
+            .workflows
+            .list()
+            .await?
+            .into_iter()
+            .map(|workflow| json!({"id":workflow.id,"state":workflow.state}))
+            .collect::<Vec<_>>();
+        return Ok(Json(
+            json!({"workflows":workflows,"scheduler":WORKFLOW_SCHEDULER}),
+        ));
+    }
     Ok(Json(
         json!({"workflows":control.workflows.list().await?,"scheduler":WORKFLOW_SCHEDULER}),
     ))
@@ -240,8 +255,15 @@ async fn workflows(State(control): State<Control>) -> ApiResult<Json<Value>> {
 
 async fn workflow(
     State(control): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    if matches!(client, Client::Phone { .. }) {
+        let workflow = control.workflows.status(&id).await?;
+        return Ok(Json(
+            json!({"workflow":{"id":workflow.id,"state":workflow.state},"scheduler":WORKFLOW_SCHEDULER}),
+        ));
+    }
     Ok(Json(
         json!({"workflow":control.workflows.status(&id).await?,"scheduler":WORKFLOW_SCHEDULER}),
     ))
@@ -261,10 +283,15 @@ async fn submit_workflow(
 
 async fn cancel_workflow(
     State(control): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    let result = control.workflows.cancel(&id).await?;
+    if matches!(client, Client::Phone { .. }) {
+        return Ok(Json(json!({"workflow":{"state":result.state}})));
+    }
     Ok(Json(
-        json!({"workflow":control.workflows.cancel(&id).await?,"scheduler":WORKFLOW_SCHEDULER}),
+        json!({"workflow":result,"scheduler":WORKFLOW_SCHEDULER}),
     ))
 }
 
@@ -277,11 +304,29 @@ async fn approve_workflow(
     ))
 }
 
-async fn sessions(State(control): State<Control>) -> ApiResult<Json<Value>> {
+async fn sessions(
+    State(control): State<Control>,
+    Extension(client): Extension<Client>,
+) -> ApiResult<Json<Value>> {
+    if matches!(client, Client::Phone { .. }) {
+        let sessions = control
+            .sessions
+            .list()
+            .await?
+            .into_iter()
+            .map(|session| json!({"id":session.id,"launch_state":session.launch_state}))
+            .collect::<Vec<_>>();
+        return Ok(Json(json!({"sessions":sessions})));
+    }
     Ok(Json(json!({"sessions":control.sessions.list().await?})))
 }
 
-async fn session(State(control): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn session(
+    State(control): State<Control>,
+    Extension(client): Extension<Client>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    control.check_session_access(&id, &client).await?;
     Ok(Json(json!({"session":control.sessions.status(&id).await?})))
 }
 

@@ -31,11 +31,22 @@ This describes the implemented standalone workspace, not every possible feature 
 - One CEO wake lists the tasks that finished or stopped grouped by project, each project's name once, in a stable order. A goblin's open question to the owner holds its task in the plan: the slot goes to the next eligible task and the held one shows that reason until the question is answered, the stage that asked is over or the task is cancelled. The engine does not pause or resume the goblin's session for this, and whether a live CEO reports to the owner in one message grouped by project is its own conduct under its guidance, not something the engine enforces.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
 - The owner's own paired phone, on a second loopback listener that it reaches only through Tailscale Serve inside the tailnet.
-  Only in a sandboxed chat can a paired phone send, queue or steer a turn, read turn output, run a command, start a takeover or answer a goblin's question.
-  This limit applies to the CEO too.
-  The phone can cancel a turn or takeover even outside the sandbox.
+  For a chat outside the sandbox, including the CEO's, the phone sees only its ID, name, state and sandbox setting.
+  Only in a sandboxed chat can the phone send, queue or steer a turn, read turn output, run a command, start a takeover, change the approval mode or see and answer permission requests.
+  Only the desktop can grant Full access or let a chat work outside the sandbox.
+  Both phone gateways show and accept answers to questions only when the engine can identify a sandboxed chat that asked them.
+  This includes a held Away step, which belongs to the CEO chat that raised it.
+  The phone can switch Away on and off and see decision numbers and reconsideration links in its report.
+  The phone's Away reconsideration text and its proposal decline note reach the CEO as labelled notes that grant no permission and give no instructions.
+  The phone can see shows, key requests and proposals from sandboxed chats and inspect, resume or land sandboxed tasks.
+  The phone can see and decide an overlap only if both tasks run inside the sandbox.
+  Session, workflow, plan and gate lists give the phone status information without commands or output.
+  Orchestration observations include identifiers, names, states, reservation status and times.
   Only in a sandboxed session can the phone read terminal output, attach, type, interrupt, kill or acknowledge an operation.
-  The phone cannot start a standalone process, but it can use SSH Quick Connect to open a host the desktop has already approved.
+  The phone can cancel a turn, takeover, task, workflow or gate and stop a plan even outside the sandbox.
+  Cancelling returns status without the work's contents.
+  The phone cannot launch a standalone process, start a gate, submit a task, workflow or plan, approve a workflow node or create an unassigned question.
+  It can use SSH Quick Connect to open a host the desktop has already approved.
   Only the desktop can add or revoke an SSH host.
   The desktop controls pairing and keeps the owner token.
   Expiry, revocation and the tailnet also limit access from a lost phone.

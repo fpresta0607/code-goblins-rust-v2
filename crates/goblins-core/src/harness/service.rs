@@ -72,6 +72,8 @@ CREATE TRIGGER chat_permissions_end_with_their_chat AFTER DELETE ON harness_chat
     DELETE FROM chat_allowed_operations_v1 WHERE chat_id=OLD.id;
 END;",
         "ALTER TABLE chat_allowed_operations_v1 ADD COLUMN granted_by TEXT NOT NULL DEFAULT '';",
+        "CREATE VIEW sandboxed_chats_v1 AS SELECT id FROM harness_chats
+            WHERE json_extract(stored,'$.spec.options.sandbox.mode') IN ('project_write','project_readonly');",
     ],
 };
 
@@ -580,6 +582,18 @@ impl ChatService {
             })
             .await?;
         record(&self.store, value).await
+    }
+
+    pub async fn sandboxed_chat_ids(&self) -> Result<BTreeSet<String>> {
+        Ok(self
+            .store
+            .call(|db, _| {
+                Ok(db
+                    .prepare("SELECT id FROM sandboxed_chats_v1")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await?)
     }
 
     pub async fn list(&self) -> Result<Vec<ChatRecord>> {
@@ -1229,11 +1243,11 @@ impl ChatService {
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
         if matches!(client, crate::decided_by::Client::Phone { .. })
             && (mode == ApprovalMode::FullAccess
-                || (chat.spec.options.sandbox.mode == SandboxMode::OutsideSandbox
-                    && mode == ApprovalMode::AutoAcceptEdits))
+                || chat.spec.options.sandbox.mode == SandboxMode::OutsideSandbox)
         {
             return Err(HarnessError::Forbidden(
-                "only the desktop can give this chat more permission".into(),
+                "only the desktop can select full access or change the mode outside the sandbox"
+                    .into(),
             ));
         }
         let stored = serde_json::to_value(mode)?
