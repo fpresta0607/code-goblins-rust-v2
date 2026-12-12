@@ -463,6 +463,7 @@ export const questChecksSchema = z
   .object({
     tier: checkingTierSchema.nullable(),
     tier_note: z.string().min(1).optional(),
+    acceptance_checks: z.array(z.string().min(1)).optional(),
     skipped: z.array(z.object({ stage: z.string().min(1), reason: z.string().min(1) })).optional(),
     stages: z.array(
       z.object({

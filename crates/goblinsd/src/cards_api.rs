@@ -10,7 +10,7 @@ use axum::{
 };
 use goblins_core::{
     agents::ElicitationAnswer,
-    owner_cards::{Card, MAX_CARDS, budget_cards},
+    owner_cards::{Card, MAX_CARDS, quest_cards},
     secrets::SecretValue,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -84,9 +84,9 @@ async fn cards(
     );
     if !is_phone {
         cards.extend(
-            budget_cards(&c.app.tasks.list().await?)
+            quest_cards(&c.app.tasks.list().await?)
                 .into_iter()
-                .map(Card::BudgetSpent),
+                .map(Card::Quest),
         );
     }
     cards.extend(

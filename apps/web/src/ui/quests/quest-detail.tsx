@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Loadable } from "../loadable";
 import type { QuestRouteView } from "../quest-route-rules";
+import { ListGroup } from "../list-group";
 import { StageMap } from "../stage-map";
 import { StateLine } from "../state-line";
 import { AssignmentLines } from "./assignment-lines";
@@ -51,6 +52,15 @@ export function QuestDetail({ quest, work, route, initialCheckId, onRetryChecks,
         </>
       ) : (
         <StateLine kind="note" text="No stages yet" />
+      )}
+      {!!quest.acceptanceChecks?.length && (
+        <ListGroup label="Acceptance checks">
+          <ol className="grid list-decimal gap-1 pl-6 text-sm wrap-anywhere">
+            {quest.acceptanceChecks.map((check, index) => (
+              <li key={index}><bdi>{check}</bdi></li>
+            ))}
+          </ol>
+        </ListGroup>
       )}
       {route && <QuestRoute route={route} onRetry={onRetryRoute} />}
       {work?.edits && <QuestEdits edits={work.edits} decision={work.decision} onDecide={onDecideOverlap} onOpenQuest={onOpenQuest} onRetry={onRetryEdits} />}

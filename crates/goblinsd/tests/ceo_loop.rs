@@ -750,8 +750,12 @@ async fn an_approved_task_reaching_ready_wakes_the_ceo_exactly_once_across_resta
         "- Project \"Project\" (project):\n  - Task {task_id} \"Build the fixture feature\" is ready"
     );
     f.handle_wake().await;
-    f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
-        .await;
+    f.settle_stage(
+        &task_id,
+        TaskStepKind::Plan,
+        "Change the fixture file.\nAcceptance checks:\n- the fixture contains the change",
+    )
+    .await;
     f.settle_stage(
         &task_id,
         TaskStepKind::Implement,
@@ -825,8 +829,12 @@ async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work(
         .unwrap()
         .to_owned();
     f.handle_wake().await;
-    f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
-        .await;
+    f.settle_stage(
+        &task_id,
+        TaskStepKind::Plan,
+        "Change the fixture file.\nAcceptance checks:\n- the fixture contains the change",
+    )
+    .await;
     f.settle_stage(
         &task_id,
         TaskStepKind::Implement,
@@ -944,8 +952,12 @@ async fn follow_ups_proposed_during_a_turn_wait_for_its_end_and_arrive_in_order_
         .unwrap()
         .to_owned();
     f.handle_wake().await;
-    f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
-        .await;
+    f.settle_stage(
+        &task_id,
+        TaskStepKind::Plan,
+        "Change the fixture file.\nAcceptance checks:\n- the fixture contains the change",
+    )
+    .await;
     let running = f.stage(&task_id, TaskStepKind::Implement).await;
     let chat_id = running.chat_id.clone().unwrap();
     let running_turn = running.turn_id.clone().unwrap();

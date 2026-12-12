@@ -33,6 +33,7 @@ export type QuestStageView = {
 export type QuestDetailView = {
   title: string;
   tier: string | null;
+  acceptanceChecks?: readonly string[];
   rows: readonly (readonly QuestStageView[])[];
 };
 

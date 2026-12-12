@@ -64,7 +64,7 @@ export type KeyCard = z.infer<typeof keyCardSchema>;
 
 const budgetCardSchema = z
   .object({
-    kind: z.literal("budget_spent"),
+    kind: z.enum(["budget_spent", "missing_acceptance_checks"]),
     id,
     task_id: id,
     project_id: id,
@@ -108,7 +108,7 @@ const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSche
 export type UnreadableCard = {
   kind: "unreadable";
   id: string;
-  of: "sign_in" | "key" | "elicitation" | "budget_spent" | null;
+  of: "sign_in" | "key" | "elicitation" | "budget_spent" | "missing_acceptance_checks" | null;
   can_decline: boolean;
   created_at_ms: number;
 };
@@ -119,7 +119,7 @@ function readListed(value: unknown, index: number): OwnerCard {
   if (read.success) return read.data;
   const raw = z.record(z.unknown()).safeParse(value).data ?? {};
   const named = id.safeParse(raw.id);
-  const of = z.enum(["sign_in", "key", "elicitation", "budget_spent"]).safeParse(raw.kind).data ?? null;
+  const of = z.enum(["sign_in", "key", "elicitation", "budget_spent", "missing_acceptance_checks"]).safeParse(raw.kind).data ?? null;
   return {
     kind: "unreadable",
     id: named.success ? named.data : `unreadable-${index}`,

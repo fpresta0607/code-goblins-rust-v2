@@ -279,6 +279,10 @@ try {
   await expect(spentQuests.getByRole("button", { name: /^Fix the parser/ }).and(spentQuests.locator("[aria-expanded]")), "the card opens its quest").toHaveAttribute("aria-expanded", "true");
   spent.ownerCards.cards = spent.ownerCards.cards.filter((candidate) => candidate.task_id !== "fix-parser");
   await expect(spentPage).toHaveTitle("(1) Goblins");
+  const reason = "The revised plan still has no acceptance checks. Work stopped before implementation.";
+  spent.ownerCards.cards = [budgetCard("plan-missing", { kind: "missing_acceptance_checks", repairs: 0, why: reason })];
+  await expect(spentCard).toContainText(reason);
+  await expect(spentCard).not.toContainText("repairs are used up");
   await spentPage.close();
 
   const broken = fixtureFor("waiting-unreadable-card");

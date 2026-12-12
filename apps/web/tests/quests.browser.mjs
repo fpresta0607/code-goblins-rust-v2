@@ -135,6 +135,7 @@ const testStage = {
   checks: [notRun("acceptance-tests", "Acceptance tests", "test"), notRun("product-test", "Product test", "test")],
 };
 const loginChecks = {
+  acceptance_checks: ["Expired sessions return to sign-in", "A fresh session stays open"],
   tier: "standard",
   stages: [
     { step_id: "plan", kind: "plan", depends_on: [], checks: [ran("acceptance-written", "Acceptance written", "4 checks", {})] },
@@ -296,6 +297,7 @@ try {
   const stage = (name) => map.getByRole("button", { name: new RegExp(`^${name} `) });
   const linesInto = (name) => stage(name).locator("xpath=..").locator("i.stage-line");
   await tile.getByText("Standard checking", { exact: true }).waitFor();
+  await expect(tile.getByRole("group", { name: "Acceptance checks", exact: true }).getByRole("listitem")).toHaveText(loginChecks.acceptance_checks);
   await expect(map).toHaveAttribute("data-direction", "across");
   await expect(stage("Plan").getByRole("img", { name: "1 check: 1 passed", exact: true })).toBeAttached();
   await expect(stage("Build").getByRole("img", { name: "3 checks: 3 passed", exact: true })).toBeAttached();

@@ -234,7 +234,7 @@ if mode == 'task':
             pointer = ' The .git pointer was replaced.'
         except OSError:
             pointer = ' The .git pointer was kept.'
-    answers = {'plan': 'Plan: follow the instruction.', 'implement': 'Done.' + pointer, 'repair': 'Repaired.',
+    answers = {'plan': 'Plan: follow the instruction.\nAcceptance checks:\n- requested files match\n- no unrelated changes\n- project checks pass', 'implement': 'Done.' + pointer, 'repair': 'Repaired.',
                'review': json.dumps({'verdict': 'approved', 'summary': 'The change does what was asked.', 'findings': []})}
     if re.search('^' + stage + r' shows its work$', text, re.M):
         show_work('task-session')

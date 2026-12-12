@@ -31,6 +31,7 @@ use tower::ServiceExt;
 
 const HOST: &str = "127.0.0.1:32125";
 const OWNER_TOKEN: &str = "checks-instance-token";
+const PLANNED: &str = "Read the notes.\nAcceptance checks:\n- the notes are read\n- nothing changes\n- the checks pass";
 const APPROVED_REVIEW: &str = r#"{"verdict":"approved","summary":"The change does what was asked.","findings":[],"acceptance":[{"check":"the notes are read","met":true,"evidence":"the plan reads them"},{"check":"nothing changes","met":true,"evidence":"the diff is empty"},{"check":"the checks pass","met":true,"evidence":"the gate receipt passed"}]}"#;
 const PEER: &str = r#"#!/usr/bin/python3
 import json, os, sys
@@ -618,8 +619,12 @@ impl Fixture {
         let mut request = self.unrouted_task("sign-in");
         request.tiering.touches = vec!["src/auth/login.rs".into()];
         self.application.tasks.create(request).await.unwrap();
-        self.settle_stage("sign-in", TaskStepKind::Plan, "Change the sign-in check.")
-            .await;
+        self.settle_stage(
+            "sign-in",
+            TaskStepKind::Plan,
+            "Change the sign-in check.\nAcceptance checks:\n- sign-in works",
+        )
+        .await;
         self.settle_stage("sign-in", TaskStepKind::Implement, "Changed it.")
             .await;
         self.pass_gate("sign-in").await;
@@ -669,8 +674,7 @@ async fn a_quests_checks_parse_against_the_web_contract_and_name_the_commit_only
     assert_eq!(created["checking"]["tier"], "standard");
     assert!(created["steps"].as_array().unwrap().is_empty());
 
-    f.settle_stage("clean", TaskStepKind::Plan, "Read the notes.")
-        .await;
+    f.settle_stage("clean", TaskStepKind::Plan, PLANNED).await;
     let planning = f.call("GET", "/v2/tasks/clean", None).await.1["task"].clone();
     assert!(planning.get("next_stage").is_none(), "{planning}");
     f.settle_stage("clean", TaskStepKind::Implement, "Nothing to change.")
@@ -716,8 +720,12 @@ async fn a_quests_checks_parse_against_the_web_contract_and_name_the_commit_only
 
     f.create_task("dirty", "Add a banned word to the notes.")
         .await;
-    f.settle_stage("dirty", TaskStepKind::Plan, "Write the notes.")
-        .await;
+    f.settle_stage(
+        "dirty",
+        TaskStepKind::Plan,
+        "Write the notes.\nAcceptance checks:\n- notes contain no banned words",
+    )
+    .await;
     f.stage("dirty", TaskStepKind::Implement).await;
     fs::write(
         f.worktree("dirty").await.join("notes.txt"),
@@ -772,8 +780,12 @@ async fn a_deep_quests_product_test_parses_against_the_web_contract() {
             "worker":agent(),"reviewer":review_agent(),"gate":{"argv":["/bin/true"],"resources":small_resources()},"tier_floor":"deep"}),
     )
     .await;
-    f.settle_stage("deep", TaskStepKind::Plan, "Read the notes.")
-        .await;
+    f.settle_stage(
+        "deep",
+        TaskStepKind::Plan,
+        "Read the notes.\nAcceptance checks:\n- the program prints the notes",
+    )
+    .await;
     f.settle_stage("deep", TaskStepKind::Implement, "Nothing to change.")
         .await;
     let verify = f.stage_running("deep", TaskStepKind::Verify).await;
@@ -883,14 +895,48 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn a_plan_without_checks_stops_with_the_same_reason_on_the_quest_and_its_card() {
+    let f = Fixture::new().await;
+    f.create_task("missing", "Read the notes.").await;
+    f.settle_stage("missing", TaskStepKind::Plan, "Read the notes.")
+        .await;
+    f.tick().await;
+    assert_eq!(f.call("GET", "/v2/cards", None).await.1["cards"], json!([]));
+
+    f.settle_stage("missing", TaskStepKind::Plan, "Still no checks.")
+        .await;
+    f.tick().await;
+
+    let task = f.call("GET", "/v2/tasks/missing", None).await.1["task"].clone();
+    let listed = f.call("GET", "/v2/cards", None).await.1;
+    assert_eq!(task["state"], "needs_attention");
+    assert_eq!(listed["cards"].as_array().unwrap().len(), 1);
+    let card = &listed["cards"][0];
+    assert_eq!(card["kind"], "missing_acceptance_checks");
+    assert_eq!(card["task_id"], "missing");
+    assert_eq!(card["repairs"], 0);
+    assert_eq!(card["why"], task["waiting_reason"]);
+    assert!(
+        card["why"]
+            .as_str()
+            .unwrap()
+            .contains("no acceptance checks")
+    );
+}
+
+#[tokio::test]
 async fn test_a_spent_repair_budget_raises_one_card_for_the_owner_until_the_quest_resumes() {
     let f = Fixture::new().await;
     let created = f
         .create_task("spent", "Add a banned word to the notes.")
         .await;
     assert_eq!(created["checking"]["tier"], "standard");
-    f.settle_stage("spent", TaskStepKind::Plan, "Write the notes.")
-        .await;
+    f.settle_stage(
+        "spent",
+        TaskStepKind::Plan,
+        "Write the notes.\nAcceptance checks:\n- notes contain no banned words",
+    )
+    .await;
     f.stage("spent", TaskStepKind::Implement).await;
     fs::write(
         f.worktree("spent").await.join("notes.txt"),
@@ -950,12 +996,12 @@ async fn test_a_spent_repair_budget_raises_one_card_for_the_owner_until_the_ques
 #[tokio::test]
 async fn test_owner_lands_a_ready_task_through_the_route_and_a_refusal_names_its_reason() {
     let f = Fixture::new().await;
+    f.reviewed("planned", PLANNED).await;
     f.reviewed(
-        "planned",
-        "Read the notes.\nAcceptance checks:\n- the notes are read\n- nothing changes\n- the checks pass",
+        "prose",
+        "Read the notes.\nAcceptance checks:\n- the notes are readable",
     )
     .await;
-    f.reviewed("prose", "Read the notes.").await;
 
     let (status, queued) = f
         .call(

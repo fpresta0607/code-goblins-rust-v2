@@ -151,7 +151,7 @@ export function questDetail(
     }));
   const skipped = (report?.skipped ?? []).map((skip) => `${STAGE_NAMES[skip.stage] ?? skip.stage} skipped: ${skip.reason}`);
   const tier = report?.tier ? [`${TIER_NAMES[report.tier]} checking`, ...skipped].join(". ") : (report?.tier_note ?? null);
-  return { title: task.title, tier, rows: stageLayers([...started, ...planned]) };
+  return { title: task.title, tier, acceptanceChecks: report?.acceptance_checks, rows: stageLayers([...started, ...planned]) };
 }
 
 export type QuestRow = { id: string; projectId: string; task: TaskRecord | null; member: CrewMember; waitingReason: string | null };

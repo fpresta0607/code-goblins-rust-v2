@@ -33,7 +33,7 @@ export function askedLine(decision: Decision): string {
     case "elicitation":
       return `Answer ${decision.card.agent_name}`;
     case "budget":
-      return `Repairs used up: ${decision.card.title}`;
+      return `${decision.card.kind === "missing_acceptance_checks" ? "Missing acceptance checks" : "Repairs used up"}: ${decision.card.title}`;
     case "unreadable":
       return "A card that cannot be shown";
   }
@@ -77,7 +77,7 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
       return { persona: "general", title: decision.card.agent_name, detail: "Asks for input" };
     case "budget": {
       const task = sources.tasks.find((candidate) => candidate.id === decision.card.task_id);
-      return { persona: task ? questMember(task, sources).persona : "general", title: decision.card.title, detail: "Its repairs are used up" };
+      return { persona: task ? questMember(task, sources).persona : "general", title: decision.card.title, detail: decision.card.kind === "missing_acceptance_checks" ? "Planning stopped" : "Its repairs are used up" };
     }
     case "unreadable":
       return { persona: "general", title: "Goblins", detail: "A card cannot be shown" };

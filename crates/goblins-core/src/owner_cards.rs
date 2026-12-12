@@ -2,7 +2,7 @@ mod budget;
 mod key;
 mod text;
 
-pub use budget::{BudgetCard, budget_cards};
+pub use budget::{QuestCard, quest_cards};
 pub(crate) use key::close_for_task;
 pub use key::{Asker, KeyAsk, KeyCard, KeyNeedView, KeyReply, KeyRequests, KeyState};
 pub(crate) use text::card_words;
@@ -49,5 +49,6 @@ pub enum Card {
     SignIn(crate::agents::SignInCard),
     Elicitation(crate::agents::ElicitationCard),
     Key(KeyCard),
-    BudgetSpent(BudgetCard),
+    #[serde(untagged)]
+    Quest(QuestCard),
 }

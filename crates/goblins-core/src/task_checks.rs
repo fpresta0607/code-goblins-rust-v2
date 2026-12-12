@@ -141,6 +141,8 @@ pub struct QuestChecks {
     pub tier_note: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedStage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_checks: Vec<String>,
     pub stages: Vec<QuestStage>,
 }
 
@@ -633,6 +635,14 @@ fn acceptance_check(
         },
         outcome,
     };
+    if step.state == TaskStepState::Failed {
+        return Some(check(
+            step.summary
+                .clone()
+                .unwrap_or_else(|| "Planning stopped".into()),
+            CheckOutcome::NotRun,
+        ));
+    }
     let Some(plan) = step
         .summary
         .as_deref()
@@ -970,6 +980,12 @@ pub(crate) fn report(
             .is_none()
             .then(|| "This task was created before checking tiers, so no tier was recorded".into()),
         skipped: skipped.to_vec(),
+        acceptance_checks: steps
+            .iter()
+            .find(|step| step.kind == TaskStepKind::Plan && step.state == TaskStepState::Completed)
+            .and_then(|step| step.summary.as_deref())
+            .and_then(acceptance_checks)
+            .unwrap_or_default(),
         stages,
     }
 }

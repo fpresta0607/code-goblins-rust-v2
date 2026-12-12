@@ -57,7 +57,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
   const signIns: readonly SignInCard[] = useMemo(() => allOwnerCards.filter((card): card is SignInCard => card.kind === "sign_in"), [allOwnerCards]);
   const keys: readonly KeyCard[] = useMemo(() => allOwnerCards.filter((card): card is KeyCard => card.kind === "key"), [allOwnerCards]);
   const elicitations: readonly ElicitationCard[] = useMemo(() => allOwnerCards.filter((card): card is ElicitationCard => card.kind === "elicitation"), [allOwnerCards]);
-  const budgets: readonly BudgetCard[] = useMemo(() => allOwnerCards.filter((card): card is BudgetCard => card.kind === "budget_spent"), [allOwnerCards]);
+  const budgets: readonly BudgetCard[] = useMemo(() => allOwnerCards.filter((card): card is BudgetCard => card.kind === "budget_spent" || card.kind === "missing_acceptance_checks"), [allOwnerCards]);
   const unreadables: readonly UnreadableCard[] = useMemo(() => allOwnerCards.filter((card): card is UnreadableCard => card.kind === "unreadable"), [allOwnerCards]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewDrafts] = useState(() => new Map<string, PlanReviewDraft>());

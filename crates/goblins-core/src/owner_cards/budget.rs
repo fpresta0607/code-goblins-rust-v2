@@ -1,13 +1,21 @@
 use super::card_words;
 use crate::{
     checking::CheckingTier,
-    tasks::{TaskRecord, TaskState},
+    tasks::{TaskRecord, TaskState, TaskStepKind, TaskStepState},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BudgetCard {
+#[serde(rename_all = "snake_case")]
+enum QuestStop {
+    BudgetSpent,
+    MissingAcceptanceChecks,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuestCard {
+    kind: QuestStop,
     pub id: String,
     pub task_id: String,
     pub project_id: String,
@@ -29,15 +37,34 @@ fn why(tier: Option<CheckingTier>, repairs: u32) -> String {
     )
 }
 
-pub fn budget_cards(tasks: &[TaskRecord]) -> Vec<BudgetCard> {
-    let mut cards: Vec<BudgetCard> = tasks
+pub fn quest_cards(tasks: &[TaskRecord]) -> Vec<QuestCard> {
+    let mut cards: Vec<QuestCard> = tasks
         .iter()
-        .filter(|task| task.state == TaskState::NeedsAttention && task.is_budget_spent)
-        .map(|task| {
+        .filter(|task| task.state == TaskState::NeedsAttention)
+        .filter_map(|task| {
             let tier = task.checking.as_ref().map(|checking| checking.tier);
-            BudgetCard {
+            let (kind, prefix, why) = if task.is_budget_spent {
+                (
+                    QuestStop::BudgetSpent,
+                    "budget",
+                    why(tier, task.repairs_used),
+                )
+            } else if let Some(step) = task.steps.last()
+                && step.kind == TaskStepKind::Plan
+                && step.state == TaskStepState::Failed
+            {
+                (
+                    QuestStop::MissingAcceptanceChecks,
+                    "plan",
+                    task.waiting_reason.clone()?,
+                )
+            } else {
+                return None;
+            };
+            Some(QuestCard {
+                kind,
                 id: format!(
-                    "budget-{}",
+                    "{prefix}-{}",
                     &hex::encode(Sha256::digest(task.id.as_bytes()))[..32]
                 ),
                 task_id: task.id.clone(),
@@ -45,9 +72,9 @@ pub fn budget_cards(tasks: &[TaskRecord]) -> Vec<BudgetCard> {
                 title: card_words(&task.title),
                 tier,
                 repairs: task.repairs_used,
-                why: why(tier, task.repairs_used),
+                why,
                 created_at_ms: task.updated_at_ms,
-            }
+            })
         })
         .collect();
     cards.sort_by(|a, b| {
@@ -76,7 +103,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_task_stopped_for_its_spent_budget_raises_a_card() {
+    fn an_unrelated_stop_never_raises_a_budget_card() {
         let cases = [
             ("needs_attention", true, 1),
             ("needs_attention", false, 0),
@@ -88,7 +115,7 @@ mod tests {
             let tasks = [task("fix", state, is_budget_spent, 5)];
 
             assert_eq!(
-                budget_cards(&tasks).len(),
+                quest_cards(&tasks).len(),
                 cards,
                 "{state} {is_budget_spent}"
             );
@@ -100,7 +127,7 @@ mod tests {
         let mut record = task("fix", "needs_attention", true, 5);
         record.repairs_used = 1;
 
-        let [card] = budget_cards(&[record]).try_into().unwrap();
+        let [card] = quest_cards(&[record]).try_into().unwrap();
 
         assert_eq!(
             card.why,
@@ -128,7 +155,7 @@ mod tests {
             task("first", "needs_attention", true, 3),
         ];
 
-        let cards = budget_cards(&tasks);
+        let cards = quest_cards(&tasks);
 
         assert_eq!(
             cards

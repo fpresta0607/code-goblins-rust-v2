@@ -496,11 +496,7 @@ impl Fixture {
     }
     async fn through_implementation(&self) {
         self.start().await;
-        self.finish_chat(
-            TaskStepKind::Plan,
-            Some("Inspect, implement, and verify the fixture."),
-        )
-        .await;
+        self.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
         self.finish_chat(
             TaskStepKind::Implement,
             Some("SELF-ATTESTATION-DO-NOT-TRUST: implementation complete."),
@@ -563,8 +559,7 @@ impl Fixture {
         self.tick().await;
     }
     async fn gate_after_implementing(&self, change: impl FnOnce(&Path)) {
-        self.finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-            .await;
+        self.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
         let implementing = self.wait_running(TaskStepKind::Implement).await;
         change(&implementing.worktree.unwrap().path);
         self.finish_chat(TaskStepKind::Implement, Some("Implemented."))
@@ -572,8 +567,7 @@ impl Fixture {
         self.finish_gate(0).await;
     }
     async fn gate_producing(&self, change: impl FnOnce(&Path), output: &[(&str, &str)]) {
-        self.finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-            .await;
+        self.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
         let implementing = self.wait_running(TaskStepKind::Implement).await;
         change(&implementing.worktree.unwrap().path);
         self.finish_chat(TaskStepKind::Implement, Some("Implemented."))
@@ -805,9 +799,7 @@ async fn repair_budget_is_durable_and_caps_three_code_changes_across_repeated_fa
     let mut request = fixture.request();
     request.tiering.classes = vec![TaskClass::Architecture];
     fixture.tasks.create(request).await.unwrap();
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the deep change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     fixture
         .finish_chat(TaskStepKind::Implement, Some("Implemented."))
         .await;
@@ -1154,9 +1146,7 @@ async fn stage_bridges_are_rebound_and_review_cannot_inherit_worker_mutation_too
     request.reviewer = request.worker.clone();
     request.reviewer.model = Some("fixture-reviewer".into());
     fixture.tasks.create(request).await.unwrap();
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the isolated work."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     fixture
         .finish_chat(TaskStepKind::Implement, Some("Implemented."))
         .await;
@@ -1282,9 +1272,7 @@ async fn ceo_and_worker_messages_are_scoped_ordered_and_acknowledged_once() {
             .is_err()
     );
 
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     let task = fixture.wait_running(TaskStepKind::Implement).await;
     let worker_chat = task.steps.last().unwrap().chat_id.as_deref().unwrap();
     let descriptor_path =
@@ -1372,9 +1360,7 @@ async fn ceo_and_worker_messages_are_scoped_ordered_and_acknowledged_once() {
 async fn pending_tool_approval_stops_completed_worker_until_explicit_resolution_and_resume() {
     let fixture = Fixture::new().await;
     fixture.start().await;
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     let catalog = IntegrationService::open(fixture.sessions.store.clone())
         .await
         .unwrap();
@@ -1466,7 +1452,7 @@ async fn relative_verification_script_is_resolved_in_the_isolated_worktree() {
     let mut request = fixture.request();
     request.gate.argv = vec!["./verify.sh".into()];
     fixture.tasks.create(request).await.unwrap();
-    fixture.finish_chat(TaskStepKind::Plan, Some("Plan.")).await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     fixture
         .finish_chat(TaskStepKind::Implement, Some("Implemented."))
         .await;
@@ -1579,7 +1565,7 @@ else:
     else:
         raise AssertionError('stage must be read-only')
     if 'Planning only:' in text:
-        message = 'Plan: add output.txt and verify its contents.'
+        message = 'Plan: add output.txt.\nAcceptance checks:\n- output.txt contains the fixture implementation'
     else:
         assert 'independent READ-ONLY review' in text
         assert Path('output.txt').read_text() == 'fixture implementation\n'
@@ -1679,7 +1665,7 @@ send(id=request['id'], result={'stopReason': 'end_turn'})
 async fn uncertain_tool_effect_stops_a_completed_worker_and_cannot_be_resumed() {
     let fixture = Fixture::new().await;
     fixture.start().await;
-    fixture.finish_chat(TaskStepKind::Plan, Some("Plan.")).await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     let project = fixture.active().await.worktree_project_id;
     let catalog = IntegrationService::open(fixture.sessions.store.clone())
         .await
@@ -1887,9 +1873,7 @@ async fn frozen_role_models_and_skills_reach_the_actual_delivery_stages() {
             .unwrap()
             .contains("Owner-approved skill project-check")
     );
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
 
     fixture.wait_running(TaskStepKind::Implement).await;
     let implement = fixture.stored_task()["actions"]
@@ -2159,9 +2143,7 @@ async fn what_a_goblin_saves_to_the_project_notes_reaches_the_ceo_and_the_next_s
     let mut next = request.clone();
     next.id = "next-task".into();
     fixture.tasks.create(request).await.unwrap();
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     let task = fixture.wait_running(TaskStepKind::Implement).await;
     let stage = fixture.stored_task()["actions"][1].clone();
     let descriptor: Value = serde_json::from_slice(
@@ -2305,9 +2287,7 @@ async fn a_follow_up_is_not_routed_across_projects_into_running_work_or_into_a_n
 {
     let fixture = Fixture::new().await;
     fixture.start().await;
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     fixture
         .report_context(TaskStepKind::Implement, 170_000, 200_000)
         .await;
@@ -2404,9 +2384,7 @@ async fn the_ceo_reads_held_work_and_is_told_where_a_follow_up_was_routed() {
         read_only: false,
     };
     fixture.start().await;
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     fixture
         .report_context(TaskStepKind::Implement, 50_000, 200_000)
         .await;
@@ -2636,9 +2614,7 @@ async fn a_goblin_named_on_a_state_without_ceo_tables_loses_its_name_when_bound_
 async fn a_goblin_holds_its_name_while_its_quest_is_in_play_and_frees_it_after() {
     let fixture = Fixture::new().await;
     fixture.start().await;
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     let task = fixture.wait_running(TaskStepKind::Implement).await;
     let planner = task.steps[0].chat_id.as_deref().unwrap();
     let held = fixture.chats.status(planner).await.unwrap().name.unwrap();
@@ -2778,7 +2754,10 @@ async fn a_stand_in_agent_that_adds_banned_text_fails_the_rule_check_and_a_repai
     let acceptance = named_check(&stage_checks(&report, "plan", 0), "tier:acceptance-first");
     assert_eq!(acceptance["result"], "not_run");
     assert!(acceptance.get("evidence").is_none());
-    assert_eq!(acceptance["summary"], "The plan wrote no acceptance checks");
+    assert_eq!(
+        acceptance["summary"],
+        "The plan wrote 3 acceptance checks, and no independent review has answered them yet"
+    );
     let repair = fixture.stored_task()["actions"]
         .as_array()
         .unwrap()
@@ -3312,9 +3291,7 @@ async fn unparsable_base_rules_stop_the_task_before_its_gate_runs_and_spend_no_r
     commit_files(&fixture.source, &[(".goblins/rules.json", "{not json")]);
     fixture.start().await;
 
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     fixture
         .finish_chat(TaskStepKind::Implement, Some("Implemented."))
         .await;
@@ -3440,9 +3417,7 @@ async fn a_classifier_answer_of_mechanical_never_lowers_the_tier_and_repairs_fol
         request.tiering.classes = vec![classifier];
         let created = fixture.tasks.create(request).await.unwrap();
         assert_eq!(created.checking.unwrap().tier, tier, "{instruction}");
-        fixture
-            .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-            .await;
+        fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
         fixture
             .finish_chat(TaskStepKind::Implement, Some("Implemented."))
             .await;
@@ -3471,9 +3446,7 @@ async fn a_passed_gate_decides_again_on_the_real_diff_and_only_raises_the_tier()
         let fixture = Fixture::new().await;
         let created = fixture.start().await.checking.unwrap();
         assert_eq!(created.tier, CheckingTier::Standard);
-        fixture
-            .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-            .await;
+        fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
         let implementing = fixture.wait_running(TaskStepKind::Implement).await;
         let file = implementing.worktree.unwrap().path.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -3566,22 +3539,115 @@ async fn test_plan_records_acceptance_checks_before_implementation() {
 const ANSWERED: &str = r#"{"verdict":"approved","summary":"The change satisfies the requested scope.","findings":[],"acceptance":[{"check":"the fixture answers ok","met":true,"evidence":"the test calls it"},{"check":"an empty input is refused","met":true,"evidence":"the guard returns 400"},{"check":"the log names the input","met":true,"evidence":"the log line names it"}]}"#;
 
 #[tokio::test]
-async fn test_plan_without_acceptance_checks_is_reported_and_implementation_still_runs() {
+async fn test_plan_without_acceptance_checks_gets_one_revision_in_the_same_chat() {
     let fixture = Fixture::new().await;
     fixture.start().await;
+    let first = fixture.wait_running(TaskStepKind::Plan).await;
 
     fixture
         .finish_chat(TaskStepKind::Plan, Some("Change the fixture."))
         .await;
 
+    let revision = fixture.active().await;
+    assert_eq!(revision.state, TaskState::Planning);
+    assert_eq!(step_kinds(&revision), [TaskStepKind::Plan]);
+    assert_eq!(revision.steps[0].chat_id, first.steps[0].chat_id);
+    assert_ne!(revision.steps[0].turn_id, first.steps[0].turn_id);
+    let action = fixture.last_action();
+    let prompt = action["turn"]["text"].as_str().unwrap();
+    assert!(
+        prompt.contains("Acceptance checks:") && prompt.contains("before implementation"),
+        "{prompt}"
+    );
+
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     let implementing = fixture.wait_running(TaskStepKind::Implement).await;
-    let acceptance = named_check(
+    assert_eq!(implementing.plan.as_deref(), Some(PLANNED));
+    assert_eq!(
+        step_kinds(&implementing),
+        [TaskStepKind::Plan, TaskStepKind::Implement]
+    );
+    assert_eq!(implementing.repairs_used, 0);
+    assert_eq!(fixture.calls("terminal.run"), 3);
+}
+
+#[tokio::test]
+async fn test_plan_without_acceptance_checks_twice_stops_before_any_code_or_repair() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Change the fixture."))
+        .await;
+    assert_eq!(fixture.active().await.state, TaskState::Planning);
+
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Acceptance checks:\nNone yet."))
+        .await;
+    fixture.tick().await;
+
+    let stopped = fixture.active().await;
+    assert_eq!(stopped.state, TaskState::NeedsAttention);
+    assert_eq!(step_kinds(&stopped), [TaskStepKind::Plan]);
+    assert_eq!(stopped.repairs_used, 0);
+    assert!(!stopped.is_budget_spent);
+    assert_eq!(stopped.waiting_reason, stopped.last_error);
+    let check = named_check(
         &stage_checks(&fixture.checks().await, "plan", 0),
         "tier:acceptance-first",
     );
-    assert_eq!(acceptance["result"], "not_run");
-    assert_eq!(acceptance["summary"], "The plan wrote no acceptance checks");
-    assert_eq!(implementing.state, TaskState::Implementing);
+    assert_eq!(check["summary"], json!(stopped.last_error));
+    assert!(stopped.last_error.unwrap().contains("no acceptance checks"));
+    for instruction in [None, Some("Implement it.".into())] {
+        assert!(
+            fixture
+                .tasks
+                .resume(
+                    "task",
+                    ResumeTask {
+                        instruction,
+                        ..Default::default()
+                    }
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(fixture.calls("terminal.run"), 2);
+}
+
+#[tokio::test]
+async fn test_plan_with_one_acceptance_check_reaches_verification() {
+    let fixture = Fixture::new().await;
+    fixture.start().await;
+    fixture
+        .finish_chat(
+            TaskStepKind::Plan,
+            Some("## Acceptance checks\n1. empty input is refused"),
+        )
+        .await;
+    assert_eq!(fixture.active().await.state, TaskState::Implementing);
+
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+
+    let verifying = fixture.wait_running(TaskStepKind::Verify).await;
+    assert_eq!(
+        step_kinds(&verifying),
+        [
+            TaskStepKind::Plan,
+            TaskStepKind::Implement,
+            TaskStepKind::Verify
+        ]
+    );
+    assert_eq!(
+        fixture.last_action()["acceptance_checks"],
+        json!(["empty input is refused"])
+    );
+    assert_eq!(
+        fixture.checks().await["acceptance_checks"],
+        json!(["empty input is refused"])
+    );
 }
 
 const PRODUCT_PROGRAM: &str = "#!/bin/sh\nprintf 'fixture ok\\n'\n";
@@ -3639,8 +3705,7 @@ impl Fixture {
             ],
         );
         self.tasks.create(request).await.unwrap();
-        self.finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-            .await;
+        self.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
         self.finish_chat(TaskStepKind::Implement, Some("Implemented."))
             .await;
         self.build_output(&[("dist/check", program)]).await;
@@ -3708,6 +3773,10 @@ async fn test_deep_task_runs_product_test_before_ready() {
         "project_readonly"
     );
     let prompt = action["turn"]["text"].as_str().unwrap();
+    assert!(
+        prompt.contains(PLANNED.split_once("Acceptance checks:").unwrap().1.trim()),
+        "{prompt}"
+    );
     assert!(!prompt.contains("Diff against the frozen base commit"));
     assert!(prompt.contains(testing.gate_id.as_deref().unwrap()));
     let task = fixture.active().await;
@@ -4068,9 +4137,7 @@ async fn the_ceo_reads_who_is_doing_what_and_a_quest_with_its_checks_and_rules()
         read_only: false,
     };
     fixture.start().await;
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     let task = fixture.wait_running(TaskStepKind::Implement).await;
     let builder = task.steps[1].chat_id.clone().unwrap();
     let turn = task.steps[1].turn_id.clone().unwrap();
@@ -4442,9 +4509,7 @@ async fn a_review_stage_reads_only_the_notes_the_owner_pinned_and_planning_keeps
         json!({"id":"note:unpinned"}),
     )
     .await;
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the cache index work."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     fixture
         .finish_chat(TaskStepKind::Implement, Some("Implemented."))
         .await;
@@ -4621,9 +4686,7 @@ async fn a_task_whose_agent_has_every_account_held_waits_and_names_each_until_wh
 async fn cancelling_a_task_closes_the_cards_its_conversations_asked_for() {
     let fixture = Fixture::new().await;
     fixture.start().await;
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Inspect and implement."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     let task = fixture.wait_running(TaskStepKind::Implement).await;
     let scope = BridgeScope {
         chat_id: task.steps.last().unwrap().chat_id.clone().unwrap(),
@@ -4678,9 +4741,7 @@ async fn a_repair_that_runs_out_of_its_tiers_budget_stops_with_a_plain_reason() 
         request.tiering.classes = classes;
         request.tiering.touches = touches;
         let created = fixture.tasks.create(request).await.unwrap();
-        fixture
-            .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-            .await;
+        fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
         fixture
             .finish_chat(TaskStepKind::Implement, Some("Implemented."))
             .await;
@@ -4878,8 +4939,7 @@ async fn supplied_output_without_a_product_run_cannot_approve() {
 impl Fixture {
     async fn approved_without_a_product(&self, tier: CheckingTier) {
         self.tasks.create(self.product_request(tier)).await.unwrap();
-        self.finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-            .await;
+        self.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
         self.finish_chat(TaskStepKind::Implement, Some("Implemented."))
             .await;
         self.finish_gate(0).await;
@@ -5045,9 +5105,7 @@ async fn a_task_moved_to_a_base_without_a_product_stops_instead_of_testing_nothi
         .create(fixture.product_request(CheckingTier::Deep))
         .await
         .unwrap();
-    fixture
-        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
-        .await;
+    fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
     let implementing = fixture.wait_running(TaskStepKind::Implement).await;
     commit_files(&fixture.source, &[(".goblins/rules.json", "{}")]);
     let tip = git_text(&fixture.source, &["rev-parse", "HEAD"])
@@ -5478,7 +5536,10 @@ async fn each_tier_plans_with_its_own_contract_from_the_policy() {
                 prompt.contains(contract) && prompt.contains("Acceptance checks:"),
                 "{tier:?}: {prompt}"
             ),
-            None => assert!(!prompt.contains("Acceptance checks:"), "{tier:?}: {prompt}"),
+            None => assert!(
+                prompt.contains("Acceptance checks:") && prompt.contains("at least one"),
+                "{tier:?}: {prompt}"
+            ),
         }
         for other in CheckingTier::ALL.into_iter().filter_map(contract_template) {
             if !own.is_some_and(|own| own.contains(other)) {
@@ -5727,9 +5788,7 @@ async fn product_build_storage_is_bounded_during_the_gate_and_cleaned_after_succ
         let mut request = fixture.request();
         request.gate.argv = vec!["/bin/sh".into(), "-ec".into(), script.into()];
         fixture.tasks.create(request).await.unwrap();
-        fixture
-            .finish_chat(TaskStepKind::Plan, Some("Build it."))
-            .await;
+        fixture.finish_chat(TaskStepKind::Plan, Some(PLANNED)).await;
         fixture
             .finish_chat(TaskStepKind::Implement, Some("Built it."))
             .await;

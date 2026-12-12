@@ -1072,7 +1072,7 @@ async fn landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_conf
 }
 
 async fn land_refuses_a_task_with_a_required_check_not_run(fixture: Fixture) {
-    fixture.ready("Write the notes.").await;
+    fixture.ready("Write the notes.\nAcceptance checks:\n- notes.txt holds the line\n- nothing else changes\n- the heading is present").await;
     let scope = fixture.bind_ceo().await;
 
     let refused = fixture.ceo_lands(&scope, "land-notes").await.unwrap_err();

@@ -329,7 +329,11 @@ impl Fixture {
         self.settle_turn(
             step.chat_id.as_deref().unwrap(),
             step.turn_id.as_deref().unwrap(),
-            "Done.",
+            if kind == TaskStepKind::Plan {
+                "Change the form.\nAcceptance checks:\n- the form shows the change"
+            } else {
+                "Done."
+            },
             reported,
         )
         .await;
