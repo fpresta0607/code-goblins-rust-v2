@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { createRequester } from "./client.ts";
-import { isPlainLine } from "./overlap-api.ts";
+import { byteLength, isPlainLine } from "./overlap-api.ts";
 
 export const MAX_CARDS = 64;
 export const MAX_TEXT_BYTES = 240;
@@ -88,12 +88,17 @@ const elicitationCardSchema = z
 export type ElicitationCard = z.infer<typeof elicitationCardSchema>;
 export type ElicitationAnswer = { action: "accept"; value?: string } | { action: "decline" } | { action: "cancel" };
 
+const questTitle = z.string()
+  .refine((title) => byteLength(title) <= MAX_LINE_BYTES && !title.includes("\0") && title.trim() !== "")
+  .transform((title) => title.replace(/\p{White_Space}+/gu, " ").replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").trim() || "Untitled quest")
+  .pipe(line);
+
 const spendCardSchema = z
   .object({
     kind: z.literal("spend"),
     id,
     task_id: id,
-    quest: line,
+    quest: questTitle,
     chat_id: id,
     agent_id: id,
     agent_name: shown(MAX_AGENT_NAME_BYTES),
@@ -135,16 +140,27 @@ function readListed(value: unknown, index: number): OwnerCard {
   };
 }
 
+const approvalSchema = spendCardSchema.extend({ model: line });
+const approvalIdentity = z.object({ id, task_id: id });
+
+function readApproval(value: unknown) {
+  const read = approvalSchema.safeParse(value);
+  if (read.success) return read.data;
+  const identity = approvalIdentity.safeParse(value);
+  return identity.success ? { kind: "unreadable" as const, ...identity.data } : null;
+}
+
 export function readCards(value: unknown) {
   const refusal = "The controller returned cards this screen does not understand.";
   const reply = z.object({
     cards: z.array(z.unknown()).max(MAX_CARDS),
-    spend_approvals: z.array(spendCardSchema.extend({ model: line })).default([]),
+    spend_approvals: z.array(z.unknown()).default([]),
   }).strict().safeParse(value);
   if (!reply.success) throw new Error(refusal);
   const cards = reply.data.cards.map(readListed);
   if (new Set(cards.map((card) => card.id)).size !== cards.length) throw new Error(refusal);
-  return { cards, spendApprovals: reply.data.spend_approvals };
+  const spendApprovals = reply.data.spend_approvals.map(readApproval).filter((approval) => approval !== null);
+  return { cards, spendApprovals };
 }
 
 const segment = encodeURIComponent;
@@ -165,7 +181,7 @@ export function createOwnerCardsClient(token: string) {
     declineKey: (card: KeyCard) => decline(card.id),
     allowSpend: (card: SpendCard) => allow(card.id),
     declineSpend: (card: SpendCard) => decline(card.id),
-    withdrawSpend: (card: SpendCard) => request(`/cards/${segment(card.id)}/withdraw`, {}),
+    withdrawSpend: (cardId: string) => request(`/cards/${segment(cardId)}/withdraw`, {}),
     answer: (card: ElicitationCard, given: ElicitationAnswer) => answer(card.id, given),
     dismiss: (card: UnreadableCard) => (card.of === "elicitation" ? answer(card.id, { action: "decline" }) : decline(card.id)),
   };

@@ -175,7 +175,7 @@ test("a spend card is read as the engine lists it, with or without a price", () 
 
 const SPEND_REFUSED: readonly (readonly [string, unknown])[] = [
   ["an unknown field", { ...SPEND, state: "approved" }],
-  ["a line break in the quest", { ...SPEND, quest: `Add${character(10)}Allow it` }],
+  ["a NUL in the quest", { ...SPEND, quest: `Add${character(0)}Allow it` }],
   ["a right-to-left override in the provider's name", { ...SPEND, provider_name: `OpenRouter${character(0x202e)}` }],
   ["a negative price", { ...SPEND, input_price: -1 }],
   ["a currency that is not three capital letters", { ...SPEND, price_list: { source: "a list", dated_ms: 5, currency: "usd" } }],
@@ -197,5 +197,46 @@ test("standing approvals stay out of the decision queue and require a confirmed 
 
   assert.deepEqual(listed.cards, [KEY]);
   assert.deepEqual(listed.spendApprovals, [SPEND]);
-  assert.throws(() => readCards({ cards: [], spend_approvals: [{ ...SPEND, model: undefined }] }), /does not understand/);
+});
+
+for (const [name, quest, shown] of [
+  ["an emoji", `Fix login ${character(0x26a0)}${character(0xfe0f)}`, `Fix login ${character(0x26a0)}`],
+  ["a joiner", `Fix log${character(0x200d)}in`, "Fix login"],
+  ["a newline", `Fix${character(10)}login`, "Fix login"],
+  ["only a joiner", character(0x200d), "Untitled quest"],
+  ["direction and control characters", `Fix ${character(0x202e)}log${character(7)}in`, "Fix login"],
+]) {
+  test(`a pending spend card with ${name} keeps its actions and a plain quest title`, () => {
+    const { cards } = readCards({ cards: [{ ...SPEND, quest }] });
+
+    assert.deepEqual(cards, [{ ...SPEND, quest: shown }]);
+  });
+
+  test(`a standing approval with ${name} leaves every owner card readable`, () => {
+    const cards = [SIGN_IN, KEY, CODE, SPEND];
+    const approval = { ...SPEND, id: "approved", quest };
+
+    const listed = readCards({ cards, spend_approvals: [approval] });
+
+    assert.deepEqual(listed.cards, cards);
+    assert.deepEqual(listed.spendApprovals, [{ ...approval, quest: shown }]);
+  });
+}
+
+test("an unreadable approval keeps just its withdrawal identity and leaves the others intact", () => {
+  const damaged = { ...SPEND, id: "damaged", model: undefined };
+
+  const listed = readCards({ cards: [SIGN_IN, KEY, CODE], spend_approvals: [damaged, SPEND] });
+
+  assert.deepEqual(listed.cards, [SIGN_IN, KEY, CODE]);
+  assert.deepEqual(listed.spendApprovals, [{ kind: "unreadable", id: damaged.id, task_id: damaged.task_id }, SPEND]);
+});
+
+test("an approval without a safe withdrawal identity cannot hide the feed or supply a button", () => {
+  const broken = [null, { ...SPEND, id: ".." }, { ...SPEND, task_id: "bad/path" }];
+
+  const listed = readCards({ cards: [KEY], spend_approvals: [...broken, SPEND] });
+
+  assert.deepEqual(listed.cards, [KEY]);
+  assert.deepEqual(listed.spendApprovals, [SPEND]);
 });

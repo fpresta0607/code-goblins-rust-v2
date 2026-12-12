@@ -109,7 +109,7 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
     cardsError: owned.error,
     refreshCards: owned.refresh,
     spendApprovals: owned.value?.spendApprovals ?? [],
-    withdrawSpend: (card: SpendCard) => answer(card.id, () => ownerCards.withdrawSpend(card)),
+    withdrawSpend: (id: string) => answer(id, () => ownerCards.withdrawSpend(id)),
     busyId,
     failure,
     reviewDrafts,

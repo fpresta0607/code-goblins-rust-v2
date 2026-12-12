@@ -67,8 +67,12 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
     ...(open.task ? questDetail(open.task, data.checks, data.receipts, crewSources) : { title: open.member.title, tier: null, rows: [] }),
     spendApprovals: decisions.spendApprovals.filter((card) => card.task_id === open.id).map((card) => (
       <div key={card.id}>
-        <AccountLine harness={card.provider} name={`${card.agent_name} on ${card.provider_name}`} detail={card.model_name ?? card.model}>
-          <TextButton disabled={decisions.busyId !== null} onClick={() => void decisions.withdrawSpend(card)}>Withdraw approval</TextButton>
+        <AccountLine
+          {...(card.kind === "spend"
+            ? { harness: card.provider, name: `${card.agent_name} on ${card.provider_name}`, detail: card.model_name ?? card.model }
+            : { lead: <Icon name="warning" className="mx-1 size-icon-lg text-muted" />, name: "Spending approval details unavailable" })}
+        >
+          <TextButton disabled={decisions.busyId !== null} onClick={() => void decisions.withdrawSpend(card.id)}>Withdraw approval</TextButton>
         </AccountLine>
         {decisions.failure?.id === card.id && <StateLine kind="error" text={decisions.failure.message} />}
       </div>

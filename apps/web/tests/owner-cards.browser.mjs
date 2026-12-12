@@ -209,18 +209,22 @@ try {
     spendCard("spend-unpriced", { model: "acme/new-model", model_name: undefined, input_price: undefined, output_price: undefined, price_list: undefined, created_at_ms: Date.now() - 30_000 }),
     spendCard("spend-unconfirmed", { model: undefined, model_name: undefined, input_price: undefined, output_price: undefined, price_list: undefined, created_at_ms: Date.now() - 15_000 }),
   );
+  const title = `Fix login ${String.fromCharCode(0x26a0)}`;
+  for (const card of spending.ownerCards.cards) card.quest = `Fix\nlog\u200din \u26a0\ufe0f`;
+  spending.ownerCards.approvals.push(spendCard("damaged", { provider_name: null }));
   const spendPage = await openPage(spending);
   const spendCenter = spendPage.locator('[data-feature="command-center"]');
   const spendCardShown = spendCenter.locator('[data-feature="spend-card"]');
   await expect
     .poll(() => spendPage.evaluate(() => window.testNotifications), { message: "each spend card raises one notification naming the quest" })
     .toEqual([
-      { title: "Add rate limiting to the shop API", body: "Asks to spend on a key" },
-      { title: "Add rate limiting to the shop API", body: "Asks to spend on a key" },
-      { title: "Add rate limiting to the shop API", body: "Asks to spend on a key" },
+      { title, body: "Asks to spend on a key" },
+      { title, body: "Asks to spend on a key" },
+      { title, body: "Asks to spend on a key" },
     ]);
   await openCommandCenter(spendPage);
   await spendCardShown.waitFor();
+  await expect(spendCardShown.getByRole("list").getByText(title, { exact: true })).toBeVisible();
   await expect(spendCardShown).toContainText("Pi would start on your OpenRouter key, which OpenRouter charges for every token.");
   await expect(spendCardShown).toContainText("GLM 5.4, $1.40 in and $4.40 out per million tokens, OpenRouter's public model list, Dec 8");
   await expect(spendCardShown).toContainText("Allow covers this quest with this agent, key and model");
@@ -229,6 +233,7 @@ try {
   await spendCardShown.getByRole("button", { name: "Allow", exact: true }).click();
   assert.deepEqual(spending.requests.filter((request) => request.path === "/v2/cards/spend-hero/allow").map((request) => request.body), [{}]);
   await expect(spendCardShown).toContainText("acme/new-model, price unknown");
+  await expect(spendCardShown.getByRole("list").getByText(title, { exact: true })).toBeVisible();
   await review(spendPage, "spend-card-unpriced", spendCardShown);
   await spendCardShown.getByRole("button", { name: "Decline", exact: true }).click();
   assert.deepEqual(spending.requests.filter((request) => request.path === "/v2/cards/spend-unpriced/decline").map((request) => request.body), [{}]);
