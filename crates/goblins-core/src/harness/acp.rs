@@ -42,6 +42,42 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 pub(in crate::harness) const CANCEL_GRACE: Duration = Duration::from_secs(3);
+const CANCEL_REQUEST: &str = "cancel-request.json";
+const CANCEL_ADDRESS: &str = "cancel-address.json";
+
+pub(in crate::harness) fn request_cancel(directory: &Path, turn_id: &str) -> Result<bool> {
+    let request = directory.join(CANCEL_REQUEST);
+    let now = crate::state::now_ms();
+    let requested_at = if request.try_exists()? {
+        super::read_private::<i64>(&request, 64)?
+    } else {
+        crate::controller::write_json(&request, &now)?;
+        now
+    };
+    if !(0..7000).contains(&now.saturating_sub(requested_at)) {
+        return Ok(false);
+    }
+    for pending in permission::pending(directory, turn_id)? {
+        permission::close(directory, &pending.id)?;
+    }
+    let address = directory.join(CANCEL_ADDRESS);
+    if address.try_exists()? && !directory.join("result.json").try_exists()? {
+        let path: PathBuf = super::read_private(&address, 4096)?;
+        let signal = std::os::unix::net::UnixDatagram::unbound()?;
+        signal.set_nonblocking(true)?;
+        if let Err(error) = signal.send_to(b"cancel", path)
+            && !matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::WouldBlock
+            )
+        {
+            return Err(error.into());
+        }
+    }
+    Ok(true)
+}
 const NO_PICTURES: &str =
     "it does not take pictures, so nothing was sent; remove the picture and send again";
 const MAX_FINAL_TEXT: usize = MAX_EVENT_LINE / 8;
@@ -226,6 +262,9 @@ pub(super) async fn run(
     let answered = explained.as_ref().is_some_and(|(_, answered)| *answered);
     let (state, error) = match result {
         Ok(StopReason::EndTurn) => (TurnState::Completed, None),
+        Ok(StopReason::Cancelled) if !prompt_attempted.load(Ordering::Acquire) => (
+            TurnState::Cancelled, Some("Cancelled before the ACP prompt was sent.".to_owned())
+        ),
         Ok(StopReason::Cancelled) => (
             TurnState::Cancelled,
             Some("ACP adapter confirmed cancellation.".to_owned()),
@@ -390,6 +429,15 @@ async fn exchange(
     let messages = output.clone();
     let permissions = output.clone();
     let permission_directory = directory.to_owned();
+    let cancelled = directory.join(CANCEL_REQUEST);
+    let control = tempfile::tempdir_in("/tmp").map_err(|_| Error::internal_error())?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(control.path(), std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| Error::internal_error())?;
+    let path = control.path().join("stop");
+    let signal = tokio::net::UnixDatagram::bind(&path).map_err(|_| Error::internal_error())?;
+    crate::controller::write_json(&directory.join(CANCEL_ADDRESS), &path)
+        .map_err(|_| Error::internal_error())?;
     let permission_active = Arc::new(AtomicBool::new(false));
     let prompt_active = permission_active.clone();
     let permission_held = Arc::new(AtomicBool::new(false));
@@ -612,6 +660,12 @@ async fn exchange(
                 as_links
             }
             .map_err(|_| Error::internal_error())?;
+            if cancelled
+                .try_exists()
+                .map_err(|_| Error::internal_error())?
+            {
+                return Ok(StopReason::Cancelled);
+            }
             prompt_attempted.store(true, Ordering::Release);
             prompt_active.store(true, Ordering::Release);
             let prompt = connection
@@ -627,13 +681,23 @@ async fn exchange(
             tokio::pin!(prompt);
             let mut deadline = tokio::time::Instant::now() + prompt_timeout;
             let finished = loop {
-                match tokio::time::timeout_at(deadline, &mut prompt).await {
-                    Ok(response) => break Some(response),
-                    Err(_) if prompt_held.load(Ordering::Acquire) => {
-                        deadline = tokio::time::Instant::now()
-                            + Duration::from_millis(permission::WAIT_MS as u64);
+                let mut message = [0_u8; 6];
+                tokio::select! {
+                    biased;
+                    response=tokio::time::timeout_at(deadline,&mut prompt)=>match response {
+                        Ok(response) => break Some(response),
+                        Err(_) if prompt_held.load(Ordering::Acquire) => {
+                            deadline = tokio::time::Instant::now()
+                                + Duration::from_millis(permission::WAIT_MS as u64);
+                        }
+                        Err(_) => break None,
+                    },
+                    received=signal.recv(&mut message)=>{
+                        received.map_err(|_|Error::internal_error())?;
+                        if cancelled.try_exists().map_err(|_|Error::internal_error())? {
+                            break None;
+                        }
                     }
-                    Err(_) => break None,
                 }
             };
             let response = match finished {
@@ -710,7 +774,7 @@ fn open_permission(
     if Some(request.session_id.0.as_ref()) != journal.session_id.as_deref() {
         return None;
     }
-    if !allow_owner || !active.load(Ordering::Acquire) {
+    if !allow_owner || !active.load(Ordering::Acquire) || directory.join(CANCEL_REQUEST).exists() {
         let _ = journal.emit(
             "permission_denied",
             Some("Permission requests require a live, contained writable ACP turn.".into()),
@@ -778,7 +842,7 @@ async fn resolve_permission(
         return cancelled();
     };
     let selected = loop {
-        if !active.load(Ordering::Acquire) {
+        if !active.load(Ordering::Acquire) || directory.join(CANCEL_REQUEST).exists() {
             break None;
         }
         match permission::deadline(directory, &record) {
@@ -829,7 +893,7 @@ async fn resolve_permission(
     {
         return cancelled();
     }
-    if active.load(Ordering::Acquire) {
+    if active.load(Ordering::Acquire) && !directory.join(CANCEL_REQUEST).exists() {
         response.unwrap_or_else(cancelled)
     } else {
         cancelled()
@@ -1880,6 +1944,50 @@ mod tests {
         assert_eq!(
             serde_json::to_value(response).unwrap()["outcome"],
             json!({"outcome":"selected","optionId":"once"})
+        );
+        assert!(!held.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_held_permission_closes_its_only_decision() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, request) = permission_fixture(root.path());
+        let active = AtomicBool::new(true);
+        let held = AtomicBool::new(false);
+        let owner = async {
+            let request = loop {
+                if let Some(request) = permission::pending(root.path(), "turn").unwrap().pop() {
+                    break request;
+                }
+                tokio::task::yield_now().await;
+            };
+            permission::hold(root.path(), &request.id).unwrap();
+            assert!(request_cancel(root.path(), "turn").unwrap());
+            assert!(permission::pending(root.path(), "turn").unwrap().is_empty());
+            assert!(
+                permission::answer(
+                    root.path(),
+                    "turn",
+                    &request.id,
+                    permission::PermissionDecision {
+                        option_index: Some(1)
+                    },
+                    true
+                )
+                .is_err()
+            );
+        };
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                resolve_permission(&request, &output, root.path(), &active, &held, true),
+                owner
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(response).unwrap()["outcome"],
+            json!({"outcome":"cancelled"})
         );
         assert!(!held.load(Ordering::Acquire));
     }

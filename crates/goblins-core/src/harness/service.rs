@@ -1599,7 +1599,12 @@ impl ChatService {
         let mut session = match self.sessions.status_matching(&request.id, request).await {
             Ok(record) => record,
             Err(SessionError::NotFound(_)) if turn.cancel_operation.is_some() => {
-                turn.record.state = TurnState::Cancelled;
+                if claimed_acp(turn)? {
+                    turn.record.state = TurnState::Uncertain;
+                    turn.record.error=Some("The claimed ACP session is missing. Inspect its effects before continuing.".into());
+                } else {
+                    turn.record.state = TurnState::Cancelled;
+                }
                 turn.record.updated_at_ms = now_ms();
                 save_turn(&self.store, chat_id, turn).await?;
                 return Ok(());
@@ -1609,6 +1614,8 @@ impl ChatService {
         };
         if let Some(operation) = &turn.cancel_operation
             && !matches!(session.launch_state.as_str(), "finished" | "cancelled")
+            && !(claimed_acp(turn)?
+                && wrapper::acp::request_cancel(&turn.directory, &turn.record.id)?)
         {
             session = self
                 .sessions
@@ -1652,7 +1659,9 @@ impl ChatService {
                 turn.record.provider_session_id = receipt.provider_session_id;
                 turn.record.exit_code = receipt.exit_code;
                 turn.record.error = receipt.error;
-            } else if turn.cancel_operation.is_some() || session.launch_state == "cancelled" {
+            } else if (turn.cancel_operation.is_some() || session.launch_state == "cancelled")
+                && !claimed_acp(turn)?
+            {
                 turn.record.state = TurnState::Cancelled;
                 turn.record.provider_session_id =
                     last_provider_session(&turn.directory, &turn.record.id)?;
@@ -1758,6 +1767,20 @@ impl ChatService {
         }
         save_changed(&self.store, chat_id, turn, &saved).await
     }
+}
+
+fn claimed_acp(turn: &StoredTurn) -> Result<bool> {
+    if turn.interactive || !turn.directory.join("claimed").try_exists()? {
+        return Ok(false);
+    }
+    let descriptor: LaunchDescriptor =
+        wrapper::read_private(&turn.directory.join("launch.json"), MAX_DESCRIPTOR)?;
+    if descriptor.turn_id != turn.record.id {
+        return Err(HarnessError::Conflict(
+            "descriptor belongs to another turn".into(),
+        ));
+    }
+    Ok(descriptor.kind == HarnessKind::Acp)
 }
 
 fn last_provider_session(directory: &Path, turn_id: &str) -> Result<Option<String>> {

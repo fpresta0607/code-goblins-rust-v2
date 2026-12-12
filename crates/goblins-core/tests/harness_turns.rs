@@ -1937,18 +1937,83 @@ async fn acp_journals_every_session_update_as_a_typed_event() {
 }
 
 async fn usage_chat(root: &Path) -> (std::sync::Arc<SessionService>, std::sync::Arc<ChatService>) {
+    acp_chat_with_mode(root, "usage").await
+}
+
+async fn acp_chat_with_mode(
+    root: &Path,
+    mode: &str,
+) -> (std::sync::Arc<SessionService>, std::sync::Arc<ChatService>) {
     let script = root.join("acp-agent.py");
     fs::write(&script, ACP_FIXTURE).unwrap();
     let (sessions, chats) = services(root).await;
     chats.grant_full_access("acp-usage", root).await.unwrap();
     let profile = serde_json::from_value(json!({
         "id":"acp-usage","kind":"acp","executable":"/usr/bin/python3","cwd":root,
-        "options":{"acp_arguments":[script,"usage"],"timeout_seconds":10,
+        "options":{"acp_arguments":[script,mode],"timeout_seconds":10,
                    "sandbox":{"mode":"full_access"}}
     }))
     .unwrap();
     chats.create(profile).await.unwrap();
     (sessions, chats)
+}
+
+#[tokio::test]
+async fn acp_owner_cancel_reaches_the_claimed_prompt_and_keeps_ambiguous_effects_blocked() {
+    for (mode, expected) in [
+        ("stop-confirmed", TurnState::Cancelled),
+        ("stop-completed", TurnState::Completed),
+        ("stop-disconnect", TurnState::Uncertain),
+        ("stop-missing", TurnState::Uncertain),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (sessions, chats) = acp_chat_with_mode(root.path(), mode).await;
+        chats
+            .turn("acp-usage", request("first", "Work"))
+            .await
+            .unwrap();
+        chats.tick().await.unwrap();
+        sessions.tick().await.unwrap();
+        let terminals: Value =
+            serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+        let launch = PathBuf::from(terminals["t1"]["argv"][2].as_str().unwrap());
+        let owner = async {
+            while !root.path().join("submitted").exists() {
+                tokio::task::yield_now().await;
+            }
+            for _ in 0..2 {
+                let turn = chats.cancel("acp-usage", "first", "stop").await.unwrap();
+                assert_eq!(turn.state, TurnState::Cancelling);
+            }
+            assert!(chats.cancel("acp-usage", "first", "other").await.is_err());
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            tokio::join!(run_wrapper(&launch), owner)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        assert!(root.path().join("saw-cancel").exists());
+        if mode == "stop-missing" {
+            fs::remove_file(launch.parent().unwrap().join("result.json")).unwrap();
+        }
+        finish(root.path());
+        sessions.tick().await.unwrap();
+        chats.tick().await.unwrap();
+        assert_eq!(
+            chats.status("acp-usage").await.unwrap().turns[0].state,
+            expected,
+            "{mode}"
+        );
+        if expected == TurnState::Uncertain {
+            assert!(
+                chats
+                    .turn("acp-usage", request("next", "Continue"))
+                    .await
+                    .is_err()
+            );
+        }
+    }
 }
 
 async fn run_usage_turn(

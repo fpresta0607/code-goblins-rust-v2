@@ -436,6 +436,16 @@ if mode == 'attack':
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
 
+if mode.startswith('stop-'):
+    reply(read('session/new'), sessionId='saved-acp')
+    prompt = read('session/prompt')
+    Path('submitted').touch()
+    assert read('session/cancel')['params']['sessionId'] == 'saved-acp'
+    Path('saw-cancel').touch()
+    if mode != 'stop-disconnect':
+        reply(prompt, stopReason='end_turn' if mode == 'stop-completed' else 'cancelled')
+    sys.exit(0)
+
 if mode == 'usage':
     setup = json.loads(sys.stdin.readline())
     assert setup['method'] in ('session/new', 'session/load'), setup
