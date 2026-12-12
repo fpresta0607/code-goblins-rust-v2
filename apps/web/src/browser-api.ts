@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester, SOCKET_TICKET } from "./client.ts";
 
 export const BROWSER_PROTOCOL = "goblins-browser";
@@ -42,7 +43,7 @@ export type Driver = z.infer<typeof driverSchema>;
 const tabSchema = z.object({ id: tabId, owner: z.enum(["you", "goblin"]), chat_id: chatId.nullable(), title, address }).strict();
 export type BrowserTab = z.infer<typeof tabSchema>;
 
-const tabsSchema = z.object({ type: z.literal("tabs"), tabs: z.array(tabSchema).max(2 * MAX_TABS_EACH), shown: tabId.nullable() }).strict();
+const tabsSchema = z.object({ type: z.literal("tabs"), tabs: boundedArray(tabSchema, 2 * MAX_TABS_EACH), shown: tabId.nullable() }).strict();
 type TabsNotice = z.infer<typeof tabsSchema>;
 
 const pageSchema = z

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { ApiError, createRequester } from "./client.ts";
 import { isPictureSize, readPicture, type Picture } from "./project-api.ts";
 import { parseWidget, type Widget } from "./visual-schema.ts";
@@ -35,7 +36,7 @@ const widgetSchema = z.unknown().transform((value, context): Widget | null => {
 });
 
 const changeSchema = z
-  .object({ path: z.string(), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative(), lines: z.array(z.unknown()) })
+  .object({ path: z.string(), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative(), lines: boundedArray(z.unknown(), 96) })
   .transform((change, context) => {
     try {
       const diff = parseWidget(JSON.stringify({ version: 1, kind: "diff", title: "Change", path: change.path, lines: change.lines }));
@@ -72,7 +73,7 @@ const recordSchema = z.object({
   kind: z.enum(["picture", "pair", "diagram", "chart", "change", "route", "explain", "progress"]),
   line: oneLine(MAX_CEO_LINE),
   caption: oneLine(MAX_LINE).nullable(),
-  pictures: z.array(pictureSchema).max(MAX_PICTURES),
+  pictures: boundedArray(pictureSchema, MAX_PICTURES),
   widget: widgetSchema,
   change: changeSchema.nullable(),
   explain: explainSchema.nullish().transform((explain) => explain ?? null),
@@ -141,7 +142,7 @@ export function readShow(value: unknown): Show | null {
   return { seq, chat_id, quest_id, stage, goblin, origin, kind, line, caption, in_chat, created_at_ms, piece };
 }
 
-const pageSchema = z.object({ shows: z.array(z.unknown()), quiet: z.boolean() });
+const pageSchema = z.object({ shows: boundedArray(z.unknown(), 200), quiet: z.boolean() });
 const seqSchema = z.object({ seq: z.number().int().positive() });
 
 export function readShowsPage(value: unknown, afterSeq: number): ShowsPage {

@@ -335,8 +335,8 @@ async fn clearing_starts_a_pass_and_an_operation_that_is_not_an_identifier_is_re
     assert_eq!(outside, StatusCode::BAD_REQUEST, "{refused}");
 }
 
-fn aged(path: &std::path::Path, days: u64) {
-    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+fn aged(path: &std::path::Path, seconds: u64) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
     for entry in [path.to_path_buf(), path.join("clip.wav")] {
         fs::File::open(&entry).unwrap().set_modified(then).unwrap();
     }
@@ -350,7 +350,7 @@ async fn a_pass_clears_a_day_old_leftover_and_keeps_a_fresh_one() {
         fs::create_dir_all(state.join("speech-tmp").join(scratch)).unwrap();
         fs::write(state.join("speech-tmp").join(scratch).join("clip.wav"), "x").unwrap();
     }
-    aged(&state.join("speech-tmp/old-scratch"), 2);
+    aged(&state.join("speech-tmp/old-scratch"), 2 * 86_400);
     fixture.measured().await;
     fixture
         .call(
@@ -777,6 +777,49 @@ fn leftovers_left(state: &std::path::Path) -> Vec<bool> {
 }
 
 #[tokio::test]
+async fn a_measurement_schedules_cleanup_at_the_limit_and_stops_below_it() {
+    for (bytes, removed) in [(GIGABYTE - 1, 0), (GIGABYTE, 1), (GIGABYTE + 1, 2)] {
+        let fixture = Fixture::new().await;
+        let state = state_of(&fixture);
+        fixture.measured().await;
+        let (status, report) = fixture
+            .call(
+                "POST",
+                "/v2/storage/limit",
+                Some(json!({"regenerable_limit_bytes": GIGABYTE})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        a_whole_pass(&fixture).await;
+        let due = next_due_ms(&state);
+        for (name, size, seconds) in [
+            ("first", 1, 60),
+            ("second", 1, 40),
+            ("third", bytes - 2, 20),
+        ] {
+            let folder = state.join("speech-tmp").join(name);
+            fs::create_dir_all(&folder).unwrap();
+            let file = fs::File::create(folder.join("clip.wav")).unwrap();
+            file.set_len(size).unwrap();
+            aged(&folder, seconds);
+        }
+
+        fixture.application.storage.measure_soon();
+        fixture.measured().await;
+        assert_eq!(next_due_ms(&state) < due, removed > 0, "{bytes}");
+        a_whole_pass(&fixture).await;
+
+        assert_eq!(leftovers_left(&state), [removed == 0, removed < 2, true]);
+        let next = next_due_ms(&state);
+        fixture.application.storage.measure_soon();
+        fixture.measured().await;
+        assert_eq!(next_due_ms(&state), next, "{bytes}");
+        let (_, after) = fixture.call("GET", "/v2/storage", None).await;
+        assert_eq!(after["regenerable_bytes"], GIGABYTE - 1, "{bytes}");
+    }
+}
+
+#[tokio::test]
 async fn unlanded_work_far_over_the_limit_clears_nothing_while_rebuildable_data_is_under_it() {
     let fixture = Fixture::new().await;
     let (state, worktree) = leftovers_beside_unlanded_work(&fixture, 40 * GIGABYTE).await;
@@ -821,13 +864,12 @@ async fn over_the_owners_limit_the_oldest_leftovers_go_first_until_under_and_unl
     assert_eq!(lowered, StatusCode::OK, "{report}");
     assert_eq!(report["regenerable_bytes"], 3 * GIGABYTE, "{report}");
     assert_eq!(report["held_bytes"], 3 * GIGABYTE, "{report}");
-    assert_eq!(leftovers_left(&state), [false, false, true]);
-    assert!(state.join("speech-tmp/third/clip.wav").exists());
+    assert_eq!(leftovers_left(&state), [false, false, false]);
     assert_eq!(
         fs::read_to_string(worktree.join("draft.txt")).unwrap(),
         "unsaved\n"
     );
-    assert_eq!(after["regenerable_bytes"], GIGABYTE, "{after}");
+    assert_eq!(after["regenerable_bytes"], 0, "{after}");
     assert_eq!(after["held_bytes"], 3 * GIGABYTE, "{after}");
     let held: Vec<&str> = after["held"]
         .as_array()
@@ -1001,10 +1043,10 @@ async fn at_the_owners_cap_with_the_disk_low_but_not_full_the_oldest_rebuildable
     const COMFORTABLE: u64 = 4 * FLOOR;
     for (case, limit, free_before, expected_removed) in [
         (
-            "at the cap with a comfortable disk nothing goes",
+            "at the cap with a comfortable disk only the oldest goes",
             4 * GIGABYTE,
             COMFORTABLE,
-            vec![],
+            vec!["speech-tmp/first"],
         ),
         (
             "at the cap one byte short of a comfortable disk only the oldest goes",
@@ -1090,18 +1132,81 @@ async fn at_the_owners_cap_with_the_disk_low_but_not_full_the_oldest_rebuildable
         let (_, after) = fixture.call("GET", "/v2/storage", None).await;
         let left = 4 * GIGABYTE - expected_removed.len() as u64 * GIGABYTE;
         assert_eq!(after["regenerable_bytes"], left, "{case}: {after}");
-        assert!(left <= limit, "{case}");
+        assert!(left < limit, "{case}");
         let comfortable_after = free_before + (4 * GIGABYTE - left) >= COMFORTABLE;
         assert!(comfortable_after, "{case}");
         if let Some(newest_removed) = expected_removed.last() {
             let one_fewer = free_before + (4 * GIGABYTE - left) - GIGABYTE;
-            let needed_the_newest = one_fewer < COMFORTABLE || left + GIGABYTE > limit;
+            let needed_the_newest = one_fewer < COMFORTABLE || left + GIGABYTE >= limit;
             assert!(
                 needed_the_newest,
                 "{case}: {newest_removed} went without need"
             );
         }
     }
+}
+
+#[tokio::test]
+async fn low_disk_breaks_age_ties_by_path_and_stops_when_only_protected_data_remains() {
+    let fixture = Fixture::new().await;
+    let state = rebuildable_data_beside_protected_work(&fixture).await;
+    let installing = state.join("agents/other/1.0");
+    fs::create_dir_all(&installing).unwrap();
+    fs::write(installing.join("partial"), "installing").unwrap();
+    rusqlite::Connection::open(state.join("state.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO agent_installs(agent_id,version,record) VALUES('other','1.0',?1)",
+            [json!({"state": "installing", "started_at_ms": now_ms()}).to_string()],
+        )
+        .unwrap();
+    fixture.application.storage.measure_soon();
+    fixture.measured().await;
+    let now = now_ms();
+    for (unit, bytes) in OLDEST_FIRST {
+        measured_as(&state, unit, bytes, now);
+    }
+    measured_as(&state, "agents/other/1.0", GIGABYTE, now - 1);
+    let housekeeping = goblins_core::housekeeping::Housekeeping::new(
+        fixture.store.clone(),
+        &state,
+        fixture.application.projects.clone(),
+        fixture.application.tasks.clone(),
+        2 * GIGABYTE,
+    )
+    .reading_free_space_with(a_disk_with(&state, 1));
+
+    housekeeping.tick(now).await.unwrap();
+    for _ in 0..400 {
+        if housekeeping_state(&state) == "idle" {
+            break;
+        }
+        housekeeping.tick(now).await.unwrap();
+    }
+
+    assert_eq!(housekeeping_state(&state), "idle");
+    assert_eq!(
+        logged(&state, "removed"),
+        [
+            "agents/codex/0.9",
+            "speech-tmp/first",
+            "speech-tmp/second",
+            "speech-tmp/third"
+        ]
+    );
+    let (_, after) = fixture.call("GET", "/v2/storage", None).await;
+    assert_eq!(after["regenerable_bytes"], 0, "{after}");
+    assert_eq!(
+        fs::read_to_string(installing.join("partial")).unwrap(),
+        "installing"
+    );
+    assert_eq!(
+        fs::read_to_string(state.join(PROTECTED[0]).join("draft.txt")).unwrap(),
+        "unsaved\n"
+    );
+    assert!(state.join(PROTECTED[1]).exists());
+    housekeeping.tick(now + 1).await.unwrap();
+    assert_eq!(housekeeping_state(&state), "idle");
 }
 
 fn next_due_ms(state: &std::path::Path) -> i64 {

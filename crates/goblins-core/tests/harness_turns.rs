@@ -1012,7 +1012,7 @@ async fn send_next_chosen_while_a_turn_runs_is_no_leave_to_resume_after_it_is_ca
     chats.tick().await.unwrap();
     assert_eq!(
         queued(&chats).await[0].blocked_reason.as_deref(),
-        Some("Waiting for the current invocation to finish.")
+        Some("Waiting for the goblin to finish its current turn.")
     );
 
     chats
@@ -1406,14 +1406,6 @@ async fn a_chat_saved_with_caller_mounts_or_no_sandbox_opens_sandboxed_without_t
 
 #[tokio::test]
 async fn plan_standard_and_full_map_to_the_three_modes() {
-    let root = tempfile::tempdir().unwrap();
-    let (sessions, chats) = services(root.path()).await;
-    let project = root.path().join("project");
-    fs::create_dir(&project).unwrap();
-    chats
-        .grant_full_access("chat-full", &project)
-        .await
-        .unwrap();
     for (id, sandbox, mode, contained) in [
         ("chat-unsaid", json!({}), "project_write", true),
         (
@@ -1435,6 +1427,13 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
             false,
         ),
     ] {
+        let root = tempfile::tempdir().unwrap();
+        let (sessions, chats) = services(root.path()).await;
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        if !contained {
+            chats.grant_full_access(id, &project).await.unwrap();
+        }
         let request: ChatCreateRequest = serde_json::from_value(json!({"id": id, "kind": "codex",
             "executable": executables().0, "cwd": project, "options": {"sandbox": sandbox}}))
         .unwrap();
