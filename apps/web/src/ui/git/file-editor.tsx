@@ -25,7 +25,7 @@ export function FileEditor({ path, content, isBusy, failure, onSave, onCancel }:
         spellCheck={false}
         autoFocus
         onChange={(event) => setDraft(event.target.value)}
-        className="w-full resize-y rounded-control bg-sunk p-3 font-mono text-xs leading-relaxed whitespace-pre text-text"
+        className="w-full resize-y rounded-control bg-sunk p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-text"
       />
       {failure && <StateLine kind="error" text={failure} />}
       <CardFoot>

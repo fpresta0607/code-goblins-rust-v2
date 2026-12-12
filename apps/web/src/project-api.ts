@@ -35,7 +35,7 @@ export type HistoryCommit = z.infer<typeof historyCommitSchema>;
 export type History = z.infer<typeof historySchema>;
 export type CommitDiff = z.infer<typeof commitDiffSchema>;
 
-const noteSchema = z.object({ id, path: z.string().min(1), line: z.number().int().positive(), text: z.string().min(1), head: commitHash.nullable(), created_at_ms: timestamp });
+const noteSchema = z.object({ id, path: z.string().min(1), line: z.number().int().positive(), end_line: z.number().int().positive().optional(), text: z.string().min(1), head: commitHash.nullable(), created_at_ms: timestamp });
 const permissionsSchema = z.object({ can_edit_files: z.boolean() });
 export type Permissions = z.infer<typeof permissionsSchema>;
 
@@ -46,7 +46,7 @@ export type CommitInput = { operation_id: string; branch: string; message: strin
 export type ShipInput = { operation_id: string; gate_id: string; title: string };
 export type MergeInput = { operation_id: string; ship_operation_id: string; gate_id: string; expected_head: string };
 export type SaveInput = { operation_id: string; path: string; expected_sha256: string; content: string };
-export type NoteInput = { operation_id: string; path: string; line: number; head: string | null; text: string };
+export type NoteInput = { operation_id: string; path: string; line: number; end_line?: number; head: string | null; text: string };
 
 function checked<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value: unknown): Output {
   const result = schema.safeParse(value);
@@ -98,6 +98,8 @@ export function createProjectClient(token: string) {
     merge: async (projectId: string, input: MergeInput) => (await write(z.object({ merge: mergeRecordSchema }), `${project(projectId)}/merge`, { ...input, auto: false, ready: true })).merge,
     history: (projectId: string, signal?: AbortSignal) => read(historySchema, `${project(projectId)}/history`, signal),
     commitDiff: (projectId: string, commitId: string, signal?: AbortSignal) => read(commitDiffSchema, `${project(projectId)}/history/${segment(commitId)}`, signal),
+    commitFile: async (projectId: string, commitId: string, path: string, signal: AbortSignal) =>
+      (await read(z.object({ content: z.string() }), `${project(projectId)}/history/${segment(commitId)}/file?path=${segment(path)}`, signal)).content,
     permissions: (projectId: string, signal?: AbortSignal) => read(permissionsSchema, `${project(projectId)}/permissions`, signal),
     saveFile: async (projectId: string, input: SaveInput) => (await write(z.object({ file: fileContentSchema }), `${project(projectId)}/file`, input)).file,
     notes: async (projectId: string, signal?: AbortSignal) => (await read(z.object({ notes: z.array(noteSchema) }), `${project(projectId)}/notes`, signal)).notes,
