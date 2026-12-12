@@ -33,7 +33,7 @@ export function ConnectionsTile({ tileId, connectorId }: { tileId: string; conne
       data-feature="connections"
       lead={<Icon name="plug" />}
       name="Connections"
-      action={!isImporting && <TextButton disabled={!projects.length || !data.value || !!data.error} onClick={() => setImporting(true)}>Import</TextButton>}
+      action={!isPhone && !isImporting && <TextButton disabled={!projects.length || !data.value || !!data.error} onClick={() => setImporting(true)}>Import</TextButton>}
     >
       {isImporting && !isPhone ? (
         <ConnectorImport

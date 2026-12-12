@@ -160,3 +160,93 @@ fn only_fixed_credential_free_https_streamable_remotes_are_reviewed() {
         assert!(review(&changed).is_none(), "{key}");
     }
 }
+
+#[test]
+fn registry_references_belong_to_the_package_and_registry() {
+    let reference = |registry, identifier| {
+        let mut entry = package(registry, identifier);
+        entry["packages"][0]["environmentVariables"] = json!([{"name":"WEATHER_KEY"}]);
+        let imported = review(&entry).unwrap();
+        imported["environment"]["set"]["WEATHER_KEY"]["reference"]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let original = reference("npm", "weather");
+    assert_ne!(original, reference("npm", "other"));
+    assert_ne!(original, reference("pypi", "weather"));
+    assert_eq!(original, reference("npm", "weather"));
+}
+
+#[test]
+fn registry_rejects_launcher_configuration_even_as_secret_references() {
+    for name in [
+        "UV_INDEX",
+        "uV_CACHE_DIR",
+        "docker_HOST",
+        "DOCKER_CONFIG",
+        "npm_config_registry",
+        "NPM_CONFIG_CACHE",
+        "ComSpec",
+        "path",
+        "Node_Options",
+        "PYTHONPATH",
+        "ld_preload",
+    ] {
+        let mut entry = package("npm", "weather");
+        entry["packages"][0]["environmentVariables"] = json!([{"name":name,"isSecret":true}]);
+        assert!(review(&entry).is_none(), "{name}");
+    }
+}
+
+#[test]
+fn registry_images_require_a_dotted_host_or_an_explicit_port() {
+    for image in [
+        "foo-bar/img",
+        "foo/img:2.3.4",
+        "foo:0/img",
+        "foo:65536/img",
+        "foo:bad/img",
+    ] {
+        assert!(review(&package("oci", image)).is_none(), "{image}");
+    }
+    for image in [
+        "foo-bar.example/img",
+        "foo-bar:5000/img",
+        "foo:5000/img:2.3.4",
+    ] {
+        let imported = review(&package("oci", image)).unwrap();
+        let args = imported["server"]["transport"]["arguments"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            args.last().unwrap()["value"],
+            format!("{}:2.3.4", image.trim_end_matches(":2.3.4"))
+        );
+    }
+}
+
+#[test]
+fn registry_rejects_local_addresses_before_any_lookup() {
+    for host in [
+        "localhost",
+        "LOCALHOST.",
+        "foo.localhost",
+        "127.1",
+        "2130706433",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.1.1",
+        "[::1]",
+        "[fd00::1]",
+        "[fe80::1]",
+        "[::ffff:127.0.0.1]",
+    ] {
+        let entry = json!({
+            "$schema":SCHEMA,"name":"io.example/weather","version":"1.0.0","description":"Forecast",
+            "remotes":[{"type":"streamable-http","url":format!("https://{host}:8443/mcp")}]
+        });
+        assert!(review(&entry).is_none(), "{host}");
+    }
+}

@@ -8,6 +8,7 @@ use crate::{
         McpServerDefinition, McpTransport, SecretReference,
     },
     projects::{ProjectService, bounded_text, validate_id},
+    public_network::{PublicResolver, public_host},
     state::{Schema, StateError, StateStore, now_ms},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -45,6 +46,7 @@ type Peer = RunningService<RoleClient, ()>;
 struct Connection {
     peer: Peer,
     secrets: Vec<String>,
+    _launch_dir: Option<tempfile::TempDir>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -504,14 +506,25 @@ impl McpService {
             .environment_id
             .as_ref()
             .and_then(|id| document.environments.iter().find(|e| e.id == *id));
+        let mut launch_dir = None;
         let peer = match &server.transport {
             McpTransport::Stdio {
                 executable,
                 arguments,
             } => {
                 let program = crate::controller::executable_path(executable, cwd)?;
+                if is_package_launcher(executable) || is_package_launcher(&program) {
+                    let directory = tempfile::Builder::new()
+                        .prefix("mcp-")
+                        .tempdir_in(self.projects.state_dir())?;
+                    ensure!(
+                        !directory.path().starts_with(cwd),
+                        "MCP launcher directory cannot be in the project"
+                    );
+                    launch_dir = Some(directory);
+                }
                 let mut command = Command::new(program);
-                command.current_dir(cwd);
+                command.current_dir(launch_dir.as_ref().map_or(cwd, |dir| dir.path()));
                 for (name, _) in std::env::vars_os() {
                     let key = name.to_string_lossy();
                     if key.starts_with("GOBLINS_")
@@ -593,6 +606,10 @@ impl McpService {
                     environment.is_none(),
                     "HTTP MCP does not apply process environment profiles"
                 );
+                ensure!(
+                    public_host(&url::Url::parse(url)?),
+                    "MCP requires a public endpoint"
+                );
                 let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone())
                     .max_concurrent_requests(1);
                 config.reinit_on_expired_session = false;
@@ -613,12 +630,7 @@ impl McpService {
                     config = config.auth_header(&token);
                     secrets.push(token);
                 }
-                let client = reqwest_mcp::Client::builder()
-                    .redirect(reqwest_mcp::redirect::Policy::none())
-                    .connect_timeout(Duration::from_secs(10))
-                    .timeout(Duration::from_secs(130))
-                    .build()?;
-                let transport = StreamableHttpClientTransport::with_client(client, config);
+                let transport = StreamableHttpClientTransport::with_client(http_client()?, config);
                 tokio::time::timeout(Duration::from_secs(15), ().serve(transport))
                     .await
                     .context("MCP handshake timed out")?
@@ -629,7 +641,11 @@ impl McpService {
                     })?
             }
         };
-        let connection = Arc::new(Connection { peer, secrets });
+        let connection = Arc::new(Connection {
+            peer,
+            secrets,
+            _launch_dir: launch_dir,
+        });
         connections.insert(key, connection.clone());
         Ok(connection)
     }
@@ -670,6 +686,26 @@ impl McpService {
             .await?;
         Ok(())
     }
+}
+
+fn is_package_launcher(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "npx" | "npx-cli.js" | "npx.cmd" | "npx.exe" | "uvx" | "uvx.exe" | "docker" | "docker.exe"
+    )
+}
+
+fn http_client() -> Result<reqwest_mcp::Client> {
+    Ok(reqwest_mcp::Client::builder()
+        .redirect(reqwest_mcp::redirect::Policy::none())
+        .no_proxy()
+        .dns_resolver(Arc::new(PublicResolver))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(130))
+        .build()?)
 }
 
 fn configuration_digest(
@@ -772,4 +808,55 @@ fn redact_argument_names(mut arguments: Map<String, Value>) -> Map<String, Value
         }
     }
     arguments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::http_client;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn mcp_dns_rejects_a_hostname_resolving_to_loopback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = http_client().unwrap();
+        let url = format!(
+            "http://localhost:{}/mcp",
+            listener.local_addr().unwrap().port()
+        );
+        tokio::select! {
+            result = client.get(url).send() => assert!(result.unwrap_err().is_connect()),
+            _ = listener.accept() => panic!("MCP connected to a private DNS result"),
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_does_not_follow_a_redirect_to_another_host() {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", origin.local_addr().unwrap());
+        let port = target.local_addr().unwrap().port();
+        let redirect = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut socket).lines();
+            assert!(
+                lines
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .starts_with("POST /mcp")
+            );
+            while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+            socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost:{port}/mcp\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        });
+        let client = http_client().unwrap();
+        tokio::select! {
+            result = client.post(url).send() => assert_eq!(result.unwrap().status(), 307),
+            _ = target.accept() => panic!("MCP followed a redirect"),
+        }
+        redirect.await.unwrap();
+    }
 }

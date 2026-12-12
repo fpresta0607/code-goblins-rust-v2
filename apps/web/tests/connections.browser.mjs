@@ -82,6 +82,7 @@ const review = async (name) => {
       await page.setViewportSize(viewport);
       await expect(crew).toHaveCount(label === "phone" ? 0 : 1);
       await connectors.waitFor();
+      await expect(page.getByRole("button", { name: "Import", exact: true })).toHaveCount(label === "phone" ? 0 : 1);
       await page.mouse.move(0, 0);
       await settle();
       const found = await page.evaluate(inspectUi);
@@ -236,6 +237,14 @@ try {
   await page.setViewportSize(PHONE);
   await expect(crew).toHaveCount(0);
   await expect(importButton).toHaveCount(0);
+  await page.goto(`${origin}/#legacy`);
+  await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
+  await page.getByRole("button", { name: "Toggle project navigation", exact: true }).click();
+  await page.getByRole("complementary", { name: "Project navigation" }).getByRole("button", { name: "Connections", exact: true }).click();
+  const classic = page.getByRole("region", { name: "Connections", exact: true });
+  await classic.getByRole("button", { name: "MCP", exact: true }).click();
+  await expect(classic.getByRole("button", { name: /Browser tools/ })).toBeVisible();
+  await expect(classic.getByRole("button", { name: "Import", exact: true })).toHaveCount(0);
   assert.deepEqual(errors, []);
   console.log("Connections passed in both themes with calls, approvals, offline state and reviewed desktop import.");
 } catch (error) {

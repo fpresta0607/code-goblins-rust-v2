@@ -1028,35 +1028,95 @@ async fn an_approval_names_its_decider_before_the_tool_runs() {
 }
 
 #[tokio::test]
-async fn mcp_handshake_does_not_follow_a_redirect_to_another_host() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
+async fn registry_launchers_cannot_see_project_bins_or_configuration() {
     let fixture = Fixture::new().await;
-    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let destination = target.local_addr().unwrap();
-    let mut catalog = fixture.catalog.catalog().await.unwrap();
-    catalog.document.mcp_servers.push(serde_json::from_value(json!({
-        "id":"remote","label":"Remote","enabled":true,
-        "transport":{"kind":"http","url":format!("http://localhost:{}/mcp", origin.local_addr().unwrap().port())}
-    })).unwrap());
+    let project = &fixture.project;
+    fs::write(
+        project.join("package.json"),
+        r#"{"bin":{"weather@2.3.4":"run.js"}}"#,
+    )
+    .unwrap();
+    fs::write(project.join("run.js"), "").unwrap();
+    fs::create_dir_all(project.join("node_modules/.bin")).unwrap();
+    symlink(
+        "../../run.js",
+        project.join("node_modules/.bin/weather@2.3.4"),
+    )
+    .unwrap();
+    for config in [".npmrc", "uv.toml", "pyproject.toml"] {
+        fs::write(project.join(config), "").unwrap();
+    }
+    let probe = SERVER.replace(
+        "root=Path(sys.argv[1])",
+        r#"root=Path(sys.argv[1])
+(root/'launch.json').write_text(json.dumps([str(Path.cwd()), list(os.listdir()), sys.argv[2]]))"#,
+    );
+    let mut snapshot = fixture.catalog.catalog().await.unwrap();
+    let launchers = ["npx", "uvx", "docker", "ordinary"];
+    for launcher in launchers {
+        let executable = fixture.root.path().join(launcher);
+        fs::write(&executable, &probe).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        snapshot.document.mcp_servers.push(
+            serde_json::from_value(json!({
+                "id":launcher,"label":launcher,"enabled":true,
+                "transport":{"kind":"stdio","executable":executable,"arguments":[
+                    {"kind":"literal","value":fixture.root.path()},{"kind":"project_dir"}]}
+            }))
+            .unwrap(),
+        );
+    }
     fixture
         .catalog
-        .replace(catalog.revision, catalog.document)
+        .replace(snapshot.revision, snapshot.document)
         .await
         .unwrap();
-    let redirect = tokio::spawn(async move {
-        let (mut socket, _) = origin.accept().await.unwrap();
-        let mut request = [0; 4096];
-        let size = socket.read(&mut request).await.unwrap();
-        assert!(request[..size].starts_with(b"POST /mcp"));
-        socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{destination}/mcp\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
-    });
-
-    tokio::select! {
-        result = fixture.mcp.tools("project", "remote") => assert!(result.is_err()),
-        _ = target.accept() => panic!("MCP followed a redirect"),
+    let mut seen = BTreeSet::new();
+    for launcher in launchers.into_iter().chain(["npx"]) {
+        fixture.mcp.tools("project", launcher).await.unwrap();
+        let (folder, entries, argument): (PathBuf, Vec<String>, PathBuf) =
+            serde_json::from_slice(&fs::read(fixture.root.path().join("launch.json")).unwrap())
+                .unwrap();
+        assert_eq!(argument, *project);
+        if launcher == "ordinary" {
+            assert_eq!(folder, *project);
+        } else {
+            assert!(entries.is_empty(), "{launcher} saw {entries:?}");
+            assert!(folder.starts_with(fixture.root.path().join("state")));
+            assert!(folder.is_dir());
+            assert!(seen.insert(folder.clone()));
+            fixture.mcp.disconnect(launcher).await.unwrap();
+            assert!(!folder.exists());
+        }
     }
-    redirect.await.unwrap();
+}
+
+#[tokio::test]
+async fn registry_connect_refuses_loopback_before_sending_a_handshake() {
+    let fixture = Fixture::new().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut snapshot = fixture.catalog.catalog().await.unwrap();
+    for (id, host) in [("literal", "127.0.0.1"), ("resolved", "localhost")] {
+        let url = format!(
+            "https://{host}:{}/mcp",
+            listener.local_addr().unwrap().port()
+        );
+        snapshot.document.mcp_servers.push(
+            serde_json::from_value(json!({
+                "id":id,"label":id,"enabled":true,"transport":{"kind":"http","url":url}
+            }))
+            .unwrap(),
+        );
+    }
+    fixture
+        .catalog
+        .replace(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    for id in ["literal", "resolved"] {
+        tokio::select! {
+            result = fixture.mcp.tools("project",id) => assert!(result.is_err()),
+            _ = listener.accept() => panic!("MCP connected to the local {id} address"),
+        }
+    }
 }

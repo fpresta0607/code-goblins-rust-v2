@@ -3,6 +3,7 @@ import { createConnectionsClient } from "../connections-api";
 import { Icon } from "../Icon";
 import { ownerToken } from "../owner-session";
 import { ConnectorImport } from "../ui/connections/connector-import";
+import { usePhone } from "../use-phone";
 import { ProviderMark } from "../design-system/provider-mark";
 import type {
   AcpDoctorReport,
@@ -228,6 +229,7 @@ function AcpDirectory({ onSelect }: { onSelect: (agent: AcpListing) => void }) {
 
 export function ConnectionsPane({ view, project }: PaneProps) {
   const { api, catalog, connected, refresh, notify, openProject } = useWorkspace();
+  const isPhone = usePhone();
   const [isImporting, setImporting] = useState(false);
   const [state, patch] = useViewState(view.view_id, {
     category: "harnesses" as Category,
@@ -387,7 +389,7 @@ export function ConnectionsPane({ view, project }: PaneProps) {
       />
     </div>
   );
-  if (isImporting) {
+  if (isImporting && !isPhone) {
     return (
       <section className="pane connections-pane" aria-label="Connections">
         <div className="ui scroll-pane">
@@ -429,7 +431,7 @@ export function ConnectionsPane({ view, project }: PaneProps) {
           ))}
         </div>
         <span className="toolbar-spacer" />
-        {state.category === "mcp_servers" && (
+        {!isPhone && state.category === "mcp_servers" && (
           <button type="button" disabled={busy || !connected || !!item} onClick={() => setImporting(true)}>
             Import
           </button>

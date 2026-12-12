@@ -1,4 +1,5 @@
 use super::{types::*, validate};
+use crate::public_network::public_host;
 use regex::Regex;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
@@ -97,7 +98,8 @@ impl Package {
         static PYPI: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$").unwrap());
         static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^[a-z0-9]+([.-][a-z0-9]+)+(/[a-z0-9]+([._-][a-z0-9]+)*)+$").unwrap()
+            Regex::new(r"^[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+$")
+                .unwrap()
         });
         let name = &self.identifier;
         if self.transport.kind != "stdio"
@@ -144,8 +146,19 @@ impl Package {
                 ],
             ),
             "oci" => {
-                let (image, tag) = name.rsplit_once(':').unwrap_or((name, version));
-                if !IMAGE.is_match(image) || !exact(tag) || self.version.is_some() && tag != version
+                let (image, tag) = name
+                    .rsplit_once(':')
+                    .filter(|(_, tag)| !tag.contains('/'))
+                    .unwrap_or((name, version));
+                let host = image.split('/').next().unwrap_or_default();
+                let is_qualified = match host.split_once(':') {
+                    Some((_, port)) => port.parse::<u16>().is_ok_and(|port| port != 0),
+                    None => host.contains('.'),
+                };
+                if !is_qualified
+                    || !IMAGE.is_match(image)
+                    || !exact(tag)
+                    || self.version.is_some() && tag != version
                 {
                     return Err(invalid(
                         "Use a fully qualified image with an exact version tag",
@@ -220,11 +233,18 @@ pub fn parse(
         ([package], []) => {
             let (launcher, args) = package.command()?;
             let mut set = BTreeMap::new();
-            let prefix = hex::encode(&Sha256::digest(entry.name.as_bytes())[..8]);
+            let identity =
+                serde_json::to_vec(&(&entry.name, &package.registry_type, &package.identifier))?;
+            let prefix = hex::encode(&Sha256::digest(identity)[..8]);
             for variable in &package.environment_variables {
                 let name = &variable.name;
                 validate::variable(name)?;
+                let upper = name.to_ascii_uppercase();
                 if validate::loads_code(name)
+                    || upper == "COMSPEC"
+                    || ["UV_", "DOCKER_", "NPM_CONFIG_"]
+                        .iter()
+                        .any(|prefix| upper.starts_with(prefix))
                     || validate::looks_like_credential(name)
                     || set.contains_key(name)
                 {
@@ -261,12 +281,13 @@ pub fn parse(
             if remote.kind != "streamable-http"
                 || !remote.headers.is_empty()
                 || !remote.url.starts_with("https://")
+                || !url::Url::parse(&remote.url).is_ok_and(|url| public_host(&url))
                 || remote.url.contains(['{', '}', '@'])
                 || remote.url.chars().any(char::is_whitespace)
                 || validate::looks_like_credential(&remote.url)
             {
                 return Err(invalid(
-                    "Use a fixed HTTPS streamable endpoint without headers",
+                    "Use a fixed public HTTPS streamable endpoint without headers",
                 ));
             }
             (
