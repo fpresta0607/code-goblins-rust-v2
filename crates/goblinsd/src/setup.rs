@@ -5,7 +5,7 @@
 
 use anyhow::{Result, bail};
 use goblins_core::{
-    browser::CHROMIUM_VARIABLE,
+    browser::{Chromium, InstallStatus},
     controller::executable_path,
     herdr::{HerdrError, PINNED_VERSION},
     secrets::Host,
@@ -139,19 +139,24 @@ pub async fn keyring(host: Host) -> Dependency {
     found
 }
 
-pub async fn browser(executable: Option<&Path>) -> Dependency {
-    match executable {
-        Some(path) => program("browser", "Browser", path).await,
-        None => Dependency {
-            id: "browser",
-            name: "Browser",
-            found: false,
-            version: None,
-            detail: Some(format!("{CHROMIUM_VARIABLE} is not set")),
-            is_current: None,
-            installed: None,
-        },
+pub fn browser(chromium: &Chromium, status: &InstallStatus) -> Dependency {
+    let is_ready = *status == InstallStatus::Ready;
+    Dependency {
+        id: "browser",
+        name: "Browser",
+        found: is_ready,
+        version: is_ready.then(|| chromium.version().to_owned()),
+        detail: Some(status.detail().to_owned()),
+        is_current: is_ready.then_some(true),
+        installed: is_ready.then(|| chromium.version().to_owned()),
     }
+}
+
+pub fn should_offer_browser_install(status: &InstallStatus) -> bool {
+    matches!(
+        status,
+        InstallStatus::Missing | InstallStatus::DigestMismatch | InstallStatus::Failed(_)
+    )
 }
 
 pub fn herdr_core(answer: std::result::Result<String, HerdrError>) -> Dependency {
@@ -414,20 +419,21 @@ impl Machine {
                 by_hand: Some(how),
             });
         }
-        steps.extend(self.parts.plan(found));
         steps
     }
 
     pub async fn report(
         &self,
         herdr: std::result::Result<String, HerdrError>,
-        browser_executable: Option<&Path>,
+        chromium: &Chromium,
     ) -> (Vec<Dependency>, Vec<Step>) {
         let mut found = self.programs().await;
-        found.push(herdr_core(herdr));
-        found.push(browser(browser_executable).await);
-        self.parts.look(&mut found, browser_executable).await;
-        let plan = self.plan(&found);
+        let mut plan = self.plan(&found);
+        let core = self.parts.inspect(herdr_core(herdr)).await;
+        let status = chromium.status().await;
+        plan.extend(self.parts.plan(&core, &status));
+        found.push(core);
+        found.push(browser(chromium, &status));
         (found, plan)
     }
 
@@ -435,13 +441,10 @@ impl Machine {
         &self,
         operation_id: &str,
         herdr: std::result::Result<String, HerdrError>,
-        browser_executable: Option<&Path>,
+        chromium: &Chromium,
     ) -> Result<Prepared> {
-        let mut found = self.programs().await;
-        found.push(herdr_core(herdr));
-        found.push(browser(browser_executable).await);
         self.parts
-            .press(operation_id, found, browser_executable)
+            .press(operation_id, herdr_core(herdr), chromium)
             .await
     }
 
@@ -608,23 +611,37 @@ mod tests {
         assert_eq!(store.detail.as_deref(), Some(KEYS_IN_THE_ENGINES_FILE));
     }
 
-    #[tokio::test]
-    async fn a_browser_is_found_where_its_variable_points_and_named_missing_without_it() {
+    #[test]
+    fn setup_reports_each_browser_state_and_only_offers_actionable_installs() {
         let directory = tempfile::tempdir().unwrap();
-        let chromium = directory.path().join("chrome-headless-shell");
-        script(&chromium, "echo Chromium 131.0.6778.85").await;
-
-        let found = browser(Some(&chromium)).await;
-        let unset = browser(None).await;
-
-        assert_eq!((found.id, found.found), ("browser", true));
-        assert_eq!(found.version.as_deref(), Some("131.0.6778.85"));
-        assert_eq!(
-            found.is_current, None,
-            "nothing pins the browser's version yet"
-        );
-        assert!(!unset.found);
-        assert_eq!(unset.detail.as_deref(), Some("GOBLINS_CHROMIUM is not set"));
+        let chromium = Chromium::new(directory.path());
+        for (status, is_ready, may_install) in [
+            (InstallStatus::Missing, false, true),
+            (InstallStatus::Installing, false, false),
+            (InstallStatus::Ready, true, false),
+            (InstallStatus::DigestMismatch, false, true),
+            (InstallStatus::SandboxUnavailable, false, false),
+            (
+                InstallStatus::Failed("The browser download failed".into()),
+                false,
+                true,
+            ),
+        ] {
+            let dependency = browser(&chromium, &status);
+            assert_eq!(dependency.id, "browser");
+            assert_eq!(dependency.found, is_ready);
+            assert_eq!(
+                dependency.version.as_deref(),
+                is_ready.then(|| chromium.version())
+            );
+            assert_eq!(dependency.detail.as_deref(), Some(status.detail()));
+            let core = herdr_core(Ok(PINNED_VERSION.to_owned()));
+            let plan = parts_with(None).plan(&core, &status);
+            assert_eq!(!plan.is_empty(), may_install);
+            if status == InstallStatus::SandboxUnavailable {
+                assert!(status.detail().contains("previews are unavailable"));
+            }
+        }
     }
 
     fn refused_at(version: &str, reason: &str) -> HerdrError {
@@ -661,49 +678,43 @@ mod tests {
         assert!(silent.detail.unwrap().starts_with("did not answer"));
     }
 
-    fn machine_with(herdr: Option<Pinned>) -> Machine {
-        Machine {
-            platform: Platform::Linux,
-            search_path: OsString::new(),
-            installer: None,
-            parts: Parts::new(
-                PathBuf::from("/nonexistent-goblins-parts"),
-                herdr,
-                None,
-                std::sync::Arc::new(goblins_core::agents::HttpsFetch),
-            ),
-        }
+    fn parts_with(herdr: Option<Pinned>) -> Parts {
+        Parts::new(
+            PathBuf::from("/nonexistent-goblins-parts"),
+            herdr,
+            std::sync::Arc::new(goblins_core::agents::HttpsFetch),
+        )
     }
 
     #[test]
     fn an_out_of_date_herdr_core_is_one_press_where_a_pinned_download_exists_and_a_step_by_hand_where_none_does()
      {
-        let unpinned = machine_with(None);
-        let pinned = machine_with(Pinned::herdr_core().or(Some(Pinned {
+        let unpinned = parts_with(None);
+        let pinned = parts_with(Pinned::herdr_core().or(Some(Pinned {
             version: PINNED_VERSION.into(),
             url: "https://example.invalid/herdr.tar.gz".into(),
             sha256: "0".repeat(64),
             program: PathBuf::from("herdr-core"),
         })));
-        let current = [herdr_core(Ok(PINNED_VERSION.to_owned()))];
-        let older = [herdr_core(Err(refused_at("0.1.20", "version 0.1.20")))];
-        let lacking = [herdr_core(Err(refused_at(
+        let current = herdr_core(Ok(PINNED_VERSION.to_owned()));
+        let older = herdr_core(Err(refused_at("0.1.20", "version 0.1.20")));
+        let lacking = herdr_core(Err(refused_at(
             PINNED_VERSION,
             "missing method terminal.kill",
-        )))];
+        )));
         let mut waiting = older.clone();
-        waiting[0].installed = Some(PINNED_VERSION.to_owned());
+        waiting.installed = Some(PINNED_VERSION.to_owned());
 
         for machine in [&unpinned, &pinned] {
-            assert_eq!(machine.plan(&current), []);
+            assert_eq!(machine.plan(&current, &InstallStatus::Ready), []);
             assert_eq!(
-                machine.plan(&lacking),
+                machine.plan(&lacking, &InstallStatus::Ready),
                 [],
                 "no update fixes a core that answers at the pinned version"
             );
         }
         assert_eq!(
-            unpinned.plan(&older),
+            unpinned.plan(&older, &InstallStatus::Ready),
             [Step {
                 id: UPDATE_HERDR_CORE,
                 title: "Update Herdr Core".into(),
@@ -713,7 +724,7 @@ mod tests {
             }]
         );
         assert_eq!(
-            pinned.plan(&older),
+            pinned.plan(&older, &InstallStatus::Ready),
             [Step {
                 id: PARTS,
                 title: "Update Herdr Core".into(),
@@ -722,7 +733,7 @@ mod tests {
                 by_hand: None,
             }]
         );
-        let open_again = pinned.plan(&waiting);
+        let open_again = pinned.plan(&waiting, &InstallStatus::Ready);
         assert_eq!(open_again.len(), 1);
         assert_eq!(open_again[0].id, OPEN_AGAIN);
         assert_eq!(

@@ -34,18 +34,19 @@ pub struct Cdp {
     waiting: Arc<Waiting>,
     events: broadcast::Sender<Event>,
     outgoing: tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
-    closed: watch::Receiver<bool>,
+    closed: watch::Receiver<()>,
 }
 
 impl Cdp {
-    pub fn new(
+    pub(super) fn new(
         reader: impl AsyncRead + Send + Unpin + 'static,
         writer: impl AsyncWrite + Send + Unpin + 'static,
+        tasks: &tokio_util::task::TaskTracker,
     ) -> Arc<Self> {
         let waiting: Arc<Waiting> = Arc::default();
         let (events, _) = broadcast::channel(HEARD_EVENTS);
-        let (close, closed) = watch::channel(false);
-        tokio::spawn(listen(reader, waiting.clone(), events.clone(), close));
+        let (close, closed) = watch::channel(());
+        tasks.spawn(listen(reader, waiting.clone(), events.clone(), close));
         Arc::new(Self {
             next: AtomicU64::new(1),
             waiting,
@@ -56,7 +57,11 @@ impl Cdp {
     }
 
     pub fn is_closed(&self) -> bool {
-        *self.closed.borrow()
+        self.closed.has_changed().is_err()
+    }
+
+    pub(crate) async fn closed(&self) {
+        let _ = self.closed.clone().changed().await;
     }
 
     pub fn events(&self) -> broadcast::Receiver<Event> {
@@ -93,12 +98,11 @@ impl Cdp {
                 .remove(&id);
             return Err(error).context("the browser stopped reading");
         }
-        let mut closed = self.closed.clone();
         let answer = tokio::time::timeout(CALL_LIMIT, async {
             tokio::select! {
                 biased;
                 answer = answered => answer.map_err(|_| anyhow!("the browser closed its connection"))?,
-                _ = closed.wait_for(|closed| *closed) => bail!("the browser closed its connection"),
+                _ = self.closed() => bail!("the browser closed its connection"),
             }
         })
         .await;
@@ -119,7 +123,7 @@ async fn listen(
     reader: impl AsyncRead + Send + Unpin,
     waiting: Arc<Waiting>,
     events: broadcast::Sender<Event>,
-    close: watch::Sender<bool>,
+    close: watch::Sender<()>,
 ) {
     let mut reader = BufReader::new(reader);
     let mut buffer = Vec::new();
@@ -177,7 +181,7 @@ async fn listen(
             });
         }
     }
-    let _ = close.send(true);
+    drop(close);
     waiting
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -207,7 +211,7 @@ mod tests {
     async fn a_call_gets_its_own_answer_and_events_are_heard() {
         let (engine, browser) = tokio::io::duplex(1 << 16);
         let (engine_read, engine_write) = tokio::io::split(engine);
-        let cdp = Cdp::new(engine_read, engine_write);
+        let cdp = Cdp::new(engine_read, engine_write, &Default::default());
         let mut heard = cdp.events();
         let (mut browser_read, mut browser_write) = tokio::io::split(browser);
         tokio::spawn(async move {
@@ -245,7 +249,7 @@ mod tests {
     async fn an_oversize_message_is_dropped_and_the_pipe_stays_open() {
         let (engine, browser) = tokio::io::duplex(1 << 16);
         let (engine_read, engine_write) = tokio::io::split(engine);
-        let cdp = Cdp::new(engine_read, engine_write);
+        let cdp = Cdp::new(engine_read, engine_write, &Default::default());
         let (mut browser_read, mut browser_write) = tokio::io::split(browser);
         tokio::spawn(async move {
             let mut asked = Vec::new();
@@ -285,7 +289,7 @@ mod tests {
     async fn a_closed_browser_fails_waiting_calls() {
         let (engine, browser) = tokio::io::duplex(1 << 16);
         let (engine_read, engine_write) = tokio::io::split(engine);
-        let cdp = Cdp::new(engine_read, engine_write);
+        let cdp = Cdp::new(engine_read, engine_write, &Default::default());
         drop(browser);
 
         let failed = cdp.call("Browser.getVersion", json!({}), None).await;

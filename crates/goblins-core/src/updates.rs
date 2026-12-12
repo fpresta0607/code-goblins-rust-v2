@@ -4,7 +4,7 @@ use crate::{
         ProgramReading, UpdateOutcome, program_finding,
     },
     auto_update::{Activity, Pending, UpdateOf, UpdatePreference, may_apply_now},
-    browser::CHROMIUM_VARIABLE,
+    browser::PINNED_CHROMIUM,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -264,7 +264,8 @@ pub fn check(sources: Sources<'_>) -> UpdatesReport {
         Part::Program,
         None,
         &format!(
-            "Goblins installs no browser, and the one {CHROMIUM_VARIABLE} names is not checked"
+            "Goblins pins Chromium {} and changes it with engine releases",
+            PINNED_CHROMIUM.version
         ),
     ));
     UpdatesReport {

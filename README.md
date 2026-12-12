@@ -182,7 +182,7 @@ These are on the integration branch and not in 2.0.0-2.
 - A first run that offers Claude Code, Codex and Pi first, finds your projects folder, and shows what the computer lacks with one press to install it on Linux and macOS.
 - Cards that finish or renew an agent's sign-in, pass on what an agent asks you for, and ask for a provider key or a project secret.
 - Standard AG-UI events from the engine, read in the app through the official AG-UI client, with a reconnect that resumes after the last event it saw.
-- The Browser tile previewing a project's running local sites, with a picture of each and a reload when a goblin changes the site, through a Chromium you name in `GOBLINS_CHROMIUM`.
+- The Browser tile previewing a project's running local sites, with a picture of each and a reload when a goblin changes the site, through the pinned Chromium that Setup verifies and installs on Linux x86-64 and WSL2.
 - One Git tile with sections for pull requests, the merge train, issues and changes, read from GitHub through `gh`.
 - Models, modes and effort levels listed per agent and account, with context sizes and prices from the dated catalog where it has them, and routing that passes over a model the agent does not offer.
 - Stages that start from the verified work of the stages before them.
@@ -212,7 +212,7 @@ These are in open pull requests.
 - Moving a stalled quest to another agent, and permission requests that last across a restart.
 - A network of its own for each sandbox.
 - Watching and taking over a goblin's own screen from the app.
-- The Browser tile's own pinned Chromium, with a profile per project and site approval.
+- Site approval in the Browser tile.
 - The phone's screens for its new pairing, with notifications and private access over Tailscale.
 - The app's own updater with rollback, and a tray that keeps the app running after its last window closes.
 - The macOS sandbox, so agents run on a Mac.

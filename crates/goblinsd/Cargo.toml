@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 description = "Local Goblins daemon, HTTP API, and CLI"
 
+[features]
+test-support = ["goblins-core/test-support"]
+
 [dependencies]
 goblins-core = { path = "../goblins-core" }
 anyhow.workspace = true
@@ -29,6 +32,7 @@ qrcode = { version = "0.15", default-features = false, features = ["std", "svg"]
 agent-client-protocol = { version = "=5.6.1", features = ["process"] }
 
 [dev-dependencies]
+goblinsd = { path = ".", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 base64 = "0.22"
 libc.workspace = true

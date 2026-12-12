@@ -93,12 +93,13 @@ export function setupMachine(report: SetupReport): MachineView {
   const prepared = new Set(report.preparation.flatMap((step) => step.prepares));
   const all = report.dependencies.map((dependency) => {
     const state = machineState(dependency, prepared);
-    return { id: dependency.id, name: dependency.name, state, version: dependency.version, detail: state === "optional" ? dependency.detail : null };
+    const detail = state === "optional" || (dependency.id === "browser" && state !== "ready") ? dependency.detail : null;
+    return { id: dependency.id, name: dependency.name, state, version: dependency.version, detail };
   });
   const counted = all.filter((row) => row.state !== "optional");
   const lit = counted.map((row) => row.state === "ready");
   return {
-    rows: [...counted.filter((row) => row.state !== "ready"), ...all.filter((row) => row.state === "optional")],
+    rows: [...counted.filter((row) => row.state !== "ready" || row.id === "browser"), ...all.filter((row) => row.state === "optional")],
     lit,
     readyCount: lit.filter(Boolean).length,
     install: report.preparation.find((step) => step.id === INSTALL_STEP) ?? null,

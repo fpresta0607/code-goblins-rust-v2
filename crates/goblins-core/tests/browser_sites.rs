@@ -1,7 +1,13 @@
 #![cfg(target_os = "linux")]
 
+#[allow(dead_code)]
+#[path = "fixtures/chromium.rs"]
+mod chromium;
+
+use chromium::FixtureArchive;
 use goblins_core::{
-    browser::Chromium,
+    agents::{Fetch, FetchFuture},
+    browser::InstallStatus,
     projects::{ProjectService, RegisterProject},
     resources::{ResourcePolicy, ResourceRequest},
     session::{SessionService, SessionStartRequest},
@@ -33,87 +39,6 @@ use tempfile::TempDir;
 
 const HERDR: &str = include_str!("fixtures/fake_herdr.py");
 const START_MS: i64 = 1_800_000_000_000;
-const STAND_IN: &str = r#"#!/usr/bin/python3
-import base64, json, os, sys
-from pathlib import Path
-log = Path(__file__).with_name('calls.jsonl')
-Path(__file__).with_name('arguments.json').write_text(json.dumps(sys.argv[1:]))
-incoming = os.fdopen(3, 'rb', buffering=0)
-outgoing = os.fdopen(4, 'wb', buffering=0)
-picture = bytes([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08]) + (400).to_bytes(2, 'big') + (640).to_bytes(2, 'big') + bytes([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9])
-frame = base64.b64encode(picture).decode()
-history = {}
-fetching = set()
-paused = {}
-count = 0
-def send(message):
-    outgoing.write(json.dumps(message).encode() + b'\0')
-def event(session, method, params):
-    send({'method': method, 'params': params, 'sessionId': session})
-def arrive(session, url):
-    history.setdefault(session, []).append(url)
-    if url.endswith('/live'):
-        event(session, 'Network.webSocketCreated', {'requestId': 'w1', 'url': 'ws' + url[4:]})
-    event(session, 'Page.frameNavigated', {'frame': {'id': 'f', 'url': url}})
-    event(session, 'Page.loadEventFired', {})
-    if url.endswith('/wander'):
-        request(session, 'http://127.0.0.1:9/')
-    if url.endswith('/flood'):
-        moved = url[:-len('flood')] + 'moved'
-        history[session].append(moved)
-        event(session, 'Page.frameNavigated', {'frame': {'id': 'f', 'url': moved}})
-        for _ in range(2000):
-            event(session, 'Network.dataReceived', {})
-def request(session, url):
-    if session not in fetching:
-        arrive(session, url)
-        return
-    paused['r%d' % count] = (session, url)
-    event(session, 'Fetch.requestPaused', {'requestId': 'r%d' % count, 'request': {'url': url}, 'resourceType': 'Document', 'frameId': 'f'})
-def read():
-    data = b''
-    while True:
-        byte = incoming.read(1)
-        if not byte:
-            sys.exit(0)
-        if byte == b'\0':
-            return json.loads(data)
-        data += byte
-while True:
-    call = read()
-    method, params, session = call['method'], call.get('params', {}), call.get('sessionId')
-    with log.open('a') as calls:
-        calls.write(json.dumps({'method': method, 'params': params, 'session': session}) + '\n')
-    count += 1
-    result = {}
-    if method == 'Browser.getVersion':
-        result = {'product': 'Stand-in/1'}
-    elif method == 'Target.createBrowserContext':
-        result = {'browserContextId': 'c%d' % count}
-    elif method == 'Target.createTarget':
-        result = {'targetId': 'T%d' % count}
-    elif method == 'Target.attachToTarget':
-        result = {'sessionId': 'S' + params['targetId'][1:]}
-    elif method == 'Page.navigate':
-        request(session, params['url'])
-        result = {'frameId': 'f'}
-    elif method == 'Fetch.enable':
-        fetching.add(session)
-    elif method == 'Fetch.continueRequest':
-        arrive(*paused.pop(params['requestId']))
-    elif method == 'Fetch.failRequest':
-        paused.pop(params['requestId'])
-    elif method == 'Page.getNavigationHistory':
-        entries = history.get(session, [])
-        result = {'currentIndex': len(entries) - 1, 'entries': [{'id': i, 'url': u} for i, u in enumerate(entries)]}
-    elif method == 'Page.startScreencast' and params.get('everyNthFrame', 1) == 1:
-        event(session, 'Page.screencastFrame', {'data': frame, 'sessionId': 1, 'metadata': {}})
-    elif method == 'Page.captureScreenshot':
-        result = {'data': frame}
-    elif method == 'Runtime.evaluate':
-        result = {'result': {'type': 'string', 'value': 'Maple Lane'}}
-    send({'id': call['id'], 'result': result})
-"#;
 
 struct TestClock(AtomicI64);
 
@@ -164,7 +89,6 @@ struct Fixture {
     projects: Arc<ProjectService>,
     sites: Arc<SiteService>,
     tabs: SiteTabs,
-    stand_in: PathBuf,
 }
 
 const CROWD_FROM_PID: u32 = 5_000_000;
@@ -212,10 +136,6 @@ impl Fixture {
         let peer = root.path().join("hc-fixture");
         fs::write(&peer, HERDR).unwrap();
         fs::set_permissions(&peer, fs::Permissions::from_mode(0o500)).unwrap();
-        let stand_in = root.path().join("browser").join("chromium");
-        fs::create_dir(stand_in.parent().unwrap()).unwrap();
-        fs::write(&stand_in, STAND_IN).unwrap();
-        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o500)).unwrap();
         let clock = Arc::new(TestClock(AtomicI64::new(START_MS)));
         let sessions = SessionService::open_with_clock(
             &root.path().join("state"),
@@ -237,11 +157,14 @@ impl Fixture {
         let projects = ProjectService::open(sessions.store.clone(), sessions.state_dir.clone())
             .await
             .unwrap();
+        let archive = FixtureArchive::stand_in();
+        let chromium = chromium::chromium(&sessions.state_dir, archive.release, archive);
+        assert_eq!(chromium.install().await, InstallStatus::Ready);
         let sites = SiteService::with_kernel(
             sessions.store.clone(),
             sessions.clone(),
             projects.clone(),
-            Chromium::new(Some(stand_in.clone())),
+            chromium,
             kernel,
         );
         Self {
@@ -251,7 +174,6 @@ impl Fixture {
             sessions,
             projects,
             sites,
-            stand_in,
         }
     }
 
@@ -335,13 +257,45 @@ impl Fixture {
         Connection::open(self.sessions.state_dir.join("state.sqlite3")).unwrap()
     }
 
-    fn calls(&self, method: &str) -> Vec<Value> {
-        fs::read_to_string(self.stand_in.with_file_name("calls.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+    async fn probe(&self, method: &str, parameters: Value) -> Value {
+        chromium::probe(self.sites.chromium(), method, parameters).await
+    }
+
+    async fn calls(&self, method: &str) -> Vec<Value> {
+        self.probe("Probe.calls", json!({})).await["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
             .filter(|call| call["method"] == method)
+            .cloned()
             .collect()
+    }
+
+    async fn contexts(&self) -> Vec<(String, Value)> {
+        self.probe("Probe.contexts", json!({})).await["contexts"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(id, parameters)| (id.clone(), parameters.clone()))
+            .collect()
+    }
+
+    async fn through(&self, context: &str, address: &str) -> (i64, String) {
+        let (host, port) = address
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .rsplit_once(':')
+            .unwrap();
+        let reached = self
+            .probe(
+                "Probe.through",
+                json!({"context": context, "host": host, "port": port.parse::<u16>().unwrap()}),
+            )
+            .await;
+        (
+            reached["reply"].as_i64().unwrap(),
+            reached["response"].as_str().unwrap().to_owned(),
+        )
     }
 
     fn land(&self, project_id: &str) {
@@ -559,6 +513,7 @@ async fn a_site_gets_a_picture_of_its_first_screen_and_its_title() {
     let (server, _) = serve(&folder, 1);
     fixture.session("dev-server", &folder, &server).await;
 
+    let (_cdp, _lease) = fixture.sites.chromium().lease("atlas").await.unwrap();
     let first = fixture.sites.list(None).await.unwrap();
     fixture.sites.pictures_settled().await;
     let second = fixture.sites.list(None).await.unwrap();
@@ -570,11 +525,11 @@ async fn a_site_gets_a_picture_of_its_first_screen_and_its_title() {
     assert!(fixture.sites.picture(&picture.sha256).is_some());
     assert_eq!(site.name.as_deref(), Some("Maple Lane"));
     assert_eq!(site.answers, Some(true));
-    let navigated = fixture.calls("Page.navigate");
+    let navigated = fixture.calls("Page.navigate").await;
     assert_eq!(navigated.len(), 1);
     assert_eq!(navigated[0]["params"]["url"], site.address);
     assert_eq!(
-        fixture.calls("Target.disposeBrowserContext").len(),
+        fixture.calls("Target.disposeBrowserContext").await.len(),
         1,
         "the picture's context is thrown away"
     );
@@ -603,7 +558,7 @@ async fn the_tab_reloads_after_a_landed_edit() {
     let folder = fixture.root.path().join("atlas");
     view.follow_edits().await.unwrap();
     assert!(
-        fixture.calls("Page.reload").is_empty(),
+        fixture.calls("Page.reload").await.is_empty(),
         "nothing landed yet"
     );
 
@@ -615,7 +570,7 @@ async fn the_tab_reloads_after_a_landed_edit() {
     fixture.land("atlas");
     view.follow_edits().await.unwrap();
 
-    assert_eq!(fixture.calls("Page.reload").len(), 1);
+    assert_eq!(fixture.calls("Page.reload").await.len(), 1);
 }
 
 #[tokio::test]
@@ -626,7 +581,7 @@ async fn a_landing_that_changed_nothing_does_not_reload() {
     fixture.land("atlas");
     view.follow_edits().await.unwrap();
 
-    assert!(fixture.calls("Page.reload").is_empty());
+    assert!(fixture.calls("Page.reload").await.is_empty());
 }
 
 #[tokio::test]
@@ -654,12 +609,12 @@ async fn no_reload_within_30s_of_owner_input() {
     .unwrap();
     fixture.land("atlas");
     view.follow_edits().await.unwrap();
-    let while_the_owner_acts = fixture.calls("Page.reload").len();
+    let while_the_owner_acts = fixture.calls("Page.reload").await.len();
     fixture.later(OWNER_QUIET_MS);
     view.follow_edits().await.unwrap();
 
     assert_eq!(while_the_owner_acts, 0);
-    assert_eq!(fixture.calls("Page.reload").len(), 1);
+    assert_eq!(fixture.calls("Page.reload").await.len(), 1);
 }
 
 #[tokio::test]
@@ -682,7 +637,7 @@ async fn page_with_own_origin_socket_is_never_reloaded() {
     fixture.land("atlas");
     view.follow_edits().await.unwrap();
 
-    assert!(fixture.calls("Page.reload").is_empty());
+    assert!(fixture.calls("Page.reload").await.is_empty());
 }
 
 #[tokio::test]
@@ -700,10 +655,38 @@ async fn only_a_running_site_of_the_project_opens_in_a_tab() {
         assert_eq!(refused, ONLY_LOCAL_SITES, "{address}");
     }
     assert_eq!(
-        fixture.calls("Page.navigate").len(),
-        2,
-        "the picture and the tab only"
+        fixture.calls("Page.navigate").await.len(),
+        1,
+        "only the open tab"
     );
+}
+
+#[tokio::test]
+async fn shutdown_interrupts_a_site_picture_waiting_for_the_browser() {
+    let fixture = Fixture::new().await;
+    let folder = fixture.project("atlas").await;
+    let (server, _) = serve(&folder, 1);
+    fixture.session("dev-server", &folder, &server).await;
+    let (cdp, _lease) = fixture.sites.chromium().lease("atlas").await.unwrap();
+    let mut events = cdp.events();
+    fixture.probe("Probe.holdPicture", json!({})).await;
+    let store = &fixture.sessions.store;
+    let deadline = Duration::from_secs(5);
+    fixture.sites.list(None).await.unwrap();
+    tokio::time::timeout(deadline, async {
+        while events.recv().await.unwrap().method != "Probe.capturing" {}
+    })
+    .await
+    .unwrap();
+
+    store.shutdown.cancel();
+    store.tasks.close();
+    tokio::time::timeout(deadline, store.tasks.wait())
+        .await
+        .unwrap();
+
+    assert!(cdp.is_closed());
+    assert!(futures_util::poll!(std::pin::pin!(fixture.sites.pictures_settled())).is_ready());
 }
 
 #[tokio::test]
@@ -711,7 +694,7 @@ async fn shutdown_releases_the_last_view_without_waiting_for_reconnection() {
     let fixture = Fixture::new().await;
     let (_server, view, _) = open_site(&fixture).await;
     let store = &fixture.sessions.store;
-    let disposed = fixture.calls("Target.disposeBrowserContext").len();
+    let frames = view.frames();
     assert!(!store.tasks.is_empty());
 
     drop(view);
@@ -721,10 +704,34 @@ async fn shutdown_releases_the_last_view_without_waiting_for_reconnection() {
         .await
         .unwrap();
 
+    assert!(frames.has_changed().is_err());
+}
+
+#[tokio::test]
+async fn shutdown_reaps_a_browser_with_a_held_lease_and_an_open_proxy_stream() {
+    let fixture = Fixture::new().await;
+    let (_server, _view, address) = open_site(&fixture).await;
+    let chromium = fixture.sites.chromium();
+    let (cdp, _lease) = chromium.lease("atlas").await.unwrap();
+    let port = url::Url::parse(&address).unwrap().port().unwrap();
     assert_eq!(
-        fixture.calls("Target.disposeBrowserContext").len(),
-        disposed + 1
+        fixture.probe("Probe.hold", json!({"port":port})).await["connected"],
+        true
     );
+    fixture.probe("Probe.lock", json!({})).await;
+    let lock = fs::File::open(fixture.sessions.state_dir.join("browser/fixture/dash")).unwrap();
+    assert!(lock.try_lock().is_err());
+    let store = &fixture.sessions.store;
+
+    store.shutdown.cancel();
+    store.tasks.close();
+    tokio::time::timeout(Duration::from_secs(5), store.tasks.wait())
+        .await
+        .unwrap();
+
+    assert!(cdp.is_closed());
+    lock.try_lock().unwrap();
+    assert!(chromium.lease("other").await.is_err());
 }
 
 #[tokio::test]
@@ -751,7 +758,7 @@ async fn owner_tabs_keep_request_bodies_out_of_browser_events() {
 
     let (_server, _view, _) = open_site(&fixture).await;
 
-    let enabled = fixture.calls("Network.enable");
+    let enabled = fixture.calls("Network.enable").await;
     assert_eq!(enabled.len(), 1);
     assert_eq!(enabled[0]["params"]["maxPostDataSize"], 0);
 }
@@ -780,7 +787,7 @@ async fn a_page_cannot_take_the_owner_tab_off_the_project_sites() {
             _ => {}
         }
     }
-    assert_eq!(fixture.calls("Fetch.failRequest").len(), 1);
+    assert_eq!(fixture.calls("Fetch.failRequest").await.len(), 1);
     let opening = view.opening().await;
     let Some(Notice::Tabs { tabs, .. }) = opening.get(1) else {
         panic!("no tabs notice: {opening:?}");
@@ -803,24 +810,20 @@ async fn the_tabs_read_their_pages_again_after_missing_browser_events() {
 }
 
 #[tokio::test]
-async fn the_browser_sends_link_local_addresses_through_the_unreachable_proxy() {
+async fn the_browser_routes_every_request_through_the_loopback_proxy() {
     let fixture = Fixture::new().await;
 
     let (_server, _view, _) = open_site(&fixture).await;
 
-    let arguments: Vec<String> = serde_json::from_slice(
-        &fs::read(fixture.stand_in.with_file_name("arguments.json")).unwrap(),
-    )
-    .unwrap();
-    for wanted in [
-        "--proxy-server=http://127.0.0.1:9",
-        "--proxy-bypass-list=<-loopback>;127.0.0.1;[::1]",
-    ] {
-        assert!(
-            arguments.iter().any(|argument| argument == wanted),
-            "{wanted}"
-        );
-    }
+    let reported = fixture.probe("Probe.arguments", json!({})).await;
+    let arguments: Vec<&str> = reported["arguments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|argument| argument.as_str().unwrap())
+        .collect();
+    assert!(arguments.contains(&"--proxy-bypass-list=<-loopback>"));
+    assert!(arguments.contains(&"--proxy-server=socks5://127.0.0.254:1080"));
 }
 
 #[tokio::test]
@@ -873,5 +876,601 @@ async fn a_still_page_sends_its_first_frame() {
 
     let frame = view.frames().borrow().clone();
     assert!(frame.is_some(), "a page that draws once is shown once");
-    assert_eq!(fixture.calls("Page.screencastFrameAck").len(), 1);
+    assert_eq!(fixture.calls("Page.screencastFrameAck").await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_archive_with_the_wrong_digest_never_installs_or_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::new("#!/chromium/dash\nexit 0\n", "../escape");
+    let chromium = chromium::chromium(
+        root.path(),
+        goblins_core::browser::ChromiumRelease {
+            archive_sha256: "wrong digest",
+            ..archive.release
+        },
+        archive,
+    );
+
+    assert_eq!(chromium.install().await, InstallStatus::DigestMismatch);
+    assert_eq!(chromium.status().await, InstallStatus::DigestMismatch);
+    let Err(error) = chromium.lease("atlas").await else {
+        panic!("the browser used a download that failed verification");
+    };
+    assert_eq!(error.to_string(), InstallStatus::DigestMismatch.detail());
+    assert!(!root.path().join("browser/fixture").exists());
+}
+
+#[tokio::test]
+async fn a_verified_archive_cannot_unpack_a_path_outside_the_install() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::new("#!/chromium/dash\nexit 0\n", "../escape");
+    let chromium = chromium::chromium(root.path(), archive.release, archive);
+
+    let InstallStatus::Failed(reason) = chromium.install().await else {
+        panic!("the browser unpacked a path outside the install");
+    };
+    assert_eq!(reason, "The browser archive could not be unpacked");
+    assert!(!root.path().join("browser/fixture").exists());
+    let left: Vec<_> = fs::read_dir(root.path().join("browser"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [".lock"]);
+}
+
+struct PausedDownload {
+    archive: Arc<FixtureArchive>,
+    requested: tokio::sync::Notify,
+    finish: tokio::sync::Notify,
+}
+
+impl Fetch for PausedDownload {
+    fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, limit: u64) -> FetchFuture<'a> {
+        Box::pin(async move {
+            self.requested.notify_one();
+            self.finish.notified().await;
+            self.archive.fetch(url, destination, limit).await
+        })
+    }
+}
+
+#[tokio::test]
+async fn setup_reports_installing_and_cannot_start_until_the_files_are_ready() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::stand_in();
+    let release = archive.release;
+    let fetch = Arc::new(PausedDownload {
+        archive,
+        requested: tokio::sync::Notify::new(),
+        finish: tokio::sync::Notify::new(),
+    });
+    let chromium = Arc::new(chromium::chromium(root.path(), release, fetch.clone()));
+    assert_eq!(chromium.status().await, InstallStatus::Missing);
+    let installation = {
+        let chromium = chromium.clone();
+        tokio::spawn(async move { chromium.install().await })
+    };
+    tokio::time::timeout(Duration::from_secs(15), fetch.requested.notified())
+        .await
+        .unwrap();
+
+    assert_eq!(chromium.status().await, InstallStatus::Installing);
+    let mut second = std::pin::pin!(chromium.install());
+    assert!(futures_util::poll!(&mut second).is_pending());
+    let Err(error) = chromium.lease("atlas").await else {
+        panic!("the browser started during an incomplete install");
+    };
+    assert_eq!(error.to_string(), InstallStatus::Installing.detail());
+    fetch.finish.notify_one();
+    let (first, second) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(installation, second)
+    })
+    .await
+    .unwrap();
+    assert_eq!(first.unwrap(), InstallStatus::Ready);
+    assert_eq!(second, InstallStatus::Ready);
+}
+
+#[tokio::test]
+async fn files_changed_after_installation_refuse_the_next_start() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::stand_in();
+    let chromium = chromium::chromium(root.path(), archive.release, archive);
+    assert_eq!(chromium.install().await, InstallStatus::Ready);
+    fs::write(root.path().join("browser/fixture/changed"), "tampered").unwrap();
+
+    assert_eq!(chromium.status().await, InstallStatus::DigestMismatch);
+    let Err(error) = chromium.lease("atlas").await else {
+        panic!("the browser started from a tampered install");
+    };
+    assert_eq!(error.to_string(), InstallStatus::DigestMismatch.detail());
+}
+
+const SOCKS_ALLOWED: i64 = 0;
+const SOCKS_NOT_ALLOWED: i64 = 2;
+const SOCKS_CLOSED: i64 = -1;
+
+async fn open_site_of(fixture: &Fixture, project: &str) -> (Server, Viewing, String) {
+    let folder = fixture.project(project).await;
+    let (server, _) = serve(&folder, 1);
+    fixture
+        .session(&format!("{project}-dev-server"), &folder, &server)
+        .await;
+    fixture.later(5_000);
+    let address = fixture.sites.list(Some(project)).await.unwrap().sites[0]
+        .address
+        .clone();
+    fixture.sites.pictures_settled().await;
+    let view = fixture.tabs.view(project).await.unwrap();
+    let mut notices = view.notices();
+    view.new_tab(Some(&address)).await.unwrap();
+    page_shown(&mut notices, &address).await;
+    (server, view, address)
+}
+
+#[tokio::test]
+async fn a_pages_own_site_loads_through_its_views_proxy_and_the_browser_default_reaches_nothing() {
+    let fixture = Fixture::new().await;
+    let (_server, _view, address) = open_site(&fixture).await;
+    let (context, parameters) = fixture.contexts().await.pop().unwrap();
+    let default = fixture
+        .probe(
+            "Probe.through",
+            json!({"proxy": "socks5://127.0.0.254:1080", "host": "127.0.0.1", "port": 9}),
+        )
+        .await;
+
+    let (own_reply, own_page) = fixture.through(&context, &address).await;
+    let (other_reply, _) = fixture.through(&context, "http://127.0.0.1:9/").await;
+
+    assert_eq!((own_reply, other_reply), (SOCKS_ALLOWED, SOCKS_NOT_ALLOWED));
+    assert!(own_page.contains("Maple Lane"), "{own_page}");
+    assert_eq!(default["reply"], SOCKS_CLOSED);
+    assert_eq!(parameters["proxyBypassList"], "<-loopback>");
+    assert!(
+        parameters["proxyServer"]
+            .as_str()
+            .unwrap()
+            .starts_with("socks5://127.0.0.")
+    );
+}
+
+#[tokio::test]
+async fn a_sandbox_cannot_use_another_projects_socket_or_relay() {
+    let fixture = Fixture::new().await;
+    let (_first, _first_view, _) = open_site_of(&fixture, "atlas").await;
+    let (_second, _second_view, studio) = open_site_of(&fixture, "studio").await;
+    let port = url::Url::parse(&studio).unwrap().port().unwrap();
+
+    let sockets = fixture.probe("Probe.sockets", json!({})).await;
+    let forged = fixture
+        .probe(
+            "Probe.through",
+            json!({"proxy":"socks5://127.0.0.2:1080","host":"127.0.0.1","port":port}),
+        )
+        .await;
+    let direct = fixture
+        .probe("Probe.connect", json!({"host":"127.0.0.1","port":port}))
+        .await;
+
+    assert_eq!(forged["reply"], SOCKS_CLOSED);
+    assert_eq!(sockets["other"], libc::ENOENT);
+    assert_eq!(sockets["sockets"], json!(["proxy.sock"]));
+    assert_eq!(direct["result"], "Connection refused");
+}
+
+#[tokio::test]
+async fn a_broken_cdp_pipe_stops_the_browser_even_with_a_live_lease() {
+    let fixture = Fixture::new().await;
+    let view = fixture.tabs.view("atlas").await.unwrap();
+    let mut notices = view.notices();
+    let chromium = fixture.sites.chromium();
+    let (cdp, _held) = chromium.lease("atlas").await.unwrap();
+    let mut others = Vec::new();
+    for project in ["second", "third", "fourth"] {
+        others.push(chromium.lease(project).await.unwrap());
+    }
+    assert!(chromium.lease("fifth").await.is_err());
+    let lock = fixture.sessions.state_dir.join("browser/fixture/dash");
+
+    let failed = tokio::time::timeout(
+        Duration::from_secs(5),
+        cdp.call("Probe.garbage", json!({}), None),
+    )
+    .await
+    .unwrap();
+    let exited = tokio::process::Command::new("/usr/bin/flock")
+        .args(["-w", "5"])
+        .arg(lock)
+        .arg("/usr/bin/true")
+        .status()
+        .await
+        .unwrap();
+
+    assert!(failed.is_err() && cdp.is_closed());
+    assert!(
+        exited.success(),
+        "the sandboxed browser still holds its lock"
+    );
+    expect_browser_stop(&mut notices).await;
+    let _fifth = chromium.lease("fifth").await.unwrap();
+    assert!(chromium.lease("sixth").await.is_err());
+    assert!(others.iter().all(|(cdp, _)| !cdp.is_closed()));
+}
+
+#[tokio::test]
+async fn the_project_browser_limit_is_released_when_the_last_tab_closes() {
+    let fixture = Fixture::new().await;
+    let (_server, view, _) = open_site(&fixture).await;
+    let mut views = Vec::new();
+    for project in ["second", "third", "fourth"] {
+        views.push(fixture.tabs.view(project).await.unwrap());
+    }
+
+    let Err(error) = fixture.tabs.view("fifth").await else {
+        panic!("unbounded project browsers")
+    };
+    view.close("t1").await.unwrap();
+
+    assert_eq!(
+        error.to_string(),
+        "Close a project browser first. Four are open."
+    );
+    assert!(fixture.tabs.view("fifth").await.is_ok());
+}
+
+#[tokio::test]
+async fn a_page_of_one_project_cannot_reach_another_projects_site() {
+    let fixture = Fixture::new().await;
+    let (_atlas_server, _atlas_view, atlas) = open_site_of(&fixture, "atlas").await;
+    let (_studio_server, _studio_view, studio) = open_site_of(&fixture, "studio").await;
+    let (atlas_context, _) = fixture.contexts().await.pop().unwrap();
+    let (studio_browser, _studio_lease) = fixture.sites.chromium().lease("studio").await.unwrap();
+    let contexts = studio_browser
+        .call("Probe.contexts", json!({}), None)
+        .await
+        .unwrap();
+    let studio_context = contexts["contexts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap();
+    let from_studio = |address: &str| {
+        let port = url::Url::parse(address).unwrap().port().unwrap();
+        studio_browser.call(
+            "Probe.through",
+            json!({"context":studio_context, "host":"127.0.0.1", "port":port}),
+            None,
+        )
+    };
+
+    let atlas_to_atlas = fixture.through(&atlas_context, &atlas).await.0;
+    let atlas_to_studio = fixture.through(&atlas_context, &studio).await.0;
+    let studio_to_studio = from_studio(&studio).await.unwrap()["reply"]
+        .as_i64()
+        .unwrap();
+    let studio_to_atlas = from_studio(&atlas).await.unwrap()["reply"]
+        .as_i64()
+        .unwrap();
+
+    assert_eq!(
+        [
+            atlas_to_atlas,
+            atlas_to_studio,
+            studio_to_studio,
+            studio_to_atlas
+        ],
+        [
+            SOCKS_ALLOWED,
+            SOCKS_NOT_ALLOWED,
+            SOCKS_ALLOWED,
+            SOCKS_NOT_ALLOWED
+        ]
+    );
+}
+
+async fn expect_browser_stop(notices: &mut tokio::sync::broadcast::Receiver<Notice>) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(notices.recv().await.unwrap(), Notice::Closed { .. }) {}
+    })
+    .await
+    .expect("the project browser stayed open");
+}
+
+#[tokio::test]
+async fn closing_one_tab_ends_its_open_stream_while_another_tab_stays_open() {
+    let fixture = Fixture::new().await;
+    let (_server, view, address) = open_site(&fixture).await;
+    view.new_tab(None).await.unwrap();
+    let port = url::Url::parse(&address).unwrap().port().unwrap();
+    let held = fixture.probe("Probe.hold", json!({"port":port})).await;
+    assert_eq!(held["connected"], true);
+
+    view.close("t1").await.unwrap();
+
+    assert_eq!(
+        fixture.probe("Probe.closed", json!({})).await["closed"],
+        true
+    );
+    assert_eq!(fixture.contexts().await.len(), 1);
+}
+
+#[tokio::test]
+async fn closing_a_tab_releases_the_sites_it_was_shown() {
+    let fixture = Fixture::new().await;
+    let (_server, view, address) = open_site(&fixture).await;
+    let (context, _) = fixture.contexts().await.pop().unwrap();
+    let opening = view.opening().await;
+    let Some(Notice::Tabs { tabs, .. }) = opening.get(1) else {
+        panic!("no tabs notice: {opening:?}");
+    };
+    assert_eq!(fixture.through(&context, &address).await.0, SOCKS_ALLOWED);
+
+    let mut notices = view.notices();
+    view.close(&tabs[0].id).await.unwrap();
+    expect_browser_stop(&mut notices).await;
+
+    assert!(fixture.contexts().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_site_that_stops_is_released_even_while_something_still_answers_on_its_port() {
+    let fixture = Fixture::new().await;
+    let folder = fixture.project("atlas").await;
+    let (mut server, _) = serve(&folder, 1);
+    fixture.session("dev-server", &folder, &server).await;
+    let address = fixture.sites.list(None).await.unwrap().sites[0]
+        .address
+        .clone();
+    fixture.sites.pictures_settled().await;
+    let view = fixture.tabs.view("atlas").await.unwrap();
+    let mut notices = view.notices();
+    view.new_tab(Some(&address)).await.unwrap();
+    page_shown(&mut notices, &address).await;
+    let (context, _) = fixture.contexts().await.pop().unwrap();
+    assert_eq!(fixture.through(&context, &address).await.0, SOCKS_ALLOWED);
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    let mut stopped = view.notices();
+    fixture.later(5_000);
+
+    view.follow_edits().await.unwrap();
+    expect_browser_stop(&mut stopped).await;
+
+    assert!(fixture.contexts().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_changed_site_permit_fails_the_paused_request() {
+    use std::{io::Write, os::fd::OwnedFd};
+    use tokio::io::AsyncBufReadExt;
+    let fixture = Fixture::new().await;
+    let folder = fixture.project("atlas").await;
+    let mut server = Server(
+        Command::new("/usr/bin/python3")
+            .args([
+                "-u",
+                "-c",
+                r#"
+import socket
+port = 0
+for _ in range(2):
+    with socket.create_server(('127.0.0.1', port)) as listener:
+        port = listener.getsockname()[1]
+        print(port)
+        input()
+"#,
+            ])
+            .current_dir(&folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let output = tokio::net::unix::pipe::Receiver::from_owned_fd(OwnedFd::from(
+        server.0.stdout.take().unwrap(),
+    ))
+    .unwrap();
+    let mut lines = tokio::io::BufReader::new(output).lines();
+    let mut next_port = async || {
+        tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    };
+    let port = next_port().await;
+    fixture.session("dev-server", &folder, &server).await;
+    let address = format!("http://127.0.0.1:{port}/");
+    let view = fixture.tabs.view("atlas").await.unwrap();
+    let mut notices = view.notices();
+    view.new_tab(Some(&address)).await.unwrap();
+    page_shown(&mut notices, &address).await;
+    view.new_tab(None).await.unwrap();
+    let session = fixture.calls("Fetch.enable").await.pop().unwrap()["session"].clone();
+    server.0.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    assert_eq!(next_port().await, port);
+    fixture.later(5_000);
+
+    let paused = fixture
+        .probe(
+            "Probe.pause",
+            json!({"session":session,"url":address,"type":"Script"}),
+        )
+        .await;
+    fixture
+        .probe(
+            "Probe.pause",
+            json!({"session":session,"url":"http://127.0.0.1:9/last","type":"Other"}),
+        )
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Notice::Refused { address, .. } = notices.recv().await.unwrap()
+                && address.ends_with("/last")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(
+        fixture
+            .calls("Fetch.failRequest")
+            .await
+            .iter()
+            .any(|call| call["params"]["requestId"] == paused["requestId"])
+    );
+}
+
+#[tokio::test]
+async fn every_kind_of_request_a_page_makes_is_held_for_the_site_check() {
+    let fixture = Fixture::new().await;
+    let (_server, view, address) = open_site(&fixture).await;
+    let enabled = fixture.calls("Fetch.enable").await;
+    let patterns = &enabled[0]["params"]["patterns"];
+    assert_eq!(patterns.as_array().unwrap().len(), 1);
+    assert!(patterns[0].get("resourceType").is_none(), "{patterns}");
+    let session = enabled[0]["session"].as_str().unwrap().to_owned();
+    let before = fixture.calls("Fetch.continueRequest").await.len();
+    let mut notices = view.notices();
+    let kinds = [
+        "Script",
+        "Image",
+        "XHR",
+        "Fetch",
+        "Stylesheet",
+        "Font",
+        "Media",
+        "Ping",
+    ];
+    for (index, kind) in kinds.iter().enumerate() {
+        let url = format!("http://127.0.0.1:9/{index}");
+        fixture
+            .probe(
+                "Probe.pause",
+                json!({"session": session, "url": url, "type": kind}),
+            )
+            .await;
+    }
+    for (url, kind) in [
+        (format!("{address}app.js"), "Script"),
+        ("data:image/png;base64,AAAA".to_owned(), "Image"),
+        ("blob:http://127.0.0.1:9/8".to_owned(), "Image"),
+        ("http://127.0.0.1:9/last".to_owned(), "Other"),
+    ] {
+        fixture
+            .probe(
+                "Probe.pause",
+                json!({"session": session, "url": url, "type": kind}),
+            )
+            .await;
+    }
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Notice::Refused { address, .. } = notices.recv().await.unwrap()
+                && address == "http://127.0.0.1:9/last"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the last request was never answered");
+
+    assert_eq!(
+        fixture.calls("Fetch.failRequest").await.len(),
+        kinds.len() + 1
+    );
+    assert_eq!(
+        fixture.calls("Fetch.continueRequest").await.len() - before,
+        3
+    );
+}
+
+#[tokio::test]
+async fn an_install_folder_others_can_open_refuses_the_next_start_with_one_plain_line() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::stand_in();
+    let chromium = chromium::chromium(root.path(), archive.release, archive);
+    assert_eq!(chromium.install().await, InstallStatus::Ready);
+    fs::set_permissions(
+        root.path().join("browser"),
+        fs::Permissions::from_mode(0o775),
+    )
+    .unwrap();
+    let refusal =
+        InstallStatus::Failed("The browser folder must be private to your account".into());
+
+    assert_eq!(chromium.status().await, refusal);
+    let Err(error) = chromium.lease("atlas").await else {
+        panic!("the browser started from a folder others can open");
+    };
+    assert_eq!(error.to_string(), refusal.detail());
+    fs::set_permissions(
+        root.path().join("browser"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    assert_eq!(chromium.status().await, InstallStatus::Ready);
+}
+
+#[tokio::test]
+async fn a_second_engine_installing_makes_this_one_report_installing_and_download_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::stand_in();
+    let chromium = chromium::chromium(root.path(), archive.release, archive);
+    let browser = root.path().join("browser");
+    fs::create_dir(&browser).unwrap();
+    fs::set_permissions(&browser, fs::Permissions::from_mode(0o700)).unwrap();
+    let other_engine = fs::File::create(browser.join(".lock")).unwrap();
+    other_engine.lock().unwrap();
+
+    let while_locked = chromium.install().await;
+    let folder_while_locked = browser.join("fixture").exists();
+    drop(other_engine);
+    let after_release = chromium.install().await;
+
+    assert_eq!(while_locked, InstallStatus::Installing);
+    assert!(!folder_while_locked);
+    assert_eq!(after_release, InstallStatus::Ready);
+}
+
+struct BrokenDownload(String);
+
+impl Fetch for BrokenDownload {
+    fn fetch<'a>(&'a self, _: &'a str, _: &'a Path, _: u64) -> FetchFuture<'a> {
+        let message = self.0.clone();
+        Box::pin(async move { Err(anyhow::anyhow!(message)) })
+    }
+}
+
+#[tokio::test]
+async fn a_failed_install_names_no_engine_path_or_address() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = FixtureArchive::stand_in();
+    let secret_path = root
+        .path()
+        .join("private-state")
+        .to_string_lossy()
+        .into_owned();
+    let chromium = chromium::chromium(
+        root.path(),
+        archive.release,
+        Arc::new(BrokenDownload(format!(
+            "connect to https://example.invalid failed at {secret_path}"
+        ))),
+    );
+
+    let status = chromium.install().await;
+
+    assert_eq!(
+        status,
+        InstallStatus::Failed("The browser download failed".into())
+    );
 }

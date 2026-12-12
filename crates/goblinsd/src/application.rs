@@ -322,6 +322,50 @@ impl Application {
         secrets: StoreChoice,
         machine: crate::setup::Machine,
     ) -> Result<Arc<Self>> {
+        let chromium = goblins_core::browser::Chromium::new(&sessions.state_dir);
+        Self::open_with_chromium(
+            sessions,
+            executable,
+            origin,
+            agent_config,
+            secrets,
+            machine,
+            chromium,
+        )
+        .await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn open_with_browser(
+        sessions: Arc<SessionService>,
+        executable: PathBuf,
+        origin: String,
+        agent_config: AgentConfig,
+        secrets: StoreChoice,
+        machine: crate::setup::Machine,
+        chromium: goblins_core::browser::Chromium,
+    ) -> Result<Arc<Self>> {
+        Self::open_with_chromium(
+            sessions,
+            executable,
+            origin,
+            agent_config,
+            secrets,
+            machine,
+            chromium,
+        )
+        .await
+    }
+
+    async fn open_with_chromium(
+        sessions: Arc<SessionService>,
+        executable: PathBuf,
+        origin: String,
+        agent_config: AgentConfig,
+        secrets: StoreChoice,
+        machine: crate::setup::Machine,
+        chromium: goblins_core::browser::Chromium,
+    ) -> Result<Arc<Self>> {
         let projects =
             ProjectService::open(sessions.store.clone(), sessions.state_dir.clone()).await?;
         let catalog = IntegrationService::open(sessions.store.clone()).await?;
@@ -498,11 +542,7 @@ impl Application {
             sessions.store.clone(),
             sessions.clone(),
             projects.clone(),
-            goblins_core::browser::Chromium::new(
-                std::env::var_os(goblins_core::browser::CHROMIUM_VARIABLE)
-                    .map(PathBuf::from)
-                    .or_else(|| machine.parts.installed_browser()),
-            ),
+            chromium,
         );
         let engine_stop = crate::engine_api::EngineStop::new(&sessions.store);
         Ok(Arc::new(Self {

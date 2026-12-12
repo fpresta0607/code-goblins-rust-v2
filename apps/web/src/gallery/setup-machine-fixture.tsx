@@ -16,7 +16,7 @@ const program = (id: string, name: string, version: string | null, changes: Part
 });
 
 const MISSING = { found: false, version: null };
-const NO_PINNED_BROWSER = "GOBLINS_CHROMIUM is not set; this build carries no pinned browser with a published checksum, so Goblins cannot install one";
+const PREVIEWS_UNAVAILABLE = "Browser previews are unavailable without a working Bubblewrap sandbox";
 
 export const MACHINE_REPORT: SetupReport = {
   dependencies: [
@@ -25,9 +25,22 @@ export const MACHINE_REPORT: SetupReport = {
     program("bubblewrap", "Bubblewrap", null, MISSING),
     program("pasta", "pasta", null, MISSING),
     program("herdr_core", "Herdr Core", "0.1.23", { is_current: true }),
-    program("browser", "Browser", null, { ...MISSING, detail: NO_PINNED_BROWSER }),
+    program("browser", "Browser", null, { ...MISSING, detail: PREVIEWS_UNAVAILABLE }),
   ],
   preparation: [{ id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null }],
+};
+
+export const MACHINE_PARTS_MISSING: SetupReport = {
+  dependencies: [
+    program("herdr_core", "Herdr Core", null, MISSING),
+    program("browser", "Browser", null, { ...MISSING, detail: "Install the pinned browser in Setup" }),
+  ],
+  preparation: [{ id: "parts", title: "Install Herdr Core and the browser", prepares: ["herdr_core", "browser"], needs_administrator: false, by_hand: null }],
+};
+
+export const MACHINE_BROWSER_MISMATCH: SetupReport = {
+  dependencies: [program("browser", "Browser", null, { ...MISSING, detail: "The browser digest does not match the pinned release" })],
+  preparation: [{ id: "parts", title: "Install the browser", prepares: ["browser"], needs_administrator: false, by_hand: null }],
 };
 
 export const MACHINE_HERDR_OUT_OF_DATE: SetupReport = {
@@ -66,7 +79,14 @@ export const MACHINE_HERDR_SILENT: SetupReport = {
   preparation: [{ id: "install", title: "Install pasta", prepares: ["pasta"], needs_administrator: true, by_hand: null }],
 };
 
-export const MACHINE_READY: SetupReport = { dependencies: [program("git", "Git", "2.43.0"), program("herdr_core", "Herdr Core", "0.1.23", { is_current: true })], preparation: [] };
+export const MACHINE_READY: SetupReport = {
+  dependencies: [
+    program("git", "Git", "2.43.0"),
+    program("herdr_core", "Herdr Core", "0.1.23", { is_current: true }),
+    program("browser", "Browser", "1.2.3", { is_current: true, installed: "1.2.3", detail: "The pinned browser and its sandbox are ready" }),
+  ],
+  preparation: [],
+};
 
 type SetupMachineFixtureProps = { machine?: Loadable<MachineView>; isInstalling?: boolean; failure?: string; progress?: string };
 

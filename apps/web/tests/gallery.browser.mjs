@@ -108,6 +108,18 @@ async function assertShown(scope, texts, label) {
   }
 }
 
+async function assertBrowserSetup(page, label) {
+  const card = (name) => page.getByRole("group", { name: `Setup: ${name}`, exact: true });
+  const unavailable = card("computer missing programs");
+  await assertShown(unavailable, ["Browser", "Browser previews are unavailable without a working Bubblewrap sandbox"], label);
+  assert.equal(await unavailable.getByRole("button", { name: "Download" }).count(), 0);
+  const combined = card("herdr core and browser missing");
+  await assertShown(combined, ["Install Herdr Core and the browser", "Install the pinned browser in Setup"], label);
+  await assertNamed(combined, "button", ["Download"], label);
+  await assertShown(card("browser digest mismatch"), ["The browser digest does not match the pinned release"], label);
+  await assertShown(card("computer ready"), ["Browser", "ready, 1.2.3"], label);
+}
+
 async function assertNamed(scope, role, names, label) {
   for (const name of names) {
     assert.ok(await scope.getByRole(role, { name, exact: true }).first().isVisible(), `${label}: no ${role} named "${name}"`);
@@ -638,6 +650,7 @@ try {
     await assertOverlapContent(page, theme);
     await assertTrainContent(page, theme);
     await assertSignInContent(page, theme);
+    await assertBrowserSetup(page, theme);
   }
   await assertSettingsBehavior(page, consoleLines);
   await assertClean(page, SETTINGS_SECTION, "after pressing");
@@ -665,6 +678,7 @@ try {
     await assertTrainContent(phone, label);
     await assertSettingsContent(phone, label);
     await assertSignInContent(phone, label);
+    await assertBrowserSetup(phone, label);
   }
   await phone.close();
 

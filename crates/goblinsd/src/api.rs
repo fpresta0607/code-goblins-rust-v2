@@ -405,10 +405,7 @@ async fn machine_report(
     let (mut dependencies, preparation) = c
         .app
         .machine
-        .report(
-            c.sessions.runtime_version().await,
-            c.app.sites.chromium().executable(),
-        )
+        .report(c.sessions.runtime_version().await, c.app.sites.chromium())
         .await;
     dependencies.push(crate::setup::keyring(goblins_core::secrets::Host::running()?).await);
     Ok((dependencies, preparation))
@@ -423,17 +420,17 @@ async fn prepare_parts(
         .owners_step("Installing Herdr Core and the browser")
         .await?;
     let (app, sessions) = (c.app.clone(), c.sessions.clone());
-    let prepared = tokio::spawn(async move {
-        let herdr = sessions.runtime_version().await;
-        app.machine
-            .press_parts(
-                &request.operation_id,
-                herdr,
-                app.sites.chromium().executable(),
-            )
-            .await
-    })
-    .await??;
+    let prepared = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move {
+            let herdr = sessions.runtime_version().await;
+            app.machine
+                .press_parts(&request.operation_id, herdr, app.sites.chromium())
+                .await
+        })
+        .await??;
     let (dependencies, preparation) = machine_report(&c).await?;
     Ok(Json(json!({
         "prepared": prepared,

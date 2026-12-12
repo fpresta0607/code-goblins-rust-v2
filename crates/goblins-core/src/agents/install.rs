@@ -352,7 +352,7 @@ async fn package(
     Ok(Path::new("node_modules").join(".bin").join(program))
 }
 
-fn sha256(
+pub(crate) fn sha256(
     reader: &mut impl Read,
     shutdown: &tokio_util::sync::CancellationToken,
 ) -> Result<String> {
@@ -481,7 +481,7 @@ pub fn unpack_tar_gz(archive: &Path, into: &Path, deadline: std::time::Instant) 
     )
 }
 
-pub(super) fn tree_digest(
+pub(crate) fn tree_digest(
     root: &Path,
     shutdown: &tokio_util::sync::CancellationToken,
 ) -> Result<String> {

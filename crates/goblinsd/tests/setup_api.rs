@@ -1,5 +1,10 @@
 #![cfg(unix)]
 
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../goblins-core/tests/fixtures/chromium.rs"]
+mod chromium;
+
 use axum::{
     Router,
     body::Body,
@@ -63,12 +68,18 @@ fn executable(path: &Path, body: &str) {
 #[derive(Default)]
 struct FileFetch {
     fetched: AtomicUsize,
+    is_blocked: AtomicBool,
+    requested: tokio::sync::Notify,
 }
 
 impl Fetch for FileFetch {
     fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, _limit: u64) -> FetchFuture<'a> {
         Box::pin(async move {
             self.fetched.fetch_add(1, Ordering::SeqCst);
+            if self.is_blocked.load(Ordering::SeqCst) {
+                self.requested.notify_one();
+                std::future::pending::<()>().await;
+            }
             let source = url
                 .strip_prefix("file://")
                 .ok_or_else(|| anyhow::anyhow!("the fixture serves only file addresses"))?;
@@ -110,6 +121,8 @@ struct Fixture {
     root: TempDir,
     app: Router,
     fetch: Arc<FileFetch>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    store: goblins_core::state::StateStore,
 }
 
 impl Fixture {
@@ -150,7 +163,11 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let application = goblinsd::application::Application::open_with_machine(
+        #[cfg(target_os = "linux")]
+        let browser = chromium::file_browser(&service.state_dir, fetch.clone());
+        #[cfg(not(target_os = "linux"))]
+        let browser = goblins_core::browser::Chromium::new(&service.state_dir);
+        let application = goblinsd::application::Application::open_with_browser(
             service.clone(),
             PathBuf::from(env!("CARGO_BIN_EXE_goblinsd")),
             "http://127.0.0.1:32123".into(),
@@ -165,11 +182,14 @@ impl Fixture {
                     apt_get: path("tools/apt-get"),
                     pkexec: path("tools/pkexec"),
                 }),
-                parts: Parts::new(path("parts"), Some(herdr), None, fetch.clone()),
+                parts: Parts::new(path("parts"), Some(herdr), fetch.clone()),
             },
+            browser,
         )
         .await
         .unwrap();
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let store = service.store.clone();
         let app = router(Control {
             app: application,
             sessions: service.clone(),
@@ -183,7 +203,13 @@ impl Fixture {
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
         });
-        Self { root, app, fetch }
+        Self {
+            root,
+            app,
+            fetch,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            store,
+        }
     }
 
     async fn send(
@@ -253,19 +279,20 @@ async fn the_setup_names_what_is_missing_and_one_press_installs_it_as_administra
     assert_eq!(listed, StatusCode::OK, "{before}");
     assert_eq!(untouched, "", "looking installed nothing");
     assert_eq!(
-        before["preparation"],
-        json!([{
+        before["preparation"][0],
+        json!({
             "id": "install",
             "title": "Install Bubblewrap, Xvfb and pasta",
             "prepares": ["bubblewrap", "xvfb", "pasta"],
             "needs_administrator": true,
             "by_hand": null
-        }])
+        })
     );
     assert!(!found(&before, "pasta"));
     assert_eq!(dependency(&before, "herdr_core")["version"], "0.1.23");
     assert_eq!(dependency(&before, "herdr_core")["is_current"], true);
     assert_eq!(dependency(&before, "browser")["name"], "Browser");
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 0);
     assert_eq!(pressed, StatusCode::OK, "{prepared}");
     assert_eq!(prepared["prepared"], json!({"outcome": "installed"}));
     assert!(
@@ -276,7 +303,14 @@ async fn the_setup_names_what_is_missing_and_one_press_installs_it_as_administra
     for id in ["bubblewrap", "xvfb", "pasta"] {
         assert!(found(&after, id), "{after}");
     }
-    assert_eq!(after["preparation"], json!([]));
+    let next = after["preparation"].as_array().unwrap();
+    if dependency(&after, "browser")["detail"] == "Install the pinned browser in Setup" {
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0]["prepares"], json!(["browser"]));
+        assert_eq!(next[0]["needs_administrator"], false);
+    } else {
+        assert!(next.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -369,16 +403,24 @@ async fn an_out_of_date_herdr_core_is_one_press_that_installs_the_pinned_one_and
         herdr["detail"].as_str().unwrap().contains("0.1.20"),
         "{herdr}"
     );
+    let has_browser = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    let (title, prepares) = if has_browser {
+        (
+            "Install Herdr Core and the browser",
+            json!(["herdr_core", "browser"]),
+        )
+    } else {
+        ("Update Herdr Core", json!(["herdr_core"]))
+    };
     assert_eq!(
         setup["preparation"],
         json!([{
-            "id": "parts",
-            "title": "Update Herdr Core",
-            "prepares": ["herdr_core"],
-            "needs_administrator": false,
-            "by_hand": null
+            "id": "parts", "title": title, "prepares": prepares,
+            "needs_administrator": false, "by_hand": null
         }])
     );
+    assert_eq!(found(&answer, "browser"), has_browser);
+    assert_eq!(answer["preparation"][0]["prepares"], json!(["herdr_core"]));
     assert_eq!(old_step, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(without_token, StatusCode::FORBIDDEN);
     assert_eq!(unknown_field, StatusCode::UNPROCESSABLE_ENTITY);
@@ -395,7 +437,10 @@ async fn an_out_of_date_herdr_core_is_one_press_that_installs_the_pinned_one_and
         (StatusCode::OK, &answer["prepared"])
     );
     assert_eq!(fresh, StatusCode::CONFLICT, "{nothing}");
-    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fixture.fetch.fetched.load(Ordering::SeqCst),
+        1 + usize::from(has_browser)
+    );
     assert_eq!(after["preparation"], answer["preparation"]);
     assert!(
         fixture
@@ -407,4 +452,115 @@ async fn an_out_of_date_herdr_core_is_one_press_that_installs_the_pinned_one_and
             .is_file()
     );
     assert_eq!(fixture.asked_for_the_password(), "");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn shutdown_tracks_a_browser_install_after_the_owner_disconnects() {
+    let fixture = Fixture::new(&[], RUNS_WHAT_IT_IS_GIVEN).await;
+    fixture.fetch.is_blocked.store(true, Ordering::SeqCst);
+    let store = &fixture.store;
+    let deadline = std::time::Duration::from_secs(5);
+    let before = store.tasks.len();
+
+    tokio::select! {
+        _ = fixture.call("POST", "/v2/setup/parts", Some(json!({"operation_id": "blocked"}))) => panic!("the download did not block"),
+        requested = tokio::time::timeout(deadline, fixture.fetch.requested.notified()) => requested.unwrap(),
+    }
+    let during = store.tasks.len();
+    store.shutdown.cancel();
+    store.tasks.close();
+    tokio::time::timeout(deadline, store.tasks.wait())
+        .await
+        .unwrap();
+
+    assert!(during > before);
+    assert!(store.tasks.is_empty());
+    fs::File::open(fixture.root.path().join("state/browser/.lock"))
+        .unwrap()
+        .try_lock()
+        .unwrap();
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn one_setup_action_installs_the_browser_without_an_administrator() {
+    let present = ["git", "node", "npm", "uv", "bwrap", "Xvfb", "pasta"];
+    let fixture = Fixture::new(&present, RUNS_WHAT_IT_IS_GIVEN).await;
+
+    let (_, before) = fixture.call("GET", "/v2/setup", None).await;
+    assert_eq!(
+        dependency(&before, "browser")["detail"],
+        "Install the pinned browser in Setup"
+    );
+    assert_eq!(before["preparation"][0]["prepares"], json!(["browser"]));
+    assert_eq!(before["preparation"][0]["needs_administrator"], false);
+    assert_eq!(before["preparation"][0]["id"], "parts");
+    let body = json!({"operation_id": "browser-only"});
+    let (legacy, _) = fixture.press("install").await;
+    let (unauthorized, _) = fixture
+        .send("POST", "/v2/setup/parts", Some(body.clone()), None)
+        .await;
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 0);
+
+    let (status, installed) = fixture
+        .call("POST", "/v2/setup/parts", Some(body.clone()))
+        .await;
+    let (repeated, replay) = fixture.call("POST", "/v2/setup/parts", Some(body)).await;
+    let (_, after) = fixture.call("GET", "/v2/setup", None).await;
+
+    assert_eq!(legacy, StatusCode::CONFLICT);
+    assert_eq!(unauthorized, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::OK, "{installed}");
+    assert_eq!(repeated, StatusCode::OK);
+    assert_eq!(replay["prepared"], installed["prepared"]);
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 1);
+    assert_eq!(dependency(&installed, "browser")["installed"], "fixture");
+    assert_eq!(dependency(&after, "browser")["is_current"], true);
+    assert!(fixture.root.path().join("state/browser/fixture").is_dir());
+    assert!(!fixture.root.path().join("parts/browser").exists());
+    assert_eq!(installed["prepared"]["outcome"], "installed");
+    assert!(found(&after, "browser"));
+    assert_eq!(dependency(&after, "browser")["version"], "fixture");
+    assert_eq!(after["preparation"], json!([]));
+    assert_eq!(fixture.asked_for_the_password(), "");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn setup_checks_the_installed_browser_tree_and_repairs_only_on_a_new_press() {
+    let present = ["git", "node", "npm", "uv", "bwrap", "Xvfb", "pasta"];
+    let fixture = Fixture::new(&present, RUNS_WHAT_IT_IS_GIVEN).await;
+    let first = json!({"operation_id": "original"});
+    let (_, answer) = fixture
+        .call("POST", "/v2/setup/parts", Some(first.clone()))
+        .await;
+    assert!(found(&answer, "browser"));
+    let file = fixture.root.path().join("state/browser/fixture/dash");
+    fs::write(&file, b"changed").unwrap();
+
+    let (_, report) = fixture.call("GET", "/v2/setup", None).await;
+    let (_, replay) = fixture.call("POST", "/v2/setup/parts", Some(first)).await;
+
+    assert!(!found(&report, "browser"));
+    assert_eq!(
+        dependency(&report, "browser")["detail"],
+        "The browser digest does not match the pinned release"
+    );
+    assert_eq!(report["preparation"][0]["prepares"], json!(["browser"]));
+    assert_eq!(replay["prepared"], answer["prepared"]);
+    assert!(!found(&replay, "browser"));
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 1);
+
+    let (_, repaired) = fixture
+        .call(
+            "POST",
+            "/v2/setup/parts",
+            Some(json!({"operation_id": "repair"})),
+        )
+        .await;
+
+    assert!(found(&repaired, "browser"));
+    assert_eq!(repaired["preparation"], json!([]));
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 2);
 }

@@ -1,7 +1,13 @@
 #![cfg(unix)]
 
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../goblins-core/tests/fixtures/chromium.rs"]
+mod chromium;
+
 use goblins_core::{
     agents::{Fetch, FetchFuture},
+    browser::{Chromium, InstallStatus},
     herdr::{HerdrError, PINNED_VERSION},
     state::StateError,
 };
@@ -80,7 +86,6 @@ impl Fixture {
                 installer,
                 parts: Parts::new(
                     directory.path().join("parts"),
-                    None,
                     None,
                     Arc::new(FileFetch::default()),
                 ),
@@ -349,12 +354,11 @@ struct Pressing {
     directory: tempfile::TempDir,
     fetch: Arc<FileFetch>,
     machine: Machine,
+    browser: Chromium,
 }
 
-const CHROMIUM: &str = "131.0.6778.85";
-
 impl Pressing {
-    fn new(herdr_body: &str, browser_body: Option<&str>) -> Self {
+    fn new(herdr_body: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let bin = directory.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
@@ -362,11 +366,11 @@ impl Pressing {
             script(&bin.join(command), "echo 1.2.3");
         }
         let herdr = archive(directory.path(), "herdr", "herdr-core", herdr_body);
-        let browser = browser_body.map(|body| {
-            let packed = archive(directory.path(), "browser", "chrome-headless-shell", body);
-            pinned(&packed, CHROMIUM, "chrome-headless-shell")
-        });
         let fetch = Arc::new(FileFetch::default());
+        #[cfg(target_os = "linux")]
+        let browser = chromium::file_browser(directory.path(), fetch.clone());
+        #[cfg(not(target_os = "linux"))]
+        let browser = Chromium::new(directory.path());
         let machine = Machine {
             platform: Platform::Linux,
             search_path: bin.into_os_string(),
@@ -374,7 +378,6 @@ impl Pressing {
             parts: Parts::new(
                 directory.path().join("parts"),
                 Some(pinned(&herdr, PINNED_VERSION, "herdr-core")),
-                browser,
                 fetch.clone(),
             ),
         };
@@ -382,6 +385,7 @@ impl Pressing {
             directory,
             fetch,
             machine,
+            browser,
         }
     }
 
@@ -403,12 +407,12 @@ impl Pressing {
 
     async fn press(&self, operation_id: &str, herdr: HerdrError) -> anyhow::Result<Prepared> {
         self.machine
-            .press_parts(operation_id, Err(herdr), None)
+            .press_parts(operation_id, Err(herdr), &self.browser)
             .await
     }
 
     async fn report(&self, herdr: HerdrError) -> (Vec<goblinsd::setup::Dependency>, Vec<Step>) {
-        self.machine.report(Err(herdr), None).await
+        self.machine.report(Err(herdr), &self.browser).await
     }
 }
 
@@ -425,10 +429,11 @@ fn older() -> HerdrError {
 
 const PINNED_HERDR: &str = "echo herdr-core 0.1.23";
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
 async fn one_press_installs_a_missing_herdr_core_and_browser_into_the_apps_own_folder_and_the_check_passes()
  {
-    let fixture = Pressing::new(PINNED_HERDR, Some(&format!("echo Chromium {CHROMIUM}")));
+    let fixture = Pressing::new(PINNED_HERDR);
 
     let (before, plan) = fixture.report(not_found()).await;
     let prepared = fixture.press("first-press", not_found()).await.unwrap();
@@ -466,34 +471,30 @@ async fn one_press_installs_a_missing_herdr_core_and_browser_into_the_apps_own_f
         assert_eq!(mode(&fixture.folder("herdr-core")), 0o700);
     }
     assert_eq!(fixture.entries("herdr-core"), [PINNED_VERSION]);
-    assert_eq!(fixture.entries("browser"), [CHROMIUM]);
+    assert!(!fixture.folder("browser").exists());
+    assert_eq!(fixture.browser.status().await, InstallStatus::Ready);
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 2);
     for id in ["herdr_core", "browser"] {
         let part = after.iter().find(|d| d.id == id).unwrap();
         assert!(part.installed.is_some(), "{id} {part:?}");
     }
     assert_eq!(again.len(), 1, "{again:?}");
     assert_eq!(again[0].id, OPEN_AGAIN);
-    assert_eq!(again[0].prepares, ["herdr_core", "browser"]);
+    assert_eq!(again[0].prepares, ["herdr_core"]);
     assert_eq!(
         again[0].by_hand.as_deref(),
         Some(
-            "Herdr Core and the browser are installed in Goblins's own folder; close Code Goblins and open it again to use them"
-        )
-    );
-    assert_eq!(
-        fixture.machine.parts.installed_browser(),
-        Some(
-            fixture
-                .folder("browser")
-                .join(CHROMIUM)
-                .join("chrome-headless-shell")
+            "Herdr Core is installed in Goblins's own folder; close Code Goblins and open it again to use it"
         )
     );
 }
 
 #[tokio::test]
 async fn an_out_of_date_herdr_core_is_updated_and_a_broken_copy_in_the_folder_is_replaced() {
-    let fixture = Pressing::new(PINNED_HERDR, None);
+    let fixture = Pressing::new(PINNED_HERDR);
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert_eq!(fixture.browser.install().await, InstallStatus::Ready);
+    }
     let target = fixture.folder("herdr-core").join(PINNED_VERSION);
     std::fs::create_dir_all(&target).unwrap();
     script(&target.join("herdr-core"), "echo herdr-core 0.1.20");
@@ -521,7 +522,7 @@ async fn a_new_herdr_core_that_fails_its_check_leaves_the_previous_one_in_place(
             "Herdr Core was not installed: the new Herdr Core did not report a version; the previous one was put back",
         ),
     ] {
-        let fixture = Pressing::new(body, None);
+        let fixture = Pressing::new(body);
         let target = fixture.folder("herdr-core").join(PINNED_VERSION);
         let kept = fixture.folder("herdr-core").join("0.1.20");
         for folder in [&target, &kept] {
@@ -555,7 +556,7 @@ async fn a_new_herdr_core_that_fails_its_check_leaves_the_previous_one_in_place(
 
 #[tokio::test]
 async fn a_download_that_does_not_match_its_pinned_checksum_is_refused_and_leaves_nothing_behind() {
-    let mut fixture = Pressing::new(PINNED_HERDR, None);
+    let mut fixture = Pressing::new(PINNED_HERDR);
     let mut wrong = fixture.machine.parts.herdr_core.clone().unwrap();
     wrong.sha256 = "0".repeat(64);
     fixture.machine.parts.herdr_core = Some(wrong);
@@ -586,7 +587,7 @@ async fn a_download_that_does_not_match_its_pinned_checksum_is_refused_and_leave
 
 #[tokio::test]
 async fn a_repeated_press_answers_once_and_a_new_one_finds_nothing_to_download() {
-    let fixture = Pressing::new(PINNED_HERDR, None);
+    let fixture = Pressing::new(PINNED_HERDR);
 
     let (first, second) = tokio::join!(
         fixture.press("same-press", not_found()),
@@ -602,7 +603,10 @@ async fn a_repeated_press_answers_once_and_a_new_one_finds_nothing_to_download()
     assert_eq!(first.unwrap(), Prepared::Installed);
     assert_eq!(second.unwrap(), Prepared::Installed);
     assert_eq!(third, Prepared::Installed);
-    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fixture.fetch.fetched.load(Ordering::SeqCst),
+        1 + usize::from(cfg!(all(target_os = "linux", target_arch = "x86_64")))
+    );
     assert!(
         matches!(
             fresh.downcast_ref::<StateError>(),
@@ -619,23 +623,106 @@ async fn a_repeated_press_answers_once_and_a_new_one_finds_nothing_to_download()
     );
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
-async fn without_a_pinned_browser_the_browser_stays_optional_and_says_what_is_missing() {
-    let fixture = Pressing::new(PINNED_HERDR, None);
+async fn a_browser_press_waits_for_a_reader_and_records_one_successful_download() {
+    use std::{future::poll_fn, task::Poll, time::Duration};
+
+    let fixture = Pressing::new(PINNED_HERDR);
+    let press = || {
+        fixture.machine.press_parts(
+            "install-browser",
+            Ok(PINNED_VERSION.to_owned()),
+            &fixture.browser,
+        )
+    };
+    let gate = fixture.browser.install_gate();
+    let reader = gate.read().await;
+    let mut installation = std::pin::pin!(press());
+    let deadline = Duration::from_secs(15);
+
+    tokio::time::timeout(
+        deadline,
+        poll_fn(|cx| {
+            if let Poll::Ready(answer) = installation.as_mut().poll(cx) {
+                panic!("the press finished while a reader held the gate: {answer:?}");
+            }
+            if gate.try_read().is_err() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 0);
+    drop(reader);
+    let prepared = tokio::time::timeout(deadline, installation)
+        .await
+        .unwrap()
+        .unwrap();
+    let replay = press().await.unwrap();
+
+    assert_eq!(prepared, Prepared::Installed);
+    assert_eq!(replay, prepared);
+    assert_eq!(fixture.browser.status().await, InstallStatus::Ready);
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn a_bad_browser_digest_is_reported_and_only_a_new_press_can_repair_it() {
+    let fixture = Pressing::new(PINNED_HERDR);
+    let path = fixture.directory.path().join("fixture.zip");
+    let archive = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"wrong archive").unwrap();
+    let current = || Ok(PINNED_VERSION.to_owned());
+    let press = |id| fixture.machine.press_parts(id, current(), &fixture.browser);
+
+    let first = press("first").await.unwrap();
+    let (found, plan) = fixture.machine.report(current(), &fixture.browser).await;
+    std::fs::write(&path, archive).unwrap();
+    let replay = press("first").await.unwrap();
+
+    let reason = InstallStatus::DigestMismatch.detail();
+    assert_eq!(
+        first,
+        Prepared::Failed {
+            reason: reason.into()
+        }
+    );
+    assert_eq!(replay, first);
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 1);
+    assert!(!fixture.browser.is_installed());
+    let browser = found.iter().find(|d| d.id == "browser").unwrap();
+    assert!(!browser.found);
+    assert_eq!(browser.detail.as_deref(), Some(reason));
+    assert_eq!(plan[0].prepares, ["browser"]);
+    assert_eq!(press("repair").await.unwrap(), Prepared::Installed);
+    assert_eq!(fixture.browser.status().await, InstallStatus::Ready);
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 2);
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[tokio::test]
+async fn previews_without_a_sandbox_offer_no_download() {
+    let fixture = Pressing::new(PINNED_HERDR);
 
     let (found, plan) = fixture
         .machine
-        .report(Ok(PINNED_VERSION.to_owned()), None)
+        .report(Ok(PINNED_VERSION.to_owned()), &fixture.browser)
         .await;
 
     let browser = found.iter().find(|d| d.id == "browser").unwrap();
     assert!(!browser.found);
-    assert_eq!(
-        browser.detail.as_deref(),
-        Some(
-            "GOBLINS_CHROMIUM is not set; this build carries no pinned browser with a published checksum, so Goblins cannot install one"
-        )
+    assert!(
+        browser
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("previews are unavailable")
     );
-    assert_eq!(plan, []);
+    assert!(plan.is_empty());
     assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 0);
 }

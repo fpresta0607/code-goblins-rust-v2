@@ -59,6 +59,8 @@ pub struct Site {
     pub picture: Option<SitePicture>,
     #[serde(skip)]
     pub folder: PathBuf,
+    #[serde(skip)]
+    pub(crate) listeners: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -174,16 +176,13 @@ pub fn loopback_address(address: &str) -> Result<url::Url> {
     Ok(parsed)
 }
 
-fn address_of(listeners: &[Listener]) -> String {
+fn address_of(listeners: &[Listener]) -> std::net::SocketAddr {
     let dialed = listeners
         .iter()
         .filter_map(|listener| kernel::dialed(listener.ip))
         .find(IpAddr::is_ipv4)
         .unwrap_or(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST));
-    format!(
-        "http://{}/",
-        std::net::SocketAddr::new(dialed, listeners[0].port)
-    )
+    std::net::SocketAddr::new(dialed, listeners[0].port)
 }
 
 fn site_id(root: &Root, port: u16) -> String {
@@ -218,7 +217,7 @@ pub struct SiteService {
     pub(crate) store: StateStore,
     sessions: Arc<SessionService>,
     projects: Arc<ProjectService>,
-    chromium: Arc<Chromium>,
+    chromium: Chromium,
     kernel: Arc<dyn Kernel>,
     known: tokio::sync::Mutex<Known>,
     pictures: SitePictures,
@@ -230,7 +229,7 @@ impl SiteService {
         store: StateStore,
         sessions: Arc<SessionService>,
         projects: Arc<ProjectService>,
-        chromium: Arc<Chromium>,
+        chromium: Chromium,
     ) -> Arc<Self> {
         Self::with_kernel(store, sessions, projects, chromium, Arc::new(Proc))
     }
@@ -239,14 +238,14 @@ impl SiteService {
         store: StateStore,
         sessions: Arc<SessionService>,
         projects: Arc<ProjectService>,
-        chromium: Arc<Chromium>,
+        chromium: Chromium,
         kernel: Arc<dyn Kernel>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            chromium: chromium.with_store(&store),
             store,
             sessions,
             projects,
-            chromium,
             kernel,
             known: tokio::sync::Mutex::new(Known::default()),
             pictures: SitePictures::default(),
@@ -258,7 +257,7 @@ impl SiteService {
         self.store.now_ms()
     }
 
-    pub fn chromium(&self) -> &Arc<Chromium> {
+    pub fn chromium(&self) -> &Chromium {
         &self.chromium
     }
 
@@ -279,7 +278,7 @@ impl SiteService {
                 .collect();
             let truncated = sites.len() > LISTED_SITES;
             sites.truncate(LISTED_SITES);
-            let wanted: Vec<(String, String)> = sites
+            let wanted: Vec<Site> = sites
                 .iter()
                 .filter(|site| {
                     let check = known.checks.get(&site.id);
@@ -291,10 +290,10 @@ impl SiteService {
                         && tried.is_none_or(|tried| now - tried >= PICTURE_RETRY_MS)
                         && taken.is_none_or(|taken| now - taken >= PICTURE_AGE_MS)
                 })
-                .map(|site| (site.id.clone(), site.address.clone()))
+                .cloned()
                 .collect();
-            for (id, _) in &wanted {
-                known.checks.entry(id.clone()).or_default().tried_at_ms = Some(now);
+            for site in &wanted {
+                known.checks.entry(site.id.clone()).or_default().tried_at_ms = Some(now);
             }
             for site in &mut sites {
                 self.annotate(site, &known);
@@ -350,28 +349,37 @@ impl SiteService {
         let pids: Vec<u32> = roots.iter().map(|root| root.pid).collect();
         let reader = self.kernel.clone();
         let engine = std::process::id();
-        let scanned =
-            tokio::task::spawn_blocking(move || kernel::scan(reader.as_ref(), &pids, engine))
-                .await?;
+        let scanned = self
+            .store
+            .tasks
+            .spawn_blocking(move || kernel::scan(reader.as_ref(), &pids, engine))
+            .await?;
         known.scanned_at_ms = Some(now);
         let owned = scanned.unwrap_or_else(|over| {
             eprintln!("local sites: the scan passed its {over:?} cap, so no site is listed");
             Vec::new()
         });
-        let mut found: BTreeMap<(usize, u16), Vec<Listener>> = BTreeMap::new();
+        let mut found: BTreeMap<(usize, u16), Vec<kernel::Owned>> = BTreeMap::new();
         for owned in owned {
             found
                 .entry((owned.root, owned.listener.port))
                 .or_default()
-                .push(owned.listener);
+                .push(owned);
         }
         let mut sites = Vec::new();
         let mut seen_ports = std::collections::BTreeSet::new();
-        for ((index, port), listeners) in found {
+        for ((index, port), owned) in found {
             if !seen_ports.insert(port) {
                 continue;
             }
             let root = &roots[index];
+            let listeners: Vec<Listener> = owned.iter().map(|entry| entry.listener).collect();
+            let address = address_of(&listeners);
+            let inodes = owned
+                .iter()
+                .filter(|entry| kernel::dialed(entry.listener.ip) == Some(address.ip()))
+                .map(|entry| entry.inode)
+                .collect();
             let id = site_id(root, port);
             known.first_seen.entry(id.clone()).or_insert(now);
             sites.push(Site {
@@ -379,7 +387,8 @@ impl SiteService {
                 id,
                 project_id: root.project_id.clone(),
                 quest_id: root.quest_id.clone(),
-                address: address_of(&listeners),
+                address: format!("http://{address}/"),
+                listeners: inodes,
                 name: None,
                 name_from: None,
                 started_by: root.started_by.clone(),
@@ -471,7 +480,7 @@ impl SiteService {
         drop(self.capturing.lock().await);
     }
 
-    fn photograph(self: &Arc<Self>, wanted: Vec<(String, String)>) {
+    fn photograph(self: &Arc<Self>, wanted: Vec<Site>) {
         if wanted.is_empty() {
             return;
         }
@@ -481,12 +490,13 @@ impl SiteService {
         let service = self.clone();
         self.store.tasks.spawn(async move {
             let _turn = turn;
-            for (id, address) in wanted {
-                if service.store.shutdown.is_cancelled() {
-                    break;
-                }
-                let captured = service.capture(&address).await;
-                service.remember(&id, captured).await;
+            for site in wanted {
+                let captured = tokio::select! {
+                    biased;
+                    () = service.store.shutdown.cancelled() => break,
+                    captured = service.capture(&site) => captured,
+                };
+                service.remember(&site.id, captured).await;
             }
         });
     }
@@ -521,7 +531,8 @@ impl SiteService {
         }
     }
 
-    async fn capture(&self, address: &str) -> Result<Captured> {
+    async fn capture(&self, site: &Site) -> Result<Captured> {
+        let address = &site.address;
         loopback_address(address)?;
         ensure!(
             self.known
@@ -529,14 +540,15 @@ impl SiteService {
                 .await
                 .sites
                 .iter()
-                .any(|site| site.address == address),
+                .any(|current| current.id == site.id && current.listeners == site.listeners),
             "only a running site of a project is pictured"
         );
-        let (cdp, _lease) = self.chromium.lease().await?;
+        let (cdp, lease) = self.chromium.lease(&site.project_id).await?;
+        let _permit = lease.allow_site(address, &site.listeners)?;
         let context = cdp
             .call(
                 "Target.createBrowserContext",
-                json!({"disposeOnDetach": true}),
+                lease.context_parameters(),
                 None,
             )
             .await?["browserContextId"]
@@ -551,6 +563,7 @@ impl SiteService {
                 None,
             )
             .await;
+        drop(lease);
         match taken {
             Ok(taken) => taken,
             Err(_) => bail!("the site did not draw its first screen in time"),
@@ -597,26 +610,28 @@ impl SiteService {
         .await?
         .checked()?;
         let folder = site.folder.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut digest = Sha256::new();
-            digest.update(&status);
-            for entry in status.split(|byte| *byte == 0) {
-                let Some(path) = std::str::from_utf8(entry).ok().and_then(changed_path) else {
-                    continue;
-                };
-                if let Ok(seen) = std::fs::symlink_metadata(folder.join(path)) {
-                    digest.update(seen.len().to_le_bytes());
-                    if let Ok(modified) = seen.modified()
-                        && let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH)
-                    {
-                        digest.update(since.as_nanos().to_le_bytes());
+        self.store
+            .tasks
+            .spawn_blocking(move || {
+                let mut digest = Sha256::new();
+                digest.update(&status);
+                for entry in status.split(|byte| *byte == 0) {
+                    let Some(path) = std::str::from_utf8(entry).ok().and_then(changed_path) else {
+                        continue;
+                    };
+                    if let Ok(seen) = std::fs::symlink_metadata(folder.join(path)) {
+                        digest.update(seen.len().to_le_bytes());
+                        if let Ok(modified) = seen.modified()
+                            && let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH)
+                        {
+                            digest.update(since.as_nanos().to_le_bytes());
+                        }
                     }
                 }
-            }
-            hex::encode(digest.finalize())
-        })
-        .await
-        .context("the folder digest stopped")
+                hex::encode(digest.finalize())
+            })
+            .await
+            .context("the folder digest stopped")
     }
 }
 
@@ -840,13 +855,16 @@ mod tests {
             port: 5173,
         };
 
-        assert_eq!(address_of(&[listener("::1")]), "http://[::1]:5173/");
+        assert_eq!(address_of(&[listener("::1")]).to_string(), "[::1]:5173");
         assert_eq!(
-            address_of(&[listener("::1"), listener("127.0.0.1")]),
-            "http://127.0.0.1:5173/"
+            address_of(&[listener("::1"), listener("127.0.0.1")]).to_string(),
+            "127.0.0.1:5173"
         );
-        assert_eq!(address_of(&[listener("::")]), "http://[::1]:5173/");
-        assert_eq!(address_of(&[listener("0.0.0.0")]), "http://127.0.0.1:5173/");
+        assert_eq!(address_of(&[listener("::")]).to_string(), "[::1]:5173");
+        assert_eq!(
+            address_of(&[listener("0.0.0.0")]).to_string(),
+            "127.0.0.1:5173"
+        );
     }
 
     #[test]
@@ -864,7 +882,7 @@ mod tests {
         let owned = kernel::scan(&kernel, &[10], ENGINE).unwrap();
         let listeners: Vec<Listener> = owned.iter().map(|owned| owned.listener).collect();
 
-        assert_eq!(address_of(&listeners), "http://[::1]:8080/");
+        assert_eq!(address_of(&listeners).to_string(), "[::1]:8080");
     }
 
     #[test]

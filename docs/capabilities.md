@@ -86,7 +86,24 @@ A reviewer sandbox has a private HOME.
 No request can add a credential or runtime mount to it.
 Mounting a project does not grant the whole user's home, the whole Goblins state directory, or Windows drives.
 
-Browser preview URLs are registered origins with sandboxed frames or external links. Some sites refuse embedding. Controlled browser actions require a configured MCP provider, such as Playwright MCP. A URL registration alone is not browser control. Changing preview origins requires reloading Home's origin policy.
+On Linux x86-64 and in WSL2, the Browser tile previews running local sites from the selected project for the owner.
+Setup installs a pinned Chrome for Testing headless shell and checks the archive's SHA-256 before unpacking.
+The engine verifies the installed files before a browser start and runs the browser in Bubblewrap.
+The sandbox can read its install, system libraries and fonts, and write only to a size-capped scratch profile and scratch folder that vanish when the browser stops.
+Up to four projects can run a browser at once.
+Each project runs a separate Chromium in its own network namespace with no route to the host, the local network, Tailscale, link-local addresses or the internet.
+Its only way out is a small relay on the namespace's loopback that hands each connection to the engine over a private unix socket.
+Each sandbox sees only its project's socket.
+The proxy checks the listener identity of each site granted to an open tab or picture capture before forwarding data.
+When the last grant ends, the proxy closes the site's connections.
+The browser stops when the last tab closes or its last viewed site stops and no picture is being taken.
+Every request a page makes is held until the engine has checked it, whatever its type.
+The seccomp filter uses a deny list for debugging, cross-process access, kernel modules, mounts, namespaces, system administration and other sensitive calls.
+For IPv4 and IPv6 it permits only stream and datagram sockets with the default protocol, TCP or UDP.
+Building an allow list from a trace of the pinned shell is future work.
+The browser cannot gain privileges, and its processes, open files and memory are capped.
+The tile stays unavailable when the install fails verification or its sandbox cannot start.
+Agent browser tools require a configured MCP provider such as Playwright MCP.
 
 ## What the sandbox does not buy
 

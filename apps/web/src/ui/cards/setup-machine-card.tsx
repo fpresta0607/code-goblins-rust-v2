@@ -13,9 +13,10 @@ import { AccountLine } from "./account-line";
 import { CardFoot } from "./card-foot";
 import { CardHeader } from "./card-header";
 
-const PARTS_DETAIL = "Downloads the pinned version, checks its SHA-256 and keeps the one before until the new one works";
+const PARTS_DETAIL = "Checks each download against its pinned SHA-256 before installing";
 
 function rowDetail(row: MachineRow): string {
+  if (row.id === "browser" && row.detail) return row.detail;
   const state = row.version ? `${STATE_TEXT[row.state]}, ${row.version}` : STATE_TEXT[row.state];
   return row.detail ? `${state}: ${row.detail}` : state;
 }
@@ -41,9 +42,10 @@ type SetupMachineCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"
 };
 
 function MachineLine({ row }: { row: MachineRow }) {
+  const icon = row.state === "ready" ? "check" : row.state === "optional" ? "minus" : "warning";
   return (
     <AccountLine
-      lead={<Icon name={row.state === "optional" ? "minus" : "warning"} className="mx-1 size-icon-lg text-muted" />}
+      lead={<Icon name={icon} className="mx-1 size-icon-lg text-muted" />}
       name={row.name}
       detail={rowDetail(row)}
     />
