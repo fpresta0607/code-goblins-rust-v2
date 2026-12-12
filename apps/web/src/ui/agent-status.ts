@@ -5,10 +5,10 @@ const STATUS_TEXT: Readonly<Record<AgentStatus, string>> = {
   found: "Found",
   "signing-in": "Signing in",
   missing: "Setup needed",
-  installing: "installing",
+  installing: "Installing",
   installed: "Unchecked",
   failed: "Check failed",
-  "install-failed": "install failed",
+  "install-failed": "Install failed",
   unavailable: "Unavailable",
 };
 

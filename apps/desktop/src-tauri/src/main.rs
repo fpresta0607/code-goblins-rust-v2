@@ -21,7 +21,10 @@ mod record;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod setup;
+#[cfg(any(windows, test))]
+mod snap;
 mod status;
+mod window_frame;
 // The Windows host logic is built on other platforms only so its tests run
 // there too.
 #[cfg(any(windows, test))]
@@ -273,7 +276,7 @@ fn report(app: &AppHandle, stopped: Option<Problem>, line: &str) {
             );
         } else if let Some(window) = main.get_webview_window("workshop") {
             let _ = window.eval("document.documentElement.inert = false");
-            let _ = window.set_title(&title);
+            window_frame::notice(&window, &title);
         }
         reveal(&main);
         shell.busy.store(false, Ordering::Release);
@@ -298,7 +301,7 @@ fn set_engine_origin(
     current
         .as_ref()
         .filter(|page| !connection::is_engine_page(page, previous.as_ref()))
-        .map(project_file::capability)
+        .map(|page| project_file::capability(page).permission("allow-window-action"))
 }
 
 fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected: &'static str) {
@@ -461,7 +464,10 @@ fn main() {
         serve_page(context.app_handle(), request.uri().path())
     });
     builder
-        .invoke_handler(tauri::generate_handler![project_file::open_project_file])
+        .invoke_handler(tauri::generate_handler![
+            project_file::open_project_file,
+            window_frame::window_action
+        ])
         .setup(|app| {
             let resources = app.path().resource_dir()?;
             let local_data = app.path().app_local_data_dir()?;
@@ -503,11 +509,20 @@ fn main() {
                 .separator()
                 .text("quit", engine::QUIT_LABEL)
                 .build()?;
-            let mut menu_bar = MenuBuilder::new(app).item(&workshop);
             if edit_menu::IS_SHOWN {
-                menu_bar = menu_bar.item(&edit_menu::build(app)?);
+                let menu_bar = MenuBuilder::new(app)
+                    .item(&workshop)
+                    .item(&edit_menu::build(app)?)
+                    .build()?;
+                app.set_menu(menu_bar)?;
             }
-            app.set_menu(menu_bar.build()?)?;
+            app.manage(workshop);
+            let frame = tauri::ipc::CapabilityBuilder::new("packaged-frame")
+                .window("workshop")
+                .permission("allow-window-action");
+            #[cfg(windows)]
+            let frame = frame.remote(connection::offline().origin().ascii_serialization());
+            app.add_capability(frame)?;
             let tray_menu = MenuBuilder::new(app)
                 .text("reconnect", "Show / reconnect")
                 .text("reload", "Restart UI")
@@ -541,6 +556,15 @@ fn main() {
             let shown: Arc<OnceLock<WebviewWindow>> = Arc::new(OnceLock::new());
             let navigating = shown.clone();
             let window = WebviewWindowBuilder::new(app, "workshop", start_page())
+                .initialization_script(window_frame::script());
+            #[cfg(target_os = "macos")]
+            let window = window
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(12.0, 13.0));
+            #[cfg(not(target_os = "macos"))]
+            let window = window.decorations(false);
+            let window = window
                 .title("Code Goblins | Connecting")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(680.0, 480.0)
@@ -615,6 +639,7 @@ fn main() {
             #[cfg(windows)]
             if let Ok(handle) = window.hwnd() {
                 engine.set_owner(handle.0 as isize);
+                snap::install(handle.0)?;
             }
             #[cfg(target_os = "linux")]
             window.with_webview(|webview| {

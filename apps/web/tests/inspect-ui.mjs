@@ -37,6 +37,7 @@ export async function inspectUi(rootSelector = ".ui") {
     .map(describe);
 
   const horizontalScroll = [root, ...everything]
+    .filter((element) => !element.matches("pre, [data-horizontal-scroll='diagram']"))
     .filter((element) => element.scrollWidth > element.clientWidth && ["auto", "scroll"].includes(getComputedStyle(element).overflowX))
     .map(describe);
 

@@ -55,7 +55,7 @@ fn tell(app: &AppHandle, line: &str) {
     let main = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = main.get_webview_window("workshop") {
-            let _ = window.set_title(&title);
+            crate::window_frame::notice(&window, &title);
         }
     });
 }

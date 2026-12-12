@@ -2,3 +2,8 @@
 identifier = "allow-open-project-file"
 description = "Open a registered project file from the workshop."
 commands.allow = ["open_project_file"]
+
+[[permission]]
+identifier = "allow-window-action"
+description = "Move and control the workshop window and open its native menu."
+commands.allow = ["window_action"]

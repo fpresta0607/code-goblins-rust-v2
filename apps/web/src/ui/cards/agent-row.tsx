@@ -13,8 +13,9 @@ type AgentRowProps = {
 
 export function AgentRow({ name, harness, status, isBusy = false, onAct }: AgentRowProps) {
   const actionLabel = agentActionLabel(status);
+  const detail = status === "missing" && window.goblinsDesktop === "windows" ? "Ubuntu setup" : agentStatusText(status);
   return (
-    <AccountLine harness={harness} name={name} detail={agentStatusText(status)}>
+    <AccountLine harness={harness} name={name} detail={detail}>
       {actionLabel && onAct ? (
         <TextButton aria-label={`${actionLabel} ${name}`} disabled={isBusy} onClick={onAct}>
           {actionLabel}

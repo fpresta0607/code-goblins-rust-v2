@@ -7,9 +7,10 @@ const CASES: readonly { status: AgentStatus; text: string; action: string | null
   { status: "found", text: "Found", action: "Sign in" },
   { status: "signing-in", text: "Signing in", action: null },
   { status: "missing", text: "Setup needed", action: "Install" },
+  { status: "installing", text: "Installing", action: null },
   { status: "installed", text: "Unchecked", action: null },
   { status: "failed", text: "Check failed", action: null },
-  { status: "install-failed", text: "install failed", action: "Install" },
+  { status: "install-failed", text: "Install failed", action: "Install" },
   { status: "unavailable", text: "Unavailable", action: null },
 ];
 

@@ -1,6 +1,7 @@
 import { CommandCenterButton } from "../ui/command-center-button";
 import { CrewRow } from "../ui/crew-row";
 import type { GoblinState } from "../ui/goblin-art";
+import { IconButton } from "../ui/icon-button";
 import { joinClasses } from "../ui/join-classes";
 import { NavRow } from "../ui/nav-row";
 import { Wordmark } from "../ui/wordmark";
@@ -27,7 +28,11 @@ export function CrewSidebar({ isCollapsed, ceoState, ceoDetail, isCeoOpen, crewS
   const openChatIds = tiles.tiles.flatMap((tile) => (tile.content.kind === "goblin" ? [tile.content.chatId] : []));
   return (
     <aside aria-label="Crew" data-feature="crew-sidebar" className={joinClasses("flex h-full min-h-0 min-w-0 flex-col gap-1 border-r border-divider bg-sunk", isCollapsed ? "items-center px-1 py-3" : "p-3")}>
-      <Wordmark isCollapsed={isCollapsed} data-feature="sidebar-wordmark" onToggle={onToggleCollapsed} />
+      {window.goblinsDesktop ? (
+        <IconButton icon="sidebar" label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!isCollapsed} onClick={onToggleCollapsed} />
+      ) : (
+        <Wordmark isCollapsed={isCollapsed} data-feature="sidebar-wordmark" onToggle={onToggleCollapsed} />
+      )}
       <NavRow icon="plus" label="New quest" isCollapsed={isCollapsed} data-feature="sidebar-new-quest" onClick={onNewQuest} />
       <NavRow icon="search" label="Search" hint="Ctrl K" isCollapsed={isCollapsed} data-feature="sidebar-search" onClick={() => tiles.openLauncher(null)} />
       <CommandCenterButton count={waitingCount} isCollapsed={isCollapsed} data-feature="sidebar-command-center" onClick={openCommandCenter} />

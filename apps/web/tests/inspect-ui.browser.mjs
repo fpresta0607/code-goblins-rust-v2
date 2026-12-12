@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { chromium } from "@playwright/test";
 import { createFixtureController, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
@@ -37,6 +38,7 @@ try {
   await page.setContent(`<main class="ui">
     <div class="list" style="overflow-y:auto;width:100px"><button style="width:101px">More</button></div>
     <div style="overflow:auto;width:100px"><button style="width:100px">Fits</button></div>
+    <pre style="overflow:auto;width:40px">a long line of code</pre>
     <div style="overflow:hidden;width:100px"><div style="width:110px"></div></div>
   </main>`);
   assert.deepEqual((await page.evaluate(inspectUi)).horizontalScroll, ["div.list:More"]);
@@ -51,6 +53,21 @@ try {
       .map(([id, name]) => ({ id, name, version: "1.0.0", state: "not_installed", installable: true, unavailable_reason: null, reason: null })),
   };
   await fixture.install(workshop);
+  const frame = readFileSync("../desktop/src-tauri/src/window-frame.js", "utf8");
+  const mark = readFileSync("src/assets/goblin-mark.svg", "utf8");
+  await workshop.addInitScript(`
+    window.actions = [];
+    window.__TAURI_INTERNALS__ = { invoke: async (command, { action }) => {
+      if (command !== "window_action") throw Error(command);
+      window.actions.push(action);
+      if (action === "toggle") {
+        window.maximized = !window.maximized;
+        window.dispatchEvent(new Event("resize"));
+      }
+      return !!window.maximized;
+    }};
+    (${frame})("windows", ${JSON.stringify(mark)});
+  `);
   await workshop.goto(origin);
   const more = workshop.getByRole("button", { name: /^More agents/ });
   await more.waitFor();
@@ -58,7 +75,23 @@ try {
   const crew = workshop.locator('[data-feature="sidebar-ceo"]');
   assert.deepEqual((await workshop.evaluate(inspectUi)).horizontalScroll, []);
   assert.equal(await crew.evaluate(row => row.nextElementSibling === null), true);
-  assert.equal(await workshop.getByText("Setup needed", { exact: true }).count(), 3);
+  assert.equal(await workshop.getByText("Ubuntu setup", { exact: true }).count(), 3);
+  const strip = workshop.getByRole("banner", { name: "Code Goblins" });
+  const control = (name) => strip.getByRole("button", { name, exact: true });
+  const maximize = await control("Maximize").boundingBox();
+  assert.deepEqual(maximize, { x: 1502 - 84, y: 4, width: 40, height: 32 }, "the Windows snap target matches the button");
+  await control("Workshop").press("Enter");
+  await workshop.evaluate(() => window.dispatchEvent(new CustomEvent("goblins-notice", { detail: "Up to date" })));
+  await strip.getByText("Up to date").waitFor();
+  await strip.dblclick();
+  await control("Restore").press("Space");
+  await control("Minimize").press("Enter");
+  await control("Close window").press("Enter");
+  assert.deepEqual(await workshop.evaluate(() => window.actions.filter(action => action !== "state")), ["menu", "drag", "toggle", "toggle", "minimize", "close"]);
+  assert.equal(await workshop.evaluate(() => document.querySelector(".ui").getBoundingClientRect().bottom), 855);
+  await workshop.getByRole("button", { name: "Install Pi" }).click();
+  await workshop.getByText("Unchecked", { exact: true }).waitFor();
+  assert.deepEqual(fixture.requests.map(({ path }) => path), ["/v2/agents/pi-acp/install"]);
   await more.click();
   const scroll = workshop.locator('[data-feature="first-run-agents"] button[aria-label^="Install "]').first().locator("../..");
   assert.ok(await scroll.evaluate(element => element.offsetWidth > element.clientWidth && element.scrollHeight > element.clientHeight), "classic scrollbars take up space");

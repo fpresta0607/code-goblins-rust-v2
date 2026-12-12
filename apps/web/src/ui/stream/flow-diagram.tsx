@@ -11,7 +11,7 @@ const BOTTOM_MARGIN = 6;
 export function FlowDiagram({ label, nodes, links }: FlowDiagramProps) {
   const height = Math.max(...nodes.map((node) => node.y)) + FLOW_NODE_HEIGHT + BOTTOM_MARGIN;
   return (
-    <div className="max-w-full overflow-x-auto">
+    <div data-horizontal-scroll="diagram" className="max-w-full overflow-x-auto">
       <svg viewBox={`0 0 ${FLOW_WIDTH} ${height}`} role="img" aria-label={label} className="block h-auto w-diagram max-w-full min-w-diagram-min stroke-muted">
         {links.map((path, index) => (
           <path key={index} d={path} className="fill-none" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />

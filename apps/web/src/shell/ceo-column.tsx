@@ -47,7 +47,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
 
   if (!chat || blocker?.isFirstRun) {
     return (
-      <section aria-label="CEO" data-feature="ceo" className={joinClasses("h-full min-h-0 min-w-0 overflow-auto p-6", blocker?.isFirstRun && "grid place-content-center justify-items-center")}>
+      <section aria-label="CEO" data-feature="ceo" className={joinClasses("h-full min-h-0 min-w-0 overflow-auto p-6", blocker?.isFirstRun && "grid grid-cols-1 place-content-center-safe justify-items-center")}>
         {blocker?.isFirstRun ? <FirstRun /> : <StatusLine text={blocker?.text ?? "The CEO's conversation is missing"} tone={blocker?.tone ?? "danger"} />}
       </section>
     );
