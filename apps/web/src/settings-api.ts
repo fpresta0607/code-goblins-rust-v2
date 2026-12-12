@@ -352,6 +352,29 @@ export type Archived = z.infer<typeof archivedSchema>;
 export const archiveDeletedSchema = z.object({ through_month: archiveMonth, months: z.array(archiveMonth), units: z.number().int().min(0) });
 export type ArchiveDeleted = z.infer<typeof archiveDeletedSchema>;
 
+const fullPath = z.string().regex(/^\//);
+
+export const backupTakenSchema = z.object({
+  operation_id: id,
+  backup: fullPath,
+  state_dir: fullPath,
+  bytes,
+  files: z.array(z.object({ path: z.string().min(1), bytes })),
+  created_at_ms: timestamp,
+  left_out: z.array(z.string().min(1)),
+});
+export type BackupTaken = z.infer<typeof backupTakenSchema>;
+
+export const uninstallPlanSchema = z.object({
+  state_dir: fullPath,
+  install_dir: fullPath.nullable(),
+  remove_data: z.boolean(),
+  removes: z.array(z.object({ path: fullPath, what: z.string().min(1) })),
+  keeps: z.array(z.object({ path: fullPath, why: z.string().min(1) })),
+  notes: z.array(z.string().min(1)),
+});
+export type UninstallPlan = z.infer<typeof uninstallPlanSchema>;
+
 export const doctorReportSchema = z.object({
   version: z.string().min(1),
   platform: z.string().min(1),
@@ -707,6 +730,8 @@ export function createSettingsClient(token: string) {
       read(archivedPageSchema, `/storage/archive/${segment(kind)}${before === null ? "" : `?before=${segment(before)}`}`, signal),
     archived: (kind: ArchiveKind, archivedId: string, signal?: AbortSignal) => read(archivedSchema, `/storage/archive/${segment(kind)}/${segment(archivedId)}`, signal),
     deleteArchive: (operation_id: string, through_month: string) => write(archiveDeletedSchema, "/storage/archive/delete", { operation_id, through_month }),
+    backUp: (operation_id: string, path: string) => write(backupTakenSchema, "/storage/backup", { operation_id, path }),
+    uninstallPlan: (removeData: boolean, signal?: AbortSignal) => read(uninstallPlanSchema, `/storage/uninstall-plan${removeData ? "?remove_data=true" : ""}`, signal),
 
     /** Exists. GET /v2/doctor */
     doctor: (signal?: AbortSignal) => read(doctorReportSchema, "/doctor", signal),

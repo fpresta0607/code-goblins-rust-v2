@@ -2,6 +2,7 @@ import type {
   Account,
   Archived,
   AgentModels,
+  BackupTaken,
   AgentOverview,
   CeoChoice,
   CeoRunner,
@@ -15,6 +16,7 @@ import type {
   ProviderKey,
   ScopedVariable,
   StorageReport,
+  UninstallPlan,
   UpdatesReport,
 } from "../../settings-api";
 import type { ArchiveListing, ArchiveRef } from "../archive-rules";
@@ -43,6 +45,8 @@ export type SettingsData = {
   storage: Loadable<StorageReport>;
   archive: Loadable<ArchiveListing>;
   archivedItem: Loadable<Archived>;
+  backup: Loadable<BackupTaken | null>;
+  uninstallPlan: Loadable<UninstallPlan>;
   diagnostics: Loadable<DoctorReport>;
 };
 
@@ -51,7 +55,7 @@ export type SettingsSection = keyof SettingsData;
 /** What the last failed press said, under the section it was made in. */
 export type SettingsFailures = Partial<Record<SettingsSection, string>>;
 
-export type SettingsView = { openAccountId: string | null; isMoreAgentsOpen: boolean; scope: EnvironmentScope; openArchived: ArchiveRef | null };
+export type SettingsView = { openAccountId: string | null; isMoreAgentsOpen: boolean; scope: EnvironmentScope; openArchived: ArchiveRef | null; isRemovingData: boolean };
 
 export type SettingsActions = {
   onRetry: (section: SettingsSection) => void;
@@ -75,4 +79,6 @@ export type SettingsActions = {
   onOpenArchived: (ref: ArchiveRef | null) => void;
   onMoreArchive: () => void;
   onDeleteArchive: (throughMonth: string) => void;
+  onBackUp: (path: string) => void;
+  onRemoveDataChange: (isRemoving: boolean) => void;
 };
