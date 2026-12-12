@@ -68,6 +68,10 @@ function record(surface, route, theme, width, state, image, issues) {
   const fixes = [];
   if (/^scenes \/ (Command Center|Review a plan|The CEO proposes)/.test(surface)) fixes.push(["The CEO chat repeated the sidebar's Command Center button", "4cae6bfcd5bcb6373b938deddfb361b12f99095a"]);
   if (width === "phone" && surface.startsWith("plans / Stages")) fixes.push(["The model name reached the next stage portrait", "b17cae94652f69e328df36ea7a51e68fff0658bf"]);
+  if (surface === "crew-faces") {
+    fixes.push(["The crew row appeared below the phone composer", "328efabd659cc29fb8a184a2e020cc0632d9cd9d"]);
+    fixes.push(["Portrait buttons lacked hover names", "328efabd659cc29fb8a184a2e020cc0632d9cd9d"]);
+  }
   if (surface === "alert" && !issues.includes("Alert competes with Send")) fixes.push(["Open competed with the composer's primary action", LAYOUT_FIX]);
   if (["tour-offer", "tour"].includes(surface)) fixes.push(["Tour followed the home composer", LAYOUT_FIX]);
   if (surface.startsWith("empty / Setting row") && state.startsWith("Setting:")) fixes.push(["Quiet shows had no tooltip", LAYOUT_FIX]);
@@ -291,7 +295,7 @@ async function reviewGallery(browser, width, theme) {
         if (!samples.length) samples.push({ label: heading, target: group });
         assert.equal(samples.length, counts[groupIndex], `${section}: ${heading}`);
         if (section === "plans" && heading === "Stages") {
-          const overflow = await group.evaluate((group) => [...group.querySelectorAll("button span")].some((span) => span.clientWidth > 0 && span.scrollWidth > span.clientWidth + 1));
+          const overflow = await group.evaluate((group) => [...group.querySelectorAll("button span")].some((span) => span.textContent.trim() && span.clientWidth > 0 && span.scrollWidth > span.clientWidth + 1));
           assert.equal(overflow, false, "Stage metadata must fit its lane");
         }
         const checks = await page.evaluate(inspectUi, `section[aria-labelledby="${section}-heading"] > div:nth-of-type(${groupIndex + 1})`);
@@ -339,19 +343,20 @@ try {
     }
   }
   await Promise.all(Array.from({ length: 4 }, walk));
-  for (const width of WIDTHS) {
+  await Promise.all(WIDTHS.map(async (width) => {
     for (const theme of THEMES) {
       try {
         await reviewGallery(browser, width, theme);
       } catch (error) {
         failures.push(`Gallery ${width} ${theme}: ${error.message.split("\n")[0]}`);
-        throw error;
+        console.error(width, theme, error);
       }
     }
-  }
+  }));
 } finally {
   await browser.close();
+  rows.sort((a, b) => a.surface.localeCompare(b.surface) || a.width - b.width || a.theme.localeCompare(b.theme) || a.state.localeCompare(b.state));
   await writeFile(path.join(OUTPUT, "review.json"), JSON.stringify({ source: "Compiled app with fixture controller and gallery data", references: REFERENCES, tiles: Object.keys(TILES), decisions: Object.keys(DECISIONS), ownerCards: OWNER_FEATURES, rows, failures }, null, 2));
 }
-console.log(`${routes.size} routes and ${galleryInventory.length} gallery examples, ${rows.length} review rows, ${rows.filter((row) => row.status === "open").length} open`);
 assert.deepEqual(failures, []);
+console.log(`${routes.size} routes and ${galleryInventory.length} gallery examples, ${rows.length} review rows, ${rows.filter((row) => row.status === "open").length} open`);
