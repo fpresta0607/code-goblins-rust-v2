@@ -319,6 +319,7 @@ impl ChatService {
         project_id: &str,
         cwd: &Path,
         argv: &[String],
+        product_mounts: &[(PathBuf, PathBuf)],
     ) -> Result<Vec<String>> {
         let tools = self.tool_mounts().await?;
         let home = Path::new("gates").join(project_id).join("home");
@@ -329,6 +330,7 @@ impl ChatService {
                 super::sandbox::FolderLaunch {
                     home: &home,
                     cwd,
+                    product_mounts,
                     is_writable: true,
                     is_terminal: false,
                     network: SandboxNetwork::Shared,
@@ -1565,6 +1567,7 @@ impl ChatService {
                             super::sandbox::FolderLaunch {
                                 home: &home,
                                 cwd: &cwd,
+                                product_mounts: &[],
                                 is_writable: mode == SandboxMode::ProjectWrite
                                     && !chat.spec.options.restricted_review,
                                 is_terminal: true,

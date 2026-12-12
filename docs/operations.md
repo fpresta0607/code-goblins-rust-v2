@@ -156,9 +156,37 @@ The exact `allowed_tools` list and project scope control what Goblins exposes.
 An empty allowlist permits no tool calls.
 Tools requiring approval appear in Home's approval flow.
 The scoped provider bridge is generated automatically for chats and never receives the global controller token.
-A browser URL tile is a viewer or link.
-Actual browser control requires a configured MCP browser server and its supported tools.
-Registering a URL alone does not add automation.
+Agent browser actions use the configured MCP browser server and its supported tools.
+
+For local-site previews on Linux x86-64 and WSL2, choose Download on the **This computer** card in Setup.
+The same press installs Herdr Core when it is missing or out of date and has a pinned download.
+The Browser is ready as soon as its files pass verification, even when Herdr Core needs the app to reopen.
+Where the sandbox is unavailable, Setup reports that previews are unavailable and offers no browser download.
+Setup downloads the pinned Chrome for Testing headless shell into the engine's private `browser` folder and checks its SHA-256 before unpacking.
+The archive hash was computed from Google's official Linux x86-64 download when the release was pinned.
+Setup reports when the Browser is missing, installing, ready, has a digest mismatch, or cannot start its sandbox.
+Install Bubblewrap 0.8 or newer with your system packages if the sandbox is unavailable.
+Chromium also needs its distribution's shared libraries and fonts.
+A download or integrity failure leaves the Browser off and Setup offers another install.
+The engine also refuses to start the browser while its `browser` folder is readable or writable by anyone but your account, and Setup says so in one line.
+Bubblewrap grants read-only access to the verified install, system libraries and fonts, and writable access only to a size-capped in-memory profile and scratch folder.
+The engine runs at most four project browsers at once, including browsers taking site pictures.
+Each project gets its own Chromium process, scratch profile and network namespace with only its own loopback.
+Closing the last tab or losing the last viewed site releases that browser once any picture in progress finishes.
+If the browser control pipe closes, the engine stops the project sandbox and relay before admitting another project.
+It has no route to this computer, the local network, Tailscale, link-local addresses or the internet, so a page cannot connect directly to a host service.
+A relay inside the sandbox, started from the engine program itself, listens on that loopback and passes each connection over a private unix socket to the engine's proxy.
+Only that project's socket is mounted in the sandbox.
+The engine creates the socket with mode 0600 in an owner-only directory with mode 0700.
+The proxy resolves no host names and forwards only to the loopback addresses of the running local sites of the project whose view made the request.
+The proxy handles up to 32 connections per project.
+It checks listener socket identities immediately after an idle period and at most once every 100 milliseconds during a burst.
+Connections share a check only if it started after they connected, and the proxy waits for that check before forwarding data.
+Closing a tab or detecting a stopped site releases its grants.
+The last grant closes open and pending connections, and an idle connection closes after five minutes.
+The browser can create only Unix, IPv4 and IPv6 sockets.
+A system-call filter blocks debugging, key, kernel-module, mount, namespace creation, io_uring and userfaultfd calls.
+The browser cannot gain privileges, and its open files, processes, memory and core dumps are capped.
 
 ## Start a structured conversation
 
@@ -283,8 +311,46 @@ Reaching `ready` requires fresh deterministic evidence, the project's rules pass
 A task whose reviewer or adversary runs on the same harness, executable, agent arguments and model as its implementer is refused when it is created, and a profile that names no model counts as the same as any model on that agent, since the agent's default may be that model.
 After the review approves, the task runs the further stages its checking tier requires, each in a new read-only conversation from the reviewer's template, except the adversarial test, which runs on the dispatch policy's escalation lane when the reviewer is chosen automatically, in this order: a product test for Deep and Critical, then a security review and an adversarial test for Critical.
 Each of them ends in the same JSON verdict as the review and is bound to the same fresh gate receipt; a stage that requests changes sends its findings to a repair, and every stage runs again after the repair's verification.
-The product test receives no diff and is told to use the product without reading the code; it passes only when its verdict carries `attachments`, each `{name, text}` with the exact output it saw, and the check keeps each attachment's name and the SHA-256 of its text.
-An approved product test without attachments counts as not run and stops the task for inspection.
+A stage that refuses the same verified candidate twice, or reports the same finding on lines the repair left unchanged, stops the task instead of sending another repair.
+The finding match reads the reported lines, so a repair can dodge it by editing around those lines or rewording the finding; the tier's total and per-failure repair budgets still bound the task either way.
+When the base commit's `.goblins/rules.json` names no product folders, the task records its product test as skipped with the reason `no built product to test` when it is created, and the quest shows that reason beside its tier.
+The review and the adversarial test still run, and nothing reaches the repair budget.
+The base commit decides this, and a change to the product folders in a worktree needs the owner's decision, so an implementer cannot skip the product test by editing the declaration.
+The product tester has no access to the source or diff and uses `goblins_product` to run a program from the snapshot sealed by the gate.
+Each attachment in an approval names the run's `receipt_id` and a short `name`.
+The engine checks the receipt against the tester's chat, the project, the current gate and the snapshot digest.
+For terminal evidence, copy one complete `output` or `stderr` stream into `text`, including trailing newlines.
+The engine compares the SHA-256 of that text with the recorded stream digests.
+Each stream can use up to 48 KiB after JSON escaping, and the entire verdict must fit in 64 KiB.
+For a picture, use `goblins_computer` in the same chat to capture the quest's screen after the cited run finishes and put the picture's SHA-256 in `picture`.
+The check keeps each attachment's name and digest.
+An approval needs at least one attachment or the test counts as not run and the task stops for inspection.
+An approval must also cite a run that exited 0 and carry the output that run printed as `text`, and a picture counts only beside such a text attachment.
+A chat has one run at a time, with four in all across the engine.
+Each run has no network and a read-only root, and `/tmp`, `/run` and `/dev/shm` hold 64 MiB each.
+It cannot create a user namespace, and one process gets at most 4 GiB of address space, 256 open files and files of 64 MiB, with 64 processes in all.
+Where the engine's user has a systemd user manager with delegated controllers, each run also has its own scope with 1 GiB of memory, no swap and 64 tasks, so a run that goes past it is killed and reports exit code 137.
+On a machine without one, the mounts and limits still apply but nothing caps the run's total memory: the run is recorded with `memory_capped` false and the product test in the Checks section says memory was not capped by a cgroup on this machine.
+The controller looks for the user manager once, when it starts, and uses its `systemd-run` only when only root can change that file.
+It also starts the product sandbox once at startup, and where that fails, such as with Bubblewrap older than 0.8 or a setuid one, product runs are refused with the reason.
+A later run whose sandbox or scope does not start is answered as an error, not as the product's exit code, and is not recorded as memory capped.
+An engine running as root refuses product runs unless that scope is available, because the process limit does not bind root.
+
+This example shows both forms for a program that prints `fixture ok` and a newline.
+Replace `RUN_ID` and `PICTURE_SHA256` with the values returned by the tools.
+
+```json
+{
+  "verdict": "approved",
+  "summary": "The program printed its status and opened the results screen.",
+  "findings": [],
+  "attachments": [
+    {"receipt_id": "RUN_ID", "name": "Status", "text": "fixture ok\n"},
+    {"receipt_id": "RUN_ID", "name": "Results", "picture": "PICTURE_SHA256"}
+  ]
+}
+```
+
 For the Standard, Deep and Critical tiers the plan prompt asks the planner to end the plan with a line `Acceptance checks:` and one `- ` line per check below it: three to five for Standard and at least three for Deep and Critical.
 The plan stage reports them as the check `tier:acceptance-first`, passed when the count is what the tier asks for, failed when it is not, and not run when the plan wrote none; the task goes on to implementation either way.
 
@@ -418,6 +484,9 @@ Removal reads the Away switch and records the removal in one store transaction, 
 Removal goes ahead only when the owner confirms it for that worktree, with `goblins task cleanup fix-parser --discard-ignored <worktree id>` or `?discard_ignored=<worktree id>` on either route.
 
 A task in `needs_attention` can be resumed with `task resume fix-parser` after resolving its blocker. The default starts fresh verification and retains the existing repair budget. For a specific repair, use `--file resume.json` with `{"instruction":"Your precise follow-up","reset_repair_budget":false}`. Resetting the budget requires explicit `true`; lifetime repair counts remain recorded. Uncertain or still-active child work must be reconciled before resume.
+A task that stopped because its tier's automatic repairs are all used also raises a Command Center card in `GET /v2/cards`, of kind `budget_spent`, until it resumes or is cancelled.
+The card says which tier ran out and how many repairs were used, and opens the quest.
+The engine names no other choice for a spent budget, so the card offers none.
 
 A task that is `ready` and has not landed takes more work as a follow-up, through a portfolio plan node that names it in `follows`.
 The follow-up is one more turn in the conversation that last wrote in the task's worktree, so the agent keeps its context, and verification and an independent review in a new conversation run again before the task is `ready`.

@@ -12,7 +12,7 @@ The app is a Rust engine and a React interface in a Tauri desktop shell, Herdr C
 
 ## Status of this pre-release
 
-Version 2.0.0-2 is the second pre-release of Code Goblins 2.0.
+Version 2.0.0-3 is the third pre-release of Code Goblins 2.0.
 It has been tested against stand-in agents and a fixture controller, not against live agent accounts.
 No agent has a recorded passing live run yet, and the installers have not yet been run on a clean machine.
 So this README says what the build does with each agent, never that an agent works.
@@ -32,12 +32,19 @@ These pictures show sample data from the test fixture controller, captured from 
 
 ### The CEO conversation and plans
 
-- **First run**: on first launch, three cards on Home set up your agents, a project and the agent that runs your CEO.
+- **First run** checks what your computer needs, offers Claude Code, Codex and Pi first and finds your projects folder.
+  You choose which repositories to add and which agent runs your CEO.
 - **The CEO conversation**: the composer on Home and the CEO row at the top of the sidebar open one lasting conversation with the CEO, which streams its answers and queues what you send while it is busy.
 - **Plan review**: a plan the CEO proposes waits as a card in the Command Center, where you approve it, decline it with a note, or send it back with notes and answers for the CEO to propose again.
+- **Files in messages** let you attach a picture or file, paste it or drop a folder to send its files.
+- **Queued messages** can be edited, cancelled or sent next, and Send now appears only when the agent takes input during a turn.
+- **Shell commands** start with `!` in an empty composer and run in a terminal tile in the chat's folder, outside the chat's sandbox.
+- **Saved drafts** keep your words, queued edits, attachments and tile layout in the engine.
 
 ### Quests and checks
 
+- **Stages** start from the verified work of the stages they depend on, and an agent that wrote or repaired the work cannot review it or run its risk check.
+- **Waiting questions** free a place in the plan for the next quest while a goblin waits for you.
 - **Quests tile**: the Quests tool in the launcher lists every quest under its project, with what each one is waiting for.
 - **Stage map and checks**: opening a quest shows its stages as a map with one block per check, and a check opens to its command, its output and its receipt.
 - **A quest's route**: a quest shows the kind of work it was sorted as, and the agent and model each of its stages got with the reason.
@@ -48,14 +55,21 @@ These pictures show sample data from the test fixture controller, captured from 
 ### The Command Center
 
 - **One card at a time**: questions from goblins, permission requests from agents, connector calls that need approval, plan reviews and high-risk work ready to merge wait here one card at a time, opened from the Command Center button in the sidebar, which shows their count.
+- **Sign-in and keys** have their own cards when an agent needs you to sign in again or supply a key or project secret.
+- **Answers** can be dictated or sent with a file or picture, and a correction from your answer history goes to the goblin that asked.
+- **Number keys** from 1 to 9 choose an option on a card.
 - **Count and notifications**: the window title carries the number of waiting cards, and Settings, Alerts turns on a desktop notification for each new card while the window is in the background.
 
 ### Tiles
 
 - **Launcher and tiles**: Ctrl K, Search in the sidebar or the plus on any tile opens the launcher, and tiles split, resize, maximize and swap by dragging a title or with Alt, Shift and an arrow key.
-- **Goblins and the crew**: a goblin in the sidebar opens its live session as a tile with its own composer, and the Goblin tool in the launcher shows the whole crew as squares.
+- **Crew** gives each goblin session its own square, even when several goblins share a quest, and a press opens that session.
+- **Charts, diagrams, tables and pictures** open from the chat in a read-only tile, and Files also previews GIF and WebP pictures.
+- **Browser** shows a project's running local sites and reloads a preview as a goblin changes the site, using the Chromium you name in `GOBLINS_CHROMIUM`.
 - **Terminal, files and Git**: the Terminal tile attaches to a terminal that Herdr Core keeps open, the Files tile browses a project or a quest's worktree, and the Git tile shows changes and diffs and, once a check has passed on the current commit, offers Commit, Ship as a draft pull request, and Merge.
-- **Review in Git**: the Git tile lists a project's commits, keeps your notes on a line of a diff, and saves a small edit you make to a changed file.
+- **Git** groups pull requests, the merge train, issues and changes in one tile across projects.
+  You can read a diff in one column, side by side or in the whole file, send the CEO a note on a range of lines and open a changed file in your desktop editor.
+- **Connections** previews a connector from an MCP registry `server.json` before you add it to a project.
 - **Help and the tour**: Help, under Settings, About or through the launcher's search, holds four ways to start, the five ideas, the keys worth knowing and a field that asks the CEO, and it starts a five-card tour.
 
 ### Agents and keys
@@ -65,6 +79,19 @@ These pictures show sample data from the test fixture controller, captured from 
 - **Agent sign-in**: Sign in uses the methods the agent itself reports, either finishing in a terminal tile that runs the agent's own login or offering the https sign-in address the agent gives to open in your browser.
 - **Provider keys**: a key entered once under Settings, Keys is stored encrypted, is never shown again, and signs in each installed agent that reads that provider's key once a probe with the key passes.
 - **Plan limits**: the Usage tile shows when a plan is at its limit and when it resets, only as its provider reports it.
+- **Models** are listed by agent and account, with modes, effort levels and the prices and context sizes the catalog has.
+
+### Settings and the desktop
+
+- **Settings** has search, controls for text size, the send key and messages sent during a turn, and a Diagnostics section with the engine's checks.
+- **Light theme** shows the workshop on Home, at work and while Away.
+- **Storage** shows disk use and lets you read archived chats and old CEO replies.
+  At the disk limit, cleanup starts with the oldest folders it can rebuild.
+- **Back up** in Storage saves the engine's state while it runs and shows the commands for restoring or uninstalling after you quit.
+- **About** lists pending updates and lets you turn on automatic adapter updates for idle agents.
+- **Update Code Goblins** in the Workshop menu checks the download's signature before installing and keeps the previous build so it can return to the old engine and state if the new engine fails its first check.
+  A signed upgrade and rollback still need a live run.
+- **The tray** keeps the app running on Windows and macOS when you close the last window.
 
 ### Away
 
@@ -81,7 +108,7 @@ These pictures show sample data from the test fixture controller, captured from 
 
 ### Install
 
-Download `Code-Goblins_2.0.0-2_x64.msi` from the [Releases](https://github.com/fpresta0607/code-goblins-rust-v2/releases) page and run it.
+Download `Code-Goblins_2.0.0-3_x64.msi` from the [Releases](https://github.com/fpresta0607/code-goblins-rust-v2/releases) page and run it.
 Each release also lists a `SHA256SUMS` file to check the download against.
 The installer uses the Microsoft Edge WebView2 runtime already on the machine and does not install it.
 
@@ -104,8 +131,8 @@ A step that fails shows what Windows or the installer printed with a Try again b
 If Windows cannot reach the engine, the window points to the `localhostForwarding` setting in `.wslconfig`.
 Inside Ubuntu the engine lives under `~/.local/share/code-goblins-v2` and keeps its state in `~/.local/state/goblins-v2`.
 
-The first run then walks three cards on Home: your agents, your projects and the agent that runs your CEO.
-A project is a folder inside Ubuntu, given by its full path.
+On first run, choose your agents, confirm the projects folder or browse for another one, then choose who runs your CEO.
+You can pick a folder in Ubuntu or on a Windows drive.
 Ship and Merge in the Git tile run GitHub's `gh` command inside Ubuntu, which the setup does not install, so install it and sign it in there before you ship.
 
 ### Claude Code with a Claude subscription
@@ -151,10 +178,8 @@ What the app offers instead is the agent's own login in a terminal tile, an http
 ## Linux and macOS
 
 **Linux.**
-The release workflow builds a Debian package, `Code-Goblins_2.0.0-2_amd64.deb`, that holds the app, the engine and the web interface.
-That package does not carry Herdr Core and declares no dependency on it, so the first launch stops at "Herdr Core 0.1.23 is not installed" until you install [Herdr Core 0.1.23](https://github.com/herdrdev/herdr-core#install) or set `GOBLINS_HC` to where it is.
-The first launch of 2.0.0-2 installs nothing else either, so with that package install Git, Bubblewrap, Node.js and npm yourself: agents run inside Bubblewrap, and most of them install from npm.
-The next package carries Herdr Core 0.1.23 and depends on Git, Bubblewrap, passt and Xvfb, so installing it with `apt` brings those in; no clean install of it has been tried yet.
+The release workflow builds a Debian package, `Code-Goblins_2.0.0-3_amd64.deb`, that holds the app, the engine and the web interface.
+The package includes Herdr Core 0.1.23 and depends on Git, Bubblewrap, passt and Xvfb, so installing it with `apt` brings those in.
 Its first run opens with a card that lists what the computer still lacks, and where `apt-get` and `pkexec` are present one Install press installs the missing packages with `apt-get` once the system grants administrator access.
 A program the package manager does not have, such as uv, is listed as a step to do by hand, and without `apt-get` and `pkexec` the card lists the packages to install yourself.
 On Linux the engine keeps provider keys in the desktop keyring when one answers, and otherwise in its own owner-only encrypted file.
@@ -163,58 +188,35 @@ On Linux the engine keeps provider keys in the desktop keyring when one answers,
 The Mac version follows the Windows and Linux ones.
 The release workflow can build a disk image for Apple silicon, but the macOS sandbox is not built yet.
 On a Mac every agent is therefore shown as not ready, installing, probing or signing in an agent is refused, and an agent runs only in a chat you have granted full access, without a sandbox.
-In the next pre-release the first run installs a missing Git, Node.js or uv with Homebrew after one press, and asks you to install Homebrew first when it is missing.
+On first run the app installs a missing Git, Node.js or uv with Homebrew after one press, and asks you to install Homebrew first when it is missing.
 
 ## Coming next
 
-### Merged for the next pre-release
-
-These are on the integration branch and not in 2.0.0-2.
-
-- Backup, restore and safe uninstall of the engine's state through `goblinsd`, and a restore as a clone that gives the copy a new identity and clears the original's phone address.
-- Housekeeping and archiving, with what Goblins holds on disk under Settings, Storage, and a disk limit that clears the oldest rebuildable folder first and never work that has not landed.
-- Finished chats that belong to no quest, and the CEO chat's ended turns, move to the archive after 14 days, and the CEO chat keeps its newest 100 turns; the app does not list archived chats yet.
-- Files in messages: pictures and files sent with a turn or a queued message, a dropped folder taken as its files, and a picture refused for an agent that takes none.
-- Queued messages you can edit, with Send now offered only when the agent takes a message during a turn.
-- A shell mode in the composer: a message that starts with `!` runs as a command in a terminal tile in the chat's folder.
-- The send key, what a message sent during a turn does, and the text size, in Settings, General.
-- Settings in sections under four groups with search, and a Diagnostics section that shows the engine's own checks.
-- A first run that offers Claude Code, Codex and Pi first, finds your projects folder, and shows what the computer lacks with one press to install it on Linux and macOS.
-- Cards that finish or renew an agent's sign-in, pass on what an agent asks you for, and ask for a provider key or a project secret.
-- Standard AG-UI events from the engine, read in the app through the official AG-UI client, with a reconnect that resumes after the last event it saw.
-- The Browser tile previewing a project's running local sites, with a picture of each and a reload when a goblin changes the site, through a Chromium you name in `GOBLINS_CHROMIUM`.
-- One Git tile with sections for pull requests, the merge train, issues and changes, read from GitHub through `gh`.
-- Models, modes and effort levels listed per agent and account, with context sizes and prices from the dated catalog where it has them, and routing that passes over a model the agent does not offer.
-- Stages that start from the verified work of the stages before them.
-- A review or risk check refused when its agent wrote or repaired the work it checks.
-- One wake for the CEO when several quests finish together, grouped by project, and a goblin's question to you that frees its plan's slot for the next quest while it waits.
-- One list of pending updates under Settings, About, with a press to apply each or all, each agent's own program shown beside its adapter, and automatic adapter updates for idle agents, off until you turn them on.
-- The Debian package carrying the pinned Herdr Core 0.1.23 and depending on Git, Bubblewrap, passt and Xvfb.
-
 ### Built and in review
 
-These are in open pull requests.
+These changes are in open pull requests and are outside 2.0.0-3.
 
-- Root issues and scheduled asks, which come after 2.0.
+- Checking tiers for quests, including a product test in a sandbox.
+- A pinned Chromium with a separate profile for each project.
+- Sign-in for MCP connectors that use OAuth.
+- Root issues and scheduled asks, both in draft for after 2.0.
 
 ### Planned
 
+- Permission modes for each chat and usage limits for per-use keys.
 - A live qualification run for every agent, a qualified state that routing respects, and one ACP driver for all of them.
-- Connectors added from the MCP registry, with their own sign-in and stored tokens.
 - An importer that carries Code Goblins 1 rulings, memory files and settings over.
 - Child quests with limits.
 - Stages the engine repeats until their checks pass.
 - Editing playbooks and saving a plan as a playbook.
-- Drafts kept by the engine, and conversation search.
+- Conversation search.
 - The composer's shell mode run inside the chat's sandbox.
-- More Command Center card kinds, number keys and answer history.
 - Rules and skills of your own that every agent reads.
 - Moving a stalled quest to another agent, and permission requests that last across a restart.
 - A network of its own for each sandbox.
 - Watching and taking over a goblin's own screen from the app.
-- The Browser tile's own pinned Chromium, with a profile per project and site approval.
+- Site approval in the Browser tile.
 - The phone's screens for its new pairing, with notifications and private access over Tailscale.
-- The app's own updater with rollback, and a tray that keeps the app running after its last window closes.
 - The macOS sandbox, so agents run on a Mac.
 - Forwarding a local sign-in callback from Windows into WSL.
 

@@ -541,7 +541,8 @@ pub fn next(entry: &Entry, event: &Event) -> Option<Entry> {
             AwaitingOwner
         }
         (
-            Committing | Updating | Verifying | Shipping | Merging | Requested,
+            Queued | Committing | Updating | Verifying | Shipping | Merging | Requested
+            | AwaitingOwner,
             Event::Failed { reason },
         ) => {
             next.reason = Some(reason.clone());
@@ -678,6 +679,24 @@ pub(crate) fn start_next(
         Some(id) => record(db, &id, &Event::Start, now),
         None => Ok(None),
     }
+}
+
+pub(super) fn invalidate(db: &Connection, task_id: &str, now: i64) -> StateResult<()> {
+    let mut query = db.prepare("SELECT id FROM merge_train_v1 WHERE task_id=?1 AND state NOT IN ('landed','cleaned_up','failed','removed','requested','uncertain')")?;
+    let ids = query
+        .query_map([task_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        record(
+            db,
+            &id,
+            &Event::Failed {
+                reason: "the task needs verification again before it can land".into(),
+            },
+            now,
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn open_entries(db: &Connection) -> StateResult<Vec<Entry>> {
@@ -966,7 +985,13 @@ impl TaskService {
             );
             return Ok(existing);
         }
-        let task = self.load(task_id).await?;
+        let mut task = self.load(task_id).await?;
+        if task.record.state == TaskState::Ready && self.reverify_raised_lineage(&mut task).await? {
+            bail!(refuse(
+                task_id,
+                "it needs verification at its higher inherited tier"
+            ));
+        }
         let record = &task.record;
         if record.state != TaskState::Ready {
             bail!(refuse(
@@ -1658,6 +1683,22 @@ impl TaskService {
     }
 
     async fn perform(&self, entry: &Entry, due: Due) -> Result<Option<Event>> {
+        if !matches!(due, Due::MergeStatus) {
+            let _guard = self.operations.lock().await;
+            let mut task = self.load(&entry.task_id).await?;
+            if matches!(due, Due::Ship | Due::Merge) && task.record.state != TaskState::Ready {
+                return Ok(Some(Event::Failed {
+                    reason: "the task is no longer ready for delivery".into(),
+                }));
+            }
+            if task.record.state == TaskState::Ready
+                && self.reverify_raised_lineage(&mut task).await?
+            {
+                return Ok(Some(Event::Failed {
+                    reason: "the task needs verification at its higher inherited tier".into(),
+                }));
+            }
+        }
         let project = &entry.worktree_project_id;
         let unconfirmed = |reason: Option<String>| Event::Unconfirmed {
             reason: reason.unwrap_or_else(|| "the outcome could not be confirmed".into()),
