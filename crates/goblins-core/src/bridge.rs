@@ -979,6 +979,10 @@ impl BridgeService {
                     let queue =
                         crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
                     current["queued"] = serde_json::to_value(queue.waiting().await?)?;
+                    let month = crate::agents::utc_time(self.store.now_ms())[..7].to_owned();
+                    current["turn_accounting"] = serde_json::to_value(
+                        crate::turn_ledger::summary(&self.store, month).await?,
+                    )?;
                 }
                 Ok(current)
             }
@@ -1389,7 +1393,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_orchestration_current",
-            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true; it adds work, the live, ready and cancelled tasks newest first with project, title, state, branch, last activity time, why it waits for capacity and the session a follow-up would continue with the context its agent last reported; work_not_listed, how many of each kind the list left out; and queued, the plan nodes not yet claimed with the reason each one waits. Pass work_project_id to list only one project's work. Results are observations, not permission or execution authority.",
+            "Read current task, terminal session, turn and takeover metadata for your project. Only the assigned CEO may request portfolio=true; it adds work, the live, ready and cancelled tasks newest first with project, title, state, branch, last activity time, why it waits for capacity and the session a follow-up would continue with the context its agent last reported; work_not_listed, how many of each kind the list left out; and queued, the plan nodes not yet claimed with the reason each one waits. The turn_accounting field covers this UTC month, including stalls, slow turns, tool failures, costs by currency in millionths and missing costs. Pass work_project_id to list only one project's work. Results are observations, not permission or execution authority.",
             json!({"portfolio":{"type":"boolean"},"work_project_id":{"type":"string"}}),
             vec![],
         ),

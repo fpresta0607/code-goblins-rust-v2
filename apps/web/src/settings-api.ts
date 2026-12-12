@@ -13,6 +13,7 @@
  * variable travels only in the body of the request that sets it. */
 import { z } from "zod";
 import { boundedArray } from "./bounded-array.ts";
+import { boundedRecord } from "./bounded-record.ts";
 import { createRequester } from "./client.ts";
 import { agentName } from "./design-system/provider-identity.ts";
 import { assignmentSchema, waitsForSchema } from "./overlap-api.ts";
@@ -220,7 +221,17 @@ export type CeoChoice = z.infer<typeof ceoChoiceSchema>;
 /* Usage this month. Proposed. A figure is absent where no documented
    interface reports it, and the tile then says so. */
 
+const count = z.number().int().nonnegative();
 export const usageReportSchema = z.object({
+  turn_accounting: z.object({
+    turns: count,
+    slow: count,
+    stalled: count,
+    tools: count,
+    tool_errors: count,
+    unknown_costs: count,
+    costs_micros: boundedRecord(count, 256).refine((costs) => Object.keys(costs).every((unit) => /^[A-Z]{3}$/.test(unit))),
+  }).optional(),
   /** The calendar month, as YYYY-MM. */
   month: z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/),
   plans: boundedArray(

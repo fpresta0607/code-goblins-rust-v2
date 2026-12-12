@@ -180,6 +180,13 @@ impl CheckStore {
                         params![task_id, step_id, receipt_id, check_id, record, clock.now_ms()],
                     )?;
                 }
+                tx.execute(
+                    "UPDATE turn_ledger_v1 SET checks=(
+                        SELECT json_group_array(json_object('id',check_id,'result',json_extract(record,'$.result')))
+                        FROM task_checks_v1 WHERE task_id=?1 AND step_id=?2
+                     ) WHERE chat_id=?2 AND turn_id='turn-1'",
+                    params![task_id, step_id],
+                )?;
                 tx.commit()?;
                 Ok(())
             })

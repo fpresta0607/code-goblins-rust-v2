@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
-    io::{IsTerminal, Read, Write},
+    io::{IsTerminal, Read, Seek, SeekFrom, Write},
     path::Path,
     process::Stdio,
     time::Duration,
@@ -868,6 +868,7 @@ struct Journal {
     snapshots: BTreeMap<String, Snapshot>,
     session_id: Option<String>,
     last_message: Option<String>,
+    stop_reason: Option<Value>,
 }
 impl Journal {
     fn new(directory: &Path, turn_id: &str) -> Result<Self> {
@@ -881,6 +882,7 @@ impl Journal {
             snapshots: BTreeMap::new(),
             session_id: None,
             last_message: None,
+            stop_reason: None,
         })
     }
     fn text(&mut self, kind: &str, value: Option<&Value>) -> Result<()> {
@@ -1055,6 +1057,9 @@ impl Journal {
         self.flush_streams()?;
         let mut data =
             json!({"state":receipt.state,"exit_code":receipt.exit_code,"error":receipt.error});
+        if let Some(reason) = self.stop_reason.take() {
+            data["stop_reason"] = reason;
+        }
         self.scrubber.scrub_json(&mut data);
         let event = ChatEvent {
             seq: self.seq + 1,
@@ -1075,6 +1080,10 @@ pub(super) fn read_private<T: DeserializeOwned>(path: &Path, limit: usize) -> Re
     Ok(serde_json::from_slice(&read_private_bytes(path, limit)?)?)
 }
 pub(crate) fn read_private_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    read_private_from(path, limit, 0)
+}
+
+pub(super) fn read_private_from(path: &Path, limit: usize, offset: u64) -> Result<Vec<u8>> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -1082,7 +1091,7 @@ pub(crate) fn read_private_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    let file = options.open(path)?;
+    let mut file = options.open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > limit as u64 {
         return Err(HarnessError::Invalid(
@@ -1101,9 +1110,16 @@ pub(crate) fn read_private_bytes(path: &Path, limit: usize) -> Result<Vec<u8>> {
             ));
         }
     }
+    if offset > metadata.len() {
+        return Err(HarnessError::Conflict(
+            "the event journal was truncated".into(),
+        ));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let left = limit as u64 - offset;
     let mut bytes = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
+    file.take(left + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > left {
         return Err(HarnessError::Invalid(
             "private input changed beyond its file limit".into(),
         ));

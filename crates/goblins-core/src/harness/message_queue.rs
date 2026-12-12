@@ -183,6 +183,7 @@ impl ChatService {
         let original_digest = message_digest(&request, &attachments)?;
         let _guard = self.operations.lock().await;
         self.sessions.ensure_accepting()?;
+        self.ensure_writable(chat).await?;
         let stored_chat = load_chat(&self.store, chat)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat.into()))?;

@@ -186,6 +186,7 @@ struct Changes {
     answered_questions: Vec<String>,
     proposals: Vec<ProposalAnswer>,
     stalls: Vec<Stall>,
+    stalled_turns: Vec<(String, String, Option<String>)>,
     worker_questions: Vec<WorkerQuestion>,
     away_switches: Vec<SwitchLogEntry>,
     away_changes: Vec<AwayChange>,
@@ -512,6 +513,17 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
         },
     )?;
     let mut changes = collect(&tx, &from, &to, &chat_id)?;
+    changes.stalled_turns = tx
+        .prepare(
+            "SELECT l.chat_id,l.turn_id,s.task_id FROM turn_ledger_v1 l
+         LEFT JOIN task_sessions_v1 s ON s.chat_id=l.chat_id
+         WHERE stall_reported=0 AND json_extract(reading,'$.is_stalled')=1 AND l.chat_id<>?1
+         ORDER BY l.chat_id,l.turn_id LIMIT 8",
+        )?
+        .query_map([&chat_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let overlaps = crate::overlap::wake_news(&tx)?;
     changes.overlaps = overlaps.lines;
     let (shows_from, shows_to): (i64, i64) = tx.query_row(
@@ -543,6 +555,12 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
     }
     if from == to && overlaps.from == overlaps.through && wake.is_none() {
         return Ok(None);
+    }
+    for (chat, turn, _) in &changes.stalled_turns {
+        tx.execute(
+            "UPDATE turn_ledger_v1 SET stall_reported=1 WHERE chat_id=?1 AND turn_id=?2",
+            params![chat, turn],
+        )?;
     }
     crate::overlap::mark_woken(&tx, overlaps.through, &overlaps.incomplete_reported)?;
     tx.execute(
@@ -590,6 +608,7 @@ impl Changes {
             && self.answered_questions.is_empty()
             && self.proposals.is_empty()
             && self.stalls.is_empty()
+            && self.stalled_turns.is_empty()
             && self.worker_questions.is_empty()
             && self.away_switches.is_empty()
             && self.away_changes.is_empty()
@@ -823,6 +842,7 @@ fn collect(db: &Connection, from: &Cursor, to: &Cursor, ceo_chat: &str) -> State
         answered_questions,
         proposals,
         stalls,
+        stalled_turns: Vec::new(),
         worker_questions,
         away_switches,
         away_changes,
@@ -1006,6 +1026,12 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
             "goblins_orchestration_current with portfolio=true for the tasks of an approved plan as the controller admits them."
                 .to_owned(),
         );
+    }
+    if !changes.stalled_turns.is_empty() {
+        list(&mut lines, changes.stalled_turns.iter().map(|(chat,turn,task)| {
+            let quest = task.as_ref().map(|id| format!(" on quest {id}")).unwrap_or_default();
+            format!("Turn {turn} in chat {chat}{quest} has stalled for five minutes. Inspect it. Only the owner can pause and transfer the work.")
+        }).collect());
     }
     if !changes.stalls.is_empty() {
         list(

@@ -709,6 +709,118 @@ const APPROVED: &str =
     r#"{"verdict":"approved","summary":"The change satisfies the requested scope.","findings":[]}"#;
 
 #[tokio::test]
+async fn a_stalled_writer_moves_after_restart_with_dirty_and_untracked_work_and_fresh_checks() {
+    for kind in [HarnessKind::Codex, HarnessKind::Acp] {
+        let f = Fixture::new().await;
+        let mut request = f.request();
+        let mut writer = request.worker.clone();
+        if kind == HarnessKind::Acp {
+            writer.kind = kind;
+            writer.model = None;
+            writer.options.acp_arguments = vec!["task".into()];
+        }
+        request.implementer = Some(writer.clone());
+        let mut replacement = request.worker.clone();
+        replacement.id = "new-writer".into();
+        replacement.model = Some("fixture-replacement".into());
+        f.tasks.create(request).await.unwrap();
+        f.finish_chat(TaskStepKind::Plan, Some("Inspect and update the fixture."))
+            .await;
+        let running = f.wait_running(TaskStepKind::Implement).await;
+        let step = running.steps.last().unwrap();
+        let old = step.chat_id.as_deref().unwrap();
+        let tree = running.worktree.as_ref().unwrap();
+        fs::write(tree.path.join("README.md"), "unfinished\n").unwrap();
+        let extra = tree.path.join("draft.txt");
+        fs::write(&extra, "new file\n").unwrap();
+        f.tick().await;
+        Connection::open(&f.database).unwrap().execute(
+            "UPDATE harness_turns SET stored=json_set(stored,'$.accounting.quiet_since',1) WHERE chat_id=?1",
+            [old],
+        ).unwrap();
+        f.tick().await;
+        let stalled: bool = Connection::open(&f.database)
+            .unwrap()
+            .query_row(
+                "SELECT json_extract(reading,'$.is_stalled') FROM turn_ledger_v1 WHERE chat_id=?1",
+                [old],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(stalled);
+        let f = f.restart().await;
+        assert!(f.tasks.pause("task", "stale").await.is_err());
+        f.tasks.pause("task", &step.id).await.unwrap();
+        for _ in 0..5 {
+            f.tick().await;
+            if f.active().await.state == TaskState::NeedsAttention {
+                break;
+            }
+        }
+        let f = f.restart().await;
+        let paused = f.active().await;
+        assert_eq!(
+            paused.state,
+            TaskState::NeedsAttention,
+            "{:?}",
+            paused.last_error
+        );
+        let fingerprint = paused.pause.unwrap().fingerprint.unwrap();
+        let transfer = |agent| {
+            f.tasks
+                .transfer("task", "move", &step.id, &fingerprint, agent)
+        };
+        assert!(transfer(writer).await.is_err());
+        fs::write(&extra, "changed").unwrap();
+        assert!(transfer(replacement.clone()).await.is_err());
+        fs::write(&extra, "new file\n").unwrap();
+        let moved = transfer(replacement.clone()).await.unwrap();
+        assert_eq!(
+            transfer(replacement).await.unwrap().steps.len(),
+            moved.steps.len()
+        );
+        assert!(moved.verified_fingerprint.is_none());
+        assert!(moved.pause.is_none());
+        assert_eq!(moved.worktree_project_id, running.worktree_project_id);
+        assert_eq!(moved.worktree.as_ref().unwrap().path, tree.path);
+        assert_eq!(
+            fs::read_to_string(tree.path.join("README.md")).unwrap(),
+            "unfinished\n"
+        );
+        assert_eq!(fs::read_to_string(&extra).unwrap(), "new file\n");
+        assert_ne!(moved.steps.last().unwrap().chat_id, step.chat_id);
+        assert!(
+            f.chats
+                .turn(
+                    old,
+                    goblins_core::harness::TurnRequest {
+                        id: "late".into(),
+                        text: "Continue".into()
+                    }
+                )
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("retired")
+        );
+        f.finish_chat(TaskStepKind::Implement, Some("Finished the work."))
+            .await;
+        f.finish_gate(0).await;
+        f.finish_chat(TaskStepKind::Review, Some(APPROVED)).await;
+        assert_eq!(f.active().await.state, TaskState::Ready);
+        let checks: i64 = Connection::open(&f.database)
+            .unwrap()
+            .query_row(
+                "SELECT sum(json_array_length(checks)) FROM turn_ledger_v1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(checks, 1);
+    }
+}
+
+#[tokio::test]
 async fn real_service_graph_requires_independent_review_and_retains_the_isolated_worktree() {
     let fixture = Fixture::new().await;
     fixture.through_implementation().await;

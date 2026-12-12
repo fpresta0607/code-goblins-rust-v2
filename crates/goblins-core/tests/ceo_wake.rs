@@ -887,6 +887,40 @@ fn task_ids(f: &Fixture) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn a_stall_is_reported_once_and_the_ceo_sees_the_usage_totals() {
+    let f = Fixture::started().await;
+    let month = goblins_core::agents::utc_time(f.sessions.store.now_ms())[..7].to_owned();
+    let reading =
+        json!({"was_stalled":true,"is_stalled":true,"is_slow":true,"tools":2,"tool_errors":1});
+    f.sql().execute(
+        "INSERT INTO turn_ledger_v1(chat_id,turn_id,month,reading) VALUES('quiet','worker',?1,?2)",
+        rusqlite::params![month,reading.to_string()],
+    ).unwrap();
+    f.tick().await;
+    let f = f.restart().await;
+    f.tick().await;
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes[0].contains("chat quiet has stalled"), "{wakes:?}");
+    let turn = f.dispatch_wake().await;
+    f.complete_turn(&turn).await;
+    f.tick().await;
+    assert_eq!(f.wakes().await.len(), 1);
+    let portfolio = f
+        .tool(
+            &f.ceo_scope(),
+            "goblins_orchestration_current",
+            json!({"portfolio":true}),
+        )
+        .await;
+    let usage = goblins_core::turn_ledger::summary(&f.sessions.store, month)
+        .await
+        .unwrap();
+    assert_eq!(usage.stalled, 1);
+    assert_eq!(portfolio["turn_accounting"], json!(usage));
+}
+
+#[tokio::test]
 async fn a_task_that_is_still_in_progress_does_not_wake_the_ceo() {
     let f = Fixture::started().await;
     f.tick().await;

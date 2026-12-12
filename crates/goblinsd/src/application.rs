@@ -874,6 +874,25 @@ impl Application {
         }
     }
 
+    pub(crate) async fn replacement_writer(
+        &self,
+        project: &str,
+        step: &str,
+        agent: TaskAgent,
+    ) -> Result<ChatCreateRequest> {
+        anyhow::ensure!(
+            matches!(&agent.selection, RouteSelection::Explicit { .. })
+                && agent.sandbox.mode == goblins_core::harness::SandboxMode::ProjectWrite
+                && agent.sandbox.product.is_none()
+                && agent.required_mcp_server_ids.is_empty()
+                && agent.browser_profile_id.is_none(),
+            "choose an explicit replacement profile with a fresh project sandbox"
+        );
+        let chat = agent.chat(format!("replacement-{step}"), project.to_owned());
+        self.resolve_chat_for(chat, Some(Capability::Coding), None)
+            .await
+    }
+
     pub async fn import_v1_routing(
         &self,
         routing: &serde_json::Value,

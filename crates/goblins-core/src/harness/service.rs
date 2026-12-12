@@ -7,6 +7,7 @@ use crate::{
     environment::{Delivery, EnvironmentService},
     session::{SessionActionRequest, SessionError, SessionService, SessionStartRequest},
     state::{Schema, StateError, StateStore, now_ms},
+    turn_ledger::TurnAccounting,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,17 @@ CREATE TABLE full_access_grants_v2(chat_id TEXT PRIMARY KEY,instance_id TEXT,cwd
 CREATE TRIGGER full_access_ends_with_its_chat AFTER DELETE ON harness_chats BEGIN DELETE FROM full_access_grants_v2 WHERE chat_id=OLD.id; END;
 CREATE TABLE tool_store_choices_v1(path TEXT PRIMARY KEY,added INTEGER NOT NULL CHECK(added IN (0,1)),at_ms INTEGER NOT NULL);
 CREATE TABLE harness_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
+        "CREATE TABLE turn_ledger_v1(
+            chat_id TEXT NOT NULL,turn_id TEXT NOT NULL,month TEXT NOT NULL,
+            ended_at_ms INTEGER,reading TEXT NOT NULL CHECK(json_valid(reading)),
+            checks TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(checks)),
+            stall_reported INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(chat_id,turn_id));
+        CREATE INDEX turn_ledger_month_v1 ON turn_ledger_v1(month);
+        CREATE INDEX turn_ledger_end_v1 ON turn_ledger_v1(ended_at_ms);
+        CREATE INDEX turn_ledger_stalls_v1 ON turn_ledger_v1(chat_id,turn_id)
+            WHERE stall_reported=0 AND json_extract(reading,'$.is_stalled')=1;
+        CREATE TABLE retired_task_chats_v1(chat_id TEXT PRIMARY KEY);",
     ],
 };
 
@@ -87,6 +99,8 @@ struct StoredChat {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredTurn {
+    #[serde(default)]
+    accounting: TurnAccounting,
     #[serde(default)]
     interactive: bool,
     request_digest: String,
@@ -587,6 +601,60 @@ impl ChatService {
             .await
     }
 
+    pub(crate) async fn retire_task_chats(&self, chats: Vec<String>) -> Result<()> {
+        let _guard = self.operations.lock().await;
+        self.store
+            .call(move |db, _| {
+                let tx = db.transaction()?;
+                for chat in chats {
+                    let pending: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM harness_message_queue_v1 WHERE chat_id=?1
+                       AND json_extract(stored,'$.record.state')='pending')",
+                        [&chat],
+                        |row| row.get(0),
+                    )?;
+                    if pending {
+                        return Err(StateError::InvalidInput(
+                            "cancel pending messages before pausing this quest".into(),
+                        ));
+                    }
+                    tx.execute(
+                        "INSERT OR IGNORE INTO retired_task_chats_v1 VALUES(?1)",
+                        [&chat],
+                    )?;
+                    tx.execute("DELETE FROM chat_bridges_v1 WHERE chat_id=?1", [&chat])?;
+                    tx.execute(
+                        "DELETE FROM full_access_grants_v2 WHERE chat_id=?1",
+                        [&chat],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn ensure_writable(&self, chat: &str) -> Result<()> {
+        let chat = chat.to_owned();
+        let retired: bool = self
+            .store
+            .call(move |db, _| {
+                Ok(db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM retired_task_chats_v1 WHERE chat_id=?1)",
+                    [chat],
+                    |row| row.get(0),
+                )?)
+            })
+            .await?;
+        if retired {
+            return Err(HarnessError::Conflict(
+                "this quest writer has been retired".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn turn_locked(
         &self,
         chat_id: &str,
@@ -597,6 +665,7 @@ impl ChatService {
     ) -> Result<TurnRecord> {
         message_queue::validate_message(&request, &attachments)?;
         let request_digest = message_queue::message_digest(&request, &attachments)?;
+        self.ensure_writable(chat_id).await?;
         let mut chat = load_chat(&self.store, chat_id)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
@@ -752,7 +821,17 @@ impl ChatService {
             priority: chat.spec.priority,
         };
         let now = now_ms();
+        let accounting = TurnAccounting::new(
+            descriptor.kind,
+            descriptor.model.clone(),
+            descriptor.resume_id.clone(),
+            turns
+                .last()
+                .filter(|turn| turn.record.provider_session_id == descriptor.resume_id)
+                .and_then(|turn| turn.accounting.session_cost.clone()),
+        );
         let turn = StoredTurn {
+            accounting,
             interactive: false,
             request_digest,
             directory,
@@ -822,6 +901,7 @@ impl ChatService {
         let request_digest = digest(&request)?;
         let _guard = self.operations.lock().await;
         self.sessions.ensure_accepting()?;
+        self.ensure_writable(chat_id).await?;
         let mut chat = load_chat(&self.store, chat_id)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
@@ -938,6 +1018,7 @@ impl ChatService {
         };
         let now = now_ms();
         let execution = StoredTurn {
+            accounting: TurnAccounting::default(),
             interactive: true,
             request_digest,
             directory,
@@ -1247,6 +1328,7 @@ impl ChatService {
     ) -> Result<SteerRecord> {
         message_queue::validate_message(&request, &[])?;
         let _guard = self.operations.lock().await;
+        self.ensure_writable(chat_id).await?;
         let chat = load_chat(&self.store, chat_id)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
@@ -1704,6 +1786,35 @@ impl ChatService {
             }
             turn.record.failure = Some(report.into_failure(self.store.now_ms()));
         }
+        if !turn.interactive {
+            let journal = turn.directory.join("events.jsonl");
+            if journal.try_exists()? {
+                let bytes =
+                    wrapper::read_private_from(&journal, MAX_JOURNAL, turn.accounting.offset)?;
+                for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+                    if !line.ends_with(b"\n") {
+                        break;
+                    }
+                    if line.len() > MAX_EVENT_LINE {
+                        return Err(HarnessError::Invalid(
+                            "stored event exceeds line budget".into(),
+                        ));
+                    }
+                    let event: ChatEvent = serde_json::from_slice(line)?;
+                    if event.turn_id != turn.record.id {
+                        return Err(HarnessError::Conflict(
+                            "event belongs to another turn".into(),
+                        ));
+                    }
+                    turn.accounting.observe(&event)?;
+                    turn.accounting.offset += line.len() as u64;
+                }
+            }
+            let waiting = turn.record.state == TurnState::Running
+                && !super::permission::pending(&turn.directory, &turn.record.id)?.is_empty();
+            turn.accounting
+                .progress(turn.record.state, waiting, self.store.now_ms());
+        }
         save_changed(&self.store, chat_id, turn, &saved).await
     }
 }
@@ -1879,6 +1990,8 @@ async fn save_turn(store: &StateStore, chat_id: &str, turn: &StoredTurn) -> Resu
     let id = turn.record.id.clone();
     let value = serde_json::to_string(turn)?;
     let interactive = turn.interactive;
+    let accounting = turn.accounting.clone();
+    let record = turn.record.clone();
     Ok(store
         .call(move |connection, _| {
             let statement = if interactive {
@@ -1886,7 +1999,12 @@ async fn save_turn(store: &StateStore, chat_id: &str, turn: &StoredTurn) -> Resu
             } else {
                 "UPDATE harness_turns SET stored=?3 WHERE chat_id=?1 AND id=?2"
             };
-            connection.execute(statement, params![chat_id, id, value])?;
+            let tx = connection.transaction()?;
+            tx.execute(statement, params![chat_id, id, value])?;
+            if !interactive {
+                accounting.save(&tx, &chat_id, &record)?;
+            }
+            tx.commit()?;
             Ok(())
         })
         .await?)

@@ -137,6 +137,8 @@ pub fn routes() -> Router<Control> {
             post(record_rule_decision),
         )
         .route("/v2/tasks/{id}/cancel", post(cancel_task))
+        .route("/v2/tasks/{id}/pause", post(pause_task))
+        .route("/v2/tasks/{id}/transfer", post(transfer_task))
         .route("/v2/tasks/{id}/resume", post(resume_task))
         .route("/v2/tasks/{id}/cleanup", post(cleanup_task))
         .route("/v2/tasks/{id}/land", post(land_task))
@@ -2330,6 +2332,60 @@ async fn merge_status(
     Ok(Json(
         json!({"merge":c.app.gates.merge_status(&id,&operation).await?}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseTask {
+    step_id: String,
+}
+
+async fn pause_task(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<PauseTask>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"task":c.app.tasks.pause(&id,&r.step_id).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TransferTask {
+    step_id: String,
+    fingerprint: String,
+    operation_id: String,
+    agent: crate::application::TaskAgent,
+}
+
+async fn transfer_task(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(r): Json<TransferTask>,
+) -> ApiResult<Json<Value>> {
+    let task = c.app.tasks.get(&id).await?;
+    let step = task
+        .steps
+        .iter()
+        .find(|step| step.id == r.step_id)
+        .context("unknown writing stage")?;
+    let replacement = c
+        .app
+        .replacement_writer(&task.project_id, &step.id, r.agent)
+        .await?;
+    let moved = c
+        .app
+        .tasks
+        .transfer(
+            &id,
+            &r.operation_id,
+            &r.step_id,
+            &r.fingerprint,
+            replacement,
+        )
+        .await?;
+    Ok(Json(json!({"task":moved})))
 }
 
 async fn resume_task(

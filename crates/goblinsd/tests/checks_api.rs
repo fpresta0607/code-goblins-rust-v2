@@ -948,6 +948,55 @@ async fn test_a_spent_repair_budget_raises_one_card_for_the_owner_until_the_ques
 }
 
 #[tokio::test]
+async fn owner_pause_and_transfer_require_the_current_stage_and_frozen_worktree() {
+    let f = Fixture::new().await;
+    f.application
+        .tasks
+        .create(f.unrouted_task("move"))
+        .await
+        .unwrap();
+    f.settle_stage("move", TaskStepKind::Plan, "Check the notes.")
+        .await;
+    let step = f.stage_running("move", TaskStepKind::Implement).await;
+    let pause = "/v2/tasks/move/pause";
+    let transfer = "/v2/tasks/move/transfer";
+    assert!(
+        !f.call("POST", pause, Some(json!({"step_id":"old"})))
+            .await
+            .0
+            .is_success()
+    );
+    let answer = f.ok("POST", pause, json!({"step_id":step.id})).await;
+    assert_eq!(answer["task"]["pause"]["step_id"], step.id);
+    let f = f.restart().await;
+    for _ in 0..5 {
+        f.tick().await;
+        if f.application.tasks.get("move").await.unwrap().state == TaskState::NeedsAttention {
+            break;
+        }
+    }
+    let task = f.application.tasks.get("move").await.unwrap();
+    let mut request =
+        json!({"operation_id":"replace","step_id":step.id,"fingerprint":"stale","agent":agent()});
+    assert!(
+        !f.call("POST", transfer, Some(request.clone()))
+            .await
+            .0
+            .is_success()
+    );
+    request["fingerprint"] = json!(task.pause.unwrap().fingerprint.unwrap());
+    let moved = f.ok("POST", transfer, request.clone()).await;
+    assert_eq!(
+        moved["task"]["steps"].as_array().unwrap().len(),
+        task.steps.len() + 1
+    );
+    assert_eq!(
+        f.ok("POST", transfer, request).await["task"]["steps"],
+        moved["task"]["steps"]
+    );
+}
+
+#[tokio::test]
 async fn test_owner_lands_a_ready_task_through_the_route_and_a_refusal_names_its_reason() {
     let f = Fixture::new().await;
     f.reviewed(

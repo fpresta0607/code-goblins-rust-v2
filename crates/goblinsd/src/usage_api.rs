@@ -98,7 +98,9 @@ async fn usage(
         .filter(|key| key.is_set)
         .map(|key| json!({"provider": key.provider.id}))
         .collect();
+    let accounting =
+        goblins_core::turn_ledger::summary(&c.sessions.store, query.month.clone()).await?;
     Ok(Json(
-        json!({"month": query.month, "plans": plans, "keys": keys}),
+        json!({"month": query.month, "plans": plans, "keys": keys, "turn_accounting":accounting}),
     ))
 }

@@ -111,5 +111,5 @@ export function totalSpend(report: UsageReport): { amount: number; currency: str
 }
 
 export function isNothingUsed(report: UsageReport): boolean {
-  return report.plans.length === 0 && report.keys.length === 0 && !report.actions;
+  return report.plans.length === 0 && report.keys.length === 0 && !report.actions && !report.turn_accounting?.turns;
 }

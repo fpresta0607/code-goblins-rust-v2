@@ -1034,6 +1034,8 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         ("POST", "/v2/mobile/pairing"),
         ("POST", "/v2/workers/enrollments"),
         ("POST", "/v2/workers/{id}/revoke"),
+        ("POST", "/v2/tasks/{id}/pause"),
+        ("POST", "/v2/tasks/{id}/transfer"),
         ("POST", "/v2/tasks/{id}/cleanup"),
         ("POST", "/v2/projects/{id}/worktrees/{worktree}/remove"),
         ("POST", "/v2/projects/{id}/repository-index/clear"),

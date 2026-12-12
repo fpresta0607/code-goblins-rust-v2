@@ -40,12 +40,14 @@ use uuid::Uuid;
 mod landing;
 mod packing;
 mod stages;
+mod transfer;
 pub(crate) use landing::SCHEMA as LANDING_SCHEMA;
 pub use landing::{
     Due, Entry, EntryState, Event as LandingEvent, Hold, LandRequest, Lander, LandingRefused,
     Train, TrainChecks, TrainEntry, due, next as next_landing,
 };
 pub(crate) use landing::{read_hold, shipped_quests};
+pub use transfer::PauseCheckpoint;
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "tasks",
@@ -665,6 +667,8 @@ pub enum CleanupState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<PauseCheckpoint>,
     pub id: String,
     pub project_id: String,
     pub title: String,
@@ -719,6 +723,8 @@ enum Action {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredTask {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    transfers: BTreeMap<String, String>,
     request_digest: String,
     spec: CreateTask,
     record: TaskRecord,
@@ -957,6 +963,7 @@ impl TaskService {
         let now = now_ms();
         let worktree_project_id = format!("task-{}", Uuid::new_v4().simple());
         let record = TaskRecord {
+            pause: None,
             id: request.id.clone(),
             project_id: request.project_id.clone(),
             title: request.title.clone(),
@@ -990,6 +997,7 @@ impl TaskService {
             updated_at_ms: now,
         };
         let stored = StoredTask {
+            transfers: BTreeMap::new(),
             request_digest,
             spec: request,
             record: record.clone(),
@@ -1124,6 +1132,8 @@ impl TaskService {
                 task.record.waiting_reason = None;
                 let result = if task.cancel_requested {
                     self.cancel_inner(&mut task).await
+                } else if task.record.pause.is_some() {
+                    self.finish_pause(&mut task).await
                 } else {
                     self.advance(&mut task).await
                 };
@@ -1142,6 +1152,7 @@ impl TaskService {
                     // A failed binding or a possibly applied control is never
                     // permission to start another stage.
                     if task.cancel_requested
+                        || task.record.pause.is_some()
                         || error.downcast_ref::<HarnessError>().is_some_and(|error| {
                             matches!(
                                 error,
@@ -1308,6 +1319,7 @@ impl TaskService {
                 .await?,
             "resolve this task's pending tool approvals before resuming"
         );
+        task.record.pause = None;
         let unstarted = task
             .record
             .steps
@@ -2262,6 +2274,9 @@ impl TaskService {
             }
         }
         let mut text = prompt(task, kind, &feedback)?;
+        if kind == TaskStepKind::Implement && !feedback.is_empty() {
+            text.push_str(&feedback);
+        }
         if matches!(kind, TaskStepKind::Implement | TaskStepKind::Repair)
             && request.options.mcp_bridge.is_some()
         {

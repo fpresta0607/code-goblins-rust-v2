@@ -208,6 +208,7 @@ pub(super) async fn run(
         (failure, answered)
     });
     let answered = explained.as_ref().is_some_and(|(_, answered)| *answered);
+    output.journal.stop_reason = result.as_ref().ok().map(serde_json::to_value).transpose()?;
     let (state, error) = match result {
         Ok(StopReason::EndTurn) => (TurnState::Completed, None),
         Ok(StopReason::Cancelled) => (
