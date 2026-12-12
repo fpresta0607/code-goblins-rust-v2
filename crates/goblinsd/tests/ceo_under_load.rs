@@ -532,7 +532,9 @@ fn answer_turn(directory: &Path, launch: &Value, prompt: &str) -> Launch {
         )
         .unwrap();
     }
-    let message = if prompt.contains("independent READ-ONLY review") {
+    let message = if prompt.contains("Planning only:") {
+        "Change the fixture.\nAcceptance checks:\n- the fixture reflects the request\n- unrelated files stay unchanged\n- project checks pass"
+    } else if prompt.contains("independent READ-ONLY review") {
         APPROVED_REVIEW
     } else {
         "Done."
