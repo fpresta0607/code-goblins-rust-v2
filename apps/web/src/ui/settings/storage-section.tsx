@@ -12,6 +12,7 @@ import { BarList } from "../stream/bar-list";
 import { TextButton } from "../text-button";
 import { settingRow } from "../settings-sections";
 import { ArchiveList, type ArchiveListProps } from "./archive-list";
+import { BackupGroup, type BackupGroupProps } from "./backup-group";
 
 type StorageSectionProps = {
   storage: Loadable<StorageReport>;
@@ -20,10 +21,11 @@ type StorageSectionProps = {
   onClear: () => void;
   onRetry: () => void;
   archive?: ArchiveListProps;
+  backup?: BackupGroupProps;
 };
 
 /** What Goblins holds on disk by kind, the limit for data that can be rebuilt, and one press to clear that data. */
-export function StorageSection({ storage, failure, onSetLimit, onClear, onRetry, archive }: StorageSectionProps) {
+export function StorageSection({ storage, failure, onSetLimit, onClear, onRetry, archive, backup }: StorageSectionProps) {
   return (
     <>
       <Loaded state={storage} unavailable="Storage is not reported yet" onRetry={onRetry}>
@@ -54,6 +56,7 @@ export function StorageSection({ storage, failure, onSetLimit, onClear, onRetry,
       </Loaded>
       {failure && <StateLine kind="error" text={failure} />}
       {archive && <ArchiveList {...archive} />}
+      {backup && <BackupGroup {...backup} />}
     </>
   );
 }

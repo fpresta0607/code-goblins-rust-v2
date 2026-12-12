@@ -1,0 +1,7 @@
+{
+  "model": "all-minilm:22m",
+  "model_digest": "1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef",
+  "corpus_sha256": "ce9ab3caf7d500f74b1c4360a1c6e105f4d1945b5f54b12593a549b28377b8a6",
+  "recall_at_10": 1.0,
+  "p90_us": 35441
+}

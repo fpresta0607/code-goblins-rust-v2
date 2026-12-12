@@ -24,13 +24,11 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const KEYS_IN_THE_ENGINES_FILE: &str = "keys are kept in Goblins's own owner-only encrypted file inside WSL; the Linux keyring is not used, so no keyring program is looked for";
 pub const INSTALL: &str = "install";
 pub const BY_HAND: &str = "by_hand";
-pub const UPDATE_HERDR_CORE: &str = "herdr_core";
-const HERDR_CORE_BY_HAND: &str =
-    "Code Goblins carries the Herdr Core it needs: update Code Goblins, then open it again";
+pub use crate::setup_parts::{OPEN_AGAIN, PARTS, Parts, Pinned, UPDATE_HERDR_CORE};
 const HOMEBREW: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
 const NOT_AUTHORIZED: [i32; 2] = [126, 127];
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Dependency {
     pub id: &'static str,
     pub name: &'static str,
@@ -39,6 +37,8 @@ pub struct Dependency {
     /// What was looked for, or why a version could not be read.
     pub detail: Option<String>,
     pub is_current: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed: Option<String>,
 }
 
 /// The first run of digits and dots with at least one dot, such as `2.43.0`
@@ -89,6 +89,7 @@ async fn described(
                     .then(|| format!("{} did not report a version", looked_for.display())),
                 version,
                 is_current: None,
+                installed: None,
             }
         }
         None => Dependency {
@@ -98,6 +99,7 @@ async fn described(
             version: None,
             detail: Some(format!("{} was not found", looked_for.display())),
             is_current: None,
+            installed: None,
         },
     }
 }
@@ -120,6 +122,7 @@ pub async fn keyring(host: Host) -> Dependency {
             version: None,
             detail: Some(KEYS_IN_THE_ENGINES_FILE.to_owned()),
             is_current: None,
+            installed: None,
         };
     }
     let client = if cfg!(target_os = "macos") {
@@ -146,11 +149,13 @@ pub async fn browser(executable: Option<&Path>) -> Dependency {
             version: None,
             detail: Some(format!("{CHROMIUM_VARIABLE} is not set")),
             is_current: None,
+            installed: None,
         },
     }
 }
 
 pub fn herdr_core(answer: std::result::Result<String, HerdrError>) -> Dependency {
+    let mut found = true;
     let (version, is_current, detail) = match answer {
         Ok(version) => {
             let is_current = version == PINNED_VERSION;
@@ -165,15 +170,20 @@ pub fn herdr_core(answer: std::result::Result<String, HerdrError>) -> Dependency
             Some(false),
             format!("requires {PINNED_VERSION}; it answered, but {reason}"),
         ),
+        Err(HerdrError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            found = false;
+            (None, None, format!("was not found: {error}"))
+        }
         Err(error) => (None, None, format!("did not answer: {error}")),
     };
     Dependency {
         id: "herdr_core",
         name: "Herdr Core",
-        found: true,
+        found,
         version,
         detail: Some(detail),
         is_current,
+        installed: None,
     }
 }
 
@@ -263,6 +273,7 @@ pub struct Machine {
     pub platform: Platform,
     pub search_path: OsString,
     pub installer: Option<Installer>,
+    pub parts: Parts,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -274,7 +285,7 @@ pub struct Step {
     pub by_hand: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Prepared {
     Installed,
@@ -323,6 +334,7 @@ impl Machine {
             platform,
             search_path: std::env::var_os("PATH").unwrap_or_default(),
             installer,
+            parts: Parts::running(),
         })
     }
 
@@ -402,19 +414,35 @@ impl Machine {
                 by_hand: Some(how),
             });
         }
-        let herdr_is_old = found.iter().any(|dependency| {
-            dependency.id == "herdr_core" && dependency.is_current == Some(false)
-        });
-        if herdr_is_old {
-            steps.push(Step {
-                id: UPDATE_HERDR_CORE,
-                title: "Update Herdr Core".into(),
-                prepares: vec!["herdr_core"],
-                needs_administrator: false,
-                by_hand: Some(HERDR_CORE_BY_HAND.to_owned()),
-            });
-        }
+        steps.extend(self.parts.plan(found));
         steps
+    }
+
+    pub async fn report(
+        &self,
+        herdr: std::result::Result<String, HerdrError>,
+        browser_executable: Option<&Path>,
+    ) -> (Vec<Dependency>, Vec<Step>) {
+        let mut found = self.programs().await;
+        found.push(herdr_core(herdr));
+        found.push(browser(browser_executable).await);
+        self.parts.look(&mut found, browser_executable).await;
+        let plan = self.plan(&found);
+        (found, plan)
+    }
+
+    pub async fn press_parts(
+        &self,
+        operation_id: &str,
+        herdr: std::result::Result<String, HerdrError>,
+        browser_executable: Option<&Path>,
+    ) -> Result<Prepared> {
+        let mut found = self.programs().await;
+        found.push(herdr_core(herdr));
+        found.push(browser(browser_executable).await);
+        self.parts
+            .press(operation_id, found, browser_executable)
+            .await
     }
 
     fn command(&self, packages: &[&str]) -> Option<(PathBuf, Vec<String>)> {
@@ -633,36 +661,86 @@ mod tests {
         assert!(silent.detail.unwrap().starts_with("did not answer"));
     }
 
-    #[test]
-    fn an_out_of_date_herdr_core_adds_one_step_the_owner_takes_by_updating_the_app() {
-        let machine = Machine {
+    fn machine_with(herdr: Option<Pinned>) -> Machine {
+        Machine {
             platform: Platform::Linux,
             search_path: OsString::new(),
             installer: None,
-        };
+            parts: Parts::new(
+                PathBuf::from("/nonexistent-goblins-parts"),
+                herdr,
+                None,
+                std::sync::Arc::new(goblins_core::agents::HttpsFetch),
+            ),
+        }
+    }
+
+    #[test]
+    fn an_out_of_date_herdr_core_is_one_press_where_a_pinned_download_exists_and_a_step_by_hand_where_none_does()
+     {
+        let unpinned = machine_with(None);
+        let pinned = machine_with(Pinned::herdr_core().or(Some(Pinned {
+            version: PINNED_VERSION.into(),
+            url: "https://example.invalid/herdr.tar.gz".into(),
+            sha256: "0".repeat(64),
+            program: PathBuf::from("herdr-core"),
+        })));
         let current = [herdr_core(Ok(PINNED_VERSION.to_owned()))];
         let older = [herdr_core(Err(refused_at("0.1.20", "version 0.1.20")))];
         let lacking = [herdr_core(Err(refused_at(
             PINNED_VERSION,
             "missing method terminal.kill",
         )))];
+        let mut waiting = older.clone();
+        waiting[0].installed = Some(PINNED_VERSION.to_owned());
 
-        assert_eq!(machine.plan(&current), []);
+        for machine in [&unpinned, &pinned] {
+            assert_eq!(machine.plan(&current), []);
+            assert_eq!(
+                machine.plan(&lacking),
+                [],
+                "no update fixes a core that answers at the pinned version"
+            );
+        }
         assert_eq!(
-            machine.plan(&lacking),
-            [],
-            "no update fixes a core that answers at the pinned version"
-        );
-        assert_eq!(
-            machine.plan(&older),
+            unpinned.plan(&older),
             [Step {
                 id: UPDATE_HERDR_CORE,
                 title: "Update Herdr Core".into(),
                 prepares: vec!["herdr_core"],
                 needs_administrator: false,
-                by_hand: Some(HERDR_CORE_BY_HAND.to_owned()),
+                by_hand: Some(crate::setup_parts::NO_PINNED_HERDR_CORE.to_owned()),
             }]
         );
+        assert_eq!(
+            pinned.plan(&older),
+            [Step {
+                id: PARTS,
+                title: "Update Herdr Core".into(),
+                prepares: vec!["herdr_core"],
+                needs_administrator: false,
+                by_hand: None,
+            }]
+        );
+        let open_again = pinned.plan(&waiting);
+        assert_eq!(open_again.len(), 1);
+        assert_eq!(open_again[0].id, OPEN_AGAIN);
+        assert_eq!(
+            open_again[0].by_hand.as_deref(),
+            Some(
+                "Herdr Core is installed in Goblins's own folder; close Code Goblins and open it again to use it"
+            )
+        );
+    }
+
+    #[test]
+    fn a_herdr_core_that_cannot_be_started_is_missing() {
+        let missing = herdr_core(Err(HerdrError::Io(std::io::Error::from(
+            std::io::ErrorKind::NotFound,
+        ))));
+
+        assert!(!missing.found);
+        assert_eq!((missing.version, missing.is_current), (None, None));
     }
 
     #[tokio::test]
