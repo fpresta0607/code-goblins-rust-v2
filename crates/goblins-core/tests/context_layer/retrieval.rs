@@ -1,4 +1,4 @@
-use crate::fixture::{StageFixture, git, show};
+use crate::fixture::{StageFixture, commit, git, show};
 use goblins_core::{
     context::{
         ContextPack, ContextService, DEFAULT_BUDGET, Fallback, ItemKind, NoteReach, RedisAddress,
@@ -218,6 +218,99 @@ async fn every_code_item_reproduces_from_git_show() {
     assert!(
         context
             .read("other", &head, "code:src/cache.rs:1-3", NoteReach::Relevant)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_warm_note_and_code_index_cannot_cross_a_commit_or_archive() {
+    let Indexed { fixture, head } = indexed().await;
+    let context = ContextService::open(fixture.projects.clone(), fixture.chats.clone(), None);
+    let query = "rebuild cache index";
+    let scrubber = Scrubber::default();
+    let prior = context
+        .retrieve(request(&head, query), &scrubber)
+        .await
+        .unwrap();
+    let code = prior
+        .items
+        .iter()
+        .find(|item| item.kind == ItemKind::Code)
+        .unwrap();
+    let note = "note:.goblins/notes/build.md";
+    assert!(
+        prior
+            .items
+            .iter()
+            .any(|item| item.id == note && item.text.contains("make cache"))
+    );
+
+    let next = commit(
+        &fixture.source,
+        &[
+            (
+                ".goblins/notes/build.md",
+                "Rebuild the cache index with make refresh.\n",
+            ),
+            ("src/cache.rs", "pub fn rebuild_cache_index_v2() {}\n"),
+        ],
+    );
+    let stale = context
+        .retrieve(request(&next, query), &scrubber)
+        .await
+        .unwrap();
+    assert_eq!(stale.fallback, Some(Fallback::IndexStale));
+    assert!(stale.items.iter().all(|item| item.kind != ItemKind::Code));
+    assert!(
+        stale
+            .items
+            .iter()
+            .any(|item| item.id == note && item.text.contains("make refresh"))
+    );
+    assert!(
+        context
+            .read("source", &next, &code.id, NoteReach::Relevant)
+            .await
+            .is_err()
+    );
+    fixture
+        .projects
+        .refresh_repository_index("source")
+        .await
+        .unwrap();
+    assert!(
+        context
+            .read("source", &head, &code.id, NoteReach::Relevant)
+            .await
+            .is_err()
+    );
+    let fresh = context
+        .retrieve(request(&next, query), &scrubber)
+        .await
+        .unwrap();
+    assert!(fresh.items.iter().any(
+        |item| matches!(&item.source, Source::Code(source) if source.commit == next)
+            && item.text.contains("rebuild_cache_index_v2")
+    ));
+    assert_only_the_source_project(&fresh);
+
+    rusqlite::Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO project_archives_v1 VALUES('source','archived')",
+            [],
+        )
+        .unwrap();
+    assert!(
+        context
+            .retrieve(request(&next, query), &scrubber)
+            .await
+            .is_err()
+    );
+    assert!(
+        context
+            .read("source", &next, note, NoteReach::Relevant)
             .await
             .is_err()
     );

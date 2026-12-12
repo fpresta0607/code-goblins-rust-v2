@@ -96,8 +96,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Observation> {
 }
 
 const FIELDS: &str = "e.seq,e.project_id,e.kind,e.parent_id,e.entity_id,e.state,e.session_id,e.reservation_held,e.source_updated_at_ms,e.observed_at_ms,e.baseline,json_extract(goblin.stored,'$.name')";
-const GOBLIN: &str =
-    "LEFT JOIN harness_chats goblin ON e.kind IN ('turn','takeover') AND goblin.id=e.parent_id";
+const GOBLIN: &str = "LEFT JOIN harness_chats goblin ON e.kind IN ('turn','takeover')
+    AND goblin.id=e.parent_id AND e.project_id IS
+    (SELECT id FROM projects_v1 WHERE cwd=json_extract(goblin.stored,'$.spec.cwd'))";
 const SCOPE: &str = "((?1 IS NULL AND e.project_id IS NULL) OR (e.project_id IS NOT NULL AND (?1 IS NULL OR e.project_id=?1) AND EXISTS(SELECT 1 FROM projects_v1 p WHERE p.id=e.project_id AND NOT EXISTS(SELECT 1 FROM project_archives_v1 a WHERE a.project_id=p.id))))";
 
 pub struct Orchestration {
@@ -109,7 +110,21 @@ pub struct Orchestration {
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "orchestration",
-    migrations: &[include_str!("orchestration.sql")],
+    migrations: &[
+        include_str!("orchestration.sql"),
+        "DELETE FROM orchestration_cache_digests_v1;
+         CREATE TRIGGER orchestration_revision_chat_insert_v1 AFTER INSERT ON harness_chats
+         WHEN json_extract(NEW.stored,'$.name') IS NOT NULL
+         BEGIN UPDATE orchestration_meta_v1 SET revision=revision+1 WHERE singleton=1; END;
+         CREATE TRIGGER orchestration_revision_chat_delete_v1 AFTER DELETE ON harness_chats
+         WHEN json_extract(OLD.stored,'$.name') IS NOT NULL
+         BEGIN UPDATE orchestration_meta_v1 SET revision=revision+1 WHERE singleton=1; END;
+         CREATE TRIGGER orchestration_revision_name_v1
+         AFTER UPDATE OF stored ON harness_chats
+         WHEN json_extract(OLD.stored,'$.name') IS NOT json_extract(NEW.stored,'$.name')
+           OR json_extract(OLD.stored,'$.spec.cwd') IS NOT json_extract(NEW.stored,'$.spec.cwd')
+         BEGIN UPDATE orchestration_meta_v1 SET revision=revision+1 WHERE singleton=1; END;",
+    ],
 };
 
 impl Orchestration {
@@ -340,9 +355,25 @@ mod tests {
     async fn current_history_and_scope_survive_restart() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("state.db");
+        {
+            let database = rusqlite::Connection::open(&path).unwrap();
+            database
+                .pragma_update(None, "application_id", crate::state::APPLICATION_ID)
+                .unwrap();
+            database
+                .execute_batch(crate::tasks::SCHEMA.migrations[0])
+                .unwrap();
+            let task =
+                json!({"record":{"project_id":"alpha","state":"planning","updated_at_ms":1000}});
+            database
+                .execute(
+                    "INSERT INTO autonomous_tasks_v1 VALUES('a',?1)",
+                    [task.to_string()],
+                )
+                .unwrap();
+        }
         let store = StateStore::open(&path).unwrap();
         let projects = fixture(root.path(), store.clone()).await;
-        task(&store, "a", "alpha", "planning").await;
         let mut observations = Orchestration::open(store.clone()).await.unwrap();
         observations.redis = None;
         task(&store, "a", "alpha", "reviewing").await;
@@ -359,15 +390,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(history.observations.len(), 2);
-        assert!(
-            history
-                .observations
-                .iter()
-                .all(|observation| !observation.baseline)
-        );
+        assert!(history.observations[0].baseline);
+        assert_eq!(history.observations[0].state, "planning");
+        assert!(!history.observations[1].baseline);
+        assert_eq!(history.observations[1], a.snapshot.observations[0]);
         assert_eq!(history.next, a.snapshot.cursor);
         let all = observations.current(&projects, None).await.unwrap();
         assert_eq!(all.snapshot.observations.len(), 2);
+        let beta = observations
+            .current(&projects, Some("beta"))
+            .await
+            .unwrap()
+            .snapshot;
+        assert_eq!(beta.observations.len(), 1);
+        assert_eq!(beta.observations[0].entity_id, "b");
+        assert_eq!(
+            all.snapshot.observations,
+            [
+                beta.observations[0].clone(),
+                a.snapshot.observations[0].clone()
+            ]
+        );
+        let portfolio = observations.history(&projects, None, 0).await.unwrap();
+        assert_eq!(portfolio.observations.len(), 3);
+        assert_eq!(portfolio.observations[..2], history.observations);
+        assert_eq!(portfolio.observations[2], beta.observations[0]);
+
+        store.call(|db, _| {
+            let transaction = db.transaction()?;
+            transaction.execute("UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state','cancelled') WHERE id='a'", [])?;
+            let latest: String = transaction.query_row("SELECT state FROM orchestration_events_v1 ORDER BY seq DESC LIMIT 1", [], |row| row.get(0))?;
+            assert_eq!(latest, "cancelled");
+            transaction.rollback()?;
+            Ok(())
+        }).await.unwrap();
         assert!(
             observations
                 .current(&projects, Some("missing"))
@@ -384,6 +440,19 @@ mod tests {
             .unwrap();
         let mut observations = Orchestration::open(store.clone()).await.unwrap();
         observations.redis = None;
+        assert!(!observations.diagnostics().enabled);
+        for expected in [all.snapshot, a.snapshot, beta.clone()] {
+            let cold = observations
+                .current(&projects, expected.project_id.as_deref())
+                .await
+                .unwrap();
+            assert_eq!(cold.source, "sqlite");
+            assert_eq!(cold.snapshot, expected);
+        }
+        let replay = observations.history(&projects, None, 0).await.unwrap();
+        assert_eq!(replay.observations, portfolio.observations);
+        assert_eq!(replay.next, portfolio.next);
+        assert!(!replay.more);
         task(&store, "a", "alpha", "ready").await;
         let resumed = observations
             .history(&projects, Some("alpha"), cursor)
@@ -392,6 +461,154 @@ mod tests {
         assert_eq!(resumed.observations.len(), 1);
         assert_eq!(resumed.observations[0].state, "ready");
         assert!(resumed.next > cursor);
+
+        archive_alpha(&store).await;
+        assert!(
+            observations
+                .current(&projects, Some("alpha"))
+                .await
+                .is_err()
+        );
+        assert!(
+            observations
+                .history(&projects, Some("alpha"), 0)
+                .await
+                .is_err()
+        );
+        let remaining = observations
+            .current(&projects, None)
+            .await
+            .unwrap()
+            .snapshot;
+        assert_eq!(remaining.observations, beta.observations);
+        let replay = observations.history(&projects, None, 0).await.unwrap();
+        assert_eq!(replay.observations, remaining.observations);
+    }
+
+    async fn archive_alpha(store: &StateStore) {
+        store
+            .call(|db, _| {
+                db.execute(
+                    "INSERT INTO project_archives_v1 VALUES('alpha','archived')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn named_turn(
+        root: &std::path::Path,
+    ) -> (Orchestration, std::sync::Arc<ProjectService>, Snapshot) {
+        let store = StateStore::open(root.join("state.db")).unwrap();
+        let projects = fixture(root, store.clone()).await;
+        let mut observations = Orchestration::open(store.clone()).await.unwrap();
+        observations.redis = None;
+        let chat = json!({"name":"Pip","spec":{"cwd":root.join("alpha")}});
+        let turn = json!({"record":{"state":"running","updated_at_ms":1000}});
+        store
+            .call(move |db, _| {
+                db.execute(
+                    "INSERT INTO harness_chats VALUES('chat',?1)",
+                    [chat.to_string()],
+                )?;
+                db.execute(
+                    "INSERT INTO harness_turns VALUES('chat','turn',1,?1)",
+                    [turn.to_string()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let before = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap()
+            .snapshot;
+        assert_eq!(before.observations[0].goblin_name.as_deref(), Some("Pip"));
+
+        (observations, projects, before)
+    }
+
+    #[tokio::test]
+    async fn a_changed_goblin_name_invalidates_the_snapshot_without_inventing_a_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let (observations, projects, before) = named_turn(root.path()).await;
+        let store = &observations.store;
+        store
+            .call(|db, _| {
+                db.execute(
+                    "UPDATE harness_chats SET stored=json_remove(stored,'$.name') WHERE id='chat'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let after = observations
+            .current(&projects, Some("alpha"))
+            .await
+            .unwrap()
+            .snapshot;
+        let replay = observations
+            .history(&projects, Some("alpha"), 0)
+            .await
+            .unwrap();
+        assert_eq!(after.observations[0].goblin_name, None);
+        assert_eq!(after.observations, replay.observations);
+        assert_eq!(after.cursor, before.cursor);
+        assert!(
+            !observations
+                .revision_matches(before.revision)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn reusing_an_archived_chat_id_cannot_attach_a_name_from_another_project() {
+        let root = tempfile::tempdir().unwrap();
+        let (observations, projects, before) = named_turn(root.path()).await;
+        let store = &observations.store;
+        store
+            .call(|db, _| {
+                db.execute("DELETE FROM harness_turns WHERE chat_id='chat'", [])?;
+                db.execute("DELETE FROM harness_chats WHERE id='chat'", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            !observations
+                .revision_matches(before.revision)
+                .await
+                .unwrap()
+        );
+        let chat = json!({"name":"beta","spec":{"cwd":root.path().join("beta")}});
+        store
+            .call(move |db, _| {
+                db.execute(
+                    "INSERT INTO harness_chats VALUES('chat',?1)",
+                    [chat.to_string()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        for scope in [Some("alpha"), None] {
+            let current = observations
+                .current(&projects, scope)
+                .await
+                .unwrap()
+                .snapshot;
+            let replay = observations.history(&projects, scope, 0).await.unwrap();
+            assert_eq!(current.observations, replay.observations);
+            assert_eq!(current.observations.len(), 1);
+            assert_eq!(current.observations[0].goblin_name, None);
+        }
     }
 
     /// Optional integration test against the same isolated Redis 8 instance as
@@ -420,6 +637,7 @@ mod tests {
             .unwrap();
         let key = format!("goblins:orch:v1:{namespace}:project:{}", digest(b"alpha"));
         task(&store, "a", "alpha", "planning").await;
+        task(&store, "b", "beta", "reviewing").await;
         let first = observations
             .current(&projects, Some("alpha"))
             .await
@@ -467,6 +685,36 @@ mod tests {
         assert_eq!(new.source, "sqlite");
         assert_eq!(new.snapshot.observations[0].state, "ready");
         assert!(new.snapshot.revision > first.snapshot.revision);
+
+        let mut stale = first.snapshot.clone();
+        stale.revision = new.snapshot.revision;
+        let mut foreign = observations
+            .current(&projects, Some("beta"))
+            .await
+            .unwrap()
+            .snapshot;
+        foreign.project_id = new.snapshot.project_id.clone();
+        let mut poisoned = new.snapshot.clone();
+        poisoned.observations[0].state = "cancelled".into();
+        for forged in [stale, foreign, poisoned] {
+            assert_eq!(forged.revision, new.snapshot.revision);
+            let rejected = observations.diagnostics().rejected_values;
+            redis
+                .put_value(
+                    &key,
+                    &serde_json::to_vec(&forged).unwrap(),
+                    Ttl::new(CACHED_FOR).unwrap(),
+                )
+                .await
+                .unwrap();
+            let safe = observations
+                .current(&projects, Some("alpha"))
+                .await
+                .unwrap();
+            assert_eq!(safe.source, "sqlite");
+            assert_eq!(safe.snapshot, new.snapshot);
+            assert_eq!(observations.diagnostics().rejected_values, rejected + 1);
+        }
 
         redis.raw::<()>(redis::cmd("DEL").arg(&key)).await.unwrap();
         redis
@@ -606,6 +854,31 @@ mod tests {
         })
         .await
         .expect("Redis should serve the updated snapshot after the pause");
+
+        let portfolio = observations
+            .current(&projects, None)
+            .await
+            .unwrap()
+            .snapshot;
+        assert_eq!(portfolio.observations.len(), 2);
+        assert_eq!(
+            observations.current(&projects, None).await.unwrap().source,
+            "redis"
+        );
+        archive_alpha(&store).await;
+        assert!(
+            observations
+                .current(&projects, Some("alpha"))
+                .await
+                .is_err()
+        );
+        let remaining = observations.current(&projects, None).await.unwrap();
+        assert_eq!(remaining.source, "sqlite");
+        assert!(remaining.snapshot.revision > portfolio.revision);
+        let history = observations.history(&projects, None, 0).await.unwrap();
+        assert_eq!(remaining.snapshot.observations, history.observations);
+        assert_eq!(history.observations.len(), 1);
+        assert_eq!(history.observations[0].project_id.as_deref(), Some("beta"));
 
         redis.raw::<()>(redis::cmd("DEL").arg(&key)).await.unwrap();
     }

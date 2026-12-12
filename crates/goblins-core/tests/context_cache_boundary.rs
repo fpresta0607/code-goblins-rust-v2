@@ -46,13 +46,15 @@ const AUTHORITY_MODULES: [&str; 8] = [
 
 const WORKER_LEDGER: [&str; 2] = ["worker_ledger.rs", "worker_ledger"];
 
-const CACHE_OR_PACK: [&str; 7] = [
+const CACHE_OR_PACK: [&str; 9] = [
     "redis",
     "context::",
-    "ContextPack",
-    "ContextService",
-    "context_packs_v1",
-    "Orchestration",
+    "contextpack",
+    "contextservice",
+    "orchestration",
+    "semantic_manifest_v1",
+    "semantic_chunks_v1",
+    "context_packs",
     "semantic_index",
 ];
 
@@ -168,15 +170,9 @@ fn no_authority_module_reads_the_cache() {
         };
         assert!(!files.is_empty(), "{module} has no source to check");
         for file in files {
-            let text = std::fs::read_to_string(&file).unwrap();
-            let lowered = text.to_ascii_lowercase();
+            let text = std::fs::read_to_string(&file).unwrap().to_ascii_lowercase();
             for word in CACHE_OR_PACK {
-                let found = if word == "redis" {
-                    lowered.contains(word)
-                } else {
-                    text.contains(word)
-                };
-                if found {
+                if text.contains(word) {
                     readers.push(format!("{} names {word}", file.display()));
                 }
             }
