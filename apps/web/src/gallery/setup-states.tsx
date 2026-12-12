@@ -5,7 +5,14 @@ import { SETUP_AGENTS_EVERY_STATE } from "./card-fixtures";
 import { GalleryGroup } from "./gallery-group";
 import { SetupAgentsFixture } from "./setup-agents-fixture";
 import { SetupCeoFixture } from "./setup-ceo-fixture";
-import { MACHINE_HERDR_OUT_OF_DATE, MACHINE_HERDR_SILENT, MACHINE_READY, SetupMachineFixture } from "./setup-machine-fixture";
+import {
+  MACHINE_HERDR_INSTALLED,
+  MACHINE_HERDR_OUT_OF_DATE,
+  MACHINE_HERDR_SILENT,
+  MACHINE_HERDR_UNPINNED,
+  MACHINE_READY,
+  SetupMachineFixture,
+} from "./setup-machine-fixture";
 import { SetupProjectsFixture } from "./setup-projects-fixture";
 
 function SetupState({ name, children }: { name: string; children: ReactNode }) {
@@ -31,6 +38,21 @@ export function SetupStates() {
         </SetupState>
         <SetupState name="herdr core out of date">
           <SetupMachineFixture machine={ready(setupMachine(MACHINE_HERDR_OUT_OF_DATE))} />
+        </SetupState>
+        <SetupState name="herdr core downloading">
+          <SetupMachineFixture machine={ready(setupMachine(MACHINE_HERDR_OUT_OF_DATE))} isInstalling progress="Downloading, checking its SHA-256 and installing" />
+        </SetupState>
+        <SetupState name="herdr core download refused">
+          <SetupMachineFixture
+            machine={ready(setupMachine(MACHINE_HERDR_OUT_OF_DATE))}
+            failure="Not installed: Herdr Core was not installed: the download does not match its pinned SHA-256"
+          />
+        </SetupState>
+        <SetupState name="herdr core installed, open again">
+          <SetupMachineFixture machine={ready(setupMachine(MACHINE_HERDR_INSTALLED))} />
+        </SetupState>
+        <SetupState name="herdr core without a pinned download">
+          <SetupMachineFixture machine={ready(setupMachine(MACHINE_HERDR_UNPINNED))} />
         </SetupState>
         <SetupState name="herdr core not answering">
           <SetupMachineFixture machine={ready(setupMachine(MACHINE_HERDR_SILENT))} />
