@@ -761,6 +761,83 @@ async fn run_case(name: &str, root: PathBuf) {
                 .count();
             assert_eq!(pushes, 0);
         }
+        "the_remote_default_branch_is_refused_and_a_branch_named_main_is_not" => {
+            let remote = fixture.remote.to_str().unwrap();
+            git(
+                &fixture.repo,
+                &["push", "--quiet", remote, "HEAD:refs/heads/trunk"],
+            );
+            git(
+                &fixture.remote,
+                &["symbolic-ref", "HEAD", "refs/heads/trunk"],
+            );
+            git(
+                &fixture.repo,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/main",
+                ],
+            );
+            let mut trunk = fixture.ship_request("ship-trunk");
+            trunk.branch = Some("trunk".into());
+            let refused = fixture.gates.ship("project", trunk).await.unwrap_err();
+            assert!(
+                refused.to_string().contains("default branch"),
+                "{refused:#}"
+            );
+
+            let mut main = fixture.ship_request("ship-main");
+            main.branch = Some("main".into());
+            let shipped = fixture.gates.ship("project", main).await.unwrap();
+            assert_eq!(shipped.state, "created", "{shipped:?}");
+            assert_eq!(
+                git(&fixture.remote, &["rev-parse", "refs/heads/main"]),
+                fixture.head
+            );
+            let pushes: Vec<Value> = fixture
+                .calls("git")
+                .into_iter()
+                .filter(|call| call["argv"].as_array().unwrap().contains(&json!("push")))
+                .filter(|call| call["argv"].as_array().unwrap().contains(&json!("origin")))
+                .collect();
+            assert_eq!(pushes.len(), 1, "{pushes:?}");
+            assert!(
+                pushes[0]["argv"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(format!("{}:refs/heads/main", fixture.head)))
+            );
+        }
+        "an_unreachable_remote_still_guards_main_and_master" => {
+            let missing = fixture.root.join("missing origin.git");
+            git(
+                &fixture.repo,
+                &["remote", "set-url", "origin", missing.to_str().unwrap()],
+            );
+            for branch in ["main", "master"] {
+                let commit = fixture
+                    .gates
+                    .commit(
+                        "project",
+                        CommitRequest {
+                            operation_id: format!("commit-{branch}"),
+                            branch: branch.into(),
+                            message: "Unknown default".into(),
+                            expected_fingerprint: "unused".into(),
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(commit.to_string().contains("task branch"), "{commit:#}");
+            }
+            let pushes = fixture
+                .calls("git")
+                .into_iter()
+                .filter(|call| call["argv"].as_array().unwrap().contains(&json!("push")))
+                .count();
+            assert_eq!(pushes, 0);
+        }
         "rejected_push_is_a_definite_failure_naming_the_branch" => {
             let other = fixture.root.join("other clone");
             fs::create_dir(&other).unwrap();
@@ -1141,6 +1218,16 @@ fn rejected_push_is_a_definite_failure_naming_the_branch() {
 #[test]
 fn remote_default_branch_is_refused_by_commit_and_ship() {
     isolated_case("remote_default_branch_is_refused_by_commit_and_ship");
+}
+
+#[test]
+fn the_remote_default_branch_is_refused_and_a_branch_named_main_is_not() {
+    isolated_case("the_remote_default_branch_is_refused_and_a_branch_named_main_is_not");
+}
+
+#[test]
+fn an_unreachable_remote_still_guards_main_and_master() {
+    isolated_case("an_unreachable_remote_still_guards_main_and_master");
 }
 
 #[test]
