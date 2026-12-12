@@ -686,7 +686,7 @@ impl Engine {
             crate::sign_in_forward::CLIENT,
             self.layout.root,
             self.layout.state,
-            &page.socket_addrs(None).ok()?.first()?.to_string(),
+            &page.socket_addrs(|| None).ok()?.first()?.to_string(),
             attempt,
         ]);
         Some(command)
