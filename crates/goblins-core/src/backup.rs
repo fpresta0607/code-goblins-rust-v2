@@ -1,13 +1,15 @@
+mod inventory;
 mod restore;
 
 pub use restore::{Restored, clone, finish_interrupted_restore, restore};
 
 use crate::{
     archive::{FOLDER as ARCHIVE, MONTH_SCHEMA, MonthState, is_month, month_state},
-    controller::{LOCK_FILE, ensure_private_dir, write_private},
+    controller::{ensure_private_dir, private_dir, write_private},
     state::{self, APPLICATION_ID},
 };
 use anyhow::{Context, Result, bail, ensure};
+use inventory::{Inventory, durable};
 use rusqlite::{
     Connection, OpenFlags,
     backup::{Backup, StepResult},
@@ -18,13 +20,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
     io::{ErrorKind, Read},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     time::Duration,
 };
 
 pub const FORMAT: &str = "goblins-state-backup";
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 pub const MANIFEST: &str = "manifest.json";
 pub const DATABASE: &str = "state.sqlite3";
 pub const IDENTITY: &str = "installation.json";
@@ -54,6 +56,10 @@ pub struct Manifest {
     pub application_id: i64,
     pub schema: BTreeMap<String, i64>,
     pub files: Vec<Entry>,
+    pub folders: BTreeSet<String>,
+    pub inventory_sha256: String,
+    pub tables: BTreeMap<String, Vec<String>>,
+    pub excluded: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,7 +86,7 @@ pub fn write(state_dir: &Path, destination: &Path) -> Result<Written> {
         Ok(manifest)
     }) {
         Ok(manifest) => Ok(Written {
-            left_out: left_out(&state_dir)?,
+            left_out: manifest.excluded.iter().cloned().collect(),
             directory,
             manifest,
         }),
@@ -115,7 +121,7 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
             entry.path
         );
         ensure!(
-            HELD.contains(&entry.path.as_str()) || is_archived_month(&entry.path),
+            durable(&entry.path, false),
             "the backup's manifest names {}, which this build does not restore",
             entry.path
         );
@@ -126,14 +132,28 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
         );
     }
     ensure!(listed.contains(DATABASE), "the backup holds no database");
+    for path in &manifest.folders {
+        ensure!(
+            is_plain_path(path) && durable(path, true),
+            "invalid backup folder {path}"
+        );
+    }
+    let mut missing = manifest.folders.clone();
     let mut folders = vec![String::new()];
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(directory.join(&folder))? {
             let entry = entry?;
-            let name = format!("{folder}{}", entry.file_name().to_string_lossy());
+            let name = format!(
+                "{folder}{}",
+                entry
+                    .file_name()
+                    .into_string()
+                    .ok()
+                    .context("invalid backup file name")?
+            );
             let metadata = std::fs::symlink_metadata(entry.path())?;
-            if name == ARCHIVE && metadata.is_dir() {
-                folders.push(format!("{ARCHIVE}/"));
+            if metadata.is_dir() && missing.remove(&name) {
+                folders.push(format!("{name}/"));
                 continue;
             }
             ensure!(
@@ -146,6 +166,11 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
             );
         }
     }
+    ensure!(
+        missing.is_empty()
+            && inventory_hash(&manifest.files, &manifest.folders)? == manifest.inventory_sha256,
+        "the backup inventory is incomplete"
+    );
     for entry in &manifest.files {
         let Some((bytes, sha256)) = measure(&directory.join(&entry.path))? else {
             bail!("the backup is missing {}", entry.path);
@@ -173,6 +198,9 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
         recorded == manifest.schema,
         "the backup's manifest does not describe its database"
     );
+    state::check_versions(&database)?;
+    validate_references(&database, &manifest.files)?;
+    let mut tables = BTreeMap::from([(DATABASE.to_owned(), table_names(&database)?)]);
     for entry in manifest
         .files
         .iter()
@@ -198,7 +226,12 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
             ),
             MonthState::Readable(_) => {}
         }
+        tables.insert(entry.path.clone(), table_names(&month)?);
     }
+    ensure!(
+        manifest.tables == tables,
+        "the table inventory does not match the backup"
+    );
     Ok(manifest)
 }
 
@@ -275,29 +308,140 @@ fn new_directory(destination: &Path) -> Result<PathBuf> {
 }
 
 fn sync_folders(directory: &Path) -> Result<()> {
-    let archive = directory.join(ARCHIVE);
-    let parent = directory
-        .parent()
-        .context("the backup has no parent folder")?;
-    for folder in [archive.as_path(), directory, parent] {
-        if folder.is_dir() {
-            File::open(folder)?.sync_all()?;
+    File::open(directory)?.sync_all()?;
+    File::open(
+        directory
+            .parent()
+            .context("the backup has no parent folder")?,
+    )?
+    .sync_all()?;
+    Ok(())
+}
+
+fn inventory_hash(files: &[Entry], folders: &BTreeSet<String>) -> Result<String> {
+    let paths: Vec<_> = files.iter().map(|entry| &entry.path).collect();
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(
+        paths, folders,
+    ))?)))
+}
+
+fn table_names(database: &Connection) -> Result<Vec<String>> {
+    let mut statement = database.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"
+    )?;
+    Ok(statement
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn validate_references(database: &Connection, files: &[Entry]) -> Result<()> {
+    let by_path: BTreeMap<_, _> = files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+    for (table, query) in [
+        (
+            "archive_index_v1",
+            "SELECT DISTINCT 'archive/' || month || '.sqlite3', NULL FROM archive_index_v1",
+        ),
+        (
+            "chat_attachments_v1",
+            "SELECT DISTINCT 'attachments/' || project_id || '/' || id, id FROM chat_attachments_v1",
+        ),
+        (
+            "tool_pictures_v1",
+            "SELECT 'computer/' || project_id || '/' || sha256, sha256 FROM tool_pictures_v1",
+        ),
+    ] {
+        if !database.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [table],
+            |row| row.get::<_, bool>(0),
+        )? {
+            continue;
+        }
+        let mut statement = database.prepare(query)?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            let digest: Option<String> = row.get(1)?;
+            let file = by_path
+                .get(name.as_str())
+                .with_context(|| format!("the backup is missing {name}"))?;
+            ensure!(
+                digest.is_none_or(|digest| digest == file.sha256),
+                "the content of {name} does not match the database"
+            );
         }
     }
     Ok(())
 }
 
 fn fill(state_dir: &Path, directory: &Path) -> Result<Manifest> {
-    let schema = copy_database(&state_dir.join(DATABASE), &directory.join(DATABASE))?;
-    let mut files = vec![entry(directory, DATABASE)?];
-    for path in copy_archive(state_dir, directory)? {
-        files.push(entry(directory, &path)?);
-    }
-    for name in [IDENTITY, POLICY] {
-        if let Some(bytes) = read_plain(&state_dir.join(name), MAX_SMALL_FILE)? {
-            write_private(&directory.join(name), &bytes)?;
-            files.push(entry(directory, name)?);
+    state::preflight(&state_dir.join(DATABASE))?;
+    let mut inventory = Inventory::scan(state_dir)?;
+    let live = open_live(&state_dir.join(DATABASE))?;
+    live.execute_batch("BEGIN")?;
+    ensure!(
+        state::is_engine_database(&live)?,
+        "not a Goblins state database"
+    );
+    state::check_versions(&live)?;
+    let copy = copy_open(&live, &directory.join(DATABASE))?;
+    drop(live);
+    let schema = state::recorded_versions(&copy)?;
+    if schema.get("mobile").is_some_and(|version| *version >= 2) {
+        copy.pragma_update(None, "secure_delete", true)?;
+        if copy.execute("UPDATE mobile_devices_v1 SET push_subscription=NULL WHERE push_subscription IS NOT NULL", [])? > 0 {
+            inventory.excluded.insert("mobile_devices_v1.push_subscription".into());
+            copy.execute_batch("VACUUM")?;
         }
+    }
+    let mut tables = BTreeMap::from([(DATABASE.to_owned(), table_names(&copy)?)]);
+    close(copy, &directory.join(DATABASE))?;
+    let mut files = vec![entry(directory, DATABASE)?];
+    for folder in &inventory.folders {
+        private_dir(&directory.join(folder))?;
+    }
+    let mut omitted = Vec::new();
+    for path in inventory.paths() {
+        let from = state_dir.join(path);
+        let to = directory.join(path);
+        if is_archived_month(path) {
+            let month = copy_open(&open_live(&from)?, &to)?;
+            let names = table_names(&month)?;
+            if names.iter().any(|name| name == "archived_parts_v1") {
+                month.pragma_update(None, "secure_delete", true)?;
+                if month.execute(
+                    "UPDATE archived_parts_v1 SET name='excluded',sha256=?1,body=?2
+                     WHERE name GLOB 'chats/*/launch.json@*' OR name GLOB 'chats/*/.write-*@*'",
+                    rusqlite::params![
+                        hex::encode(Sha256::digest([])),
+                        crate::archive::compressed(&[])?
+                    ],
+                )? > 0
+                {
+                    omitted.push(format!("{path}/launch descriptors and temporary writes"));
+                    month.execute_batch("VACUUM")?;
+                }
+            }
+            tables.insert(path.clone(), names);
+            close(month, &to)?;
+            files.push(entry(directory, path)?);
+        } else {
+            let (bytes, sha256) = copy_measured(state_dir, path, &to)?
+                .context("a durable file disappeared during backup")?;
+            files.push(Entry {
+                path: path.clone(),
+                bytes,
+                sha256,
+            });
+        }
+    }
+    inventory.unchanged(state_dir)?;
+    inventory.excluded.extend(omitted);
+    for folder in inventory.folders.iter().rev() {
+        File::open(directory.join(folder))?.sync_all()?;
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let manifest = Manifest {
@@ -307,70 +451,35 @@ fn fill(state_dir: &Path, directory: &Path) -> Result<Manifest> {
         engine_version: env!("CARGO_PKG_VERSION").into(),
         application_id: APPLICATION_ID,
         schema,
+        inventory_sha256: inventory_hash(&files, &inventory.folders)?,
+        folders: inventory.folders,
+        excluded: inventory.excluded,
+        tables,
         files,
     };
     let mut bytes = serde_json::to_vec_pretty(&manifest)?;
     bytes.push(b'\n');
     write_private(&directory.join(MANIFEST), &bytes)?;
-    Ok(manifest)
+    verify(directory)
 }
 
-fn copy_database(source: &Path, destination: &Path) -> Result<BTreeMap<String, i64>> {
-    let live = open_live(source)?;
+pub(crate) fn check_archive_versions(state_dir: &Path) -> Result<()> {
+    let folder = state_dir.join(ARCHIVE);
+    if !folder.try_exists()? {
+        return Ok(());
+    }
     ensure!(
-        state::is_engine_database(&live)?,
-        "{} is not a Goblins state database",
-        source.display()
+        folder.symlink_metadata()?.is_dir(),
+        "archive must be a real directory"
     );
-    let copy = copy_open(&live, destination)?;
-    let schema = state::recorded_versions(&copy)?;
-    close(copy, destination)?;
-    Ok(schema)
-}
-
-fn copy_archive(state_dir: &Path, directory: &Path) -> Result<Vec<String>> {
-    let source = state_dir.join(ARCHIVE);
-    let mut copied = Vec::new();
-    match std::fs::symlink_metadata(&source) {
-        Ok(found) => ensure!(found.is_dir(), "{} is not a folder", source.display()),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    for name in archive_months(&source)? {
-        let path = format!("{ARCHIVE}/{name}");
-        if copied.is_empty() {
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(directory.join(ARCHIVE))?;
-        }
-        let month = source.join(&name);
+    for name in archive_months(&folder)? {
+        let month = state::inspect(&folder.join(&name))?;
         ensure!(
-            std::fs::symlink_metadata(&month)?.is_file(),
-            "{} is not a plain file",
-            month.display()
+            matches!(month_state(&month)?, MonthState::Readable(_)),
+            "the archive month {name} is foreign or was written by a newer build"
         );
-        let destination = directory.join(&path);
-        close(copy_open(&open_live(&month)?, &destination)?, &destination)?;
-        copied.push(path);
     }
-    let database =
-        Connection::open_with_flags(directory.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let is_indexed: bool = database.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='archive_index_v1')",
-        [],
-        |row| row.get(0),
-    )?;
-    if is_indexed {
-        let mut statement = database.prepare("SELECT DISTINCT month FROM archive_index_v1")?;
-        for month in statement.query_map([], |row| row.get::<_, String>(0))? {
-            let month = month?;
-            ensure!(
-                copied.contains(&format!("{ARCHIVE}/{month}.sqlite3")),
-                "the archive of {month} is missing, so the backup would not hold the quests archived in it"
-            );
-        }
-    }
-    Ok(copied)
+    Ok(())
 }
 
 fn archive_months(folder: &Path) -> Result<Vec<String>> {
@@ -397,7 +506,10 @@ fn is_archived_month(path: &str) -> bool {
 }
 
 fn open_live(source: &Path) -> Result<Connection> {
-    let live = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let live = Connection::open_with_flags(
+        source,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
     live.busy_timeout(Duration::from_secs(5))?;
     Ok(live)
 }
@@ -441,23 +553,6 @@ fn entry(directory: &Path, name: &str) -> Result<Entry> {
     })
 }
 
-fn left_out(state_dir: &Path) -> Result<Vec<String>> {
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(state_dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        let part_of_the_copy = HELD.contains(&name.as_str())
-            || name == ARCHIVE
-            || SIDECARS.contains(&name.as_str())
-            || name == LOCK_FILE
-            || name.starts_with(".write-");
-        if !part_of_the_copy {
-            names.push(name);
-        }
-    }
-    names.sort();
-    Ok(names)
-}
-
 fn is_plain_path(path: &str) -> bool {
     path.split('/').all(is_plain_name)
 }
@@ -482,7 +577,7 @@ fn open_plain(path: &Path) -> Result<Option<File>> {
         }
     };
     ensure!(
-        file.metadata()?.is_file(),
+        file.metadata()?.is_file() && file.metadata()?.nlink() == 1,
         "{} is not a plain file",
         path.display()
     );
@@ -512,10 +607,21 @@ fn measure(path: &Path) -> Result<Option<(u64, String)>> {
     Ok(Some((bytes, hex::encode(hasher.finalize()))))
 }
 
-fn copy_measured(from: &Path, to: &Path) -> Result<Option<(u64, String)>> {
-    let Some(mut source) = open_plain(from)? else {
+fn copy_measured(root: &Path, path: &str, to: &Path) -> Result<Option<(u64, String)>> {
+    use cap_std::fs::OpenOptionsExt as _;
+    let Some((parent, name)) = crate::housekeeping::parent_of(root, path)? else {
         return Ok(None);
     };
+    let mut options = cap_std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    let mut source = parent.open_with(name, &options)?.into_std();
+    let found = source.metadata()?;
+    ensure!(
+        found.is_file() && found.nlink() == 1,
+        "{path} is not a plain file of its own"
+    );
     let mut target = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -533,6 +639,14 @@ fn copy_measured(from: &Path, to: &Path) -> Result<Option<(u64, String)>> {
         hasher.update(&buffer[..read]);
         std::io::Write::write_all(&mut target, &buffer[..read])?;
         bytes += read as u64;
+    }
+    if path.starts_with("gates/") {
+        let mode = if found.mode() & 0o100 != 0 {
+            0o500
+        } else {
+            0o400
+        };
+        target.set_permissions(std::fs::Permissions::from_mode(mode))?;
     }
     target.sync_all()?;
     Ok(Some((bytes, hex::encode(hasher.finalize()))))

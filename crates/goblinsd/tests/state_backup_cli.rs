@@ -165,7 +165,7 @@ async fn backup_writes_a_verified_copy_and_says_how_keys_are_handled() {
     let answer = fixture.goblinsd(&["backup", "--to", "backup"]).json();
 
     assert_eq!(answer["backup"], fixture.backup.to_str().unwrap());
-    assert_eq!(answer["format_version"], 1);
+    assert_eq!(answer["format_version"], 2);
     let files: Vec<&str> = answer["files"]
         .as_array()
         .unwrap()
@@ -178,7 +178,7 @@ async fn backup_writes_a_verified_copy_and_says_how_keys_are_handled() {
     assert_eq!(files, [backup::IDENTITY, backup::DATABASE]);
     assert_eq!(
         answer["left_out"],
-        serde_json::json!(["connection.json", "secrets"])
+        serde_json::json!(["connection.json", "controller.lock", "secrets"])
     );
     assert_eq!(answer["keys"], backup::KEYS);
     backup::verify(&fixture.backup).unwrap();
@@ -457,4 +457,50 @@ async fn uninstall_fails_and_removes_nothing_when_confirm_names_no_backup() {
     ]);
     assert!(ran.refusal().contains("is not a Goblins install"));
     assert!(!fixture.backup.exists());
+}
+
+#[tokio::test]
+async fn direct_desktop_and_service_launch_refuse_a_future_database_before_writing() {
+    let fixture = Fixture::new().await;
+    let database = fixture.state.join(backup::DATABASE);
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch("PRAGMA journal_mode=DELETE; UPDATE questions_schema SET version=999")
+        .unwrap();
+    fs::remove_file(fixture.state.join(backup::IDENTITY)).unwrap();
+    fs::remove_file(fixture.state.join("controller.lock")).unwrap();
+    let before = fs::read(&database).unwrap();
+    for arguments in [
+        &["serve"][..],
+        &[
+            "serve",
+            "--hc",
+            "hc",
+            "--ui-dist",
+            "web",
+            "--listen",
+            "127.0.0.1:0",
+        ],
+        &[
+            "serve",
+            "--hc",
+            "hc",
+            "--ui-dist",
+            "web",
+            "--listen",
+            "127.0.0.1:4729",
+        ],
+    ] {
+        let ran = fixture.goblinsd(arguments);
+        assert!(ran.refusal().contains("version 999"), "{}", ran.stderr);
+        assert!(fs::read(&database).unwrap() == before);
+        for name in [
+            "controller.lock",
+            backup::IDENTITY,
+            "state.sqlite3-wal",
+            "state.sqlite3-shm",
+        ] {
+            assert!(!fixture.state.join(name).exists());
+        }
+    }
 }

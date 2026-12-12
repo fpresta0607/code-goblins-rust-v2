@@ -397,12 +397,83 @@ fn migrate(tx: &rusqlite::Transaction<'_>, schema: &Schema) -> Result<()> {
     Ok(())
 }
 
-fn initialize(path: &Path) -> Result<Connection> {
-    if path.exists() && std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(StateError::InvalidInput(
-            "database must not be a symlink".into(),
-        ));
+pub(crate) fn check_versions(connection: &Connection) -> Result<()> {
+    for schema in every_schema() {
+        pending(schema, recorded(connection, schema)?)?;
     }
+    let mut schemas = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB '*_schema'")?;
+    for name in schemas.query_map([], |row| row.get::<_, String>(0))? {
+        let name = name?;
+        if name == "harness_schema" {
+            let version: i64 =
+                connection.query_row("SELECT version FROM harness_schema", [], |row| row.get(0))?;
+            if !(1..=3).contains(&version) {
+                return Err(StateError::InvalidInput(
+                    "unsupported harness schema".into(),
+                ));
+            }
+        } else if known_version(name.trim_end_matches("_schema")).is_none() {
+            return Err(StateError::InvalidInput(format!(
+                "unknown {name} tables; open the state with the build that wrote it or a newer one"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn inspect(path: &Path) -> Result<Connection> {
+    use rusqlite::OpenFlags;
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    if std::fs::metadata(wal).is_ok_and(|file| file.len() > 0) {
+        return Ok(Connection::open_with_flags(path, flags)?);
+    }
+    let mut uri = url::Url::from_file_path(path.canonicalize()?)
+        .map_err(|_| StateError::InvalidInput("invalid database path".into()))?;
+    uri.set_query(Some("immutable=1"));
+    Ok(Connection::open_with_flags(
+        uri.as_str(),
+        flags | OpenFlags::SQLITE_OPEN_URI,
+    )?)
+}
+
+pub(crate) fn preflight(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut file = path.as_os_str().to_owned();
+            file.push(suffix);
+            match std::fs::symlink_metadata(file) {
+                Ok(found) if !found.is_file() || found.nlink() != 1 => {
+                    return Err(StateError::InvalidInput(
+                        "database and sidecars must be plain files without links".into(),
+                    ));
+                }
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
+    }
+    if path.try_exists()? && path.metadata()?.len() > 0 {
+        let database = inspect(path)?;
+        if is_engine_database(&database)? {
+            check_versions(&database)?;
+        } else if database.pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0))?
+            != 0
+        {
+            return Err(StateError::ForeignDatabase);
+        }
+    }
+    Ok(())
+}
+
+fn initialize(path: &Path) -> Result<Connection> {
+    preflight(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -741,6 +812,40 @@ mod tests {
         }
         assert_eq!(adopted, made);
         assert_eq!(reopened, made);
+    }
+
+    #[test]
+    fn the_live_and_archive_table_inventories_match_ordered_migrations() {
+        let tables = |database: &Connection| {
+            database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name")
+                .unwrap().query_map([], |row|row.get::<_,String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let live = initialize(&root.path().join("state.sqlite3")).unwrap();
+        let expected = Connection::open_in_memory().unwrap();
+        for schema in every_schema() {
+            if schema.module != SESSIONS.module {
+                expected
+                    .execute_batch(&format!(
+                        "CREATE TABLE {}_schema(singleton INTEGER PRIMARY KEY,version INTEGER)",
+                        schema.module
+                    ))
+                    .unwrap();
+            }
+            for migration in schema.migrations {
+                expected.execute_batch(migration).unwrap();
+            }
+            assert_eq!(
+                recorded_version(&live, schema),
+                schema.migrations.len() as i64
+            );
+        }
+        assert_eq!(tables(&live), tables(&expected));
+        let month = Connection::open_in_memory().unwrap();
+        for migration in crate::archive::MONTH_SCHEMA.migrations {
+            month.execute_batch(migration).unwrap();
+        }
+        assert_eq!(tables(&month), ["archived_parts_v1"]);
     }
 
     #[test]

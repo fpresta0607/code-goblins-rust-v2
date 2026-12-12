@@ -737,7 +737,7 @@ fn remove_rows(db: &Connection, members: &Members) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn compressed(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+pub(crate) fn compressed(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(bytes)?;
     encoder.finish()
@@ -2658,6 +2658,13 @@ mod tests {
                 let tx = db.transaction()?;
                 insert_task(&tx, &at, "oldest", SETTLED, true);
                 for index in 0..settled_tasks {
+                    for kind in Kind::ALL {
+                        tx.execute(
+                            "INSERT INTO archive_index_v1(kind,id,project_id,settled_at_ms,month,bytes,sha256,state,next_part,parts)
+                             VALUES(?1,?2,'shop',?3,'2024-12',1,'digest','archived',0,1)",
+                            params![kind.name(), format!("archived-{index:05}"), SETTLED - 1],
+                        )?;
+                    }
                     insert_task(
                         &tx,
                         &at,

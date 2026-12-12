@@ -266,7 +266,7 @@ async fn a_backup_of_a_running_state_is_a_consistent_copy_under_a_hashed_manifes
         serde_json::from_slice(&fs::read(fixture.backup.join(backup::MANIFEST)).unwrap()).unwrap();
     assert_eq!(manifest, written.manifest);
     assert_eq!(manifest.format, "goblins-state-backup");
-    assert_eq!(manifest.format_version, 1);
+    assert_eq!(manifest.format_version, 2);
     assert_eq!(manifest.engine_version, env!("CARGO_PKG_VERSION"));
     let sessions: i64 = opened
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -317,8 +317,9 @@ async fn a_backup_leaves_keys_and_run_time_records_out_and_says_which() {
         [
             "agents",
             "bridges",
-            "chats",
+            "chats/chat/turn/launch.json",
             "connection.json",
+            "controller.lock",
             "secret-store.json",
             "secrets",
             "worker-client"
@@ -326,9 +327,15 @@ async fn a_backup_leaves_keys_and_run_time_records_out_and_says_which() {
     );
     assert_eq!(
         names(&fixture.backup),
-        [backup::IDENTITY, backup::MANIFEST, backup::DATABASE]
+        [
+            "chats",
+            backup::IDENTITY,
+            backup::MANIFEST,
+            backup::DATABASE
+        ]
     );
-    for name in names(&fixture.backup) {
+    assert!(!fixture.backup.join("chats/chat/turn/launch.json").exists());
+    for name in [backup::IDENTITY, backup::MANIFEST, backup::DATABASE] {
         let bytes = fs::read(fixture.backup.join(&name)).unwrap();
         assert!(
             !bytes
@@ -440,7 +447,8 @@ async fn restore_swaps_the_backup_in_and_keeps_the_replaced_state_beside_it() {
         fs::read(fixture.state.join("secrets/file-key")).unwrap(),
         kept_in_place.as_bytes()
     );
-    assert!(fixture.state.join("chats/chat/turn/events.jsonl").exists());
+    assert!(previous.join("chats/chat/turn/events.jsonl").exists());
+    assert!(!fixture.state.join("chats").exists());
     assert!(!fixture.state.join("connection.json").exists());
     assert!(!fixture.state.join("restore-pending.json").exists());
 
@@ -954,12 +962,12 @@ async fn a_backup_from_a_newer_schema_or_format_is_refused_with_one_reason_and_o
 
     let fixture = Fixture::with_a_backup().await;
     fixture.rewrite_manifest(|manifest| {
-        manifest["format_version"] = json!(2);
+        manifest["format_version"] = json!(3);
         manifest["added_later"] = json!(true);
     });
     assert_eq!(
         fixture.refused(),
-        "this backup is in format 2, and this build reads formats up to 1; restore it with the build that wrote it or a newer one"
+        "this backup is in format 3, and this build reads formats up to 2; restore it with the build that wrote it or a newer one"
     );
 }
 
@@ -1012,7 +1020,7 @@ async fn restoring_again_first_finishes_a_restore_that_stopped_after_the_swap() 
     private(&replaced.join("secrets/file-key"), b"carried");
     private(
         &fixture.state.join("restore-pending.json"),
-        br#"{"staging":"state.restoring-fixture","kept":"state.before-restore-1"}"#,
+        &pending(&fixture.state),
     );
 
     backup::restore(&fixture.backup, &fixture.state).unwrap();
@@ -1035,7 +1043,7 @@ async fn an_engine_start_finishes_a_restore_that_stopped_after_the_swap() {
     private(&replaced.join("connection.json"), b"{}\n");
     private(
         &fixture.state.join("restore-pending.json"),
-        br#"{"staging":"state.restoring-fixture","kept":"state.before-restore-1"}"#,
+        &pending(&fixture.state),
     );
 
     engine(&fixture.state).await.stop().await;
@@ -1056,6 +1064,25 @@ async fn an_engine_start_finishes_a_restore_that_stopped_after_the_swap() {
         fs::read(fixture.state.join(backup::IDENTITY)).unwrap(),
         b"\"replaced\"\n"
     );
+}
+
+fn pending(state: &Path) -> Vec<u8> {
+    let entries: Vec<_> = [backup::DATABASE, backup::POLICY, backup::IDENTITY]
+        .into_iter()
+        .filter(|name| state.join(name).exists())
+        .map(|name| {
+            let path = state.join(name);
+            backup::Entry {
+                path: name.into(),
+                bytes: path.metadata().unwrap().len(),
+                sha256: sha256(&path),
+            }
+        })
+        .collect();
+    let hash = hex::encode(Sha256::digest(
+        serde_json::to_vec(&(entries, Vec::<String>::new())).unwrap(),
+    ));
+    serde_json::to_vec(&json!({"staging":"state.restoring-fixture","kept":"state.before-restore-1","staged_sha256":hash})).unwrap()
 }
 
 fn one(database: &Path, query: &str) -> String {
@@ -1219,4 +1246,157 @@ async fn a_clone_is_refused_whole_like_a_restore() {
         "{error:#}"
     );
     assert!(!elsewhere.exists());
+}
+
+#[tokio::test]
+async fn durable_files_travel_together_and_a_missing_journal_blocks_restore() {
+    let fixture = Fixture::new();
+    engine(&fixture.state).await.stop().await;
+    let journal = "chats/instance/turn/events.jsonl";
+    let files = [
+        journal,
+        "chats/instance/turn/result.json",
+        "chats/instance/pi-state/session.jsonl",
+        "attachments/project/content",
+        "computer/project/picture",
+        "notes/project/readme.md",
+        "config/settings.json",
+    ];
+    for name in files {
+        private(&fixture.state.join(name), b"{}\n");
+    }
+    private(
+        &fixture.state.join("chats/instance/turn/launch.json"),
+        b"private",
+    );
+    let written = backup::write(&fixture.state, &fixture.backup).unwrap();
+    let target = fixture.root.path().join("target");
+    backup::clone(&fixture.backup, &target).unwrap();
+    for name in files {
+        assert_eq!(fs::read(target.join(name)).unwrap(), b"{}\n");
+        assert_eq!(mode(&target.join(name)), 0o600);
+    }
+    assert!(!target.join("chats/instance/turn/launch.json").exists());
+    assert!(
+        written
+            .left_out
+            .iter()
+            .any(|name| name.ends_with("launch.json"))
+    );
+    fs::remove_file(fixture.backup.join(journal)).unwrap();
+    fixture.rewrite_manifest(|manifest| {
+        manifest["files"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|entry| entry["path"] != journal);
+    });
+    assert!(fixture.refused().contains("inventory"));
+}
+
+#[tokio::test]
+async fn a_future_module_is_refused_before_controller_or_database_writes() {
+    for change in [
+        "UPDATE questions_schema SET version=999",
+        "CREATE TABLE future_schema(singleton INTEGER, version INTEGER)",
+    ] {
+        let fixture = Fixture::new();
+        engine(&fixture.state).await.stop().await;
+        let path = fixture.state.join(backup::DATABASE);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA journal_mode=DELETE; {change}"))
+            .unwrap();
+        fs::remove_file(fixture.state.join(backup::IDENTITY)).unwrap();
+        fs::remove_file(fixture.state.join("controller.lock")).unwrap();
+        let before = tree(&fixture.state);
+        assert!(StateStore::open(&path).is_err());
+        assert_eq!(tree(&fixture.state), before);
+        assert!(Controller::open(&fixture.state).is_err());
+        assert_eq!(tree(&fixture.state), before);
+    }
+}
+
+#[tokio::test]
+async fn an_incomplete_swap_never_releases_the_previous_state_or_starts() {
+    let fixture = Fixture::with_a_backup().await;
+    let staging = fixture.root.path().join("state.restoring-fixture");
+    private(&staging.join("secrets/file-key"), b"held");
+    private(
+        &fixture.state.join("restore-pending.json"),
+        &pending(&fixture.state),
+    );
+    private(&fixture.state.join(backup::POLICY), b"damaged");
+    let before = tree(fixture.root.path());
+
+    assert!(Controller::open(&fixture.state).is_err());
+    assert_eq!(tree(fixture.root.path()), before);
+}
+
+#[tokio::test]
+async fn the_copy_excludes_uncommitted_changes_and_requires_every_indexed_attachment() {
+    let fixture = Fixture::new();
+    let running = engine(&fixture.state).await;
+    let database = fixture.state.join(backup::DATABASE);
+    let writer = Connection::open(&database).unwrap();
+    let digest = hex::encode(Sha256::digest(b"document"));
+    let file = fixture.state.join("attachments/one").join(&digest);
+    private(&file, b"document");
+    writer.execute(
+        "INSERT INTO chat_attachments_v1 VALUES('chat','operation','one',?1,'notes','text',8,NULL,NULL,1)", [&digest]
+    ).unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; DELETE FROM chat_attachments_v1;")
+        .unwrap();
+
+    let written = backup::write(&fixture.state, &fixture.backup).unwrap();
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        written.manifest.tables[backup::DATABASE]
+            .iter()
+            .any(|name| name == "project_notes_v1")
+    );
+    assert_eq!(
+        rows(
+            &fixture.backup.join(backup::DATABASE),
+            "chat_attachments_v1"
+        ),
+        1
+    );
+    fs::remove_file(&file).unwrap();
+    let broken = fixture.root.path().join("missing");
+    assert!(backup::write(&fixture.state, &broken).is_err());
+    assert!(!broken.exists());
+    drop(writer);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn archived_launch_material_stays_off_the_copy_and_turn_paths_follow_the_clone() {
+    let fixture = Fixture::new();
+    let running = engine(&fixture.state).await;
+    a_finished_chat_of_no_quest(&fixture.state);
+    let launch = "chats/instance-loose/turn/launch.json";
+    private(&fixture.state.join(launch), uuid::Uuid::new_v4().as_bytes());
+    archive_everything(&Archive::new(running.store.clone(), &fixture.state)).await;
+    running.stop().await;
+    let query = "SELECT count(*) FROM archived_parts_v1 WHERE name LIKE '%/launch.json@%' AND length(body)>0";
+    let count = |root: &Path| {
+        Connection::open(root.join(ARCHIVED_MONTH))
+            .unwrap()
+            .query_row(query, [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(count(&fixture.state), 1);
+    backup::write(&fixture.state, &fixture.backup).unwrap();
+    let target = fixture.root.path().join("clone");
+    backup::clone(&fixture.backup, &target).unwrap();
+    assert_eq!(count(&target), 0);
+    assert_eq!(count(&fixture.state), 1);
+    assert_eq!(
+        one(
+            &target.join(backup::DATABASE),
+            "SELECT json_extract(stored,'$.directory') FROM harness_turns WHERE chat_id='anchor'"
+        ),
+        target.join("chats/instance-anchor/turn").to_str().unwrap()
+    );
 }

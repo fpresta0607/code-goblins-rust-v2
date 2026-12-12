@@ -1,5 +1,6 @@
 use super::{
-    ARCHIVE, DATABASE, HELD, IDENTITY, Manifest, SIDECARS, copy_measured, is_plain_name, verify,
+    ARCHIVE, DATABASE, HELD, IDENTITY, Inventory, Manifest, SIDECARS, copy_measured,
+    inventory::TREES, is_plain_name, verify,
 };
 use crate::{
     controller::{Held, LOCK_FILE, StateLock, ensure_private_dir, private_dir, write_json},
@@ -32,6 +33,7 @@ pub struct Restored {
 struct Pending {
     staging: String,
     kept: String,
+    staged_sha256: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,6 +66,8 @@ fn restore_as(backup: &Path, state_dir: &Path, installation: Installation) -> Re
     };
     let _engine_is_stopped = if replaces {
         ensure_private_dir(&state_dir)?;
+        state::preflight(&state_dir.join(DATABASE))?;
+        super::check_archive_versions(&state_dir)?;
         let held = lock(&state_dir)?;
         if let Some(entry) = crate::housekeeping::mounted_in(&state_dir)? {
             anyhow::bail!(
@@ -84,20 +88,22 @@ fn restore_as(backup: &Path, state_dir: &Path, installation: Installation) -> Re
         kept.display()
     );
     std::fs::DirBuilder::new().mode(0o700).create(&staging)?;
-    let swapped =
-        stage(&backup, &manifest, &staging, installation).and_then(|restored_state_lock| {
+    let swapped = stage(&backup, &manifest, &staging, &state_dir, installation).and_then(
+        |restored_state_lock| {
             if replaces {
                 write_json(
                     &staging.join(PENDING),
                     &Pending {
                         staging: file_name(&staging)?,
                         kept: file_name(&kept)?,
+                        staged_sha256: staged_hash(&staging)?,
                     },
                 )?;
             }
             swap(&staging, &state_dir, replaces)?;
             Ok(restored_state_lock)
-        });
+        },
+    );
     let _restored_state_lock = match swapped {
         Ok(lock) => lock,
         Err(error) => {
@@ -116,27 +122,37 @@ fn restore_as(backup: &Path, state_dir: &Path, installation: Installation) -> Re
 
 pub fn finish_interrupted_restore(state_dir: &Path) -> Result<()> {
     let marker = state_dir.join(PENDING);
-    let bytes = match std::fs::read(&marker) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
+    let Some(bytes) = super::read_plain(&marker, super::MAX_SMALL_FILE)? else {
+        return Ok(());
     };
     let pending: Pending =
         serde_json::from_slice(&bytes).context("the record of an unfinished restore is damaged")?;
     let parent = state_dir
         .parent()
         .context("the state directory has no parent")?;
+    let name = file_name(state_dir)?;
     ensure!(
-        is_plain_name(&pending.staging) && is_plain_name(&pending.kept),
+        is_plain_name(&pending.staging)
+            && is_plain_name(&pending.kept)
+            && pending.staging.starts_with(&format!("{name}.restoring-"))
+            && pending.kept.starts_with(&format!("{name}.before-restore-")),
         "the record of an unfinished restore names a path outside the state directory's folder"
     );
     let (staging, kept) = (parent.join(&pending.staging), parent.join(&pending.kept));
     let is_replaced_state = |path: &Path| {
         path != state_dir && std::fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
     };
+    ensure!(
+        is_replaced_state(&staging) != is_replaced_state(&kept),
+        "the previous state of the interrupted restore is missing or ambiguous"
+    );
+    ensure!(
+        staged_hash(state_dir)? == pending.staged_sha256,
+        "the interrupted restore no longer matches its staged inventory"
+    );
     if is_replaced_state(&staging) {
         carry_over(&staging, state_dir)?;
-        std::fs::rename(&staging, &kept)?;
+        rename_with(&staging, &kept, false)?;
     } else if is_replaced_state(&kept) {
         carry_over(&kept, state_dir)?;
     }
@@ -144,6 +160,19 @@ pub fn finish_interrupted_restore(state_dir: &Path) -> Result<()> {
     File::open(state_dir)?.sync_all()?;
     File::open(parent)?.sync_all()?;
     Ok(())
+}
+
+fn staged_hash(state_dir: &Path) -> Result<String> {
+    let inventory = Inventory::scan(state_dir)?;
+    let mut files = vec![super::entry(state_dir, DATABASE)?];
+    for path in inventory.paths() {
+        files.push(super::entry(state_dir, path)?);
+    }
+    use sha2::{Digest, Sha256};
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(
+        files,
+        inventory.folders,
+    ))?)))
 }
 
 fn target(state_dir: &Path) -> Result<(PathBuf, String)> {
@@ -186,13 +215,14 @@ fn stage(
     backup: &Path,
     manifest: &Manifest,
     staging: &Path,
+    state_dir: &Path,
     installation: Installation,
 ) -> Result<StateLock> {
+    for folder in &manifest.folders {
+        private_dir(&staging.join(folder))?;
+    }
     for entry in &manifest.files {
-        if let Some(folder) = Path::new(&entry.path).parent() {
-            private_dir(&staging.join(folder))?;
-        }
-        let copied = copy_measured(&backup.join(&entry.path), &staging.join(&entry.path))?;
+        let copied = copy_measured(backup, &entry.path, &staging.join(&entry.path))?;
         ensure!(
             copied == Some((entry.bytes, entry.sha256.clone())),
             "the backup's {} changed while it was being restored; the state directory was left as it was",
@@ -202,27 +232,50 @@ fn stage(
     state::migrate_at(&staging.join(DATABASE)).context(
         "the restored database could not be opened; the state directory was left as it was",
     )?;
-    withdraw_access(&staging.join(DATABASE))?;
+    withdraw_access(&staging.join(DATABASE), state_dir)?;
     if installation == Installation::Clone {
         become_a_clone(staging)?;
     }
     let lock = StateLock::take(staging)?;
-    let archive = staging.join(ARCHIVE);
-    if archive.is_dir() {
-        File::open(archive)?.sync_all()?;
+    File::open(staging.join(DATABASE))?.sync_all()?;
+    for folder in manifest.folders.iter().rev() {
+        File::open(staging.join(folder))?.sync_all()?;
     }
     File::open(staging)?.sync_all()?;
     Ok(lock)
 }
 
-fn withdraw_access(database: &Path) -> Result<()> {
+fn withdraw_access(database: &Path, state_dir: &Path) -> Result<()> {
     let database = Connection::open(database)?;
+    database.execute_batch("BEGIN")?;
+    for table in ["harness_turns", "harness_takeovers"] {
+        let mut statement = database.prepare(&format!(
+            "SELECT rowid,json_extract(stored,'$.directory') FROM {table} WHERE json_type(stored,'$.directory')='text'"
+        ))?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let original = PathBuf::from(row.get::<_, String>(1)?);
+            let mut parts = original.iter().rev();
+            let turn = parts.next().context("missing turn directory")?;
+            let instance = parts.next().context("missing chat directory")?;
+            ensure!(
+                parts.next().is_some_and(|root| root == "chats")
+                    && instance != ".."
+                    && turn != "..",
+                "invalid chat directory in the backup"
+            );
+            let target = state_dir.join("chats").join(instance).join(turn);
+            if original != target {
+                database.execute(&format!("UPDATE {table} SET stored=json_set(stored,'$.directory',?1,'$.session_request.argv[2]',?2) WHERE rowid=?3"),
+                    rusqlite::params![target.to_str().context("invalid chat path")?, target.join("launch.json").to_str(), row.get::<_,i64>(0)?])?;
+            }
+        }
+    }
     database.execute_batch(
-        "BEGIN;
-         UPDATE mobile_devices_v1
+        "UPDATE mobile_devices_v1
             SET status='revoked',pair_hash=NULL,pair_selector=NULL,token_hash=NULL,key_hash=NULL,
-                push_subscription=NULL
-          WHERE status<>'revoked';
+                push_subscription=NULL;
+         DELETE FROM full_access_grants_v2;
          UPDATE trusted_workers_v1 SET enabled=0;
          UPDATE worker_enrollments_v1 SET code_hash=NULL;
          UPDATE worker_leases_v1 SET state='uncertain' WHERE state IN ('reserved','dispatched');
@@ -265,6 +318,7 @@ fn carry_over(replaced: &Path, state_dir: &Path) -> Result<()> {
         let name = entry?.file_name();
         let text = name.to_string_lossy();
         let stays = HELD.contains(&text.as_ref())
+            || TREES.contains(&text.as_ref())
             || SIDECARS.contains(&text.as_ref())
             || [LOCK_FILE, CONNECTION, PENDING, ARCHIVE].contains(&text.as_ref())
             || text.starts_with(".write-");

@@ -68,6 +68,8 @@ impl Controller {
         ensure!(cfg!(unix), "run Goblins in Linux, macOS, or Windows WSL2");
         private_dir(path)?;
         let state_dir = path.canonicalize()?;
+        crate::state::preflight(&state_dir.join(crate::backup::DATABASE))?;
+        crate::backup::check_archive_versions(&state_dir)?;
         let lock = StateLock::take(&state_dir)?;
         crate::backup::finish_interrupted_restore(&state_dir)?;
         let identity_path = state_dir.join("installation.json");
