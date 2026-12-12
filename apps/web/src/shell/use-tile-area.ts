@@ -22,6 +22,7 @@ const createId = () => crypto.randomUUID();
 
 function isSameContent(a: TileContent, b: TileContent): boolean {
   if (a.kind === "goblin" && b.kind === "goblin") return a.chatId === b.chatId;
+  if (a.kind === "artifact" && b.kind === "artifact") return a.chatId === b.chatId && a.turnId === b.turnId && a.blockId === b.blockId;
   if (a.kind === "terminal" && b.kind === "terminal") return a.sessionId === b.sessionId;
   if (a.kind === "files" && b.kind === "files") return a.projectId === b.projectId && a.path === b.path;
   if (a.kind === "browser" && b.kind === "browser") return a.projectId === b.projectId;
@@ -45,7 +46,10 @@ export function useTileArea() {
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [chosenIds, setChosenIds] = useState<ReadonlySet<string>>(() => new Set());
   const focusBeforeSwap = useRef<{ element: HTMLElement; tileId: string; label: string | null } | null>(null);
+  const previous = useRef(layout);
   useEffect(() => {
+    if (previous.current === layout) return;
+    previous.current = layout;
     PREFERENCES.setItem(TILE_LAYOUT_STORAGE_KEY, serializeTileLayout(layout));
   }, [layout]);
   useLayoutEffect(() => {

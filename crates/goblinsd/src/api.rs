@@ -30,7 +30,7 @@ use goblins_core::{
         ApprovalMode, ChatRecord, CommandRequest, DecisionScope, HarnessError, QueueAction,
         SandboxMode, TakeoverRequest, TurnRequest,
     },
-    integrations::{CatalogDocument, RouteRequest},
+    integrations::{CatalogDocument, IntegrationError, RouteRequest, mcp_registry},
     mcp::{McpCallRecord, McpCallRequest},
     portfolio_queue::{PlanSpec, ProposalDecision, ProposalStatus, ReviseRequest},
     projects::{AddNote, ContextEntry, NoteAuthor, NoteWriter, RegisterProject, WriteContext},
@@ -179,6 +179,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/projects/{id}/changes", get(changes))
         .route("/v2/projects/{id}/history", get(history))
         .route("/v2/projects/{id}/history/{commit}", get(commit_diff))
+        .route("/v2/projects/{id}/history/{commit}/file", get(commit_file))
         .route(
             "/v2/projects/{id}/notes",
             get(project_notes).post(add_project_note),
@@ -210,6 +211,10 @@ pub fn routes() -> Router<Control> {
         )
         .route("/v2/context/search", get(search_context))
         .route("/v2/catalog", get(catalog).post(replace_catalog))
+        .route(
+            "/v2/mcp/import",
+            post(import_mcp).layer(DefaultBodyLimit::max(4 * mcp_registry::MAX_MANIFEST_BYTES)),
+        )
         .route("/v2/route", post(route))
         .route("/v2/dispatch/quotas", get(dispatch_quotas))
         .route("/v2/chats", get(chats).post(create_chat))
@@ -496,8 +501,12 @@ async fn install_agent(
     let agents = c.app.agents.clone();
     // The install runs to its end even when the request is abandoned, so a
     // closed window cannot leave it half done.
-    let status =
-        tokio::spawn(async move { agents.install(&id, &request.operation_id).await }).await??;
+    let status = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move { agents.install(&id, &request.operation_id).await })
+        .await??;
     Ok(Json(json!({"agent": status})))
 }
 
@@ -508,14 +517,23 @@ async fn update_agent(
 ) -> ApiResult<Json<Value>> {
     c.app.away.owners_step("Updating an agent").await?;
     let agents = c.app.agents.clone();
-    let status =
-        tokio::spawn(async move { agents.update(&id, &request.operation_id).await }).await??;
+    let status = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move { agents.update(&id, &request.operation_id).await })
+        .await??;
     Ok(Json(json!({"agent": status})))
 }
 
 async fn probe_agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let agents = c.app.agents.clone();
-    let status = tokio::spawn(async move { agents.probe(&id).await }).await??;
+    let status = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move { agents.probe(&id).await })
+        .await??;
     Ok(Json(json!({"agent": status})))
 }
 
@@ -539,17 +557,21 @@ async fn sign_in_agent(
     let account = request
         .account_id
         .unwrap_or_else(|| goblins_core::agents::FIRST_ACCOUNT.to_owned());
-    let signed = tokio::spawn(async move {
-        agents
-            .sign_in_account(
-                &id,
-                &account,
-                &request.operation_id,
-                request.method_id.as_deref(),
-            )
-            .await
-    })
-    .await??;
+    let signed = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move {
+            agents
+                .sign_in_account(
+                    &id,
+                    &account,
+                    &request.operation_id,
+                    request.method_id.as_deref(),
+                )
+                .await
+        })
+        .await??;
     let mut reply = json!({
         "agent": signed.agent,
         "sign_in": {
@@ -1134,9 +1156,13 @@ async fn questions(
     State(c): State<Control>,
     Extension(client): Extension<Client>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"questions": c.app.questions.cards_for(&client).await?}),
-    ))
+    let mut questions = c.app.questions.cards_for(&client).await?;
+    if client != Client::Desktop {
+        for card in &mut questions {
+            card.can_attach = false;
+        }
+    }
+    Ok(Json(json!({"questions": questions})))
 }
 async fn ask_question(
     State(c): State<Control>,
@@ -1150,9 +1176,13 @@ async fn answer_question(
     State(c): State<Control>,
     Path((project, id)): Path<(String, String)>,
     Extension(client): Extension<Client>,
-    Json(answer): Json<goblins_core::questions::Answer>,
+    Json(answer): Json<goblins_core::questions::Response>,
 ) -> ApiResult<Json<Value>> {
-    let decided_by = c.app.questions.answer(project, id, answer, client).await?;
+    let decided_by = c
+        .app
+        .questions
+        .respond(&c.app.chats, project, id, answer, client)
+        .await?;
     Ok(Json(json!({"recorded":true,"decided_by":decided_by})))
 }
 
@@ -1244,6 +1274,15 @@ async fn commit_diff(
     Ok(Json(serde_json::to_value(
         c.app.projects.commit_diff(&id, &commit).await?,
     )?))
+}
+async fn commit_file(
+    State(c): State<Control>,
+    Path((id, commit)): Path<(String, String)>,
+    Query(q): Query<FileQuery>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"content":c.app.projects.commit_file(&id, &commit, &q.path).await?}),
+    ))
 }
 async fn project_notes(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"notes": c.app.projects.notes(&id).await?})))
@@ -1414,6 +1453,46 @@ async fn replace_catalog(
     c.app.mcp.disconnect_all().await;
     Ok(Json(serde_json::to_value(snapshot)?))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportMcp {
+    project_id: String,
+    manifest: String,
+    allowed_tools: Vec<String>,
+    confirm: Option<Value>,
+}
+
+async fn import_mcp(
+    State(c): State<Control>,
+    Json(request): Json<ImportMcp>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Importing a connector").await?;
+    let project = c.app.projects.get(&request.project_id).await?;
+    let import = mcp_registry::parse(&request.manifest, project.cwd, request.allowed_tools)?;
+    let snapshot = c.app.catalog.catalog().await?;
+    let review =
+        json!({"revision": snapshot.revision, "project_id": project.id, "connector": import});
+    let mut document = snapshot.document;
+    document.mcp_servers.push(import.server);
+    document.environments.extend(import.environment);
+    let Some(confirmed) = request.confirm else {
+        goblins_core::integrations::validate_catalog_document(&mut document)?;
+        return Ok(Json(json!({"review": review})));
+    };
+    if confirmed != review {
+        return Err(IntegrationError::Conflict.into());
+    }
+    let _ = replace_catalog(
+        State(c),
+        Json(CatalogWrite {
+            expected_revision: snapshot.revision,
+            document,
+        }),
+    )
+    .await?;
+    Ok(Json(json!({"saved": true})))
+}
+
 async fn route(State(c): State<Control>, Json(r): Json<RouteRequest>) -> ApiResult<Json<Value>> {
     Ok(Json(serde_json::to_value(c.app.catalog.route(&r).await?)?))
 }
@@ -2197,7 +2276,7 @@ async fn terminal_ws(
     }
     let listener_stopped = arrived_on_phone
         .map(|Extension(ArrivedOnPhone(stopped))| stopped)
-        .unwrap_or_default();
+        .unwrap_or_else(|| c.app.engine_stop.token.clone());
     let ended = match &ticket.phone {
         Some(phone) => c.app.phone_sessions.hold(phone),
         None => CancellationToken::new(),
@@ -2214,12 +2293,14 @@ async fn terminal_ws(
     let (herdr, identity) = c.sessions.terminal_target(&id).await?;
     let (reader, writer) =
         terminal::attach(&herdr, &identity, ticket.cols, ticket.rows, observe).await?;
+    let tracked = c.app.engine_stop.tasks.token();
     Ok(ws
         .protocols(["goblins-terminal"])
         .max_message_size(128 * 1024)
         .max_frame_size(128 * 1024)
-        .on_upgrade(move |socket| {
-            terminal_socket(socket, reader, writer, [ended, listener_stopped], activity)
+        .on_upgrade(move |socket| async move {
+            let _tracked = tracked;
+            terminal_socket(socket, reader, writer, [ended, listener_stopped], activity).await
         }))
 }
 

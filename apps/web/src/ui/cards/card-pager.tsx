@@ -10,9 +10,9 @@ type CardPagerProps = {
 export function CardPager({ index, total, onChange }: CardPagerProps) {
   return (
     <>
-      <IconButton icon="back" label="Previous card" disabled={index === 0} onClick={() => onChange(pagerTarget(index, total, -1))} />
+      <IconButton data-pager="" icon="back" label="Previous card" disabled={index === 0} onClick={() => onChange(pagerTarget(index, total, -1))} />
       <span className="px-2 font-semibold whitespace-nowrap">{pagerText(index, total)}</span>
-      <IconButton icon="next" label="Next card" disabled={index === total - 1} onClick={() => onChange(pagerTarget(index, total, 1))} />
+      <IconButton data-pager="" icon="next" label="Next card" disabled={index === total - 1} onClick={() => onChange(pagerTarget(index, total, 1))} />
     </>
   );
 }

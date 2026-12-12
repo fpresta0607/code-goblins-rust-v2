@@ -186,6 +186,63 @@ async fn the_site_list_refuses_an_unknown_question_and_a_stranger() {
 }
 
 #[tokio::test]
+async fn project_images_return_the_original_bytes_and_headers_by_signature() {
+    let fixture = Fixture::new().await;
+    let project = fixture.application.projects.get("atlas").await.unwrap();
+    let gif =
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    let webp = b"RIFF\x1a\0\0\0WEBPVP8L\r\0\0\0/\0\0\0\x10\x07\x10\x11\x11\x88\x88\xfe\x07\0";
+    for (name, bytes, media_type) in [
+        ("preview.gif", gif.as_slice(), "image/gif"),
+        ("preview.webp", webp.as_slice(), "image/webp"),
+        ("other.bin", webp.as_slice(), "image/webp"),
+    ] {
+        fs::write(project.cwd.join(name), bytes).unwrap();
+        let digest = hex::encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes));
+
+        let reply = fixture
+            .get(&format!("/v2/projects/atlas/image?path={name}"))
+            .await;
+
+        assert_eq!(reply.status(), 200, "{name}");
+        let headers = reply.headers();
+        assert_eq!(headers["content-type"], media_type);
+        assert_eq!(headers["content-disposition"], "inline");
+        assert_eq!(headers["x-goblins-image-width"], "1");
+        assert_eq!(headers["x-goblins-image-height"], "1");
+        assert_eq!(headers["x-goblins-sha256"], digest);
+        assert_eq!(reply.bytes().await.unwrap().as_ref(), bytes);
+    }
+}
+
+#[tokio::test]
+async fn project_images_refuse_disguised_and_oversized_files() {
+    let fixture = Fixture::new().await;
+    let project = fixture.application.projects.get("atlas").await.unwrap();
+    let mut oversized = b"GIF87a\x01\0\x01\0\0\0\0".to_vec();
+    oversized.resize(8 * 1024 * 1024 + 1, 0);
+    for (name, bytes, reason) in [
+        ("fake.gif", b"<svg/>".as_slice(), "raster previews"),
+        ("large.gif", oversized.as_slice(), "preview size limit"),
+        (
+            "wide.gif",
+            b"GIF89a\x01\x20\x01\0\0\0\0",
+            "image dimensions",
+        ),
+    ] {
+        fs::write(project.cwd.join(name), bytes).unwrap();
+
+        let reply = fixture
+            .get(&format!("/v2/projects/atlas/image?path={name}"))
+            .await;
+
+        assert_eq!(reply.status(), 400, "{name}");
+        assert!(!reply.headers().contains_key("x-goblins-sha256"));
+        assert!(reply.text().await.unwrap().contains(reason), "{name}");
+    }
+}
+
+#[tokio::test]
 async fn a_kept_picture_is_served_with_its_digest_and_size() {
     let fixture = Fixture::new().await;
     let sha256 = fixture

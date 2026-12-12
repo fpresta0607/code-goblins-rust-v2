@@ -989,6 +989,7 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
     f.away.turn_on(OWNER).await.unwrap();
     let (directory, turn_id) = f.running_acp_turn().await;
     private_dir(&directory.join("permissions")).unwrap();
+    let created_at_ms = now_ms();
     let raise = |title: &str| {
         let request = PermissionRequest {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1010,7 +1011,7 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
             is_outside_sandbox: false,
             grant: None,
             raw_input: Some("{}".into()),
-            created_at_ms: now_ms(),
+            created_at_ms,
         };
         let file = directory
             .join("permissions")
@@ -1045,7 +1046,14 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
 
     assert!(shown_while_away.is_empty());
     assert_eq!(held.len(), 2);
-    assert_eq!(held, held_again);
+    assert_eq!(held_again.len(), 2);
+    for request in [&migration, &cleanup] {
+        let before = held
+            .iter()
+            .find(|item| item.request_id == request.id)
+            .unwrap();
+        assert!(held_again.contains(before));
+    }
     assert!(
         matches!(
             refused_while_held,

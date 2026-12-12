@@ -1,11 +1,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TurnObservationPool, type TurnSnapshot } from "./shared-turn-observation.ts";
+import { TURN_BATCH_PAGES, TURN_EVENT_PAGE } from "./turn-observation.ts";
 
 type Row = {turn_id:string;seq:number};
 const turn = "turn-1", key = "chat/turn-1";
 const stage = {state:"completed",updated_at_ms:1};
 const tick = () => new Promise(resolve => setTimeout(resolve,0));
+
+test("a settled turn completes only after the final page, even when that page is empty", { timeout: 5000 }, async () => {
+  const pool = new TurnObservationPool<Row>();
+  const count = TURN_BATCH_PAGES * TURN_EVENT_PAGE;
+  const snapshots: [number, boolean][] = [];
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => { finish = resolve; });
+  const off = pool.subscribe(key, turn, stage, async (cursor) => {
+    if (cursor === count) return [];
+    return Array.from({ length: TURN_EVENT_PAGE }, (_, index) => ({ turn_id: turn, seq: cursor + index + 1 }));
+  }, (snapshot) => {
+    snapshots.push([snapshot.events.length, snapshot.isComplete]);
+    if (snapshot.isComplete) finish();
+  });
+  try {
+    await done;
+    assert.deepEqual(snapshots, [[0, false], [count, false], [count, true]]);
+  } finally {
+    off();
+  }
+});
 
 test("two views share one read and one immutable observation snapshot", async () => {
   const pool = new TurnObservationPool<Row>();

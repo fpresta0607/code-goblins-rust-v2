@@ -680,7 +680,8 @@ impl AgentService {
         };
         let found = {
             let directory = record.directory.clone();
-            tokio::task::spawn_blocking(move || install::tree_digest(&directory))
+            let shutdown = self.store.drain_expired.clone();
+            tokio::task::spawn_blocking(move || install::tree_digest(&directory, &shutdown))
                 .await
                 .map_err(|error| AgentError::Other(error.into()))?
         };
@@ -1073,6 +1074,7 @@ impl AgentService {
             &agent.version,
             &staging,
             deadline,
+            self.store.drain_expired.clone(),
         )
         .await;
         let placed = fetched.and_then(|fetched| {
@@ -1088,7 +1090,11 @@ impl AgentService {
                 ));
             }
             install::seal(&directory)?;
-            Ok((program, fetched.checksum, install::tree_digest(&directory)?))
+            Ok((
+                program,
+                fetched.checksum,
+                install::tree_digest(&directory, &self.store.drain_expired)?,
+            ))
         });
         match placed {
             Ok((program, checksum, digest)) => {

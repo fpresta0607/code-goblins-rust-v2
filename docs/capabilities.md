@@ -36,6 +36,9 @@ This describes the implemented standalone workspace, not every possible feature 
   Only the desktop can grant Full access or let a chat work outside the sandbox.
   Both phone gateways show and accept answers to questions only when the engine can identify a sandboxed chat that asked them.
   This includes a held Away step, which belongs to the CEO chat that raised it.
+  The owner's paired phone can correct an answer in a sandboxed asking chat.
+  The project-scoped gateway accepts only plain answers, and only the desktop can attach files to an answer.
+  The owner's paired phone can read a pull request file at the reviewed head but cannot read files from local commit history.
   The phone can switch Away on and off and see decision numbers and reconsideration links in its report.
   The phone can ask the CEO to reconsider an Away decision or decline a proposal with a note, even for an outside-sandbox CEO.
   Both messages reach the CEO as labelled notes that grant no permission and give no instructions.

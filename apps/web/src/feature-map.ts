@@ -19,6 +19,10 @@ export type FixtureState =
   | "streaming"
   | "ceo-working"
   | "waiting-question"
+  | "waiting-review"
+  | "waiting-update"
+  | "shipped"
+  | "ceo-stopped"
   | "waiting-permission"
   | "waiting-approval"
   | "waiting-plan"
@@ -182,7 +186,11 @@ export type FeatureId =
   | "browser-sites"
   | "browser-site-open"
   | `launcher-${LauncherToolId}`
-  | `${Decision["kind"]}-card`
+  | `${Exclude<Decision["kind"], "event">}-card`
+  | "review-card"
+  | "notice-update"
+  | "notice-shipped"
+  | "notice-stopped"
   | "plan-notes"
   | "plan-numbers"
   | "plan-picture"
@@ -278,7 +286,7 @@ const browserOf = (project: string): readonly Step[] => [...OPEN_BROWSER, press(
 const IN_CONTROL: readonly Step[] = [...browserOf("Atlas"), press("Take control", { within: "browser" })];
 const OPEN_TABS: readonly Step[] = [...browserOf("Atlas"), press("2 tabs", { within: "browser-address" })];
 const IN_MY_TAB: readonly Step[] = [...OPEN_TABS, press("Vite app", { isNamePrefix: true, within: "browser-tabs" })];
-const OPEN_CEO: Reach = { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] };
+const OPEN_CEO = { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] };
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
 
@@ -483,6 +491,12 @@ export const FEATURES = {
   "file-search": { name: "File search", mark: "files", state: "files", reach: everywhere([...IN_ATLAS_FILES, { kind: "type", field: "Search files", text: "session" }]) },
   "launcher-file": { name: "File from search", mark: "file-view", state: "files", reach: everywhere(searchFor("session", press("session.rs", { isNamePrefix: true, within: "launcher" }))) },
   "stream-picture": { name: "Picture in the stream", mark: "stream-picture", state: "files", reach: OPEN_CEO },
+  artifact: {
+    name: "Artifact tile",
+    mark: "artifact",
+    state: "artifacts",
+    reach: { desktop: [...OPEN_CEO.desktop, press("Open Suite times")], phone: [...OPEN_CEO.phone, press("Open Suite times")] },
+  },
   drawing: { name: "Drawing in the stream", mark: "drawing", state: "artifacts", reach: OPEN_CEO },
   component: { name: "Component in the stream", mark: "component", state: "artifacts", reach: OPEN_CEO },
   "stream-file": { name: "File in the stream", mark: "stream-file", state: "artifacts", reach: OPEN_CEO },
@@ -531,6 +545,10 @@ export const FEATURES = {
   "launcher-files": { name: "Files tool", mark: "files", state: "ready", reach: everywhere(OPEN_FILES) },
   "launcher-git": { name: "Git tool", mark: "git", state: "ready", reach: everywhere(OPEN_GIT) },
   "launcher-browser": { name: "Browser tool", mark: "browser", state: "ready", reach: everywhere(OPEN_BROWSER) },
+  "review-card": { name: "Merge review", mark: "review-card", state: "waiting-review", reach: WAITING_CARD },
+  "notice-update": { name: "Update ready", mark: "notice-update", state: "waiting-update", reach: WAITING_CARD },
+  "notice-shipped": { name: "Quest shipped", mark: "notice-shipped", state: "shipped", reach: WAITING_CARD },
+  "notice-stopped": { name: "CEO stopped", mark: "notice-stopped", state: "ceo-stopped", reach: WAITING_CARD },
   "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
   "permission-card": { name: "Permission card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },

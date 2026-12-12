@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCrew, ceoState, chatState, crewLabel, crewSquares, memberForChat, mentionGoblins, nameOrRole, personaForRole, questState, RECENT_WINDOW_MS, type CrewSources } from "./crew-model.ts";
+import { buildCrew, ceoState, chatState, crewLabel, crewSquares, memberForChat, mentionGoblins, nameOrRole, personaForRole, questMember, questState, RECENT_WINDOW_MS, type CrewSources } from "./crew-model.ts";
 import type { Chat, ChatTurn, Project, TaskRecord } from "../workspace-api";
 import type { SquareFace } from "./shows-model.ts";
 
@@ -93,10 +93,8 @@ test("a quest row is named for the quest, opens its latest goblin by its name an
       { id: "review", kind: "review", state: "pending" },
     ],
   });
-  const crew = buildCrew(sources({ tasks: [quest], chats: [chat("planner", { name: "Iris" }), chat("pip", { name: "Pip", kind: "claude_code", turns: [turn("running")] })] }));
-  assert.deepEqual(crew, [
-    { id: "quest:Login tests", chatId: "pip", questId: "Login tests", persona: "reviewer", state: "working", title: "Login tests", goblinName: "Pip", roleName: "Reviewer", repository: "Atlas", harness: "claude_code" },
-  ]);
+  const member = questMember(quest, sources({ tasks: [quest], chats: [chat("planner", { name: "Iris" }), chat("pip", { name: "Pip", kind: "claude_code", turns: [turn("running")] })] }));
+  assert.deepEqual(member, { id: "quest:Login tests", chatId: "pip", questId: "Login tests", persona: "reviewer", state: "working", title: "Login tests", goblinName: "Pip", roleName: "Reviewer", repository: "Atlas", harness: "claude_code" });
 });
 
 const NAMING_CASES: readonly { case: string; name: string | null | undefined; shown: string; label: string }[] = [
@@ -141,8 +139,8 @@ const NEXT_STAGE_CASES: readonly { name: string; steps: TaskRecord["steps"]; per
 
 for (const { name, steps, persona, roleName } of NEXT_STAGE_CASES) {
   test(`a quest with ${name} wears the ${persona} portrait`, () => {
-    const member = buildCrew(sources({ tasks: [task("quest", { steps })], chats: [chat("planner"), chat("pip")] })).find((row) => row.questId === "quest");
-    assert.deepEqual([member?.persona, member?.roleName], [persona, roleName]);
+    const member = questMember(task("quest", { steps }), sources({ chats: [chat("planner"), chat("pip")] }));
+    assert.deepEqual([member.persona, member.roleName], [persona, roleName]);
   });
 }
 
@@ -207,7 +205,7 @@ test("a permission request from a goblin marks only that goblin as waiting", () 
   assert.deepEqual(crew.map((member) => [member.chatId, member.state]), [["moss", "waiting"], ["pip", "working"]]);
 });
 
-test("a conversation reads as its quest when it is that quest's latest goblin, and as itself otherwise", () => {
+test("every session keeps its quest and its own portrait when the quest moves on", () => {
   const quest = task("Login tests", { steps: [{ id: "plan", kind: "plan", state: "completed", chat_id: "planner" }, { id: "build", kind: "implement", state: "running", chat_id: "pip" }] });
   const old = chat("planner", { updated_at_ms: 0, turns: [turn("completed")] });
   const subject = sources({ tasks: [quest], chats: [old, chat("pip")] });
@@ -215,7 +213,7 @@ test("a conversation reads as its quest when it is that quest's latest goblin, a
   assert.equal(memberForChat("pip", subject)?.persona, "builder");
   const reviewNext = sources({ tasks: [{ ...quest, steps: [...quest.steps, { id: "review", kind: "review", state: "pending" }] }], chats: [old, chat("pip")] });
   assert.equal(memberForChat("pip", reviewNext)?.persona, "builder", "a conversation keeps its own goblin while its quest moves on");
-  assert.equal(buildCrew(reviewNext)[0].persona, "reviewer");
+  assert.equal(memberForChat("planner", subject)?.title, "Login tests");
   assert.equal(memberForChat("planner", subject)?.id, "goblin:planner");
   assert.equal(memberForChat("planner", subject)?.roleName, "Planner");
   assert.equal(memberForChat("gone", subject), null);
@@ -230,7 +228,7 @@ test("the goblins a message can mention are the named goblins in play, each with
       ],
       chats: [
         chat("ceo-chat", { turns: [turn("running")] }),
-        chat("pip", { name: "Pip", turns: [turn("running")] }),
+        chat("pip", { name: "Pip", created_at_ms: 3, turns: [turn("running")] }),
         chat("fern", { name: "Fern", title: "Tidy the docs", created_at_ms: 1, turns: [turn("running")] }),
         chat("unnamed", { title: "Older session", turns: [turn("running")] }),
       ],
@@ -269,9 +267,45 @@ test("a square carries the face of the goblin's latest show and the step it repo
   assert.deepEqual({ face: moss.face, step: moss.step }, { face: null, step: null });
 });
 
-test("a quest whose stage has no goblin yet still has a square, with no face or step", () => {
-  const [square] = squaresOf(sources({ tasks: [task("login", { steps: [{ id: "plan", kind: "plan", state: "queued" }] })] }));
-  assert.deepEqual({ chatId: square.member.chatId, face: square.face, step: square.step }, { chatId: null, face: null, step: null });
+test("one quest gives each session its own square in join order, even when a stage reuses a chat", () => {
+  const quest = task("Login", {
+    steps: [
+      { id: "plan", kind: "plan", state: "completed", chat_id: "iris" },
+      { id: "build", kind: "implement", state: "completed", chat_id: "pip" },
+      { id: "repair", kind: "repair", state: "running", chat_id: "pip" },
+    ],
+  });
+  const shown = sources({
+    tasks: [quest],
+    chats: [
+      chat("pip", { created_at_ms: 3, turns: [turn("running")] }),
+      chat("fern", { created_at_ms: 2 }),
+      chat("iris", { created_at_ms: 1, updated_at_ms: 0, turns: [turn("completed")] }),
+    ],
+    waitingChatIds: ["pip"],
+  });
+  const squares = squaresOf(shown, new Map([["iris", FACE]]));
+  assert.deepEqual(squares.map(({ member, face }) => [member.id, member.chatId, member.title, member.persona, member.state, face]), [
+    ["goblin:iris", "iris", "Login", "planner", "done", FACE],
+    ["goblin:fern", "fern", "fern", "general", "idle", null],
+    ["goblin:pip", "pip", "Login", "builder", "waiting", null],
+  ]);
+  for (const { member } of squares) assert.deepEqual(memberForChat(member.chatId, shown), member);
+});
+
+test("an idle goblin outside a quest keeps its square until the sidebar window ends", () => {
+  const idle = chat("fern", { updated_at_ms: NOW - RECENT_WINDOW_MS + 1 });
+  assert.deepEqual(squareChats(sources({ chats: [idle] })), ["fern"]);
+  assert.deepEqual(squareChats(sources({ chats: [idle], nowMs: NOW + 1 })), []);
+});
+
+test("the CEO and quests without a session never take a square", () => {
+  const shown = sources({
+    ceo: { project_id: "atlas", chat_id: "ceo" },
+    chats: [chat("ceo", { turns: [turn("running")] })],
+    tasks: [task("Queued"), task("Missing", { steps: [{ id: "build", kind: "implement", state: "running", chat_id: "gone" }] })],
+  });
+  assert.deepEqual(squaresOf(shown), []);
 });
 
 test("the CEO rests on idle after a reply and reports work and waiting", () => {

@@ -633,7 +633,7 @@ fn raise_card(
         [&card.project_id],
         |row| row.get(0),
     )?;
-    crate::questions::ask_in(db, &question, Some(&chat_id), now)?;
+    crate::questions::ask_in(db, &question, Some((&chat_id, &card.question_id)), now)?;
     db.execute(
         "INSERT OR IGNORE INTO away_routed_v1(kind,project_id,item_id,silence_id,task_id) VALUES('held',?1,?2,?3,NULL)",
         params![card.project_id, card.question_id, stretch.id],

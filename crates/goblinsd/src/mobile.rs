@@ -9,7 +9,8 @@ use axum::{
 use goblins_core::{
     harness::{ChatRecord, HarnessError, QueueAction, SandboxMode, TurnRequest},
     mobile::Device,
-    questions::Answer,
+    questions::Response as QuestionResponse,
+    session::SessionError,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -185,6 +186,11 @@ async fn status(State(c): State<Control>, headers: HeaderMap) -> Response {
         Ok(cards) => cards
             .into_iter()
             .filter(|c| active(&c.question.project_id))
+            .map(|mut card| {
+                card.chat_id = None;
+                card.can_attach = false;
+                card
+            })
             .collect::<Vec<_>>(),
         Err(_) => return internal(),
     };
@@ -439,6 +445,9 @@ async fn ceo_steer(
 
 fn queue_error(cause: HarnessError) -> Response {
     match cause {
+        HarnessError::Session(SessionError::Stopping) => {
+            error(StatusCode::CONFLICT, "engine is stopping")
+        }
         HarnessError::NotFound(_) => error(
             StatusCode::NOT_FOUND,
             "queued message is no longer available",
@@ -458,7 +467,7 @@ async fn answer(
     State(c): State<Control>,
     headers: HeaderMap,
     Path((project, id)): Path<(String, String)>,
-    Json(answer): Json<Answer>,
+    Json(answer): Json<QuestionResponse>,
 ) -> Response {
     let device = match device(&c.app, &headers).await {
         Ok(device) => device,
@@ -477,6 +486,12 @@ async fn answer(
     }
     let client = goblins_core::decided_by::Client::Phone {
         device_id: device.id.clone(),
+    };
+    let QuestionResponse::Plain(answer) = answer else {
+        return error(
+            StatusCode::FORBIDDEN,
+            "this device can only answer a question",
+        );
     };
     match c.app.questions.answer(project, id, answer, client).await {
         Ok(_) => Json(json!({"recorded":true})).into_response(),

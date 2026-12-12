@@ -240,6 +240,8 @@ impl WorkflowService {
             created_at_ms: now,
             updated_at_ms: now,
         };
+        let _admission = self.sessions.hold_admission().await;
+        self.sessions.ensure_accepting()?;
         insert(
             &self.store,
             &StoredWorkflow {
@@ -377,9 +379,15 @@ impl WorkflowService {
                 ) {
                     value.record.nodes[index].state = WorkflowNodeState::AwaitingApproval;
                 } else {
-                    value.record.nodes[index].state = WorkflowNodeState::Dispatching;
-                    // A crash from this point resumes the same durable child ID.
-                    save(&self.store, &mut value).await?;
+                    {
+                        let _admission = self.sessions.hold_admission().await;
+                        if self.store.shutdown.is_cancelled() {
+                            return Ok(());
+                        }
+                        value.record.nodes[index].state = WorkflowNodeState::Dispatching;
+                        // A crash from this point resumes the same durable child ID.
+                        save(&self.store, &mut value).await?;
+                    }
                     self.observe_or_submit(&mut value, index).await;
                 }
             }
@@ -400,6 +408,7 @@ impl WorkflowService {
         };
         match result {
             Ok(record) => apply_session(&mut value.record.nodes[index], &record),
+            Err(SessionError::Stopping) => {}
             Err(error) => {
                 value.record.nodes[index].state = if matches!(error, SessionError::Invalid(_)) {
                     WorkflowNodeState::Failed
