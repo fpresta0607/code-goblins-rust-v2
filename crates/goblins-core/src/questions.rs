@@ -16,6 +16,7 @@ pub(crate) const SCHEMA: Schema = Schema {
             );",
         "CREATE INDEX IF NOT EXISTS owner_questions_open_v1
             ON owner_questions(project_id,id) WHERE answer IS NULL;",
+        "ALTER TABLE owner_questions ADD COLUMN chat_id TEXT;",
     ],
 };
 
@@ -179,10 +180,15 @@ impl QuestionInbox {
     }
 
     pub async fn ask(&self, question: Question) -> Result<()> {
-        self.ask_and(question, |_, _| Ok(())).await
+        self.ask_and(question, None, |_, _| Ok(())).await
     }
 
-    pub(crate) async fn ask_and<F>(&self, question: Question, also: F) -> Result<()>
+    pub(crate) async fn ask_and<F>(
+        &self,
+        question: Question,
+        chat_id: Option<String>,
+        also: F,
+    ) -> Result<()>
     where
         F: FnOnce(&Connection, bool) -> Result<()> + Send + 'static,
     {
@@ -191,6 +197,12 @@ impl QuestionInbox {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 let is_new = ask_in(&tx, &question, clock.now_ms())?;
+                if let Some(chat_id) = chat_id {
+                    tx.execute(
+                        "UPDATE owner_questions SET chat_id=?3 WHERE project_id=?1 AND id=?2 AND chat_id IS NULL",
+                        params![question.project_id, question.id, chat_id],
+                    )?;
+                }
                 also(&tx, is_new)?;
                 tx.commit()?;
                 Ok(())
@@ -209,6 +221,26 @@ impl QuestionInbox {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 crate::away::require_readable(&tx)?;
+                if matches!(client, Client::Phone { .. }) {
+                    let is_bridge_id = id.strip_prefix("agent-").is_some_and(|hash| {
+                        hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    });
+                    let is_forbidden: bool = tx.query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM owner_questions q LEFT JOIN harness_chats c ON c.id=q.chat_id
+                            WHERE q.project_id=?1 AND q.id=?2 AND (q.chat_id IS NOT NULL OR ?3)
+                            AND COALESCE(json_extract(c.stored,'$.spec.options.sandbox.mode'),'')
+                                NOT IN ('project_write','project_readonly')
+                        )",
+                        params![project, id, is_bridge_id],
+                        |row| row.get(0),
+                    )?;
+                    if is_forbidden {
+                        return Err(StateError::Forbidden(
+                            "a phone can only answer a goblin in a sandboxed chat".into(),
+                        ));
+                    }
+                }
                 if answer_in(&tx, &project, &id, &answer, clock.now_ms())? {
                     decided_by::record(
                         &tx,

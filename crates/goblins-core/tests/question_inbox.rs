@@ -4,6 +4,51 @@ use goblins_core::{
 };
 
 #[tokio::test]
+async fn an_unattributed_bridge_question_needs_a_desktop_answer() {
+    use goblins_core::decided_by::Client;
+
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = QuestionInbox::open(StateStore::open(dir.path().join("store.db")).unwrap())
+        .await
+        .unwrap();
+    let id = format!("agent-{}", "a".repeat(64));
+    inbox
+        .ask(Question {
+            id: id.clone(),
+            project_id: "one".into(),
+            prompt: "Ship it?".into(),
+            choices: vec![],
+            recommended: None,
+        })
+        .await
+        .unwrap();
+
+    let phone = inbox
+        .answer(
+            "one".into(),
+            id.clone(),
+            Answer::Skip,
+            Client::Phone {
+                device_id: "phone".into(),
+            },
+        )
+        .await;
+    let desktop = inbox
+        .answer(
+            "one".into(),
+            id,
+            Answer::Custom {
+                text: "Wait".into(),
+            },
+            Client::Desktop,
+        )
+        .await;
+
+    assert!(phone.is_err());
+    assert!(desktop.is_ok());
+}
+
+#[tokio::test]
 async fn decisions_are_scoped_immutable_and_recoverable() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("store.db");

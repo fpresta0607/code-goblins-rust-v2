@@ -1658,12 +1658,10 @@ async fn acp_sessions_receive_the_same_scoped_bridge_as_native_drivers() {
         let offered: Value =
             serde_json::from_slice(&fs::read(root.path().join("mcp-servers.json")).unwrap())
                 .unwrap();
-        let name = offered[0]["name"].as_str().unwrap();
-        assert!(name.starts_with("goblins-"));
         assert_eq!(
             offered,
             json!([{
-                "name": name,
+                "name": "goblins",
                 "command": native_servers[0]["command"],
                 "args": native_servers[0]["args"],
                 "env": []

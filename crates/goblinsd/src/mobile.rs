@@ -477,6 +477,9 @@ async fn answer(
     };
     match c.app.questions.answer(project, id, answer, client).await {
         Ok(_) => Json(json!({"recorded":true})).into_response(),
+        Err(goblins_core::state::StateError::Forbidden(message)) => {
+            error(StatusCode::FORBIDDEN, &message)
+        }
         Err(_) => error(
             StatusCode::CONFLICT,
             "decision rejected; refresh the current card",

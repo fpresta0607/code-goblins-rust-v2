@@ -133,6 +133,8 @@ pub enum StateError {
     InvalidInput(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("{0}")]
+    Forbidden(String),
     #[error("worker authentication denied")]
     WorkerAuthentication,
     #[error("refusing an unrelated database")]

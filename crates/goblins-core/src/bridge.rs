@@ -659,6 +659,7 @@ impl BridgeService {
                             choices: a.choices,
                             recommended: a.recommended,
                         },
+                        Some(scope.chat_id.clone()),
                         move |db, is_new| match asker {
                             QuestionAsker::Ceo => {
                                 if is_new {

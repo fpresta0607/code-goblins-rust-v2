@@ -361,17 +361,21 @@ async fn send_session(
 
 async fn interrupt_session(
     State(control): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
     Json(request): Json<SessionActionRequest>,
 ) -> ApiResult<Json<Value>> {
+    control.check_session_access(&id, &client).await?;
     Ok(Json(control.sessions.interrupt(&id, request).await?))
 }
 
 async fn kill_session(
     State(control): State<Control>,
+    Extension(client): Extension<Client>,
     Path(id): Path<String>,
     Json(request): Json<SessionActionRequest>,
 ) -> ApiResult<Json<Value>> {
+    control.check_session_access(&id, &client).await?;
     Ok(Json(
         json!({"session":control.sessions.kill(&id, request).await?}),
     ))
@@ -385,9 +389,11 @@ struct OperationAcknowledgment {
 
 async fn acknowledge_operation(
     State(control): State<Control>,
+    Extension(client): Extension<Client>,
     Path((id, operation)): Path<(String, String)>,
     Json(request): Json<OperationAcknowledgment>,
 ) -> ApiResult<Json<Value>> {
+    control.check_session_access(&id, &client).await?;
     Ok(Json(
         json!({"session":control.sessions.acknowledge_operation(&id,&operation,request.note).await?}),
     ))
@@ -744,6 +750,11 @@ impl IntoResponse for ApiError {
             StatusCode::NOT_FOUND
         } else if self.0.is::<goblins_core::attachments::AttachmentTooLarge>() {
             StatusCode::PAYLOAD_TOO_LARGE
+        } else if matches!(
+            self.0.downcast_ref::<goblins_core::state::StateError>(),
+            Some(goblins_core::state::StateError::Forbidden(_))
+        ) {
+            StatusCode::FORBIDDEN
         } else if is_state_conflict(&self.0)
             || self.0.is::<goblins_core::gates::CriticalMergeRefused>()
             || self.0.is::<goblins_core::tasks::LandingRefused>()

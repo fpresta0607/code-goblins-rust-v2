@@ -31,8 +31,12 @@ This describes the implemented standalone workspace, not every possible feature 
 - One CEO wake lists the tasks that finished or stopped grouped by project, each project's name once, in a stable order. A goblin's open question to the owner holds its task in the plan: the slot goes to the next eligible task and the held one shows that reason until the question is answered, the stage that asked is over or the task is cancelled. The engine does not pause or resume the goblin's session for this, and whether a live CEO reports to the owner in one message grouped by project is its own conduct under its guidance, not something the engine enforces.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
 - The owner's own paired phone, on a second loopback listener that it reaches only through Tailscale Serve inside the tailnet.
-  A paired phone can run commands in a sandboxed chat and read, attach to and type in its sandboxed terminals.
-  It cannot start a standalone process, drive a chat outside the sandbox (including the CEO), or read or control a terminal outside the sandbox.
+  Only in a sandboxed chat can a paired phone send, queue or steer a turn, read turn output, run a command, start a takeover or answer a goblin's question.
+  This limit applies to the CEO too.
+  The phone can cancel a turn or takeover even outside the sandbox.
+  Only in a sandboxed session can the phone read terminal output, attach, type, interrupt, kill or acknowledge an operation.
+  The phone cannot start a standalone process, but it can use SSH Quick Connect to open a host the desktop has already approved.
+  Only the desktop can add or revoke an SSH host.
   The desktop controls pairing and keeps the owner token.
   Expiry, revocation and the tailnet also limit access from a lost phone.
   Its web side and live Tailscale and physical phone qualification remain open.

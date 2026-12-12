@@ -372,11 +372,8 @@ async fn exchange(
     let permission_waiting = Arc::new(AtomicUsize::new(0));
     let prompt_waiting = permission_waiting.clone();
     let (bridge_name, servers) = if let Some(bridge) = &descriptor.options.mcp_bridge {
-        let name = format!(
-            "goblins-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..12]
-        );
-        let server = McpServerStdio::new(name.clone(), &bridge.command).args(bridge.args.clone());
+        let name = "goblins";
+        let server = McpServerStdio::new(name, &bridge.command).args(bridge.args.clone());
         (Some(name), vec![McpServer::Stdio(server)])
     } else {
         (None, Vec::new())
@@ -596,7 +593,7 @@ async fn exchange(
 
 struct Reach {
     folder: PathBuf,
-    bridge_name: Option<String>,
+    bridge_name: Option<&'static str>,
     may_change: bool,
     is_outside_sandbox: bool,
     restricted_review: bool,
@@ -620,7 +617,7 @@ fn open_permission(
     let scrubber = output.lock().ok()?.journal.scrubber.clone();
     let wire = serde_json::to_value(request).ok()?;
     let tool = wire.get("toolCall")?;
-    let is_bridge_text = reach.bridge_name.as_deref().is_some_and(|name| {
+    let is_bridge_text = reach.bridge_name.is_some_and(|name| {
         let meta = &tool["_meta"]["claudeCode"];
         meta["mcpServer"]["name"] == name
             && meta["mcpServer"]["source"] == "dynamic"
@@ -1827,7 +1824,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (output, request) = permission_fixture(root.path());
         let mut here = reach(root.path(), true);
-        here.bridge_name = Some("goblins-session".into());
+        here.bridge_name = Some("goblins");
         let full = permission::ChatPermissions {
             mode: crate::harness::ApprovalMode::FullAccess,
             ..Default::default()
@@ -1850,14 +1847,14 @@ mod tests {
             .unwrap()
         };
         let message = json!({"id":"note","text":"Review ready"});
-        let name = "mcp__goblins-session__goblins_task_message_send";
+        let name = "mcp__goblins__goblins_task_message_send";
 
-        let own = ask(&here, "goblins-session", "dynamic", name, message.clone());
+        let own = ask(&here, "goblins", "dynamic", name, message.clone());
         let typing = ask(
             &here,
-            "goblins-session",
+            "goblins",
             "dynamic",
-            "mcp__goblins-session__goblins_computer",
+            "mcp__goblins__goblins_computer",
             json!({"operation_id":"type","action":"type","target":{"screen":true},"text":"hi"}),
         );
         let others = [
@@ -1869,31 +1866,32 @@ mod tests {
                 message.clone(),
             ),
             ask(&here, "third", "dynamic", name, message.clone()),
-            ask(&here, "goblins-session", "project", name, message.clone()),
+            ask(&here, "goblins", "project", name, message.clone()),
+            ask(&here, "goblins", "user", name, message.clone()),
             ask(
                 &here,
-                "goblins-session",
+                "goblins",
                 "dynamic",
                 "goblins_task_message_send",
                 message.clone(),
             ),
             ask(
                 &reach(root.path(), true),
-                "goblins-session",
+                "goblins",
                 "dynamic",
                 name,
                 message.clone(),
             ),
             ask(
                 &here,
-                "goblins-session",
+                "goblins",
                 "dynamic",
                 name,
                 json!({"text":"hello","nested":{"text":"change"}}),
             ),
         ];
         permission::write_policy(root.path(), &Default::default()).unwrap();
-        let supervised = ask(&here, "goblins-session", "dynamic", name, message);
+        let supervised = ask(&here, "goblins", "dynamic", name, message);
 
         assert_eq!(own.disposition, Disposition::Allow);
         assert_eq!(typing.disposition, Disposition::Allow);
