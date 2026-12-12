@@ -207,12 +207,17 @@ try {
   operations.push(call("snapshot", "browser-tools", "browser_snapshot", "awaiting_approval", 0, "studio"));
   await expect(row("Browser tools").getByRole("img", { name: "waiting", exact: true }), "a call that starts waiting shows on its connector").toBeVisible();
 
+  const reads = [origin + "/v2/catalog", origin + oauth("sentry")];
   fixture.isOffline = true;
+  await Promise.all(reads.map((url) => page.waitForEvent("requestfailed", (request) => request.url() === url)));
   const failure = tile.getByRole("alert");
   await failure.waitFor();
   await expect(row("GitHub")).toBeVisible();
   fixture.isOffline = false;
-  await failure.getByRole("button", { name: "Retry", exact: true }).click();
+  await Promise.all([
+    ...reads.map((url) => page.waitForResponse(url)),
+    failure.getByRole("button", { name: "Retry", exact: true }).click(),
+  ]);
   await expect(failure).toHaveCount(0);
 
   assert.deepEqual(requests, signOuts, "browsing connections adds no writes");

@@ -11,9 +11,11 @@ type Props = {
   client: ConnectionsClient;
   server: string;
   projects: readonly { id: string; name: string }[];
+  failure: string;
+  onRetry: () => void;
 };
 
-export function ConnectorAccounts({ client, server, projects }: Props) {
+export function ConnectorAccounts({ client, server, projects, failure, onRetry }: Props) {
   const accounts = usePolled((signal) => client.accounts(server, signal), 2500);
   const [isBusy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -38,7 +40,13 @@ export function ConnectorAccounts({ client, server, projects }: Props) {
       setBusy(false);
     }
   };
-  if (accounts.error) return <StateLine kind="error" text={accounts.error} onRetry={accounts.refresh} />;
+  if (failure || accounts.error) {
+    const retry = () => {
+      onRetry();
+      accounts.refresh();
+    };
+    return <StateLine kind="error" text={failure || accounts.error} onRetry={retry} />;
+  }
   if (!accounts.value) return <StateLine kind="loading" />;
   if (!accounts.value.length && !error) return null;
   return (
