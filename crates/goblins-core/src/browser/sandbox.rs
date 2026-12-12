@@ -10,7 +10,7 @@ use std::{
 use tokio::process::{Child, Command};
 
 use super::{
-    relay::{Launch, PROXY_DIRECTORY, RELAY_VARIABLE, Relay},
+    relay::{PROXY_SOCKET, Relay},
     seccomp,
 };
 use crate::{
@@ -73,27 +73,16 @@ impl BrowserSandbox {
     pub(super) fn launch(
         &self,
         folder: &Path,
-        proxy_directory: &Path,
+        proxy_socket: &Path,
         relay: &Relay,
-        program: &Path,
-        browser_arguments: &[String],
         pipes: [&OwnedFd; 2],
     ) -> io::Result<Child> {
         if relay.program.as_os_str().is_empty() {
             return Err(io::Error::other("the engine program is not known"));
         }
-        let launch = serde_json::to_string(&Launch {
-            program: program.to_string_lossy().into_owned(),
-            arguments: browser_arguments.to_vec(),
-        })?;
         let mut arguments = arguments();
         bind(&mut arguments, folder, Path::new(CHROMIUM), false);
-        bind(
-            &mut arguments,
-            proxy_directory,
-            Path::new(PROXY_DIRECTORY),
-            false,
-        );
+        bind(&mut arguments, proxy_socket, Path::new(PROXY_SOCKET), false);
         bind(
             &mut arguments,
             &relay.program,
@@ -106,9 +95,6 @@ impl BrowserSandbox {
             "--setenv".into(),
             "HOME".into(),
             PROFILE.into(),
-            "--setenv".into(),
-            RELAY_VARIABLE.into(),
-            launch,
             "--".into(),
             RELAY_PROGRAM.into(),
         ]);

@@ -90,10 +90,13 @@ On Linux x86-64 and in WSL2, the Browser tile previews running local sites from 
 Setup installs a pinned Chrome for Testing headless shell and checks the archive's SHA-256 before unpacking.
 The engine verifies the installed files before a browser start and runs the browser in Bubblewrap.
 The sandbox can read its install, system libraries and fonts, and write only to a size-capped scratch profile and scratch folder that vanish when the browser stops.
-The browser runs in its own empty network namespace with no route to the host, the local network, Tailscale, link-local addresses or the internet.
+Up to four projects can run a browser at once.
+Each project runs a separate Chromium in its own network namespace with no route to the host, the local network, Tailscale, link-local addresses or the internet.
 Its only way out is a small relay on the namespace's loopback that hands each connection to the engine over a private unix socket.
-Each browser view has its own socket, and the engine opens it only to the discovered sites of that view's project that a tab of that view is showing.
-A site is released when its tab closes or the site stops, so a page cannot reach another project's site or a port another program reuses later.
+Each sandbox sees only its project's socket.
+The proxy checks the listener identity of each site granted to an open tab or picture capture before forwarding data.
+When the last grant ends, the proxy closes the site's connections.
+The browser stops when the last tab closes or its last viewed site stops and no picture is being taken.
 Every request a page makes is held until the engine has checked it, whatever its type.
 A system-call filter denies debugging, key, kernel-module, mount, namespace and similar calls, the browser cannot gain privileges, and its processes, open files and memory are capped.
 The tile stays unavailable when the install fails verification or its sandbox cannot start.

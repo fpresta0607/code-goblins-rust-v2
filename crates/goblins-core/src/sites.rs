@@ -59,6 +59,8 @@ pub struct Site {
     pub picture: Option<SitePicture>,
     #[serde(skip)]
     pub folder: PathBuf,
+    #[serde(skip)]
+    pub(crate) listeners: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -174,16 +176,13 @@ pub fn loopback_address(address: &str) -> Result<url::Url> {
     Ok(parsed)
 }
 
-fn address_of(listeners: &[Listener]) -> String {
+fn address_of(listeners: &[Listener]) -> std::net::SocketAddr {
     let dialed = listeners
         .iter()
         .filter_map(|listener| kernel::dialed(listener.ip))
         .find(IpAddr::is_ipv4)
         .unwrap_or(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST));
-    format!(
-        "http://{}/",
-        std::net::SocketAddr::new(dialed, listeners[0].port)
-    )
+    std::net::SocketAddr::new(dialed, listeners[0].port)
 }
 
 fn site_id(root: &Root, port: u16) -> String {
@@ -279,7 +278,7 @@ impl SiteService {
                 .collect();
             let truncated = sites.len() > LISTED_SITES;
             sites.truncate(LISTED_SITES);
-            let wanted: Vec<(String, String)> = sites
+            let wanted: Vec<Site> = sites
                 .iter()
                 .filter(|site| {
                     let check = known.checks.get(&site.id);
@@ -291,10 +290,10 @@ impl SiteService {
                         && tried.is_none_or(|tried| now - tried >= PICTURE_RETRY_MS)
                         && taken.is_none_or(|taken| now - taken >= PICTURE_AGE_MS)
                 })
-                .map(|site| (site.id.clone(), site.address.clone()))
+                .cloned()
                 .collect();
-            for (id, _) in &wanted {
-                known.checks.entry(id.clone()).or_default().tried_at_ms = Some(now);
+            for site in &wanted {
+                known.checks.entry(site.id.clone()).or_default().tried_at_ms = Some(now);
             }
             for site in &mut sites {
                 self.annotate(site, &known);
@@ -358,20 +357,27 @@ impl SiteService {
             eprintln!("local sites: the scan passed its {over:?} cap, so no site is listed");
             Vec::new()
         });
-        let mut found: BTreeMap<(usize, u16), Vec<Listener>> = BTreeMap::new();
+        let mut found: BTreeMap<(usize, u16), Vec<kernel::Owned>> = BTreeMap::new();
         for owned in owned {
             found
                 .entry((owned.root, owned.listener.port))
                 .or_default()
-                .push(owned.listener);
+                .push(owned);
         }
         let mut sites = Vec::new();
         let mut seen_ports = std::collections::BTreeSet::new();
-        for ((index, port), listeners) in found {
+        for ((index, port), owned) in found {
             if !seen_ports.insert(port) {
                 continue;
             }
             let root = &roots[index];
+            let listeners: Vec<Listener> = owned.iter().map(|entry| entry.listener).collect();
+            let address = address_of(&listeners);
+            let inodes = owned
+                .iter()
+                .filter(|entry| kernel::dialed(entry.listener.ip) == Some(address.ip()))
+                .map(|entry| entry.inode)
+                .collect();
             let id = site_id(root, port);
             known.first_seen.entry(id.clone()).or_insert(now);
             sites.push(Site {
@@ -379,7 +385,8 @@ impl SiteService {
                 id,
                 project_id: root.project_id.clone(),
                 quest_id: root.quest_id.clone(),
-                address: address_of(&listeners),
+                address: format!("http://{address}/"),
+                listeners: inodes,
                 name: None,
                 name_from: None,
                 started_by: root.started_by.clone(),
@@ -471,7 +478,7 @@ impl SiteService {
         drop(self.capturing.lock().await);
     }
 
-    fn photograph(self: &Arc<Self>, wanted: Vec<(String, String)>) {
+    fn photograph(self: &Arc<Self>, wanted: Vec<Site>) {
         if wanted.is_empty() {
             return;
         }
@@ -481,9 +488,9 @@ impl SiteService {
         let service = self.clone();
         tokio::spawn(async move {
             let _turn = turn;
-            for (id, address) in wanted {
-                let captured = service.capture(&address).await;
-                service.remember(&id, captured).await;
+            for site in wanted {
+                let captured = service.capture(&site).await;
+                service.remember(&site.id, captured).await;
             }
         });
     }
@@ -518,7 +525,8 @@ impl SiteService {
         }
     }
 
-    async fn capture(&self, address: &str) -> Result<Captured> {
+    async fn capture(&self, site: &Site) -> Result<Captured> {
+        let address = &site.address;
         loopback_address(address)?;
         ensure!(
             self.known
@@ -526,11 +534,11 @@ impl SiteService {
                 .await
                 .sites
                 .iter()
-                .any(|site| site.address == address),
+                .any(|current| current.id == site.id && current.listeners == site.listeners),
             "only a running site of a project is pictured"
         );
-        let (cdp, lease) = self.chromium.lease().await?;
-        let _permit = lease.allow_site(address)?;
+        let (cdp, lease) = self.chromium.lease(&site.project_id).await?;
+        let _permit = lease.allow_site(address, &site.listeners)?;
         let context = cdp
             .call(
                 "Target.createBrowserContext",
@@ -839,13 +847,16 @@ mod tests {
             port: 5173,
         };
 
-        assert_eq!(address_of(&[listener("::1")]), "http://[::1]:5173/");
+        assert_eq!(address_of(&[listener("::1")]).to_string(), "[::1]:5173");
         assert_eq!(
-            address_of(&[listener("::1"), listener("127.0.0.1")]),
-            "http://127.0.0.1:5173/"
+            address_of(&[listener("::1"), listener("127.0.0.1")]).to_string(),
+            "127.0.0.1:5173"
         );
-        assert_eq!(address_of(&[listener("::")]), "http://[::1]:5173/");
-        assert_eq!(address_of(&[listener("0.0.0.0")]), "http://127.0.0.1:5173/");
+        assert_eq!(address_of(&[listener("::")]).to_string(), "[::1]:5173");
+        assert_eq!(
+            address_of(&[listener("0.0.0.0")]).to_string(),
+            "127.0.0.1:5173"
+        );
     }
 
     #[test]
@@ -863,7 +874,7 @@ mod tests {
         let owned = kernel::scan(&kernel, &[10], ENGINE).unwrap();
         let listeners: Vec<Listener> = owned.iter().map(|owned| owned.listener).collect();
 
-        assert_eq!(address_of(&listeners), "http://[::1]:8080/");
+        assert_eq!(address_of(&listeners).to_string(), "[::1]:8080");
     }
 
     #[test]

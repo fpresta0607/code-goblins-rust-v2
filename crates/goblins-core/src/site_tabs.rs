@@ -135,7 +135,7 @@ struct Tab {
     site: Option<Site>,
     own_sockets: BTreeMap<String, String>,
     seen: Option<Seen>,
-    permits: BTreeMap<String, Permit>,
+    permits: BTreeMap<String, (Vec<u64>, Permit)>,
 }
 
 type Seen = ((i64, i64), String);
@@ -143,8 +143,13 @@ type Seen = ((i64, i64), String);
 impl Tab {
     fn allow(&mut self, lease: &Lease, site: &Site) -> Result<()> {
         if !self.permits.contains_key(&site.address) {
-            self.permits
-                .insert(site.address.clone(), lease.allow_site(&site.address)?);
+            self.permits.insert(
+                site.address.clone(),
+                (
+                    site.listeners.clone(),
+                    lease.allow_site(&site.address, &site.listeners)?,
+                ),
+            );
         }
         Ok(())
     }
@@ -206,7 +211,7 @@ pub struct ProjectView {
     project_id: String,
     sites: Arc<SiteService>,
     cdp: Arc<Cdp>,
-    lease: Lease,
+    lease: Mutex<Option<Lease>>,
     context: String,
     tabs: tokio::sync::Mutex<Tabs>,
     notices: broadcast::Sender<Notice>,
@@ -280,6 +285,26 @@ impl ProjectView {
             Ok(Some(site)) => Ok(site),
             Ok(None) => Err(ONLY_LOCAL_SITES.into()),
             Err(error) => Err(format!("{error:#}")),
+        }
+    }
+
+    fn allow(&self, tab: &mut Tab, site: &Site) -> Result<()> {
+        let lease = self.lease.lock().unwrap_or_else(PoisonError::into_inner);
+        tab.allow(lease.as_ref().context("the browser stopped")?, site)
+    }
+
+    fn stop(&self, reason: &str) {
+        if self
+            .lease
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .is_some()
+        {
+            self.frames.send_replace(None);
+            let _ = self.notices.send(Notice::Closed {
+                reason: reason.into(),
+            });
         }
     }
 
@@ -367,8 +392,7 @@ impl ProjectView {
 
     async fn navigate(&self, session: &str, address: &str, site: Site) -> Result<(), String> {
         if let Some(tab) = self.tabs.lock().await.by_session(session) {
-            tab.allow(&self.lease, &site)
-                .map_err(|error| error.to_string())?;
+            self.allow(tab, &site).map_err(|error| error.to_string())?;
             tab.site = Some(site);
             tab.seen = None;
         }
@@ -483,6 +507,10 @@ impl ProjectView {
                 None
             };
             let _ = self.notices.send(tabs.notice());
+            if tabs.open.is_empty() {
+                self.stop("The last browser tab closed");
+                return Ok(());
+            }
             (closed.target, next)
         };
         let _ = self
@@ -643,7 +671,7 @@ impl ProjectView {
                         .await?;
                 } else if let Ok(site) = self.local_site(address).await {
                     if let Some(tab) = self.tabs.lock().await.by_session(session) {
-                        tab.allow(&self.lease, &site)?;
+                        self.allow(tab, &site)?;
                     }
                     self.cdp
                         .call("Fetch.continueRequest", answer, Some(session))
@@ -736,26 +764,36 @@ impl ProjectView {
     }
 
     async fn release_stopped_sites(&self) {
-        let held: Vec<(String, String)> = self
+        let held: Vec<_> = self
             .tabs
             .lock()
             .await
             .open
             .iter()
             .flat_map(|tab| {
-                tab.permits
-                    .keys()
-                    .map(|address| (tab.session.clone(), address.clone()))
+                tab.permits.iter().map(|(address, (listeners, _))| {
+                    (tab.session.clone(), address.clone(), listeners.clone())
+                })
             })
             .collect();
-        for (session, address) in held {
+        if held.is_empty() {
+            return;
+        }
+        for (session, address, listeners) in held {
             if !matches!(
                 self.sites.site_at(&self.project_id, &address).await,
-                Ok(Some(_))
+                Ok(Some(site)) if site.listeners == listeners
             ) && let Some(tab) = self.tabs.lock().await.by_session(&session)
             {
                 tab.permits.remove(&address);
             }
+        }
+        let mut tabs = self.tabs.lock().await;
+        if tabs.open.iter().all(|tab| tab.permits.is_empty()) {
+            tabs.open.clear();
+            tabs.shown = None;
+            let _ = self.notices.send(tabs.notice());
+            self.stop("The local site stopped");
         }
     }
 
@@ -916,6 +954,12 @@ impl SiteTabs {
         let mut views = self.views.kept.lock().await;
         if let Some(kept) = views.get_mut(project_id)
             && !kept.view.cdp.is_closed()
+            && kept
+                .view
+                .lease
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
         {
             kept.viewers += 1;
             kept.generation += 1;
@@ -925,7 +969,7 @@ impl SiteTabs {
                 views: self.views.clone(),
             });
         }
-        let (cdp, lease) = self.sites.chromium().lease().await?;
+        let (cdp, lease) = self.sites.chromium().lease(project_id).await?;
         let context = cdp
             .call(
                 "Target.createBrowserContext",
@@ -942,7 +986,7 @@ impl SiteTabs {
             project_id: project_id.to_owned(),
             sites: self.sites.clone(),
             cdp: cdp.clone(),
-            lease,
+            lease: Mutex::new(Some(lease)),
             context,
             tabs: tokio::sync::Mutex::new(Tabs::default()),
             notices,

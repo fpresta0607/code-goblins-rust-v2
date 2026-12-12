@@ -92,7 +92,7 @@ def through(proxy, host, port):
         return negotiate(proxy, host, port)
     except OSError:
         return {'reply': -1, 'response': ''}
-def negotiate(proxy, host, port):
+def negotiate(proxy, host, port, hold=False):
     address, number = proxy.rsplit(':', 1)
     connection = socket.create_connection((address, int(number)), timeout=5)
     connection.settimeout(5)
@@ -104,6 +104,8 @@ def negotiate(proxy, host, port):
     answer = connection.recv(10)
     code = answer[1] if len(answer) > 1 else -1
     response = b''
+    if code == 0 and hold:
+        return connection
     if code == 0:
         connection.sendall(('GET / HTTP/1.0\r\nHost: %s:%s\r\n\r\n' % (host, port)).encode())
         while True:
@@ -132,8 +134,19 @@ def sandbox(paths):
     size = lambda path: os.statvfs(path).f_blocks * os.statvfs(path).f_frsize
     libc = ctypes.CDLL(None, use_errno=True)
     denied = {}
-    for name, number in (('unshare', 272), ('keyctl', 250), ('ptrace', 101), ('mount', 165)):
+    for name, number in (('unshare', 272), ('keyctl', 250), ('ptrace', 101), ('mount', 165), ('io_uring_setup', 425), ('io_uring_enter', 426), ('io_uring_register', 427), ('userfaultfd', 323), ('clone3', 435)):
         denied[name] = [libc.syscall(number, 0, 0, 0, 0), ctypes.get_errno()]
+    for family in (1, 2, 10, 16, 17, 31, 40):
+        for number in (41, 53):
+            pair = (ctypes.c_int * 2)()
+            result = libc.syscall(number, family, 1, 0, pair)
+            denied[f'{number}/{family}'] = ctypes.get_errno() if result < 0 else 0
+            if result >= 0:
+                for descriptor in ([result] if number == 41 else pair):
+                    os.close(descriptor)
+    for flag in (0x80, 0x20000, 0x2000000, 0x4000000, 0x8000000, 0x10000000, 0x20000000, 0x40000000):
+        result = libc.syscall(56, flag | 0x800, 0, 0, 0, 0)
+        denied[f'clone/{flag}'] = [result, ctypes.get_errno()]
     denied['getpid'] = [libc.syscall(39), 0]
     return {
         'no_new_privs': status['NoNewPrivs'].strip(),
@@ -148,7 +161,7 @@ def sandbox(paths):
     }
 def write_outside():
     results = {}
-    for path in ('/chromium/new-file', '/proxy/new-file', '/profile/new-file', '/tmp/new-file'):
+    for path in ('/chromium/new-file', '/proxy.sock', '/profile/new-file', '/tmp/new-file'):
         try:
             open(path, 'w').write('x')
             results[path] = 'written'
@@ -183,6 +196,18 @@ while True:
         paused['p%d' % count] = (params['session'], params['url'])
         event(params['session'], 'Fetch.requestPaused', {'requestId': 'p%d' % count, 'request': {'url': params['url']}, 'resourceType': params['type'], 'frameId': 'f'})
         result = {'requestId': 'p%d' % count}
+    elif method == 'Probe.hold':
+        held = negotiate('127.0.0.1:1080', '127.0.0.1', params['port'], True)
+        result = {'connected': isinstance(held, socket.socket)}
+    elif method == 'Probe.closed':
+        try:
+            result = {'closed': held.recv(1) == b''}
+        except socket.timeout:
+            result = {'closed': False}
+    elif method == 'Probe.sockets':
+        other = socket.socket(socket.AF_UNIX)
+        other.settimeout(3)
+        result = {'other': other.connect_ex('/proxy/2.sock'), 'sockets': [name for name in os.listdir('/') if name.endswith('.sock')]}
     elif method == 'Probe.through':
         proxy = contexts[params['context']]['proxyServer'] if params.get('context') else params['proxy']
         result = through(proxy.split('://', 1)[1], params['host'], params['port'])
@@ -318,6 +343,6 @@ fn browser_relay() {
 }
 
 pub async fn probe(chromium: &Arc<Chromium>, method: &str, parameters: Value) -> Value {
-    let (cdp, _lease) = chromium.lease().await.unwrap();
+    let (cdp, _lease) = chromium.lease("atlas").await.unwrap();
     cdp.call(method, parameters, None).await.unwrap()
 }

@@ -513,6 +513,7 @@ async fn a_site_gets_a_picture_of_its_first_screen_and_its_title() {
     let (server, _) = serve(&folder, 1);
     fixture.session("dev-server", &folder, &server).await;
 
+    let (_cdp, _lease) = fixture.sites.chromium().lease("atlas").await.unwrap();
     let first = fixture.sites.list(None).await.unwrap();
     fixture.sites.pictures_settled().await;
     let second = fixture.sites.list(None).await.unwrap();
@@ -655,8 +656,8 @@ async fn only_a_running_site_of_the_project_opens_in_a_tab() {
     }
     assert_eq!(
         fixture.calls("Page.navigate").await.len(),
-        2,
-        "the picture and the tab only"
+        1,
+        "only the open tab"
     );
 }
 
@@ -820,7 +821,7 @@ async fn an_archive_with_the_wrong_digest_never_installs_or_runs() {
 
     assert_eq!(chromium.install().await, InstallStatus::DigestMismatch);
     assert_eq!(chromium.status().await, InstallStatus::DigestMismatch);
-    let Err(error) = chromium.lease().await else {
+    let Err(error) = chromium.lease("atlas").await else {
         panic!("the browser used a download that failed verification");
     };
     assert_eq!(error.to_string(), InstallStatus::DigestMismatch.detail());
@@ -883,7 +884,7 @@ async fn setup_reports_installing_and_cannot_start_until_the_files_are_ready() {
 
     assert_eq!(chromium.status().await, InstallStatus::Installing);
     assert_eq!(chromium.install().await, InstallStatus::Installing);
-    let Err(error) = chromium.lease().await else {
+    let Err(error) = chromium.lease("atlas").await else {
         panic!("the browser started during an incomplete install");
     };
     assert_eq!(error.to_string(), InstallStatus::Installing.detail());
@@ -900,7 +901,7 @@ async fn files_changed_after_installation_refuse_the_next_start() {
     fs::write(root.path().join("browser/fixture/changed"), "tampered").unwrap();
 
     assert_eq!(chromium.status().await, InstallStatus::DigestMismatch);
-    let Err(error) = chromium.lease().await else {
+    let Err(error) = chromium.lease("atlas").await else {
         panic!("the browser started from a tampered install");
     };
     assert_eq!(error.to_string(), InstallStatus::DigestMismatch.detail());
@@ -956,17 +957,84 @@ async fn a_pages_own_site_loads_through_its_views_proxy_and_the_browser_default_
 }
 
 #[tokio::test]
+async fn a_sandbox_cannot_use_another_projects_socket_or_relay() {
+    let fixture = Fixture::new().await;
+    let (_first, _first_view, _) = open_site_of(&fixture, "atlas").await;
+    let (_second, _second_view, studio) = open_site_of(&fixture, "studio").await;
+    let port = url::Url::parse(&studio).unwrap().port().unwrap();
+
+    let sockets = fixture.probe("Probe.sockets", json!({})).await;
+    let forged = fixture
+        .probe(
+            "Probe.through",
+            json!({"proxy":"socks5://127.0.0.2:1080","host":"127.0.0.1","port":port}),
+        )
+        .await;
+    let direct = fixture
+        .probe("Probe.connect", json!({"host":"127.0.0.1","port":port}))
+        .await;
+
+    assert_eq!(forged["reply"], SOCKS_CLOSED);
+    assert_eq!(sockets["other"], libc::ENOENT);
+    assert_eq!(sockets["sockets"], json!(["proxy.sock"]));
+    assert_eq!(direct["result"], "Connection refused");
+}
+
+#[tokio::test]
+async fn the_project_browser_limit_is_released_when_the_last_tab_closes() {
+    let fixture = Fixture::new().await;
+    let (_server, view, _) = open_site(&fixture).await;
+    let mut views = Vec::new();
+    for project in ["second", "third", "fourth"] {
+        views.push(fixture.tabs.view(project).await.unwrap());
+    }
+
+    let Err(error) = fixture.tabs.view("fifth").await else {
+        panic!("unbounded project browsers")
+    };
+    view.close("t1").await.unwrap();
+
+    assert_eq!(
+        error.to_string(),
+        "Close a project browser first. Four are open."
+    );
+    assert!(fixture.tabs.view("fifth").await.is_ok());
+}
+
+#[tokio::test]
 async fn a_page_of_one_project_cannot_reach_another_projects_site() {
     let fixture = Fixture::new().await;
     let (_atlas_server, _atlas_view, atlas) = open_site_of(&fixture, "atlas").await;
     let (_studio_server, _studio_view, studio) = open_site_of(&fixture, "studio").await;
-    let contexts = fixture.contexts().await;
-    let (atlas_context, studio_context) = (&contexts[0].0, &contexts[1].0);
+    let (atlas_context, _) = fixture.contexts().await.pop().unwrap();
+    let (studio_browser, _studio_lease) = fixture.sites.chromium().lease("studio").await.unwrap();
+    let contexts = studio_browser
+        .call("Probe.contexts", json!({}), None)
+        .await
+        .unwrap();
+    let studio_context = contexts["contexts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap();
+    let from_studio = |address: &str| {
+        let port = url::Url::parse(address).unwrap().port().unwrap();
+        studio_browser.call(
+            "Probe.through",
+            json!({"context":studio_context, "host":"127.0.0.1", "port":port}),
+            None,
+        )
+    };
 
-    let atlas_to_atlas = fixture.through(atlas_context, &atlas).await.0;
-    let atlas_to_studio = fixture.through(atlas_context, &studio).await.0;
-    let studio_to_studio = fixture.through(studio_context, &studio).await.0;
-    let studio_to_atlas = fixture.through(studio_context, &atlas).await.0;
+    let atlas_to_atlas = fixture.through(&atlas_context, &atlas).await.0;
+    let atlas_to_studio = fixture.through(&atlas_context, &studio).await.0;
+    let studio_to_studio = from_studio(&studio).await.unwrap()["reply"]
+        .as_i64()
+        .unwrap();
+    let studio_to_atlas = from_studio(&atlas).await.unwrap()["reply"]
+        .as_i64()
+        .unwrap();
 
     assert_eq!(
         [
@@ -982,7 +1050,32 @@ async fn a_page_of_one_project_cannot_reach_another_projects_site() {
             SOCKS_NOT_ALLOWED
         ]
     );
-    assert_ne!(contexts[0].1["proxyServer"], contexts[1].1["proxyServer"]);
+}
+
+async fn expect_browser_stop(notices: &mut tokio::sync::broadcast::Receiver<Notice>) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(notices.recv().await.unwrap(), Notice::Closed { .. }) {}
+    })
+    .await
+    .expect("the project browser stayed open");
+}
+
+#[tokio::test]
+async fn closing_one_tab_ends_its_open_stream_while_another_tab_stays_open() {
+    let fixture = Fixture::new().await;
+    let (_server, view, address) = open_site(&fixture).await;
+    view.new_tab(None).await.unwrap();
+    let port = url::Url::parse(&address).unwrap().port().unwrap();
+    let held = fixture.probe("Probe.hold", json!({"port":port})).await;
+    assert_eq!(held["connected"], true);
+
+    view.close("t1").await.unwrap();
+
+    assert_eq!(
+        fixture.probe("Probe.closed", json!({})).await["closed"],
+        true
+    );
+    assert_eq!(fixture.contexts().await.len(), 1);
 }
 
 #[tokio::test]
@@ -996,12 +1089,11 @@ async fn closing_a_tab_releases_the_sites_it_was_shown() {
     };
     assert_eq!(fixture.through(&context, &address).await.0, SOCKS_ALLOWED);
 
+    let mut notices = view.notices();
     view.close(&tabs[0].id).await.unwrap();
+    expect_browser_stop(&mut notices).await;
 
-    assert_eq!(
-        fixture.through(&context, &address).await.0,
-        SOCKS_NOT_ALLOWED
-    );
+    assert!(fixture.contexts().await.is_empty());
 }
 
 #[tokio::test]
@@ -1022,14 +1114,13 @@ async fn a_site_that_stops_is_released_even_while_something_still_answers_on_its
     assert_eq!(fixture.through(&context, &address).await.0, SOCKS_ALLOWED);
     server.0.kill().unwrap();
     server.0.wait().unwrap();
+    let mut stopped = view.notices();
     fixture.later(5_000);
 
     view.follow_edits().await.unwrap();
+    expect_browser_stop(&mut stopped).await;
 
-    assert_eq!(
-        fixture.through(&context, &address).await.0,
-        SOCKS_NOT_ALLOWED
-    );
+    assert!(fixture.contexts().await.is_empty());
 }
 
 #[tokio::test]
@@ -1113,7 +1204,7 @@ async fn an_install_folder_others_can_open_refuses_the_next_start_with_one_plain
         InstallStatus::Failed("The browser folder must be private to your account".into());
 
     assert_eq!(chromium.status().await, refusal);
-    let Err(error) = chromium.lease().await else {
+    let Err(error) = chromium.lease("atlas").await else {
         panic!("the browser started from a folder others can open");
     };
     assert_eq!(error.to_string(), refusal.detail());

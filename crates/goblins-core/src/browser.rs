@@ -12,28 +12,29 @@ pub use relay::{INTERNAL_COMMAND, Relay, run as run_relay};
 
 use crate::agents::{Fetch, HttpsFetch};
 use install::{Install, PROGRAM, Problem};
-use proxy::{IDLE_LIMIT, Proxy, Slot};
-use relay::{NO_LEASE_SLOT, RELAY_PORT};
-use sandbox::{BrowserSandbox, CHROMIUM, PROFILE};
+use proxy::{IDLE_LIMIT, Proxy};
+use relay::RELAY_PORT;
+use sandbox::BrowserSandbox;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     net::{IpAddr, SocketAddr},
     os::fd::OwnedFd,
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 use tokio::net::unix::pipe;
 
-const IDLE_STOP: Duration = Duration::from_secs(60);
+const MAX_PROJECTS: usize = 4;
 const START_LIMIT: Duration = Duration::from_secs(20);
 
 struct Running {
     child: tokio::process::Child,
     cdp: Arc<Cdp>,
-    proxy: Arc<Proxy>,
+    proxy: Proxy,
 }
 
 pub struct Chromium {
@@ -42,79 +43,23 @@ pub struct Chromium {
     relay: Relay,
     install_gate: tokio::sync::RwLock<()>,
     last_failure: Mutex<Option<InstallStatus>>,
-    running: tokio::sync::Mutex<Option<Running>>,
-    leases: Mutex<Leases>,
-    leased: tokio::sync::Notify,
-}
-
-#[derive(Default)]
-struct Leases {
-    held: usize,
-    generation: u64,
-}
-
-struct Hold {
-    chromium: Arc<Chromium>,
-}
-
-impl Hold {
-    fn new(chromium: &Arc<Chromium>) -> Self {
-        {
-            let mut leases = chromium
-                .leases
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            leases.held += 1;
-            leases.generation += 1;
-        }
-        chromium.leased.notify_waiters();
-        Self {
-            chromium: chromium.clone(),
-        }
-    }
-}
-
-impl Drop for Hold {
-    fn drop(&mut self) {
-        let generation = {
-            let mut leases = self
-                .chromium
-                .leases
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            leases.held -= 1;
-            leases.generation += 1;
-            if leases.held > 0 {
-                return;
-            }
-            leases.generation
-        };
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let chromium = self.chromium.clone();
-        runtime.spawn(async move {
-            let _ = tokio::time::timeout(IDLE_STOP, chromium.leased.notified()).await;
-            chromium.stop_if_idle(generation).await;
-        });
-    }
+    running: tokio::sync::Mutex<BTreeMap<String, Weak<Running>>>,
 }
 
 pub struct Lease {
-    slot: Slot,
-    _hold: Hold,
+    running: Arc<Running>,
 }
 
 impl Lease {
     pub fn context_parameters(&self) -> Value {
         json!({
             "disposeOnDetach": true,
-            "proxyServer": self.slot.server(),
+            "proxyServer": format!("socks5://127.0.0.1:{RELAY_PORT}"),
             "proxyBypassList": "<-loopback>",
         })
     }
 
-    pub(crate) fn allow_site(&self, address: &str) -> Result<Permit> {
+    pub(crate) fn allow_site(&self, address: &str, listeners: &[u64]) -> Result<Permit> {
         let url = crate::sites::loopback_address(address)?;
         let ip = match url.host() {
             Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
@@ -122,7 +67,8 @@ impl Lease {
             _ => bail!("a discovered site must have a numeric address"),
         };
         let address = SocketAddr::new(ip, url.port().context("a discovered site has no port")?);
-        Ok(self.slot.allow(address))
+        anyhow::ensure!(!listeners.is_empty(), "the local site stopped");
+        self.running.proxy.allow(address, listeners)
     }
 }
 
@@ -158,9 +104,7 @@ impl Chromium {
             relay,
             install_gate: tokio::sync::RwLock::new(()),
             last_failure: Mutex::new(None),
-            running: tokio::sync::Mutex::new(None),
-            leases: Mutex::default(),
-            leased: tokio::sync::Notify::new(),
+            running: tokio::sync::Mutex::default(),
         })
     }
 
@@ -220,30 +164,24 @@ impl Chromium {
         status
     }
 
-    pub async fn lease(self: &Arc<Self>) -> Result<(Arc<Cdp>, Lease)> {
-        let hold = Hold::new(self);
-        let mut running = self.running.lock().await;
-        let alive = match running.as_mut() {
-            Some(current) => !current.cdp.is_closed() && current.child.try_wait()?.is_none(),
-            None => false,
+    pub async fn lease(&self, project: &str) -> Result<(Arc<Cdp>, Lease)> {
+        let mut projects = self.running.lock().await;
+        projects.retain(|_, browser| {
+            browser
+                .upgrade()
+                .is_some_and(|running| !running.cdp.is_closed())
+        });
+        let running = if let Some(running) = projects.get(project).and_then(Weak::upgrade) {
+            running
+        } else {
+            if projects.len() >= MAX_PROJECTS {
+                bail!("Close a project browser first. Four are open.");
+            }
+            let running = Arc::new(self.start().await?);
+            projects.insert(project.to_owned(), Arc::downgrade(&running));
+            running
         };
-        if !alive {
-            *running = None;
-            *running = Some(self.start().await?);
-        }
-        let current = running.as_ref().context("the browser is not running")?;
-        let slot = current.proxy.open()?;
-        Ok((current.cdp.clone(), Lease { slot, _hold: hold }))
-    }
-
-    async fn stop_if_idle(&self, generation: u64) {
-        let is_idle = {
-            let leases = self.leases.lock().unwrap_or_else(PoisonError::into_inner);
-            leases.held == 0 && leases.generation == generation
-        };
-        if is_idle && let Some(mut stopped) = self.running.lock().await.take() {
-            let _ = stopped.child.kill().await;
-        }
+        Ok((running.cdp.clone(), Lease { running }))
     }
 
     async fn start(&self) -> Result<Running> {
@@ -265,36 +203,11 @@ impl Chromium {
         let (engine_reads, browser_writes) = std::io::pipe()?;
         let child_in = OwnedFd::from(browser_reads);
         let child_out = OwnedFd::from(browser_writes);
-        let browser_arguments: Vec<String> = [
-            "--headless",
-            "--no-sandbox",
-            "--remote-debugging-pipe",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-background-networking",
-            "--disable-component-update",
-            "--disable-default-apps",
-            "--disable-extensions",
-            "--disable-sync",
-            "--hide-scrollbars",
-            "--mute-audio",
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            "--proxy-bypass-list=<-loopback>",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .chain([
-            format!("--proxy-server=socks5://127.0.0.{NO_LEASE_SLOT}:{RELAY_PORT}"),
-            format!("--user-data-dir={PROFILE}"),
-        ])
-        .collect();
         let child = sandbox
             .launch(
                 &self.install.folder(),
-                proxy.directory(),
+                &proxy.path,
                 &self.relay,
-                &Path::new(CHROMIUM).join(PROGRAM),
-                &browser_arguments,
                 [&child_in, &child_out],
             )
             .context("start the sandboxed browser")?;
@@ -375,7 +288,7 @@ mod tests {
         );
 
         assert_eq!(chromium.status().await, InstallStatus::SandboxUnavailable);
-        let Err(error) = chromium.lease().await else {
+        let Err(error) = chromium.lease("atlas").await else {
             panic!("a browser started with no sandbox");
         };
         assert_eq!(

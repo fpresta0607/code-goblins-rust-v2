@@ -1,9 +1,7 @@
-use crate::agents::async_agent_process;
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
-
 use std::{
-    net::{IpAddr, Ipv4Addr},
+    net::Ipv4Addr,
+    os::unix::fs::FileTypeExt,
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -13,11 +11,15 @@ use tokio::{
     task::JoinSet,
 };
 
+use super::{
+    install::PROGRAM,
+    sandbox::{CHROMIUM, PROFILE},
+};
+use crate::agents::async_agent_process;
+
 pub const INTERNAL_COMMAND: &str = "internal-browser-relay";
 pub(super) const RELAY_PORT: u16 = 1080;
-pub(super) const NO_LEASE_SLOT: u8 = 254;
-pub(super) const PROXY_DIRECTORY: &str = "/proxy";
-pub(super) const RELAY_VARIABLE: &str = "GOBLINS_BROWSER_RELAY";
+pub(super) const PROXY_SOCKET: &str = "/proxy.sock";
 const MAX_CONNECTIONS: usize = 256;
 
 #[derive(Clone, Debug)]
@@ -43,21 +45,48 @@ impl Relay {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub(super) struct Launch {
-    pub(super) program: String,
-    pub(super) arguments: Vec<String>,
+fn inherited_pipe(descriptor: i32, access: i32) -> bool {
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    flags >= 0
+        && flags & libc::O_ACCMODE == access
+        && std::fs::metadata(format!("/proc/self/fd/{descriptor}"))
+            .is_ok_and(|metadata| metadata.file_type().is_fifo())
 }
 
 pub async fn run() -> Result<i32> {
-    let launch: Launch = serde_json::from_str(
-        &std::env::var(RELAY_VARIABLE)
-            .context("the browser relay was started without its launch")?,
-    )?;
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, RELAY_PORT)).await?;
-    let mut browser = async_agent_process(&launch.program);
+    anyhow::ensure!(
+        inherited_pipe(3, libc::O_RDONLY)
+            && inherited_pipe(4, libc::O_WRONLY)
+            && std::fs::symlink_metadata(PROXY_SOCKET)
+                .is_ok_and(|metadata| metadata.file_type().is_socket())
+            && unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) } == 1,
+        "the browser relay requires its sandbox"
+    );
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, RELAY_PORT)).await?;
+    let mut browser = async_agent_process(Path::new(CHROMIUM).join(PROGRAM));
     browser
-        .args(&launch.arguments)
+        .args([
+            "--headless",
+            "--no-sandbox",
+            "--remote-debugging-pipe",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-default-apps",
+            "--disable-extensions",
+            "--disable-sync",
+            "--hide-scrollbars",
+            "--mute-audio",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--proxy-bypass-list=<-loopback>",
+        ])
+        .args([
+            format!("--proxy-server=socks5://127.0.0.254:{RELAY_PORT}"),
+            format!("--user-data-dir={PROFILE}"),
+        ])
+        .env_clear()
+        .env("HOME", PROFILE)
         .stdin(Stdio::null())
         .kill_on_drop(true);
     let mut browser = browser.spawn().context("start the browser")?;
@@ -69,12 +98,8 @@ pub async fn run() -> Result<i32> {
             }
             accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                 let Ok((mut browser_side, _)) = accepted else { continue };
-                let Ok(IpAddr::V4(destination)) = browser_side.local_addr().map(|local| local.ip()) else {
-                    continue;
-                };
-                let socket = Path::new(PROXY_DIRECTORY).join(format!("{}.sock", destination.octets()[3]));
                 connections.spawn(async move {
-                    if let Ok(mut engine_side) = UnixStream::connect(socket).await {
+                    if let Ok(mut engine_side) = UnixStream::connect(PROXY_SOCKET).await {
                         let _ = copy_bidirectional(&mut browser_side, &mut engine_side).await;
                     }
                 });

@@ -2,6 +2,21 @@ const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
 const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 const OFFSET_ARCHITECTURE: u32 = 4;
 const OFFSET_SYSCALL: u32 = 0;
+const OFFSET_FIRST_ARGUMENT: u32 = 16;
+const CLONE_NEWTIME: i32 = 0x80;
+const NAMESPACE_FLAGS: u32 = (CLONE_NEWTIME
+    | libc::CLONE_NEWNS
+    | libc::CLONE_NEWCGROUP
+    | libc::CLONE_NEWUTS
+    | libc::CLONE_NEWIPC
+    | libc::CLONE_NEWUSER
+    | libc::CLONE_NEWPID
+    | libc::CLONE_NEWNET) as u32;
+const SOCKET: u32 = 41;
+const SOCKETPAIR: u32 = 53;
+const CLONE: u32 = 56;
+const CLONE3: u32 = 435;
+const JUMP_IF_BITS_SET: u16 = 0x45;
 const LOAD_WORD: u16 = 0x20;
 const JUMP_IF_EQUAL: u16 = 0x15;
 const JUMP_IF_AT_LEAST: u16 = 0x35;
@@ -10,6 +25,10 @@ const ALLOW: u32 = 0x7fff_0000;
 const DENY_WITH_PERMISSION_ERROR: u32 = 0x0005_0000 | 1;
 
 const DENIED: &[(&str, u32)] = &[
+    ("io_uring_setup", 425),
+    ("io_uring_enter", 426),
+    ("io_uring_register", 427),
+    ("userfaultfd", 323),
     ("ptrace", 101),
     ("process_vm_readv", 310),
     ("process_vm_writev", 311),
@@ -58,7 +77,23 @@ pub(super) fn program() -> Vec<u8> {
         instruction(JUMP_IF_EQUAL, 1, 0, AUDIT_ARCH_X86_64),
         instruction(RETURN, 0, 0, DENY_WITH_PERMISSION_ERROR),
         instruction(LOAD_WORD, 0, 0, OFFSET_SYSCALL),
-        instruction(JUMP_IF_AT_LEAST, count + 1, 0, X32_SYSCALL_BIT),
+        instruction(JUMP_IF_AT_LEAST, 0, 1, X32_SYSCALL_BIT),
+        instruction(RETURN, 0, 0, DENY_WITH_PERMISSION_ERROR),
+        instruction(JUMP_IF_EQUAL, 0, 1, CLONE3),
+        instruction(RETURN, 0, 0, 0x0005_0000 | libc::ENOSYS as u32),
+        instruction(JUMP_IF_EQUAL, 0, 4, CLONE),
+        instruction(LOAD_WORD, 0, 0, OFFSET_FIRST_ARGUMENT),
+        instruction(JUMP_IF_BITS_SET, 0, 1, NAMESPACE_FLAGS),
+        instruction(RETURN, 0, 0, DENY_WITH_PERMISSION_ERROR),
+        instruction(RETURN, 0, 0, ALLOW),
+        instruction(JUMP_IF_EQUAL, 1, 0, SOCKET),
+        instruction(JUMP_IF_EQUAL, 0, 6, SOCKETPAIR),
+        instruction(LOAD_WORD, 0, 0, OFFSET_FIRST_ARGUMENT),
+        instruction(JUMP_IF_EQUAL, 3, 0, libc::AF_UNIX as u32),
+        instruction(JUMP_IF_EQUAL, 2, 0, libc::AF_INET as u32),
+        instruction(JUMP_IF_EQUAL, 1, 0, libc::AF_INET6 as u32),
+        instruction(RETURN, 0, 0, 0x0005_0000 | libc::EAFNOSUPPORT as u32),
+        instruction(RETURN, 0, 0, ALLOW),
     ];
     for (index, (_, number)) in DENIED.iter().enumerate() {
         let remaining = count - u8::try_from(index).expect("a short deny list");
@@ -89,12 +124,21 @@ mod tests {
                 LOAD_WORD => {
                     accumulator = if argument == OFFSET_ARCHITECTURE {
                         architecture
+                    } else if argument == OFFSET_FIRST_ARGUMENT {
+                        0
                     } else {
                         syscall
                     };
                 }
                 JUMP_IF_EQUAL => {
                     counter += usize::from(if accumulator == argument {
+                        true_jump
+                    } else {
+                        false_jump
+                    });
+                }
+                JUMP_IF_BITS_SET => {
+                    counter += usize::from(if accumulator & argument != 0 {
                         true_jump
                     } else {
                         false_jump
@@ -129,7 +173,7 @@ mod tests {
             DENY_WITH_PERMISSION_ERROR
         );
         assert_eq!(run(&program, 0xc000_00b7, 1), DENY_WITH_PERMISSION_ERROR);
-        for allowed in [0, 1, 2, 9, 56, 57, 59, 202, 228, 257, 435] {
+        for allowed in [0, 1, 2, 9, 56, 57, 59, 202, 228, 257] {
             assert_eq!(
                 run(&program, AUDIT_ARCH_X86_64, allowed),
                 ALLOW,

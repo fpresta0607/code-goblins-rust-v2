@@ -1,8 +1,9 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    io,
+    collections::BTreeMap,
+    fs, io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    path::{Path, PathBuf},
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -12,146 +13,118 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split},
     net::{TcpStream, UnixListener},
+    sync::watch,
     task::{JoinHandle, JoinSet},
     time::Instant,
 };
 
-use super::relay::{NO_LEASE_SLOT, RELAY_PORT};
+use crate::{controller::ensure_private_dir, sites::kernel};
 
 const MAX_CONNECTIONS: usize = 128;
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(5);
 pub(super) const IDLE_LIMIT: Duration = Duration::from_secs(300);
 
-type Grants = Arc<Mutex<BTreeMap<SocketAddr, usize>>>;
+struct Grant {
+    listeners: Vec<u64>,
+    permits: usize,
+    revoked: watch::Sender<()>,
+}
+
+struct Grants {
+    sites: Mutex<BTreeMap<SocketAddr, Grant>>,
+    changed: watch::Sender<()>,
+}
 
 pub(super) struct Proxy {
-    directory: tempfile::TempDir,
-    taken: Mutex<BTreeSet<u8>>,
-    idle: Duration,
-}
-
-impl Proxy {
-    pub(super) fn new(idle: Duration) -> io::Result<Arc<Self>> {
-        Ok(Arc::new(Self {
-            directory: tempfile::Builder::new()
-                .prefix("goblins-proxy-")
-                .tempdir()?,
-            taken: Mutex::default(),
-            idle,
-        }))
-    }
-
-    pub(super) fn directory(&self) -> &Path {
-        self.directory.path()
-    }
-
-    pub(super) fn open(self: &Arc<Self>) -> io::Result<Slot> {
-        let index = {
-            let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
-            let index = (1..NO_LEASE_SLOT)
-                .find(|index| !taken.contains(index))
-                .ok_or_else(|| io::Error::other("too many browser views are open"))?;
-            taken.insert(index);
-            index
-        };
-        let slot = Slot::listen(self, index);
-        if slot.is_err() {
-            self.taken
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&index);
-        }
-        slot
-    }
-}
-
-pub(super) struct Slot {
-    proxy: Arc<Proxy>,
-    index: u8,
-    path: PathBuf,
-    grants: Grants,
+    _directory: tempfile::TempDir,
+    pub(super) path: PathBuf,
+    grants: Arc<Grants>,
     task: JoinHandle<()>,
 }
 
-impl Slot {
-    fn listen(proxy: &Arc<Proxy>, index: u8) -> io::Result<Self> {
-        let path = proxy.directory().join(format!("{index}.sock"));
+impl Proxy {
+    pub(super) fn new(idle: Duration) -> anyhow::Result<Self> {
+        let directory = tempfile::Builder::new()
+            .prefix("goblins-proxy-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        ensure_private_dir(directory.path())?;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+        let path = directory.path().join("proxy.sock");
         let listener = UnixListener::bind(&path)?;
-        let grants = Grants::default();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        let grants = Arc::new(Grants {
+            sites: Mutex::default(),
+            changed: watch::channel(()).0,
+        });
         let served = grants.clone();
-        let idle = proxy.idle;
         let task = tokio::spawn(async move {
             let mut connections = JoinSet::new();
             loop {
                 tokio::select! {
                     accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
-                        let Ok((mut client, _)) = accepted else { break };
+                        let Ok((client, _)) = accepted else { break };
                         let grants = served.clone();
-                        connections.spawn(async move {
-                            if let Ok(Ok(Some(site))) =
-                                tokio::time::timeout(HANDSHAKE_LIMIT, connect(&mut client, &grants)).await
-                            {
-                                relay(client, site, idle).await;
-                            }
-                        });
+                        let pending = grants.changed.subscribe();
+                        connections.spawn(serve(client, grants, pending, idle));
                     }
                     _ = connections.join_next(), if !connections.is_empty() => {}
                 }
             }
         });
         Ok(Self {
-            proxy: proxy.clone(),
-            index,
+            _directory: directory,
             path,
             grants,
             task,
         })
     }
 
-    pub(super) fn server(&self) -> String {
-        format!("socks5://127.0.0.{}:{RELAY_PORT}", self.index)
-    }
-
-    pub(super) fn allow(&self, address: SocketAddr) -> Permit {
-        *self
+    pub(super) fn allow(&self, address: SocketAddr, listeners: &[u64]) -> anyhow::Result<Permit> {
+        let mut sites = self
             .grants
+            .sites
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(address)
-            .or_default() += 1;
-        Permit {
+            .unwrap_or_else(PoisonError::into_inner);
+        let grant = sites.entry(address).or_insert_with(|| Grant {
+            listeners: listeners.to_vec(),
+            permits: 0,
+            revoked: watch::channel(()).0,
+        });
+        anyhow::ensure!(grant.listeners == listeners, "the local site changed");
+        grant.permits += 1;
+        Ok(Permit {
             grants: self.grants.clone(),
             address,
-        }
+        })
     }
 }
 
-impl Drop for Slot {
+impl Drop for Proxy {
     fn drop(&mut self) {
         self.task.abort();
-        let _ = std::fs::remove_file(&self.path);
-        self.proxy
-            .taken
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.index);
     }
 }
 
 pub struct Permit {
-    grants: Grants,
+    grants: Arc<Grants>,
     address: SocketAddr,
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        let mut grants = self.grants.lock().unwrap_or_else(PoisonError::into_inner);
-        if let std::collections::btree_map::Entry::Occupied(mut entry) = grants.entry(self.address)
-        {
-            *entry.get_mut() -= 1;
-            if *entry.get() == 0 {
-                entry.remove();
-            }
+        let mut sites = self
+            .grants
+            .sites
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let grant = sites
+            .get_mut(&self.address)
+            .expect("a live permit has a grant");
+        grant.permits -= 1;
+        if grant.permits == 0 {
+            sites.remove(&self.address);
+            self.grants.changed.send_replace(());
         }
     }
 }
@@ -267,35 +240,83 @@ async fn reply(client: &mut (impl AsyncWrite + Unpin), code: u8) -> io::Result<(
     client.write_all(&[5, code, 0, 1, 0, 0, 0, 0, 0, 0]).await
 }
 
-async fn connect(
-    client: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    grants: &Mutex<BTreeMap<SocketAddr, usize>>,
-) -> io::Result<Option<TcpStream>> {
-    let Some((ip, port)) = target(client).await? else {
-        return Ok(None);
+async fn listeners(address: SocketAddr) -> io::Result<Vec<u64>> {
+    let path = if address.is_ipv6() {
+        "/proc/net/tcp6"
+    } else {
+        "/proc/net/tcp"
     };
-    let address = {
-        let grants = grants.lock().unwrap_or_else(PoisonError::into_inner);
-        grants.keys().copied().find(|address| {
-            address.port() == port
-                && address.ip().is_loopback()
-                && ip.is_none_or(|ip| ip == address.ip())
+    let table = tokio::fs::read_to_string(path).await?;
+    Ok(kernel::listeners(&table, address.is_ipv6())
+        .into_iter()
+        .filter(|(_, listener)| {
+            listener.port == address.port() && kernel::dialed(listener.ip) == Some(address.ip())
         })
+        .map(|(inode, _)| inode)
+        .collect())
+}
+
+async fn serve(
+    mut client: tokio::net::UnixStream,
+    grants: Arc<Grants>,
+    mut pending: watch::Receiver<()>,
+    idle: Duration,
+) -> io::Result<()> {
+    let deadline = Instant::now() + HANDSHAKE_LIMIT;
+    let requested = tokio::select! {
+        biased;
+        _ = pending.changed() => return Ok(()),
+        result = tokio::time::timeout_at(deadline, target(&mut client)) => result??,
     };
-    let Some(address) = address else {
+    let Some((ip, port)) = requested else {
+        return Ok(());
+    };
+    let granted = {
+        let sites = grants.sites.lock().unwrap_or_else(PoisonError::into_inner);
+        sites
+            .iter()
+            .find(|(address, _)| {
+                address.port() == port
+                    && address.ip().is_loopback()
+                    && ip.is_none_or(|ip| ip == address.ip())
+            })
+            .map(|(&address, grant)| (address, grant.listeners.clone(), grant.revoked.subscribe()))
+    };
+    let Some((address, expected, mut revoked)) = granted else {
+        return reply(&mut client, 2).await;
+    };
+    tokio::select! {
+        biased;
+        _ = revoked.changed() => Ok(()),
+        result = async {
+            let connected = tokio::time::timeout_at(deadline, connect(&mut client, address, &expected)).await??;
+            if let Some(site) = connected {
+                relay(client, site, idle).await;
+            }
+            Ok(())
+        } => result,
+    }
+}
+
+async fn connect(
+    client: &mut tokio::net::UnixStream,
+    address: SocketAddr,
+    expected: &[u64],
+) -> io::Result<Option<TcpStream>> {
+    if listeners(address).await? != expected {
         reply(client, 2).await?;
         return Ok(None);
-    };
-    match TcpStream::connect(address).await {
-        Ok(site) => {
-            reply(client, 0).await?;
-            Ok(Some(site))
-        }
-        Err(_) => {
-            reply(client, 5).await?;
-            Ok(None)
-        }
     }
+    let Ok(site) = TcpStream::connect(address).await else {
+        reply(client, 5).await?;
+        return Ok(None);
+    };
+    if listeners(address).await? != expected {
+        reply(client, 2).await?;
+        return Ok(None);
+    }
+    reply(client, 0).await?;
+    Ok(Some(site))
 }
 
 #[cfg(test)]
@@ -305,8 +326,8 @@ mod tests {
 
     const DEADLINE: Duration = Duration::from_secs(10);
 
-    async fn request(slot: &Slot, address: [u8; 4], port: u16) -> (u8, UnixStream) {
-        let mut connection = UnixStream::connect(&slot.path).await.unwrap();
+    async fn request(proxy: &Proxy, address: [u8; 4], port: u16) -> (u8, UnixStream) {
+        let mut connection = UnixStream::connect(&proxy.path).await.unwrap();
         connection.write_all(&[5, 1, 0]).await.unwrap();
         let mut choice = [0; 2];
         connection.read_exact(&mut choice).await.unwrap();
@@ -321,19 +342,125 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_proxy_files_ignore_a_permissive_umask() {
+        use std::os::unix::fs::MetadataExt;
+        const CHILD: &str = "TEST_PROXY_UMASK";
+        if std::env::var_os(CHILD).is_none() {
+            let mut child = crate::agents::async_agent_process(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "browser::proxy::tests::private_proxy_files_ignore_a_permissive_umask",
+                ])
+                .env(CHILD, "1")
+                .kill_on_drop(true);
+            let result = tokio::time::timeout(DEADLINE, child.output())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            return;
+        }
+        unsafe { libc::umask(0) };
+        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+
+        for (path, mode) in [
+            (proxy._directory.path(), 0o700),
+            (proxy.path.as_path(), 0o600),
+        ] {
+            let metadata = path.symlink_metadata().unwrap();
+            assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
+            assert_eq!(metadata.mode() & 0o777, mode);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_last_permit_closes_open_and_pending_connections() {
+        let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = site.local_addr().unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let permit = proxy
+            .allow(address, &listeners(address).await.unwrap())
+            .unwrap();
+        let (status, mut browser) = request(&proxy, [127, 0, 0, 1], address.port()).await;
+        assert_eq!(status, 0);
+        let (mut server, _) = tokio::time::timeout(DEADLINE, site.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut pending = UnixStream::connect(&proxy.path).await.unwrap();
+        pending.write_all(&[5, 1, 0]).await.unwrap();
+        let mut choice = [0; 2];
+        tokio::time::timeout(DEADLINE, pending.read_exact(&mut choice))
+            .await
+            .unwrap()
+            .unwrap();
+
+        drop(permit);
+
+        tokio::time::timeout(DEADLINE, async {
+            assert_eq!(server.read(&mut choice).await.unwrap(), 0);
+            assert_eq!(browser.read(&mut choice).await.unwrap(), 0);
+            assert_eq!(pending.read(&mut choice).await.unwrap(), 0);
+        })
+        .await
+        .expect("connections survived revocation");
+    }
+
+    #[tokio::test]
+    async fn a_new_listener_cannot_inherit_a_live_grant() {
+        let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = site.local_addr().unwrap();
+        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
+        let _permit = proxy
+            .allow(address, &listeners(address).await.unwrap())
+            .unwrap();
+
+        drop(site);
+        let mut replacement = crate::agents::async_agent_process("/usr/bin/python3")
+            .args([
+                "-u",
+                "-m",
+                "http.server",
+                &address.port().to_string(),
+                "--bind",
+                "127.0.0.1",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut ready = [0; 7];
+        tokio::time::timeout(
+            DEADLINE,
+            replacement.stdout.take().unwrap().read_exact(&mut ready),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(&ready, b"Serving");
+        let (status, _) = request(&proxy, [127, 0, 0, 1], address.port()).await;
+
+        assert_eq!(status, 2);
+    }
+
+    #[tokio::test]
     async fn the_proxy_forwards_only_a_granted_loopback_address() {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
         let proxy = Proxy::new(IDLE_LIMIT).unwrap();
-        let slot = proxy.open().unwrap();
 
-        assert_eq!(request(&slot, [127, 0, 0, 1], address.port()).await.0, 2);
-        let permit = slot.allow(address);
+        assert_eq!(request(&proxy, [127, 0, 0, 1], address.port()).await.0, 2);
+        let permit = proxy
+            .allow(address, &listeners(address).await.unwrap())
+            .unwrap();
         assert_eq!(
-            request(&slot, [169, 254, 169, 254], address.port()).await.0,
+            request(&proxy, [169, 254, 169, 254], address.port())
+                .await
+                .0,
             2
         );
-        let (status, mut browser) = request(&slot, [127, 0, 0, 1], address.port()).await;
+        let (status, mut browser) = request(&proxy, [127, 0, 0, 1], address.port()).await;
         assert_eq!(status, 0);
 
         let (mut server, _) = site.accept().await.unwrap();
@@ -342,17 +469,18 @@ mod tests {
         browser.read_exact(&mut payload).await.unwrap();
         assert_eq!(&payload, b"site");
         drop(permit);
-        assert_eq!(request(&slot, [127, 0, 0, 1], address.port()).await.0, 2);
+        assert_eq!(request(&proxy, [127, 0, 0, 1], address.port()).await.0, 2);
     }
 
     #[tokio::test]
-    async fn a_grant_to_one_view_never_opens_another_views_proxy() {
+    async fn a_grant_to_one_project_never_opens_another_projects_proxy() {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
-        let proxy = Proxy::new(IDLE_LIMIT).unwrap();
-        let owner = proxy.open().unwrap();
-        let other = proxy.open().unwrap();
-        let _permit = owner.allow(address);
+        let owner = Proxy::new(IDLE_LIMIT).unwrap();
+        let other = Proxy::new(IDLE_LIMIT).unwrap();
+        let _permit = owner
+            .allow(address, &listeners(address).await.unwrap())
+            .unwrap();
 
         let (owner_status, _owner_connection) =
             request(&owner, [127, 0, 0, 1], address.port()).await;
@@ -361,7 +489,7 @@ mod tests {
 
         assert_eq!(owner_status, 0);
         assert_eq!(other_status, 2);
-        assert_ne!(owner.server(), other.server());
+        assert_ne!(owner.path, other.path);
     }
 
     #[tokio::test]
@@ -369,30 +497,29 @@ mod tests {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
         let proxy = Proxy::new(IDLE_LIMIT).unwrap();
-        let slot = proxy.open().unwrap();
-        let first = slot.allow(address);
-        let second = slot.allow(address);
+        let first = proxy
+            .allow(address, &listeners(address).await.unwrap())
+            .unwrap();
+        let second = proxy
+            .allow(address, &listeners(address).await.unwrap())
+            .unwrap();
 
         drop(first);
-        let (while_held, _connection) = request(&slot, [127, 0, 0, 1], address.port()).await;
+        let (while_held, _connection) = request(&proxy, [127, 0, 0, 1], address.port()).await;
         drop(second);
-        let (after_both, _closed) = request(&slot, [127, 0, 0, 1], address.port()).await;
+        let (after_both, _closed) = request(&proxy, [127, 0, 0, 1], address.port()).await;
 
         assert_eq!((while_held, after_both), (0, 2));
     }
 
     #[tokio::test]
-    async fn a_closed_slot_frees_its_number_and_its_socket() {
+    async fn a_closed_project_removes_its_socket() {
         let proxy = Proxy::new(IDLE_LIMIT).unwrap();
-        let first = proxy.open().unwrap();
-        let path = first.path.clone();
-        let server = first.server();
+        let path = proxy.path.clone();
 
-        drop(first);
-        let second = proxy.open().unwrap();
+        drop(proxy);
 
-        assert!(!path.exists() || second.path == path);
-        assert_eq!(second.server(), server);
+        assert!(!path.exists());
     }
 
     #[tokio::test]
@@ -400,9 +527,10 @@ mod tests {
         let site = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = site.local_addr().unwrap();
         let proxy = Proxy::new(Duration::from_millis(100)).unwrap();
-        let slot = proxy.open().unwrap();
-        let _permit = slot.allow(address);
-        let (status, mut browser) = request(&slot, [127, 0, 0, 1], address.port()).await;
+        let _permit = proxy
+            .allow(address, &listeners(address).await.unwrap())
+            .unwrap();
+        let (status, mut browser) = request(&proxy, [127, 0, 0, 1], address.port()).await;
         let (_server, _) = site.accept().await.unwrap();
         assert_eq!(status, 0);
 

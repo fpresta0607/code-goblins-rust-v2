@@ -139,7 +139,66 @@ async fn a_denied_syscall_fails_with_a_permission_error_while_ordinary_ones_run(
 }
 
 #[tokio::test]
-async fn the_sandbox_shows_only_the_install_the_proxy_folder_and_a_scratch_profile() {
+async fn only_local_and_ip_socket_families_are_available() {
+    let sandboxed = Sandboxed::new().await;
+    let report = sandboxed.probe("Probe.sandbox", json!({})).await;
+    let calls = &report["syscalls"];
+
+    for family in [
+        libc::AF_VSOCK,
+        libc::AF_PACKET,
+        libc::AF_BLUETOOTH,
+        libc::AF_NETLINK,
+    ] {
+        for syscall in [libc::SYS_socket, libc::SYS_socketpair] {
+            assert_eq!(
+                calls[format!("{syscall}/{family}")],
+                libc::EAFNOSUPPORT,
+                "{calls}"
+            );
+        }
+    }
+    for family in [libc::AF_UNIX, libc::AF_INET, libc::AF_INET6] {
+        assert_eq!(calls[format!("41/{family}")], 0);
+    }
+    assert_eq!(calls["53/1"], 0);
+}
+
+#[tokio::test]
+async fn async_io_userfaultfd_and_new_namespaces_are_denied() {
+    let sandboxed = Sandboxed::new().await;
+    let report = sandboxed.probe("Probe.sandbox", json!({})).await;
+    let calls = &report["syscalls"];
+
+    for name in [
+        "io_uring_setup",
+        "io_uring_enter",
+        "io_uring_register",
+        "userfaultfd",
+    ] {
+        assert_eq!(calls[name], json!([-1, libc::EPERM]), "{name}: {calls}");
+    }
+    assert_eq!(calls["clone3"], json!([-1, libc::ENOSYS]));
+    for flag in [
+        0x80,
+        libc::CLONE_NEWNS,
+        libc::CLONE_NEWCGROUP,
+        libc::CLONE_NEWUTS,
+        libc::CLONE_NEWIPC,
+        libc::CLONE_NEWUSER,
+        libc::CLONE_NEWPID,
+        libc::CLONE_NEWNET,
+    ] {
+        assert_eq!(
+            calls[format!("clone/{flag}")],
+            json!([-1, libc::EPERM]),
+            "{flag}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_sandbox_shows_only_the_install_one_proxy_socket_and_a_scratch_profile() {
     let sandboxed = Sandboxed::new().await;
     let owner = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
     let sentinels = [
@@ -162,7 +221,7 @@ async fn the_sandbox_shows_only_the_install_the_proxy_folder_and_a_scratch_profi
     assert_eq!(report["environment"], json!(["HOME"]));
     assert_eq!(report["home"], "/profile");
     assert_eq!(writes["/chromium/new-file"], "Read-only file system");
-    assert_eq!(writes["/proxy/new-file"], "Read-only file system");
+    assert_ne!(writes["/proxy.sock"], "written");
     assert_eq!(writes["/profile/new-file"], "written");
     assert_eq!(writes["/tmp/new-file"], "written");
 }

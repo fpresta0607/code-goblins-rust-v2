@@ -360,3 +360,29 @@ async fn the_owner_socket_reaches_the_digest_checked_sandboxed_browser() {
     let first: Value = serde_json::from_str(&first).unwrap();
     assert_eq!(first["type"], "ready", "{first}");
 }
+
+#[tokio::test]
+async fn the_internal_relay_rejects_a_standalone_launch_even_with_an_environment_program() {
+    for launch in ["", r#"{"program":"/usr/bin/true","arguments":[]}"#] {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_goblinsd"));
+        command
+            .arg("internal-browser-relay")
+            .env_clear()
+            .kill_on_drop(true);
+        if !launch.is_empty() {
+            command.env("GOBLINS_BROWSER_RELAY", launch);
+        }
+
+        let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap().trim(),
+            "Error: the browser relay requires its sandbox"
+        );
+    }
+}

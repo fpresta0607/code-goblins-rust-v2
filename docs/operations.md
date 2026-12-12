@@ -157,12 +157,19 @@ Chromium also needs its distribution's shared libraries and fonts.
 A download or integrity failure leaves the Browser off and Setup offers another install.
 The engine also refuses to start the browser while its `browser` folder is readable or writable by anyone but your account, and Setup says so in one line.
 Bubblewrap grants read-only access to the verified install, system libraries and fonts, and writable access only to a size-capped in-memory profile and scratch folder.
-The browser's network namespace holds only its own loopback.
-It has no route to this computer, the local network, Tailscale, link-local addresses or the internet, so a compromised page cannot open any connection of its own.
+The engine runs at most four project browsers at once, including browsers taking site pictures.
+Each project gets its own Chromium process, scratch profile and network namespace with only its own loopback.
+Closing the last tab or losing the last viewed site releases that browser once any picture in progress finishes.
+It has no route to this computer, the local network, Tailscale, link-local addresses or the internet, so a page cannot connect directly to a host service.
 A relay inside the sandbox, started from the engine program itself, listens on that loopback and passes each connection over a private unix socket to the engine's proxy.
+Only that project's socket is mounted in the sandbox.
+The engine creates the socket with mode 0600 in an owner-only directory with mode 0700.
 The proxy resolves no host names and forwards only to the loopback addresses of the running local sites of the project whose view made the request.
-A tab's grants end when the tab closes or the site stops, and an idle connection is closed after five minutes.
-A system-call filter denies debugging, key, kernel-module, mount, namespace and similar calls.
+The proxy checks the discovered listener socket identities before connecting and again before forwarding data.
+Closing a tab or detecting a stopped site releases its grants.
+The last grant closes open and pending connections, and an idle connection closes after five minutes.
+The browser can create only Unix, IPv4 and IPv6 sockets.
+A system-call filter blocks debugging, key, kernel-module, mount, namespace creation, io_uring and userfaultfd calls.
 The browser cannot gain privileges, and its open files, processes, memory and core dumps are capped.
 
 ## Start a structured conversation
