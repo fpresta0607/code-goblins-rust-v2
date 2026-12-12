@@ -170,7 +170,9 @@ impl Quiet {
             Self::Busy(work) => {
                 format!("{action}: the engine keeps running for {}", work.summary())
             }
-            Self::Unconfirmed => format!("{action}: the engine did not confirm it stopped"),
+            Self::Unconfirmed => format!(
+                "{action}: the engine did not confirm it stopped. Wait for work to finish, stop the previous engine and try again."
+            ),
             Self::Stopped | Self::NotRunning => action.to_string(),
         }
     }
@@ -337,7 +339,7 @@ mod tests {
         );
         assert_eq!(
             Quiet::Unconfirmed.refusal("Not restarted"),
-            "Not restarted: the engine did not confirm it stopped"
+            "Not restarted: the engine did not confirm it stopped. Wait for work to finish, stop the previous engine and try again."
         );
     }
 }

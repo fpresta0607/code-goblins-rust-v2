@@ -329,9 +329,9 @@ fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected
         let again = app.clone();
         engine.when_previous_stops(move || refresh(&again, false));
     }
-    let returned = app
+    let update_status = app
         .try_state::<app_update::AppUpdate>()
-        .and_then(|update| update.recorded.returned());
+        .and_then(|update| update.recorded.status_line());
     let main = app.clone();
     let completed = busy.clone();
     if app
@@ -340,7 +340,7 @@ fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected
                 Ok(url) => (
                     Some(url.clone()),
                     url,
-                    returned.map_or_else(
+                    update_status.map_or_else(
                         || connected.to_string(),
                         |line| format!("Code Goblins | {line}"),
                     ),

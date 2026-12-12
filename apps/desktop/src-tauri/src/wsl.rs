@@ -1863,6 +1863,29 @@ mod tests {
         assert!(launched(home, &told(&format!("code={code}\n"))).is_some());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_older_engine_without_a_record_still_holds_the_state_until_it_stops() {
+        let state = tempfile::tempdir().unwrap();
+        let lock = std::fs::File::create(state.path().join("controller.lock")).unwrap();
+        let script = format!(
+            "{}\nstate=$1\nquiet_stop",
+            HOST_SCRIPT.trim_end().strip_suffix("main").unwrap()
+        );
+        let ask = || {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script, "sh"])
+                .arg(state.path())
+                .output()
+                .unwrap()
+                .stdout
+        };
+        lock.try_lock().unwrap();
+        assert_eq!(ask(), b"quiet=unconfirmed\n");
+        drop(lock);
+        assert_eq!(ask(), b"quiet=not-running\n");
+    }
+
     #[cfg(unix)]
     #[test]
     fn quit_checks_ownership_and_asks_the_engine_about_waiting_messages() {

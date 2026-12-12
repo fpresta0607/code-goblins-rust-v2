@@ -83,6 +83,23 @@ fn herdr(resources: &Path) -> connection::Result<PathBuf> {
         .ok_or_else(|| "install pinned Herdr Core 0.1.23 or set GOBLINS_HC".into())
 }
 
+fn is_stopped(state: &Path) -> bool {
+    if !matches!(fs::symlink_metadata(state.join("connection.json")), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+    match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(state.join("controller.lock"))
+    {
+        Ok(lock) => {
+            lock.metadata().is_ok_and(|metadata| metadata.is_file()) && lock.try_lock().is_ok()
+        }
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
 impl Engine {
     pub fn locate(
         resources: PathBuf,
@@ -112,9 +129,8 @@ impl Engine {
         progress(Step::FINDING);
         let bundled = resources.join("runtime");
         let connected = record::connect(state);
-        let prepared = self.prepare(&bundled, connected.is_ok());
         if let Ok(engine) = connected {
-            match &prepared {
+            match &self.prepare(&bundled, true) {
                 Some(Update::Switching { .. }) => self.answered(),
                 Some(update) => self.stop_previous_when_quiet(update, &bundled),
                 None => {}
@@ -124,9 +140,10 @@ impl Engine {
         }
         record::private_state(state, true).map_err(|_| Problem::start_failed())?;
         // A stale or ambiguous instance is not authority to launch another one.
-        if fs::symlink_metadata(state.join("connection.json")).is_ok() {
+        if !is_stopped(state) {
             return Err(Problem::engine_unverified());
         }
+        let prepared = self.prepare(&bundled, false);
         let mut machine = Machine {
             state,
             resources,
@@ -216,10 +233,10 @@ impl Engine {
         if !is_waiting || self.watching.swap(true, Ordering::AcqRel) {
             return;
         }
-        let record = self.state.join("connection.json");
+        let state = self.state.clone();
         let watching = self.watching.clone();
         thread::spawn(move || {
-            while fs::symlink_metadata(&record).is_ok() {
+            while !is_stopped(&state) {
                 thread::sleep(Duration::from_secs(2));
             }
             watching.store(false, Ordering::Release);
@@ -279,7 +296,11 @@ impl Engine {
 
     fn stop_within(&self, limit: Duration) -> Quiet {
         if !self.is_recorded() {
-            return Quiet::NotRunning;
+            return if is_stopped(&self.state) {
+                Quiet::NotRunning
+            } else {
+                Quiet::Unconfirmed
+            };
         }
         self.ask_client("stop", limit)
             .map_or(Quiet::Unconfirmed, |(code, answer)| {
@@ -512,6 +533,20 @@ mod tests {
             ),
             "the Herdr Core the setup press installed comes next"
         );
+    }
+
+    #[test]
+    fn the_previous_engine_must_release_both_its_record_and_its_lock() {
+        let state = tempfile::tempdir().unwrap();
+        let lock = std::fs::File::create(state.path().join("controller.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(!super::is_stopped(state.path()));
+        drop(lock);
+        let record = state.path().join("connection.json");
+        std::fs::write(&record, "{}").unwrap();
+        assert!(!super::is_stopped(state.path()));
+        std::fs::remove_file(record).unwrap();
+        assert!(super::is_stopped(state.path()));
     }
 
     #[test]

@@ -32,13 +32,20 @@ probe() {
   if [ -x "$herdr" ]; then echo "herdr=present"; else echo "herdr=missing"; fi
 }
 
-# Sets engine to stopped, unverifiable or found, and for found also address,
-# pid, binary and owner. A record whose process is gone is a stopped engine.
+check_stopped() {
+  lock="$state/controller.lock"
+  if [ -L "$lock" ]; then return; fi
+  if [ ! -e "$lock" ] || { [ -f "$lock" ] && [ -O "$lock" ] && flock -n "$lock" true; }; then
+    engine=stopped
+  fi
+}
 locate() {
   record="$state/connection.json"
-  engine=stopped
-  if [ ! -e "$record" ] && [ ! -L "$record" ]; then return; fi
   engine=unverifiable
+  if [ ! -e "$record" ] && [ ! -L "$record" ]; then
+    check_stopped
+    return
+  fi
   if [ -L "$record" ] || [ ! -f "$record" ] || [ ! -O "$record" ]; then return; fi
   case "$(stat -c %a "$record")" in
     ?00) ;;
@@ -53,10 +60,7 @@ print(value["address"], int(value["pid"]))' "$record" 2>/dev/null </dev/null) ||
   case "$binary" in
     "$root"/versions/*/bin/goblinsd) owner=desktop ;;
     */goblinsd) owner=other ;;
-    *)
-      engine=stopped
-      return
-      ;;
+    *) check_stopped; return ;;
   esac
   engine=found
 }

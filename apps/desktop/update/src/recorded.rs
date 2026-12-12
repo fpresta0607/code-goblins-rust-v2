@@ -80,8 +80,12 @@ impl Recorded {
         self.set(transition(&current, event))
     }
 
-    pub fn returned(&self) -> Option<String> {
+    pub fn status_line(&self) -> Option<String> {
         match self.update().ok()? {
+            Update::WaitingForQuiet { upgrade } if *upgrade.to() == self.shell => Some(format!(
+                "Waiting for {} to stop. If it cannot stop automatically, finish your work and stop the previous engine.",
+                upgrade.from()
+            )),
             Update::Returned { upgrade, reason } | Update::RolledBack { upgrade, reason }
                 if *upgrade.to() == self.shell =>
             {
@@ -270,6 +274,28 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_without_quiet_stop_keeps_its_manual_stop_instruction_until_the_switch() {
+        let folder = TempDir::new().unwrap();
+        let (shell, _) = Recorded::open(folder.path().join("updates"), version("2.1.0"));
+        shell
+            .set(Update::WaitingForQuiet { upgrade: upgrade() })
+            .unwrap();
+        assert!(
+            shell
+                .status_line()
+                .unwrap()
+                .contains("stop the previous engine")
+        );
+        shell
+            .apply(Event::Activity {
+                running_turns: 0,
+                queued_turns: 0,
+            })
+            .unwrap();
+        assert_eq!(shell.status_line(), None);
+    }
+
+    #[test]
     fn a_new_shell_that_returned_keeps_running_the_kept_build_on_its_next_launch() {
         let folder = TempDir::new().unwrap();
         let root = folder.path().join("updates");
@@ -288,7 +314,7 @@ mod tests {
         assert_eq!(new_shell.update(), Ok(rolled_back));
         assert!(new_shell.builds().kept(&version("2.0.0")).is_some());
         assert_eq!(
-            new_shell.returned().as_deref(),
+            new_shell.status_line().as_deref(),
             Some("Running the engine of 2.0.0 because 2.1.0: the new engine failed its check")
         );
     }
@@ -298,7 +324,7 @@ mod tests {
         let folder = TempDir::new().unwrap();
         let root = folder.path().join("updates");
         let (idle, _) = Recorded::open(root.clone(), version("2.0.0"));
-        let fresh = idle.returned();
+        let fresh = idle.status_line();
         idle.apply(Event::Asked {
             version: version("2.1.0"),
         })
@@ -312,7 +338,7 @@ mod tests {
 
         assert_eq!(fresh, None);
         assert!(matches!(idle.update(), Ok(Update::RolledBack { .. })));
-        assert_eq!(idle.returned(), None);
+        assert_eq!(idle.status_line(), None);
     }
 
     #[test]
