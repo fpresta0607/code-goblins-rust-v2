@@ -1,6 +1,3 @@
-//! Explicit single-session ACP v1 qualification, not a task driver. It never
-//! exposes file/terminal callbacks or approves permission requests. The local
-//! adapter is executable code and must already be trusted by the operator.
 use agent_client_protocol::{
     AcpAgent, Agent, Client, Error,
     schema::ProtocolVersion,
@@ -19,7 +16,6 @@ use goblins_core::qualification_picture::{PICTURE_DIGITS, PICTURE_SERVER, PICTUR
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    io::Read,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::{
@@ -29,7 +25,6 @@ use std::{
     time::Duration,
 };
 
-const MAX_PROMPT: u64 = 256 * 1024;
 const MAX_TEXT: usize = 256 * 1024;
 const MAX_EVENTS: usize = 4096;
 const PICTURE_PROMPT: &str = "Call the show_picture tool of the goblins-qualification server once. It returns a picture of twelve digits. Reply with only those twelve digits, or with the word unseen if you cannot see the picture.";
@@ -84,50 +79,6 @@ impl Projection {
             _ => {}
         }
     }
-}
-
-fn checked_directory(cwd: &Path, timeout_seconds: u64) -> Result<PathBuf> {
-    ensure!(cwd.is_absolute(), "qualification cwd must be absolute");
-    let cwd: PathBuf = cwd
-        .canonicalize()
-        .context("resolve qualification directory")?;
-    ensure!(cwd.is_dir(), "qualification cwd must be a directory");
-    ensure!(
-        (1..=600).contains(&timeout_seconds),
-        "timeout must be 1-600 seconds"
-    );
-    Ok(cwd)
-}
-
-pub async fn qualify(
-    argv: &[String],
-    cwd: &Path,
-    prompt_file: &Path,
-    timeout_seconds: u64,
-) -> Result<Value> {
-    let cwd = checked_directory(cwd, timeout_seconds)?;
-    let metadata = std::fs::symlink_metadata(prompt_file).context("read prompt metadata")?;
-    ensure!(
-        metadata.is_file() && !metadata.file_type().is_symlink(),
-        "prompt must be a regular file"
-    );
-    let mut prompt = String::new();
-    std::fs::File::open(prompt_file)?
-        .take(MAX_PROMPT + 1)
-        .read_to_string(&mut prompt)?;
-    ensure!(
-        !prompt.trim().is_empty() && prompt.len() as u64 <= MAX_PROMPT && !prompt.contains('\0'),
-        "invalid or oversized prompt"
-    );
-    let (stop_reason, events, _, _) =
-        exchange(argv, cwd, prompt, Vec::new(), None, timeout_seconds).await?;
-    Ok(serde_json::json!({
-        "protocol": "acp-v1",
-        "stop_reason": stop_reason,
-        "events": events,
-        "permission_policy": "cancel_all",
-        "scope": "explicit single-session qualification; not a durable task, sandbox or provider certification"
-    }))
 }
 
 pub async fn qualify_tool_pictures(argv: &[String], timeout_seconds: u64) -> Result<Value> {

@@ -1,56 +1,92 @@
 #![cfg(unix)]
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
 #[test]
-fn qualification_prompts_streams_and_cancels_permission() {
-    let temp = tempfile::tempdir().unwrap();
-    let prompt = temp.path().join("prompt.txt");
-    std::fs::write(&prompt, "qualification fixture").unwrap();
-    let agent = r#"import json,sys
-read=lambda: json.loads(sys.stdin.readline())
-send=lambda obj: print(json.dumps(dict(jsonrpc='2.0',**obj)),flush=True)
-def reply(q,result): send({'id':q['id'],'result':result})
-q=read(); assert q['method']=='initialize'; reply(q,{'protocolVersion':1})
-q=read(); assert q['method']=='session/new'; reply(q,{'sessionId':'fixture'})
-q=read(); assert q['method']=='session/prompt' and q['params']['sessionId']=='fixture'
-assert q['params']['prompt'][0]['text']=='qualification fixture'
-send({'method':'session/update','params':{'sessionId':'fixture','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'hello fixture'}}}})
-send({'id':901,'method':'session/request_permission','params':{'sessionId':'fixture','toolCall':{'toolCallId':'tool','title':'fixture action'},'options':[{'optionId':'yes','name':'Allow','kind':'allow_once'}]}})
-a=read(); assert a['id']==901 and a['result']['outcome']['outcome']=='cancelled',a
-reply(q,{'stopReason':'end_turn'})
-"#;
-    let result = Command::new(env!("CARGO_BIN_EXE_goblinsd"))
-        .args(["acp-qualify", "--cwd"])
-        .arg(temp.path())
-        .arg("--prompt-file")
-        .arg(&prompt)
-        .args([
-            "--allow-provider-call",
-            "--",
-            "/usr/bin/python3",
-            "-c",
-            agent,
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(report["stop_reason"], "end_turn");
-    assert_eq!(report["events"]["assistant_text"], "hello fixture");
-    assert_eq!(report["events"]["denied_permissions"], 1);
+fn qualification_requires_all_six_steps_in_one_contained_run() {
+    for (case, failure) in [
+        ("load", None),
+        ("same", None),
+        ("protocol", Some("negotiate")),
+        ("disconnect", Some("stream")),
+        ("foreign", Some("stream")),
+        ("truncated", Some("stream")),
+        ("duplicate", Some("permission_tool")),
+        ("wrong-tool", Some("permission_tool")),
+        ("wrong-call", Some("permission_tool")),
+        ("false-tool", Some("permission_tool")),
+        ("not-cancelled", Some("cancel")),
+        ("history", Some("continue_session")),
+        ("fake-connector", Some("connector")),
+        ("wrong-nonce", Some("connector")),
+        ("replay", Some("connector")),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_goblinsd"))
+            .args(["acp-qualify", "--output-dir"])
+            .arg(temp.path())
+            .args([
+                "--timeout-seconds",
+                "10",
+                "--allow-provider-call",
+                "--",
+                "/usr/bin/python3",
+                "-c",
+                include_str!("../../goblins-core/tests/fixtures/acp_agent.py"),
+                &format!("qualify-{case}"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let file = temp
+            .path()
+            .join("qualifications")
+            .join(format!("{}.json", report["run_id"].as_str().unwrap()));
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(report, stored);
+        assert_eq!(report["source"], "ad_hoc");
+        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["binding"]["scenario"], "acp-six-step-v1");
+        assert!(!report.to_string().contains("private-fixture-session"));
+        assert!(!report.to_string().contains("nonce"));
+        assert_eq!(report["steps"].as_object().unwrap().len(), 6);
+        if let Some(step) = failure {
+            assert_eq!(report["outcome"], "failed", "{case}: {report}");
+            assert_eq!(report["steps"][step], "failed", "{case}: {report}");
+        } else {
+            assert_eq!(report["outcome"], "passed", "{case}: {report}");
+            assert!(
+                report["steps"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .all(|value| value == "passed")
+            );
+            assert_eq!(
+                report["continuation"],
+                if case == "load" {
+                    "load"
+                } else {
+                    "same_connection"
+                }
+            );
+        }
+    }
 }
 
 #[test]
 fn qualification_requires_explicit_provider_call_authorization() {
     let temp = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_goblinsd"))
-        .args(["acp-qualify", "--cwd"])
+        .args(["acp-qualify", "--output-dir"])
         .arg(temp.path())
-        .args(["--prompt-file", "unused", "--", "/nonexistent"])
+        .args(["--", "/nonexistent"])
         .output()
         .unwrap();
     assert!(!output.status.success());

@@ -111,13 +111,10 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         argv: Vec<String>,
     },
-    /// Explicitly run one ACP v1 prompt with all permission requests cancelled.
-    /// This launches a trusted local adapter and may use its provider allowance.
+    #[command(about = "Exercise the six ACP steps offline in an isolated diagnostic workspace")]
     AcpQualify {
         #[arg(long)]
-        cwd: PathBuf,
-        #[arg(long)]
-        prompt_file: PathBuf,
+        output_dir: PathBuf,
         #[arg(long, default_value_t = 120)]
         timeout_seconds: u64,
         /// Acknowledge possible provider usage and local adapter effects.
@@ -141,6 +138,8 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         argv: Vec<String>,
     },
+    #[command(hide = true)]
+    InternalQualificationBridge,
     #[command(hide = true)]
     InternalPictureTool {
         #[arg(long)]
@@ -449,21 +448,23 @@ async fn run() -> Result<()> {
             );
             return show(serde_json::to_value(reply)?);
         }
+        Command::InternalQualificationBridge => {
+            return goblins_core::harness::qualification::proxy();
+        }
         Command::AcpQualify {
-            cwd,
-            prompt_file,
+            output_dir,
             timeout_seconds,
             allow_provider_call,
             argv,
         } => {
             ensure!(
                 *allow_provider_call,
-                "qualification requires --allow-provider-call; the adapter may use a provider allowance or edit its own files"
+                "qualification requires --allow-provider-call"
             );
-            return show(
-                goblinsd::acp_qualification::qualify(argv, cwd, prompt_file, *timeout_seconds)
-                    .await?,
-            );
+            let receipt =
+                goblins_core::harness::qualification::diagnose(argv, output_dir, *timeout_seconds)
+                    .await?;
+            return show(serde_json::to_value(receipt)?);
         }
         Command::AcpQualifyPictures {
             timeout_seconds,
@@ -564,6 +565,7 @@ async fn run() -> Result<()> {
         | Command::AcpProbe { .. }
         | Command::AcpQualify { .. }
         | Command::AcpQualifyPictures { .. }
+        | Command::InternalQualificationBridge
         | Command::InternalPictureTool { .. }
         | Command::Screen { .. }
         | Command::Mcp { .. } => unreachable!(),

@@ -13,6 +13,7 @@ mod permission;
 pub use permission::{
     PermissionCard, PermissionDecision, PermissionKind, PermissionOption, PermissionRequest,
 };
+pub mod qualification;
 mod sandbox;
 pub(crate) use sandbox::{
     AgentRun, LINK_OUTBOX, MAX_PRODUCT_FOLDERS, SandboxedCommand, agent_home, agent_links, bind,

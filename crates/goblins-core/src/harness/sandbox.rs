@@ -383,7 +383,7 @@ impl SandboxedCommand {
         }
     }
 
-    fn contained(
+    pub(super) fn contained(
         executable: PathBuf,
         mut options: Vec<String>,
         program: Vec<String>,
@@ -738,7 +738,7 @@ impl Sandbox {
     }
 }
 
-fn home_arguments(args: &mut Vec<String>, home: &Path) {
+pub(super) fn home_arguments(args: &mut Vec<String>, home: &Path) {
     args.extend([
         "--setenv".into(),
         "HOME".into(),
@@ -1113,7 +1113,7 @@ pub(crate) async fn run_product_command(
     Ok(ran)
 }
 
-fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> {
+pub(super) fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> {
     sized_arguments(network, is_own_session, None)
 }
 

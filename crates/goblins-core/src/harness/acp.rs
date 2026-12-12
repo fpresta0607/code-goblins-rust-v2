@@ -41,7 +41,7 @@ use tokio::io::AsyncReadExt;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
-const CANCEL_GRACE: Duration = Duration::from_secs(3);
+pub(in crate::harness) const CANCEL_GRACE: Duration = Duration::from_secs(3);
 const NO_PICTURES: &str =
     "it does not take pictures, so nothing was sent; remove the picture and send again";
 const MAX_FINAL_TEXT: usize = MAX_EVENT_LINE / 8;
@@ -332,10 +332,15 @@ fn waited(trouble: &Mutex<Option<Trouble>>) -> Error {
     Error::internal_error()
 }
 
-fn bind_session(output: &Mutex<AcpOutput>, session: &SessionId) -> std::result::Result<(), Error> {
+pub(in crate::harness) fn validate_session(session: &SessionId) -> std::result::Result<(), Error> {
     if session.0.is_empty() || session.0.len() > 256 || session.0.contains('\0') {
         return Err(Error::invalid_params());
     }
+    Ok(())
+}
+
+fn bind_session(output: &Mutex<AcpOutput>, session: &SessionId) -> std::result::Result<(), Error> {
+    validate_session(session)?;
     let mut output = output.lock().map_err(|_| Error::internal_error())?;
     let journal = &mut output.journal;
     let id = session.0.to_string();
@@ -360,6 +365,18 @@ fn connection_ended(error: &Error) -> bool {
                     data.contains("never received")
                         || data.contains("failed to send outgoing request")
                 }))
+}
+
+pub(in crate::harness) fn cancel(
+    connection: &ConnectionTo<Agent>,
+    session: SessionId,
+) -> std::result::Result<(), Error> {
+    connection.send_notification(CancelNotification::new(session))?;
+    Ok(())
+}
+
+pub(in crate::harness) fn bridge_server(command: &Path, args: Vec<String>) -> McpServer {
+    McpServer::Stdio(McpServerStdio::new("goblins", command).args(args))
 }
 
 async fn exchange(
@@ -396,11 +413,7 @@ async fn exchange(
         .options
         .mcp_bridge
         .as_ref()
-        .map(|bridge| {
-            McpServer::Stdio(
-                McpServerStdio::new("goblins", &bridge.command).args(bridge.args.clone()),
-            )
-        })
+        .map(|bridge| bridge_server(&bridge.command, bridge.args.clone()))
         .into_iter()
         .collect::<Vec<_>>();
     Client
@@ -630,7 +643,7 @@ async fn exchange(
                 }
                 None => {
                     prompt_active.store(false, Ordering::Release);
-                    connection.send_notification(CancelNotification::new(session))?;
+                    cancel(&connection, session)?;
                     tokio::time::timeout(CANCEL_GRACE, &mut prompt)
                         .await
                         .map_err(|_| waited(&trouble))?
@@ -644,9 +657,45 @@ async fn exchange(
 
 // The exact offered IDs remain in memory; the durable inbox contains only
 // bounded, redacted display metadata and indices for this one SDK request.
+type PermissionIds = Vec<(usize, String)>;
+
 struct PreparedPermission {
     record: PermissionRequest,
-    ids: Vec<(usize, String)>,
+    ids: PermissionIds,
+}
+
+pub(in crate::harness) fn permission_options(
+    wire: &Value,
+    safe_text: impl Fn(&str) -> String,
+) -> Option<(PermissionIds, Vec<PermissionOption>)> {
+    let options = wire.get("options")?.as_array()?;
+    if options.len() > 16 {
+        return None;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut ids = Vec::new();
+    let mut display = Vec::new();
+    for (index, option) in options.iter().enumerate() {
+        let id = option.get("optionId")?.as_str()?;
+        if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) || !seen.insert(id) {
+            return None;
+        }
+        let kind = match option.get("kind")?.as_str()? {
+            "allow_once" => PermissionKind::AllowOnce,
+            "reject_once" => PermissionKind::RejectOnce,
+            _ => continue,
+        };
+        ids.push((index, id.to_owned()));
+        display.push(PermissionOption {
+            index,
+            kind,
+            label: safe_text(option.get("name")?.as_str()?),
+        });
+    }
+    if display.is_empty() {
+        return None;
+    }
+    Some((ids, display))
 }
 
 fn open_permission(
@@ -688,33 +737,7 @@ fn open_permission(
         .get("kind")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
-    let options = wire.get("options")?.as_array()?;
-    if options.len() > 16 {
-        return None;
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    let mut ids = Vec::new();
-    let mut display = Vec::new();
-    for (index, option) in options.iter().enumerate() {
-        let id = option.get("optionId")?.as_str()?;
-        if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) || !seen.insert(id) {
-            return None;
-        }
-        let kind = match option.get("kind")?.as_str()? {
-            "allow_once" => PermissionKind::AllowOnce,
-            "reject_once" => PermissionKind::RejectOnce,
-            _ => continue,
-        };
-        ids.push((index, id.to_owned()));
-        display.push(PermissionOption {
-            index,
-            kind,
-            label: safe_text(option.get("name")?.as_str()?),
-        });
-    }
-    if display.is_empty() {
-        return None;
-    }
+    let (ids, display) = permission_options(&wire, safe_text)?;
     let now = crate::state::now_ms();
     let record = PermissionRequest {
         id: uuid::Uuid::new_v4().to_string(),

@@ -36,7 +36,92 @@ def show_work(session_id):
     emit('agent_message_chunk', content=image('image/png', b'<svg xmlns="http://www.w3.org/2000/svg"/>'))
     emit('tool_call', toolCallId='check', title='Check the page', kind='read', status='in_progress')
 
+def qualification(case):
+    import subprocess
+    session = "private-fixture-session"
+    init = read("initialize")
+    assert "compaction" in init["params"]["clientCapabilities"]["session"]
+    reply(init, protocolVersion=2 if case == "protocol" else 1, agentCapabilities={"loadSession": case != "same"})
+    request = json.loads(sys.stdin.readline())
+    params = request["params"]
+    directory = Path(params["cwd"])
+    saved = directory / "challenge"
+    server, = params["mcpServers"]
+    bridge = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def call(identifier, method, arguments):
+        message = dict(jsonrpc="2.0", method=method, params=arguments)
+        if identifier:
+            message["id"] = identifier
+        print(json.dumps(message), file=bridge.stdin, flush=True)
+        while identifier:
+            response = json.loads(bridge.stdout.readline())
+            if response.get("id") == identifier:
+                return response["result"]
+
+    call(1, "initialize", {"protocolVersion":"2025-03-26", "capabilities":{}, "clientInfo":{"name":"fixture","version":"1"}})
+    call(None, "notifications/initialized", {})
+    if request["method"] == "session/new":
+        assert not saved.exists()
+        reply(request, sessionId=session)
+        first = read("session/prompt")
+        challenge = first["params"]["prompt"][0]["text"].splitlines()[0].split()[-1]
+        saved.write_text(challenge)
+        if case == "disconnect":
+            return
+        if case == "truncated":
+            update(session, "x" * 17000)
+        update("foreign" if case == "foreign" else session, challenge[:8])
+        update(session, challenge[8:])
+        permission = dict(sessionId=session, toolCall={"toolCallId":"probe", "title":"mcp__goblins__qualification_probe"},
+            options=[{"optionId":"always","name":"Always","kind":"allow_always"},{"optionId":"once","name":"Once","kind":"allow_once"}])
+        if case == "wrong-tool":
+            permission["toolCall"]["title"] = "execute"
+        for identifier in ([20,21] if case=="duplicate" else [20]):
+            send(id=identifier, method="session/request_permission", params=permission)
+            decision=json.loads(sys.stdin.readline())["result"]["outcome"]
+            if decision["outcome"] == "cancelled":
+                return
+            assert decision["optionId"] == "once"
+        if case != "false-tool":
+            call(2, "tools/call", {"name":"qualification_probe","arguments":{}})
+        send(method="session/update",params={"sessionId":session,"update":{"sessionUpdate":"tool_call_update",
+            "toolCallId":"other" if case=="wrong-call" else "probe","status":"completed"}})
+        if case in ("false-tool","wrong-call"):
+            return
+        assert read("session/cancel")["params"]["sessionId"] == session
+        reply(first,stopReason="end_turn" if case=="not-cancelled" else "cancelled")
+        if case != "same":
+            bridge.stdin.close()
+            bridge.wait()
+            return
+    else:
+        assert request["method"] == "session/load" and params["sessionId"] == session
+        challenge=saved.read_text()
+        update(session,challenge)
+        reply(request)
+    second=read("session/prompt")
+    assert second["params"]["sessionId"] == session
+    text=second["params"]["prompt"][0]["text"]
+    assert challenge not in text
+    if case != "history":
+        update(session,challenge)
+    if case in ("fake-connector","history"):
+        update(session,"fake")
+    else:
+        arguments={"nonce":"wrong" if case=="wrong-nonce" else text.splitlines()[0].split()[-1]}
+        receipt=call(3,"tools/call",{"name":"qualification_confirm","arguments":arguments})
+        if case=="replay":
+            call(4,"tools/call",{"name":"qualification_confirm","arguments":arguments})
+        update(session,receipt["content"][0]["text"])
+    reply(second,stopReason="end_turn")
+    bridge.stdin.close()
+    bridge.wait()
+
 mode = sys.argv[1]
+if mode.startswith("qualify-"):
+    qualification(mode.removeprefix("qualify-"))
+    sys.exit(0)
 configured = mode.startswith('config-')
 model = 'preset'
 effort = 'medium'
