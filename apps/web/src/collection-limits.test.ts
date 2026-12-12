@@ -72,11 +72,18 @@ const PROPOSAL = { id: "a", chat_id: "c", created_at_ms: 1, plan_id: "p", title:
 const CALL = { operation_id: "o", project_id: "p", server_id: "s", tool: "read", state: "complete", created_at_ms: 1 };
 const COMMIT = { id: "abcdef0", subject: "Change", author: "owner", committed_at_ms: 1 };
 const SESSION = { id: "s", cwd: "/", address: null, launch_state: "queued", last_error: null, created_at_ms: 1 };
+const QUESTION = { id: "q", project_id: "p", prompt: "Which one?", choices: ["First"], recommended: null, answer: null, created_at_ms: 1 };
 const REQUESTS: readonly [string, number, (count: number) => unknown, () => Promise<unknown>][] = [
   ["connector calls", 200, (count) => ({ operations: Array(count).fill(CALL) }), () => createConnectionsClient(OWNER).calls("p")],
   ["phones", 1024, (count) => ({ listener: { port: 47100, origin: null, running: false }, push: { enabled: false }, devices: Array.from({ length: count }, (_, index) => ({ ...DEVICE, id: String(index) })) }), () => createPhoneClient(OWNER).phone()],
   ["history", 200, (count) => ({ commits: Array(count).fill(COMMIT), truncated: false }), () => createProjectClient(OWNER).history("p")],
   ["queue reasons", 64, (count) => ({ sessions: [{ ...SESSION, queue_reasons: Array(count).fill({ code: "busy", message: "Busy" }) }] }), () => createTerminalClient(OWNER).sessions()],
+  ["owner questions", 10_000, (count) => ({ questions: Array(count).fill(QUESTION) }), () => createWorkspaceClient(OWNER).questions()],
+  ["question choices", 12, (count) => ({ questions: [{ ...QUESTION, choices: Array(count).fill("First") }] }), () => createWorkspaceClient(OWNER).questions()],
+  ["answer corrections", 1024, (count) => ({ questions: [{ ...QUESTION, chat_id: "c", answer: { kind: "skip" },
+    corrections: Array.from({ length: count }, (_, index) => ({ revision: index + 2, text: "Use the first", created_at_ms: 2 })) }] }), () => createWorkspaceClient(OWNER).questions()],
+  ["answer annotations", 16, (count) => ({ questions: [{ ...QUESTION, answer: { kind: "annotated", decision: { kind: "choice", index: 0 },
+    annotations: Array(count).fill({ target: "part:0", label: "First", note: "Use this" }) } }] }), () => createWorkspaceClient(OWNER).questions()],
   ["proposals", 128, (count) => ({ proposals: Array(count).fill(PROPOSAL) }), () => createWorkspaceClient(OWNER).portfolioProposals()],
   ["proposal projects", 32, (count) => ({ proposals: [{ ...PROPOSAL, project_ids: Array(count).fill("p") }] }), () => createWorkspaceClient(OWNER).portfolioProposals()],
 ];
@@ -115,4 +122,33 @@ test("a card with too many fields is refused before strict validation", () => {
   const card = Object.fromEntries(Array.from({ length: 17 }, (_, index) => [String(index), null]));
 
   assert.throws(() => readCards({ cards: [card] }), /does not understand/);
+});
+
+test("an answer sends eight attachments and refuses a ninth before sending", async (context) => {
+  const send = context.mock.method(globalThis, "fetch", async () => Response.json({ recorded: true }));
+  const client = createWorkspaceClient(OWNER);
+  const answer = { kind: "custom", text: "See the files" } as const;
+  const files = Array.from({ length: 8 }, (_, index) => String(index).repeat(64));
+
+  await client.answerQuestion(QUESTION, answer, files);
+  await assert.rejects(client.answerQuestion(QUESTION, answer, [...files, "8".repeat(64)]), /attachments/);
+  assert.equal(send.mock.callCount(), 1);
+});
+
+test("new event cards use the same bounded owner inbox", () => {
+  const cards = Array.from({ length: 64 }, (_, index) => ({ id: String(index), kind: "shipped", title: "Done", task_id: "t", created_at_ms: index }));
+
+  assert.deepEqual(readCards({ cards }), cards);
+  assert.throws(() => readCards({ cards: [...cards, { ...cards[0], id: "extra" }] }), /does not understand/);
+});
+
+test("range notes keep both lines and refuse more than 500 notes at a head", async (context) => {
+  const note = { id: "n", path: "a.ts", line: 1, end_line: 3, text: "Check this", head: null, created_at_ms: 1 };
+  const notes = Array(500).fill(note);
+  context.mock.method(globalThis, "fetch", async () => Response.json({ notes }));
+  const client = createProjectClient(OWNER);
+
+  assert.deepEqual((await client.notes("p"))[0], note);
+  notes.push(note);
+  await assert.rejects(client.notes("p"), /does not understand/);
 });
