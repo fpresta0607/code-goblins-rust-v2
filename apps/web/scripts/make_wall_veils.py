@@ -14,6 +14,7 @@ SCENES = ("workshop-regular", "workshop-working", "workshop-afk")
 CELL_PX = 16
 REACH_CELLS = 2
 TEXT_CONTRAST = 4.6
+WALL_INKS = ("--color-text", "--color-muted", "--color-working", "--color-waiting", "--color-danger", "--color-compacting")
 STRENGTH_STEPS = 101
 
 
@@ -95,7 +96,10 @@ def daylight(source: Path, scene: Path, values: dict[str, str]) -> None:
 def extra_veil(scene: Path, values: dict[str, str]) -> np.ndarray:
     pixels = np.asarray(Image.open(scene).convert("RGB"))
     palette, indices = np.unique(pixels.reshape(-1, 3), axis=0, return_inverse=True)
-    strengths = needed_strength(palette, token_color(values, "--color-canvas"), token_color(values, "--color-muted"))
+    canvas = token_color(values, "--color-canvas")
+    inks = [token_color(values, name) for name in WALL_INKS]
+    weakest = min(inks, key=lambda ink: contrast(np.array(ink), np.array(canvas)))
+    strengths = needed_strength(palette, canvas, weakest)
     needed = cell_maximum(strengths[indices].reshape(pixels.shape[:2]))
     top, foot = token_share(values, "--wall-veil-top"), token_share(values, "--wall-veil-foot")
     base = top + (foot - top) * ((np.arange(needed.shape[0])[:, None] + 0.5) / needed.shape[0])
@@ -125,7 +129,7 @@ def main() -> None:
                 "scene_sha256": digest(scene),
                 "veil": veil.name,
                 "veil_sha256": digest(veil),
-                "tokens": {name: resolved(values, name) for name in ("--color-canvas", "--color-muted", "--wall-veil-top", "--wall-veil-foot")},
+                "tokens": {name: resolved(values, name) for name in ("--color-canvas", *WALL_INKS, "--wall-veil-top", "--wall-veil-foot")},
             }
     RECORD.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 

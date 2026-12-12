@@ -66,7 +66,9 @@ for (const name of new Set(referencedScenes)) {
     const veil = readFileSync(new URL(record.veil, BACKGROUNDS));
     assert.deepEqual([veil.readUInt32BE(16), veil.readUInt32BE(20)], [105, 59], "one mask cell per 16 pixels of the wall");
     const values = tokenValues(record.theme);
-    assert.equal(record.tokens["--color-muted"], resolved(values, "--color-muted"), "the veil protects muted labels too");
+    for (const ink of ["text", "muted", "working", "waiting", "danger", "compacting"]) {
+      assert.ok(record.tokens[`--color-${ink}`], `the veil accounts for ${ink} text`);
+    }
     for (const [token, value] of Object.entries(record.tokens)) assert.equal(resolved(values, token), value, `${token} changed after the veil map was made`);
   });
 }

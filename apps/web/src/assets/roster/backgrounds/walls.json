@@ -3,10 +3,15 @@
     "theme": "night",
     "scene_sha256": "340254f8a3bcf02dec2c77418fd5af5fad07c79b4decfdfd77036442272980dc",
     "veil": "workshop-regular-veil.png",
-    "veil_sha256": "a074acf9938a24be80034cd3ac3b7208cbfba2756ea3103bb2d60dbb81650e16",
+    "veil_sha256": "cd2d1716b5ad344be776fda37dff5f53fe9470a3bb96c2a67dfd44eb1dfeb851",
     "tokens": {
       "--color-canvas": "#100b36",
+      "--color-text": "#f3f1ff",
       "--color-muted": "#b8b2e0",
+      "--color-working": "#6ee7b7",
+      "--color-waiting": "#ffc233",
+      "--color-danger": "#ff7a6b",
+      "--color-compacting": "#c59aff",
       "--wall-veil-top": "70%",
       "--wall-veil-foot": "30%"
     }
@@ -15,10 +20,15 @@
     "theme": "night",
     "scene_sha256": "793e5e7e94f3778dfa829a531e1284a615bdec9f93afd99d6b6ec5871a673198",
     "veil": "workshop-working-veil.png",
-    "veil_sha256": "9011080fc15833df2d5dc7fefd9f803e8c906b1a7f21cfbc6e105c41f1d7de32",
+    "veil_sha256": "75dc89db41537db8a322c17700479e36e83774f5f71e531d68c091213893179c",
     "tokens": {
       "--color-canvas": "#100b36",
+      "--color-text": "#f3f1ff",
       "--color-muted": "#b8b2e0",
+      "--color-working": "#6ee7b7",
+      "--color-waiting": "#ffc233",
+      "--color-danger": "#ff7a6b",
+      "--color-compacting": "#c59aff",
       "--wall-veil-top": "70%",
       "--wall-veil-foot": "30%"
     }
@@ -27,10 +37,15 @@
     "theme": "night",
     "scene_sha256": "d634baae2237b361dfa0b1817eca93e839de6146b56a1ab983a93347ccc92e20",
     "veil": "workshop-afk-veil.png",
-    "veil_sha256": "064b0791f16f5f6936a21f21e728c960f8b90cc874109cf2e134fbdf1c0acee6",
+    "veil_sha256": "ec8af028d0a5d0a641bafaf30c1b5c443bd4112a8c656dcaa05806f2fbe852c6",
     "tokens": {
       "--color-canvas": "#100b36",
+      "--color-text": "#f3f1ff",
       "--color-muted": "#b8b2e0",
+      "--color-working": "#6ee7b7",
+      "--color-waiting": "#ffc233",
+      "--color-danger": "#ff7a6b",
+      "--color-compacting": "#c59aff",
       "--wall-veil-top": "70%",
       "--wall-veil-foot": "30%"
     }
@@ -39,10 +54,15 @@
     "theme": "light",
     "scene_sha256": "f9b97fbc19fb7174d388f2e5203f325d46cdabf3b0b5dfd6ebf5e802f2d5e666",
     "veil": "workshop-regular-light-veil.png",
-    "veil_sha256": "a39effb74ef7e0d2771005ff5f9a5b588e4ea920ebd0e3b540ab9a54e55ca82a",
+    "veil_sha256": "15e8d3e76731fd11f218dcbd65db8d85a6af31b5cba4e1a6dc7caf31a6ba8a7b",
     "tokens": {
       "--color-canvas": "#fff8ea",
+      "--color-text": "#1f1b3d",
       "--color-muted": "#615d7c",
+      "--color-working": "#0f7a4f",
+      "--color-waiting": "#8a5d00",
+      "--color-danger": "#c23a2b",
+      "--color-compacting": "#7a4ae8",
       "--wall-veil-top": "70%",
       "--wall-veil-foot": "30%"
     }
@@ -51,10 +71,15 @@
     "theme": "light",
     "scene_sha256": "433d596779bd0b7ebd2a893649fcbfc2997955e47a9a107a2cf63023ccf58def",
     "veil": "workshop-working-light-veil.png",
-    "veil_sha256": "3e8a1ce1dc19b4afe0b1c3f45989300a1c1d094a6f25c19c67d8f66a1a9a1c8a",
+    "veil_sha256": "1fd38afc9f00e2c629faa46da62bef34974512b0368bee16f193cedd0eca5728",
     "tokens": {
       "--color-canvas": "#fff8ea",
+      "--color-text": "#1f1b3d",
       "--color-muted": "#615d7c",
+      "--color-working": "#0f7a4f",
+      "--color-waiting": "#8a5d00",
+      "--color-danger": "#c23a2b",
+      "--color-compacting": "#7a4ae8",
       "--wall-veil-top": "70%",
       "--wall-veil-foot": "30%"
     }
@@ -63,10 +88,15 @@
     "theme": "light",
     "scene_sha256": "a9afc4e18ecbb324131481bdbe40c7e8ecc23faf512260db675faaaba5ab6bf9",
     "veil": "workshop-afk-light-veil.png",
-    "veil_sha256": "f79109171fef94e113c043700adbb88cbf9c4ef516a7398347b273a2b0bece7d",
+    "veil_sha256": "794057dd6c9b6f927bdae304412304afb227512eed666a1b876b3d9164e565ce",
     "tokens": {
       "--color-canvas": "#fff8ea",
+      "--color-text": "#1f1b3d",
       "--color-muted": "#615d7c",
+      "--color-working": "#0f7a4f",
+      "--color-waiting": "#8a5d00",
+      "--color-danger": "#c23a2b",
+      "--color-compacting": "#7a4ae8",
       "--wall-veil-top": "70%",
       "--wall-veil-foot": "30%"
     }
