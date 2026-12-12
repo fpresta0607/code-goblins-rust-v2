@@ -21,6 +21,8 @@ export const PANE_KINDS = [
 ] as const;
 export type ToolKind = (typeof PANE_KINDS)[number];
 export type PaneKind = ToolKind | "picker";
+export type ArtifactView = { kind: "artifact"; chatId: string; turnId: string; blockId: string };
+
 export interface ViewConfig {
   view_id: string;
   kind: PaneKind;

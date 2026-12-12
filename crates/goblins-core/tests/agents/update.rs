@@ -139,8 +139,8 @@ async fn an_update_waiting_for_quiet_is_probed_again_after_a_restart_before_it_t
     let script = fixture
         .folder("fixture-agent", "1.1.0")
         .join("node_modules/@fixture/fixture-agent/agent.py");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(&script, "#!/usr/bin/python3\nraise SystemExit(9)\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o600)).unwrap();
+    support::write_executable(&script, "#!/usr/bin/python3\nraise SystemExit(9)\n", "700");
 
     let (_catalog, restarted) = fixture.restart().await;
     let after_restart = restarted.status("fixture-agent").await.unwrap();

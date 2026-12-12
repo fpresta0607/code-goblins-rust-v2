@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod support;
+
 #[allow(dead_code)]
 #[path = "fixtures/chromium.rs"]
 mod chromium;
@@ -26,7 +28,6 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, BufRead, BufReader},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -134,8 +135,7 @@ impl Fixture {
     async fn with_kernel(kernel: Arc<dyn Kernel>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let peer = root.path().join("hc-fixture");
-        fs::write(&peer, HERDR).unwrap();
-        fs::set_permissions(&peer, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&peer, HERDR, "500");
         let clock = Arc::new(TestClock(AtomicI64::new(START_MS)));
         let sessions = SessionService::open_with_clock(
             &root.path().join("state"),

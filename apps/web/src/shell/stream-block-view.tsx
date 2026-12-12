@@ -22,14 +22,16 @@ const SETTLED_PERMISSION_WORDS: Readonly<Record<Exclude<PermissionState, "waitin
 
 type StreamBlockViewProps = {
   block: StreamBlock;
+  chatId: string;
+  turnId: string;
   pointsToCards: boolean;
   onPickChoice?: (option: string) => void;
   projectId: string | null;
 };
 
 /** One block of the stream, for the CEO and every goblin alike. */
-export function StreamBlockView({ block, pointsToCards, projectId, onPickChoice }: StreamBlockViewProps) {
-  const { waitingCount, openCommandCenter } = useShell();
+export function StreamBlockView({ block, chatId, turnId, pointsToCards, projectId, onPickChoice }: StreamBlockViewProps) {
+  const { waitingCount, openCommandCenter, tiles } = useShell();
   switch (block.kind) {
     case "user":
       return <UserMessage>{block.text}</UserMessage>;
@@ -42,7 +44,7 @@ export function StreamBlockView({ block, pointsToCards, projectId, onPickChoice 
     case "file":
       return <StreamFile name={block.name} path={block.path} projectId={projectId} />;
     case "artifact":
-      return <Artifact part={block.part} projectId={projectId} onPickChoice={onPickChoice} />;
+      return <Artifact part={block.part} projectId={projectId} onPickChoice={onPickChoice} onOpen={() => tiles.open({ kind: "artifact", chatId, turnId, blockId: block.id })} />;
     case "tools":
       return (
         <div className="grid grid-cols-1 gap-1">
