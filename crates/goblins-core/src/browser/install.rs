@@ -131,6 +131,24 @@ fn missing_or_odd(path: &Path) -> Result<Option<InstallStatus>> {
     }
 }
 
+struct InstallLock(File);
+
+impl InstallLock {
+    fn acquire(root: &Path) -> Result<Self, TryLockError> {
+        let file = File::create(root.join(LOCK_FILE)).map_err(TryLockError::Error)?;
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            eprintln!("release browser install lock: {error}");
+        }
+    }
+}
+
 pub(super) struct Install {
     pub(super) root: PathBuf,
     pub(super) release: ChromiumRelease,
@@ -193,12 +211,11 @@ impl Install {
 
     pub(super) async fn download(&self, lifecycle: &super::Lifecycle) -> Result<InstallStatus> {
         private_dir(&self.root).map_err(|_| Problem::FolderNotPrivate)?;
-        let lock = File::create(self.root.join(LOCK_FILE)).map_err(|_| Problem::Other)?;
-        match lock.try_lock() {
-            Ok(()) => {}
+        let lock = match InstallLock::acquire(&self.root) {
+            Ok(lock) => lock,
             Err(TryLockError::WouldBlock) => return Ok(InstallStatus::Installing),
             Err(TryLockError::Error(_)) => return Err(Problem::Other.into()),
-        }
+        };
         let staging = tempfile::tempdir_in(&self.root).map_err(|_| Problem::Other)?;
         let archive = staging.path().join("download.zip");
         tokio::select! {
@@ -209,9 +226,10 @@ impl Install {
         let release = self.release;
         let digest_runs = self.digest_runs.clone();
         let shutdown = lifecycle.shutdown.clone();
-        let status = lifecycle
+        lifecycle
             .tasks
             .spawn_blocking(move || {
+                let _install_lock = lock;
                 let mut archive = File::open(archive).map_err(|_| Problem::Other)?;
                 if sha256(&mut archive, &shutdown).map_err(|_| Problem::Other)?
                     != release.archive_sha256
@@ -246,9 +264,7 @@ impl Install {
                 fs::rename(unpacked, destination).map_err(|_| Problem::Other)?;
                 Ok::<_, anyhow::Error>(InstallStatus::Ready)
             })
-            .await?;
-        drop(lock);
-        status
+            .await?
     }
 }
 
@@ -257,6 +273,21 @@ mod tests {
     use super::*;
     use crate::agents::HttpsFetch;
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn an_inherited_descriptor_cannot_keep_a_finished_install_locked() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = InstallLock::acquire(root.path()).unwrap();
+        let inherited = owner.0.try_clone().unwrap();
+        let next = File::open(root.path().join(LOCK_FILE)).unwrap();
+        assert!(matches!(next.try_lock(), Err(TryLockError::WouldBlock)));
+
+        drop(owner);
+        let acquired = next.try_lock();
+        drop(inherited);
+
+        acquired.unwrap();
+    }
 
     fn installed() -> (tempfile::TempDir, Install, PathBuf) {
         let state = tempfile::tempdir().unwrap();
