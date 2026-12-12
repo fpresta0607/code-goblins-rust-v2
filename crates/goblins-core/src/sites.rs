@@ -614,8 +614,12 @@ impl SiteService {
             .tasks
             .spawn_blocking(move || {
                 let mut digest = Sha256::new();
-                digest.update(&status);
                 for entry in status.split(|byte| *byte == 0) {
+                    if entry.starts_with(b"# branch.") && !entry.starts_with(b"# branch.oid ") {
+                        continue;
+                    }
+                    digest.update(entry);
+                    digest.update([0]);
                     let Some(path) = std::str::from_utf8(entry).ok().and_then(changed_path) else {
                         continue;
                     };

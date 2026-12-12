@@ -555,22 +555,38 @@ async fn open_site(fixture: &Fixture) -> (Server, Viewing, String) {
 #[tokio::test]
 async fn the_tab_reloads_after_a_landed_edit() {
     let fixture = Fixture::new().await;
-    let (_server, view, _) = open_site(&fixture).await;
+    let (_server, view, address) = open_site(&fixture).await;
+    let mut notices = view.notices();
     let folder = fixture.root.path().join("atlas");
-    view.follow_edits().await.unwrap();
-    assert!(
-        fixture.calls("Page.reload").await.is_empty(),
-        "nothing landed yet"
-    );
+    let marker = "Maple Lane, now open";
+    let navigations = fixture.calls("Page.navigate").await;
 
     fs::write(
         folder.join("index.html"),
-        "<title>Maple Lane</title>second\n",
+        format!("<title>{marker}</title>second\n"),
     )
     .unwrap();
+    view.follow_edits().await.unwrap();
+    assert!(fixture.calls("Page.reload").await.is_empty());
     fixture.land("atlas");
     view.follow_edits().await.unwrap();
+    let (tabs, shown) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Notice::Tabs { tabs, shown } = notices.recv().await.unwrap()
+                && tabs.iter().any(|tab| tab.title == marker)
+            {
+                break (tabs, shown);
+            }
+        }
+    })
+    .await
+    .unwrap();
 
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(shown.as_deref(), Some("t1"));
+    assert_eq!(tabs[0].id, "t1");
+    assert_eq!(tabs[0].address, address);
+    assert_eq!(fixture.calls("Page.navigate").await, navigations);
     assert_eq!(fixture.calls("Page.reload").await.len(), 1);
 }
 
@@ -578,7 +594,21 @@ async fn the_tab_reloads_after_a_landed_edit() {
 async fn a_landing_that_changed_nothing_does_not_reload() {
     let fixture = Fixture::new().await;
     let (_server, view, _) = open_site(&fixture).await;
+    let folder = fixture.root.path().join("atlas");
 
+    for args in [
+        ["branch", "upstream", "HEAD"],
+        ["branch", "--set-upstream-to", "upstream"],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&folder)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     fixture.land("atlas");
     view.follow_edits().await.unwrap();
 

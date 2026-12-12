@@ -250,6 +250,11 @@ while True:
     elif method == 'Page.navigate':
         request(session, params['url'])
         result = {'frameId': 'f'}
+    elif method == 'Page.reload':
+        host, port = history[session][-1].split('/')[2].rsplit(':', 1)
+        response = through('127.0.0.1:1080', host, int(port))['response']
+        title = response.partition('<title>')[2].partition('</title>')[0]
+        event(None, 'Target.targetInfoChanged', {'targetInfo': {'targetId': 'T' + session[1:], 'title': title}})
     elif method == 'Fetch.enable':
         fetching.add(session)
     elif method == 'Fetch.continueRequest':
@@ -345,14 +350,9 @@ pub fn relay() -> Relay {
         Some(engine) => Relay::new(engine, vec![INTERNAL_COMMAND.into()]),
         None => Relay::new(
             std::env::current_exe().unwrap(),
-            [
-                "--exact",
-                "chromium::browser_relay",
-                "--ignored",
-                "--nocapture",
-            ]
-            .map(str::to_owned)
-            .to_vec(),
+            ["--exact", "chromium::browser_relay", "--nocapture"]
+                .map(str::to_owned)
+                .to_vec(),
         ),
     }
 }
@@ -362,15 +362,19 @@ pub fn chromium(state_dir: &Path, release: ChromiumRelease, fetch: Arc<dyn Fetch
 }
 
 #[test]
-#[ignore = "the sandboxed browser starts this test binary as its relay"]
 fn browser_relay() {
-    let code = tokio::runtime::Builder::new_current_thread()
+    let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(goblins_core::browser::run_relay())
-        .unwrap();
-    std::process::exit(code);
+        .block_on(goblins_core::browser::run_relay());
+    if std::env::args_os().next().unwrap() == "/goblins-relay" {
+        std::process::exit(result.unwrap());
+    }
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "the browser relay requires its sandbox"
+    );
 }
 
 pub async fn probe(chromium: &Chromium, method: &str, parameters: Value) -> Value {
