@@ -1143,6 +1143,22 @@ const FIXTURE_STATES = {
     ]);
   },
   "ceo-working": addCeoAtWork,
+  "waiting-review": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [{ kind: "review", id: "review-login", entry_id: "train-login", project_id: "atlas", task_id: "login", title: "Login tests", head: "b".repeat(40), gate_id: "verify-login", sha256: "a".repeat(64), created_at_ms: 1 }]);
+  },
+  "waiting-update": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [{ kind: "update_ready", id: "notice-update", name: "Fixture Agent", version: "1.2.0", created_at_ms: 2 }]);
+  },
+  "shipped": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [{ kind: "shipped", id: "notice-shipped", task_id: "search", title: "Search ranking", created_at_ms: 3 }]);
+  },
+  "ceo-stopped": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [{ kind: "ceo_stopped", id: "notice-stopped", state: "failed", created_at_ms: 4 }]);
+  },
   "waiting-question": (fixture) => {
     addCeo(fixture);
     fixture.question.answer = null;

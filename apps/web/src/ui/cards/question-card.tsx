@@ -1,4 +1,4 @@
-import type { HTMLAttributes, ReactNode } from "react";
+import type { HTMLAttributes, ReactNode, Ref } from "react";
 import { DialogueFrame } from "../dialogue-frame";
 import { IconButton } from "../icon-button";
 import { Keycap } from "../keycap";
@@ -21,6 +21,8 @@ type QuestionCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"> & 
   options: readonly QuestionOption[];
   selectedId: string | null;
   otherText: string;
+  answerRef?: Ref<HTMLInputElement>;
+  answerTools?: ReactNode;
   position: number;
   total: number;
   isBusy?: boolean;
@@ -41,6 +43,8 @@ export function QuestionCard({
   options,
   selectedId,
   otherText,
+  answerRef,
+  answerTools,
   position,
   total,
   isBusy = false,
@@ -79,12 +83,14 @@ export function QuestionCard({
         {selectedId === OTHER_OPTION_ID && (
           <div className="px-3">
             <input
+              ref={answerRef}
               aria-label="Your answer"
               placeholder="Your answer"
               value={otherText}
               onChange={(event) => onOtherTextChange(event.target.value)}
               className="w-full rounded-control bg-sunk px-3 py-2 text-text placeholder:text-muted"
             />
+            {answerTools}
           </div>
         )}
       </div>
