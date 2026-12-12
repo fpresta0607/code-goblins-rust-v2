@@ -13,6 +13,8 @@
 
 mod accounts;
 mod archive;
+mod cards;
+mod elicitation;
 mod failure;
 mod install;
 mod keys;
@@ -21,26 +23,33 @@ mod login;
 mod observe;
 mod overview;
 mod probe;
+mod program_versions;
 mod programs;
 mod sign_in;
 mod update;
 pub(crate) use accounts::{AccountChoice, account_for_new_session};
 pub use accounts::{AccountState, AccountView, AgentAccount, Billing, FIRST_ACCOUNT};
+pub use cards::{ACCOUNT, SignInCard, SignInCause};
+pub use elicitation::{ElicitationAnswer, ElicitationAsk, ElicitationCard};
 pub use failure::{AgentFailure, FailureCategory, utc_time};
-pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error};
+pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain as plain_words};
 pub use install::{Fetch, FetchFuture, HttpsFetch};
 pub use life::{Candidate, CandidateStage, Stage, UpdateOutcome, UpdateRecord, stage};
 use life::{Event, Finding, TurnOutcome};
 pub use login::{LOGIN_COMMAND, login_command};
 pub use observe::AgentEvent;
 pub use overview::{
-    AgentModels, AgentOverview, AvailableAgent, InstalledAgent, RegistrySource, ReportedChoice,
-    SelectedOptions,
+    AccountModels, AgentModels, AgentOverview, AvailableAgent, InstalledAgent, PricedChoice,
+    RegistrySource, ReportedChoice, SelectedOptions, priced,
 };
 pub use probe::{
     AgentReport, ConfigChoice, ConfigOption, ReportedCapabilities, SignInKind, SignInMethod,
 };
 pub(crate) use probe::{agent_process, async_agent_process};
+pub use program_versions::{
+    AgentProgram, PACKAGE_REGISTRY_URL, ProgramFinding, ProgramReading, ProgramSource,
+    program_finding,
+};
 pub(crate) use programs::{CurrentProgram, current_program, installed_folder};
 pub use sign_in::{
     AccountSignInLink, PendingSignIn, SignIn, SignInLink, SignInOutcome, hand_out_link,
@@ -49,10 +58,10 @@ pub use sign_in::{
 use crate::{
     controller::private_dir,
     environment::{EnvironmentError, EnvironmentService},
-    harness::{ChatService, HarnessError, TurnPosition},
+    harness::{ChatService, HarnessError},
     integrations::{
-        AgentManifest, AgentReadiness, IntegrationError, IntegrationService, harness_profile,
-        host_platform, parse_registry, seeded_agents,
+        AgentManifest, AgentReadiness, IntegrationError, IntegrationService, Offered,
+        harness_profile, host_platform, parse_registry, seeded_agents,
     },
     session::{SessionError, SessionService},
     state::{Schema, StateError, StateStore, now_ms},
@@ -83,6 +92,7 @@ pub(crate) const SCHEMA: Schema = Schema {
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_update BEFORE UPDATE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
         "CREATE TABLE IF NOT EXISTS agent_accounts(agent_id TEXT NOT NULL,account_id TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,account_id));",
+        "CREATE TABLE IF NOT EXISTS agent_programs_v1(agent_id TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)));",
     ],
 };
 const MAX_REGISTRY: u64 = 4 * 1024 * 1024;
@@ -165,6 +175,8 @@ pub struct AgentConfig {
     /// How long an agent's own sign-in may take before it is given up on.
     pub sign_in_timeout: Duration,
     pub agent_variables: String,
+    pub agent_programs: String,
+    pub package_registry_url: String,
 }
 
 impl Default for AgentConfig {
@@ -178,6 +190,8 @@ impl Default for AgentConfig {
             probe_timeout: Duration::from_secs(15),
             sign_in_timeout: Duration::from_secs(110),
             agent_variables: AGENT_VARIABLES.into(),
+            agent_programs: program_versions::AGENT_PROGRAMS.into(),
+            package_registry_url: PACKAGE_REGISTRY_URL.into(),
         }
     }
 }
@@ -273,14 +287,17 @@ pub struct AgentService {
     catalog: Arc<IntegrationService>,
     environment: Arc<EnvironmentService>,
     variables_read: BTreeMap<String, BTreeSet<String>>,
+    programs: BTreeMap<String, program_versions::ProgramSpec>,
     directory: PathBuf,
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
     mutations: Mutex<()>,
     accounts_signing_in: Mutex<BTreeSet<(String, String)>>,
+    elicitations: Arc<elicitation::Elicitations>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
-    turns_seen_until: Mutex<TurnPosition>,
+    turns_seen_until: Mutex<observe::TurnsSeen>,
+    program_reads: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
 }
 
 fn safe_id(value: &str) -> Result<()> {
@@ -335,6 +352,67 @@ fn offered<'a>(registry: &'a RegistryView, agent_id: &str) -> Result<&'a AgentMa
     Ok(agent)
 }
 
+fn reported_choices(options: Option<&[ConfigOption]>) -> Offered {
+    let Some(options) = options else {
+        return Offered::default();
+    };
+    let found = |category: &str| options.iter().find(|option| option.category == category);
+    let listed = |category: &str| match found(category) {
+        Some(option) if option.truncated => None,
+        Some(option) => Some(
+            option
+                .choices
+                .iter()
+                .map(|choice| choice.value.clone())
+                .collect(),
+        ),
+        None => None,
+    };
+    let efforts = listed("thought_level");
+    Offered {
+        models: listed("model"),
+        effort_model: found("model")
+            .filter(|_| efforts.is_some())
+            .map(|option| option.selected.clone()),
+        efforts,
+    }
+}
+
+fn union_of(lists: Vec<Option<Vec<String>>>) -> Option<Vec<String>> {
+    let mut union = Vec::new();
+    for list in lists {
+        for value in list? {
+            if !union.contains(&value) {
+                union.push(value);
+            }
+        }
+    }
+    Some(union)
+}
+
+fn offered_through(accounts: &[&AgentAccount]) -> Offered {
+    let each: Vec<Offered> = accounts
+        .iter()
+        .map(|account| reported_choices(account.config_options.as_deref()))
+        .collect();
+    let Some(first) = each.first() else {
+        return Offered::default();
+    };
+    let models = union_of(each.iter().map(|offered| offered.models.clone()).collect());
+    let effort_model = first.effort_model.clone();
+    let same_model = effort_model.is_some()
+        && each
+            .iter()
+            .all(|offered| offered.effort_model == effort_model);
+    let efforts = union_of(each.iter().map(|offered| offered.efforts.clone()).collect())
+        .filter(|_| same_model);
+    Offered {
+        models,
+        effort_model: effort_model.filter(|_| efforts.is_some()),
+        efforts,
+    }
+}
+
 impl AgentService {
     pub async fn open(
         sessions: Arc<SessionService>,
@@ -363,6 +441,7 @@ impl AgentService {
             serde_json::from_str(&config.agent_variables).map_err(|error| {
                 AgentError::Invalid(format!("the agent variable catalog: {error}"))
             })?;
+        let programs = program_versions::catalog(&config.agent_programs)?;
         let service = Self {
             store,
             sessions,
@@ -370,12 +449,15 @@ impl AgentService {
             catalog,
             environment,
             variables_read,
+            programs,
             directory,
             config,
             mutations: Mutex::new(()),
             accounts_signing_in: Mutex::new(BTreeSet::new()),
+            elicitations: Arc::default(),
             registry: Mutex::new(None),
-            turns_seen_until: Mutex::new(TurnPosition::default()),
+            turns_seen_until: Mutex::new(observe::TurnsSeen::default()),
+            program_reads: Mutex::new(BTreeMap::new()),
         };
         service.turns_seen_until.lock().await.updated_at_ms =
             service.journaled_turns_until().await?;
@@ -450,11 +532,27 @@ impl AgentService {
                 None if held && !through_another_account => accounts::held_reason(&status, &named),
                 None => reason,
             };
+            let only_through_named = ready && !life::routable(&status);
+            let offered = if only_through_named {
+                let available: Vec<&AgentAccount> = named
+                    .iter()
+                    .filter(|account| account.is_available())
+                    .collect();
+                offered_through(&available)
+            } else {
+                reported_choices(
+                    record
+                        .as_ref()
+                        .and_then(|record| record.report.as_ref())
+                        .and_then(|report| report.config_options.as_deref()),
+                )
+            };
             readiness.insert(
                 status.id,
                 AgentReadiness {
                     ready,
                     reason,
+                    offered,
                     program: record.and_then(|record| record.program).filter(|_| ready),
                 },
             );
@@ -624,6 +722,14 @@ impl AgentService {
             .environment
             .agent_environment(&record.agent_id, candidate_key, account == FIRST_ACCOUNT)
             .await?;
+        let asking = authenticate.map(|_| {
+            elicitation::Asking::new(
+                self.elicitations.clone(),
+                &record.agent_id,
+                &record.name,
+                account,
+            )
+        });
         let mut negotiation = probe::negotiate(
             &probe::Launch {
                 sandboxed: &launch,
@@ -632,6 +738,7 @@ impl AgentService {
             },
             self.config.probe_timeout,
             authenticate,
+            asking,
         )
         .await;
         negotiation.digest = Some(found);
@@ -1075,6 +1182,20 @@ impl AgentService {
             .ok_or_else(|| AgentError::NotFound(agent_id.into()))
     }
 
+    pub fn elicitation_cards(&self) -> Vec<ElicitationCard> {
+        self.elicitations.cards()
+    }
+
+    pub fn answer_elicitation(&self, id: &str, answer: ElicitationAnswer) -> Result<()> {
+        if self.elicitations.answer(id, answer) {
+            Ok(())
+        } else {
+            Err(AgentError::Conflict(
+                "no agent waits for that answer any more".into(),
+            ))
+        }
+    }
+
     pub async fn install_record(
         &self,
         agent_id: &str,
@@ -1182,5 +1303,144 @@ impl AgentService {
             })
             .await?;
         self.publish().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn option(category: &str, selected: &str, values: &[&str]) -> ConfigOption {
+        ConfigOption {
+            category: category.into(),
+            selected: selected.into(),
+            selected_name: selected.into(),
+            choices: values
+                .iter()
+                .map(|value| ConfigChoice {
+                    value: (*value).into(),
+                    name: (*value).into(),
+                })
+                .collect(),
+            truncated: false,
+        }
+    }
+
+    fn strings(values: &[&str]) -> Option<Vec<String>> {
+        Some(values.iter().map(|value| (*value).to_owned()).collect())
+    }
+
+    fn account(id: &str, options: Option<Vec<ConfigOption>>) -> AgentAccount {
+        let mut account = AgentAccount::opened("fixture", id, 0);
+        account.state = Some(AccountState::SignedIn);
+        account.config_options = options;
+        account
+    }
+
+    #[test]
+    fn a_category_the_report_left_out_is_unknown_and_an_empty_one_offers_nothing() {
+        let left_out = reported_choices(Some(&[option("mode", "plan", &["plan"])]));
+        let empty = reported_choices(Some(&[
+            option("model", "lead", &[]),
+            option("thought_level", "high", &[]),
+        ]));
+        let mut cut = option("model", "lead", &["lead"]);
+        cut.truncated = true;
+        let truncated = reported_choices(Some(&[cut]));
+
+        assert_eq!(left_out, Offered::default());
+        assert_eq!(reported_choices(None), Offered::default());
+        assert_eq!(empty.models, strings(&[]));
+        assert_eq!(empty.efforts, strings(&[]));
+        assert_eq!(empty.effort_model.as_deref(), Some("lead"));
+        assert_eq!(truncated.models, None);
+    }
+
+    #[test]
+    fn efforts_name_the_model_they_were_read_under() {
+        let offered = reported_choices(Some(&[
+            option("model", "lead", &["lead", "deep"]),
+            option("thought_level", "high", &["medium", "high"]),
+        ]));
+        let without_model = reported_choices(Some(&[option("thought_level", "high", &["high"])]));
+
+        assert_eq!(offered.effort_model.as_deref(), Some("lead"));
+        assert_eq!(
+            offered.efforts_for("lead"),
+            Some(&strings(&["medium", "high"]).unwrap()[..])
+        );
+        assert_eq!(offered.efforts_for(""), offered.efforts.as_deref());
+        assert_eq!(offered.efforts_for("deep"), None);
+        assert_eq!(without_model.efforts_for("lead"), None);
+    }
+
+    #[test]
+    fn a_passing_check_records_its_version_and_one_without_a_report_clears_the_old_options() {
+        let mut named = account("work", None);
+        let mut found = probe::Negotiation::failed(FailureCategory::Other, "unused");
+        found.finding = Finding::Passed;
+        found.report = Some(AgentReport {
+            protocol_version: 1,
+            agent_name: None,
+            agent_version: None,
+            capabilities: ReportedCapabilities::default(),
+            sign_in_methods: Vec::new(),
+            withheld_sign_in_methods: Vec::new(),
+            config_options: Some(vec![option("model", "lead", &["lead"])]),
+            reported_at_ms: 7,
+        });
+        named.checked(&found, "1.0.0", 10);
+        let recorded = (named.config_options.clone(), named.reported_at_ms);
+        let version = named.reported_version.clone();
+
+        found.report = None;
+        named.checked(&found, "1.1.0", 20);
+
+        assert_eq!(
+            recorded,
+            (Some(vec![option("model", "lead", &["lead"])]), Some(7))
+        );
+        assert_eq!(version.as_deref(), Some("1.0.0"));
+        assert_eq!(named.config_options, None);
+        assert_eq!(named.reported_at_ms, None);
+        assert_eq!(named.reported_version, None);
+    }
+
+    #[test]
+    fn named_accounts_offer_the_union_of_what_each_reported() {
+        let first = account(
+            "work",
+            Some(vec![
+                option("model", "lead", &["lead"]),
+                option("thought_level", "high", &["high"]),
+            ]),
+        );
+        let second = account(
+            "home",
+            Some(vec![
+                option("model", "lead", &["lead", "deep"]),
+                option("thought_level", "medium", &["medium"]),
+            ]),
+        );
+        let other_default = account(
+            "lab",
+            Some(vec![
+                option("model", "deep", &["deep"]),
+                option("thought_level", "xhigh", &["xhigh"]),
+            ]),
+        );
+        let unreported = account("new", None);
+
+        let both = offered_through(&[&first, &second]);
+        let mixed_defaults = offered_through(&[&first, &other_default]);
+        let with_unreported = offered_through(&[&first, &unreported]);
+
+        assert_eq!(both.models, strings(&["lead", "deep"]));
+        assert_eq!(both.efforts, strings(&["high", "medium"]));
+        assert_eq!(both.effort_model.as_deref(), Some("lead"));
+        assert_eq!(mixed_defaults.models, strings(&["lead", "deep"]));
+        assert_eq!(mixed_defaults.efforts, None);
+        assert_eq!(with_unreported, Offered::default());
+        assert_eq!(offered_through(&[]), Offered::default());
     }
 }

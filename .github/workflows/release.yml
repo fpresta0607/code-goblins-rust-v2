@@ -143,6 +143,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - name: Keyring and sandbox test dependencies
         run: |
+          for source in /etc/apt/sources.list.d/*; do
+            if grep -qF packages.microsoft.com "$source"; then sudo rm -f "$source"; fi
+          done
           sudo apt-get update
           sudo apt-get install -y dbus-daemon gnome-keyring libsecret-tools libglib2.0-bin bubblewrap xvfb passt
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -272,6 +275,9 @@ jobs:
           persist-credentials: false
       - name: Linux webview build dependencies
         run: |
+          for source in /etc/apt/sources.list.d/*; do
+            if grep -qF packages.microsoft.com "$source"; then sudo rm -f "$source"; fi
+          done
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
       - name: Pinned Rust
@@ -288,7 +294,7 @@ jobs:
         with:
           name: engine-archive
           path: ${{ runner.temp }}/engine-archive
-      - name: Check the engine archive and carry the engine and Home into the package
+      - name: Check the engine archive and carry the engine, Home and the verified Herdr Core into the package
         env:
           ARCHIVE: ${{ needs.engine.outputs.archive }}
           ARCHIVE_SHA256: ${{ needs.engine.outputs.archive_sha256 }}
@@ -305,6 +311,12 @@ jobs:
           mkdir -p "$runtime/web"
           cp "$unpacked/bin/goblinsd" "$runtime/goblinsd"
           cp -R "$unpacked/web/." "$runtime/web/"
+          herdr="$RUNNER_TEMP/verified-herdr"
+          mkdir "$herdr"
+          curl --fail --silent --show-error --location --max-time 60 "$HERDR_URL" -o "$herdr/herdr.tar.gz"
+          printf '%s  %s\n' "$HERDR_SHA256" "$herdr/herdr.tar.gz" | sha256sum --check --strict
+          tar -xzf "$herdr/herdr.tar.gz" -C "$herdr" herdr-core
+          install -m 755 "$herdr/herdr-core" "$runtime/herdr-core"
           cp LICENSE "$runtime/LICENSE"
           cp apps/web/NOTICE.md "$runtime/NOTICE.md"
           cp apps/web/src/assets/pixelify-sans-OFL.txt apps/web/src/assets/nunito-OFL.txt apps/web/src/assets/jetbrains-mono-OFL.txt "$runtime/"
@@ -325,6 +337,7 @@ jobs:
           test -f "$package"
           mkdir "$RUNNER_TEMP/linux-package"
           named="$RUNNER_TEMP/linux-package/Code-Goblins_${VERSION}_amd64.deb"
+          python3 scripts/check-linux-package.py "$package" --herdr "$RUNNER_TEMP/verified-herdr/herdr-core"
           cp "$package" "$named"
           echo "package_sha256=$(sha256sum "$named" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Keep the Linux package

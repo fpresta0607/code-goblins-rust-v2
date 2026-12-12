@@ -18,6 +18,8 @@ LOCK_FILES = ("Cargo.lock", "package-lock.json")
 PROCESS_CREATION = re.compile(r"\bCommand::new\(")
 ENGINE_SLEEP = re.compile(r"\b(?:thread|time)::sleep\(")
 WEB_TIMER = re.compile(r"\b(?:setTimeout|setInterval)\(")
+EARLY_EXIT_READER = re.compile(
+    r"(?<!\|)\|(?!\|)\s*((?:head\b|grep\b(?:\s+-\S+)*?\s+(?:-[A-Za-z]*[qm]|--quiet|--max-count))[^\n;|)]*)")
 SCRIPTED_WINDOW = re.compile(r"\bwindow\.open\(")
 TOOL_DIRECTIVES = ("// SAFETY", "/// <reference")
 SOURCE_CHECK_SCRIPTS = ("scripts/check.sh", "scripts/package-dev.sh")
@@ -564,6 +566,13 @@ def desktop_smoke_title_problems(texts: dict[str, str]) -> list[str]:
     return problems
 
 
+def early_exit_pipes(texts: dict[str, str]) -> list[str]:
+    return [f"{path}: pipes into `{reader.strip()}` under pipefail. The reader leaves at its first match, so a command still "
+            'printing fails now and then. Give the reader the whole output instead: grep -q pattern <<< "$(command)".'
+            for path, text in texts.items() if path.endswith((".sh", ".yml")) and "pipefail" in text
+            for reader in EARLY_EXIT_READER.findall(text)]
+
+
 def plist_in(texts: dict[str, str], path: str) -> dict:
     return plistlib.loads(texts[path].encode("utf-8")) if path in texts else {}
 
@@ -984,6 +993,24 @@ class RepositoryRuleTests(unittest.TestCase):
 
     def test_the_desktop_launch_checks_wait_only_for_titles_the_shell_shows(self):
         self.assert_no_problems(desktop_smoke_title_problems(tracked_text()))
+
+    def test_early_exit_pipe_matching(self):
+        def problems(line, path="scripts/smoke.sh", head="set -euo pipefail\n"):
+            return early_exit_pipes({path: f"{head}{line}\n"})
+
+        for line in ("status | grep -q ready", "status | grep -i -q ready", "status |grep -qx ready", "status | grep -m1 ready",
+                     "status | grep --quiet ready", "status | head -1", "status \\\n  | grep -q ready"):
+            with self.subTest(line=line):
+                self.assertEqual(len(problems(line)), 1)
+        self.assertEqual(len(problems("status | grep -q ready", path=".github/workflows/check.yml")), 1)
+        for line in ('grep -q ready <<< "$(status)"', "status | grep ready", "test -f log || grep -q ready log", "status | cut -d' ' -f1"):
+            with self.subTest(line=line):
+                self.assertEqual(problems(line), [])
+        self.assertEqual(problems("status | grep -q ready", head=""), [])
+        self.assertEqual(problems("status | grep -q ready", path="docs/notes.md"), [])
+
+    def test_no_script_pipes_a_command_into_a_reader_that_leaves_early(self):
+        self.assert_no_problems(early_exit_pipes(tracked_text()))
 
     def test_privileged_repository_code_matching(self):
         def job(name, head, steps):

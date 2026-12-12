@@ -1,13 +1,14 @@
 import type { PendingUpdate, UpdatesReport } from "../../settings-api";
 import { AccountLine } from "../cards/account-line";
 import { CardFoot } from "../cards/card-foot";
-import { CheckOption } from "../cards/check-option";
+import { CheckBox } from "../check-box";
 import { Keycap } from "../keycap";
-import { ListGroup } from "../list-group";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
+import { SettingRow } from "../setting-row";
 import { StateLine } from "../state-line";
-import { appStatus, orderUpdates, readyUpdates } from "../update-rules";
+import { appStatus, isAppliedElsewhere, orderUpdates, readyUpdates, updateKey } from "../update-rules";
+import { settingRow } from "../settings-sections";
 import { UpdateMark } from "./update-mark";
 import { UpdateRow } from "./update-row";
 
@@ -26,24 +27,30 @@ type UpdatesSectionProps = {
 /** The app and every pending update of what Goblins installed. One pending update carries the
     tile's keycap on its own row; several share one keycap that applies them all. */
 export function UpdatesSection({ updates, isAutoUpdate, failure, isBusy = false, now, onApply, onApplyAll, onSetAutoUpdate, onRetry }: UpdatesSectionProps) {
+  const autoUpdate = settingRow("auto-update");
   return (
-    <ListGroup label="Updates">
-      <Loaded state={updates} unavailable="Updates are not reported yet" onRetry={onRetry}>
-        {(report) => {
-          const ordered = orderUpdates(report.updates);
-          const hasAppUpdate = ordered.some((update) => update.kind === "app");
-          return (
-            <>
-              {!hasAppUpdate && <AccountLine lead={<UpdateMark kind="app" id="goblins" />} name={`Goblins ${report.app_version}`} detail={appStatus(report, now)} />}
-              {ordered.map((update) => (
-                <UpdateRow key={`${update.kind}-${update.id}`} update={update} isPrimary={ordered.length === 1} isBusy={isBusy} onApply={() => onApply(update)} />
-              ))}
-            </>
-          );
-        }}
-      </Loaded>
+    <>
+      <div data-setting="version" className="grid gap-1">
+        <Loaded state={updates} unavailable="Updates are not reported yet" onRetry={onRetry}>
+          {(report) => {
+            const ordered = orderUpdates(report.updates);
+            const hasAppUpdate = ordered.some((update) => update.kind === "app");
+            const applicable = ordered.filter((update) => !isAppliedElsewhere(update));
+            return (
+              <>
+                {!hasAppUpdate && <AccountLine lead={<UpdateMark kind="app" id="goblins" />} name={`Goblins ${report.app_version}`} detail={appStatus(report, now)} />}
+                {ordered.map((update) => (
+                  <UpdateRow key={updateKey(update)} update={update} isPrimary={applicable.length === 1} isBusy={isBusy} onApply={() => onApply(update)} />
+                ))}
+              </>
+            );
+          }}
+        </Loaded>
+      </div>
       {isAutoUpdate.status === "ready" && (
-        <CheckOption label="Auto update" hint="agents and connectors, when idle" isChecked={isAutoUpdate.data} onToggle={() => onSetAutoUpdate(!isAutoUpdate.data)} />
+        <SettingRow {...autoUpdate} onReset={isAutoUpdate.data ? () => onSetAutoUpdate(false) : undefined}>
+          <CheckBox label={autoUpdate.name} isChecked={isAutoUpdate.data} onToggle={() => onSetAutoUpdate(!isAutoUpdate.data)} />
+        </SettingRow>
       )}
       {failure && <StateLine kind="error" text={failure} />}
       {updates.status === "ready" && readyUpdates(updates.data.updates).length > 1 && (
@@ -54,6 +61,6 @@ export function UpdatesSection({ updates, isAutoUpdate, failure, isBusy = false,
           </Keycap>
         </CardFoot>
       )}
-    </ListGroup>
+    </>
   );
 }

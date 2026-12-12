@@ -175,7 +175,7 @@ impl Runtime {
                 self.prompt_attempted = true;
                 send(
                     input,
-                    json!({"id":"goblins-prompt","type":"prompt","message":descriptor.text}),
+                    json!({"id":"goblins-prompt","type":"prompt","message":descriptor.text_with_attachments()}),
                 )
                 .await?;
             }

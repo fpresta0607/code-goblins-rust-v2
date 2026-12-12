@@ -11,11 +11,12 @@ type PendingSignInProps = {
   agentId: string;
   agentName: string;
   sessionId: string;
+  isPlain: boolean;
   onOpenTerminal: (sessionId: string) => void;
   onSettled: () => void;
 };
 
-export function PendingSignIn({ client, agentId, agentName, sessionId, onOpenTerminal, onSettled }: PendingSignInProps) {
+export function PendingSignIn({ client, agentId, agentName, sessionId, isPlain, onOpenTerminal, onSettled }: PendingSignInProps) {
   const link = usePolled(async (signal) => ({ url: (await client.signInLink(agentId, signal))?.url ?? null }), SIGN_IN_POLL_MS);
   const status = usePolled((signal) => client.agentSignInStatus(agentId, signal), SIGN_IN_POLL_MS);
   const isOver = status.value !== null && isSignInOver(status.value);
@@ -25,10 +26,11 @@ export function PendingSignIn({ client, agentId, agentName, sessionId, onOpenTer
     if (isOver) settle.current();
   }, [isOver]);
   if (isOver) return null;
+  const failure = link.error || status.error;
   return (
     <SignInStep
       agentName={agentName}
-      step={{ kind: "pending", url: link.value?.url ?? null, failure: link.error || status.error, onOpenTerminal: () => onOpenTerminal(sessionId) }}
+      step={{ kind: "pending", url: link.value?.url ?? null, failure: isPlain && failure ? "Sign-in cannot be checked" : failure, onOpenTerminal: () => onOpenTerminal(sessionId) }}
     />
   );
 }

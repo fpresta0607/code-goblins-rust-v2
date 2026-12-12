@@ -10,6 +10,9 @@ use std::{path::PathBuf, time::Duration};
 use tokio::{io::AsyncReadExt, sync::OnceCell};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(350);
+const STRAY_TTL_MS: i64 = 60 * 60 * 1000;
+const SWEPT_PER_TICK: usize = 100;
+const KEY_PATTERN: &str = "goblins:*";
 const SHORTEST_LIFE: Duration = Duration::from_secs(1);
 const LONGEST_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const VECTOR_WRITE: &str = "redis.call('HSET',KEYS[1],'scope',ARGV[1],'embedding',ARGV[3]); return redis.call('PEXPIRE',KEYS[1],ARGV[2])";
@@ -317,6 +320,28 @@ impl Redis {
             .request(redis::cmd("INFO").arg(&["server", "memory", "modules"]))
             .await?;
         parse_facts(&info)
+    }
+
+    pub(crate) async fn expire_strays(&self, cursor: Option<&str>) -> Result<Option<String>> {
+        let (next, keys): (String, Vec<String>) = self
+            .request(
+                redis::cmd("SCAN")
+                    .arg(cursor.unwrap_or("0"))
+                    .arg("MATCH")
+                    .arg(KEY_PATTERN)
+                    .arg("COUNT")
+                    .arg(SWEPT_PER_TICK),
+            )
+            .await?;
+        for key in keys.iter().take(SWEPT_PER_TICK) {
+            let ttl: i64 = self.request(redis::cmd("PTTL").arg(key)).await?;
+            if ttl == -1 {
+                let _: i64 = self
+                    .request(redis::cmd("PEXPIRE").arg(key).arg(STRAY_TTL_MS))
+                    .await?;
+            }
+        }
+        Ok((next != "0").then_some(next))
     }
 }
 

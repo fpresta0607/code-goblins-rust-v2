@@ -13,6 +13,7 @@ import {
   ceoChoiceSchema,
   connectorSchema,
   createSettingsClient,
+  doctorReportSchema,
   environmentSchema,
   gateReceiptSchema,
   goblinContextSchema,
@@ -23,7 +24,6 @@ import {
   providerKeySchema,
   questChecksSchema,
   questPlanSchema,
-  registryAgentSchema,
   signInLinkSchema,
   storageReportSchema,
   updatesReportSchema,
@@ -50,18 +50,18 @@ async function withResponses<Result>(responses: readonly { status?: number; body
 const each = <Item>(schema: z.ZodType<Item, z.ZodTypeDef, unknown>, items: readonly Item[]) => items.map((item) => [schema, item] as const);
 
 const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknown>, unknown])[] = [
-  ...each(updatesReportSchema, [fixtures.UPDATES_NONE, fixtures.UPDATES_ONE, fixtures.UPDATES_TWO, fixtures.UPDATES_SEVERAL, fixtures.UPDATES_IN_FLIGHT]),
+  ...each(updatesReportSchema, [fixtures.UPDATES_NONE, fixtures.UPDATES_ONE, fixtures.UPDATES_TWO, fixtures.UPDATES_SEVERAL, fixtures.UPDATES_IN_FLIGHT, fixtures.UPDATES_WITH_PROGRAM]),
   ...each(installedAgentSchema, [...fixtures.AGENTS_EVERY_STATE, fixtures.AGENT_SIGNING_IN]),
   ...each(signInLinkSchema, [{ link: { url: fixtures.SIGN_IN_LINK } }]),
   ...each(agentOverviewSchema, [fixtures.AGENT_OVERVIEW]),
-  ...each(registryAgentSchema, fixtures.REGISTRY),
   ...each(accountSchema, fixtures.ACCOUNTS),
   ...each(agentModelsSchema, [fixtures.MODELS]),
   ...each(providerKeySchema, fixtures.KEYS),
   ...each(ceoChoiceSchema, fixtures.CEO_RUNNER_CHOICES),
   ...each(usageReportSchema, [fixtures.USAGE, fixtures.USAGE_EMPTY, fixtures.USAGE_UNSOURCED]),
   ...each(goblinContextSchema, fixtures.CONTEXTS),
-  ...each(storageReportSchema, [fixtures.STORAGE]),
+  ...each(storageReportSchema, [fixtures.STORAGE, fixtures.STORAGE_FILLING]),
+  ...each(doctorReportSchema, [fixtures.DOCTOR]),
   ...each(environmentSchema, [fixtures.ENVIRONMENT_EMPTY, fixtures.ENVIRONMENT_SHARED, fixtures.ENVIRONMENT_ATLAS, fixtures.ENVIRONMENT_WAITING]),
   ...each(connectorSchema, fixtures.CONNECTORS),
   ...each(playbookSchema, fixtures.PLAYBOOKS),
@@ -76,19 +76,42 @@ test("every gallery fixture satisfies the contract unchanged", () => {
   for (const [schema, fixture] of FIXTURE_CASES) assert.deepEqual(schema.parse(fixture), fixture);
 });
 
-test("a key response never carries the key to the screen", async () => {
-  const leaked = { provider: "openrouter", provider_name: "OpenRouter", is_set: true, suffix: "alue", used_for: [], secret: "example-value" };
+test("an update row keeps every part the engine names, and a row from an older engine without one still reads", () => {
+  for (const part of ["release", "adapter", "program", "packages"] as const) {
+    assert.equal(updatesReportSchema.parse({ ...fixtures.UPDATES_NONE, updates: [{ ...fixtures.PROGRAM_UPDATE, part }] }).updates[0].part, part);
+  }
+  assert.equal(updatesReportSchema.parse(fixtures.UPDATES_TWO).updates[0].part, undefined);
+  assert.equal(updatesReportSchema.safeParse({ ...fixtures.UPDATES_NONE, updates: [{ ...fixtures.PROGRAM_UPDATE, part: "plugin" }] }).success, false);
+});
+
+test("a key response never carries the key or any part of it to the screen", async () => {
+  const leaked = { provider: "openrouter", provider_name: "OpenRouter", is_set: true, suffix: "alue", used_for: [], updated_at_ms: 1, secret: "example-value" };
   await withResponses([{ body: { keys: [leaked] } }], async () => {
     const keys = await createSettingsClient("token").keys();
-    assert.ok(!JSON.stringify(keys).includes("example-value"));
-    assert.equal(keys[0].suffix, "alue");
+    assert.ok(!JSON.stringify(keys).includes("alue"));
+    assert.deepEqual(keys, [{ provider: "openrouter", provider_name: "OpenRouter", is_set: true, used_for: [], updated_at_ms: 1 }]);
   });
 });
 
-test("a key suffix longer than four characters is refused", async () => {
-  const whole = { provider: "openrouter", provider_name: "OpenRouter", is_set: true, suffix: "example-value", used_for: [] };
-  await withResponses([{ body: { keys: [whole] } }], async () => {
-    await assert.rejects(createSettingsClient("token").keys(), (error: unknown) => error instanceof Error && !error.message.includes("example-value"));
+test("diagnostics are read from the engine's doctor and keep only what the section shows", async () => {
+  const engine = {
+    ...fixtures.DOCTOR,
+    catalog_revision: 4,
+    resources: { ...fixtures.DOCTOR.resources, snapshot: { ...fixtures.DOCTOR.resources.snapshot, disk_path: "/home/owner/.goblins" }, active_jobs: 2 },
+    features: { acp_driver: true },
+  };
+  await withResponses([{ body: engine }], async (calls) => {
+    const report = await createSettingsClient("token").doctor();
+    assert.equal(calls[0].path, "/v2/doctor");
+    assert.equal(calls[0].options.method ?? "GET", "GET");
+    assert.deepEqual(report, fixtures.DOCTOR);
+  });
+});
+
+test("a doctor report with no version is refused", async () => {
+  const { version: _version, ...unversioned } = fixtures.DOCTOR;
+  await withResponses([{ body: unversioned }], async () => {
+    await assert.rejects(createSettingsClient("token").doctor());
   });
 });
 
@@ -101,7 +124,7 @@ test("a secret variable response is stripped of any value", async () => {
 });
 
 test("saving a key sends it in the body only", async () => {
-  const saved = { provider: "openrouter", provider_name: "OpenRouter", is_set: true, suffix: "alue", used_for: [] };
+  const saved = { provider: "openrouter", provider_name: "OpenRouter", is_set: true, used_for: [], updated_at_ms: 1 };
   await withResponses([{ body: { key: saved } }], async (calls) => {
     await createSettingsClient("token").saveKey("openrouter", "example-value");
     assert.equal(calls[0].path, "/v2/keys/openrouter");
@@ -162,7 +185,6 @@ test("the agent overview reads the engine's shape and keeps only what the screen
 
 const ICON_CASES = [
   { name: "an update", path: "/v2/updates", read: (client: ReturnType<typeof createSettingsClient>) => client.updates().then((report) => report.updates), body: (icons: readonly string[]) => ({ ...fixtures.UPDATES_NONE, updates: icons.map((icon_url, index) => ({ ...fixtures.AGENT_UPDATE, id: `agent-${index}`, icon_url })) }) },
-  { name: "a registry agent", path: "/v2/acp/registry", read: (client: ReturnType<typeof createSettingsClient>) => client.registryAgents(), body: (icons: readonly string[]) => ({ agents: icons.map((icon_url, index) => ({ ...fixtures.REGISTRY[0], id: `agent-${index}`, icon_url })) }) },
 ];
 
 for (const { name, path, read, body } of ICON_CASES) {
@@ -646,4 +668,13 @@ test("connectors come from the catalog with missing fields defaulted", async () 
   await withResponses([{ body: { revision: 3, document: { mcp_servers: [{ id: "github", label: "GitHub", transport: { kind: "http", url: "https://mcp.example" } }] } } }], async () => {
     assert.deepEqual(await createSettingsClient("token").connectors(), [{ id: "github", label: "GitHub", enabled: false, allowed_tools: [] }]);
   });
+});
+
+test("agents are read under the names their owner gives them", () => {
+  const read = agentOverviewSchema.parse({
+    agents: [{ id: "claude-acp", name: "Claude Agent", version: "1", state: "ready", reason: null, sign_in: null }],
+    available: [{ id: "pi-acp", name: "pi ACP", version: "1", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
+  });
+
+  assert.deepEqual([...read.agents, ...read.available].map((agent) => agent.name), ["Claude Code", "Pi"]);
 });

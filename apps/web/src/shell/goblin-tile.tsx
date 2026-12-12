@@ -5,6 +5,8 @@ import type { DictationPane } from "../dictation";
 import { Icon } from "../Icon";
 import { stepTextZoom } from "../text-zoom";
 import { Composer } from "../ui/composer";
+import { emptyPanel } from "../ui/empty-panels";
+import { EmptyState } from "../ui/empty-state";
 import { Goblin } from "../ui/goblin";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
 import { ContextGauge } from "../ui/usage/context-gauge";
@@ -21,24 +23,32 @@ import { goblinShows } from "./shows-model";
 import { StatusLine } from "./status-line";
 import { TileFrame } from "./tile-frame";
 import { useComposerDictation } from "./use-composer-dictation";
+import { useComposerPreferences } from "./use-composer-preferences";
+import { useShellRun } from "./use-shell-run";
 
 /** One goblin's live session: its stream and one field to message it. Closing the tile never stops the goblin. */
 export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string }) {
-  const { api, token, projects, chats, crew, crewSources, drafts, intents, isFresh, refresh, isPhone, away, openUsage, dictation, shows } = useShell();
+  const { api, token, projects, chats, crew, crewSources, drafts, attachments, intents, isFresh, refresh, isPhone, away, openUsage, dictation, shows, tiles } = useShell();
   const chat = chats.find((candidate) => candidate.id === chatId);
   const member = memberForChat(chatId, crewSources);
-  const session = useChatSession({ api, chat, isConnected: isFresh, drafts, intents, onChanged: refresh });
+  const runCommand = useShellRun(chat, tileId);
+  const session = useChatSession({ api, chat, isConnected: isFresh, drafts, attachments, intents, runCommand, onChanged: refresh });
   const slash = useSlashMenu(api, chat, session.draft, session.setDraft);
   const projectId = projectOfChat(chat, projects);
   const mention = { ...useMentionFiles(token, projectId, session.draft), goblins: mentionGoblins(crew) };
   const pane = useMemo<DictationPane>(() => ({ kind: "tile", tileId }), [tileId]);
   const voice = useComposerDictation(dictation, { key: chat?.id, pane, projectId, draft: session.draft, setDraft: session.setDraft });
+  const sendKeys = useComposerPreferences();
   const ownShows = useMemo(() => goblinShows(shows, chatId), [shows, chatId]);
 
   if (!chat || !member) {
     return (
       <TileFrame tileId={tileId} data-feature="goblin" lead={<Icon name="question" />} name="Goblin">
-        <StatusLine text={crewSources.chats.length === 0 && !isFresh ? "Looking for this goblin" : "This goblin is gone"} className="p-4" />
+        {crewSources.chats.length === 0 && !isFresh ? (
+          <StatusLine text="Looking for this goblin" className="p-4" />
+        ) : (
+          <EmptyState {...emptyPanel("goblin-gone", { "open-crew": () => tiles.choose(tileId, { kind: "crew" }) })} />
+        )}
       </TileFrame>
     );
   }
@@ -73,10 +83,14 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
               slash={slash}
               mention={mention}
               history={session.history}
+              isCommand={session.isCommand}
               onDraftChange={session.setDraft}
               onModeSwitch={away.switchMode}
+              attachments={session.attached}
+              isWaitingForTurn={session.isWaitingForTurn}
               onSend={session.send}
               onSendNow={session.canSendNow ? session.sendNow : undefined}
+              sendKeys={sendKeys}
               onStop={onStop}
               onDictate={voice.onDictate}
               dictationPhase={voice.phase}
@@ -89,7 +103,8 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
         isDense
         chat={chat}
         speaker={{ persona: member.persona, name: nameOrRole(member) }}
-        emptyText="Nothing yet"
+        empty={{ ...emptyPanel("goblin"), persona: member.persona }}
+        hasTrailing={session.queued.length > 0}
         shows={ownShows}
         onPickChoice={(option) => session.setDraft(session.draft ? `${session.draft}\n${option}` : option)}
         trailing={session.queued.map((message) => (
@@ -97,6 +112,9 @@ export function GoblinTile({ tileId, chatId }: { tileId: string; chatId: string 
             key={message.id}
             message={message}
             isBusy={session.isBusy}
+            edit={session.editOf(message)}
+            onEdit={(text) => session.editQueued(message, text)}
+            onSave={() => session.saveEdit(message)}
             onSendNext={() => session.actOnQueued(message, "send_next")}
             onCancel={() => session.actOnQueued(message, "cancel")}
           />

@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createAttachmentStore } from "../chat-attachments";
 import { createDraftStore } from "../chat-drafts";
 import { createDecisionModelClient, type DecisionModel } from "../decision-model-api";
+import { createOwnerCardsClient } from "../owner-cards-api";
 import { createOperationIntents } from "../operation-intents";
 import { ownerToken } from "../owner-session";
 import { createShowsClient } from "../shows-api";
-import { applyTextZoom, readTextZoom } from "../text-zoom";
+import { TEXT_ZOOM_STORAGE_KEY, applyTextZoom, readTextZoom } from "../text-zoom";
 import { applyTheme, persistTheme, readTheme, type Theme } from "../theme";
 import type { IdeaId } from "../ui/help/help-content";
 import { joinClasses } from "../ui/join-classes";
+import { readSettingsSection, type SettingsSectionId } from "../ui/settings-sections";
 import { UpdateNotice } from "../ui/settings/update-notice";
 import { Wall, type Scene } from "../ui/wall";
 import { useDecisions } from "../use-decisions";
@@ -28,6 +31,7 @@ import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
 import { PREFERENCES } from "./preferences";
 import { IDEA_TARGETS, isTourShown, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
+import { ownerTerminalId } from "./terminal-model";
 import { useShellData, type ShellData } from "./use-shell-data";
 import { useCopyOnSelect } from "./use-copy-on-select";
 import { useDictation } from "./use-dictation";
@@ -55,9 +59,12 @@ export function ShellApp() {
   const [token] = useState(() => ownerToken());
   const [api] = useState(() => createWorkspaceClient(token));
   const [drafts] = useState(() => createDraftStore(PREFERENCES));
+  const [attachments] = useState(() => createAttachmentStore(PREFERENCES));
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
+  const [commandIntents] = useState(() => createOperationIntents(() => ownerTerminalId(crypto.randomUUID())));
   const [showsClient] = useState(() => createShowsClient(token));
   const [decisionModelClient] = useState(() => createDecisionModelClient(token));
+  const [ownerCardsClient] = useState(() => createOwnerCardsClient(token));
   const [decisionModelVersion, setDecisionModelVersion] = useState(0);
   const invalidateDecisionModel = useCallback(() => setDecisionModelVersion((version) => version + 1), []);
   const decisionModelServed = useRef(false);
@@ -70,7 +77,7 @@ export function ShellApp() {
   const trainProjectIds = useMemo(() => projectChoices(data.projects, data.tasks).projects.map((project) => project.id), [data.projects, data.tasks]);
   const mergeTrains = useMergeTrains(token, trainProjectIds);
   const landings = useMemo(() => landingNeeds(mergeTrains.trains, data.tasks), [mergeTrains.trains, data.tasks]);
-  const decisions = useDecisions(api, intents, decisionModel, landings);
+  const decisions = useDecisions(api, intents, decisionModel, landings, ownerCardsClient);
   const updateNotice = useUpdateNotice(token);
   const tiles = useTileArea();
   const dictation = useDictation(api);
@@ -94,6 +101,13 @@ export function ShellApp() {
   useLayoutEffect(() => {
     applyTextZoom(readTextZoom(localStorage), document.documentElement);
     return () => applyTextZoom(0, document.documentElement);
+  }, []);
+  useEffect(() => {
+    const follow = (event: StorageEvent) => {
+      if (event.key === TEXT_ZOOM_STORAGE_KEY) applyTextZoom(readTextZoom(localStorage), document.documentElement);
+    };
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
   }, []);
   useEffect(() => persistTour(tour, PREFERENCES), [tour]);
 
@@ -150,12 +164,13 @@ export function ShellApp() {
     !data.isLoaded || decisions.isLoading || decisions.error !== "" || queue.length > 0 || away.mode !== "ask" || away.report !== null || !isCeoRunning(ceo, ceoChat) || isTourShown(tour);
   const whatsNew = useWhatsNew(isWhatsNewHeld);
   const moveTour = (event: TourEvent) => setTour((current) => nextTourState(current, event));
+  const isFirstRunNeeded = data.isLoaded && !isCeoRunning(ceo, ceoChat);
   const firstRun = useFirstRun({
     token,
     api,
     ceo,
     projects,
-    isNeeded: data.isLoaded && !isCeoRunning(ceo, ceoChat),
+    isNeeded: isFirstRunNeeded,
     refresh: data.refresh,
     openTerminal: (sessionId) => tiles.open({ kind: "terminal", sessionId }),
     onFinish: () => setTour((current) => offerTour(current, PREFERENCES)),
@@ -171,6 +186,7 @@ export function ShellApp() {
     setFocusRevision((revision) => revision + 1);
   };
   const openCommandCenter = () => tiles.open({ kind: "command-center" });
+  const openSettings = (section?: SettingsSectionId) => tiles.open({ kind: "settings", section: section ?? readSettingsSection(PREFERENCES) });
   useCardNotifications({
     queue,
     isRead: data.isLoaded && !decisions.isLoading && !decisions.error,
@@ -191,7 +207,9 @@ export function ShellApp() {
     token,
     api,
     drafts,
+    attachments,
     intents,
+    commandIntents,
     isFresh,
     refresh: data.refresh,
     chats,
@@ -223,6 +241,14 @@ export function ShellApp() {
     openIdea,
     openGoblin: (chatId) => tiles.open({ kind: "goblin", chatId }),
     openCommandCenter,
+    openSettings,
+    addProject: isFirstRunNeeded
+      ? () => {
+          firstRun.go("projects");
+          showCeoColumn("ceo");
+        }
+      : undefined,
+    setUpCeo: isFirstRunNeeded ? () => showCeoColumn("ceo") : undefined,
     openUsage: (chatId) => tiles.open({ kind: "usage", chatId }),
     showHome: () => setView("home"),
     showCeo: () => showCeoColumn("ceo"),
@@ -235,7 +261,7 @@ export function ShellApp() {
   const alert = away.isSilencing ? null : unseen ? (
     <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />
   ) : (
-    <UpdateNotice updates={updateNotice.updates} isApplying={updateNotice.isApplying} onApply={updateNotice.apply} onOpen={() => tiles.open({ kind: "settings" })} onDismiss={updateNotice.dismiss} />
+    <UpdateNotice updates={updateNotice.updates} isApplying={updateNotice.isApplying} onApply={updateNotice.apply} onOpen={() => openSettings("about")} onDismiss={updateNotice.dismiss} />
   );
   const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);
   const copiedNote = copied.notice && <CopiedNote key={copied.notice.id} notice={copied.notice} onGone={copied.clearNotice} />;

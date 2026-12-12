@@ -8,7 +8,10 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    agents::{AgentConfig, Fetch, FetchFuture},
+    agents::{
+        AgentConfig, AgentModels, Fetch, FetchFuture, ReportedChoice, SelectedOptions, priced,
+    },
+    decision_model::ModelCatalog,
     resources::ResourcePolicy,
     session::SessionService,
     workflow::WorkflowService,
@@ -19,8 +22,10 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
+    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -50,6 +55,22 @@ impl Fetch for LocalFetch {
             Ok(())
         })
     }
+}
+
+fn write_executable(path: &Path, contents: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
 }
 
 struct Fixture {
@@ -88,9 +109,7 @@ impl Fixture {
             1,
         );
         for (name, source) in [("hc", script(PEER)), ("npm", npm)] {
-            fs::write(path("tools").join(name), source).unwrap();
-            fs::set_permissions(path("tools").join(name), fs::Permissions::from_mode(0o700))
-                .unwrap();
+            write_executable(&path("tools").join(name), &source);
         }
         fs::write(
             path("registry.json"),
@@ -426,6 +445,37 @@ async fn an_agent_is_signed_in_through_the_method_it_advertises() {
 }
 
 #[tokio::test]
+async fn a_signed_out_agent_waits_as_one_sign_in_card_until_it_signs_in() {
+    let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
+    f.install("fixture-agent", "press-1").await;
+
+    let (status, waiting) = f.call("GET", "/v2/cards", None).await;
+    let (_, again) = f.call("GET", "/v2/cards", None).await;
+    f.sign_in(json!({"operation_id": "press-2", "method_id": "login"}))
+        .await;
+    let (_, signed_in) = f.call("GET", "/v2/cards", None).await;
+    let (refused, _) = f.call("POST", "/v2/cards", Some(json!({}))).await;
+
+    assert_eq!(status, StatusCode::OK, "{waiting}");
+    let cards = waiting["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["kind"], "sign_in");
+    assert_eq!(cards[0]["id"], "sign-in-fixture-agent-default");
+    assert_eq!(cards[0]["agent_id"], "fixture-agent");
+    assert_eq!(cards[0]["agent_name"], "Fixture Agent");
+    assert_eq!(cards[0]["account"], "default");
+    assert!(
+        cards[0]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Run the fixture login first")),
+        "{waiting}"
+    );
+    assert_eq!(again, waiting);
+    assert_eq!(signed_in, json!({"cards": []}));
+    assert_eq!(refused, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
 async fn a_terminal_sign_in_returns_the_session_a_tile_can_show() {
     let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
     f.install("fixture-agent", "press-1").await;
@@ -683,6 +733,118 @@ async fn an_agents_models_are_what_it_reported_at_session_setup() {
 }
 
 #[tokio::test]
+async fn each_account_lists_what_it_was_offered_and_an_account_of_another_agent_is_not_found() {
+    let f = Fixture::new(json!([fixture_agent("agent-auth")])).await;
+    f.install("fixture-agent", "press-1").await;
+    f.sign_in(json!({"operation_id": "press-2", "method_id": "login"}))
+        .await;
+    f.sign_in(json!({"operation_id": "press-3", "method_id": "login", "account_id": "work"}))
+        .await;
+    let models = |account: &str| format!("/v2/agents/fixture-agent/accounts/{account}/models");
+
+    let (_, listed) = f.call("GET", "/v2/accounts", None).await;
+    let (status, first) = f.call("GET", &models("fixture-agent.default"), None).await;
+    let (named_status, named) = f.call("GET", &models("fixture-agent.work"), None).await;
+    let (unknown, _) = f.call("GET", &models("fixture-agent.home"), None).await;
+    let (elsewhere, _) = f
+        .call(
+            "GET",
+            "/v2/agents/nobody/accounts/fixture-agent.default/models",
+            None,
+        )
+        .await;
+
+    let ids: Vec<_> = listed["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|account| account["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["fixture-agent.default", "fixture-agent.work"]);
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(named_status, StatusCode::OK, "{named}");
+    for (account, offered) in [
+        ("fixture-agent.default", &first),
+        ("fixture-agent.work", &named),
+    ] {
+        assert_eq!(offered["account_id"], account);
+        assert_eq!(
+            offered["models"],
+            json!([{"id": "preset", "name": "preset"}, {"id": "chosen", "name": "chosen"}])
+        );
+        assert_eq!(offered["efforts"][1], json!({"id": "high", "name": "high"}));
+        assert_eq!(offered["modes"], json!([]));
+        assert!(offered.get("price_list").is_none(), "{offered}");
+    }
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+    assert_eq!(elsewhere, StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn an_offered_model_is_priced_from_its_providers_dated_catalog_and_an_unlisted_one_is_not() {
+    let catalog = ModelCatalog::parse(
+        r#"{"listed":{"id":"listed","name":"Listed","api":"https://listed.test/v1","currency":"USD","price_source":"The public list","models":[
+            {"id":"preset","name":"Preset","protocol":"system_one","input_price":0.5,"output_price":2.0,"context_tokens":200000,"tool_call":true,"structured_output":false,"open_weights":false,"dated_ms":1700},
+            {"id":"sized","name":"Sized","protocol":"system_one","context_tokens":64000,"tool_call":true,"structured_output":false,"open_weights":false,"dated_ms":1600}
+        ]},
+        "undated":{"id":"undated","name":"Undated","api":"https://undated.test/v1","currency":"USD","models":[
+            {"id":"preset","name":"Preset","protocol":"system_one","input_price":0.5,"output_price":2.0,"tool_call":true,"structured_output":false,"open_weights":false,"dated_ms":1700}
+        ]}}"#,
+    )
+    .unwrap();
+    let choice = |id: &str| ReportedChoice {
+        id: id.into(),
+        name: id.into(),
+    };
+    let offered = AgentModels {
+        agent_id: "fixture-agent".into(),
+        version: "1.0.0".into(),
+        models: vec![choice("preset"), choice("sized"), choice("other")],
+        modes: Vec::new(),
+        efforts: vec![choice("high")],
+        selected: SelectedOptions::default(),
+        reported_at_ms: Some(5),
+    };
+    let shown = |provider: &str| {
+        serde_json::to_value(priced(
+            offered.clone(),
+            "fixture-agent.key.listed",
+            provider,
+            &catalog,
+        ))
+        .unwrap()
+    };
+
+    let listed = shown("listed");
+    let undated = shown("undated");
+    let unknown = shown("fixture-agent");
+
+    assert_eq!(
+        listed["models"],
+        json!([
+            {"id": "preset", "name": "preset", "context_tokens": 200000, "input_price": 0.5, "output_price": 2.0},
+            {"id": "sized", "name": "sized", "context_tokens": 64000},
+            {"id": "other", "name": "other"}
+        ])
+    );
+    assert_eq!(
+        listed["price_list"],
+        json!({"source": "The public list", "dated_ms": 1700, "currency": "USD"})
+    );
+    assert_eq!(listed["efforts"], json!([{"id": "high", "name": "high"}]));
+    assert_eq!(
+        undated["models"][0],
+        json!({"id": "preset", "name": "preset"})
+    );
+    assert!(undated.get("price_list").is_none(), "{undated}");
+    assert_eq!(
+        unknown["models"][1],
+        json!({"id": "sized", "name": "sized"})
+    );
+    assert!(unknown.get("price_list").is_none(), "{unknown}");
+}
+
+#[tokio::test]
 async fn the_setup_status_names_each_dependency_the_ceo_and_the_projects() {
     let f = Fixture::new(json!([])).await;
     let project = f.root.path().join("project");
@@ -711,7 +873,10 @@ async fn the_setup_status_names_each_dependency_the_ceo_and_the_projects() {
             "npm",
             "uv",
             "bubblewrap",
+            "xvfb",
+            "pasta",
             "herdr_core",
+            "browser",
             "keyring"
         ]
     );
@@ -723,7 +888,7 @@ async fn the_setup_status_names_each_dependency_the_ceo_and_the_projects() {
             assert_eq!(dependency["version"], Value::Null, "{dependency}");
         }
     }
-    let herdr = &dependencies[5];
+    let herdr = &dependencies[7];
     assert_eq!(herdr["found"], true);
     assert_eq!(herdr["version"], "0.1.23");
     assert_eq!(before["ceo"]["assigned"], false);
@@ -828,4 +993,208 @@ async fn an_agent_that_cannot_be_installed_is_refused_with_a_plain_status() {
     assert_eq!(reused, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(unkeyed.is_client_error());
     assert_eq!(unknown, StatusCode::NOT_FOUND);
+}
+
+fn asking_agent(asked: Value) -> Value {
+    let mut agent = fixture_agent("agent-auth-ask");
+    agent["distribution"]["npx"]["env"] = json!({"FAKE_ELICIT": asked.to_string()});
+    agent
+}
+
+fn files_holding(folder: &Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            found.extend(files_holding(&path, text));
+        } else if fs::read(&path).is_ok_and(|bytes| {
+            bytes
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        }) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+impl Fixture {
+    async fn sign_in_answering(&self, operation: &str, answer: Value) -> (Value, Value) {
+        let press = self.sign_in(json!({"operation_id": operation, "method_id": "login"}));
+        tokio::pin!(press);
+        let card = loop {
+            tokio::select! {
+                ended = &mut press => panic!("the sign-in ended before it asked: {ended:?}"),
+                () = tokio::task::yield_now() => {}
+            }
+            let (_, listed) = self.call("GET", "/v2/cards", None).await;
+            let asked = listed["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|card| card["kind"] == "elicitation");
+            if let Some(card) = asked {
+                break card.clone();
+            }
+        };
+        let path = format!("/v2/cards/{}/answer", card["id"].as_str().unwrap());
+        let (status, answered) = self.call("POST", &path, Some(answer)).await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+        let (status, signed) = press.await;
+        assert_eq!(status, StatusCode::OK, "{signed}");
+        (card, signed["sign_in"].clone())
+    }
+
+    fn agent_notes(&self, name: &str) -> Vec<Value> {
+        let notes = self
+            .root
+            .path()
+            .join("state/agents/fixture-agent/home/default")
+            .join(name);
+        fs::read_to_string(notes)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_code_the_agent_asks_for_waits_as_a_card_and_goes_only_to_it() {
+    let f = Fixture::new(json!([asking_agent(json!({
+        "mode": "form",
+        "message": "Enter the code from your browser",
+        "requestedSchema": {"type": "object", "properties": {"code": {"type": "string", "title": "Sign-in code"}}, "required": ["code"]}
+    }))]))
+    .await;
+    f.install("fixture-agent", "press-1").await;
+    let refused_code = format!("no-{}", uuid::Uuid::new_v4().simple());
+    let taken_code = format!("ok-{}", uuid::Uuid::new_v4().simple());
+
+    let (card, cancelled) = f
+        .sign_in_answering("press-2", json!({"action": "cancel"}))
+        .await;
+    let (_, declined) = f
+        .sign_in_answering("press-3", json!({"action": "decline"}))
+        .await;
+    let (_, refused) = f
+        .sign_in_answering(
+            "press-4",
+            json!({"action": "accept", "value": refused_code}),
+        )
+        .await;
+    let (_, signed) = f
+        .sign_in_answering("press-5", json!({"action": "accept", "value": taken_code}))
+        .await;
+    let (_, listed) = f.call("GET", "/v2/cards", None).await;
+
+    assert_eq!(card["agent_id"], "fixture-agent");
+    assert_eq!(card["agent_name"], "Fixture Agent");
+    assert_eq!(card["message"], "Enter the code from your browser");
+    assert_eq!(
+        card["ask"],
+        json!({"kind": "field", "title": "Sign-in code", "receives": "Fixture Agent receives what you type"})
+    );
+    for outcome in [&cancelled, &declined, &refused] {
+        assert_eq!(outcome["outcome"], "not_signed_in", "{outcome}");
+    }
+    assert_eq!(signed["outcome"], "signed_in", "{signed}");
+    assert_eq!(
+        f.agent_notes("answers.jsonl"),
+        ["cancel", "decline", "accept", "accept"]
+    );
+    assert_eq!(listed["cards"], json!([]));
+    for code in [&refused_code, &taken_code] {
+        assert!(!refused.to_string().contains(code.as_str()), "{refused}");
+        assert_eq!(files_holding(f.root.path(), code), Vec::<PathBuf>::new());
+    }
+    let advertised = f.agent_notes("elicitation.jsonl");
+    assert_eq!(
+        advertised.first(),
+        Some(&Value::Null),
+        "a probe takes no questions"
+    );
+    let asked_for: Vec<&Value> = advertised.iter().filter(|said| !said.is_null()).collect();
+    assert_eq!(
+        asked_for,
+        [&json!({"form": {}, "url": {}}); 4],
+        "only while signing in"
+    );
+}
+
+#[tokio::test]
+async fn an_address_the_agent_asks_to_open_is_shown_with_its_host_and_only_over_https() {
+    let asking = |url: &str| {
+        asking_agent(json!({
+            "mode": "url", "elicitationId": "device", "url": url, "message": "Approve the device"
+        }))
+    };
+    let f = Fixture::new(json!([asking("https://login.example.com/device?user=1")])).await;
+    f.install("fixture-agent", "press-1").await;
+    let plain = Fixture::new(json!([asking("http://login.example.com/device")])).await;
+    plain.install("fixture-agent", "press-1").await;
+
+    let (card, signed) = f
+        .sign_in_answering("press-2", json!({"action": "accept"}))
+        .await;
+    let (status, unshown) = plain
+        .sign_in(json!({"operation_id": "press-2", "method_id": "login"}))
+        .await;
+
+    assert_eq!(
+        card["ask"],
+        json!({"kind": "address", "url": "https://login.example.com/device?user=1", "host": "login.example.com"})
+    );
+    assert_eq!(signed["outcome"], "signed_in", "{signed}");
+    assert_eq!(status, StatusCode::OK, "{unshown}");
+    assert_eq!(unshown["sign_in"]["outcome"], "not_signed_in", "{unshown}");
+    assert_eq!(plain.agent_notes("answers.jsonl"), ["error"]);
+}
+
+#[tokio::test]
+async fn a_field_with_no_name_to_show_says_only_who_receives_it() {
+    let f = Fixture::new(json!([asking_agent(json!({
+        "mode": "form",
+        "message": "Enter the code",
+        "requestedSchema": {"type": "object", "properties": {"": {"type": "string", "title": ""}}, "required": [""]}
+    }))]))
+    .await;
+    f.install("fixture-agent", "press-1").await;
+
+    let (card, _) = f
+        .sign_in_answering("press-2", json!({"action": "cancel"}))
+        .await;
+
+    assert_eq!(
+        card["ask"],
+        json!({"kind": "field", "receives": "Fixture Agent receives what you type"})
+    );
+}
+
+#[tokio::test]
+async fn an_address_too_long_to_show_is_refused_to_the_agent() {
+    let long = format!("https://login.example.com/{}", "\u{e9}".repeat(1000));
+    let f = Fixture::new(json!([asking_agent(json!({
+        "mode": "url", "elicitationId": "device", "url": long, "message": "Approve the device"
+    }))]))
+    .await;
+    f.install("fixture-agent", "press-1").await;
+
+    let press = f.sign_in(json!({"operation_id": "press-2", "method_id": "login"}));
+    tokio::pin!(press);
+    let (status, ended) = loop {
+        tokio::select! {
+            ended = &mut press => break ended,
+            () = tokio::task::yield_now() => {}
+        }
+        let (_, listed) = f.call("GET", "/v2/cards", None).await;
+        let cards = listed["cards"].as_array().unwrap();
+        assert!(
+            cards.iter().all(|card| card["kind"] != "elicitation"),
+            "{cards:?}"
+        );
+    };
+
+    assert_eq!(status, StatusCode::OK, "{ended}");
+    assert_eq!(f.agent_notes("answers.jsonl"), ["error"]);
 }

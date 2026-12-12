@@ -7,7 +7,6 @@ import { GitTile } from "./git-tile";
 import { GoblinTile } from "./goblin-tile";
 import { HelpTile } from "./help-tile";
 import { LauncherTile } from "./launcher-tile";
-import { PhoneTile } from "./phone-tile";
 import { QuestsTile } from "./quests-tile";
 import { SettingsTile } from "./settings-tile";
 import { TerminalTile } from "./terminal-tile";
@@ -25,11 +24,9 @@ export function TileView({ tile }: { tile: Tile }) {
     case "command-center":
       return <CommandCenterTile tileId={tile.id} />;
     case "settings":
-      return <SettingsTile tileId={tile.id} />;
+      return <SettingsTile tileId={tile.id} section={content.section} />;
     case "help":
       return <HelpTile tileId={tile.id} />;
-    case "phone":
-      return <PhoneTile tileId={tile.id} />;
     case "usage":
       return <UsageTile tileId={tile.id} chatId={content.chatId} />;
     case "quests":
@@ -43,7 +40,7 @@ export function TileView({ tile }: { tile: Tile }) {
     case "files":
       return <FilesTile key={content.projectId} tileId={tile.id} projectId={content.projectId} path={content.path} />;
     case "git":
-      return <GitTile key={content.projectId} tileId={tile.id} projectId={content.projectId} selection={content.selection} />;
+      return <GitTile key={`${content.section}:${content.projectId}`} tileId={tile.id} section={content.section} projectId={content.projectId} selection={content.selection} />;
     case "launcher":
       return <LauncherTile tile={tile} content={content} />;
   }

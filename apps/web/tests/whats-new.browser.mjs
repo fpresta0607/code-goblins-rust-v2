@@ -7,7 +7,7 @@ import { SEEN_VERSION_KEY } from "../src/shell/whats-new-model.ts";
 import { WHATS_NEW } from "../src/ui/help/help-content.ts";
 import { notePages, releaseDate } from "../src/ui/help/release-note.ts";
 import { fixtureFor, VIEWPORTS } from "./feature-driver.mjs";
-import { isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -135,6 +135,7 @@ try {
   const crew = page.getByRole("complementary", { name: "Crew" });
   const settingsButton = crew.getByRole("button", { name: "Settings", exact: true });
   await settingsButton.click();
+  await openSettingsSection(page.getByRole("region", { name: "Settings", exact: true }), "About");
   const again = page.getByRole("region", { name: "Settings", exact: true }).getByRole("button", { name: /^What's new/ });
   await expect(again).toHaveText(`What's newGoblins ${NEWEST.version}`);
   await again.click();

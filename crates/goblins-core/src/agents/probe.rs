@@ -4,9 +4,12 @@
 
 use super::{
     AgentState, Finding,
+    elicitation::Asking,
     failure::{self, AgentFailure, FailureCategory},
 };
-use crate::{child_process, environment::ResolvedEnvironment, harness::SandboxedCommand};
+use crate::{
+    child_process, environment::ResolvedEnvironment, harness::SandboxedCommand, secrets::Scrubber,
+};
 use agent_client_protocol::{
     Agent, ByteStreams, Client, Error,
     schema::ProtocolVersion,
@@ -14,7 +17,9 @@ use agent_client_protocol::{
         ConnectionTo,
         schema::{
             AuthCapabilities, AuthMethod, AuthMethodTerminal, AuthenticateRequest,
-            ClientCapabilities, InitializeRequest, InitializeResponse, NewSessionRequest,
+            ClientCapabilities, CreateElicitationRequest, CreateElicitationResponse,
+            ElicitationCapabilities, ElicitationFormCapabilities, ElicitationUrlCapabilities,
+            InitializeRequest, InitializeResponse, NewSessionRequest,
         },
     },
 };
@@ -95,7 +100,7 @@ pub struct SignInMethod {
     pub environment_names: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigOption {
     /// `model`, `mode` or `thought_level`.
     pub category: String,
@@ -105,7 +110,7 @@ pub struct ConfigOption {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigChoice {
     pub value: String,
     pub name: String,
@@ -304,11 +309,18 @@ async fn converse(
     cwd: PathBuf,
     limit: Duration,
     authenticate: Option<(String, Duration)>,
+    takes_questions: bool,
 ) -> Exchange {
     let mut exchange = Exchange::default();
     // The terminal capability is advertised because sign-in implements it:
     // the method's program is started in a Herdr terminal for the owner.
-    let capabilities = ClientCapabilities::new().auth(AuthCapabilities::new().terminal(true));
+    let capabilities = ClientCapabilities::new()
+        .auth(AuthCapabilities::new().terminal(true))
+        .elicitation(takes_questions.then(|| {
+            ElicitationCapabilities::new()
+                .form(ElicitationFormCapabilities::new())
+                .url(ElicitationUrlCapabilities::new())
+        }));
     let init = match step(
         "initialize",
         limit,
@@ -413,6 +425,7 @@ pub(super) async fn negotiate(
     launch: &Launch<'_>,
     limit: Duration,
     authenticate: Option<(&str, Duration)>,
+    asking: Option<Arc<Asking>>,
 ) -> Negotiation {
     let sandboxed = launch.sandboxed;
     let mut command = if sandboxed.is_contained {
@@ -463,11 +476,37 @@ pub(super) async fn negotiate(
     let cwd = launch.cwd.to_owned();
     let authenticate = authenticate.map(|(method, limit)| (method.to_owned(), limit));
     let observed = child.clone();
+    let takes_questions = asking.is_some();
+    let questions = asking.clone();
     let exchange = Client
         .v1()
         .name("goblins")
+        .on_receive_request(
+            async move |request: CreateElicitationRequest, responder, cx| {
+                let Some(asking) = questions.clone() else {
+                    return responder.respond_with_error(Error::method_not_found());
+                };
+                cx.spawn(async move {
+                    responder.respond_with_result(
+                        asking
+                            .ask(request)
+                            .await
+                            .map(CreateElicitationResponse::new),
+                    )
+                })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
         .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
-            Ok(converse(&connection, &observed, cwd, limit, authenticate).await)
+            Ok(converse(
+                &connection,
+                &observed,
+                cwd,
+                limit,
+                authenticate,
+                takes_questions,
+            )
+            .await)
         })
         .await;
     // The connection is closed. A conforming agent exits when its input ends.
@@ -481,21 +520,25 @@ pub(super) async fn negotiate(
             }
         }
     };
-    let printed = launch.owner.scrubber().scrub_edges(
-        &tokio::time::timeout(EXIT_NOTICE, printed)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default(),
+    let typed = asking.as_deref().map(Asking::scrubber).unwrap_or_default();
+    let printed = typed.scrub_edges(
+        &launch.owner.scrubber().scrub_edges(
+            &tokio::time::timeout(EXIT_NOTICE, printed)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default(),
+        ),
     );
     let from_agent = |error: &Error| {
         let mut data = error.data.clone();
         if let Some(data) = &mut data {
             launch.owner.scrubber().scrub_json(data);
+            typed.scrub_json(data);
         }
         failure::from_agent(
             i32::from(error.code),
-            &launch.owner.scrubber().scrub(&error.message),
+            &typed.scrub(&launch.owner.scrubber().scrub(&error.message)),
             data.as_ref(),
         )
     };
@@ -541,15 +584,20 @@ pub(super) async fn negotiate(
         finding,
         report: exchange
             .report
-            .and_then(|report| scrubbed(report, launch.owner)),
+            .and_then(|report| scrubbed(report, launch.owner, &typed)),
         terminal_methods: exchange.terminal_methods,
         digest: None,
     }
 }
 
-fn scrubbed(report: AgentReport, owner: &ResolvedEnvironment) -> Option<AgentReport> {
+fn scrubbed(
+    report: AgentReport,
+    owner: &ResolvedEnvironment,
+    typed: &Scrubber,
+) -> Option<AgentReport> {
     let mut value = serde_json::to_value(report).ok()?;
     owner.scrubber().scrub_json(&mut value);
+    typed.scrub_json(&mut value);
     serde_json::from_value(value).ok()
 }
 

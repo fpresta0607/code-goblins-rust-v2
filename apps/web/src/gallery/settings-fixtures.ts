@@ -6,6 +6,7 @@ import type {
   CeoChoice,
   CeoRunner,
   Connector,
+  DoctorReport,
   Environment,
   GoblinContext,
   InstalledAgent,
@@ -13,7 +14,6 @@ import type {
   Playbook,
   ProjectRef,
   ProviderKey,
-  RegistryAgent,
   SignInMethod,
   StorageReport,
   UpdatesReport,
@@ -93,6 +93,24 @@ export const UPDATES_IN_FLIGHT: UpdatesReport = {
   updates: [{ ...AGENT_UPDATE, state: "applying" }, TERMINAL_UPDATE, BROWSER_UPDATE],
 };
 
+export const PROGRAM_UPDATE: PendingUpdate = {
+  kind: "agent",
+  id: "codex",
+  part: "program",
+  name: "Codex CLI",
+  installed_version: "0.172.0",
+  available_version: "0.177.1",
+  summary: "",
+  state: "elsewhere",
+  reason: "Goblins does not run this program's own update yet; it updates with: codex update",
+  is_restart_required: false,
+};
+
+export const UPDATES_WITH_PROGRAM: UpdatesReport = {
+  ...UPDATES_NONE,
+  updates: [PROGRAM_UPDATE, { ...AGENT_UPDATE, part: "adapter" }],
+};
+
 export const AGENTS: readonly InstalledAgent[] = [
   { id: "claude-code", name: "Claude Code", version: "2.1.228", billing: "plan", state: "ready", reason: null, sign_in: null },
   { id: "codex", name: "Codex", version: "0.147.0", billing: "plan", state: "ready", reason: null, sign_in: null },
@@ -125,15 +143,6 @@ export const AVAILABLE_AGENTS: readonly AvailableAgent[] = [
 ];
 
 export const AGENT_OVERVIEW: AgentOverview = { agents: AGENTS.slice(0, 3), available: [...AVAILABLE_AGENTS] };
-
-export const REGISTRY: readonly RegistryAgent[] = [
-  { id: "claude-code", name: "Claude Code", version: "2.1.228", description: "" },
-  { id: "codex", name: "Codex", version: "0.148.0", description: "" },
-  { id: "gemini", name: "Gemini CLI", version: "0.9.1", description: "" },
-  { id: "lantern", name: "Lantern", version: "0.4.1", description: "" },
-  { id: "pi", name: "Pi", version: "1.4.0", description: "" },
-  { id: "quill", name: "Quill", version: "1.2.0", description: "" },
-];
 
 const DANA_ANTHROPIC: Account = {
   id: "anthropic-dana",
@@ -213,7 +222,7 @@ export const MODELS: AgentModels = {
 };
 
 export const KEYS: readonly ProviderKey[] = [
-  { provider: "openrouter", provider_name: "OpenRouter", is_set: true, name: "goblins-main", suffix: "4f2a", used_for: ["images", "routing"] },
+  { provider: "openrouter", provider_name: "OpenRouter", is_set: true, name: "goblins-main", used_for: ["images", "routing"], updated_at_ms: Date.UTC(2026, 11, 3, 12) },
   { provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"] },
 ];
 export const KEYS_ALL_SET: readonly ProviderKey[] = [KEYS[0]];
@@ -327,6 +336,40 @@ export const STORAGE: StorageReport = {
   ],
   regenerable_limit_bytes: 20_000_000_000,
   measured_at_ms: FIXTURE_NOW,
+};
+
+export const STORAGE_FILLING: StorageReport = {
+  kinds: [
+    { kind: "worktrees", bytes: 8_100_000_000, is_regenerable: false, regenerable_bytes: 900_000_000 },
+    { kind: "build_caches", bytes: 6_400_000_000, is_regenerable: true, regenerable_bytes: 6_400_000_000 },
+    { kind: "package_stores", bytes: 3_900_000_000, is_regenerable: true, regenerable_bytes: 2_000_000_000 },
+    { kind: "agents", bytes: 1_200_000_000, is_regenerable: false, regenerable_bytes: 300_000_000 },
+    { kind: "logs", bytes: 310_000_000, is_regenerable: true, regenerable_bytes: 0 },
+    { kind: "history", bytes: 2_200_000_000, is_regenerable: false, regenerable_bytes: 0 },
+  ],
+  regenerable_limit_bytes: 20_000_000_000,
+  measured_at_ms: FIXTURE_NOW,
+  reclaimable_bytes: 9_600_000_000,
+  disk: { free_bytes: 3_000_000_000, floor_bytes: 1_073_741_824, level: "warn" },
+  held: [{ what: "worktrees/atlas/quest-7", why: "its work has not landed" }],
+};
+
+export const DOCTOR: DoctorReport = {
+  version: "0.1.0",
+  platform: "linux",
+  architecture: "x86_64",
+  runtime: { name: "herdr-core", required_version: "0.1.23" },
+  resources: {
+    snapshot: { total_memory_bytes: 16_000_000_000, available_memory_bytes: 9_600_000_000, disk_available_bytes: 120_000_000_000 },
+    policy: { disk_floor_bytes: 1_000_000_000 },
+    budget: { memory_available_for_jobs_bytes: 6_400_000_000 },
+    enforcement: { available: false, backend: null, reason: "systemd-run is not on this computer" },
+  },
+  dictation: { configuration_ready: false },
+  harnesses: [
+    { project_id: "atlas", routing: { selected_profile_id: "claude-code" }, error: null, acp_error: null },
+    { project_id: "shop-api", routing: { selected_profile_id: null }, error: null, acp_error: null },
+  ],
 };
 
 export const PROJECTS: readonly ProjectRef[] = [

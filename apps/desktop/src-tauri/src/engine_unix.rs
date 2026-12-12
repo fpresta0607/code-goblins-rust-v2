@@ -43,23 +43,25 @@ fn executable(path: &Path) -> connection::Result<PathBuf> {
     Ok(path)
 }
 
-fn herdr() -> connection::Result<PathBuf> {
-    if let Some(path) = env::var_os("GOBLINS_HC") {
-        return executable(Path::new(&path));
-    }
-    let home = home_dir()?;
-    for path in [
+fn herdr_candidates(resources: &Path, home: &Path) -> [PathBuf; 6] {
+    [
+        resources.join("runtime/herdr-core"),
         home.join(".local/bin/hc"),
         home.join(".cargo/bin/hc"),
         PathBuf::from("/opt/homebrew/bin/hc"),
         PathBuf::from("/usr/local/bin/hc"),
         PathBuf::from("/usr/bin/hc"),
-    ] {
-        if let Ok(path) = executable(&path) {
-            return Ok(path);
-        }
+    ]
+}
+
+fn herdr(resources: &Path) -> connection::Result<PathBuf> {
+    if let Some(path) = env::var_os("GOBLINS_HC") {
+        return executable(Path::new(&path));
     }
-    Err("install pinned Herdr Core 0.1.23 or set GOBLINS_HC".into())
+    herdr_candidates(resources, &home_dir()?)
+        .iter()
+        .find_map(|path| executable(path).ok())
+        .ok_or_else(|| "install pinned Herdr Core 0.1.23 or set GOBLINS_HC".into())
 }
 
 impl Engine {
@@ -97,7 +99,7 @@ impl Engine {
         if !ui.join("index.html").is_file() {
             return Err(Problem::engine_files_missing());
         }
-        let hc = herdr().map_err(|_| herdr_missing())?;
+        let hc = herdr(resources).map_err(|_| herdr_missing())?;
         progress(Step::STARTING);
         let mut child = launch(state, &binary, &ui, &hc).map_err(|_| Problem::start_failed())?;
         progress(Step::WAITING);
@@ -174,5 +176,18 @@ mod tests {
     fn the_offline_page_has_a_block_for_missing_herdr() {
         use crate::status::page;
         page::assert_offers_the_owner_a_way_on(page::SHELL, &super::herdr_missing());
+    }
+
+    #[test]
+    fn the_herdr_core_the_package_carries_is_used_before_any_other() {
+        let candidates = super::herdr_candidates(
+            std::path::Path::new("/usr/lib/Code Goblins"),
+            std::path::Path::new("/home/owner"),
+        );
+
+        assert_eq!(
+            candidates[0],
+            std::path::Path::new("/usr/lib/Code Goblins/runtime/herdr-core")
+        );
     }
 }

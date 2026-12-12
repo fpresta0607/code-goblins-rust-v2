@@ -5,7 +5,7 @@ import type { Decision } from "../decision-queue.ts";
 import SETTINGS from "../gallery/decision-model.json" with { type: "json" };
 import type { Chat, TaskRecord } from "../workspace-api";
 import type { CrewSources } from "./crew-model.ts";
-import { askedLine, summarizeDecision, waitingLine } from "./decision-copy.ts";
+import { askedLine, speakerOf, summarizeDecision, waitingLine } from "./decision-copy.ts";
 
 const chat = (id: string, title: string): Chat => ({ id, title, kind: "codex", cwd: "/projects/atlas", created_at_ms: 0, updated_at_ms: 0, turns: [] });
 const SOURCES: CrewSources = {
@@ -43,7 +43,7 @@ const landing = (need: "uncertain" | "awaiting_owner" | "failed" | "possible_mer
     projectId: "atlas",
     need,
     readFailure: null,
-    entry: { id: "land-search", position: 6, task_id: taskId, title, state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+    entry: { id: "land-search", position: 6, task_id: taskId, title, state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null, pull_request_url: null, checks: "pending" },
   },
 });
 const SEARCH_QUEST: TaskRecord = {
@@ -133,4 +133,30 @@ test("a landing whose title has no visible character is named by its quest id in
   const invisible = landing("failed", "search", "\u200b\u3164");
   assert.equal(summarizeDecision(invisible, SOURCES).title, "search");
   assert.equal(askedLine(invisible), "Landing: search");
+});
+
+test("the words on a card are said to be the CEO's or the goblin's that wrote them", () => {
+  const named: CrewSources = { ...SOURCES, chats: [...SOURCES.chats, { ...chat("brix", "Docs"), name: "Brix" }] };
+
+  assert.deepEqual(speakerOf({ role: "ceo", chat_id: "ceo-chat" }, named), { persona: "ceo", name: "CEO" });
+  assert.equal(speakerOf({ role: "goblin", chat_id: "brix" }, named).name, "Brix");
+  assert.deepEqual(speakerOf({ role: "goblin", chat_id: "gone" }, named), { persona: "general", name: "Goblin" });
+});
+
+test("the CEO's one waiting line for a lone key card never repeats what the key is for", () => {
+  const key: Decision = {
+    kind: "key",
+    id: "key:key-hero",
+    createdAtMs: 0,
+    card: { kind: "key", id: "key-hero", project_id: "atlas", asked_by: { role: "ceo", chat_id: "ceo-chat" }, need: { kind: "provider_key", provider: "openrouter", provider_name: "OpenRouter" }, receives: "Every agent signed in with OpenRouter receives it, in every project", why: "Make the hero image", created_at_ms: 0 },
+  };
+
+  assert.deepEqual(waitingLine([key]), { text: "Add a key", note: "Waits in the Command Center" });
+  assert.deepEqual(summarizeDecision(key, SOURCES), { persona: "ceo", title: "CEO", detail: "Needs a key" });
+});
+
+test("a sign-in card wears the neutral goblin and the agent's name", () => {
+  const decision: Decision = { kind: "sign-in", id: "sign-in:x", createdAtMs: 0, card: { kind: "sign_in", id: "x", agent_id: "pi", agent_name: "Pi", account: "default", cause: "not_signed_in", created_at_ms: 0 } };
+  assert.deepEqual(summarizeDecision(decision, SOURCES), { persona: "general", title: "Pi", detail: "Needs a sign-in" });
+  assert.equal(askedLine(decision), "Sign in Pi");
 });

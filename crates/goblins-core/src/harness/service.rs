@@ -56,6 +56,20 @@ CREATE TABLE harness_sandbox_upgrade_v1(singleton INTEGER PRIMARY KEY);",
     ],
 };
 
+pub(crate) fn chat_executable(
+    db: &rusqlite::Connection,
+    chat_id: &str,
+) -> crate::state::Result<Option<PathBuf>> {
+    let executable: Option<Option<String>> = db
+        .query_row(
+            "SELECT json_extract(stored,'$.spec.executable') FROM harness_chats WHERE id=?1",
+            [chat_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(executable.flatten().map(PathBuf::from))
+}
+
 enum ChatRole {
     Goblin,
     Ceo { project_to_bind: Option<String> },
@@ -456,6 +470,7 @@ impl ChatService {
             delivered: Delivery::default(),
             options: request.options.clone(),
             containment: Containment::Uncontained,
+            attachments: Vec::new(),
         };
         wrapper::validate_descriptor(&validation)?;
         if request.kind != HarnessKind::ClaudeCode
@@ -537,34 +552,46 @@ impl ChatService {
     /// A new message resumes only the last confirmed provider session, never
     /// another chat's most-recent session. Ambiguous prior work blocks dispatch.
     pub async fn turn(&self, chat_id: &str, request: TurnRequest) -> Result<TurnRecord> {
-        self.turn_inner(chat_id, request, false).await
+        self.turn_inner(chat_id, request, Vec::new(), false).await
+    }
+
+    pub async fn turn_with_attachments(
+        &self,
+        chat_id: &str,
+        request: TurnRequest,
+        attachments: Vec<String>,
+    ) -> Result<TurnRecord> {
+        self.turn_inner(chat_id, request, attachments, false).await
     }
 
     /// A startup prompt may initialize an empty chat once, but may not add
     /// another turn to an existing conversation after a reload or retry.
     pub async fn first_turn(&self, chat_id: &str, request: TurnRequest) -> Result<TurnRecord> {
-        self.turn_inner(chat_id, request, true).await
+        self.turn_inner(chat_id, request, Vec::new(), true).await
     }
 
     async fn turn_inner(
         &self,
         chat_id: &str,
         request: TurnRequest,
+        attachments: Vec<String>,
         only_first: bool,
     ) -> Result<TurnRecord> {
         let _guard = self.operations.lock().await;
-        self.turn_locked(chat_id, request, only_first, None).await
+        self.turn_locked(chat_id, request, attachments, only_first, None)
+            .await
     }
 
     async fn turn_locked(
         &self,
         chat_id: &str,
         request: TurnRequest,
+        attachments: Vec<String>,
         only_first: bool,
         queued: Option<StoredMessage>,
     ) -> Result<TurnRecord> {
-        message_queue::validate_message(&request)?;
-        let request_digest = digest(&request)?;
+        message_queue::validate_message(&request, &attachments)?;
+        let request_digest = message_queue::message_digest(&request, &attachments)?;
         let mut chat = load_chat(&self.store, chat_id)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
@@ -669,6 +696,18 @@ impl ChatService {
             }
             _ => Delivery::default(),
         };
+        let project = match attachments.is_empty() {
+            true => None,
+            false => self.projects.owner_of(&chat.spec.cwd).await?,
+        };
+        let files = crate::attachments::sent_files(
+            &self.store,
+            &self.sessions.state_dir,
+            chat_id,
+            project.clone(),
+            attachments.clone(),
+        )
+        .await?;
         let nonce = Uuid::new_v4().to_string();
         let directory = self.directory.join(&chat.instance_id).join(&nonce);
         private_dir(&directory)?;
@@ -690,6 +729,7 @@ impl ChatService {
             delivered,
             options,
             containment,
+            attachments: files,
         };
         wrapper::validate_descriptor(&descriptor)?;
         let descriptor_path = directory.join("launch.json");
@@ -749,6 +789,9 @@ impl ChatService {
                     params![chat_id, turn_id, ordinal, turn_encoded],
                 )?;
                 crate::away::record_owner_turn(&tx, &chat_id, &turn_id, &text, now)?;
+                if let Some(project) = &project {
+                    crate::attachments::use_in(&tx, project, &chat_id, &turn_id, &attachments)?;
+                }
                 tx.execute(
                     "UPDATE harness_chats SET stored=?2 WHERE id=?1",
                     params![chat_id, chat_encoded],
@@ -840,6 +883,14 @@ impl ChatService {
             self.tool_mounts().await?,
         )
         .await?;
+        let files = crate::attachments::sent_files(
+            &self.store,
+            &self.sessions.state_dir,
+            chat_id,
+            None,
+            Vec::new(),
+        )
+        .await?;
         let nonce = Uuid::new_v4().to_string();
         let directory = self.directory.join(&chat.instance_id).join(&nonce);
         private_dir(&directory)?;
@@ -862,6 +913,7 @@ impl ChatService {
             delivered: Delivery::default(),
             options: chat.spec.options.clone(),
             containment,
+            attachments: files,
         };
         wrapper::validate_descriptor(&descriptor)?;
         let descriptor_path = directory.join("launch.json");
@@ -1187,7 +1239,7 @@ impl ChatService {
         turn_id: &str,
         request: TurnRequest,
     ) -> Result<SteerRecord> {
-        message_queue::validate_message(&request)?;
+        message_queue::validate_message(&request, &[])?;
         let _guard = self.operations.lock().await;
         let chat = load_chat(&self.store, chat_id)
             .await?

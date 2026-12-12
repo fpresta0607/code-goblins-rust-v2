@@ -20,11 +20,13 @@ This describes the implemented standalone workspace, not every possible feature 
 - Completed A2UI v0.9/v0.9.1 JSONL fences can render a bounded basic catalog in chat. Layout, text and local input state use the official renderer. Decision cards allow display components and whole-surface annotations. Agent functions, external media and actions remain outside this surface.
 - A versioned integration catalog with capability routing, declared login readiness, explicit credential references, environment handling, MCP allowlists, and browser profiles.
 - The official MCP Rust SDK for stdio and streamable HTTP clients and for a per-chat stdio bridge. Bridge tokens grant one project and its assigned tools, not the controller API.
+- Up to 8 uploaded files on a chat message, sent now or queued, each from the conversation's own project. A queued message keeps them across a restart, and a file a message holds is never swept. A PNG or JPEG goes to an ACP agent whose session reports image support as a picture; every other file, and every file for another agent, is a read-only link, and inside the sandbox its path is made from its digest and never from its name. A live Codex, Claude Code, Pi or ACP session has not been shown reading one.
 - Live xterm terminal views over Herdr's framed attach protocol, bounded flow control, observation mode, resize, and view-only detach.
 - Resource measurements, admission reservations, priority and queue reasons, plus required Linux systemd scopes where supported.
 - Bubblewrap for every agent on Linux by default, mounts taken only from the engine's own records, and a home per agent; full access only with the owner's grant for a chat.
 - Content-bound gate receipts, explicit Git commit, draft PR creation, and exact-HEAD merge requests through established Git/`gh` commands.
 - Owner-authorized portfolio task graphs with dependency ordering, deadlines, bounded recurrence and durable dispatch claims.
+- One CEO wake lists the tasks that finished or stopped grouped by project, each project's name once, in a stable order. A goblin's open question to the owner holds its task in the plan: the slot goes to the next eligible task and the held one shows that reason until the question is answered, the stage that asked is over or the task is cancelled. The engine does not pause or resume the goblin's session for this, and whether a live CEO reports to the owner in one message grouped by project is its own conduct under its guidance, not something the engine enforces.
 - An optional separate loopback phone gateway behind operator-managed HTTPS, with project-scoped pairing, revocation, task summaries and owner questions. A separate portfolio grant enables the assigned CEO thread and its shared message queue.
 - The owner's own paired phone, on a second loopback listener that it reaches only through Tailscale Serve inside the tailnet.
   A paired phone can start any command and type in any terminal, and a terminal is the owner's shell.
@@ -32,6 +34,29 @@ This describes the implemented standalone workspace, not every possible feature 
   What limits a stolen phone is its expiry, revocation and the tailnet.
   Its web side and live Tailscale and physical phone qualification remain open.
 - Durable mutation outcomes, operation history, and refusal to replay uncertain effects.
+- Sign-in cards: an installed agent whose version is not signed in, or whose session was refused for want of sign-in, is listed on `GET /v2/cards` as one sign-in card for that agent and its one account, with the reason the agent gave, cleaned and clipped.
+  One press starts the method the agent advertises over ACP through `POST /v2/agents/{id}/sign-in`; a link the agent hands out is shown for the owner's own device to open while the sign-in runs, a terminal method opens its login terminal beside the conversation, and the card closes itself once a probe finds the agent signed in.
+  While an agent's `agent` method runs, the engine takes its ACP elicitation requests: a form of one text field is a card with a masked field labelled Sign-in answer, and a web address is a card that shows the address and its host and opens it only on the owner's press, https to a public host only, never `localhost`, a single-label name or a name ending in `.local`, `.localhost`, `.internal`, `.lan` or `.home.arpa`.
+  A field card carries one line the engine writes from the agent's registry name, such as `Gemini CLI receives what you type`, and shows the agent's own title for the field and its message only as the agent's quoted words.
+  What the owner types goes only to that agent's connection through `POST /v2/cards/{id}/answer` and is held in memory only while that sign-in runs, scrubbed from what the agent prints, reports or answers during it but not from its later sessions; declining or cancelling is answered as the protocol defines, and any other form or mode is refused to the agent.
+  At most four elicitation requests from one agent wait at once, and the rest are refused to it.
+  The capability is advertised only while signing in, so an agent asks nothing during a turn, and a terminal method still takes its code in its own login terminal.
+  A sign-in that stops being accepted marks the account signed out and raises the same card with the cause `expired` and the reason the agent gave.
+- Key cards: the CEO or a goblin asks through the bridge tool `goblins_ask_for_key` for a provider key from the provider catalog or a project secret by its variable name, with why; a goblin asks only for its own project.
+  A project secret is asked for only by a name that reads as a secret, such as one holding `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `DSN`, so a name such as `RUSTFLAGS`, `HTTPS_PROXY` or `PIP_INDEX_URL` raises no card.
+  A well-known credential name, listed in `crates/goblins-core/catalog/credential-names.json` for cloud, Git host, package registry, SSH and similar variables, is refused too, and so is a name the environment store would never save because it changes which program runs, what it loads, which certificates it trusts or which agent socket it uses, such as `SSL_CERT_FILE`, a name holding `CA_BUNDLE` or one ending in `_SOCK`.
+  A project secret is saved for the asking conversation's agent together with every agent that already receives that variable, stays for every agent when it was, and the card says which saved value it replaces; a conversation that runs no installed agent cannot ask for one.
+  The card on `GET /v2/cards` names what needs the key and why, and its masked field sends the value straight to `POST /v2/keys/{provider}` or `POST /v2/projects/{id}/environment/{name}` as a secret.
+  The card also says who receives the value, and the owner can decline it through `POST /v2/cards/{id}/decline` until the key is saved.
+  While Away is on, the engine neither answers nor declines a card.
+  At most three key requests from one conversation stay open, and at most sixteen from all of them.
+  The value never enters a card, a tool reply or the engine's log, but it does reach agents: once saved it is an environment variable of the conversations the card names, which can read it, print it into their chat or send it on.
+  The card closes once the engine finds the key saved for the asker, and the tool then answers saved.
+  No bridge tool reads or answers a card.
+- Every card's text is one plain line: the engine refuses a goblin's why that holds control, hidden or direction characters or more than three marks stacked on one letter, and clips the same out of an agent's words; the Home app shows a card that breaks these rules as one that cannot be read, which the owner can put away.
+  The list holds at most sixty-four cards, and cancelling a task closes the key cards still waiting from its conversations.
+  A paired phone lists cards but sees only the host of an address an agent asks to open, and cannot answer, save or decline them.
+- State backup, restore and a safe uninstall from the command line; see [state backup, restore and uninstall](#state-backup-restore-and-uninstall).
 
 ## Execution ownership
 
@@ -82,6 +107,56 @@ A task's Ready state means its recorded checks and independent review passed for
 
 Git commits, pushes, PRs, ready transitions, and merge requests are explicit user actions. A commit invalidates a receipt for the old HEAD. GitHub owns repository rules and any required merge queue. Persistent auto-merge for future commits is rejected. A requested/queued merge is not shown as a completed merge.
 The merge train verifies a task on the default branch's tip it fetched last, and another merge can land between that fetch and the forge's merge; the engine then reads the base the forge merged onto from the merge commit and reports verified work on an unverified base on the entry and to the CEO, and requiring branches to be up to date before merging on the forge closes that window.
+
+## State backup, restore and uninstall
+
+`goblinsd --state-dir <state> backup --to <new path>` writes a backup whether the engine is running or stopped.
+It holds a copy of the database taken through SQLite's online backup, the installation identity and the dispatch policy.
+It holds a copy of each archived month too, because an archived quest's records and turn files are in no other place.
+A month the database names and the archive folder lacks refuses the backup.
+`manifest.json` beside them records the backup format version, every module's schema version, and the size and SHA-256 of each file.
+The backup directory and its files are readable by the owner only, and a path that already exists is refused.
+
+Saved keys are not in a backup.
+The key file, the record of which key store is in use, the engine's connection record, bridge tokens, the turn folders of quests not yet archived with their launch records and transcripts, agent homes with provider sign-ins, the worker identity, worktrees and Herdr's own state are all left out.
+The command prints the names it left out and never prints a value from them.
+Restoring over the state directory the keys were saved in keeps them where they are; restoring anywhere else needs each key saved again.
+A backup is not encrypted.
+Its database holds project data, chat text, the hashed tokens of paired phones and their push addresses, and its archived months hold the launch records and transcripts of finished quests, so keep it on a private disk.
+
+`goblinsd --state-dir <state> restore --from <backup>` checks the manifest, the exact list of files and every hash before it changes anything, and refuses a damaged or cut-short backup whole.
+It refuses a backup written by a newer build with one reason and one step, a manifest path that leaves the backup, and any link or folder inside the backup.
+It refuses while an engine holds the state directory.
+It builds the restored state beside the existing one, opens the restored database once to prove it opens, and swaps the two directories in one step.
+The replaced state stays beside it under a `before-restore` name until the owner removes it.
+What a backup does not hold is moved across from the replaced state, and the next engine start finishes that move if the restore stopped after the swap.
+Months archived after the backup are the exception: they stay with the replaced state, because the restored database does not know them.
+Quests finished after the backup come back as live without their turn folders, so those months hold the only copy of their transcripts: removing the `before-restore` directory loses them.
+A restore is refused while a folder or file of the state directory is mounted from elsewhere.
+
+After a restore the engine starts with quests, cards and once-only decisions as the backup held them.
+A launch, an input or a landing that was in flight when the backup was taken shows as uncertain and is not repeated.
+A restore returns the engine to the moment of the backup, so work that was still waiting to start then starts after the restore, even where the engine ran it after the backup was taken.
+Take the backup with the engine stopped when that matters.
+A restore revokes every paired phone and enrolled worker, because the backup cannot know which of them were revoked after it was taken.
+A restore keeps the installation identity in the backup. `goblinsd restore --as-clone` makes a copy for another machine instead: it gets a new installation identity, new cache namespaces and no chat bridge tokens or phone address.
+
+`goblinsd --state-dir <state> uninstall` lists what it would remove and what it keeps, and removes nothing.
+With `--backup <new path> --confirm` it writes a backup, verifies it, and only then removes what it listed.
+By default that is the installed engine programs: the `versions` folder, the selection record, the installer's lock and the unpacked Herdr Core in the install directory, named with `--install-dir` or found when the command runs from an installed engine.
+With `--remove-data` it also removes the files the backup holds, the engine's lock and connection record, and each managed worktree that the worktree cleanup check clears: nothing unlanded, nothing uncommitted and no ignored files.
+A worktree that a terminal may still be running in stays, because a terminal outlives a stopped engine.
+Every other worktree stays and is listed with its reason, and no branch is removed.
+Keys, sign-ins and the transcripts of quests not yet archived stay because a backup does not hold them, and the owner removes them by removing the state directory.
+A registered project's files, branches and commits are never changed; Git drops a removed worktree's entry from the Git data of the project it belongs to.
+It refuses while an engine holds the state directory.
+
+These commands were run by automated tests on Linux in temporary directories.
+No uninstall or restore was run on a real macOS machine or inside WSL on a real Windows machine.
+The one-step directory swap on macOS is compiled and was not run.
+The Windows installer's own removal does not call `goblinsd uninstall` and removes nothing inside WSL, and no registered service exists for an uninstall to remove.
+The uninstall is the only caller of the backup today.
+The engine's other deletions remove one record at the owner's explicit request or trim indexes it can rebuild, and none of them takes a backup first.
 
 ## Platform status
 

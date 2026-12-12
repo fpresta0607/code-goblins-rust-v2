@@ -36,6 +36,7 @@ const SEARCH_CASES: readonly (readonly [string, readonly string[]])[] = [
   ["codex", ["Old cleanup"]],
   ["sett", ["Settings"]],
   ["theme", ["Settings"]],
+  ["classic", ["Settings"]],
   ["agents", ["Settings"]],
   ["usage", ["Usage"]],
   ["context", ["Usage"]],
@@ -50,6 +51,8 @@ const SEARCH_CASES: readonly (readonly [string, readonly string[]])[] = [
   ["diff", ["Git"]],
   ["commit", ["Git"]],
   ["history", ["Git"]],
+  ["issues", ["Git"]],
+  ["pull", ["Git"]],
   ["zzz", []],
 ];
 
@@ -109,3 +112,19 @@ test("a quest with no goblin yet has no session to open, so it is never listed",
   assert.deepEqual(launcherResults("", [waiting], [waiting]), []);
   assert.deepEqual(launcherResults("queued", [waiting], [waiting]), []);
 });
+
+const SETTINGS_PLACES: readonly (readonly [string, string | null])[] = [
+  ["sett", null],
+  ["theme", "general"],
+  ["agents", "agents"],
+  ["keys", "keys"],
+  ["phone", "phone"],
+  ["storage", "storage"],
+  ["classic", "about"],
+];
+for (const [query, section] of SETTINGS_PLACES) {
+  test(`searching ${JSON.stringify(query)} opens Settings at ${section ?? "where it was left"}`, () => {
+    const settings = launcherResults(query, CREW, EVERYONE).filter((result) => result.kind === "settings");
+    assert.deepEqual(settings, [{ kind: "settings", section }]);
+  });
+}

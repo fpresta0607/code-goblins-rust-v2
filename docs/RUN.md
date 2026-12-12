@@ -19,6 +19,7 @@ cargo build --locked --release
 Open Home with `./target/release/goblinsd --state-dir "$HOME/.local/state/goblins-v2" open`, which hands the browser the loopback address with a single-use launch code; `open --print` prints that address instead.
 The address the controller prints when it starts carries no code, so opened on its own it shows a screen that says to open Goblins again.
 Replace the Herdr path with your actual installed executable. Keep this checkout and the built executable stable while agents run.
+The Browser tile draws a project's running local sites with a Chromium headless shell that `serve` finds through `GOBLINS_CHROMIUM`; without it the tile lists the sites without pictures and says it has no browser when one is opened.
 
 ## Run a signed development archive
 
@@ -53,7 +54,7 @@ See [operations](operations.md), [capabilities](capabilities.md), [portfolio and
 
 ## Preserve private state before upgrades
 
-See [state snapshot and recovery](state-recovery.md). Snapshot creation requires an offline controller and never authorizes replay of old jobs. Back up repositories and unlanded work separately.
+Run `goblinsd --state-dir <state> backup --to <new path>` before an upgrade; `goblinsd restore` brings it back and [capabilities](capabilities.md#state-backup-restore-and-uninstall) says what a backup holds. The older [state snapshot](state-recovery.md) script requires an offline controller. Neither authorizes replay of old jobs. Back up repositories and unlanded work separately.
 
 ## Windows setup and guided host connections
 

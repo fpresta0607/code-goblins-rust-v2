@@ -8,11 +8,15 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "questions",
-    migrations: &["CREATE TABLE IF NOT EXISTS owner_questions (
+    migrations: &[
+        "CREATE TABLE IF NOT EXISTS owner_questions (
                 project_id TEXT NOT NULL, id TEXT NOT NULL, question TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL, answer TEXT, answered_at_ms INTEGER,
                 PRIMARY KEY(project_id,id), CHECK ((answer IS NULL) = (answered_at_ms IS NULL))
-            );"],
+            );",
+        "CREATE INDEX IF NOT EXISTS owner_questions_open_v1
+            ON owner_questions(project_id,id) WHERE answer IS NULL;",
+    ],
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

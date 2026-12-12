@@ -490,6 +490,52 @@ async fn managed_worktrees_support_detached_heads_and_never_force_remove_dirty_w
 }
 
 #[tokio::test]
+async fn cleanup_keeps_an_edit_that_git_was_told_to_overlook() {
+    for overlook in ["--assume-unchanged", "--skip-worktree"] {
+        let f = Fixture::new().await;
+        let git = |cwd: &std::path::Path, args: &[&str]| {
+            let done = Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(done.success(), "{args:?}");
+        };
+        git(&f.project, &["init", "-q"]);
+        git(&f.project, &["config", "user.name", "Fixture"]);
+        git(
+            &f.project,
+            &["config", "user.email", "fixture@example.invalid"],
+        );
+        fs::write(f.project.join("local.conf"), "base\n").unwrap();
+        git(&f.project, &["add", "local.conf"]);
+        git(&f.project, &["commit", "-qm", "base"]);
+        let worktree = f
+            .projects
+            .create_worktree("project", "task", "HEAD")
+            .await
+            .unwrap();
+        let edited = worktree.path.join("local.conf");
+        git(&worktree.path, &["update-index", overlook, "local.conf"]);
+        fs::write(&edited, "only copy\n").unwrap();
+
+        let cleanup = f
+            .projects
+            .remove_worktree("project", "task", None)
+            .await
+            .unwrap();
+
+        assert_eq!(cleanup.state, "cleanup_pending", "{overlook}");
+        assert_eq!(
+            fs::read_to_string(&edited).unwrap(),
+            "only copy\n",
+            "{overlook}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn cleanup_keeps_untracked_work_in_a_repository_that_hides_it_from_status() {
     let f = Fixture::new().await;
     for args in [

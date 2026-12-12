@@ -6,7 +6,7 @@ mod variables;
 
 pub use delivery::{Delivery, ResolvedEnvironment};
 pub use keys::KeyStatus;
-pub use providers::Provider;
+pub use providers::{Provider, known_provider};
 pub use variables::{Scope, Variable, VariableKind, VariableWrite, WrittenValue};
 
 use crate::{
@@ -161,14 +161,18 @@ impl EnvironmentService {
     }
 
     pub fn agent_of(&self, executable: &Path) -> Option<String> {
-        let agent = executable
-            .strip_prefix(&self.agents_directory)
-            .ok()?
-            .components()
-            .next()?
-            .as_os_str()
-            .to_str()?
-            .to_owned();
-        agent_id(&agent).ok().map(|_| agent)
+        agent_in(&self.agents_directory, executable)
     }
+}
+
+pub(crate) fn agent_in(agents_directory: &Path, executable: &Path) -> Option<String> {
+    let agent = executable
+        .strip_prefix(agents_directory)
+        .ok()?
+        .components()
+        .next()?
+        .as_os_str()
+        .to_str()?
+        .to_owned();
+    agent_id(&agent).ok().map(|_| agent)
 }

@@ -95,11 +95,19 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .route("/v2/sessions/{id}/events/stream", get(session_stream))
         .merge(crate::api::routes())
         .merge(crate::away_api::routes())
+        .merge(crate::update_preference_api::routes())
         .merge(crate::decision_api::routes())
         .merge(crate::environment_api::routes())
+        .merge(crate::cards_api::routes())
+        .merge(crate::folders_api::routes())
+        .merge(crate::git_api::routes())
         .merge(crate::phone_api::routes())
         .merge(crate::screens_api::routes())
+        .merge(crate::sites_api::routes())
+        .merge(crate::browser_api::routes())
         .merge(crate::usage_api::routes())
+        .merge(crate::storage_api::routes())
+        .merge(crate::updates_api::routes())
 }
 
 async fn guard(State(control): State<Control>, mut request: Request, next: Next) -> Response {
@@ -170,6 +178,10 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
     if screen_upgrade && origin != Some(expected_origin.as_str()) {
         return Some(refused("a screen opens only from the local Origin"));
     }
+    let browser_upgrade = path.starts_with("/v2/browsers/") && path.ends_with("/ws");
+    if browser_upgrade && origin != Some(expected_origin.as_str()) {
+        return Some(refused("a browser opens only from the local Origin"));
+    }
     // These handlers take a scoped bridge token, a single-use terminal ticket or
     // launch code, or a nonce the engine signs. None accepts the UI token.
     let capability_route = path == "/v2/agent/tools/call"
@@ -177,7 +189,8 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
         || path == "/v2/engine-proof"
         || path == crate::engine_challenge::PATH
         || terminal_upgrade
-        || screen_upgrade;
+        || screen_upgrade
+        || browser_upgrade;
     let protected = path.starts_with("/v2/") && path != "/v2/health" && !capability_route;
     let presented = header("x-goblins-token").unwrap_or_default();
     let is_instance = aws_lc_rs::constant_time::verify_slices_are_equal(
@@ -512,6 +525,7 @@ pub async fn tick(control: &Control) {
     if let Err(error) = control.app.agents.tick().await {
         eprintln!("agents: {error:#}");
     }
+    crate::updates_api::tick(control);
 }
 
 pub async fn serve(
@@ -734,10 +748,23 @@ impl IntoResponse for ApiError {
                 AgentError::Session(error) => session_error_status(error),
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             }
-        } else if let Some(error) = self.0.downcast_ref::<goblins_core::harness::HarnessError>() {
-            use goblins_core::harness::HarnessError;
+        } else if let Some(error) = self
+            .0
+            .downcast_ref::<goblins_core::owner_cards::CardError>()
+        {
+            use goblins_core::owner_cards::CardError;
             match error {
-                HarnessError::Invalid(_) => StatusCode::BAD_REQUEST,
+                CardError::Invalid(_) => StatusCode::BAD_REQUEST,
+                CardError::NotFound(_) => StatusCode::NOT_FOUND,
+                CardError::Conflict(_) => StatusCode::CONFLICT,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        } else if let Some(error) = self.0.downcast_ref::<goblins_core::harness::HarnessError>() {
+            use goblins_core::{harness::HarnessError, state::StateError};
+            match error {
+                HarnessError::Invalid(_) | HarnessError::State(StateError::InvalidInput(_)) => {
+                    StatusCode::BAD_REQUEST
+                }
                 HarnessError::Conflict(_) | HarnessError::AccountsHeld(_) => StatusCode::CONFLICT,
                 HarnessError::NotFound(_) => StatusCode::NOT_FOUND,
                 HarnessError::Session(error) => session_error_status(error),

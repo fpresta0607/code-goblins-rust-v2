@@ -1269,7 +1269,7 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
     let reported: usize = wakes.iter().map(|wake| reported_changes(wake)).sum();
     for task in &finished {
         assert_eq!(task.state, TaskState::Ready, "{}", task.id);
-        let ready_line = format!("- Task {} ", task.id);
+        let ready_line = format!("  - Task {} ", task.id);
         let reports: Vec<usize> = wakes
             .iter()
             .map(|wake| {

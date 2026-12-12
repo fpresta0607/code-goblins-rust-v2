@@ -13,6 +13,7 @@
  * variable travels only in the body of the request that sets it. */
 import { z } from "zod";
 import { createRequester } from "./client.ts";
+import { agentName } from "./design-system/provider-identity.ts";
 import { assignmentSchema, waitsForSchema } from "./overlap-api.ts";
 
 const id = z.string().min(1);
@@ -31,6 +32,7 @@ const pendingUpdateSchema = z.object({
   kind: z.enum(["app", "agent", "connector", "terminal_service", "browser"]),
   /** The part's own identifier. An update is addressed by kind and id. */
   id,
+  part: z.enum(["release", "adapter", "program", "packages"]).optional(),
   name: z.string().min(1),
   /** Optional: not every part has an icon. */
   icon_url: sameOriginIconOrNone,
@@ -38,11 +40,11 @@ const pendingUpdateSchema = z.object({
   available_version: z.string().min(1),
   /** One line on what changed. Empty when the publisher gave none. */
   summary: z.string(),
-  /** ready: can be applied. applying: installing beside the current version.
-      waiting: installed and checked, switching at the next quiet moment.
-      failed: rolled back to the installed version. */
-  state: z.enum(["ready", "applying", "waiting", "failed"]),
-  /** Why it rolled back. Present when state is failed. */
+  /** ready: can be applied. applying: installing beside the current version. waiting: checked,
+      switching at the next quiet moment. failed: rolled back. elsewhere: Goblins never applies
+      it, and the reason says what does, such as an agent program its owner updates. */
+  state: z.enum(["ready", "applying", "waiting", "failed", "elsewhere"]),
+  /** Why it rolled back, or what applies it. Present when state is failed or elsewhere. */
   reason: z.string().min(1).optional(),
   is_restart_required: z.boolean(),
 });
@@ -66,6 +68,10 @@ const billingSchema = z.enum(["plan", "per_use"]);
 
 const agentFailureSchema = z.object({ message: z.string() });
 
+function withOwnerName<Agent extends { id: string; name: string }>(agent: Agent): Agent {
+  return { ...agent, name: agentName(agent.id, agent.name) };
+}
+
 const pendingSignInSchema = z.object({ session_id: id, method_id: id, started_at_ms: timestamp });
 
 export const installedAgentSchema = z.object({
@@ -76,7 +82,7 @@ export const installedAgentSchema = z.object({
   state: z.enum(["installed", "needs_sign_in", "ready", "failed"]),
   reason: agentFailureSchema.nullable(),
   sign_in: pendingSignInSchema.nullable(),
-});
+}).transform(withOwnerName);
 export type InstalledAgent = z.infer<typeof installedAgentSchema>;
 
 export const availableAgentSchema = z.object({
@@ -87,21 +93,11 @@ export const availableAgentSchema = z.object({
   installable: z.boolean(),
   unavailable_reason: z.string().min(1).nullable(),
   reason: agentFailureSchema.nullable(),
-});
+}).transform(withOwnerName);
 export type AvailableAgent = z.infer<typeof availableAgentSchema>;
 
 export const agentOverviewSchema = z.object({ agents: z.array(installedAgentSchema), available: z.array(availableAgentSchema) });
 export type AgentOverview = z.infer<typeof agentOverviewSchema>;
-
-export const registryAgentSchema = z.object({
-  id,
-  name: z.string().min(1),
-  version: z.string().min(1),
-  description: z.string(),
-  /** Proposed addition to the existing listing. */
-  icon_url: sameOriginIconOrNone,
-});
-export type RegistryAgent = z.infer<typeof registryAgentSchema>;
 
 const signInMethodSchema = z.object({ id, name: z.string().min(1), description: z.string().nullable(), kind: z.enum(["agent", "terminal"]) });
 export type SignInMethod = z.infer<typeof signInMethodSchema>;
@@ -170,7 +166,7 @@ export const accountSchema = z.object({
 });
 export type Account = z.infer<typeof accountSchema>;
 
-/* Models an agent reported for one account. Proposed. Price and context size
+/* Models an agent reported for one account. Exists. Price and context size
    come from the cached public catalog, with its date. */
 
 const choiceSchema = z.object({ id, name: z.string().min(1) });
@@ -200,8 +196,6 @@ export const providerKeySchema = z.object({
   is_set: z.boolean(),
   /** The name the provider reports for the key. Optional: not every provider names keys. */
   name: z.string().min(1).optional(),
-  /** At most the last four characters. */
-  suffix: z.string().max(4).optional(),
   used_for: z.array(z.string().min(1)),
   updated_at_ms: timestamp.optional(),
 });
@@ -282,12 +276,51 @@ export const storageReportSchema = z.object({
       kind: z.enum(["worktrees", "build_caches", "package_stores", "agents", "logs", "history"]),
       bytes: z.number().int().min(0),
       is_regenerable: z.boolean(),
+      regenerable_bytes: z.number().int().min(0).optional(),
     }),
   ),
   regenerable_limit_bytes: z.number().int().positive(),
   measured_at_ms: timestamp,
+  reclaimable_bytes: z.number().int().min(0).optional(),
+  disk: z
+    .object({
+      free_bytes: z.number().int().min(0).nullable(),
+      floor_bytes: z.number().int().min(0),
+      level: z.enum(["ok", "warn", "hold", "unknown"]),
+    })
+    .optional(),
+  held: z.array(z.object({ what: z.string().min(1), why: z.string().min(1) })).optional(),
 });
 export type StorageReport = z.infer<typeof storageReportSchema>;
+
+const bytes = z.number().int().min(0);
+
+export const doctorReportSchema = z.object({
+  version: z.string().min(1),
+  platform: z.string().min(1),
+  architecture: z.string().min(1),
+  runtime: z.object({ name: z.string().min(1), required_version: z.string().min(1) }),
+  resources: z.object({
+    snapshot: z.object({
+      total_memory_bytes: bytes.nullish(),
+      available_memory_bytes: bytes.nullish(),
+      disk_available_bytes: bytes.nullish(),
+    }),
+    policy: z.object({ disk_floor_bytes: bytes.nullish() }).nullish(),
+    budget: z.object({ memory_available_for_jobs_bytes: bytes.nullish() }).nullish(),
+    enforcement: z.object({ available: z.boolean(), backend: z.string().nullish(), reason: z.string().nullish() }),
+  }),
+  dictation: z.object({ configuration_ready: z.boolean() }),
+  harnesses: z.array(
+    z.object({
+      project_id: id,
+      routing: z.object({ selected_profile_id: z.string().nullish() }).nullish(),
+      error: z.string().nullish(),
+      acp_error: z.string().nullish(),
+    }),
+  ),
+});
+export type DoctorReport = z.infer<typeof doctorReportSchema>;
 
 /* Environment variables. Proposed. A scope returns only its own variables;
    the screen lays a project's over the ones for all projects.
@@ -565,8 +598,6 @@ export function createSettingsClient(token: string) {
     setUpdatePreference: (is_automatic: boolean) => write(updatePreferenceSchema, "/updates/preference", { is_automatic }),
 
     agents: (signal?: AbortSignal) => read(agentOverviewSchema, "/agents", signal),
-    /** Exists. GET /v2/acp/registry */
-    registryAgents: async (signal?: AbortSignal) => (await read(z.object({ agents: z.array(registryAgentSchema) }), "/acp/registry", signal)).agents,
     installAgent: async (agentId: string, operation_id: string) => {
       await request(`/agents/${segment(agentId)}/install`, { operation_id });
     },
@@ -577,7 +608,7 @@ export function createSettingsClient(token: string) {
 
     /** Proposed. GET /v2/accounts */
     accounts: async (signal?: AbortSignal) => (await read(z.object({ accounts: z.array(accountSchema) }), "/accounts", signal)).accounts,
-    /** Proposed. GET /v2/agents/{agent}/accounts/{account}/models */
+    /** Exists. GET /v2/agents/{agent}/accounts/{account}/models */
     agentModels: (agentId: string, accountId: string, signal?: AbortSignal) =>
       read(agentModelsSchema, `/agents/${segment(agentId)}/accounts/${segment(accountId)}/models`, signal),
 
@@ -609,12 +640,15 @@ export function createSettingsClient(token: string) {
     compactContext: async (chatId: string, operation_id: string) =>
       (await write(z.object({ context: goblinContextSchema }), `/chats/${segment(chatId)}/compact`, { operation_id })).context,
 
-    /** Proposed. GET /v2/storage */
+    /** Exists. GET /v2/storage */
     storage: (signal?: AbortSignal) => read(storageReportSchema, "/storage", signal),
-    /** Proposed. POST /v2/storage/limit {regenerable_limit_bytes} */
+    /** Exists. POST /v2/storage/limit {regenerable_limit_bytes} */
     setStorageLimit: (regenerable_limit_bytes: number) => write(storageReportSchema, "/storage/limit", { regenerable_limit_bytes }),
-    /** Proposed. POST /v2/storage/clear {operation_id}. Clears regenerable data only. */
+    /** Exists. POST /v2/storage/clear {operation_id}. Clears regenerable data only. */
     clearStorage: (operation_id: string) => write(storageReportSchema, "/storage/clear", { operation_id }),
+
+    /** Exists. GET /v2/doctor */
+    doctor: (signal?: AbortSignal) => read(doctorReportSchema, "/doctor", signal),
 
     /** Proposed. GET /v2/environment, or GET /v2/projects/{id}/environment */
     environment: (scope: EnvironmentScope, signal?: AbortSignal) => read(environmentSchema, environmentPath(scope), signal),

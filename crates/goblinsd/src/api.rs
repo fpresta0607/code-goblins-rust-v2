@@ -64,6 +64,7 @@ pub fn routes() -> Router<Control> {
         )
         .route("/v2/acp/registry", get(acp_registry))
         .route("/v2/setup", get(setup_status))
+        .route("/v2/setup/prepare", post(prepare_setup))
         .route("/v2/agents", get(agents))
         .route("/v2/agents/{id}", get(agent))
         .route("/v2/agents/{id}/models", get(agent_models))
@@ -379,24 +380,15 @@ async fn acp_registry() -> ApiResult<Json<Value>> {
 /// Every dependency as found or missing with its version, whether a CEO is
 /// assigned, and how many projects are registered.
 async fn setup_status(State(c): State<Control>) -> ApiResult<Json<Value>> {
-    let mut dependencies = crate::setup::programs().await;
-    // The controller cannot run without Herdr Core, so it is found; what is
-    // asked here is whether it answers, and with which version.
-    let herdr = c.sessions.runtime_version().await;
-    dependencies.push(crate::setup::Dependency {
-        id: "herdr_core",
-        name: "Herdr Core",
-        found: true,
-        detail: Some(match &herdr {
-            Ok(_) => format!("requires {}", goblins_core::herdr::PINNED_VERSION),
-            Err(error) => format!("did not answer: {error}"),
-        }),
-        version: herdr.ok(),
-    });
+    let mut dependencies = c.app.machine.programs().await;
+    dependencies.push(crate::setup::herdr_core(c.sessions.runtime_version().await));
+    dependencies.push(crate::setup::browser(c.app.sites.chromium().executable()).await);
+    let preparation = c.app.machine.plan(&dependencies);
     dependencies.push(crate::setup::keyring(goblins_core::secrets::Host::running()?).await);
     let ceo = c.app.portfolio.ceo().await?;
     Ok(Json(json!({
         "dependencies": dependencies,
+        "preparation": preparation,
         "ceo": {
             "assigned": ceo.is_some(),
             "project_id": ceo.as_ref().map(|ceo| &ceo.project_id),
@@ -404,6 +396,24 @@ async fn setup_status(State(c): State<Control>) -> ApiResult<Json<Value>> {
         },
         "projects": {"registered": c.app.projects.list().await?.len()}
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrepareSetup {
+    step: String,
+}
+
+async fn prepare_setup(
+    State(c): State<Control>,
+    Json(request): Json<PrepareSetup>,
+) -> ApiResult<Json<Value>> {
+    c.app
+        .away
+        .owners_step("Installing the programs Goblins needs")
+        .await?;
+    let prepared = c.app.machine.prepare(&request.step).await?;
+    Ok(Json(json!({ "prepared": prepared })))
 }
 
 async fn agents(State(c): State<Control>) -> ApiResult<Json<Value>> {
@@ -1318,6 +1328,11 @@ async fn upload_attachment(
         .context("X-Goblins-File-Name names the upload")?;
     let name = std::str::from_utf8(name.as_bytes())?;
     let project = chat_project(&c, &id).await?;
+    if goblins_core::attachments::is_picture(&body)
+        && c.app.chats.takes_pictures(&id).await? == Some(false)
+    {
+        return Err(anyhow::anyhow!("this agent does not take pictures").into());
+    }
     Ok(Json(json!({
         "attachment": c.app.attachments.upload(&id, &project, &operation, name, &body).await?
     })))
@@ -1346,25 +1361,50 @@ async fn attachment_picture(
     )
         .into_response())
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentMessage {
+    id: String,
+    text: String,
+    #[serde(default)]
+    attachments: Vec<String>,
+}
+impl SentMessage {
+    fn split(self) -> (TurnRequest, Vec<String>) {
+        (
+            TurnRequest {
+                id: self.id,
+                text: self.text,
+            },
+            self.attachments,
+        )
+    }
+}
 async fn turn(
     State(c): State<Control>,
     Path(id): Path<String>,
-    Json(r): Json<TurnRequest>,
+    Json(message): Json<SentMessage>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(json!({"turn":c.app.chats.turn(&id,r).await?})),
-    ))
+    let (request, attachments) = message.split();
+    let turn = c
+        .app
+        .chats
+        .turn_with_attachments(&id, request, attachments)
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "turn": turn }))))
 }
 async fn queue_message(
     State(c): State<Control>,
     Path(id): Path<String>,
-    Json(request): Json<TurnRequest>,
+    Json(message): Json<SentMessage>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(json!({"message":c.app.chats.enqueue(&id,request).await?})),
-    ))
+    let (request, attachments) = message.split();
+    let queued = c
+        .app
+        .chats
+        .enqueue_with_attachments(&id, request, attachments)
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "message": queued }))))
 }
 
 async fn queue_action(

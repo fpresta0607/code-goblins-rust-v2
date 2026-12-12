@@ -14,6 +14,8 @@ const KIND_LABELS: Readonly<Record<StorageKind, string>> = {
   history: "History",
 };
 
+export const DEFAULT_STORAGE_LIMIT_BYTES = 20 * GIGABYTE;
+
 /** The limits the owner steps through for data that can be rebuilt. */
 export const STORAGE_LIMIT_STEPS: readonly number[] = [5, 10, 20, 50, 100].map((gigabytes) => gigabytes * GIGABYTE);
 
@@ -27,7 +29,15 @@ export function storageBars(report: StorageReport): StorageBar[] {
 
 /** What clearing would free. Work that has not landed is never part of it. */
 export function regenerableBytes(report: StorageReport): number {
-  return report.kinds.filter((entry) => entry.is_regenerable).reduce((sum, entry) => sum + entry.bytes, 0);
+  return report.reclaimable_bytes ?? report.kinds.filter((entry) => entry.is_regenerable).reduce((sum, entry) => sum + entry.bytes, 0);
+}
+
+const DISK_LABELS = { warn: "Disk filling", hold: "Disk full" } as const;
+
+export function diskWarning(report: StorageReport): { label: string; isFull: boolean } | null {
+  const level = report.disk?.level;
+  if (level === "warn" || level === "hold") return { label: DISK_LABELS[level], isFull: level === "hold" };
+  return null;
 }
 
 /** The next limit up or down, or null at either end. */

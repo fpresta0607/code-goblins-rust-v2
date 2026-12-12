@@ -402,7 +402,7 @@ try {
     const olderCrew = olderPage.getByRole("complementary", { name: "Crew" });
     await olderCrew.getByRole("button", { name: "Command Center", exact: true }).click();
     const olderTile = olderPage.locator('[data-feature="command-center"]');
-    await expect(olderTile.getByText("Nothing needs you", { exact: true }), `an engine that answers ${status} leaves the Command Center as it is`).toBeVisible();
+    await expect(olderTile.getByText("Decisions wait here", { exact: true }), `an engine that answers ${status} leaves the Command Center as it is`).toBeVisible();
     await expect(olderTile.locator('[data-feature="merge-train"]')).toHaveCount(0);
     await expect(olderTile.getByRole("alert"), "with no error").toHaveCount(0);
     await expect(olderPage.locator('[data-feature="alert"]')).toHaveCount(0);

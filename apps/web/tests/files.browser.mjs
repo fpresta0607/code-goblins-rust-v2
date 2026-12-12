@@ -99,7 +99,7 @@ try {
   const root = tile.getByRole("group", { name: "All files", exact: true });
   await expect(root.getByRole("button")).toHaveText(["docs2 files", "logs1 file", "src3 files", "Cargo.toml", "README.md"]);
   await expect(tile.getByText("Atlas", { exact: true }).first()).toBeVisible();
-  await opened.getByText("No file open", { exact: true }).waitFor();
+  await opened.getByText("Files open here", { exact: true }).waitFor();
   assert.deepEqual(reads.filter((path) => path !== "docs/diagram.png"), [], "listing files reads none of them, only the picture the CEO's stream draws");
 
   await row("README.md").click();

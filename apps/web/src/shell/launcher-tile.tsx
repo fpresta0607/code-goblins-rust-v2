@@ -5,11 +5,13 @@ import { CrewRow } from "../ui/crew-row";
 import { IconButton } from "../ui/icon-button";
 import { Launcher, type LauncherToolId } from "../ui/launcher";
 import { ResultRow } from "../ui/result-row";
+import { readSettingsSection, settingsSection } from "../ui/settings-sections";
 import { StateLine } from "../ui/state-line";
 import { useLoadable } from "../ui/use-loadable";
 import { CrewDetail } from "./crew-detail";
 import { crewLabel, memberForChat, type CrewMember } from "./crew-model";
 import { baseName, fileIcon, folderOf } from "./files-model";
+import { PREFERENCES } from "./preferences";
 import { fileResults, isFileSearch, launcherResults, type LauncherTool } from "./launcher-search";
 import { projectChoices } from "./project-choices";
 import { useShell } from "./shell-context";
@@ -18,12 +20,11 @@ import { TileFrame } from "./tile-frame";
 import type { Tile, TileContent } from "./tile-layout";
 
 const TOOL_RESULTS: Readonly<Record<LauncherTool, { icon: IconName; title: string; detail: string; content: TileContent }>> = {
-  settings: { icon: "settings", title: "Settings", detail: "Agents, keys, theme", content: { kind: "settings" } },
   usage: { icon: "gauge", title: "Usage", detail: "This month, context", content: { kind: "usage", chatId: null } },
   help: { icon: "spark", title: "Help", detail: "Ways to start, keys", content: { kind: "help" } },
   quests: { icon: "task", title: "Quests", detail: "Stages, checks, rules", content: { kind: "quests", questId: null } },
   files: { icon: "folder", title: "Files", detail: "Folders, pictures", content: { kind: "files", projectId: null, path: null } },
-  git: { icon: "repo", title: "Git", detail: "Changes, history", content: { kind: "git", projectId: null, selection: null } },
+  git: { icon: "repo", title: "Git", detail: "Pull requests, issues", content: { kind: "git", section: "pull-requests", projectId: null, selection: null } },
 };
 
 type LauncherTileProps = {
@@ -122,6 +123,18 @@ export function LauncherTile({ tile, content }: LauncherTileProps) {
                       title="Away report"
                       detail="The last return"
                       onClick={away.openLatestReport}
+                    />
+                  );
+                }
+                if (result.kind === "settings") {
+                  const { section } = result;
+                  return (
+                    <ResultRow
+                      key={result.kind}
+                      icon="settings"
+                      title="Settings"
+                      detail={section ? settingsSection(section).label : "Agents, keys, theme"}
+                      onClick={() => tiles.choose(tile.id, { kind: "settings", section: section ?? readSettingsSection(PREFERENCES) })}
                     />
                   );
                 }

@@ -52,6 +52,7 @@ export function ControlsSection() {
           <GlyphKey glyph="send" label="Send empty" disabled />
           <GlyphKey glyph="stop" label="Stop" onClick={noop} />
           <GlyphKey glyph="now" label="Send now" onClick={noop} />
+          <GlyphKey glyph="run" label="Run" onClick={noop} />
           <GlyphKey glyph="confirm" label="Save" onClick={noop} />
           <IconButton isLarge isStrong icon="attach" label="Attach large" onClick={noop} />
           <IconButton icon="close" label="Close" disabled />
@@ -65,6 +66,7 @@ export function ControlsSection() {
           <Pick lead={<HarnessMark harness="codex" />} label="Harness" value="Codex" onClick={noop} />
           <Pick lead={<HarnessMark harness="pi" />} label="Harness" value="Pi" onClick={noop} />
           <Pick lead={<HarnessMark harness="vercel" />} label="Provider" value="Vercel" onClick={noop} />
+          <Pick lead={<HarnessMark harness="unlisted" />} label="Harness" value="Unlisted" onClick={noop} />
           <Pick lead={<Icon name="shield" />} label="Permissions" value="Ask first" disabled />
           <TextButton onClick={noop}>Skip</TextButton>
           <TextButton onClick={noop}>Send back</TextButton>

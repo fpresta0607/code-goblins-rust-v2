@@ -1,61 +1,158 @@
-# Current handoff: December 10, 2026
+# Current handoff: December 10, 2026, evening
 
 This section is the place to start for anyone, human or agent, who picks this work up.
 The sections below it are older checkpoints and are kept for history; where they disagree with this section, this section is right.
 
+## Pickup from the cloud session of December 11
+
+A cloud session worked beside the desktop session on December 11, on the owner's word to close the gates outside the desktop session's lanes, verify each piece and merge it into `feat/v2-integration`.
+It kept away from the permission modes (B09, B10, C08), the Git tile (pull request 86, E05, G06), the owner step cards and the decision queue, and from `harness/service.rs`, the ACP fixture, `tasks/landing.rs` and `tile-layout.ts`.
+Each piece is one branch from the integration tip and one pull request into `feat/v2-integration`, reviewed by an independent reviewer with its findings fixed.
+No gate box is ticked: the contract wants evidence on a commit reachable from `main`, and each piece still leaves live or platform proof open.
+
+The owner returned to the desktop session at 16:27 UTC on December 11 and asked the cloud session to take the checklist from the bottom.
+The line between the two sessions is written in issue 98: the desktop session holds A to E plus G01, the tester-sandbox and spent-budget parts of G04 and G06's screens; the cloud session holds the rest of F to H, including all of H07 with the signed desktop updater and rollback, and G06's engine remainder once pull request 86 merges.
+At 19:59 UTC the owner asked both sessions to stop and push, and at 20:03 UTC asked the cloud session to carry on while it had usage and to leave this handoff.
+
+Merged into `feat/v2-integration`, each checked together with the integration tip before it merged:
+
+- Pull request 88, `feat/settings-composer-keys`: T3's send key, follow-up behaviour and text size in Settings, General.
+- Pull request 89, `feat/g04-independent-repair` (G04 in part). Still open: the tester's sandbox without source, and the spent-budget card (desktop session).
+- Pull request 90, `feat/a04-stage-heads` (A04 in part): stage heads from verified snapshots, joined with `merge-tree`.
+- Pull request 91, `test/e02-e10-design-proof` (E02, E10 in part): the Crew tile at 20 and 5 goblins, a touch walk and a light-theme contrast walk.
+- Pull request 92, `feat/h06-setup-in-first-run` (H06): the first run's "This computer" card. Still open: a one-press Herdr Core or Chrome update and clean-machine runs.
+- Pull request 93, `feat/b08-account-models` (B08 in part): per-account models with prices and context size. The rest of B08 is the desktop session's.
+- Pull request 94, `feat/h07-updates-route` (H07, engine): `/v2/updates` with per-agent and apply-all presses.
+- Pull request 96, `docs/h11-readme-current` (H11 in part). Still open: the final screenshots.
+- Pull request 97, `feat/e11-keys-and-diagnostics` (E11 in part): key rows show no characters of a key; a Diagnostics section in Settings, This computer.
+
+Merged after the owner's word to carry on, each checked together with the integration tip, which by then held pull request 86:
+
+- Pull request 101, `feat/h08-restore-clone-archive` (H08): archive months checked as the engine's own plain files at every open, a backup with a newer or foreign archive month refused whole, a clone forgets the phone address, and a test that the tick archives a settled quest. Still open: no installer runs `goblinsd uninstall`, no screen offers backup, and no clean-machine run.
+- Pull request 104, `feat/h08-archive-chats` (H08), merged on December 12 after the owner chose to archive both: a chat with no quest leaves the live record after 14 days idle, and the bound CEO chat's turns older than 14 days go to the archive while the newest 100 stay live.
+  It adds the archive kinds `chat` and `turns`, the retention kinds `chats` and `ceo_turns`, a fourth archive migration that rebuilds `archive_index_v1` with `chat_id` and `turn_ids`, and `GET /v2/storage/archive/{kind}?before=`, which the phone cannot reach.
+  Left from its review: a turn recorded in `archive_kept_turns_v1` as uncopiable stays live for good; archiving a quest leaves its rows in `chat_attachment_uses_v1`; the web has no view of archived chats, so an archived chat can be read only through that route and cannot be reopened or continued.
+- Pull request 99, `feat/h05-deb-herdr-core` (H05): the Linux job packages the pinned Herdr Core, checks the package (Tauri writes its paths without a leading `./`) and requires a first launch on the packaged Herdr Core; every job passed on b2e9506f, the first run of that smoke. Still open for H05: a signed release run and clean installs.
+- Pull request 100, `feat/h07-agent-programs` (H07, engine): each agent's program as its own update row in the state `elsewhere`, and the setting that applies adapter updates by themselves when idle on the six-hourly check, re-asked before each agent. Its `linux` jobs had failed because the test fixture made the agent's folder with the default mode and the install refuses a folder that is not 0700; 5b3daafc creates it private, and every job passed there.
+
+Open: pull request 95, `docs/cloud-pickup-dec-11`, this section, which merges last.
+
+Not started: H07's signed desktop updater and rollback. It needs the owner's updater key pair (the private key and its password as repository secrets, the public key in the config) before any signed run; a local start in the cloud container was abandoned at a dependency edit and not pushed.
+Pull requests from both sessions add rows to `OWNER_ROUTES` in `phone.rs`; whichever merges later takes a one-line merge there.
+The cloud container has no Chromium, Bubblewrap or WebKit, so about 154 goblinsd tests that start the sandbox or reach a blocked host fail there and pass in CI; compare failures with the integration tip, not with zero.
+
+## Remaining to complete, for whichever session picks it up
+
+The owner asked on December 11 at 20:03 UTC for this list, so that any session can carry on without reading the rest of the day.
+Follow the line in issue 98 while both sessions run; once one stops, the other may take its items, after checking the open pull requests of the other session for the same files.
+Every gate box stays unticked until its evidence sits on a commit reachable from `main`, and nothing merges into `main` or is published without the owner's word.
+
+Cloud lane (rest of F to H):
+
+1. All of the cloud session's pull requests are merged into `feat/v2-integration`. The `settings.browser.mjs` failure at "Your phone connects here: it fills its panel" comes and goes (it failed on 96 and 8ba8d3fc, passed on b2e9506f); whoever fixes it first, the fix is to wait for the panel's height to settle after `setViewportSize`.
+2. H07, the signed desktop updater and rollback (design in "Design for the app update and its rollback"). Blocked on the owner: an updater key pair, with the private key and its password stored as repository secrets and the public key written into the Tauri config. With the key in place: the Tauri updater plugin, a signed `latest.json` from the release job, a rollback that keeps the previous build and returns to it when the first launch fails its checks, and a test of both paths.
+3. H08 leftovers: a view of archived chats on the web, and the three review leftovers of pull request 104; have each installer run `goblinsd uninstall`; a backup and restore entry in Settings; a clean-machine run.
+   The installer step needs a design decision first: the MSI and the Debian package remove as administrator or root, but `goblinsd uninstall` works on one user's state and asks where to put the backup, so a package script cannot run it for every user.
+   The suggestion is an uninstall step in the app, which the user runs before removing the package, with the package's removal notes pointing to it.
+4. H06 leftovers: one press to install or update Herdr Core and Chrome from the "This computer" card; clean-machine runs on Ubuntu and on Windows with WSL2.
+5. H05: a signed release run of the Linux and Windows installers and clean installs from them; the macOS installer built and signed as a pre-release. Needs the owner's signing certificates.
+6. G06 engine remainder after pull request 86's screens: the hold, the train and exact-head merge authority as the engine's own records (design in "Design for the Critical stop, tier stages, landing and the merge train").
+7. G04 engine remainder outside the desktop lane, and G09's evidence: compare each gate's acceptance text in `docs/production-acceptance.md` with what is merged and record what is still missing.
+8. H11: the final screenshots, taken from the release build once the screens stop changing.
+9. H12: publication from `main` on the SIQstack website, only on the owner's explicit approval.
+
+Desktop lane (A to E, plus G01, G04's tester sandbox and spent-budget card, and G06's screens), as issue 98 lists them: A01, A02, A04's rest, A05, A07, B01 to B05, B08's rest, B09, B10, C01, C04, C05, C07, C08, D02, D04, D05, D07, E01 to E03, E05, E07, E09 to E11, and G01.
+
+Owner-only steps, none of which a session can do: the updater key pair and signing certificates (H05, H07); live sign-ins for each agent's account (B02, B04, B05); clean machines for the install runs (H05, H06, H08); the timing of the merge of `feat/v2-integration` into `main`; publication (H12).
+
+Things to know before starting:
+
+- The cloud container has no Chromium, Bubblewrap or WebKit; about 154 goblinsd tests fail there and pass in CI, so compare with the integration tip, not with zero.
+- `CARGO_TARGET_DIR` is shared between worktrees, so touch the changed `.rs` files before a build.
+- `scripts/test_repo_rules.py` only lets comment lines, timers, process starts and engine sleeps go down per file, forbids the em dash, and rejects a pipe into `grep -q` under `pipefail`.
+- `OWNER_ROUTES` in `phone.rs` must classify every owner route; both lanes add rows there, so expect a one-line merge.
+
 ## Where things are
 
 The work lives on branch `feat/v2-integration`, pushed; its tip is the commit that carries this text.
-`main` is at `ca59b55`, which is the tag `v2.0.0-1`, published on GitHub as a pre-release with signed installers.
-Pull request 65 takes the integration branch to `main` and is not merged: a screen test failed in each of its two runs, in a different job each time.
-The first run failed in `V2 release validation / linux-candidate` on `test_releasing_or_closing_lets_go_of_every_held_key_and_button` and `test_a_failed_lift_ends_the_screen_instead_of_handing_back_held_keys`.
-The second, run 48452526062, failed in `V2 source qualification / linux` on the second of those tests.
-Both tests are in `crates/goblinsd/tests/screen_routes.rs`, both failed on a wait that ran out, and both passed twice on pull request 63, so they depend on timing; find the cause and fix it, do not re-run until it passes.
+`main` is at `5a8ec4f`, the merge of pull request 65, and carries the tag `v2.0.0-2`.
+Code Goblins 2.0.0-2 is published on GitHub as a pre-release with installers for Windows, macOS and Linux; the Windows installer is signed by the company, and the release notes say who signed the Mac app.
+2.0.0-2 has not yet been installed on a clean computer or run with live agent accounts.
+The product page at goblins.siqstack.com installs 2.0.0-2 on all three systems and describes V2 with V2 screenshots, from website pull requests 93 and 94, merged and live; its caption says it is an early pre-release.
+Pull requests 51 (backup and uninstall, carrying the retention work of 58), 54 (composer and chat parity) and 62 (the grouped wake) are merged into the integration branch.
+Pull requests 55 (root issues) and 56 (scheduled asks) stay open and unreviewed, because their gates moved after 2.0.
+Pull request 64 (`wip/owner-cards`) failed its third security review and will not merge; "Decisions of December 10" says why.
 Read `AGENTS.md`, `DESIGN.md` and `docs/production-acceptance.md` before changing anything; the acceptance document is the contract.
-On December 10 the owner trimmed the contract from 68 gates to 44 with the words "trim the fat"; 3 are closed and 41 are open, since the owner reopened F05 later that day, and `scripts/production-preflight.py` expects the same 44.
+The contract has 44 gates for 2.0: C02, G02 and G05 are closed and 41 are open, and `scripts/production-preflight.py` expects the same 44.
 The 24 gates that moved after 2.0 are A03, A06, A08, B06, B07, B11, C03, C06, C09, D01, D03, D06, D08, D09, E06, E08, E12, E13, F06, H01, H02, H03, H04 and H09.
 Four gates stayed and were narrowed: A04, B02 (now Claude Code, Codex and Pi), E05 and E07.
 Code already merged for a moved gate stays in the tree and its tests still have to pass; the gate only stops blocking the release.
 The gate audit and the remaining-work list further down were written before the trim, so skip their entries for those 24 gates.
 The owner's goal is a polished public v2.0: installers on the SIQstack website for Windows through WSL2, macOS and Linux, a README with real screenshots and an update note, with V1 replaced.
-His bar for the product: he tells the CEO what he wants, it gets built, and he is asked only when he is needed, always in the chat.
-V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in a folder named `Code Goblins kept` in his Windows user folder.
+The owner's bar for the product: tell the CEO what is wanted, it gets built, and the owner is asked only when needed, always in the chat.
+V1 was stopped and uninstalled on December 8 at the owner's request; its source, branches, stashes, records and unlanded work are in Ubuntu WSL under `~/code/<project>` and `~/goblins-v1-archive`, and in a folder named `Code Goblins kept` in the owner's Windows user folder.
+
+## Decisions of December 10
+
+The owner tried 2.0.0-2 and called its first run and Settings a mess.
+The owner then said "You should literally just adopt from t3 code", and "It may need to be rebuilt into Rust, but at least the concept and designs and layouts of how things are presented and flows."
+So V2 keeps its Rust engine and React app and takes each screen's flow and layout from T3 Code, which is MIT licensed, in the Goblins look; `DESIGN.md` records the changed bullets.
+The owner also asked for the main agents first with real logos and the rest behind "More agents", for the app to find or create the projects folder and offer a folder browser instead of a typed path, and for an empty panel to be a centred goblin, one large line and one button.
+Asked "should V2 ask before running a command the way T3 does, instead of our own card that keeps failing its security review?", the owner answered "yes".
+So the run card of pull request 64 is dropped: an agent asks through its own permission request, the owner picks Allow once, Allow in this chat or Decline, and each chat has one mode, Supervised, Auto-accept edits or Full access.
+The sandbox stays on by default, and working outside it is a choice made for one chat.
+On T3's settings the owner said "there's a lot of good stuff": every setting gets one plain line, a default for all projects and an override for one, and Settings shows a setting only when the engine or the app acts on it.
+The first settings to bring over, after the new Settings page: default agent and model, the permission mode, goblins running at once and memory kept free, Enter or Ctrl+Enter to send, queue or interrupt, text size and chat width, confirmations, and the shortcuts list.
+Shown T3's pull requests page on a phone, the owner said "Pull requests and issues page is awesome", then "Use it for the git prs merge trains and issues tile" and "All grouped into git".
+So the Git tile becomes four sections under its title menu, Pull requests across all projects, Merge train, Issues and Changes, laid out after T3's page; pull request 73 records it in `DESIGN.md`.
+
+## Work in progress, not yet pushed
+
+Three workers build the owner's December 10 changes, each in its own worktree on a local branch from the integration tip:
+
+- `feat/first-run-setup`: the agents card, with the main agents first, a real logo for every agent and More agents, and the projects card, with new owner-only engine routes that find the projects folder, browse folders, create Projects and start a project; a Windows path such as `C:\dev` is accepted under WSL.
+- `feat/settings-sections`: Settings in grouped sections with a search field and one section at a time, the setting row with its line and reset, and one shared empty state for every empty panel; web only, and it already carries the logo commit of the branch above.
+- `feat/owner-step-cards`: the sign-in, renewed sign-in, elicitation, key and unreadable cards of pull request 64, without the run card; its first commit records the command decision in `DESIGN.md`.
+
+The three were started on one Claude account, stopped when it reached its weekly limit, and were restarted on the second account from their unsaved work.
+`docs/settings-rows` holds two `DESIGN.md` commits that the first two branches already carry, so it needs no pull request of its own.
+A read-only scoping of the permission modes is done, and settled three points by following T3 and the contract as written.
+Plan stays a separate read-only chat mode, as in T3, which keeps B10; a request waits as long as its turn runs instead of 300 seconds, which keeps B09; and the sandbox setting stays separate from the asking mode, with the internal `FullAccess` sandbox value renamed so Full access means only "never asks".
+C08 also needs the composer's `!` shell mode, the owner's own command run under the chat's sandbox and recorded, which is not the dropped run card.
+The modes start after `feat/owner-step-cards` merges, because they share its decision queue, attention model, Command Center, harness service, application routes, fixture controller and ACP fixture.
 
 ## What to do next, in order
 
-1. Make pull request 65 pass by fixing the cause of the failing screen tests, then merge it to `main`; the owner's standing word is that finished, reviewed and green work merges to `main` without asking.
-2. Build the second pre-release: wait for both runs on `main`, set the version to `2.0.0-2`, add the What's New entry and the README list for that build, tag `v2.0.0-2` on `main`, approve the signing steps of that run in the `release` environment, and publish it as a pre-release.
-   The version lives in eight places: `Cargo.toml`, `Cargo.lock`, `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/src-tauri/Cargo.lock`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/web/package.json`, `apps/web/package-lock.json` and `apps/web/src/ui/help/help-content.ts`.
-   A Mac app signed by a person is allowed in a pre-release until the owner says otherwise; the release notes say who signed it.
-3. Run the fix round for pull request 64 (`wip/owner-cards`), which failed its security review: the findings and the fix for each are in the block dated 22:49 UTC under "Work in flight", together with two more changes owed there, elicitation handling and resuming the asking goblin directly.
-   It needs a second security review before it merges.
-4. Review and merge the cloud pull requests whose gates stayed: 51 (backup and uninstall, H08), 62 (the grouped wake of A02; its playbook editing moved after 2.0) and 54 (composer and chat parity; check each item against the trimmed list first).
-5. Leave the cloud pull requests whose gates moved, 55 (root issues, A08) and 56 (scheduled asks, A06), unreviewed until after 2.0.
+1. When each worker reports, check its screenshots against `DESIGN.md` and the owner's notes, scan, push, open its pull request into `feat/v2-integration` and merge it when green.
+   Merge `feat/first-run-setup` first, because the settings branch carries its logo commit.
+   Then close pull request 64 with a note naming the branch that replaced it.
+2. Build the permission modes from the scoping report: three modes per chat, a request from outside the sandbox shown instead of refused, Allow once, Allow in this chat and Decline, and answers that survive a restart; this is where B09, B10 and C08 close.
+3. Build the Git tile of pull request 73 after `feat/settings-sections` merges, because that branch changes `git-tile.tsx` and `git-browser.tsx`; it can run beside the permission modes, which touch other files.
+4. Bring the first group of T3 settings into the new Settings page, each only once the engine or the app acts on it.
+5. Show the owner pictures of the new first run and Settings, then build 2.0.0-3 the way 2.0.0-2 was built; the version lives in `Cargo.toml`, `Cargo.lock`, `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/src-tauri/Cargo.lock`, `apps/desktop/src-tauri/tauri.conf.json`, `apps/web/package.json`, `apps/web/package-lock.json` and `apps/web/src/ui/help/help-content.ts`.
+   Tell the owner exactly what becomes public, and publish only after the owner's yes.
 6. Then close the open gates in the order of the audit, skipping the 24 that moved.
 7. The stable 2.0 and the installer on the website (H12) need all 44 gates closed; before anything becomes public, tell the owner exactly what it is.
 
 ## Waiting on the owner
 
-Pull request 93 in the website repository adds the pre-release download to the product page; it is for him to approve and is not merged or deployed.
-Seven cloud task cards were offered and never started (A07, B09, C09, A01, B02, B01 and C01); C09 has since moved after 2.0.
-Three questions were asked and not answered, and are not to be asked again unless he raises them: the 35 contract rewordings, the fine or coarse grid for the light wall, and three ideas taken from another open-source control plane.
-Two V1 leftovers were kept because they are the only copies of work: the commit bundles in `Code Goblins kept` and the local `no-mistakes` checkout, which has branches on no remote; he was told and has not said to delete them.
-A fresh orchestrator session was offered and never ran; when he tried, the desktop app could not create its worktree, and the repository's own Git link was found healthy.
+Seven cloud task cards were offered and never started (A07, B09, C09, A01, B02, B01 and C01); C09 has since moved after 2.0, and B09 is now part of the permission modes.
+Three questions were asked and not answered, and are not to be asked again unless the owner raises them: the 35 contract rewordings, the fine or coarse grid for the light wall, and three ideas taken from another open-source control plane.
+Two V1 leftovers were kept because they are the only copies of work: the commit bundles in `Code Goblins kept` and the local `no-mistakes` checkout, which has branches on no remote; the owner was told and has not said to delete them.
 
 ## How to work here
 
-The weekly plan allowance was at 98 percent early on December 10 UTC and resets on December 16 at 09:00 UTC; there are no usage credits.
-Cloud sessions draw on the same allowance, send no note when they end, and cannot be listed or stopped from a local session.
+The owner has two Claude plans; the first reached its weekly limit on December 10 and resets on December 15 at 15:00 UTC, and the work continues on the second.
+When one account is out, start new workers on the other; a running worker does not move by itself.
+Cloud sessions draw on the same allowances, send no note when they end, and cannot be listed or stopped from a local session.
 Give every worker and reviewer an explicit cheaper model; one that inherits the orchestrator's model costs several times more.
 Start small workers with tight briefs instead of resuming a worker that carries a large context.
 Each engine pull request adds a store module and routes to the same files, so merge related branches as one combined train, not one at a time.
 The linux check job takes about 47 minutes on a combined train, and its limit is 60.
 Before every push run the range scan, read its count, and push in a separate command.
-The owner's machine was cleaned on December 9 and 10.
-Every Ubuntu build folder is gone, so each worker needs a fresh one.
-The second drive letter no longer exists.
-The Windows Playwright browsers and build caches were deleted and are downloaded again on first use.
-The system drive has over 500 GB free.
+Every Ubuntu build folder was removed in the cleanup of December 9 and 10, so each worker makes a fresh one.
+Ubuntu has about 11 GB of memory: one Rust build or browser suite at a time per worker, and no more than three building workers at once.
+The repository's main checkout is on an older branch with uncommitted changes that are not part of this work; leave it alone and work in the worktrees.
 
 ## Merged and verified on the integration branch
 
@@ -757,7 +854,7 @@ What each open gate still lacks:
 - E08: no revise route (in flight); the question card sends no annotation; no number keys; only four card kinds where V1 had eleven; no answer history; no native notifier.
 - E09: charts and tables have no open action and no tile kind.
 - E10: the light theme has no scenes; rendered contrast is measured in the night theme only; no suite emulates touch.
-- E11: accounts, usage, updates, storage, CEO choices and compact routes (in flight); diagnostics only on the legacy page; no step cards for a missing key, a locked keyring or an expired sign-in; catalog sign-in still routes on a declared state; no project environment file linked into worktrees; key rows show the last four characters.
+- E11: accounts, usage, updates, storage, CEO choices and compact routes (in flight); diagnostics in Settings, This computer (pull request 97); no step cards for a missing key, a locked keyring or an expired sign-in; catalog sign-in still routes on a declared state; no project environment file linked into worktrees; key rows show no characters of a key (pull request 97).
 - E12, E13: the goblin screen and computer use (engine in flight, tile queued).
 - F06: each worktree builds its own target folder and no package store is shared or linked at worktree creation.
 - G01: size limits, repair budgets and the model for each role are constants, not policy; no contract template per tier; helpers get no tier.
@@ -765,10 +862,10 @@ What each open gate still lacks:
 - G06: Deep and Critical landing, the hold and the train (in flight, engine and web); no installation name on branches or receipts; the default branch comes from a cached ref; a squash landing is recognised only from this engine's own receipt.
 - G09: the storage view, the limit and housekeeping (in flight on `wip/retention`).
 - H01 to H04: the phone's engine side (pull request 47), its web side (queued), push and the Tailscale reader (not started).
-- H05: the Debian package carries no Herdr Core and declares no dependency, so a clean Linux install stops at the first launch; the release workflow has never run signed; then clean installs.
-- H06: on Linux and macOS setup only reports and installs nothing; `passt` is in no package list.
-- H07: the desktop updater is unwired and has no plugin; `/v2/updates` (in flight); only the adapter of an agent is versioned.
-- H08: restore, clone with a new identity, scheduled archiving and uninstall (cloud session `wip/backup-uninstall`).
+- H05: the Debian package carries the Herdr Core 0.1.23 whose checksum the build verified and depends on git, bubblewrap, passt and xvfb; `scripts/check-linux-package.py` fails a package without them in the release job and in the Linux job of `native-desktop.yml`, whose smoke now starts the installed app with no engine running and requires its own engine on the packaged Herdr Core; that smoke passed on a runner for the first time on pull request 99, the release workflow has never run signed, then clean installs.
+- H06: on Linux and macOS setup only reports and installs nothing; the Debian package now depends on `passt` (H05), and no other package list has it.
+- H07: built on `feat/h07-agent-programs`: each agent's program is recorded with its installed and offered version (catalog `agent-programs.json`, table `agent_programs_v1`, `program_finding` never calls a program current because its adapter is), an owner-installed program keeps its own update command, and the setting to apply agent and connector updates by themselves when idle (off by default, `/v2/updates/preference`, `may_apply_now` never picks the app or a busy agent). Wired together on the same branch: every check, `GET /v2/updates` and both presses included, reads the agents' programs at once, one cold read per agent at a time (a reading is kept as long as a fetched registry, 15 minutes by default, and taken again when the adapter changes), and lists each with `part` `program`, its installed and offered version, the state `elsewhere` (Goblins never applies it) and the reason, such as the owner's update command, or as unchecked with the reason, a failed reading included; adapter rows say `part` `adapter`. The web reads `part` (optional, so an older engine still parses), keys rows by kind, id and part, and shows a program row with its name, both versions and the reason, with no button and outside Update all and the notice. The controller's one-second tick claims a check every six hours without a new timer, runs it apart from the tick, and when the setting is on and Away is off applies only what `may_apply_now` allows through the per-agent press path; just before each agent it asks again whether the agent is idle, the setting is still on and Away is still off, and stops the agents after it otherwise. Operation IDs are `auto.` and a digest of the check's time and the agent, so each attempt is in `agent_operations` like a press; an error mid-pass keeps what the pass already applied or refused, and the tick prints the applied, the refused and why a pass stopped. Still open: a refusal kept where the owner sees it, not only printed; starter programs installed into versioned folders of their own; running an owner's update command; proving an applied automatic update and a busy agent left alone on a machine with Bubblewrap; the desktop updater is unwired and has no plugin.
+- H08: snapshot, same-machine restore, clone (new identity, cache namespaces, bridge tokens and phone address; phones and workers revoked), per-module versions that refuse a newer state or backup, an owner-only database and archive months, the scheduled archive of settled quests on the controller's tick and `goblinsd uninstall` are built and tested (`backup.rs`, `backup/restore.rs`, `archive.rs`, `uninstall.rs`, `tests/state_backup.rs`, `tests/safe_uninstall.rs`, `goblinsd/tests/storage_api.rs`); chats with no quest and the bound CEO chat's old turns are archived after 14 days since pull request 104; still missing: the web cannot show an archived chat; the Windows MSI and the Linux package do not run `goblinsd uninstall` and no screen offers backup, restore or uninstall; the restore test that mounts a folder needs Bubblewrap; a restore and uninstall on a clean machine are not recorded.
 - H11, H12: final screenshots, the line that the Mac follows, the website change and a publish step.
 
 Work nobody holds yet, one branch each, in the order it should start:
@@ -789,7 +886,7 @@ Work nobody holds yet, one branch each, in the order it should start:
 14. Delivery hardening (G01, G04, G06), after the landing train merges.
 15. Shared caches (F06); needs a Linux host with user namespaces.
 16. Phone push and the Tailscale reader (H03, H04), after pull request 47 merges.
-17. Install path (H05, H06, H07): Herdr Core in the Debian package, setup steps on Unix, the three-part agent update.
+17. Install path (H05, H06, H07): a clean install of the Debian package on a Linux desktop, setup steps on Unix, the three-part agent update.
 18. Desktop lifecycle and the app updater (E01, E08, H07); needs Windows and macOS runs and a signed release.
 19. The macOS sandbox (B10); needs a Mac.
 20. The WSL sign-in callback (B04); needs Windows.

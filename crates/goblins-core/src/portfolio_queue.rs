@@ -181,6 +181,10 @@ pub struct NodeRecord {
     pub assignment: Option<Assignment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -216,6 +220,27 @@ pub struct Dispatch {
     pub task_id: String,
     pub follows: Option<String>,
     pub task: Value,
+    pub after: Vec<Predecessor>,
+    pub base: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Predecessor {
+    pub stage: String,
+    pub task_id: String,
+    pub verified_head: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StageStart {
+    Heads {
+        heads: BTreeMap<String, String>,
+        base: String,
+    },
+    Refused {
+        heads: BTreeMap<String, String>,
+        reason: String,
+    },
 }
 
 #[derive(Debug)]
@@ -502,6 +527,8 @@ fn new_run(spec: &PlanSpec, number: u32, due_at_ms: i64) -> RunRecord {
                 }),
                 assignment: node.assignment.clone(),
                 waits_for: None,
+                verified_head: None,
+                base: None,
             })
             .collect(),
     }
@@ -528,6 +555,22 @@ fn queued_behind(node: &NodeRecord, tasks: &BTreeMap<String, TaskState>) -> Opti
         .get(behind)
         .is_some_and(|state| active(*state))
         .then(|| behind.clone())
+}
+
+const HELD_BY_A_QUESTION: &str = "waiting for an answer to the question its goblin asked the owner";
+
+fn held_by_questions(db: &Connection) -> Result<BTreeSet<String>> {
+    Ok(db
+        .prepare(
+            "SELECT DISTINCT w.task_id FROM owner_questions q INDEXED BY owner_questions_open_v1
+             JOIN ceo_wake_worker_questions_v1 w ON w.project_id=q.project_id AND w.question_id=q.id
+             JOIN autonomous_tasks_v1 t ON t.id=w.task_id
+             WHERE q.answer IS NULL
+               AND w.stage_count=json_array_length(t.stored,'$.record.steps')
+               AND json_extract(t.stored,'$.record.state')<>'cancelling'",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 const OPEN: &str = "json_extract(body,'$.record.finished_at_ms') IS NULL";
@@ -1274,7 +1317,12 @@ impl PortfolioQueue {
                     follow_ups,
                     session_limit,
                 } = observe(&tx, tracked_nodes(&plans))?;
-                let active_count = tasks.values().filter(|state| active(**state)).count();
+                let held = held_by_questions(&tx)?;
+                let running = tasks.values().filter(|state| active(**state)).count();
+                let active_count = tasks
+                    .iter()
+                    .filter(|(id, state)| active(**state) && !held.contains(*id))
+                    .count();
                 let mut candidates = Vec::new();
                 let mut stalls = Vec::new();
                 let mut claimed_but_not_created = None;
@@ -1298,7 +1346,10 @@ impl PortfolioQueue {
                                 if let Some(state) = state {
                                     node.phase = Phase::Linked;
                                     node.task_state = Some(*state);
-                                    node.reason = None;
+                                    node.reason = (node.follows.is_none()
+                                        && active(*state)
+                                        && held.contains(&node.task_id))
+                                    .then(|| HELD_BY_A_QUESTION.into());
                                 } else if node.phase == Phase::Dispatching {
                                     claimed_but_not_created.get_or_insert((pi, ri, ni));
                                 } else if node.phase != Phase::Uncertain {
@@ -1394,7 +1445,7 @@ impl PortfolioQueue {
                             node.waits_for = Some(behind);
                         } else if active_count >= record.max_active {
                             node.reason = Some("portfolio active-task limit reached".into());
-                        } else if active_count >= session_limit {
+                        } else if running >= session_limit {
                             node.reason = Some(format!(
                                 "waiting for a running task to finish: this machine runs {session_limit} session{} at once",
                                 if session_limit == 1 { "" } else { "s" }
@@ -1442,6 +1493,18 @@ impl PortfolioQueue {
                 });
                 let dispatch = claim.map(|(pi, ri, ni)| {
                     let plan = &mut plans[pi];
+                    let nodes = &plan.record.runs[ri].nodes;
+                    let after = nodes[ni]
+                        .depends_on
+                        .iter()
+                        .filter_map(|stage| nodes.iter().find(|other| &other.id == stage))
+                        .filter(|other| other.project_id == nodes[ni].project_id)
+                        .map(|other| Predecessor {
+                            stage: other.id.clone(),
+                            task_id: other.task_id.clone(),
+                            verified_head: other.verified_head.clone(),
+                        })
+                        .collect();
                     let node = &mut plan.record.runs[ri].nodes[ni];
                     node.phase = Phase::Dispatching;
                     node.reason = None;
@@ -1452,6 +1515,8 @@ impl PortfolioQueue {
                         task_id: node.task_id.clone(),
                         follows: node.follows.clone(),
                         task,
+                        after,
+                        base: node.base.clone(),
                     }
                 });
                 for (plan, read) in plans.iter_mut().zip(&read) {
@@ -1467,6 +1532,55 @@ impl PortfolioQueue {
                 }
                 tx.commit()?;
                 Ok(dispatch)
+            })
+            .await
+    }
+
+    pub async fn start_from(
+        &self,
+        plan_id: String,
+        task_id: String,
+        start: StageStart,
+    ) -> Result<()> {
+        self.0
+            .call(move |db, clock| {
+                let tx = db.transaction()?;
+                let mut plan =
+                    load(&tx, &plan_id)?.ok_or_else(|| invalid("unknown portfolio plan"))?;
+                let run = plan
+                    .record
+                    .runs
+                    .iter_mut()
+                    .find(|run| run.nodes.iter().any(|node| node.task_id == task_id))
+                    .ok_or_else(|| invalid("unknown portfolio task claim"))?;
+                let (heads, outcome) = match start {
+                    StageStart::Heads { heads, base } => (heads, Ok(base)),
+                    StageStart::Refused { heads, reason } => (heads, Err(reason)),
+                };
+                for node in &mut run.nodes {
+                    if let Some(head) = heads.get(&node.task_id) {
+                        node.verified_head = Some(head.clone());
+                    }
+                }
+                let node = run
+                    .nodes
+                    .iter_mut()
+                    .find(|node| node.task_id == task_id)
+                    .ok_or_else(|| invalid("unknown portfolio task claim"))?;
+                if node.phase != Phase::Dispatching {
+                    return Err(invalid("the stage is no longer being dispatched"));
+                }
+                match outcome {
+                    Ok(base) => node.base = Some(base),
+                    Err(reason) => {
+                        node.phase = Phase::Stopped;
+                        node.reason = Some(reason.chars().take(1024).collect());
+                        record_stall(&tx, clock.now_ms(), &plan_id, node)?;
+                    }
+                }
+                save(&tx, &plan)?;
+                tx.commit()?;
+                Ok(())
             })
             .await
     }

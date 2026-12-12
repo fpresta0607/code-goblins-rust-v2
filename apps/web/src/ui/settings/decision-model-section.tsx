@@ -8,6 +8,7 @@ import { reasonName } from "../decision-reasons";
 import { ListGroup } from "../list-group";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
+import { LoadLine } from "../load-line";
 import { NameText } from "../name-text";
 import { StateLine } from "../state-line";
 import { ModelCapRow } from "./model-cap-row";
@@ -40,14 +41,7 @@ export type DecisionModelSectionProps = {
 
 export function DecisionModelSection({ model, decisions, isBusy, failure, staleError, timeZone, actions }: DecisionModelSectionProps) {
   const [confirming, setConfirming] = useState<Confirming | null>(null);
-  if (model.status === "loading" || model.status === "unavailable") return null;
-  if (model.status === "error") {
-    return (
-      <ListGroup label="Decision model" data-feature="settings-decision-model">
-        <StateLine kind="error" text={model.message} onRetry={actions.onRetry} />
-      </ListGroup>
-    );
-  }
+  if (model.status !== "ready") return <LoadLine state={model} unavailable="The decision model is not reported yet" onRetry={actions.onRetry} />;
   const settings = model.data;
   const provider = providerName(settings);
   const names = projectNames(settings.projects);
@@ -71,7 +65,7 @@ export function DecisionModelSection({ model, decisions, isBusy, failure, staleE
     else actions.onSetEnabled(true);
   };
   return (
-    <ListGroup label="Decision model" data-feature="settings-decision-model">
+    <div className="grid gap-1">
       {staleError && <StateLine kind="error" text={staleError} onRetry={actions.onRetry} />}
       <ModelSwitchRow model={settings} isBusy={isBusy} onPress={pressSwitch} />
       {confirming?.kind === "on" && (
@@ -117,6 +111,6 @@ export function DecisionModelSection({ model, decisions, isBusy, failure, staleE
           </Loaded>
         </ListGroup>
       </div>
-    </ListGroup>
+    </div>
   );
 }

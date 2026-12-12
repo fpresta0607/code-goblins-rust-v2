@@ -270,6 +270,15 @@ impl Fixture {
     /// Ends a launched turn the way a finished wrapper does: a private receipt
     /// with the final message, and a terminal that exited. The caller ticks.
     async fn settle_turn(&self, chat_id: &str, turn_id: &str, message: &str) {
+        self.settle_turn_with(
+            chat_id,
+            turn_id,
+            &[json!({"kind":"message","text":message,"data":{}})],
+        )
+        .await;
+    }
+
+    async fn settle_turn_with(&self, chat_id: &str, turn_id: &str, events: &[Value]) {
         let mut launched = None;
         for _ in 0..20 {
             self.tick().await;
@@ -298,8 +307,21 @@ impl Fixture {
         )
         .unwrap();
         let journal = directory.join("events.jsonl");
-        let event = json!({"seq":1,"turn_id":turn_id,"kind":"message","text":message,"data":{},"created_at_ms":0});
-        fs::write(&journal, format!("{event}\n")).unwrap();
+        let lines: String = events
+            .iter()
+            .zip(1..)
+            .map(|(event, seq)| {
+                let mut event = event.clone();
+                event["seq"] = json!(seq);
+                event["turn_id"] = json!(turn_id);
+                event["created_at_ms"] = json!(0);
+                if event.get("text").is_none() {
+                    event["text"] = Value::Null;
+                }
+                format!("{event}\n")
+            })
+            .collect();
+        fs::write(&journal, lines).unwrap();
         fs::set_permissions(journal, fs::Permissions::from_mode(0o600)).unwrap();
         self.exit_terminal(&address);
     }
@@ -724,7 +746,9 @@ async fn an_approved_task_reaching_ready_wakes_the_ceo_exactly_once_across_resta
         .as_str()
         .unwrap()
         .to_owned();
-    let ready = format!("Task {task_id} \"Build the fixture feature\" in project project is ready");
+    let ready = format!(
+        "- Project \"Project\" (project):\n  - Task {task_id} \"Build the fixture feature\" is ready"
+    );
     f.handle_wake().await;
     f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
         .await;
@@ -877,6 +901,179 @@ async fn an_approved_follow_up_lands_in_the_session_that_already_holds_the_work(
     assert_eq!(node["phase"], "linked");
     assert_eq!(node["task_state"], "ready");
     assert_eq!(f.application.tasks.list().await.unwrap().len(), 1);
+}
+
+async fn approve_a_follow_up(f: &Fixture, id: &str, task_id: &str, instruction: &str) -> Value {
+    let (status, proposed) = f
+        .ceo_tool(
+            "goblins_propose_follow_up",
+            json!({"id":id,"task_id":task_id,"project_id":"project","instruction":instruction}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{proposed}");
+    f.ok(
+        "POST",
+        &format!(
+            "/v2/portfolio/proposals/{}/approve",
+            proposed["proposal_id"].as_str().unwrap()
+        ),
+        json!({}),
+    )
+    .await;
+    proposed
+}
+
+async fn turns_of(f: &Fixture, chat_id: &str) -> Vec<goblins_core::harness::TurnRecord> {
+    f.application.chats.status(chat_id).await.unwrap().turns
+}
+
+#[tokio::test]
+async fn follow_ups_proposed_during_a_turn_wait_for_its_end_and_arrive_in_order_as_new_turns() {
+    let f = Fixture::new().await;
+    f.start_ceo().await;
+    let proposal = f.propose("ceo-plan").await;
+    let approved = f
+        .ok(
+            "POST",
+            &format!("/v2/portfolio/proposals/{proposal}/approve"),
+            json!({}),
+        )
+        .await;
+    let task_id = approved["plan"]["runs"][0]["nodes"][0]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.handle_wake().await;
+    f.settle_stage(&task_id, TaskStepKind::Plan, "Change the fixture file.")
+        .await;
+    let running = f.stage(&task_id, TaskStepKind::Implement).await;
+    let chat_id = running.chat_id.clone().unwrap();
+    let running_turn = running.turn_id.clone().unwrap();
+    let mut started = Vec::new();
+    for _ in 0..20 {
+        f.tick().await;
+        if let Ok(chat) = f.application.chats.status(&chat_id).await
+            && !chat.turns.is_empty()
+        {
+            started = chat.turns;
+            break;
+        }
+    }
+    let running_text = started[0].text.clone();
+
+    let first =
+        approve_a_follow_up(&f, "follow-up-1", &task_id, "Also cover the empty input.").await;
+    approve_a_follow_up(&f, "follow-up-2", &task_id, "Then cover the long input.").await;
+    let mut during_the_turn = Vec::new();
+    for _ in 0..5 {
+        f.tick().await;
+        during_the_turn.push(turns_of(&f, &chat_id).await);
+    }
+    let waiting = f.plans().await;
+
+    f.settle_turn(&chat_id, &running_turn, "Changed the fixture file.")
+        .await;
+    f.pass_gate(&task_id).await;
+    let review = f.stage(&task_id, TaskStepKind::Review).await;
+    let turns_before_ready = turns_of(&f, &chat_id).await;
+    f.settle_turn(
+        review.chat_id.as_deref().unwrap(),
+        review.turn_id.as_deref().unwrap(),
+        APPROVED_REVIEW,
+    )
+    .await;
+    let mut after_the_boundary = Vec::new();
+    for _ in 0..20 {
+        f.tick().await;
+        after_the_boundary = turns_of(&f, &chat_id).await;
+        if after_the_boundary.len() > 1 {
+            break;
+        }
+    }
+    let first_running = f.application.tasks.get(&task_id).await.unwrap();
+    let mut while_first_runs = Vec::new();
+    for _ in 0..5 {
+        f.tick().await;
+        while_first_runs.push(turns_of(&f, &chat_id).await);
+    }
+    f.settle_stage(
+        &task_id,
+        TaskStepKind::Implement,
+        "Covered the empty input.",
+    )
+    .await;
+    f.pass_gate(&task_id).await;
+    f.settle_stage(&task_id, TaskStepKind::Review, APPROVED_REVIEW)
+        .await;
+    let mut after_the_second_boundary = Vec::new();
+    for _ in 0..20 {
+        f.tick().await;
+        after_the_second_boundary = turns_of(&f, &chat_id).await;
+        if after_the_second_boundary.len() > 2 {
+            break;
+        }
+    }
+
+    assert_eq!(first["routes"][0]["route"], "after_current_work", "{first}");
+    assert!(!during_the_turn[0][0].state.is_terminal());
+    for turns in &during_the_turn {
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].id, running_turn);
+        assert_eq!(turns[0].text, running_text);
+        assert!(!turns[0].state.is_terminal());
+    }
+    assert!(!running_text.contains("empty input") && !running_text.contains("long input"));
+    for plan in waiting.iter().filter(|plan| plan["id"] != "ceo-plan") {
+        let node = &plan["runs"][0]["nodes"][0];
+        assert_eq!(node["phase"], "pending", "{plan}");
+        assert_eq!(
+            node["reason"], "waiting for the held task to be ready for a follow-up",
+            "{plan}"
+        );
+    }
+    assert_eq!(turns_before_ready.len(), 1);
+    assert!(turns_before_ready[0].state.is_terminal());
+    assert_eq!(after_the_boundary.len(), 2);
+    assert_eq!(after_the_boundary[0].id, running_turn);
+    assert_eq!(after_the_boundary[0].text, running_text);
+    assert!(after_the_boundary[0].state.is_terminal());
+    assert_ne!(after_the_boundary[1].id, running_turn);
+    assert!(
+        after_the_boundary[1]
+            .text
+            .contains("Also cover the empty input.")
+    );
+    assert!(
+        !after_the_boundary[1]
+            .text
+            .contains("Then cover the long input.")
+    );
+    assert_eq!(first_running.state, TaskState::Implementing);
+    for turns in &while_first_runs {
+        assert_eq!(turns.len(), 2);
+        assert!(!turns[1].state.is_terminal());
+    }
+    assert_eq!(after_the_second_boundary.len(), 3);
+    assert!(after_the_second_boundary[1].state.is_terminal());
+    assert!(
+        after_the_second_boundary[2]
+            .text
+            .contains("Then cover the long input.")
+    );
+    assert!(
+        !after_the_second_boundary[2]
+            .text
+            .contains("Also cover the empty input.")
+    );
+    let ids: Vec<_> = after_the_second_boundary
+        .iter()
+        .map(|turn| turn.id.as_str())
+        .collect();
+    assert_eq!(ids[0], running_turn);
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        3
+    );
 }
 
 #[tokio::test]
@@ -1704,9 +1901,20 @@ impl Fixture {
         bytes: Vec<u8>,
         token: Option<&str>,
     ) -> (StatusCode, Value) {
+        self.upload_into("ceo", operation, name, bytes, token).await
+    }
+
+    async fn upload_into(
+        &self,
+        chat: &str,
+        operation: &str,
+        name: Option<&str>,
+        bytes: Vec<u8>,
+        token: Option<&str>,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method("POST")
-            .uri(format!("/v2/chats/ceo/attachments/{operation}"))
+            .uri(format!("/v2/chats/{chat}/attachments/{operation}"))
             .header("Host", HOST)
             .header("Origin", format!("http://{HOST}"))
             .header("Content-Type", "application/octet-stream");
@@ -1963,6 +2171,72 @@ async fn test_upload_repeat_returns_same_attachment() {
 }
 
 #[tokio::test]
+async fn test_upload_refuses_a_picture_for_an_agent_that_said_it_takes_none() {
+    let f = Fixture::new().await;
+    let catalog = f.call("GET", "/v2/catalog", None).await.1;
+    let mut harnesses = catalog["document"]["harnesses"].as_array().unwrap().clone();
+    harnesses.push(json!({"id":"fixture-acp","label":"Fixture ACP","enabled":true,"vendor":"custom","protocol":"acp","executable":"/bin/echo",
+        "arguments":[{"kind":"literal","value":"--acp"}],"capabilities":["structured_chat","streaming","resume"]}));
+    f.ok(
+        "POST",
+        "/v2/catalog",
+        json!({"expected_revision":catalog["revision"],"document":{"harnesses":harnesses}}),
+    )
+    .await;
+    f.ok(
+        "POST",
+        "/v2/chats",
+        json!({"id":"acp","project_id":"project","selection":{"mode":"explicit","profile_id":"fixture-acp"},"resources":small_resources()}),
+    )
+    .await;
+    let picture = png(3, 2, 0);
+    let upload = |operation: &'static str, bytes: Vec<u8>| {
+        f.upload_into(
+            "acp",
+            operation,
+            Some("diagram.png"),
+            bytes,
+            Some(OWNER_TOKEN),
+        )
+    };
+    let (unknown, _) = upload("upload-1", picture.clone()).await;
+    f.ok(
+        "POST",
+        "/v2/chats/acp/turns",
+        json!({"id":"turn-1","text":"Look"}),
+    )
+    .await;
+    f.settle_turn_with(
+        "acp",
+        "turn-1",
+        &[
+            json!({"kind":"acp_capabilities","data":{"protocol_version":1,"prompt_image":false}}),
+            json!({"kind":"message","text":"Looked.","data":{}}),
+        ],
+    )
+    .await;
+    f.tick().await;
+
+    let (refused, reason) = upload("upload-2", png(4, 2, 0)).await;
+    let (notes, _) = upload("upload-3", b"# Notes\n".to_vec()).await;
+    let (ceo, _) = f.upload("upload-4", "diagram.png", png(4, 2, 0)).await;
+
+    assert_eq!(
+        unknown,
+        StatusCode::OK,
+        "an agent that never connected is not refused"
+    );
+    assert_eq!(refused, StatusCode::BAD_REQUEST, "{reason}");
+    assert_eq!(reason["error"], "this agent does not take pictures");
+    assert_eq!(notes, StatusCode::OK, "text still goes to it");
+    assert_eq!(
+        ceo,
+        StatusCode::OK,
+        "a native harness keeps its own transport"
+    );
+}
+
+#[tokio::test]
 async fn test_upload_requires_the_owner_token() {
     let f = Fixture::new().await;
 
@@ -2046,4 +2320,229 @@ async fn test_unused_upload_swept_after_a_day() {
         f.attachment(&digest_of(&picture)).await.0,
         StatusCode::NOT_FOUND
     );
+}
+
+impl Fixture {
+    async fn uploaded(&self, operation: &str, name: &str, bytes: &[u8]) -> String {
+        let (status, uploaded) = self.upload(operation, name, bytes.to_vec()).await;
+        assert_eq!(status, StatusCode::OK, "{uploaded}");
+        uploaded["attachment"]["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn queue_files(&self, message: &str, attachments: &[&String]) -> (StatusCode, Value) {
+        self.call(
+            "POST",
+            "/v2/chats/ceo/queue",
+            Some(json!({"id":message,"text":"Read these","attachments":attachments})),
+        )
+        .await
+    }
+
+    async fn launched_files(&self, turn_id: &str) -> Vec<Value> {
+        for _ in 0..20 {
+            self.tick().await;
+            let launched = fs::read_dir(self.root.path().join("state/chats"))
+                .unwrap()
+                .flat_map(|chat| fs::read_dir(chat.unwrap().path()).unwrap())
+                .filter_map(|turn| fs::read(turn.unwrap().path().join("launch.json")).ok())
+                .map(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap())
+                .find(|descriptor| descriptor["turn_id"] == turn_id);
+            if let Some(descriptor) = launched {
+                return descriptor["attachments"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+            }
+        }
+        panic!("the turn {turn_id} was never launched");
+    }
+
+    async fn sweep_long_after(&self) {
+        self.application
+            .attachments
+            .sweep(goblins_core::state::now_ms() + 2 * DAY_MS)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn test_queue_keeps_attachments() {
+    let f = Fixture::new().await;
+    let picture = f.uploaded("upload-1", "diagram.png", &png(3, 2, 0)).await;
+    let notes = f.uploaded("upload-2", "notes.md", b"# Notes\n").await;
+    let unused = f.uploaded("upload-3", "spare.md", b"# Spare\n").await;
+
+    let (status, queued) = f.queue_files("message-1", &[&picture, &notes]).await;
+    let (again, repeated) = f.queue_files("message-1", &[&picture, &notes]).await;
+    let (other, refused) = f.queue_files("message-1", &[&picture]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    assert_eq!((again, &repeated), (StatusCode::ACCEPTED, &queued));
+    assert_eq!(other, StatusCode::CONFLICT, "{refused}");
+
+    let f = f.restart().await;
+    f.sweep_long_after().await;
+
+    let chat = f.application.chats.status("ceo").await.unwrap();
+    assert_eq!(
+        chat.message_queue[0].attachments,
+        [picture.clone(), notes.clone()]
+    );
+    assert!(f.stored_attachment(&picture).exists());
+    assert!(f.stored_attachment(&notes).exists());
+    assert!(
+        !f.stored_attachment(&unused).exists(),
+        "an unused upload is still swept"
+    );
+
+    let files = f.launched_files("message-1").await;
+    f.sweep_long_after().await;
+
+    let given: Vec<_> = files
+        .iter()
+        .map(|file| {
+            (
+                file["id"].as_str().unwrap(),
+                file["name"].as_str().unwrap(),
+                file["media_type"].as_str(),
+                file["is_current"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        given,
+        [
+            (picture.as_str(), "diagram.png", Some("image/png"), true),
+            (notes.as_str(), "notes.md", Some("text/plain"), true),
+        ]
+    );
+    assert!(
+        f.stored_attachment(&picture).exists(),
+        "a sent file is kept"
+    );
+
+    f.settle_turn("ceo", "message-1", "Read.").await;
+    f.tick().await;
+    f.ok(
+        "POST",
+        "/v2/chats/ceo/turns",
+        json!({"id":"turn-2","text":"And again"}),
+    )
+    .await;
+    let earlier = f.launched_files("turn-2").await;
+
+    assert_eq!(earlier.len(), 2, "{earlier:?}");
+    assert!(
+        earlier.iter().all(|file| file["is_current"] == false),
+        "{earlier:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_a_chat_goes_on_after_files_it_sent_earlier_are_lost() {
+    let f = Fixture::new().await;
+    let picture = f.uploaded("upload-1", "diagram.png", &png(3, 2, 0)).await;
+    let notes = f.uploaded("upload-2", "notes.md", b"# Notes\n").await;
+    let kept = f.uploaded("upload-3", "kept.png", &png(4, 2, 0)).await;
+    let (status, queued) = f.queue_files("message-1", &[&picture, &notes, &kept]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    assert_eq!(f.launched_files("message-1").await.len(), 3);
+    f.settle_turn("ceo", "message-1", "Read.").await;
+    f.tick().await;
+    fs::remove_file(f.stored_attachment(&picture)).unwrap();
+    fs::remove_file(f.stored_attachment(&notes)).unwrap();
+
+    f.ok(
+        "POST",
+        "/v2/chats/ceo/turns",
+        json!({"id":"turn-2","text":"And again"}),
+    )
+    .await;
+    let earlier = f.launched_files("turn-2").await;
+
+    assert_eq!(earlier.len(), 1, "{earlier:?}");
+    assert_eq!(earlier[0]["id"], kept);
+    assert_eq!(earlier[0]["media_type"], "image/png");
+}
+
+#[tokio::test]
+async fn test_queue_forgets_the_files_of_a_cancelled_message() {
+    let f = Fixture::new().await;
+    let notes = f.uploaded("upload-1", "notes.md", b"# Notes\n").await;
+    let (status, queued) = f.queue_files("message-1", &[&notes]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+
+    f.ok(
+        "POST",
+        "/v2/chats/ceo/queue/message-1",
+        json!({"action":"cancel","expected_revision":1}),
+    )
+    .await;
+    f.sweep_long_after().await;
+
+    assert!(!f.stored_attachment(&notes).exists());
+}
+
+#[tokio::test]
+async fn test_queue_refuses_unknown_attachment() {
+    let f = Fixture::new().await;
+    let notes = f.uploaded("upload-1", "notes.md", b"# Notes\n").await;
+    let mut nine = Vec::new();
+    for number in 0..9 {
+        nine.push(
+            f.uploaded(&format!("upload-{}", number + 2), "n.md", &[b'a' + number])
+                .await,
+        );
+    }
+
+    for attachments in [
+        vec!["0".repeat(64)],
+        vec!["not-a-digest".to_owned()],
+        vec![notes.clone(), notes.clone()],
+        nine,
+    ] {
+        for route in ["queue", "turns"] {
+            let (status, refused) = f
+                .call(
+                    "POST",
+                    &format!("/v2/chats/ceo/{route}"),
+                    Some(json!({"id":"message-1","text":"Read these","attachments":attachments})),
+                )
+                .await;
+
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{route} {attachments:?}: {refused}"
+            );
+        }
+    }
+    let chat = f.application.chats.status("ceo").await.unwrap();
+    assert!(chat.message_queue.is_empty() && chat.turns.is_empty());
+}
+
+#[tokio::test]
+async fn test_turn_refuses_attachment_from_other_project() {
+    let f = Fixture::new().await;
+    let elsewhere = f
+        .application
+        .attachments
+        .upload("ceo", "other", "upload-1", "notes.md", b"# Theirs\n")
+        .await
+        .unwrap()
+        .id;
+
+    for route in ["queue", "turns"] {
+        let (status, refused) = f
+            .call(
+                "POST",
+                &format!("/v2/chats/ceo/{route}"),
+                Some(json!({"id":"message-1","text":"Read this","attachments":[elsewhere]})),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {refused}");
+    }
+    let chat = f.application.chats.status("ceo").await.unwrap();
+    assert!(chat.message_queue.is_empty() && chat.turns.is_empty());
 }

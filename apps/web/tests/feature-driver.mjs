@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { FEATURES } from "../src/feature-map.ts";
+import GIT_HOSTING from "../src/gallery/git-hosting.json" with { type: "json" };
 import PINNED_TRAIN from "../src/gallery/merge-train.json" with { type: "json" };
 import { THEME_STORAGE_KEY } from "../src/theme.ts";
 import { addShowPicture, addSitePicture, awayStretch, createFixtureController, DECISION_MODEL, fixtureTab, isUnservedRoute, modelCard, origin, phoneDevice, plainPng, QUEST_ROUTE, SAMPLE_SITE_PICTURE, sampleAwayReport, serveDecisionModel, servePhone, serveShows, serveSites } from "./fixture-controller.mjs";
-import { POSSIBLE_MERGE_REMOVAL } from "./fixture-controller.mjs";
+import { elicitationCard, keyCard, POSSIBLE_MERGE_REMOVAL, serveOwnerCards, signInCard } from "./fixture-controller.mjs";
+import { createSetup } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } };
@@ -528,7 +530,7 @@ export function addMergeTrain(fixture) {
     quest("palette", "studio", "Palette contrast"),
     quest("theme", "studio", "Theme switch"),
   );
-  const landing = (id, position, task_id, title, state, parts = {}) => ({ id, position, task_id, title, state, lander: "ceo", head: null, reason: null, note: null, deadline_ms: null, ...parts });
+  const landing = (id, position, task_id, title, state, parts = {}) => ({ id, position, task_id, title, state, lander: "ceo", head: null, reason: null, note: null, deadline_ms: null, pull_request_url: null, checks: "pending", ...parts });
   const atlas = structuredClone(PINNED_TRAIN);
   atlas.entries.unshift(landing("land-avatar", 2, "avatar", "Avatar upload", "removed", { head: "5e".repeat(20), reason: POSSIBLE_MERGE_REMOVAL }));
   const studio = {
@@ -545,6 +547,45 @@ export function addMergeTrain(fixture) {
     ["studio", studio],
   ]);
   fixture.possibleMerges.add("land-search");
+}
+
+export const PULL_REQUEST_DIFF = [
+  "diff --git a/src/export.rs b/src/export.rs",
+  "--- a/src/export.rs",
+  "+++ b/src/export.rs",
+  "@@ -10,4 +10,5 @@ pub fn export(rows: &[Row]) -> Result<()> {",
+  "     let mut out = File::create(path)?;",
+  "-    out.write_all(&render(rows))?;",
+  "+    for chunk in rows.chunks(CHUNK_ROWS) {",
+  "+        out.write_all(&render(chunk))?;",
+  "+    }",
+  "     Ok(())",
+  "",
+].join("\n");
+
+export function pullRequestPage(row, parts = {}) {
+  return {
+    page: {
+      row,
+      body: "Streams the export in chunks, so a file over a gigabyte no longer holds the whole response in memory.\n\n- Writes each chunk as it is rendered\n- Keeps the file format unchanged",
+      head: "4f".repeat(20),
+      checks: [
+        { name: "test", result: "passed", url: "https://github.com/acme/atlas/actions/runs/10" },
+        { name: "lint", result: "passed", url: null },
+        { name: "deploy preview", result: "pending", url: null },
+      ],
+      comments: [{ author: "outside-dev", body: "Tried it on the 2 GB sample and it finishes.", created_at: "2026-12-09T11:20:00Z", url: "https://github.com/acme/atlas/pull/48#issuecomment-1" }],
+      diff: PULL_REQUEST_DIFF,
+      ...parts,
+    },
+    fetched_at_ms: GIT_HOSTING.fetched_at_ms,
+    error: null,
+  };
+}
+
+export function addGitHosting(fixture) {
+  const listing = structuredClone(GIT_HOSTING);
+  fixture.gitHosting = { listing, afterRefresh: null, refreshes: 0, routeFailures: new Map(), pages: new Map([["atlas/48", pullRequestPage(listing.pull_requests[0])]]) };
 }
 
 function addTerminal(fixture) {
@@ -1054,15 +1095,26 @@ export function addSigningInAgents(fixture) {
   };
 }
 
+function addFirstRunAgents(fixture) {
+  const offered = (id, name) => ({ id, name, version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null });
+  fixture.agents = {
+    agents: [
+      { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null, sign_in: null },
+      { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null, sign_in: null },
+    ],
+    available: [offered("pi-acp", "Pi"), offered("opencode", "OpenCode"), offered("goose", "goose"), offered("amp-acp", "Amp")],
+  };
+}
+
 const FIXTURE_STATES = {
-  "first-run": (fixture) => {
-    fixture.agents = {
-      agents: [
-        { id: "claude-code", name: "Claude Code", version: "2.1.228", state: "ready", reason: null, sign_in: null },
-        { id: "codex", name: "Codex", version: "0.147.0", state: "needs_sign_in", reason: null, sign_in: null },
-      ],
-      available: [{ id: "opencode", name: "OpenCode", version: "1.0.3", state: "not_installed", installable: true, unavailable_reason: null, reason: null }],
-    };
+  "first-run": addFirstRunAgents,
+  "first-run-new": (fixture) => {
+    addFirstRunAgents(fixture);
+    fixture.projects.length = 0;
+  },
+  "first-run-machine": (fixture) => {
+    addFirstRunAgents(fixture);
+    fixture.setup = createSetup();
   },
   "signing-in": addSigningInAgents,
   ready: (fixture) => {
@@ -1148,6 +1200,11 @@ const FIXTURE_STATES = {
     addMergeTrain(fixture);
     fixture.trains.set("studio", { project_id: "studio", hold: { reason: TRAIN_HOLD_REASON, held_at_ms: WORKSHOP_OPENED_AT }, entries: [], open_not_listed: 0 });
   },
+  "git-hosting": (fixture) => {
+    addCeo(fixture);
+    addMergeTrain(fixture);
+    addGitHosting(fixture);
+  },
   terminals: (fixture) => {
     addCeo(fixture);
     addTerminal(fixture);
@@ -1222,6 +1279,23 @@ const FIXTURE_STATES = {
     addCeo(fixture);
     addUnpricedDecisionModel(fixture);
   },
+  "waiting-unreadable-card": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [elicitationCard("ask-unreadable", { kind: "field", title: "Sign-in code", receives: "Gemini CLI receives what you type" }, { message: `Enter${String.fromCharCode(0x2065)} the code` })]);
+  },
+  "waiting-elicitation": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [elicitationCard("ask-code", { kind: "field", title: "OpenRouter key for project Atlas", receives: "Gemini CLI receives what you type" })]);
+  },
+  "waiting-key": (fixture) => {
+    addCeo(fixture);
+    serveOwnerCards(fixture, [keyCard("key-hero", { kind: "provider_key", provider: "openrouter", provider_name: "OpenRouter" })]);
+  },
+  "waiting-sign-in": (fixture) => {
+    addCeo(fixture);
+    addSigningInAgents(fixture);
+    serveOwnerCards(fixture, [signInCard("codex", "Codex", { cause: "expired", reason: "Your session expired, run the login first" })]);
+  },
 };
 
 export function fixtureFor(state) {
@@ -1242,8 +1316,14 @@ async function perform(page, step) {
   }
   if (step.kind === "type") {
     const field = page.getByRole("textbox", { name: step.field, exact: true });
-    await field.fill(step.text);
+    await field.fill("");
+    await field.pressSequentially(step.text);
     if (step.isSent) await field.press("Enter");
+    return;
+  }
+  if (step.kind === "attach") {
+    const composer = page.getByRole("textbox", { name: step.field, exact: true }).locator("xpath=ancestor::*[@data-mode][1]");
+    await composer.locator("input[type=file]").setInputFiles({ name: step.file, mimeType: "text/plain", buffer: Buffer.from(step.file) });
     return;
   }
   if (step.kind === "select") {
@@ -1270,6 +1350,7 @@ async function perform(page, step) {
 function describe(step) {
   if (step.kind === "open") return `opening ${step.address}`;
   if (step.kind === "type") return `typing ${step.text} into ${step.field}${step.isSent ? " and sending it" : ""}`;
+  if (step.kind === "attach") return `attaching ${step.file} beside ${step.field}`;
   if (step.kind === "drag") return `dragging ${step.tile} over ${step.over}`;
   if (step.kind === "select") return `selecting ${step.text}`;
   return `pressing the ${step.role} ${step.name}${step.within ? ` in ${step.within}` : ""}`;

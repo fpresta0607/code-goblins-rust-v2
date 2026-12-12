@@ -14,7 +14,96 @@ const root = path.resolve(import.meta.dirname, "../dist");
 export const origin = "http://127.0.0.1:49000";
 export const OWNER_TOKEN = "browser-test-token";
 const gib = 1024 ** 3;
+
+const windowsFolder = (...parts) => ({ path: ["/mnt/c", ...parts].join("/"), shown: `C:\\${parts.join("\\")}` });
+const entry = (parent, name, changedAt = null) => ({ name, path: `${parent.path}/${name}`, shown: `${parent.shown.replace(/\\$/, "")}\\${name}`, changed_at_ms: changedAt });
+
+export function createFolders() {
+  const day = 24 * 60 * 60 * 1000;
+  const [top, dev, home] = [windowsFolder(), windowsFolder("dev"), windowsFolder("Users", "dana")];
+  const contents = new Map();
+  const add = (folder, parent, folders) => contents.set(folder.path, { folder, parent, folders, is_truncated: false });
+  add(top, null, [entry(top, "dev"), entry(top, "empty"), entry(top, "Users")]);
+  add(dev, top, [entry(dev, "atlas", Date.now() - day), entry(dev, "notes"), entry(dev, "old-site", Date.now() - 200 * day), entry(dev, "shop-api", Date.now() - 2 * day)]);
+  add(windowsFolder("empty"), top, []);
+  add(home, windowsFolder("Users"), []);
+  return {
+    places: {
+      suggested: dev,
+      new_folder: windowsFolder("Users", "dana", "Projects"),
+      shortcuts: [
+        { name: "Home", ...home },
+        { name: "C:", ...top },
+      ],
+    },
+    contents,
+  };
+}
+
+function answerFolders(fixture, url, method, body) {
+  const { places, contents } = fixture.folders;
+  if (url.pathname === "/v2/project-folders" && method === "GET") return places;
+  if (url.pathname === "/v2/project-folders/contents" && method === "GET") {
+    const asked = url.searchParams.get("path").toLowerCase();
+    return [...contents.values()].find((held) => held.folder.path.toLowerCase() === asked || held.folder.shown.toLowerCase() === asked);
+  }
+  if (url.pathname === "/v2/project-folders/default" && method === "POST") {
+    const made = places.new_folder;
+    places.suggested = made;
+    contents.set(made.path, { folder: made, parent: null, folders: [], is_truncated: false });
+    return { folder: made };
+  }
+  assert.equal(url.pathname, "/v2/project-folders/start");
+  assert.deepEqual(Object.keys(body).sort(), ["folder", "name"], "a project is started by its folder and name alone");
+  const held = contents.get(body.folder);
+  const made = entry(held.folder, body.name, Date.now());
+  held.folders.push(made);
+  return { folder: { path: made.path, shown: made.shown } };
+}
+const program = (id, name, version, changes = {}) => ({ id, name, found: true, version, detail: null, is_current: null, ...changes });
+
+export function createSetup() {
+  return {
+    dependencies: [
+      program("git", "Git", "2.43.0"),
+      program("node", "Node.js", "22.3.0"),
+      program("npm", "npm", "10.8.1"),
+      program("uv", "uv", "0.5.1"),
+      program("bubblewrap", "Bubblewrap", null, { found: false, detail: "bwrap was not found" }),
+      program("xvfb", "Xvfb", "21.1.11"),
+      program("pasta", "pasta", null, { found: false, detail: "pasta was not found" }),
+      program("herdr_core", "Herdr Core", "0.1.23", { detail: "requires 0.1.23", is_current: true }),
+      program("browser", "Browser", null, { found: false, detail: "GOBLINS_CHROMIUM is not set" }),
+      program("keyring", "System keyring", "0.12.0", { detail: "found its client program secret-tool; the keyring itself was not opened" }),
+    ],
+    preparation: [{ id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null }],
+    outcomes: [],
+    gate: null,
+    readGate: null,
+    reads: 0,
+    isRefused: false,
+  };
+}
+
+function answerSetup(fixture, url, method, body) {
+  const setup = fixture.setup;
+  if (url.pathname === "/v2/setup" && method === "GET") {
+    return { dependencies: setup.dependencies, preparation: setup.preparation, ceo: { assigned: false, project_id: null, chat_id: null }, projects: { registered: fixture.projects.length } };
+  }
+  assert.equal(url.pathname, "/v2/setup/prepare");
+  assert.equal(method, "POST");
+  assert.deepEqual(body, { step: "install" }, "a press names the install step and nothing else");
+  const step = setup.preparation.find((offered) => offered.id === "install");
+  assert.ok(step, "only an install the engine offers is pressed");
+  const prepared = setup.outcomes.shift() ?? { outcome: "installed" };
+  if (prepared.outcome === "installed") {
+    for (const dependency of setup.dependencies) if (step.prepares.includes(dependency.id)) Object.assign(dependency, { found: true, version: "9.9.9", detail: null });
+    setup.preparation = setup.preparation.filter((offered) => offered !== step);
+  }
+  return { prepared };
+}
 const UNSERVED_ROUTES = [
+  /^\/v2\/setup(\/|$)/,
   /^\/v2\/updates(\/|$)/,
   /^\/v2\/agents(\/|$)/,
   /^\/v2\/accounts$/,
@@ -29,6 +118,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/tasks\/[^/]+\/edits$/,
   /^\/v2\/portfolio\/overlaps\/[^/]+\/decide$/,
   /^\/v2\/merge-train(\/|$)/,
+  /^\/v2\/git\//,
   /^\/v2\/projects\/[^/]+\/rules$/,
   /^\/v2\/projects\/[^/]+\/history(\/|$)/,
   /^\/v2\/projects\/[^/]+\/permissions$/,
@@ -38,6 +128,7 @@ const UNSERVED_ROUTES = [
   /^\/v2\/browsers(\/|$)/,
   /^\/v2\/phone(\/|$)/,
   /^\/v2\/decision-model(\/|$)/,
+  /^\/v2\/cards(\/|$)/,
   /^\/v2\/tasks\/[^/]+\/route$/,
 ];
 const README = "# Atlas\n\nA local project connected to Goblins.\n";
@@ -82,6 +173,14 @@ export function addShowPicture(fixture, bytes) {
   fixture.shows.pictures.set(sha256, bytes);
   const { width, height } = pictureOf(bytes);
   return { sha256, width, height };
+}
+
+export async function openSettingsSection(settings, name) {
+  const row = settings.getByRole("button", { name: new RegExp(`^${name}(, update waiting)?$`) });
+  const back = settings.getByRole("button", { name: /^Settings\s*Back$/ });
+  await row.or(back).filter({ visible: true }).first().waitFor();
+  if (!(await row.isVisible())) await back.click();
+  await row.click();
 }
 
 export const PHONE_ORIGIN = "https://box.example.ts.net";
@@ -163,6 +262,41 @@ export const staleSettings = (revision) => `the decision model settings changed 
 
 export function modelCard(id, revision, text, changes, atMs = Date.now()) {
   return { id, at_ms: atMs, digest: digestOf(JSON.stringify([revision, changes, text])), text, changes, revision };
+}
+
+export function signInCard(agentId, agentName, parts = {}) {
+  return { kind: "sign_in", id: `sign-in-${agentId}-default`, agent_id: agentId, agent_name: agentName, account: "default", cause: "not_signed_in", version: "1.0.0", created_at_ms: Date.now() - 120_000, ...parts };
+}
+
+export function keyCard(id, need, parts = {}) {
+  const receives = need.kind === "provider_key" ? `Every agent signed in with ${need.provider_name} receives it, in every project` : `Every ${need.agent_ids.join(" and ")} conversation in Atlas receives it`;
+  return { kind: "key", id, project_id: "atlas", asked_by: { role: "ceo", chat_id: "ceo-chat" }, need, receives, why: "Make the hero image", created_at_ms: Date.now() - 90_000, ...parts };
+}
+
+export function elicitationCard(id, ask, parts = {}) {
+  return { kind: "elicitation", id, agent_id: "gemini", agent_name: "Gemini CLI", account: "default", message: "Enter the code from your browser", ask, created_at_ms: Date.now() - 45_000, ...parts };
+}
+
+export function serveOwnerCards(fixture, cards = []) {
+  fixture.ownerCards = { cards, answers: [], savedSecrets: [] };
+  return fixture.ownerCards;
+}
+
+function answerOwnerCards(model, method, parts, body) {
+  if (method === "GET" && parts.length === 3) return { value: { cards: model.cards } };
+  const index = model.cards.findIndex((card) => card.id === decodeURIComponent(parts[3] ?? ""));
+  const action = parts[4];
+  if (method !== "POST" || parts.length !== 5 || !["decline", "answer"].includes(action)) return { status: 404, error: "no such card route" };
+  if (index < 0) return { status: 404, error: "card does not exist" };
+  const card = model.cards[index];
+  if (action === "decline") {
+    assert.deepEqual(body, {});
+    model.cards.splice(index, 1);
+    return { value: { declined: true } };
+  }
+  model.answers.push({ id: card.id, ...body });
+  model.cards.splice(index, 1);
+  return { value: { answered: true } };
 }
 
 export function serveDecisionModel(fixture, { settings = structuredClone(DECISION_MODEL), decisions = structuredClone(DECISION_MODEL_DECISIONS), cards = [], routes = new Map() } = {}) {
@@ -296,9 +430,11 @@ export const PLAIN_TRAIN_REMOVAL = "the owner removed it from the merge train";
 export const POSSIBLE_MERGE_REMOVAL = "the owner removed it while a push or a merge of its pull request may have happened; inspect the pull request before landing the task again";
 const REMOVABLE_LANDINGS = new Set(["queued", "verifying", "requested", "uncertain", "awaiting_owner"]);
 
+const LISTED_ONLY = ["pull_request_url", "checks"];
+
 function storedLanding(projectId, entry, hasPossibleMerge) {
   return {
-    ...entry,
+    ...Object.fromEntries(Object.entries(entry).filter(([key]) => !LISTED_ONLY.includes(key))),
     project_id: projectId,
     worktree_project_id: `task-${entry.task_id}`,
     branch: `goblins/${entry.task_id}`,
@@ -433,6 +569,7 @@ export function isUnservedRoute(address) {
 
 export function createFixtureController() {
   const requests = [],
+    reads = [],
     frames = [];
   const projects = [
     { id: "atlas", name: "Atlas", cwd: "/projects/atlas", created_at_ms: 0 },
@@ -689,6 +826,7 @@ export function createFixtureController() {
   const observedSessions = new Set();
   const fixture = {
     requests,
+    reads,
     frames,
     sockets: [],
     isOffline: false,
@@ -704,6 +842,12 @@ export function createFixtureController() {
     ceoFixture: null,
     ceoStartError: null,
     projectRegisterError: null,
+    sessionStartRefusal: null,
+    isServingAttachments: true,
+    attachmentRefusal: null,
+    chatsTakingNoPictures: new Set(),
+    attachmentUploads: [],
+    queueRefusal: null,
     failedOnPurpose: new Set(),
     head: "abc123def456",
     // ACP permission requests still waiting, and the last decision posted for one.
@@ -715,6 +859,7 @@ export function createFixtureController() {
     // unless isScriptingTurns says every journal comes from this map.
     turnEvents: new Map(),
     isScriptingTurns: false,
+    observations: [],
     proposals: [],
     proposalSpecs: new Map(),
     isServingRevisions: false,
@@ -724,12 +869,15 @@ export function createFixtureController() {
     playbooks: [],
     updates: null,
     agents: null,
+    setup: null,
+    folders: createFolders(),
     gates,
     questChecks: new Map(),
     rules: new Map(),
     edits: new Map(),
     overlapRefusals: new Map(),
     trains: null,
+    gitHosting: null,
     possibleMerges: new Set(),
     isServingFiles: true,
     away: createAway(),
@@ -753,6 +901,7 @@ export function createFixtureController() {
     phone: null,
     whatsNewSeen: packageJson.version,
     decisionModel: null,
+    ownerCards: null,
     launchCodes: new Set(),
     launchAddress,
     sendBrowserFrame,
@@ -941,8 +1090,10 @@ export function createFixtureController() {
         assert.equal(request.headers()["x-goblins-token"], OWNER_TOKEN);
         assert.ok(!url.search.includes("token"));
         const isSpeechUpload = method === "POST" && url.pathname.endsWith("/speech");
-        const body = (method === "POST" && !isSpeechUpload) || method === "PUT" ? request.postDataJSON() : undefined;
+        const isAttachmentUpload = method === "POST" && /^\/v2\/chats\/[^/]+\/attachments\/[^/]+$/.test(url.pathname);
+        const body = (method === "POST" && !isSpeechUpload && !isAttachmentUpload) || method === "PUT" ? request.postDataJSON() : undefined;
         if (body) requests.push({ path: url.pathname, body });
+        if (method === "GET") reads.push({ path: url.pathname, at: Date.now() });
         let value;
         const parts = url.pathname.split("/");
         if (parts[2] === "projects" && parts[4] === "quick-connect") {
@@ -985,6 +1136,28 @@ export function createFixtureController() {
         }
         else if (parts[2] === "phone" && fixture.phone) {
           const reply = answerPhone(fixture.phone, method, parts, body);
+          if (reply.error) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: reply.status, json: { error: reply.error } });
+            return;
+          }
+          value = reply.value;
+        }
+        else if (parts[2] === "keys" && parts.length === 4 && method === "POST" && fixture.ownerCards) {
+          assert.deepEqual(Object.keys(body), ["secret"]);
+          fixture.ownerCards.savedSecrets.push({ provider: parts[3], secret: body.secret });
+          fixture.ownerCards.cards = fixture.ownerCards.cards.filter((card) => !(card.kind === "key" && card.need.provider === parts[3]));
+          value = { key: { provider: parts[3], provider_name: parts[3], is_set: true, used_for: [], updated_at_ms: Date.now() } };
+        }
+        else if (parts[2] === "projects" && parts[4] === "environment" && parts.length === 6 && method === "POST" && fixture.ownerCards) {
+          assert.deepEqual(Object.keys(body).sort(), ["agent_ids", "is_secret", "value"]);
+          assert.equal(body.is_secret, true);
+          fixture.ownerCards.savedSecrets.push({ project: parts[3], variable: parts[5], secret: body.value, agent_ids: body.agent_ids });
+          fixture.ownerCards.cards = fixture.ownerCards.cards.filter((card) => !(card.kind === "key" && card.need.variable === parts[5]));
+          value = { variable: { name: parts[5], updated_at_ms: Date.now(), agent_ids: [], is_secret: true } };
+        }
+        else if (parts[2] === "cards" && fixture.ownerCards) {
+          const reply = answerOwnerCards(fixture.ownerCards, method, parts, body);
           if (reply.error) {
             fixture.failedOnPurpose.add(url.href);
             await route.fulfill({ status: reply.status, json: { error: reply.error } });
@@ -1125,6 +1298,13 @@ export function createFixtureController() {
           if (body.reset_repair_budget)
             task.repair_epoch = (task.repair_epoch || 0) + 1;
           value = { task };
+        } else if (parts[2] === "project-folders") {
+          value = answerFolders(fixture, url, method, body);
+          if (value === undefined) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 400, json: { error: "that folder does not exist" } });
+            return;
+          }
         } else if (url.pathname === "/v2/projects" && method === "GET")
           value = { projects };
         else if (url.pathname === "/v2/projects" && method === "POST") {
@@ -1138,6 +1318,11 @@ export function createFixtureController() {
         } else if (url.pathname === "/v2/sessions" && method === "GET")
           value = { sessions };
         else if (url.pathname === "/v2/sessions" && method === "POST") {
+          if (fixture.sessionStartRefusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: fixture.sessionStartRefusal } });
+            return;
+          }
           const session = {
             ...sessions[0],
             ...body,
@@ -1159,9 +1344,25 @@ export function createFixtureController() {
         } else if (url.pathname === "/v2/catalog" && method === "GET")
           value = catalog;
         else if (url.pathname === "/v2/doctor") value = {
+          version: "0.1.0",
+          platform: "linux",
+          architecture: "x86_64",
+          runtime: { name: "herdr-core", required_version: "0.1.23", protocol_generation: 1 },
+          resources: {
+            snapshot: { measured_at_ms: 0, total_memory_bytes: 16_000_000_000, available_memory_bytes: 9_600_000_000, logical_cpus: 8, cpu_usage_percent: null, disk_path: "/state", disk_mount: null, disk_available_bytes: 120_000_000_000, measurement_scope: "host", notes: [] },
+            policy: { host_memory_reserve_bytes: 1_073_741_824, host_memory_reserve_percent: 25, memory_budget_bytes: null, cpu_slot_budget: null, max_concurrent_jobs: 4, disk_floor_bytes: 1_073_741_824, max_snapshot_age_ms: 5_000 },
+            budget: { host_memory_reserve_bytes: 4_000_000_000, memory_budget_bytes: null, memory_reserved_bytes: 0, memory_available_for_jobs_bytes: 5_600_000_000, cpu_slot_budget: 7, cpu_slots_reserved: 0, active_jobs: 0, max_concurrent_jobs: 4, disk_reserved_bytes: 0, disk_available_for_jobs_bytes: 118_926_258_176 },
+            enforcement: { available: false, backend: null, reason: "systemd-run is not on this computer", systemd_run: null, systemctl: null },
+            active_jobs: 0,
+            queued_jobs: 0,
+          },
+          dictation: { configuration_ready: false, engine: "sherpa-onnx-offline", message: "not configured" },
+          features: { acp_driver: true, remote_execution_nodes: false },
           catalog_revision: catalog.revision,
           harnesses: [{
             project_id: "atlas",
+            routing: { catalog_revision: catalog.revision, project_dir: "/projects/atlas", selected_profile_id: "claude-code", candidates: [] },
+            error: null,
             acp_catalog_revision: catalog.revision,
             acp_qualification: "configuration_only",
             acp_profiles: [{
@@ -1199,10 +1400,35 @@ export function createFixtureController() {
           };
           chats.push(chat);
           value = { chat };
+        } else if (isAttachmentUpload) {
+          const refusal = fixture.isServingAttachments ? fixture.attachmentRefusal : "";
+          if (refusal !== null) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill(refusal ? { status: 409, json: { error: refusal } } : { status: 405, body: "" });
+            return;
+          }
+          const bytes = request.postDataBuffer() ?? Buffer.alloc(0);
+          const id = createHash("sha256").update(bytes).digest("hex");
+          const isPicture = bytes.subarray(1, 4).toString("latin1") === "PNG" || (bytes[0] === 0xff && bytes[1] === 0xd8);
+          if (isPicture && fixture.chatsTakingNoPictures.has(parts[3])) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 400, json: { error: "this agent does not take pictures" } });
+            return;
+          }
+          const kind = isPicture ? "image" : bytes.includes(0) ? "file" : "text";
+          const name = request.headers()["x-goblins-file-name"];
+          fixture.attachmentUploads.push({ chat: parts[3], operation: parts[5], id, name, text: kind === "text" ? bytes.toString("utf8") : null });
+          value = { attachment: { id, name, kind, bytes: bytes.byteLength, created_at_ms: 0 } };
         } else if (parts[2] === "chats" && parts[4] === "queue" && method === "POST") {
           const chat = chats.find(c => c.id === parts[3]);
           chat.message_queue ||= [];
+          if (parts.length === 5 && fixture.queueRefusal) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 422, contentType: "text/plain", body: fixture.queueRefusal });
+            return;
+          }
           if (parts.length === 5) {
+            for (const id of body.attachments ?? []) assert.ok(fixture.attachmentUploads.some((upload) => upload.id === id && upload.chat === chat.id), "a message names only files uploaded to its own conversation");
             const message = {id:body.id,text:body.text,state:"pending",revision:1,priority:0,created_at_ms:0,updated_at_ms:0};
             if (chat.turns.some(t => ["running","queued","cancelling","uncertain"].includes(t.state)) ||
                 chat.takeovers.some(t => ["running","queued","cancelling","uncertain"].includes(t.state))) {
@@ -1215,7 +1441,11 @@ export function createFixtureController() {
             value = {message};
           } else {
             const message = chat.message_queue.find(m => m.id === parts[5]);
-            assert.equal(body.expected_revision,message.revision);
+            if (!message || body.expected_revision !== message.revision) {
+              fixture.failedOnPurpose.add(url.href);
+              await route.fulfill({ status: 409, json: { error: "message changed or was already dispatched; refresh before editing" } });
+              return;
+            }
             message.revision++;
             if (body.action === "edit") message.text = body.text;
             if (body.action === "send_next") message.priority++;
@@ -1317,13 +1547,16 @@ export function createFixtureController() {
           ];
           const all = fixture.turnEvents.get(parts[5]) ?? (fixture.isScriptingTurns ? [] : stock);
           if (parts.at(-1)==="agui") {
-            const after=Number(url.searchParams.get("journal_after"));
-            const frames=[
-              {type:"RUN_STARTED",threadId:parts[3],runId:parts[5]},
-              {type:"CUSTOM",name:"goblins.journal_ready",value:{version:1,threadId:parts[3],runId:parts[5],after}},
-              {type:"CUSTOM",name:"goblins.journal_page",value:{threadId:parts[3],runId:parts[5],rows:all.filter(event=>event.seq>after).slice(0,1)}},
-            ].filter(frame=>frame.name!=="goblins.journal_page"||frame.value.rows.length);
-            await route.fulfill({contentType:"text/event-stream",body:frames.map(frame=>"data: "+JSON.stringify(frame)+"\n\n").join("")});
+            const after=Number(request.headers()["last-event-id"] ?? 0);
+            fixture.observations.push({turn:parts[5],after});
+            const row=all.find(event=>event.seq===after+1);
+            const messageId=`${parts[3]}:${parts[5]}:text:${row?.seq}`;
+            const frames=[{type:"RUN_STARTED",threadId:parts[3],runId:parts[5]}];
+            if (row?.kind==="text_delta"&&row.text) frames.push(
+              {type:"TEXT_MESSAGE_START",messageId,role:"assistant"},
+              {id:row.seq,type:"TEXT_MESSAGE_CONTENT",messageId,delta:row.text,rawEvent:row});
+            else if (row) frames.push({id:row.seq,type:"RAW",source:"goblins.journal",event:row});
+            await route.fulfill({contentType:"text/event-stream",body:frames.map(({id,...frame})=>(id?`id: ${id}\n`:"")+"data: "+JSON.stringify(frame)+"\n\n").join("")});
             return;
           }
           value = {
@@ -1578,7 +1811,27 @@ export function createFixtureController() {
         else if (parts[2] === "tasks" && parts[4] === "checks" && parts.length === 5 && method === "GET" && fixture.questChecks.has(parts[3])) value = fixture.questChecks.get(parts[3]);
         else if (parts[2] === "projects" && parts[4] === "rules" && parts.length === 5 && method === "GET" && fixture.rules.has(parts[3])) value = { rules: fixture.rules.get(parts[3]) };
         else if (parts[2] === "tasks" && parts[4] === "edits" && parts.length === 5 && method === "GET" && fixture.edits.has(decodeURIComponent(parts[3]))) value = fixture.edits.get(decodeURIComponent(parts[3]));
-        else if (parts[2] === "merge-train" && parts.length === 3 && method === "GET" && fixture.trains) {
+        else if (parts[2] === "git" && fixture.gitHosting) {
+          const hosting = fixture.gitHosting;
+          const listing = hosting.listing;
+          const failure = hosting.routeFailures.get(url.pathname);
+          if (failure) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: failure[0], json: { error: failure[1] } });
+            return;
+          }
+          if (url.pathname === "/v2/git/pull-requests" && method === "GET") value = { pull_requests: listing.pull_requests, fetched_at_ms: listing.fetched_at_ms, error: listing.error };
+          else if (url.pathname === "/v2/git/issues" && method === "GET") value = { issues: listing.issues, fetched_at_ms: listing.fetched_at_ms, error: listing.error };
+          else if (url.pathname === "/v2/git/refresh" && method === "POST") {
+            assert.deepEqual(body, {}, "a refresh carries nothing");
+            hosting.refreshes += 1;
+            hosting.listing = hosting.afterRefresh ?? listing;
+            value = hosting.listing;
+          } else if (parts[3] === "pull-requests" && parts.length === 6 && method === "GET") {
+            const key = `${decodeURIComponent(parts[4])}/${parts[5]}`;
+            value = hosting.pages.get(key) ?? { page: null, fetched_at_ms: null, error: "GitHub has no such pull request" };
+          } else throw new Error(`Unexpected fixture API: ${method} ${url.pathname}`);
+        } else if (parts[2] === "merge-train" && parts.length === 3 && method === "GET" && fixture.trains) {
           assert.deepEqual([...url.searchParams.keys()], ["project"], "a train is asked for by its project alone");
           const projectId = url.searchParams.get("project");
           assert.ok(projects.some((project) => project.id === projectId), "only a registered project's train is read");
@@ -1629,6 +1882,16 @@ export function createFixtureController() {
           assert.match(body.operation_id, /^[0-9a-f-]{36}$/);
           update.state = "applying";
           value = { update };
+        } else if (parts[2] === "setup" && fixture.setup) {
+          if (method === "GET") fixture.setup.reads += 1;
+          if (fixture.setup.isRefused) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 403, json: { error: "this is the desktop's alone; a phone cannot reach it" } });
+            return;
+          }
+          if (method === "POST" && fixture.setup.gate) await fixture.setup.gate;
+          if (method === "GET" && fixture.setup.readGate) await fixture.setup.readGate;
+          value = answerSetup(fixture, url, method, body);
         } else if (url.pathname === "/v2/agents" && method === "GET" && fixture.agents) value = fixture.agents;
         else if (parts[2] === "agents" && parts.length === 4 && method === "GET" && fixture.agents) {
           const agent = fixture.agents.agents.find((candidate) => candidate.id === parts[3]);

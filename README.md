@@ -56,11 +56,11 @@ These pictures show sample data from the test fixture controller, captured from 
 - **Goblins and the crew**: a goblin in the sidebar opens its live session as a tile with its own composer, and the Goblin tool in the launcher shows the whole crew as squares.
 - **Terminal, files and Git**: the Terminal tile attaches to a terminal that Herdr Core keeps open, the Files tile browses a project or a quest's worktree, and the Git tile shows changes and diffs and, once a check has passed on the current commit, offers Commit, Ship as a draft pull request, and Merge.
 - **Review in Git**: the Git tile lists a project's commits, keeps your notes on a line of a diff, and saves a small edit you make to a changed file.
-- **Help and the tour**: Help, in Settings or through the launcher's search, holds four ways to start, the five ideas, the keys worth knowing and a field that asks the CEO, and it starts a five-card tour.
+- **Help and the tour**: Help, under Settings, About or through the launcher's search, holds four ways to start, the five ideas, the keys worth knowing and a field that asks the CEO, and it starts a five-card tour.
 
 ### Agents and keys
 
-- **Agents from the registry**: Settings, Agents, Add an agent installs an agent from the ACP agent registry into a folder of its own, and the engine probes each new agent and gives it no quest until the probe passes.
+- **Agents from the registry**: Settings, Agents, More agents installs an agent from the ACP agent registry into a folder of its own, and the engine probes each new agent and gives it no quest until the probe passes.
 - **Agent sign-in**: Sign in uses the methods the agent itself reports, either finishing in a terminal tile that runs the agent's own login or offering the https sign-in address the agent gives to open in your browser.
 - **Provider keys**: a key entered once under Settings, Keys is stored encrypted, is never shown again, and signs in each installed agent that reads that provider's key once a probe with the key passes.
 - **Plan limits**: the Usage tile shows when a plan is at its limit and when it resets, only as its provider reports it.
@@ -109,7 +109,7 @@ Ship and Merge in the Git tile run GitHub's `gh` command inside Ubuntu, which th
 
 ### Claude Code with a Claude subscription
 
-Install **Claude Agent**, the registry's `claude-acp` entry ("ACP wrapper for Anthropic's Claude"), from the agents card of the first run or from Settings, Agents, Add an agent.
+Install **Claude Agent**, the registry's `claude-acp` entry ("ACP wrapper for Anthropic's Claude"), from the agents card of the first run or from Settings, Agents.
 The engine installs it inside Ubuntu, from the checked binary archive the registry lists for Linux when there is one, and probes it before it gives it any work.
 Press Sign in on its row: the engine uses only the sign-in methods Claude Agent reports, and asks you to choose when it reports more than one.
 A method of the terminal kind runs the adapter's own login in a terminal tile inside Ubuntu, and an https sign-in address the adapter gives appears on the sign-in step with Open, which opens it in your Windows browser, and Copy address.
@@ -123,7 +123,7 @@ Install **Codex**, the registry's `codex-acp` entry ("ACP adapter for OpenAI's c
 It installs from npm (`@agentclientprotocol/codex-acp`) inside Ubuntu with package scripts turned off, and it is probed before any work.
 Sign in works as for Claude Agent, with the methods Codex reports, and nothing in this build is specific to a ChatGPT sign-in or a device code.
 The only key it reads is `OPENAI_API_KEY`, so a saved OpenAI key signs it in per use while it still needs a sign-in.
-The release contract qualifies Claude Code, OpenCode and Pi live for 2.0 and leaves the live qualification of Codex for later.
+The release contract qualifies Claude Code, Codex and Pi live for 2.0.
 This build has no qualified state yet, so Codex, like every agent, is given work once its probe passes.
 Your machine will be its first live run.
 
@@ -151,8 +151,9 @@ What the app offers instead is the agent's own login in a terminal tile, an http
 
 **Linux.**
 The release workflow builds a Debian package, `Code-Goblins_2.0.0-2_amd64.deb`, that holds the app, the engine and the web interface.
-The package does not carry Herdr Core and declares no dependency on it, so the first launch stops at "Herdr Core 0.1.23 is not installed" until you install [Herdr Core 0.1.23](https://github.com/herdrdev/herdr-core#install) or set `GOBLINS_HC` to where it is.
-The first launch on Linux installs nothing else either, so install Git, Bubblewrap, Node.js and npm yourself: agents run inside Bubblewrap, and most of them install from npm.
+That package does not carry Herdr Core and declares no dependency on it, so the first launch stops at "Herdr Core 0.1.23 is not installed" until you install [Herdr Core 0.1.23](https://github.com/herdrdev/herdr-core#install) or set `GOBLINS_HC` to where it is.
+The next package carries Herdr Core 0.1.23 and depends on Git, Bubblewrap, passt and Xvfb, so installing it with `apt` brings those in; no clean install of it has been tried yet.
+Neither package's first launch installs anything, so install Node.js and npm yourself, and Git and Bubblewrap too for 2.0.0-2: agents run inside Bubblewrap, and most of them install from npm.
 On Linux the engine keeps provider keys in the desktop keyring when one answers, and otherwise in its own owner-only encrypted file.
 
 **macOS.**
@@ -162,16 +163,25 @@ On a Mac every agent is therefore shown as not ready, installing, probing or sig
 
 ## Coming next
 
+### Merged for the next pre-release
+
+These are on the integration branch and not in 2.0.0-2.
+
+- Backup, restore and safe uninstall of the engine's state.
+- Housekeeping and archiving, with what Goblins holds on disk.
+- Files in messages: pictures and files sent with a turn or a queued message.
+- The send key, what a message sent during a turn does, and the text size, in Settings, General.
+
 ### Built and in review
 
-These are in open pull requests; none is in 2.0.0-2.
+These are in open pull requests.
 
-- Cards that run a command for a goblin, finish a sign-in or ask for a key.
-- Backup, restore and safe uninstall of the engine's state.
-- Files in messages, and a shell mode in the composer.
-- Housekeeping and archiving, with what Goblins holds on disk.
-- Root issues: a failure that recurs across quests filed once as an issue.
-- Scheduled asks, missed-run recovery and recurring work.
+- Cards that finish a sign-in or ask for a key, with each agent's own permission request in place of a run card.
+- A first run that shows what the computer lacks and installs it with one press.
+- Models, modes and effort levels listed per agent and account, with prices from the dated catalog.
+- One list of pending updates, with a press to apply each or all.
+- Stages that start from the verified work of the stages before them.
+- Root issues and scheduled asks, which come after 2.0.
 
 ### Planned
 
@@ -179,10 +189,11 @@ These are in open pull requests; none is in 2.0.0-2.
 - Connectors added from the MCP registry, with their own sign-in and stored tokens.
 - Standard AG-UI events and the official AG-UI client in the app.
 - An importer that carries Code Goblins 1 rulings, memory files and settings over.
-- Child quests with limits, and stages that start from the verified work of the stages before them.
+- Child quests with limits.
 - Stages the engine repeats until their checks pass.
 - Editing playbooks and saving a plan as a playbook.
 - Drafts kept by the engine, and conversation search.
+- A shell mode in the composer, run in the chat's sandbox.
 - More Command Center card kinds, number keys and answer history.
 - Rules and skills of your own that every agent reads.
 - Moving a stalled quest to another agent, and permission requests that last across a restart.
@@ -190,7 +201,7 @@ These are in open pull requests; none is in 2.0.0-2.
 - Watching and taking over a goblin's own screen from the app.
 - The Browser tile's own pinned Chromium, with a profile per project and site approval.
 - The phone's screens for its new pairing, with notifications and private access over Tailscale.
-- Herdr Core in the Debian package, and a first launch on Linux and macOS that installs what is missing.
+- A first launch on Linux and macOS that installs what is missing.
 - The in-app updater with rollback, and a tray that keeps the app running after its last window closes.
 - The macOS sandbox, so agents run on a Mac.
 - Forwarding a local sign-in callback from Windows into WSL.

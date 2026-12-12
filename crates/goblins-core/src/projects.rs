@@ -3,6 +3,7 @@
 
 use crate::{
     controller::private_dir,
+    project_folders::Machine,
     state::{Schema, StateError, StateStore, now_ms},
     workspace::{self, Repo},
 };
@@ -13,10 +14,14 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Component, Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    sync::Mutex,
+};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "projects",
@@ -55,6 +60,7 @@ const NOTE_FIELDS: &str =
 
 pub(crate) const MAX_TEXT: usize = 512 * 1024;
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_TRACKED_LIST: usize = 64 * 1024 * 1024;
 const MAX_IGNORED_SHOWN: usize = 8;
 const MAX_HISTORY: usize = 200;
 const MAX_NOTES_AT_HEAD: usize = 500;
@@ -131,6 +137,16 @@ pub struct IgnoredFilesKept {
     pub worktree_id: String,
     pub shown: String,
     pub count: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorktreeHold {
+    #[error("it holds commits that have not landed in its project")]
+    Unlanded,
+    #[error("it holds {} paths Git ignores ({}), which removing it would delete", .0.count, .0.shown)]
+    IgnoredFiles(IgnoredFilesKept),
+    #[error("it holds changes that are not committed")]
+    Uncommitted,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -720,6 +736,7 @@ pub struct ProjectService {
     pub(crate) redis: Option<crate::redis_cache::Redis>,
     git_reads: std::sync::atomic::AtomicU64,
     pub(crate) upkeep: Mutex<()>,
+    machine: OnceLock<Machine>,
 }
 
 impl ProjectService {
@@ -732,6 +749,7 @@ impl ProjectService {
             redis: crate::redis_cache::Redis::configured(),
             git_reads: std::sync::atomic::AtomicU64::new(0),
             upkeep: Mutex::new(()),
+            machine: OnceLock::new(),
         }))
     }
 
@@ -739,11 +757,23 @@ impl ProjectService {
         &self.state_dir
     }
 
+    pub fn machine(&self) -> &Machine {
+        self.machine.get_or_init(Machine::running)
+    }
+
+    pub fn set_machine(&self, machine: Machine) {
+        assert!(
+            self.machine.set(machine).is_ok(),
+            "the machine was already read"
+        );
+    }
+
     pub async fn register(&self, request: RegisterProject) -> Result<Project> {
         validate_id(&request.id)?;
         bounded_text(&request.name, 128, false)?;
-        let cwd = request
-            .cwd
+        let cwd = self
+            .machine()
+            .local_if_windows(&request.cwd)?
             .canonicalize()
             .context("project directory does not exist")?;
         ensure!(
@@ -1894,6 +1924,41 @@ impl ProjectService {
         Ok(record)
     }
 
+    pub(crate) async fn ignored_folders(
+        &self,
+        project_id: &str,
+        id: &str,
+        names: &[&str],
+    ) -> Result<Vec<String>> {
+        let record = self
+            .worktrees(project_id)
+            .await?
+            .into_iter()
+            .find(|w| w.id == id)
+            .context("managed worktree not found")?;
+        let repo = self.worktree_repo(&record).await?;
+        let output = git_read(
+            &repo,
+            &[
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+            MAX_OUTPUT,
+        )
+        .await?
+        .checked()?;
+        Ok(output
+            .split(|byte| *byte == 0)
+            .filter_map(|name| std::str::from_utf8(name).ok()?.strip_suffix('/'))
+            .filter(|name| names.contains(name))
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub(crate) async fn worktree_repo(&self, record: &ManagedWorktree) -> Result<Repo> {
         let source = self.get(&record.project_id).await?;
         let git_dir = match &record.git_dir {
@@ -1903,17 +1968,22 @@ impl ProjectService {
         Ok(Repo::managed_worktree(&record.path, &git_dir, &source.cwd))
     }
 
-    pub async fn repo(&self, cwd: &Path) -> Result<Repo> {
-        let records: Vec<ManagedWorktree> = self
+    pub async fn managed_worktrees(&self) -> Result<Vec<ManagedWorktree>> {
+        Ok(self
             .store
             .call(|db, _| {
-                let mut statement = db.prepare("SELECT data FROM managed_worktrees_v1")?;
+                let mut statement =
+                    db.prepare("SELECT data FROM managed_worktrees_v1 ORDER BY project_id,id")?;
                 statement
                     .query_map([], |r| r.get::<_, String>(0))?
                     .map(|r| Ok(serde_json::from_str(&r?)?))
                     .collect::<std::result::Result<Vec<_>, StateError>>()
             })
-            .await?;
+            .await?)
+    }
+
+    pub async fn repo(&self, cwd: &Path) -> Result<Repo> {
+        let records = self.managed_worktrees().await?;
         let canonical = cwd.canonicalize().ok();
         match records.into_iter().find(|record| {
             record.state != "removed"
@@ -1948,55 +2018,18 @@ impl ProjectService {
             return Ok(record);
         }
         let repo = self.worktree_repo(&record).await?;
-        let tip = git_read(&repo, &["rev-parse", "--verify", "HEAD^{commit}"], 4096)
-            .await?
-            .checked()?;
-        let tip = std::str::from_utf8(&tip)?.trim();
         let source = Repo::checkout(&project.cwd);
-        let ancestry =
-            git_read(&source, &["merge-base", "--is-ancestor", tip, "HEAD"], 4096).await?;
-        if ancestry.status == 1 {
-            if !self.has_completed_merge(&record.path, tip).await? {
+        match self
+            .unlanded_or_ignored(&repo, &source, &record, discard_ignored_files_of, &[])
+            .await?
+        {
+            Some(WorktreeHold::IgnoredFiles(kept)) => return Err(kept.into()),
+            Some(_) => {
                 record.state = "cleanup_pending".into();
                 self.save_worktree(&record).await?;
                 return Ok(record);
             }
-        } else {
-            ancestry.checked()?;
-        }
-        if discard_ignored_files_of != Some(record.id.as_str()) {
-            let ignored = git_read(
-                &repo,
-                &[
-                    "ls-files",
-                    "--others",
-                    "--ignored",
-                    "--exclude-standard",
-                    "--directory",
-                    "-z",
-                ],
-                MAX_OUTPUT,
-            )
-            .await?
-            .checked()?;
-            let files: Vec<String> = ignored
-                .split(|byte| *byte == 0)
-                .filter(|name| !name.is_empty())
-                .map(|name| crate::shows::visible(&String::from_utf8_lossy(name)))
-                .collect();
-            if !files.is_empty() {
-                return Err(IgnoredFilesKept {
-                    worktree_id: record.id,
-                    shown: files
-                        .iter()
-                        .take(MAX_IGNORED_SHOWN)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    count: files.len(),
-                }
-                .into());
-            }
+            None => {}
         }
         record.state = "cleanup_pending".into();
         let intent = record.clone();
@@ -2048,6 +2081,112 @@ impl ProjectService {
         }
         Ok(record)
     }
+    pub async fn worktree_hold(
+        &self,
+        project_id: &str,
+        id: &str,
+        build_folders: &[&str],
+    ) -> Result<Option<WorktreeHold>> {
+        let project = self.get(project_id).await?;
+        let record = self
+            .worktrees(project_id)
+            .await?
+            .into_iter()
+            .find(|w| w.id == id)
+            .context("managed worktree not found")?;
+        let repo = self.worktree_repo(&record).await?;
+        let source = Repo::checkout(&project.cwd);
+        if let Some(hold) = self
+            .unlanded_or_ignored(&repo, &source, &record, None, build_folders)
+            .await?
+        {
+            return Ok(Some(hold));
+        }
+        let changes = git_read(
+            &repo,
+            &["status", "--porcelain", "--ignore-submodules=none"],
+            MAX_OUTPUT,
+        )
+        .await?
+        .checked()?;
+        Ok((!changes.is_empty()).then_some(WorktreeHold::Uncommitted))
+    }
+
+    async fn unlanded_or_ignored(
+        &self,
+        repo: &Repo,
+        source: &Repo,
+        record: &ManagedWorktree,
+        discard_ignored_files_of: Option<&str>,
+        build_folders: &[&str],
+    ) -> Result<Option<WorktreeHold>> {
+        use std::os::unix::ffi::OsStrExt;
+        let tip = git_read(repo, &["rev-parse", "--verify", "HEAD^{commit}"], 4096)
+            .await?
+            .checked()?;
+        let tip = std::str::from_utf8(&tip)?.trim();
+        let ancestry =
+            git_read(source, &["merge-base", "--is-ancestor", tip, "HEAD"], 4096).await?;
+        if ancestry.status == 1 {
+            if !self.has_completed_merge(&record.path, tip).await? {
+                return Ok(Some(WorktreeHold::Unlanded));
+            }
+        } else {
+            ancestry.checked()?;
+        }
+        let tracked = git_read(repo, &["ls-files", "-v", "-z"], MAX_TRACKED_LIST)
+            .await?
+            .checked()?;
+        let has_an_overlooked_file = tracked.split(|byte| *byte == 0).any(|entry| {
+            matches!(entry, [tag, b' ', path @ ..]
+                if (tag.is_ascii_lowercase() || *tag == b'S')
+                    && std::fs::symlink_metadata(record.path.join(std::ffi::OsStr::from_bytes(path))).is_ok())
+        });
+        if has_an_overlooked_file {
+            return Ok(Some(WorktreeHold::Uncommitted));
+        }
+        if discard_ignored_files_of == Some(record.id.as_str()) {
+            return Ok(None);
+        }
+        let ignored = git_read(
+            repo,
+            &[
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+            MAX_OUTPUT,
+        )
+        .await?
+        .checked()?;
+        let files: Vec<String> = ignored
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .filter(|name| {
+                !build_folders
+                    .iter()
+                    .any(|folder| name.strip_suffix(b"/") == Some(folder.as_bytes()))
+            })
+            .map(|name| crate::shows::visible(&String::from_utf8_lossy(name)))
+            .collect();
+        if files.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(WorktreeHold::IgnoredFiles(IgnoredFilesKept {
+            worktree_id: record.id.clone(),
+            shown: files
+                .iter()
+                .take(MAX_IGNORED_SHOWN)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+            count: files.len(),
+        })))
+    }
+
     /// A squash merge leaves the task tip outside the source history, so the
     /// engine's own completed merge receipt for exactly that head proves it landed.
     async fn has_completed_merge(&self, worktree: &Path, head: &str) -> Result<bool> {
@@ -2270,15 +2409,35 @@ pub(crate) async fn run_read(
     limit: usize,
     timeout: Duration,
 ) -> Result<CommandOutput> {
+    run_with_input(command, None, limit, timeout).await
+}
+pub(crate) async fn run_with_input(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    limit: usize,
+    timeout: Duration,
+) -> Result<CommandOutput> {
     command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = command.spawn().context("start local tool")?;
     let stdout = child.stdout.take().context("tool stdout")?;
     let stderr = child.stderr.take().context("tool stderr")?;
+    let stdin = child.stdin.take();
     let collect = async move {
+        let feed = async move {
+            if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                stdin.write_all(&input).await.context("tool stdin")?;
+                stdin.shutdown().await.context("tool stdin")?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
         async fn read(reader: impl tokio::io::AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>> {
             let mut output = Vec::new();
             reader
@@ -2291,8 +2450,8 @@ pub(crate) async fn run_read(
             );
             Ok(output)
         }
-        let (stdout, stderr, status) =
-            tokio::try_join!(read(stdout, limit), read(stderr, 64 * 1024), async {
+        let ((), stdout, stderr, status) =
+            tokio::try_join!(feed, read(stdout, limit), read(stderr, 64 * 1024), async {
                 Ok::<_, anyhow::Error>(child.wait().await?)
             })?;
         Ok::<_, anyhow::Error>(CommandOutput {

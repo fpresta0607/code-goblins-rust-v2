@@ -127,8 +127,12 @@
   --slash-menu-height: 320px;
   --notes-width: 300px;
   --pane-list-width: 320px;
+  --pane-nav-width: 232px;
   --route-width: 340px;
   --setup-width: 520px;
+  --setup-floor: 320px;
+  --setup-clearance: 320px;
+  --setup-clearance-phone: 256px;
   --panel-width: 640px;
   --panel-scrim: color-mix(in srgb, var(--color-sunk) 72%, transparent);
   --launcher-width: 440px;
@@ -173,7 +177,7 @@
   --color-removed: color-mix(in srgb, var(--coral-400) 20%, transparent);
   --color-compacting: var(--lavender-600);
   --color-sprite-skin: var(--jade-500);
-  --gradient-brand: linear-gradient(105deg, var(--jade-500) 0%, var(--sky-500) 52%, var(--lavender-500) 100%);
+  --gradient-brand: linear-gradient(105deg, var(--jade-700) 0%, var(--sky-600) 52%, var(--lavender-600) 100%);
   --composer-hero-edge: linear-gradient(var(--color-edge), var(--color-edge));
   --composer-hero-glow: none;
   --composer-away-glow: none;

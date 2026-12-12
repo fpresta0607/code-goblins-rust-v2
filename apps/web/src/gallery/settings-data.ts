@@ -5,16 +5,17 @@ import type { EnvironmentView, SettingsData } from "../ui/settings/settings-type
 import {
   ACCOUNTS,
   AGENTS,
+  AVAILABLE_AGENTS,
   CEO_RUNNER,
   CEO_RUNNER_CHOICES,
   CONNECTORS,
+  DOCTOR,
   ENVIRONMENT_ATLAS,
   ENVIRONMENT_SHARED,
   KEYS,
   MODELS,
   PLAYBOOKS,
   PROJECTS,
-  REGISTRY,
   STORAGE,
   UPDATES_NONE,
   UPDATES_TWO,
@@ -31,7 +32,6 @@ const everySection = <State extends Loadable<never>>(state: State): SettingsData
   accounts: state,
   models: state,
   agents: state,
-  registry: state,
   ceo: state,
   ceoChoices: state,
   keys: state,
@@ -40,6 +40,7 @@ const everySection = <State extends Loadable<never>>(state: State): SettingsData
   connectors: state,
   playbooks: state,
   storage: state,
+  diagnostics: state,
 });
 
 /** Everything reported: several accounts, a plan at its limit, a missing key and two updates. */
@@ -48,8 +49,7 @@ export const SETTINGS_FULL: SettingsData = {
   isAutoUpdate: ready(true),
   accounts: ready(ACCOUNTS),
   models: ready(MODELS),
-  agents: ready(AGENTS),
-  registry: ready(REGISTRY),
+  agents: ready({ agents: [...AGENTS], available: [...AVAILABLE_AGENTS] }),
   ceo: ready(CEO_RUNNER),
   ceoChoices: ready(CEO_RUNNER_CHOICES),
   keys: ready(KEYS),
@@ -58,6 +58,7 @@ export const SETTINGS_FULL: SettingsData = {
   connectors: ready(CONNECTORS),
   playbooks: ready(PLAYBOOKS),
   storage: ready(STORAGE),
+  diagnostics: ready(DOCTOR),
 };
 
 /** A fresh install: everything is reported and there is nothing in it. */
@@ -66,8 +67,7 @@ export const SETTINGS_EMPTY: SettingsData = {
   isAutoUpdate: ready(false),
   accounts: ready([]),
   models: LOADING,
-  agents: ready([]),
-  registry: ready(REGISTRY),
+  agents: ready({ agents: [], available: [] }),
   ceo: ready(null),
   ceoChoices: ready([]),
   keys: ready([]),
@@ -76,6 +76,7 @@ export const SETTINGS_EMPTY: SettingsData = {
   connectors: ready([]),
   playbooks: ready([]),
   storage: ready({ ...STORAGE, kinds: STORAGE.kinds.map((entry) => ({ ...entry, bytes: 0 })) }),
+  diagnostics: ready({ ...DOCTOR, harnesses: [] }),
 };
 
 export const SETTINGS_LOADING: SettingsData = everySection(LOADING);
@@ -84,7 +85,6 @@ export const SETTINGS_FAILED: SettingsData = everySection(FAILED);
 /** What the engine serves today: the CEO, connectors, playbooks and projects. The rest is not served yet. */
 export const SETTINGS_TODAY: SettingsData = {
   ...everySection(UNAVAILABLE),
-  registry: ready(REGISTRY),
   ceo: ready(CEO_RUNNER),
   projects: ready(PROJECTS),
   connectors: ready(CONNECTORS),

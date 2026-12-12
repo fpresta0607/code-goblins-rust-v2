@@ -91,12 +91,17 @@ try {
 
   await openTerminalTool();
   const started = tile.getByRole("group", { name: "Start in", exact: true });
+  await tile.getByRole("heading", { name: "Terminals open here", exact: true }).waitFor();
+  await expect(started, "with no terminal yet the tile is one line and one button").toHaveCount(0);
+  await review("terminal-empty", tile.getByRole("heading", { name: "Terminals open here", exact: true }));
+  await tile.getByRole("button", { name: "Open terminal", exact: true }).click();
   await started.getByRole("button", { name: "Atlas /projects/atlas", exact: true }).waitFor();
   await started.getByRole("button", { name: "Studio /projects/studio", exact: true }).waitFor();
-  await tile.getByText("No terminals yet", { exact: true }).waitFor();
+  await tile.getByRole("button", { name: "Back", exact: true }).click();
+  await tile.getByRole("button", { name: "Open terminal", exact: true }).press("Enter");
   assert.equal(starts().length, 0, "opening the terminal tool starts no shell");
   assert.equal(attachments(), 0, "opening the terminal tool attaches to nothing");
-  await review("terminal-chooser", started);
+  await review("terminal-chooser", started, ["desktop"]);
 
   await started.getByRole("button", { name: "Atlas /projects/atlas", exact: true }).click();
   await tile.getByText("Starting", { exact: true }).waitFor();
@@ -257,7 +262,7 @@ try {
   const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
   await commandCenter.getByText("rm -rf build && cargo test", { exact: true }).waitFor();
   await commandCenter.getByRole("button", { name: "Run", exact: true }).click();
-  await commandCenter.getByText("Nothing needs you", { exact: true }).waitFor();
+  await commandCenter.getByText("Decisions wait here", { exact: true }).waitFor();
   assert.deepEqual(fixture.permissionChoice, { option_index: 0 });
   assert.equal(starts().length, startsBeforeRunCard, "a goblin's description of a command never runs in the owner's shell");
 

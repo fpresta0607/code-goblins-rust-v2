@@ -8,13 +8,16 @@ use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     ceo_wake::{CeoWake, WAKE_ID_PREFIX},
     controller::write_json,
+    decided_by::Client,
     gates::GateService,
     harness::{ChatCreateRequest, ChatService, HarnessKind, QueueAction, TurnRequest, TurnState},
     integrations::IntegrationService,
     mcp::McpService,
     orchestration::Orchestration,
     portfolio::{CeoBinding, Portfolio},
-    portfolio_queue::{NodeSpec, Observed, PlanSpec, PortfolioQueue, ProposalDecision},
+    portfolio_queue::{
+        Dispatch, NodeRecord, NodeSpec, Observed, Phase, PlanSpec, PortfolioQueue, ProposalDecision,
+    },
     projects::{ProjectService, RegisterProject},
     questions::{Answer, QuestionInbox},
     resources::{ResourcePolicy, ResourceRequest},
@@ -74,16 +77,32 @@ struct Fixture {
     proposals: PortfolioQueue,
     questions: QuestionInbox,
     wake: CeoWake,
-    _tasks: Arc<TaskService>,
+    projects: Arc<ProjectService>,
+    tasks: Arc<TaskService>,
 }
 
 impl Fixture {
     /// A registered project and a CEO conversation that is not yet assigned.
     async fn new() -> Self {
-        let executable = peer();
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join(PROJECT);
         fs::create_dir(&source).unwrap();
+        let fixture = Self::open(root).await;
+        fixture
+            .projects
+            .register(RegisterProject {
+                id: PROJECT.into(),
+                name: "Source".into(),
+                cwd: source,
+            })
+            .await
+            .unwrap();
+        fixture.create_chat(CEO).await;
+        fixture
+    }
+
+    async fn open(root: TempDir) -> Self {
+        let executable = peer();
         let state_dir = root.path().join("state");
         let sessions = SessionService::open(
             &state_dir,
@@ -103,14 +122,6 @@ impl Fixture {
         .unwrap();
         let store = sessions.store.clone();
         let projects = ProjectService::open(store.clone(), state_dir.clone())
-            .await
-            .unwrap();
-        projects
-            .register(RegisterProject {
-                id: PROJECT.into(),
-                name: "Source".into(),
-                cwd: source.clone(),
-            })
             .await
             .unwrap();
         let catalog = IntegrationService::open(store.clone()).await.unwrap();
@@ -144,7 +155,7 @@ impl Fixture {
             sessions.clone(),
             chats.clone(),
             gates,
-            projects,
+            projects.clone(),
             bridge.clone(),
         )
         .await
@@ -154,7 +165,7 @@ impl Fixture {
         let questions = QuestionInbox::open(store.clone()).await.unwrap();
         Orchestration::open(store.clone()).await.unwrap();
         let wake = CeoWake::open(store).await.unwrap();
-        let fixture = Self {
+        Self {
             root,
             database: state_dir.join("state.sqlite3"),
             sessions,
@@ -164,10 +175,30 @@ impl Fixture {
             proposals,
             questions,
             wake,
-            _tasks: tasks,
-        };
-        fixture.create_chat(CEO).await;
-        fixture
+            projects,
+            tasks,
+        }
+    }
+
+    async fn restart(self) -> Self {
+        let Self {
+            root,
+            database,
+            sessions,
+            chats,
+            bridge,
+            portfolio,
+            proposals,
+            questions,
+            wake,
+            projects,
+            tasks,
+        } = self;
+        drop((
+            database, sessions, chats, bridge, portfolio, proposals, questions, wake, projects,
+            tasks,
+        ));
+        Self::open(root).await
     }
 
     async fn create_chat(&self, id: &str) {
@@ -293,10 +324,27 @@ impl Fixture {
         assert_eq!(turn.state, TurnState::Completed, "{:?}", turn.error);
     }
 
+    async fn register(&self, id: &str, name: &str) {
+        let cwd = self.root.path().join(id);
+        fs::create_dir(&cwd).unwrap();
+        self.projects
+            .register(RegisterProject {
+                id: id.into(),
+                name: name.into(),
+                cwd,
+            })
+            .await
+            .unwrap();
+    }
+
     /// Commits a task record in `state`, as the task service does on a change.
     fn task(&self, id: &str, state: &str) {
+        self.task_in(PROJECT, id, state);
+    }
+
+    fn task_in(&self, project: &str, id: &str, state: &str) {
         let stored = json!({"record":{
-            "project_id":PROJECT,"title":format!("Title of {id}"),"state":state,"updated_at_ms":1,
+            "project_id":project,"title":format!("Title of {id}"),"state":state,"updated_at_ms":1,
             "worktree_project_id":format!("worktree-{id}"),
             "steps":[{"chat_id":format!("worker-{id}"),"kind":"implement"}]}});
         self.sql()
@@ -362,6 +410,36 @@ impl Fixture {
             .unwrap();
     }
 
+    async fn advance(&self) -> Option<Dispatch> {
+        self.proposals
+            .advance(self.tasks.observer().unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn node(&self, id: &str) -> NodeRecord {
+        let plans = self.proposals.list().await.unwrap();
+        plans[0].runs[0]
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap()
+            .clone()
+    }
+
+    fn count_plan_writes(&self) -> impl Fn() -> i64 {
+        let sql = self.sql();
+        sql.execute_batch(
+            "CREATE TABLE plan_writes(n INTEGER NOT NULL); INSERT INTO plan_writes VALUES(0);
+             CREATE TRIGGER count_plan_writes AFTER UPDATE ON portfolio_plans_v1 BEGIN UPDATE plan_writes SET n=n+1; END;",
+        )
+        .unwrap();
+        move || {
+            sql.query_row("SELECT n FROM plan_writes", [], |row| row.get(0))
+                .unwrap()
+        }
+    }
+
     async fn tick(&self) {
         let ceo = self.portfolio.ceo().await.unwrap();
         self.wake.tick(&self.chats, ceo.as_ref()).await.unwrap();
@@ -420,14 +498,392 @@ async fn every_finished_or_stopped_task_is_reported_in_one_wake() {
 
     let wakes = f.wakes().await;
     assert_eq!(wakes.len(), 1);
-    for line in [
-        r#"- Task task-ready "Title of task-ready" in project source is ready: verification and independent review passed, and nothing is merged or delivered."#,
-        r#"- Task task-needs_attention "Title of task-needs_attention" in project source needs attention: automation stopped and will not continue by itself."#,
-        r#"- Task task-uncertain "Title of task-uncertain" in project source is uncertain: an outcome could not be confirmed and nothing is retried automatically."#,
-        r#"- Task task-cancelled "Title of task-cancelled" in project source was cancelled."#,
-    ] {
-        assert!(wakes[0].lines().any(|l| l == line), "{}", wakes[0]);
+    assert_eq!(
+        what_changed(&wakes[0]),
+        [
+            r#"- Project "Source" (source):"#,
+            r#"  - Task task-ready "Title of task-ready" is ready: verification and independent review passed, and nothing is merged or delivered."#,
+            r#"  - Task task-needs_attention "Title of task-needs_attention" needs attention: automation stopped and will not continue by itself."#,
+            r#"  - Task task-uncertain "Title of task-uncertain" is uncertain: an outcome could not be confirmed and nothing is retried automatically."#,
+            r#"  - Task task-cancelled "Title of task-cancelled" was cancelled."#,
+        ]
+    );
+}
+
+fn what_changed(wake: &str) -> Vec<&str> {
+    wake.lines()
+        .skip_while(|line| !line.starts_with("What changed"))
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .collect()
+}
+
+#[tokio::test]
+async fn tasks_that_finish_together_are_one_wake_grouped_under_each_projects_name() {
+    let f = Fixture::started().await;
+    f.register("zeta", "Atlas").await;
+    f.register("beta", "Beta").await;
+    f.tick().await;
+    f.task_in("beta", "task-b1", "ready");
+    f.task_in(PROJECT, "task-s1", "ready");
+    f.task_in("zeta", "task-z1", "needs_attention");
+    f.task_in("beta", "task-b2", "cancelled");
+    f.task_in(PROJECT, "task-s2", "ready");
+
+    f.tick().await;
+    f.tick().await;
+
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert_eq!(
+        what_changed(&wakes[0]),
+        [
+            r#"- Project "Atlas" (zeta):"#,
+            r#"  - Task task-z1 "Title of task-z1" needs attention: automation stopped and will not continue by itself."#,
+            r#"- Project "Beta" (beta):"#,
+            r#"  - Task task-b1 "Title of task-b1" is ready: verification and independent review passed, and nothing is merged or delivered."#,
+            r#"  - Task task-b2 "Title of task-b2" was cancelled."#,
+            r#"- Project "Source" (source):"#,
+            r#"  - Task task-s1 "Title of task-s1" is ready: verification and independent review passed, and nothing is merged or delivered."#,
+            r#"  - Task task-s2 "Title of task-s2" is ready: verification and independent review passed, and nothing is merged or delivered."#,
+        ]
+    );
+}
+
+const HELD_BY_A_QUESTION: &str = "waiting for an answer to the question its goblin asked the owner";
+const SLOT_TAKEN: &str = "portfolio active-task limit reached";
+
+#[tokio::test]
+async fn a_question_hold_ends_with_the_stage_that_asked_and_with_a_cancel() {
+    let next_stage = "json_insert(stored,'$.record.steps[#]',json_object('kind','verify'))";
+    let cancelling = "json_set(stored,'$.record.state','cancelling')";
+
+    for what_happens_to_the_asking_task in [next_stage, cancelling] {
+        let f = Fixture::started().await;
+        f.register("alpha", "Alpha").await;
+        f.register("beta", "Beta").await;
+        f.tick().await;
+        let node = |id: &str, project: &str, priority: i32| NodeSpec {
+            id: id.into(),
+            priority,
+            depends_on: Vec::new(),
+            task: json!({"project_id":project,"title":id,"instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}),
+            follows: None,
+            assignment: None,
+        };
+        f.proposals
+            .submit(PlanSpec {
+                nodes: vec![node("asks", "alpha", 100), node("eligible", "beta", 50)],
+                ..plan()
+            })
+            .await
+            .unwrap();
+        let asks = f.advance().await.unwrap();
+        f.task_in("alpha", &asks.task_id, "implementing");
+        let goblin = BridgeScope {
+            chat_id: format!("worker-{}", asks.task_id),
+            project_id: format!("worktree-{}", asks.task_id),
+            ..f.ceo_scope()
+        };
+        f.tool(
+            &goblin,
+            "goblins_ask_owner",
+            json!({"id":"schema","prompt":"Which schema?","choices":["Keep","Replace"]}),
+        )
+        .await;
+
+        f.sql()
+            .execute(
+                &format!("UPDATE autonomous_tasks_v1 SET stored={what_happens_to_the_asking_task} WHERE id=?1"),
+                [&asks.task_id],
+            )
+            .unwrap();
+
+        assert!(
+            f.advance().await.is_none(),
+            "{what_happens_to_the_asking_task}"
+        );
+        assert_eq!(f.node("asks").await.reason, None);
+        assert_eq!(f.node("eligible").await.reason.as_deref(), Some(SLOT_TAKEN));
     }
+}
+
+#[tokio::test]
+async fn a_goblins_open_question_frees_the_one_builder_slot_until_it_is_answered_once() {
+    let f = Fixture::started().await;
+    f.register("alpha", "Alpha").await;
+    f.register("beta", "Beta").await;
+    f.tick().await;
+    let node = |id: &str, project: &str, priority: i32| NodeSpec {
+        id: id.into(),
+        priority,
+        depends_on: Vec::new(),
+        task: json!({"project_id":project,"title":id,"instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}),
+        follows: None,
+        assignment: None,
+    };
+    f.proposals
+        .submit(PlanSpec {
+            nodes: vec![
+                node("asks", "alpha", 100),
+                node("eligible", "beta", 50),
+                node("last", PROJECT, 10),
+            ],
+            ..plan()
+        })
+        .await
+        .unwrap();
+    let asks = f.advance().await.unwrap();
+    assert_eq!(asks.task["project_id"], "alpha");
+    f.task_in("alpha", &asks.task_id, "implementing");
+    assert!(f.advance().await.is_none());
+    assert_eq!(f.node("eligible").await.reason.as_deref(), Some(SLOT_TAKEN));
+    let goblin = BridgeScope {
+        chat_id: format!("worker-{}", asks.task_id),
+        project_id: format!("worktree-{}", asks.task_id),
+        ..f.ceo_scope()
+    };
+
+    let asked = f
+        .tool(
+            &goblin,
+            "goblins_ask_owner",
+            json!({"id":"schema","prompt":"Which schema?","choices":["Keep","Replace"]}),
+        )
+        .await;
+
+    assert_eq!(asked["answer"], Value::Null);
+    let eligible = f.advance().await.unwrap();
+    assert_eq!(eligible.task["project_id"], "beta");
+    f.task_in("beta", &eligible.task_id, "implementing");
+    assert!(f.advance().await.is_none());
+    let blocked = f.node("asks").await;
+    assert_eq!(blocked.phase, Phase::Linked);
+    assert_eq!(blocked.task_id, asks.task_id);
+    assert_eq!(blocked.reason.as_deref(), Some(HELD_BY_A_QUESTION));
+    assert_eq!(f.node("last").await.reason.as_deref(), Some(SLOT_TAKEN));
+    f.tick().await;
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert!(
+        wakes[0].contains("asked the owner a question"),
+        "{}",
+        wakes[0]
+    );
+    let plan_writes = f.count_plan_writes();
+
+    f.answer_question().await;
+
+    assert!(f.advance().await.is_none());
+    assert_eq!(plan_writes(), 1);
+    let continued = f.node("asks").await;
+    assert_eq!(continued.phase, Phase::Linked);
+    assert_eq!(continued.task_id, asks.task_id);
+    assert_eq!(continued.reason, None);
+    let decision = f
+        .tool(&goblin, "goblins_owner_decision", json!({"id":"schema"}))
+        .await;
+    assert_eq!(decision["answer"], json!({"kind":"choice","index":0}));
+    let card = &f.questions.cards().await.unwrap()[0];
+    let again = f
+        .questions
+        .answer(
+            card.question.project_id.clone(),
+            card.question.id.clone(),
+            Answer::Choice { index: 1 },
+            goblins_core::decided_by::Client::Desktop,
+        )
+        .await;
+    assert!(again.is_err());
+    let restarted = PortfolioQueue::open(f.sessions.store.clone())
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let dispatch = restarted
+            .advance(f.tasks.observer().unwrap())
+            .await
+            .unwrap();
+        assert!(dispatch.is_none());
+    }
+    assert_eq!(plan_writes(), 1);
+    f.task_in("beta", &eligible.task_id, "ready");
+    assert!(f.advance().await.is_none());
+    assert_eq!(f.node("last").await.reason.as_deref(), Some(SLOT_TAKEN));
+    f.task_in("alpha", &asks.task_id, "ready");
+    let last = f.advance().await.unwrap();
+    assert_eq!(last.task["project_id"], PROJECT);
+    let ids = [&asks.task_id, &eligible.task_id, &last.task_id];
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        3
+    );
+    f.tick().await;
+    assert_eq!(f.wakes().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_restart_and_two_clients_leave_one_decision_and_one_wake_for_the_question_and_each_finish()
+ {
+    let f = Fixture::started().await;
+    f.register("alpha", "Alpha").await;
+    f.register("beta", "Beta").await;
+    f.tick().await;
+    let node = |id: &str, project: &str, priority: i32| NodeSpec {
+        id: id.into(),
+        priority,
+        depends_on: Vec::new(),
+        task: json!({"project_id":project,"title":id,"instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}),
+        follows: None,
+        assignment: None,
+    };
+    f.proposals
+        .submit(PlanSpec {
+            nodes: vec![
+                node("asks", "alpha", 100),
+                node("eligible", "beta", 50),
+                node("last", PROJECT, 10),
+            ],
+            ..plan()
+        })
+        .await
+        .unwrap();
+    let asks = f.advance().await.unwrap();
+    f.task_in("alpha", &asks.task_id, "implementing");
+    let goblin = BridgeScope {
+        chat_id: format!("worker-{}", asks.task_id),
+        project_id: format!("worktree-{}", asks.task_id),
+        ..f.ceo_scope()
+    };
+    f.tool(
+        &goblin,
+        "goblins_ask_owner",
+        json!({"id":"schema","prompt":"Which schema?","choices":["Keep","Replace"]}),
+    )
+    .await;
+    let eligible = f.advance().await.unwrap();
+    f.task_in("beta", &eligible.task_id, "implementing");
+    f.tick().await;
+    let question_wake = f.dispatch_wake().await;
+    f.complete_turn(&question_wake).await;
+    let plans_before = f.proposals.list().await.unwrap();
+    let cards_before = serde_json::to_value(f.questions.cards().await.unwrap()).unwrap();
+    let task_ids_before = task_ids(&f);
+
+    let f = f.restart().await;
+    for _ in 0..3 {
+        f.tick().await;
+    }
+
+    assert_eq!(eligible.task["project_id"], "beta");
+    assert_eq!(f.proposals.list().await.unwrap(), plans_before);
+    assert_eq!(
+        serde_json::to_value(f.questions.cards().await.unwrap()).unwrap(),
+        cards_before
+    );
+    assert_eq!(task_ids(&f), task_ids_before);
+    assert_eq!(f.wakes().await.len(), 1);
+    assert!(f.advance().await.is_none());
+    let blocked = f.node("asks").await;
+    assert_eq!(blocked.phase, Phase::Linked);
+    assert_eq!(blocked.task_id, asks.task_id);
+    assert_eq!(blocked.reason.as_deref(), Some(HELD_BY_A_QUESTION));
+    let running = f.node("eligible").await;
+    assert_eq!(running.phase, Phase::Linked);
+    assert_eq!(running.task_id, eligible.task_id);
+    assert_eq!(f.node("last").await.reason.as_deref(), Some(SLOT_TAKEN));
+
+    let card = f.questions.cards().await.unwrap().remove(0);
+    let phone = Client::Phone {
+        device_id: "phone-1".into(),
+    };
+    let answer = |client: Client, index: usize| {
+        f.questions.answer(
+            card.question.project_id.clone(),
+            card.question.id.clone(),
+            Answer::Choice { index },
+            client,
+        )
+    };
+    let (from_phone, from_desktop) =
+        tokio::join!(answer(phone.clone(), 0), answer(Client::Desktop, 1));
+    let decided: Vec<_> = [(phone, 0, from_phone), (Client::Desktop, 1, from_desktop)]
+        .into_iter()
+        .filter(|(_, _, result)| result.is_ok())
+        .collect();
+    assert_eq!(decided.len(), 1);
+    let (winner, choice, result) = &decided[0];
+    assert_eq!(result.as_ref().unwrap().as_ref(), Some(winner));
+    let late = answer(Client::Desktop, 1 - choice).await;
+    assert!(late.is_err());
+    let recorded = f.questions.cards().await.unwrap().remove(0);
+    assert_eq!(recorded.decided_by.as_ref(), Some(winner));
+    assert_eq!(recorded.answer, Some(Answer::Choice { index: *choice }));
+    let delivered = f
+        .tool(&goblin, "goblins_owner_decision", json!({"id":"schema"}))
+        .await;
+    assert_eq!(delivered["answer"], json!({"kind":"choice","index":choice}));
+    let reread = f
+        .tool(&goblin, "goblins_owner_decision", json!({"id":"schema"}))
+        .await;
+    assert_eq!(reread, delivered);
+    assert!(f.advance().await.is_none());
+    let continued = f.node("asks").await;
+    assert_eq!(continued.phase, Phase::Linked);
+    assert_eq!(continued.task_id, asks.task_id);
+    assert_eq!(continued.reason, None);
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    assert_eq!(f.wakes().await.len(), 1);
+
+    f.task_in("beta", &eligible.task_id, "ready");
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 2, "{wakes:?}");
+    assert!(wakes[1].contains(&format!("Task {} ", eligible.task_id)));
+    assert!(f.advance().await.is_none());
+    assert_eq!(f.node("last").await.reason.as_deref(), Some(SLOT_TAKEN));
+    let finish_wake = f.dispatch_wake().await;
+    f.complete_turn(&finish_wake).await;
+    f.task_in("alpha", &asks.task_id, "ready");
+    let last = f.advance().await.unwrap();
+    for _ in 0..3 {
+        f.tick().await;
+    }
+    assert_eq!(last.task["project_id"], PROJECT);
+    let ids = [&asks.task_id, &eligible.task_id, &last.task_id];
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        3
+    );
+    let wakes = f.wakes().await;
+    assert_eq!(wakes.len(), 3, "{wakes:?}");
+    for id in [&asks.task_id, &eligible.task_id] {
+        let reports = wakes
+            .iter()
+            .filter(|wake| wake.contains(&format!("Task {id} ")))
+            .count();
+        assert_eq!(reports, 1, "{id}");
+    }
+    let question_reports = wakes
+        .iter()
+        .filter(|wake| wake.contains("asked the owner a question"))
+        .count();
+    assert_eq!(question_reports, 1);
+}
+
+fn task_ids(f: &Fixture) -> Vec<String> {
+    let sql = f.sql();
+    let mut statement = sql
+        .prepare("SELECT id FROM autonomous_tasks_v1 ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }
 
 #[tokio::test]

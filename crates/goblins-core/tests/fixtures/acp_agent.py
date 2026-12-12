@@ -125,6 +125,7 @@ if mode.startswith('agent-'):
             continue
         if method == 'initialize':
             capabilities = request['params'].get('clientCapabilities', {})
+            note('elicitation.jsonl', capabilities.get('elicitation'))
             methods = [{'id': 'login', 'name': 'Sign in', 'description': 'Sign in with the fixture account'}]
             if capabilities.get('auth', {}).get('terminal'):
                 variables = {'FAKE_LOGIN_HINT': 'private-hint-value'}
@@ -147,6 +148,17 @@ if mode.startswith('agent-'):
                 fail(request, -32602, 'Invalid params')
             elif mode == 'agent-auth-refused':
                 fail(request, -32000, 'Authentication required', 'The fixture account was refused')
+            elif mode == 'agent-auth-ask':
+                asked = json.loads(os.environ['FAKE_ELICIT'])
+                send(id=900, method='elicitation/create', params=dict(asked, requestId=request['id']))
+                answered = json.loads(sys.stdin.readline()).get('result') or {}
+                note('answers.jsonl', answered.get('action', 'error'))
+                code = answered.get('content', {}).get('code', '')
+                if answered.get('action') == 'accept' and not code.startswith('no-'):
+                    (state / 'signed-in').write_text('agent')
+                    reply(request)
+                else:
+                    fail(request, -32000, 'Authentication required', 'the code ' + (code or 'none') + ' was not taken')
             else:
                 import subprocess
                 opened = [[link, subprocess.run(['xdg-open', link]).returncode]
@@ -159,7 +171,8 @@ if mode.startswith('agent-'):
                 reply(request)
         elif method == 'session/new':
             if mode.startswith('agent-auth') and not (state / 'signed-in').exists():
-                fail(request, -32000, 'Authentication required', 'Run the fixture login first')
+                words = state / 'refusal-words'
+                fail(request, -32000, 'Authentication required', words.read_text() if words.exists() else 'Run the fixture login first')
             elif mode == 'agent-key' and not key.startswith('or-good') and not (state / 'signed-in').exists():
                 fail(request, -32000, 'Authentication required', 'the key ' + (key or 'none') + ' was refused')
             elif (state / 'session-limit').exists():
@@ -229,9 +242,30 @@ if mode == 'task':
     reply(prompt, stopReason='end_turn')
     sys.exit(0)
 
-reply(read('initialize'), protocolVersion=1, agentCapabilities={'loadSession': mode != 'unsupported'})
+reply(read('initialize'), protocolVersion=1, agentCapabilities={
+    'loadSession': mode != 'unsupported', 'promptCapabilities': {'image': mode == 'files-image'}})
 if mode == 'unsupported':
     assert sys.stdin.readline() == ''
+    sys.exit(0)
+
+if mode in ('files-image', 'files-plain'):
+    import os, urllib.parse
+    reply(read('session/new'), sessionId='saved-acp')
+    prompt = read('session/prompt')
+    linked = []
+    for block in prompt['params']['prompt']:
+        if block['type'] != 'resource_link':
+            continue
+        path = Path(urllib.parse.unquote(urllib.parse.urlparse(block['uri']).path))
+        try:
+            path.open('ab').close()
+            writable = True
+        except OSError:
+            writable = False
+        linked.append({'content': path.read_text(errors='replace'), 'writable': writable,
+                       'beside': sorted(os.listdir(path.parent))})
+    update('saved-acp', json.dumps({'blocks': prompt['params']['prompt'], 'linked': linked}))
+    reply(prompt, stopReason='end_turn')
     sys.exit(0)
 
 if mode == 'shows':

@@ -2,12 +2,13 @@ import { useMemo } from "react";
 import { Icon } from "../Icon";
 import { createProjectClient } from "../project-api";
 import { ChangeDetail } from "../ui/git/change-detail";
+import { emptyPanel } from "../ui/empty-panels";
+import { EmptyState } from "../ui/empty-state";
 import { CommitDetail } from "../ui/git/commit-detail";
 import { DeliveryForm } from "../ui/git/delivery-form";
 import { GitList } from "../ui/git/git-list";
 import type { DiffLine } from "../ui/git/git-types";
 import { mapLoadable, ready, type Loadable } from "../ui/loadable";
-import { StateLine } from "../ui/state-line";
 import { TwoPane } from "../ui/two-pane";
 import { useLoadable } from "../ui/use-loadable";
 import type { Project } from "../workspace-api";
@@ -17,6 +18,7 @@ import { useShell } from "./shell-context";
 import { TileFrame } from "./tile-frame";
 import type { GitSelection } from "./tile-layout";
 import { useGitDelivery } from "./use-git-delivery";
+import { GitSectionMenu } from "./git-section-menu";
 import { useGitReview } from "./use-git-review";
 import { useServedPoll } from "./use-served-poll";
 
@@ -46,7 +48,7 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
   const commitDiff = useLoadable(commit ? (signal) => client.commitDiff(project.id, commit.id, signal) : null, `commit:${commit?.id ?? ""}`);
   const select = (next: GitSelection | null) => {
     review.reset();
-    tiles.open({ kind: "git", projectId: project.id, selection: next }, tileId);
+    tiles.open({ kind: "git", section: "changes", projectId: project.id, selection: next }, tileId);
   };
 
   const refusal = isNewFile && newFile.state.status === "error" ? fileRefusal(newFile.state.message) : null;
@@ -60,6 +62,7 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
       data-feature="git"
       lead={<Icon name="repo" />}
       name="Git"
+      heading={<GitSectionMenu tileId={tileId} section="changes" />}
       detail={
         <>
           {project.name}
@@ -116,9 +119,7 @@ export function GitBrowser({ tileId, project, selection }: { tileId: string; pro
           ) : commit ? (
             <CommitDetail row={historyRow(commit, Date.now(), chats)} files={mapLoadable(commitDiff.state, (found) => fileDiffViews(parseDiff(found.diff)))} onRetry={commitDiff.reload} />
           ) : (
-            <div className="px-4 pt-2">
-              <StateLine kind="note" text="Nothing open" />
-            </div>
+            <EmptyState {...emptyPanel(changes && views.length === 0 ? "no-changes" : "nothing-open")} />
           )
         }
       />

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Composer, type ComposerMention, type ComposerSlash } from "../ui/composer";
+import { emptyPanel } from "../ui/empty-panels";
 import { joinClasses } from "../ui/join-classes";
 import { stepTextZoom } from "../text-zoom";
 import { SENT_NOW_LINES } from "../ui/send-key-kind";
@@ -19,6 +20,7 @@ import { Tour } from "./tour";
 import { isTourShown } from "./tour-model";
 import type { Speaker } from "./turn-stream";
 import type { ComposerVoice } from "./use-composer-dictation";
+import { useComposerPreferences } from "./use-composer-preferences";
 
 const CEO_SPEAKER: Speaker = { persona: "ceo", name: "CEO" };
 
@@ -36,6 +38,7 @@ type CeoColumnProps = {
 /** The CEO's one durable conversation beside the tiles. It points to waiting cards and never repeats them. */
 export function CeoColumn({ chat, session, slash, mention, voice, blocker, connectionError, focusRevision }: CeoColumnProps) {
   const { away, decisions, isPhone, tiles, tour, moveTour, shows } = useShell();
+  const sendKeys = useComposerPreferences();
   const dockRef = useRef<HTMLDivElement>(null);
   const shown = useMemo(() => chatShows(shows, areShowsHeld(away.mode)), [shows, away.mode]);
   useEffect(() => {
@@ -59,7 +62,8 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
       <SessionStream
         chat={chat}
         speaker={CEO_SPEAKER}
-        emptyText="No messages yet"
+        empty={emptyPanel("ceo")}
+        hasTrailing={session.queued.length > 0 || waiting !== null || isTourShown(tour)}
         isCentered={isCentered}
         pointsToCards={false}
         shows={shown}
@@ -75,6 +79,9 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
                 key={message.id}
                 message={message}
                 isBusy={session.isBusy}
+                edit={session.editOf(message)}
+                onEdit={(text) => session.editQueued(message, text)}
+                onSave={() => session.saveEdit(message)}
                 onSendNext={() => session.actOnQueued(message, "send_next")}
                 onCancel={() => session.actOnQueued(message, "cancel")}
               />
@@ -98,10 +105,14 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
           slash={slash}
           mention={mention}
           history={session.history}
+          isCommand={session.isCommand}
           onDraftChange={session.setDraft}
           onModeSwitch={away.switchMode}
+          attachments={session.attached}
+          isWaitingForTurn={session.isWaitingForTurn}
           onSend={session.send}
           onSendNow={session.canSendNow ? session.sendNow : undefined}
+          sendKeys={sendKeys}
           onStop={session.canStop ? session.stop : undefined}
           onDismiss={isTourShown(tour) ? () => moveTour("leave") : undefined}
           onDictate={voice.onDictate}

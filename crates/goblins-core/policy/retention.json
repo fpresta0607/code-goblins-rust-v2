@@ -1,0 +1,33 @@
+{
+  "regenerable_limit_bytes": 20000000000,
+  "kinds": [
+    { "kind": "leftovers", "class": "regenerable", "keep_days": 1, "keep_count": 0, "action": "delete" },
+    { "kind": "agent_versions", "class": "regenerable", "keep_days": 1, "keep_count": 0, "action": "delete" },
+    { "kind": "worktrees", "class": "regenerable", "keep_days": 3, "keep_count": 0, "action": "delete" },
+    { "kind": "tasks", "class": "history", "keep_days": 14, "keep_count": 0, "action": "archive" },
+    { "kind": "chats", "class": "history", "keep_days": 14, "keep_count": 0, "action": "archive" },
+    { "kind": "ceo_turns", "class": "history", "keep_days": 14, "keep_count": 100, "action": "archive" },
+    { "kind": "unlanded_work", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
+    { "kind": "branches", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
+    { "kind": "decisions", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
+    { "kind": "receipts", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
+    { "kind": "notes", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" },
+    { "kind": "secrets", "class": "protected", "keep_days": null, "keep_count": null, "action": "keep" }
+  ],
+  "tables": [
+    { "table": "task_sessions_v1", "follows": "task", "per_task_bound": "one row per chat of the quest: at most 48, one for each stage" },
+    { "table": "chat_edits_v1", "follows": "task", "per_task_bound": "at most 1024 reported paths for each of the quest's chats: 49152" },
+    { "table": "task_observations_v1", "follows": "task", "per_task_bound": "one row, keyed by the quest" },
+    { "table": "task_edits_v1", "follows": "task", "per_task_bound": "at most 512, one for each file the quest changed" },
+    { "table": "edit_overlaps_v1", "follows": "later_task", "per_task_bound": "one row for each other quest of the project it overlapped; it stays until both quests are archived" },
+    { "table": "edit_overlap_decisions_v2", "follows": "later_task", "per_task_bound": "at most two for each overlap, one by the CEO and one by the owner" },
+    { "table": "edit_overlap_running_v1", "follows": "task", "per_task_bound": "one row, keyed by the quest" },
+    { "table": "shows_v1", "follows": "task", "per_task_bound": "at most 4 MiB of show bodies for each of the quest's chats" },
+    { "table": "show_picture_uses_v1", "follows": "task", "per_task_bound": "at most 8 for each show" },
+    { "table": "show_pictures_v1", "follows": "task", "per_task_bound": "at most 16 MiB of pictures for each chat, inside a pool of at most 64 MiB for the project; a picture another show still uses stays" },
+    { "table": "shows_quiet_v1", "follows": "engine", "per_task_bound": "none: one row for the whole engine" },
+    { "table": "merge_train_ends_v1", "follows": "engine", "per_task_bound": "none: the landing service keeps the newest thousand and every one the CEO has not been told of" },
+    { "table": "owner_key_requests_v1", "follows": "engine", "per_task_bound": "none: one row for each key a conversation asked for, of which at most 16 wait at once" },
+    { "table": "agent_programs_v1", "follows": "engine", "per_task_bound": "none: one row for each installed agent, replaced at each reading" }
+  ]
+}

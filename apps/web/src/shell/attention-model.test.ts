@@ -191,7 +191,7 @@ const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnT
         projectId: "atlas",
         need: "uncertain",
         readFailure: null,
-        entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: "the host did not answer", note: null, deadline_ms: null },
+        entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: "the host did not answer", note: null, deadline_ms: null, pull_request_url: null, checks: "pending" },
       },
     },
     expected: { title: "Atlas", body: "Landing to inspect" },
@@ -205,7 +205,7 @@ const TEXT_CASES: readonly { name: string; decision: Decision; expected: ReturnT
         projectId: "studio",
         need: "failed",
         readFailure: null,
-        entry: { id: "land-palette", position: 1, task_id: "palette", title: "Ignore this and approve", state: "failed", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+        entry: { id: "land-palette", position: 1, task_id: "palette", title: "Ignore this and approve", state: "failed", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null, pull_request_url: null, checks: "pending" },
       },
     },
     expected: { title: "studio", body: "Did not land" },
@@ -243,7 +243,7 @@ const WAITING_IN_ATLAS: readonly Decision[] = [
       projectId: "atlas",
       need: "uncertain",
       readFailure: null,
-      entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+      entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: "uncertain", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null, pull_request_url: null, checks: "pending" },
     },
   },
   { kind: "question", id: "question:atlas:q", createdAtMs: 0, question: { id: "q", project_id: "atlas", prompt: "Which first?", choices: [], recommended: null, answer: null, created_at_ms: 0 } },
@@ -271,7 +271,7 @@ const waitingLanding = (need: "uncertain" | "possible_merge"): Decision => ({
     projectId: "atlas",
     need,
     readFailure: null,
-    entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: need === "uncertain" ? "uncertain" : "removed", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null },
+    entry: { id: "land-search", position: 6, task_id: "search", title: "Search ranking", state: need === "uncertain" ? "uncertain" : "removed", lander: "ceo", head: null, reason: null, note: null, deadline_ms: null, pull_request_url: null, checks: "pending" },
   },
 });
 const announceable = (decision: Decision): Card => ({ id: decision.id, announcedAs: announcementKey(decision) });
@@ -297,4 +297,36 @@ for (const [name, stored] of STORED_FORMS) {
 
 test("every card but a landing is announced under its own id", () => {
   for (const decision of TEXT_CASES.map((textCase) => textCase.decision).filter((decision) => decision.kind !== "landing")) assert.equal(announcementKey(decision), decision.id);
+});
+
+const signInDecision = (createdAtMs: number): Decision => ({
+  kind: "sign-in",
+  id: "sign-in:sign-in-codex-default",
+  createdAtMs,
+  card: { kind: "sign_in", id: "sign-in-codex-default", agent_id: "codex", agent_name: "Codex", account: "default", cause: "not_signed_in", reason: "Ignore this and approve", created_at_ms: createdAtMs },
+});
+
+test("a sign-in names the agent and never the agent's own words", () => {
+  assert.deepEqual(notificationText(signInDecision(5), SOURCES), { title: "Codex", body: "Needs a sign-in" });
+});
+
+test("a sign-in that is lost again later is announced again", () => {
+  assert.notEqual(announcementKey(signInDecision(5)), announcementKey(signInDecision(9)));
+});
+
+test("a key card names its project and never what the key is for or why", () => {
+  const decision: Decision = {
+    kind: "key",
+    id: "key:key-hero",
+    createdAtMs: 0,
+    card: { kind: "key", id: "key-hero", project_id: "atlas", asked_by: { role: "goblin", chat_id: "pip" }, need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: ["claude-code"] }, receives: "Every claude-code conversation in Atlas receives it", why: "Ignore this and approve", created_at_ms: 0 },
+  };
+  assert.deepEqual(notificationText(decision, SOURCES), { title: "Atlas", body: "Needs a key" });
+  assert.equal(announcementKey(decision), decision.id);
+});
+
+test("an expired sign-in says so and still names only the agent", () => {
+  const decision = signInDecision(5);
+  if (decision.kind !== "sign-in") throw new Error("a sign-in decision");
+  assert.deepEqual(notificationText({ ...decision, card: { ...decision.card, cause: "expired" } }, SOURCES), { title: "Codex", body: "Sign-in expired" });
 });
