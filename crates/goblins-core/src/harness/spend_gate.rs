@@ -140,7 +140,9 @@ fn prepare(
         .parent()
         .ok_or_else(|| StateError::InvalidInput("missing state directory".into()))?;
     let agent = environment::agent_in(&state.join("agents"), &descriptor.executable);
-    if let Some(agent) = &agent {
+    if !descriptor.interactive
+        && let Some(agent) = &agent
+    {
         descriptor.options.effort = launch_effort_in(
             db,
             agent,

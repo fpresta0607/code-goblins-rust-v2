@@ -1948,8 +1948,12 @@ async fn every_pending_spend_wakes_the_ceo_once_when_away_turns_on() {
     raise("outside", "pending");
     fixture.tick().await;
     assert!(fixture.wakes().await.is_empty());
-    let away = goblins_core::away::Away::open(fixture.sessions.store.clone()).await.unwrap();
-    away.turn_on(goblins_core::away::Requester::OwnerApi).await.unwrap();
+    let away = goblins_core::away::Away::open(fixture.sessions.store.clone())
+        .await
+        .unwrap();
+    away.turn_on(goblins_core::away::Requester::OwnerApi)
+        .await
+        .unwrap();
 
     raise("already-decided", "approved");
     raise("new-request", "pending");

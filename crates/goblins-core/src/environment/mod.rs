@@ -99,10 +99,11 @@ pub(crate) fn is_entitled(
     )?)
 }
 
-fn retire_withdrawn(
+fn retire_spend(
     db: &Connection,
     address: &SecretAddress,
     now: i64,
+    has_new_generation: bool,
 ) -> crate::state::Result<()> {
     let mut requests = db.prepare(
         "SELECT id,agent_id FROM spend_requests_v1 WHERE state IN ('approved','pending') AND EXISTS(
@@ -115,7 +116,7 @@ fn retire_withdrawn(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, agent) in affected {
-        if !is_entitled(db, Some(&agent), address)? {
+        if has_new_generation || !is_entitled(db, Some(&agent), address)? {
             db.execute(
                 "DELETE FROM spend_requests_v1 WHERE id=?1 AND state='pending'",
                 [&id],
@@ -198,24 +199,20 @@ impl EnvironmentService {
         value: Option<&crate::secrets::SecretValue>,
     ) -> Result<bool> {
         self.writable().await?;
-        let key = serde_json::to_string(address).map_err(StateError::from)?;
-        let changing = key.clone();
-        self.store
-            .call(move |db, _| {
-                let tx=db.transaction()?;
+        let changing = address.clone();
+        let key = self
+            .store
+            .call(move |db, clock| {
+                let key = serde_json::to_string(&changing)?;
+                let tx = db.transaction()?;
                 tx.execute(
                     "INSERT INTO credential_generations_v1(address,generation,ready) VALUES(?1,1,0)
                      ON CONFLICT(address) DO UPDATE SET generation=generation+1,ready=0",
-                    [&changing],
+                    [&key],
                 )?;
-                tx.execute(
-                    "DELETE FROM spend_requests_v1 WHERE state='pending' AND EXISTS(
-                        SELECT 1 FROM json_each(CASE WHEN json_valid(credential_revision) THEN credential_revision ELSE '[]' END) source
-                        WHERE json_extract(source.value,'$[0]')=?1)",
-                    [changing],
-                )?;
+                retire_spend(&tx, &changing, clock.now_ms(), true)?;
                 tx.commit()?;
-                Ok(())
+                Ok(key)
             })
             .await?;
         let is_present = match value {

@@ -1023,22 +1023,42 @@ async fn an_agent_the_engine_sandboxes_finds_no_owner_credential_and_every_attem
 async fn a_goblin_cannot_read_or_decide_spend_even_while_away() {
     let fixture = Fixture::new().await;
     let bridge = &fixture.application.bridge;
-    let scope = bridge.authenticate(&fixture.bridge_capability().await).await.unwrap();
-    fixture.application.away.turn_on(goblins_core::away::Requester::OwnerApi).await.unwrap();
+    let scope = bridge
+        .authenticate(&fixture.bridge_capability().await)
+        .await
+        .unwrap();
+    fixture
+        .application
+        .away
+        .turn_on(goblins_core::away::Requester::OwnerApi)
+        .await
+        .unwrap();
 
     for (name, arguments) in [
         ("goblins_spend", json!({})),
-        ("goblins_away_decide", json!({
-            "id":"decide-spend","question":"Spend on this quest?","options":["allow","decline"],
-            "decided":"allow","evidence":"The quest needs it.","deletes_data":false,
-            "subject":{"kind":"spend","request_id":"spend-1"}
-        }))
+        (
+            "goblins_away_decide",
+            json!({
+                "id":"decide-spend","question":"Spend on this quest?","options":["allow","decline"],
+                "decided":"allow","evidence":"The quest needs it.","deletes_data":false,
+                "subject":{"kind":"spend","request_id":"spend-1"}
+            }),
+        ),
     ] {
-        let refusal = bridge.call(&scope, goblins_core::bridge::AgentToolCall {
-            name: name.into(),
-            arguments: arguments.as_object().unwrap().clone(),
-        }).await.unwrap_err();
+        let refusal = bridge
+            .call(
+                &scope,
+                goblins_core::bridge::AgentToolCall {
+                    name: name.into(),
+                    arguments: arguments.as_object().unwrap().clone(),
+                },
+            )
+            .await
+            .unwrap_err();
 
-        assert!(refusal.to_string().contains("only the assigned CEO"), "{refusal}");
+        assert!(
+            refusal.to_string().contains("only the assigned CEO"),
+            "{refusal}"
+        );
     }
 }

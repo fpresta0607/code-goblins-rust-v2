@@ -303,7 +303,7 @@ impl EnvironmentService {
                     ],
                 )?;
                 if is_secret && !record.agent_ids.is_empty() {
-                    super::retire_withdrawn(&tx, &address, record.updated_at_ms)?;
+                    super::retire_spend(&tx, &address, record.updated_at_ms, false)?;
                 }
                 tx.commit()?;
                 Ok(())
@@ -337,10 +337,11 @@ impl EnvironmentService {
                     "DELETE FROM environment_variables WHERE scope=?1 AND name=?2",
                     params![scope_key, owned],
                 )?;
-                super::retire_withdrawn(
+                super::retire_spend(
                     &tx,
                     &SecretAddress::variable(&scope_key, &owned),
                     now_ms(),
+                    false,
                 )?;
                 tx.commit()?;
                 Ok(())

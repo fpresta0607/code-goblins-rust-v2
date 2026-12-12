@@ -727,10 +727,26 @@ async fn quest_spend_checks_provider_sources_case_and_competing_names() {
     fixture.quest("quest", &["source", "lower", "codex", "anthropic"]);
     let mut refused = Vec::new();
     for (chat, name, environment) in [
-        ("source", "OPENROUTER_API_KEY", json!({"secret_environment":{"PROFILE_VALUE":"OPENROUTER_API_KEY"}})),
-        ("lower", "openrouter_api_key", json!({"inherit":["openrouter_api_key"]})),
-        ("codex", "CODEX_API_KEY", json!({"inherit":["CODEX_API_KEY"]})),
-        ("anthropic", "ANTHROPIC_AUTH_TOKEN", json!({"inherit":["ANTHROPIC_AUTH_TOKEN"]})),
+        (
+            "source",
+            "OPENROUTER_API_KEY",
+            json!({"secret_environment":{"PROFILE_VALUE":"OPENROUTER_API_KEY"}}),
+        ),
+        (
+            "lower",
+            "openrouter_api_key",
+            json!({"inherit":["openrouter_api_key"]}),
+        ),
+        (
+            "codex",
+            "CODEX_API_KEY",
+            json!({"inherit":["CODEX_API_KEY"]}),
+        ),
+        (
+            "anthropic",
+            "ANTHROPIC_AUTH_TOKEN",
+            json!({"inherit":["ANTHROPIC_AUTH_TOKEN"]}),
+        ),
     ] {
         fixture.open_environment(chat, None, environment).await;
 
@@ -753,10 +769,15 @@ async fn concurrent_spend_on_two_stages_shares_one_confirmed_approval() {
     let (second, third) = tokio::try_join!(
         fixture.start("second", "start"),
         fixture.start("third", "start")
-    ).unwrap();
+    )
+    .unwrap();
 
     assert_ne!(second.session_id, third.session_id);
-    let view = fixture.service.spend(ModelCatalog::embedded()).await.unwrap();
+    let view = fixture
+        .service
+        .spend(ModelCatalog::embedded())
+        .await
+        .unwrap();
     assert_eq!(view.requests.len(), 1);
     assert_eq!(view.requests[0].card.id, approved);
     assert_eq!(view.requests[0].state, SpendState::Approved);

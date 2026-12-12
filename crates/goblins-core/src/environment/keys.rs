@@ -74,7 +74,7 @@ impl EnvironmentService {
                     .query_map([&owned], |row| row.get(0))?
                     .collect::<std::result::Result<Vec<String>, _>>()?;
                 tx.execute("DELETE FROM provider_key_agents WHERE provider=?1", [&owned])?;
-                super::retire_withdrawn(&tx, &SecretAddress::provider(&owned), clock.now_ms())?;
+                super::retire_spend(&tx, &SecretAddress::provider(&owned), clock.now_ms(), false)?;
                 tx.commit()?;
                 Ok(agents)
             })
@@ -131,7 +131,7 @@ impl EnvironmentService {
                      ON CONFLICT(provider,agent_id) DO NOTHING",
                     params![owned.0, owned.1, clock.now_ms()],
                 )?;
-                super::retire_withdrawn(&tx, &SecretAddress::provider(&owned.0), clock.now_ms())?;
+                super::retire_spend(&tx, &SecretAddress::provider(&owned.0), clock.now_ms(), false)?;
                 tx.commit()?;
                 Ok(removed > 0)
             })

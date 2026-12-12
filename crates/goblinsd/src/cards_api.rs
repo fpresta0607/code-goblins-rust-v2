@@ -105,7 +105,8 @@ async fn cards(
     if !is_phone {
         let approvals = c.app.agents.spend_approvals().await?;
         if !approvals.is_empty() {
-            reply["spend_approvals"] = json!(approvals.into_iter().map(Card::Spend).collect::<Vec<_>>());
+            reply["spend_approvals"] =
+                json!(approvals.into_iter().map(Card::Spend).collect::<Vec<_>>());
         }
     }
     Ok(Json(reply))

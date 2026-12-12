@@ -1242,7 +1242,10 @@ async fn failed_keychain_write_marks_only_that_key_not_ready_until_saved() {
     let (_, repaired) = fixture.call("GET", "/v2/keys", None).await;
 
     assert!(!failed.is_success());
-    assert_eq!(key_row(&keys, "openrouter")["failure"], "Key not ready. The keychain did not finish saving the change.");
+    assert_eq!(
+        key_row(&keys, "openrouter")["failure"],
+        "Key not ready. The keychain did not finish saving the change."
+    );
     assert!(key_row(&keys, "anthropic").get("failure").is_none());
     assert_eq!(saved, StatusCode::OK);
     assert!(key_row(&repaired, "openrouter").get("failure").is_none());

@@ -564,7 +564,9 @@ mod tests {
     #[test]
     fn pending_spend_reserves_room_for_other_quests_and_keeps_the_global_limit() {
         let db = database();
-        let keys: Vec<_> = (0..5).map(|index| key(&format!("provider-{index}"), "r1")).collect();
+        let keys: Vec<_> = (0..5)
+            .map(|index| key(&format!("provider-{index}"), "r1"))
+            .collect();
 
         for index in 0..5 {
             let chat = format!("chat-{index}");
@@ -575,7 +577,13 @@ mod tests {
         let pending = requests_in(&db, true).unwrap();
         assert_eq!(pending.len(), 16);
         for index in 0..4 {
-            assert_eq!(pending.iter().filter(|request| request.card.task_id == format!("other-{index}")).count(), 4);
+            assert_eq!(
+                pending
+                    .iter()
+                    .filter(|request| request.card.task_id == format!("other-{index}"))
+                    .count(),
+                4
+            );
         }
     }
 
