@@ -248,9 +248,9 @@ V1 chat parity: tool calls as rows with the tool's logo and edit diffs, thinking
 
 ### D. Memory and shared context
 
-- [ ] D02 Retrieval with exact source provenance: every hit carries its project, path, commit and line range, and a query returns the same hits from Redis and from SQLite.
+- [x] D02 Retrieval with exact source provenance: every hit carries its project, path, commit and line range, and a query returns the same hits from Redis and from SQLite.
 - [ ] D04 Local embedding provider with configurable model.
-- [ ] D05 Project, revision and embedding-model isolation.
+- [x] D05 Project, revision and embedding-model isolation.
 - [ ] D07 Context budgets, stow and compaction recovery.
 
 Return only current authorized durable records.
@@ -262,7 +262,9 @@ Test temporal state rollback, baseline and replay, same-project and portfolio ob
 No approval and no writer lease is ever decided from the cache.
 Test single-machine operation without Redis.
 
+- Evidence D02 | PASS | 65ed1f952d52da8574337b3f5f9c7e6b5920c282 | GitHub-hosted ubuntu-24.04 (image 20261129.29.1), job linux-candidate | Rust 1.95.0, Redis 8.12.0 pinned by image digest and SQLite FTS5, V2 release validation with qualification local-embeddings on main | Live test `live_redis_and_sqlite_return_identical_ranked_hits_with_provenance` on the committed 21-document corpus: the same query ranked through a Redis 8 vector index and through SQLite returns the same 20 hits in the same order, and every hit carries its project, path, commit and line range; passed with none ignored | Deterministic term-count vectors stand in for an embedding model in the Redis ranking, on one synthetic corpus | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/48956209823/job/150574708884>
 - Evidence D04 | PASS | 84b11c1540c7bc9a932a72dd85af6be0b2288504 | Ubuntu 24.04 x86_64 | Ollama 0.32.1 with cloud disabled, all-minilm:22m pinned to SHA-256 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef, Redis 8.12.0 | Build a Git-snapshot semantic index through the configured loopback model and verify its reported model identity, digest and vector dimension | One pinned local embedding model and a synthetic repository | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/47939695351/job/147049797149>
+- Evidence D05 | PASS | 65ed1f952d52da8574337b3f5f9c7e6b5920c282 | GitHub-hosted ubuntu-24.04 (image 20261129.29.1), job linux-candidate | Rust 1.95.0, Ollama 0.32.1 with cloud disabled, all-minilm:22m pinned to SHA-256 1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef, Redis 8.12.0 HNSW pinned by image digest, V2 release validation with qualification local-embeddings on main | Live tests `live_two_projects_never_share_semantic_hits` (project), `live_a_moved_revision_never_reads_the_old_semantic_index` (revision: after a commit the old index answers IndexStale until it is refreshed, then every hit belongs to the new commit), `live_changed_model_or_dimension_never_reads_the_old_index` (embedding model and dimension) and `live_expired_vectors_fall_back_with_the_reason`; all passed with none ignored | One pinned local embedding model and synthetic repositories | <https://github.com/fpresta0607/code-goblins-rust-v2/actions/runs/48956209823/job/150574708884>
 
 ### E. Desktop UI and development tools
 
