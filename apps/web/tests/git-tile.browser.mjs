@@ -301,7 +301,7 @@ try {
   await pullRequest.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(pullRequest.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
   await expect(pullRequest.getByRole("button", { name: "Send note" })).toHaveCount(0);
-  await expect(pullRequest.getByText("The pull request changed. Select the lines again.")).toBeVisible();
+  await expect(pullRequest.getByText("Note closed because the pull request changed")).toBeVisible();
   assert.equal(requests.filter((request) => request.path === "/v2/chats/ceo-chat/queue").length, 2);
   await diff.getByRole("button", { name: "Add a note on line 11", exact: true }).click();
   await diff.getByRole("button", { name: "End note on line 13", exact: true }).click();
@@ -309,7 +309,7 @@ try {
   await range.fill("Check this revision");
   hostedPage.head = "cd".repeat(20);
   await range.press("Enter");
-  await expect(pullRequest.getByText("The pull request changed. Select the lines again.")).toBeVisible();
+  await expect(pullRequest.getByText("Note closed because the pull request changed")).toBeVisible();
   await expect(range).toHaveCount(0);
   assert.equal(requests.filter((request) => request.path === "/v2/chats/ceo-chat/queue").length, 2);
   await page.setViewportSize(PHONE);

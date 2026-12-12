@@ -61,7 +61,7 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
     void sending.press({ key: `note:${projectId}:${number}:${at.head}:${at.path}:${location}:${text}`, scope: "note" }, async (operationId) => {
       if (!ceoChat) throw new Error("The CEO is not running.");
       const latest = await client.pullRequest(projectId, number);
-      if (!latest.page || latest.error) throw new Error("Could not confirm the pull request revision. Try again.");
+      if (!latest.page || latest.error) throw new Error("Could not confirm the pull request revision");
       if (latest.page.head !== at.head) {
         read.replace(latest);
         return;
@@ -101,7 +101,7 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
       readFile={page ? (path, signal) => client.pullRequestFile(projectId, number, page.head, path, signal) : undefined}
       staleLine={found && page !== null ? staleLine(found, now) : null}
       notes={notes}
-      noteFailure={hasMoved ? "The pull request changed. Select the lines again." : sending.failure?.message}
+      noteFailure={hasMoved ? "Note closed because the pull request changed" : sending.failure?.message}
       onOpenQuest={(taskId) => tiles.open({ kind: "quests", questId: taskId })}
       onRetry={read.reload}
     />
