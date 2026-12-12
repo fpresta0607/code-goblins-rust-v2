@@ -156,9 +156,37 @@ The exact `allowed_tools` list and project scope control what Goblins exposes.
 An empty allowlist permits no tool calls.
 Tools requiring approval appear in Home's approval flow.
 The scoped provider bridge is generated automatically for chats and never receives the global controller token.
-A browser URL tile is a viewer or link.
-Actual browser control requires a configured MCP browser server and its supported tools.
-Registering a URL alone does not add automation.
+Agent browser actions use the configured MCP browser server and its supported tools.
+
+For local-site previews on Linux x86-64 and WSL2, choose Download on the **This computer** card in Setup.
+The same press installs Herdr Core when it is missing or out of date and has a pinned download.
+The Browser is ready as soon as its files pass verification, even when Herdr Core needs the app to reopen.
+Where the sandbox is unavailable, Setup reports that previews are unavailable and offers no browser download.
+Setup downloads the pinned Chrome for Testing headless shell into the engine's private `browser` folder and checks its SHA-256 before unpacking.
+The archive hash was computed from Google's official Linux x86-64 download when the release was pinned.
+Setup reports when the Browser is missing, installing, ready, has a digest mismatch, or cannot start its sandbox.
+Install Bubblewrap 0.8 or newer with your system packages if the sandbox is unavailable.
+Chromium also needs its distribution's shared libraries and fonts.
+A download or integrity failure leaves the Browser off and Setup offers another install.
+The engine also refuses to start the browser while its `browser` folder is readable or writable by anyone but your account, and Setup says so in one line.
+Bubblewrap grants read-only access to the verified install, system libraries and fonts, and writable access only to a size-capped in-memory profile and scratch folder.
+The engine runs at most four project browsers at once, including browsers taking site pictures.
+Each project gets its own Chromium process, scratch profile and network namespace with only its own loopback.
+Closing the last tab or losing the last viewed site releases that browser once any picture in progress finishes.
+If the browser control pipe closes, the engine stops the project sandbox and relay before admitting another project.
+It has no route to this computer, the local network, Tailscale, link-local addresses or the internet, so a page cannot connect directly to a host service.
+A relay inside the sandbox, started from the engine program itself, listens on that loopback and passes each connection over a private unix socket to the engine's proxy.
+Only that project's socket is mounted in the sandbox.
+The engine creates the socket with mode 0600 in an owner-only directory with mode 0700.
+The proxy resolves no host names and forwards only to the loopback addresses of the running local sites of the project whose view made the request.
+The proxy handles up to 32 connections per project.
+It checks listener socket identities immediately after an idle period and at most once every 100 milliseconds during a burst.
+Connections share a check only if it started after they connected, and the proxy waits for that check before forwarding data.
+Closing a tab or detecting a stopped site releases its grants.
+The last grant closes open and pending connections, and an idle connection closes after five minutes.
+The browser can create only Unix, IPv4 and IPv6 sockets.
+A system-call filter blocks debugging, key, kernel-module, mount, namespace creation, io_uring and userfaultfd calls.
+The browser cannot gain privileges, and its open files, processes, memory and core dumps are capped.
 
 ## Start a structured conversation
 

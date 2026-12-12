@@ -215,6 +215,7 @@ These changes are in open pull requests and are outside 2.0.0-3.
 - Moving a stalled quest to another agent, and permission requests that last across a restart.
 - A network of its own for each sandbox.
 - Watching and taking over a goblin's own screen from the app.
+- Site approval in the Browser tile.
 - The phone's screens for its new pairing, with notifications and private access over Tailscale.
 - The macOS sandbox, so agents run on a Mac.
 - Forwarding a local sign-in callback from Windows into WSL.
