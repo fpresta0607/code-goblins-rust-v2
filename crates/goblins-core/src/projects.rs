@@ -2128,7 +2128,9 @@ impl ProjectService {
         let ancestry =
             git_read(source, &["merge-base", "--is-ancestor", tip, "HEAD"], 4096).await?;
         if ancestry.status == 1 {
-            if !self.has_completed_merge(&record.path, tip).await? {
+            if !self.has_completed_merge(&record.path, tip).await?
+                && !squash_landed(source, tip, "HEAD").await.unwrap_or(false)
+            {
                 return Ok(Some(WorktreeHold::Unlanded));
             }
         } else {
@@ -2187,8 +2189,6 @@ impl ProjectService {
         })))
     }
 
-    /// A squash merge leaves the task tip outside the source history, so the
-    /// engine's own completed merge receipt for exactly that head proves it landed.
     async fn has_completed_merge(&self, worktree: &Path, head: &str) -> Result<bool> {
         let (path, head) = (worktree.to_string_lossy().into_owned(), head.to_owned());
         Ok(self
@@ -2216,6 +2216,61 @@ impl ProjectService {
         self.store.call(move|db,_|{db.execute("INSERT INTO managed_worktrees_v1 VALUES(?1,?2,?3) ON CONFLICT(project_id,id) DO UPDATE SET data=excluded.data",params![record.project_id,record.id,data])?;Ok(())}).await?;
         Ok(())
     }
+}
+
+async fn squash_landed(source: &Repo, tip: &str, target: &str) -> Result<bool> {
+    let commit = |name: &str| format!("{name}^{{commit}}");
+    let target = git_read(source, &["rev-parse", "--verify", &commit(target)], 4096)
+        .await?
+        .checked()?;
+    let target = String::from_utf8(target)?.trim().to_owned();
+    let bases = git_read(source, &["merge-base", "--all", tip, &target], 4096).await?;
+    let bases = String::from_utf8(bases.checked()?)?;
+    let [base] = bases.split_whitespace().collect::<Vec<_>>()[..] else {
+        return Ok(false);
+    };
+    let tree = |name: &str| format!("{name}^{{tree}}");
+    let trees = git_read(
+        source,
+        &["rev-parse", &tree(base), &tree(tip), &tree(&target)],
+        4096,
+    )
+    .await?
+    .checked()?;
+    let trees = String::from_utf8(trees)?;
+    let [base_tree, tip_tree, target_tree] = trees.split_whitespace().collect::<Vec<_>>()[..]
+    else {
+        return Ok(false);
+    };
+    if base_tree == tip_tree {
+        return Ok(false);
+    }
+    let format = git_read(source, &["rev-parse", "--show-object-format"], 4096)
+        .await?
+        .checked()?;
+    let no_attributes = match String::from_utf8(format)?.trim() {
+        "sha1" => "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "sha256" => "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+        _ => return Ok(false),
+    };
+    let mut merge = Command::from(source.git_command());
+    merge
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            "merge.renormalize=false",
+            "-c",
+            "rerere.enabled=false",
+            "-c",
+            "submodule.recurse=false",
+        ])
+        .arg(format!("--attr-source={no_attributes}"))
+        .args(["merge-tree", "--write-tree", "--no-messages", &target, tip]);
+    let merged = run_read(&mut merge, 64 * 1024, Duration::from_secs(30)).await?;
+    Ok(merged.status == 0
+        && String::from_utf8_lossy(&merged.stdout).lines().next() == Some(target_tree))
 }
 
 fn over_cap(
