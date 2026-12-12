@@ -222,6 +222,9 @@ try {
   await expect(reason).toBeFocused();
   await reason.fill("   ");
   await expect(place).toBeDisabled();
+  await reason.fill("x".repeat(1025));
+  await expect(project("Studio").getByRole("alert")).toHaveText("Reason exceeds 1024 bytes");
+  await expect(place).toBeDisabled();
   await reason.fill("Wait for review");
   await project("Studio").getByRole("button", { name: "Cancel" }).click();
   assert.deepEqual(trainChanges(), []);

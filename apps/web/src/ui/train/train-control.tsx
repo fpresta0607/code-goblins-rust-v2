@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { holdReason } from "../../merge-train-api";
+import { holdReason, MAX_TEXT_BYTES } from "../../merge-train-api";
+import { byteLength } from "../../overlap-api";
 import { IconButton } from "../icon-button";
 import { StateLine } from "../state-line";
 import { TextButton } from "../text-button";
@@ -42,7 +43,7 @@ export function TrainControl({ projectId, isHeld, control }: TrainControlProps) 
       }}
     >
       {!isHeld && <TextField icon="pause" label="Hold reason" autoFocus value={reason} onChange={setReason} onEnter={submit} />}
-      {!isValid && reason.trim() && <StateLine kind="error" text="Use one line of up to 1024 bytes." />}
+      {!isValid && reason.trim() && <StateLine kind="error" text={byteLength(reason.trim()) > MAX_TEXT_BYTES ? "Reason exceeds 1024 bytes" : "Invalid hold reason"} />}
       {failure && <StateLine kind="error" text={failure} />}
       <div className="flex flex-wrap justify-end gap-1">
         <TextButton autoFocus={isHeld} onClick={close}>
