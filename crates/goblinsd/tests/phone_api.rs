@@ -1469,6 +1469,54 @@ async fn a_phone_answer_and_a_different_desktop_answer_record_once() {
 }
 
 #[tokio::test]
+async fn a_phone_queuing_a_ceo_message_during_shutdown_gets_a_conflict() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    f.register_project().await;
+    f.assign_ceo().await;
+    let (issued, ticket) = f
+        .owner(
+            "POST",
+            "/v2/mobile/pairing/ceo",
+            Some(json!({"label":"Phone","project_ids":["project"]})),
+        )
+        .await;
+    assert_eq!(issued, StatusCode::OK);
+    let (paired, headers, _) = f
+        .phone(
+            "POST",
+            "/api/pair",
+            &[],
+            Some(json!({"code":ticket["ticket"]["code"]})),
+        )
+        .await;
+    assert_eq!(paired, StatusCode::OK);
+    let cookie = headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    f.application.engine_stop.stop_after_tick().await;
+    let message = json!({"id":"mobile-stop","text":"Continue the backlog"});
+
+    let (status, _, body) = f
+        .phone(
+            "POST",
+            "/api/ceo/queue",
+            &[("cookie", cookie)],
+            Some(message.clone()),
+        )
+        .await;
+    let (owner_status, _) = f.owner("POST", "/v2/chats/ceo/queue", Some(message)).await;
+    f.application.phone.stop().await;
+
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json_of(&body)["error"], "engine is stopping");
+    assert_eq!(owner_status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn phone_and_legacy_mobile_requests_in_flight_finish_during_shutdown() {
     let f = Fixture::new().await;
     let port = f.set_up_phone().await;
