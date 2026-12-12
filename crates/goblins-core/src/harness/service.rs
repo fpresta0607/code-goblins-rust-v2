@@ -578,6 +578,9 @@ impl ChatService {
         only_first: bool,
     ) -> Result<TurnRecord> {
         let _guard = self.operations.lock().await;
+        if self.store.shutdown.is_cancelled() {
+            return Err(HarnessError::Conflict("engine is stopping".into()));
+        }
         self.turn_locked(chat_id, request, attachments, only_first, None)
             .await
     }

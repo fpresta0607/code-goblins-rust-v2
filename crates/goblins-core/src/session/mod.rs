@@ -180,6 +180,9 @@ impl SessionService {
         )?;
         let digest = digest(&request)?;
         let _guard = self.operations.lock().await;
+        if self.store.shutdown.is_cancelled() {
+            return Err(SessionError::Conflict("engine is stopping".into()));
+        }
         match store::get(&self.store, &request.id).await {
             Ok(previous) if previous.request_digest == digest => return Ok(previous.record),
             Ok(_) => {

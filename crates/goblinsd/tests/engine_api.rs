@@ -238,7 +238,7 @@ async fn home_state_is_the_owners_alone_and_a_bad_entry_is_refused() {
 }
 
 #[tokio::test]
-async fn a_message_in_flight_at_stop_is_dispatched_on_the_next_start() {
+async fn a_message_still_reading_its_body_at_stop_is_refused() {
     let root = root();
     let engine = Engine::start(root.path()).await;
     let chats = &engine.application.chats;
@@ -279,18 +279,8 @@ async fn a_message_in_flight_at_stop_is_dispatched_on_the_next_start() {
         .unwrap();
 
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    drop(response);
-    engine.stop().await;
-    let restarted = Engine::start(root.path()).await;
-    let chats = &restarted.application.chats;
-    assert_eq!(chats.pending_messages().await.unwrap().len(), 1);
-    chats.tick().await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
     assert!(chats.pending_messages().await.unwrap().is_empty());
-    assert!(chats.has_turns("chat-one").await.unwrap());
-    let (refused, counts) = restarted.call("POST", STOP, None).await;
-    assert_eq!(refused, StatusCode::CONFLICT, "{counts}");
-    assert_eq!(counts["turns"], 1);
 }
 
 #[tokio::test]
@@ -400,6 +390,17 @@ async fn a_message_queued_with_no_turn_yet_keeps_the_engine_running() {
     assert_eq!(answer["turns"], 0, "{answer}");
     assert_eq!(answer["queued_messages"], 1, "{answer}");
     assert!(!engine.is_asked_to_stop().await);
+
+    engine.stop().await;
+    let restarted = Engine::start(root.path()).await;
+    let chats = &restarted.application.chats;
+    assert_eq!(chats.pending_messages().await.unwrap().len(), 1);
+    chats.tick().await.unwrap();
+    assert!(chats.pending_messages().await.unwrap().is_empty());
+    assert!(chats.has_turns("chat-one").await.unwrap());
+    let (refused, counts) = restarted.call("POST", STOP, None).await;
+    assert_eq!(refused, StatusCode::CONFLICT, "{counts}");
+    assert_eq!(counts["turns"], 1);
 }
 
 #[tokio::test]
@@ -538,6 +539,57 @@ async fn each_chats_draft_is_its_own_entry_and_an_empty_value_forgets_it() {
     let (_, read) = engine.call("GET", "/v2/ui-state", None).await;
 
     assert_eq!(read["entries"], json!({"draft.pip": "{\"at\":2}"}));
+}
+
+#[tokio::test]
+async fn waiting_turn_message_and_session_refuse_admission_after_shutdown() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let chats = &engine.application.chats;
+    let request = || TurnRequest {
+        id: "late".into(),
+        text: "Next".into(),
+    };
+    let mut turn = Box::pin(chats.turn("chat-one", request()));
+    let mut message = Box::pin(chats.enqueue("chat-one", request()));
+    let mut session = Box::pin(
+        engine.sessions.start(
+            serde_json::from_value(json!({
+                "id":"late-job","cwd":root.path(),"argv":["/bin/true"],
+                "resources":{"memory_bytes":1048576,"cpu_slots":1}
+            }))
+            .unwrap(),
+        ),
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        chats
+            .when_quiet(Path::new("/"), |_| async {
+                let _guard = engine.sessions.hold_admission().await;
+                assert!(futures_util::poll!(&mut turn).is_pending());
+                assert!(futures_util::poll!(&mut message).is_pending());
+                assert!(futures_util::poll!(&mut session).is_pending());
+                engine.sessions.store.shutdown.cancel();
+                Ok::<_, goblins_core::harness::HarnessError>(())
+            })
+            .await
+            .unwrap();
+        let (turn, message, session) = tokio::join!(turn, message, session);
+        let errors = [
+            turn.err().map(|error| error.to_string()),
+            message.err().map(|error| error.to_string()),
+            session.err().map(|error| error.to_string()),
+        ];
+        assert!(
+            errors.iter().all(|error| error
+                .as_ref()
+                .is_some_and(|text| text.contains("engine is stopping"))),
+            "{errors:?}"
+        );
+        assert!(engine.sessions.list().await.unwrap().is_empty());
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
