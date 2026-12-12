@@ -1,11 +1,20 @@
-use std::{io, net::Ipv4Addr, os::windows::io::AsRawSocket, path::PathBuf};
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    os::windows::io::AsRawSocket,
+    path::PathBuf,
+    time::Duration,
+};
 use tokio::net::{TcpSocket, TcpStream};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
     NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, MIB_TCP_STATE_LISTEN, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+        GetExtendedTcpTable, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
+        TCP_TABLE_OWNER_PID_ALL,
     },
-    Networking::WinSock::{AF_INET, SO_EXCLUSIVEADDRUSE, SOL_SOCKET, WSAGetLastError, setsockopt},
+    Networking::WinSock::{
+        AF_INET, AF_INET6, SO_EXCLUSIVEADDRUSE, SOL_SOCKET, WSAGetLastError, setsockopt,
+    },
     System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     },
@@ -52,12 +61,31 @@ fn is_wsl_relay(pid: u32) -> bool {
     })
 }
 
+pub(super) async fn wait_for_listener(address: SocketAddr) -> io::Result<()> {
+    let mut delay = Duration::from_millis(10);
+    while !published(address, None)? {
+        tokio::time::sleep_until(tokio::time::Instant::now() + delay).await;
+        delay = (delay * 2).min(Duration::from_millis(400));
+    }
+    Ok(())
+}
+
 pub(super) fn verify_peer(stream: &TcpStream) -> io::Result<()> {
-    let port = stream.peer_addr()?.port();
-    let local = stream.local_addr()?.port();
+    if !published(stream.peer_addr()?, Some(stream.local_addr()?.port()))? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+fn published(address: SocketAddr, local: Option<u16>) -> io::Result<bool> {
+    let (family, stride) = if address.is_ipv4() {
+        (AF_INET, size_of::<MIB_TCPROW_OWNER_PID>())
+    } else {
+        (AF_INET6, size_of::<MIB_TCP6ROW_OWNER_PID>())
+    };
     let mut size = 0;
     let read = |table, size| unsafe {
-        GetExtendedTcpTable(table, size, 0, AF_INET.into(), TCP_TABLE_OWNER_PID_ALL, 0)
+        GetExtendedTcpTable(table, size, 0, family.into(), TCP_TABLE_OWNER_PID_ALL, 0)
     };
     if read(std::ptr::null_mut(), &mut size) != ERROR_INSUFFICIENT_BUFFER || size < 4 {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -68,22 +96,112 @@ pub(super) fn verify_peer(stream: &TcpStream) -> io::Result<()> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let count = table[0] as usize;
-    if count > (size as usize).saturating_sub(4) / size_of::<MIB_TCPROW_OWNER_PID>() {
+    if count > (size as usize).saturating_sub(4) / stride {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let rows = unsafe {
-        std::slice::from_raw_parts(table[1..].as_ptr().cast::<MIB_TCPROW_OWNER_PID>(), count)
-    };
-    for row in rows {
-        if u16::from_be(row.dwLocalPort as u16) == port
-            && (row.dwLocalAddr == 0
-                || row.dwLocalAddr.to_ne_bytes() == Ipv4Addr::LOCALHOST.octets())
-            && (row.dwState == MIB_TCP_STATE_LISTEN as u32
-                || u16::from_be(row.dwRemotePort as u16) == local)
-            && !is_wsl_relay(row.dwOwningPid)
+    let mut listening = false;
+    for row in table[1..]
+        .chunks_exact(stride / size_of::<u32>())
+        .take(count)
+    {
+        let (ip, port, remote, state, pid) = if address.is_ipv4() {
+            let entry = unsafe { row.as_ptr().cast::<MIB_TCPROW_OWNER_PID>().read_unaligned() };
+            (
+                IpAddr::V4(Ipv4Addr::from(entry.dwLocalAddr.to_ne_bytes())),
+                entry.dwLocalPort,
+                entry.dwRemotePort,
+                entry.dwState,
+                entry.dwOwningPid,
+            )
+        } else {
+            let entry = unsafe {
+                row.as_ptr()
+                    .cast::<MIB_TCP6ROW_OWNER_PID>()
+                    .read_unaligned()
+            };
+            (
+                IpAddr::V6(Ipv6Addr::from(entry.ucLocalAddr)),
+                entry.dwLocalPort,
+                entry.dwRemotePort,
+                entry.dwState,
+                entry.dwOwningPid,
+            )
+        };
+        if u16::from_be(port as u16) != address.port()
+            || (!ip.is_unspecified() && ip != address.ip())
         {
+            continue;
+        }
+        let is_listener = state == MIB_TCP_STATE_LISTEN as u32;
+        if !is_listener && Some(u16::from_be(remote as u16)) != local {
+            continue;
+        }
+        if ip.is_unspecified() || !is_wsl_relay(pid) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        listening |= is_listener;
     }
-    Ok(())
+    Ok(listening)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[tokio::test]
+    async fn unrelated_listeners_are_refused_without_receiving_a_connection() {
+        for ip in [
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ] {
+            let listener = TcpListener::bind((ip, 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap();
+            assert_eq!(
+                published(address, None).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            let client = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                verify_peer(&client).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            drop(client);
+            drop(listener);
+            assert!(!published(address, None).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn exclusive_binding_cannot_be_reused_during_the_lease() {
+        for ip in [
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ] {
+            let socket = || {
+                if ip.is_ipv4() {
+                    TcpSocket::new_v4().unwrap()
+                } else {
+                    TcpSocket::new_v6().unwrap()
+                }
+            };
+            let second = socket();
+            let socket = socket();
+            exclusive(&socket).unwrap();
+            socket.bind((ip, 0).into()).unwrap();
+            let address = socket.local_addr().unwrap();
+            let listener = socket.listen(1).unwrap();
+            second.set_reuseaddr(true).unwrap();
+            assert!(second.bind(address).is_err());
+            drop(listener);
+            assert!(TcpListener::bind(address).is_ok());
+        }
+    }
 }

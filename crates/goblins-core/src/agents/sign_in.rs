@@ -202,7 +202,7 @@ impl AgentService {
                 let forward = active
                     .as_ref()
                     .filter(|attempt| attempt.account == account_id)
-                    .map(|attempt| attempt.forward(&link.url))
+                    .map(|attempt| attempt.forward(super::forwarding::Source::Browser, &link.url))
                     .transpose()?
                     .flatten();
                 links.push(AccountSignInLink {

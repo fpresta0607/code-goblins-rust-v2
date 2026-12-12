@@ -21,6 +21,7 @@ const REFUSED: &[u8] = b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-
 struct Callback {
     address: SocketAddr,
     is_localhost: bool,
+    via_ipv6: bool,
     request_digest: Option<[u8; 32]>,
 }
 
@@ -36,7 +37,7 @@ impl Callback {
         if callback.address.ip() != Ipv4Addr::LOCALHOST
             || callback.address.port() < 1024
             || callback.address.port() == engine_port
-            || (callback.is_localhost && callback.request_digest.is_none())
+            || ((callback.is_localhost || callback.via_ipv6) && callback.request_digest.is_none())
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -52,7 +53,11 @@ impl Callback {
         {
             return None;
         }
-        let host = format!("localhost:{}", self.address.port());
+        let host = if self.is_localhost {
+            format!("localhost:{}", self.address.port())
+        } else {
+            self.address.to_string()
+        };
         let mut hosts = request
             .headers
             .iter()
@@ -91,8 +96,16 @@ impl Callback {
         ))
     }
 
+    fn destination(&self) -> SocketAddr {
+        if self.via_ipv6 {
+            (Ipv6Addr::LOCALHOST, self.address.port()).into()
+        } else {
+            self.address
+        }
+    }
+
     async fn connect(&self) -> io::Result<TcpStream> {
-        let stream = TcpStream::connect(self.address).await?;
+        let stream = TcpStream::connect(self.destination()).await?;
         #[cfg(windows)]
         windows::verify_peer(&stream)?;
         Ok(stream)
@@ -129,14 +142,26 @@ pub async fn listen(
     let mut line = String::new();
     reader.take(512).read_line(&mut line).await?;
     let callback = Callback::parse(&line, engine_port)?;
-    let _probe = callback.connect().await?;
-    if !callback.is_localhost {
+    #[cfg(windows)]
+    tokio::select! {
+        biased;
+        _ = reader.fill_buf() => return Err(io::ErrorKind::UnexpectedEof.into()),
+        ready = windows::wait_for_listener(callback.destination()) => ready?,
+    }
+    if !callback.is_localhost && !callback.via_ipv6 {
         return Ok(None);
     }
-    let socket = TcpSocket::new_v6()?;
+    let (socket, bind) = if callback.via_ipv6 {
+        (TcpSocket::new_v4()?, callback.address)
+    } else {
+        (
+            TcpSocket::new_v6()?,
+            (Ipv6Addr::LOCALHOST, callback.address.port()).into(),
+        )
+    };
     #[cfg(windows)]
     windows::exclusive(&socket)?;
-    socket.bind((Ipv6Addr::LOCALHOST, callback.address.port()).into())?;
+    socket.bind(bind)?;
     let listener = socket.listen(MAX_CONNECTIONS as u32)?;
     Ok(Some(Relay { listener, callback }))
 }
@@ -145,6 +170,17 @@ pub async fn forward(relay: Option<Relay>, mut lease: impl AsyncBufRead + Unpin)
     let Some(Relay { listener, callback }) = relay else {
         return lease.fill_buf().await.map(|_| ());
     };
+    accept_until_end(callback, lease, || listener.accept()).await
+}
+
+async fn accept_until_end<F>(
+    callback: Callback,
+    mut lease: impl AsyncBufRead + Unpin,
+    mut accept: impl FnMut() -> F,
+) -> io::Result<()>
+where
+    F: Future<Output = io::Result<(TcpStream, SocketAddr)>>,
+{
     let mut active = JoinSet::new();
     loop {
         tokio::select! {
@@ -154,9 +190,10 @@ pub async fn forward(relay: Option<Relay>, mut lease: impl AsyncBufRead + Unpin)
                 return ended.map(|_| ());
             }
             _ = active.join_next(), if !active.is_empty() => {}
-            accepted = listener.accept(), if active.len() < MAX_CONNECTIONS => {
-                let (browser,_) = accepted?;
-                active.spawn(timeout(Duration::from_secs(10),callback.serve(browser)));
+            accepted = accept(), if active.len() < MAX_CONNECTIONS => {
+                if let Ok((browser,_)) = accepted {
+                    active.spawn(timeout(Duration::from_secs(10),callback.serve(browser)));
+                }
             }
         }
     }
@@ -168,14 +205,13 @@ mod windows;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(not(windows))]
     use tokio::io::{BufReader, duplex};
 
     fn announcement(port: u16, is_localhost: bool, state: &str) -> String {
         let digest: [u8; 32] = Sha256::digest(format!("/done\0{state}")).into();
         format!(
             "{}\n",
-            serde_json::json!({"address":format!("127.0.0.1:{port}"),"is_localhost":is_localhost,"request_digest":digest})
+            serde_json::json!({"address":format!("127.0.0.1:{port}"),"is_localhost":is_localhost,"via_ipv6":false,"request_digest":digest})
         )
     }
 
@@ -196,7 +232,7 @@ mod tests {
         ] {
             let line = format!(
                 "{}\n",
-                serde_json::json!({"address":address,"is_localhost":false,"request_digest":null})
+                serde_json::json!({"address":address,"is_localhost":false,"via_ipv6":false,"request_digest":null})
             );
             assert!(Callback::parse(&line, 8888).is_err(), "{address}");
         }
@@ -204,7 +240,7 @@ mod tests {
         assert!(Callback::parse(line.trim(), 8888).is_err());
         let line = format!(
             "{}\n",
-            serde_json::json!({"address":"127.0.0.1:4567","is_localhost":true,"request_digest":null})
+            serde_json::json!({"address":"127.0.0.1:4567","is_localhost":true,"via_ipv6":false,"request_digest":null})
         );
         assert!(Callback::parse(&line, 8888).is_err());
     }
@@ -240,18 +276,69 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[tokio::test]
-    async fn an_unrelated_windows_listener_cannot_stand_in_for_wsl() {
-        let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = other.local_addr().unwrap().port();
-        let line = announcement(port, false, "");
-        assert!(listen(&mut line.as_bytes(), 1).await.is_err());
+    async fn an_accept_error_keeps_the_lease_open_for_the_next_connection() {
+        let (end, lease) = duplex(1);
+        let mut end = Some(end);
+        let callback = Callback::parse(&announcement(4567, true, ""), 1).unwrap();
+        let mut attempts = 0;
+        accept_until_end(callback, BufReader::new(lease), || {
+            attempts += 1;
+            if attempts == 2 {
+                drop(end.take());
+            }
+            std::future::ready(Err(io::ErrorKind::ConnectionAborted.into()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(attempts, 2);
     }
 
     #[cfg(not(windows))]
     #[tokio::test]
-    async fn nat_and_mirrored_ipv4_need_no_relay_and_localhost_requires_both_addresses() {
+    async fn an_ipv6_only_wsl_publication_uses_the_same_port_and_the_advertised_host() {
+        let agent = TcpListener::bind("[::1]:0").await.unwrap();
+        let port = agent.local_addr().unwrap().port();
+        let state = uuid::Uuid::from_u128(3).to_string();
+        for is_localhost in [true, false] {
+            let line = announcement(port, is_localhost, &state)
+                .replace("\"via_ipv6\":false", "\"via_ipv6\":true");
+            let relay = listen(&mut line.as_bytes(), 1).await.unwrap().unwrap();
+            assert_eq!(
+                relay.listener.local_addr().unwrap(),
+                (Ipv4Addr::LOCALHOST, port).into()
+            );
+            assert_eq!(relay.callback.destination(), agent.local_addr().unwrap());
+            let host = if is_localhost {
+                "localhost"
+            } else {
+                "127.0.0.1"
+            };
+            let request =
+                format!("GET /done?state={state} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n");
+            assert!(relay.callback.request(request.as_bytes()).is_some());
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn setup_does_not_consume_a_one_shot_callback() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for is_localhost in [true, false] {
+            let line = announcement(port, is_localhost, "");
+            let _relay = listen(&mut line.as_bytes(), 1).await.unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn ipv4_needs_no_relay_and_localhost_requires_an_exclusive_ipv6_address() {
         let agent = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = agent.local_addr().unwrap().port();
         let occupied = TcpListener::bind((Ipv6Addr::LOCALHOST, port))
@@ -267,9 +354,6 @@ mod tests {
             relay.listener.local_addr().unwrap(),
             (Ipv6Addr::LOCALHOST, port).into()
         );
-        drop(relay);
-        drop(agent);
-        assert!(listen(&mut local.as_bytes(), 1).await.is_err());
     }
 
     #[cfg(not(windows))]
@@ -280,8 +364,6 @@ mod tests {
         let state = uuid::Uuid::from_u128(2).to_string();
         let line = announcement(port, true, &state);
         let relay = listen(&mut line.as_bytes(), 1).await.unwrap();
-        let (mut probe, _) = agent.accept().await.unwrap();
-        assert_eq!(probe.read(&mut [0]).await.unwrap(), 0);
         let (end, lease) = duplex(1);
         let task = tokio::spawn(forward(relay, BufReader::new(lease)));
         let address = (Ipv6Addr::LOCALHOST, port);

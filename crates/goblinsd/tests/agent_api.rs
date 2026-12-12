@@ -74,6 +74,7 @@ fn write_executable(path: &Path, contents: &str) {
 }
 
 struct Fixture {
+    listener: std::net::TcpListener,
     root: TempDir,
     app: Router,
     application: Arc<goblinsd::application::Application>,
@@ -147,10 +148,13 @@ impl Fixture {
         .await
         .unwrap();
         let workflows = WorkflowService::open(service.clone()).await.unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
         let application = goblinsd::application::Application::open_with_agents(
             service.clone(),
             PathBuf::from(env!("CARGO_BIN_EXE_goblinsd")),
-            "http://127.0.0.1:32123".into(),
+            format!("http://{address}"),
             AgentConfig {
                 npm: path("tools/npm"),
                 sign_in_host,
@@ -173,7 +177,7 @@ impl Fixture {
             workflows,
             connection: ConnectionInfo {
                 protocol_version: 1,
-                address: "127.0.0.1:32123".parse().unwrap(),
+                address,
                 instance: "test-instance-token".into(),
                 pid: 1,
             },
@@ -181,6 +185,7 @@ impl Fixture {
             ui_dist: None,
         });
         Self {
+            listener,
             root,
             app,
             application,
@@ -214,11 +219,12 @@ impl Fixture {
     }
 
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let address = self.listener.local_addr().unwrap();
         let request = Request::builder()
             .method(method)
             .uri(path)
-            .header("Host", "127.0.0.1:32123")
-            .header("Origin", "http://127.0.0.1:32123")
+            .header("Host", address.to_string())
+            .header("Origin", format!("http://{address}"))
             .header("X-Goblins-Token", "test-instance-token")
             .header("Content-Type", "application/json")
             .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
@@ -318,7 +324,7 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
         StatusCode::CONFLICT
     );
     let state = f.root.path().join("state");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::from_std(f.listener.try_clone().unwrap()).unwrap();
     let engine = listener.local_addr().unwrap();
     let connection = ConnectionInfo {
         protocol_version: 1,
@@ -1005,7 +1011,7 @@ async fn the_agent_and_setup_reads_need_the_owner_token() {
     for path in ["/v2/agents", "/v2/setup", "/v2/agents/fixture-agent/models"] {
         let request = Request::builder()
             .uri(path)
-            .header("Host", "127.0.0.1:32123")
+            .header("Host", f.listener.local_addr().unwrap().to_string())
             .body(Body::empty())
             .unwrap();
         let response = f.app.clone().oneshot(request).await.unwrap();
@@ -1313,15 +1319,85 @@ async fn a_headless_attempt_cannot_open_a_windows_forward() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(card["ask"]["forward"]["is_wsl"], false);
+    assert_eq!(card["ask"]["forward"]["is_blocked"], false);
+}
+
+#[tokio::test]
+async fn the_engine_port_stays_blocked_even_when_the_agent_owns_its_ipv6_listener() {
+    for is_engine_port in [false, true] {
+        let f = Fixture::on_host(
+            json!([]),
+            goblins_core::agents::SignInHost::Headless("engine.example".into()),
+        )
+        .await;
+        let port = if is_engine_port {
+            f.listener.local_addr().unwrap().port()
+        } else {
+            0
+        };
+        let mut agent = asking_agent(json!({
+            "mode":"url","elicitationId":"login","message":"Sign in",
+            "url":"https://login.example.com/authorize?redirect_uri=http://[::1]:PORT/done"
+        }));
+        agent["distribution"]["npx"]["env"]["FAKE_IPV6_PORT"] = json!(port.to_string());
+        f.publish(json!([agent]));
+        f.install("fixture-agent", "press-1").await;
+        let (card, _press) = f.waiting_for_answer("press-2").await;
+        let forward = &card["ask"]["forward"];
+        assert_eq!(forward["loopback"], "::1");
+        assert_eq!(forward["is_blocked"], is_engine_port);
+        if is_engine_port {
+            assert_eq!(forward["port"], port);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_second_loopback_link_keeps_the_address_card_lease_alive() {
+    let mut agent = asking_agent(json!({
+        "mode":"url","elicitationId":"login","message":"Sign in",
+        "url":format!("https://login.example.com/authorize?redirect_uri=http://localhost:PORT/card&state={}",uuid::Uuid::new_v4())
+    }));
+    let browser = format!(
+        "https://login.example.com/authorize?redirect_uri=http://localhost:SECOND/browser&state={}",
+        uuid::Uuid::new_v4()
+    );
+    agent["distribution"]["npx"]["env"]["FAKE_OPEN_LINKS"] = json!(json!([browser]).to_string());
+    let f = Fixture::new(json!([agent])).await;
+    f.install("fixture-agent", "press-1").await;
+    let (card, press) = f.waiting_for_answer("press-2").await;
+    let lease = |forward: &Value| {
+        f.application
+            .agents
+            .sign_in_forward(forward["attempt"].as_str().unwrap().parse().unwrap())
+            .unwrap()
+            .1
+    };
+    let card_lease = lease(&card["ask"]["forward"]);
+    let (_, polled) = f
+        .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
+        .await;
+    let browser_lease = lease(&polled["link"]["forward"]);
+    assert_ne!(
+        polled["link"]["forward"]["port"],
+        card["ask"]["forward"]["port"]
+    );
+    assert!(!card_lease.is_cancelled());
+    assert!(!browser_lease.is_cancelled());
+    let path = format!("/v2/cards/{}/answer", card["id"].as_str().unwrap());
+    f.call("POST", &path, Some(json!({"action":"cancel"})))
+        .await;
+    assert_eq!(press.await.0, StatusCode::OK);
+    assert!(card_lease.is_cancelled());
+    assert!(browser_lease.is_cancelled());
 }
 
 #[tokio::test]
 async fn a_device_poll_keeps_the_agent_address_live_but_an_unrelated_listener_gets_no_lease() {
-    let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     for (port, blocked) in [
         ("PORT".into(), false),
         (other.local_addr().unwrap().port().to_string(), true),
-        ("32123".into(), true),
     ] {
         let mut agent = asking_agent(json!({
             "mode":"url","elicitationId":"login","message":"Sign in",

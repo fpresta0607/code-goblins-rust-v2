@@ -186,7 +186,7 @@ impl Asking {
             && let Some(attempt) = self.attempt.upgrade()
         {
             *forward = attempt
-                .forward(url)
+                .forward(super::forwarding::Source::Card, url)
                 .map_err(|_| refused("invalid sign-in callback"))?;
         }
         let id = format!("ask-{}", Uuid::new_v4().simple());

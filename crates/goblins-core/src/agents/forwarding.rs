@@ -2,6 +2,7 @@ use super::{AgentError, AgentService, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
@@ -54,15 +55,20 @@ pub struct Forward {
 pub struct Callback {
     pub address: SocketAddr,
     is_localhost: bool,
+    via_ipv6: bool,
     request_digest: Option<[u8; 32]>,
 }
 
 impl Callback {
+    fn supports_windows(&self) -> bool {
+        self.address.ip() == Ipv4Addr::LOCALHOST
+            && (!(self.is_localhost || self.via_ipv6) || self.request_digest.is_some())
+    }
+
     pub fn validate_windows(&self, engine_port: u16) -> Result<()> {
-        if self.address.ip() != Ipv4Addr::LOCALHOST
+        if !self.supports_windows()
             || self.address.port() < 1024
             || self.address.port() == engine_port
-            || (self.is_localhost && self.request_digest.is_none())
         {
             return Err(AgentError::Invalid(
                 "cannot verify the sign-in callback".into(),
@@ -70,6 +76,12 @@ impl Callback {
         }
         Ok(())
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Source {
+    Card,
+    Browser,
 }
 
 struct Pending {
@@ -90,7 +102,7 @@ pub(super) struct Attempt {
     pub pid: OnceLock<u32>,
     host: SignInHost,
     engine_port: Option<u16>,
-    current: Mutex<Option<Pending>>,
+    current: Mutex<BTreeMap<Source, Arc<Pending>>>,
 }
 
 fn callback(link: &str) -> Option<Callback> {
@@ -137,11 +149,12 @@ fn callback(link: &str) -> Option<Callback> {
     Some(Callback {
         address: SocketAddr::new(ip, port),
         is_localhost: host == "localhost",
+        via_ipv6: false,
         request_digest,
     })
 }
 
-fn owns_listener(root: u32, callback: &Callback) -> bool {
+fn owned_listener(root: u32, callback: &Callback) -> Option<IpAddr> {
     use std::{collections::HashSet, fs};
 
     let mut sockets = HashSet::new();
@@ -178,7 +191,7 @@ fn owns_listener(root: u32, callback: &Callback) -> bool {
             }
         }
     }
-    let mut found = false;
+    let mut found = None;
     for (table, ip, loopback) in [
         ("/proc/net/tcp", IpAddr::V4(Ipv4Addr::LOCALHOST), "0100007F"),
         (
@@ -187,11 +200,11 @@ fn owns_listener(root: u32, callback: &Callback) -> bool {
             "00000000000000000000000001000000",
         ),
     ] {
-        if callback.address.ip() != ip && !callback.is_localhost {
+        if callback.address.is_ipv6() && ip.is_ipv4() {
             continue;
         }
         let Ok(rows) = fs::read_to_string(table) else {
-            return false;
+            return None;
         };
         for row in rows.lines().skip(1) {
             let mut fields = row.split_whitespace();
@@ -203,13 +216,16 @@ fn owns_listener(root: u32, callback: &Callback) -> bool {
             {
                 continue;
             }
-            if host != loopback && !host.bytes().all(|b| b == b'0') {
+            let wildcard = host.bytes().all(|b| b == b'0');
+            if !wildcard
+                && (host != loopback || (callback.address.ip() != ip && !callback.is_localhost))
+            {
                 continue;
             }
-            if host != loopback || !fields.nth(5).is_some_and(|inode| sockets.contains(inode)) {
-                return false;
+            if !fields.nth(5).is_some_and(|inode| sockets.contains(inode)) {
+                return None;
             }
-            found |= callback.address.ip() == ip;
+            found.get_or_insert(ip);
         }
     }
     found
@@ -232,15 +248,14 @@ impl Attempt {
         }
     }
 
-    fn owns(&self, callback: &Callback) -> bool {
-        self.engine_port != Some(callback.address.port())
-            && self
-                .pid
-                .get()
-                .is_some_and(|pid| owns_listener(*pid, callback))
+    fn listener(&self, callback: &Callback) -> Option<IpAddr> {
+        if self.engine_port == Some(callback.address.port()) {
+            return None;
+        }
+        owned_listener(*self.pid.get()?, callback)
     }
 
-    pub(super) fn forward(&self, link: &str) -> Result<Option<Forward>> {
+    pub(super) fn forward(&self, source: Source, link: &str) -> Result<Option<Forward>> {
         let (host, is_wsl) = match &self.host {
             SignInHost::Desktop => return Ok(None),
             SignInHost::Headless(host) => (host, false),
@@ -258,34 +273,44 @@ impl Attempt {
         {
             return Ok(None);
         }
-        let Some(callback) = callback(link) else {
+        let Some(mut callback) = callback(link) else {
             return Ok(None);
         };
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_blocked = !self.owns(&callback);
-        if let Some(pending) = current.as_ref()
-            && pending.callback == callback
+        let listener = self.listener(&callback);
+        let is_blocked = listener.is_none();
+        callback.via_ipv6 = listener.is_some_and(|ip| ip.is_ipv6());
+        if is_blocked {
+            current.retain(|_, pending| pending.callback.address != callback.address);
+        } else if is_wsl && !callback.supports_windows() {
+            return Ok(None);
+        } else if let Some(pending) = current
+            .values()
+            .find(|pending| pending.callback == callback)
+            .cloned()
         {
-            if !is_blocked {
-                return Ok(Some(pending.forward.clone()));
-            }
-            *current = None;
+            let forward = pending.forward.clone();
+            current.insert(source, pending);
+            return Ok(Some(forward));
         }
         let forward = Forward {
             host: host.clone(),
             attempt: Uuid::new_v4(),
-            loopback: callback.address.ip(),
+            loopback: listener.unwrap_or(callback.address.ip()),
             port: callback.address.port(),
             is_wsl,
             is_localhost: callback.is_localhost,
             is_blocked,
         };
         if !is_blocked {
-            *current = Some(Pending {
-                forward: forward.clone(),
-                callback,
-                ended: CancellationToken::new(),
-            });
+            current.insert(
+                source,
+                Arc::new(Pending {
+                    forward: forward.clone(),
+                    callback,
+                    ended: CancellationToken::new(),
+                }),
+            );
         }
         Ok(Some(forward))
     }
@@ -307,9 +332,11 @@ impl AgentService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let pending = current
-            .as_ref()
-            .filter(|p| {
-                p.forward.is_wsl && p.forward.attempt == attempt && active.owns(&p.callback)
+            .values()
+            .find(|p| {
+                p.forward.is_wsl
+                    && p.forward.attempt == attempt
+                    && active.listener(&p.callback) == Some(p.forward.loopback)
             })
             .ok_or_else(missing)?;
         Ok((pending.callback.clone(), pending.ended.clone()))
@@ -338,7 +365,10 @@ mod tests {
             attempt.pid.set(std::process::id()).unwrap();
             assert!(
                 attempt
-                    .forward("https://login.example/device?hint=localhost:4567")
+                    .forward(
+                        Source::Card,
+                        "https://login.example/device?hint=localhost:4567"
+                    )
                     .unwrap()
                     .is_none()
             );
@@ -349,7 +379,9 @@ mod tests {
             ] {
                 let link = login(&format!("{origin}/return"));
                 assert!(callback(&link).is_some());
-                assert_eq!(attempt.forward(&link).unwrap().is_none(), local);
+                if local {
+                    assert!(attempt.forward(Source::Card, &link).unwrap().is_none());
+                }
             }
         }
     }
@@ -381,9 +413,56 @@ mod tests {
         for host in ["", "-option", "host;cmd", "a..b", "a b"] {
             assert!(
                 Attempt::new("agent", "work", SignInHost::Headless(host.into()), None)
-                    .forward(&link)
+                    .forward(Source::Card, &link)
                     .unwrap()
                     .is_none()
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wildcard_listeners_must_belong_to_the_signing_in_process_tree() {
+        for bind in ["0.0.0.0:0", "[::]:0"] {
+            let listener = std::net::TcpListener::bind(bind).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            for host in ["127.0.0.1", "localhost"] {
+                let link = login(&format!("http://{host}:{port}/callback"));
+                let address = callback(&link).unwrap();
+                assert!(owned_listener(u32::MAX, &address).is_none());
+                let listener_ip = owned_listener(std::process::id(), &address).unwrap();
+                assert_eq!(listener_ip.is_ipv6(), bind == "[::]:0");
+                let attempt = Attempt::new("agent", "work", SignInHost::Wsl("engine".into()), None);
+                attempt.pid.set(std::process::id()).unwrap();
+                let forward = attempt
+                    .forward(Source::Card, &format!("{link}&state={}", Uuid::new_v4()))
+                    .unwrap()
+                    .unwrap();
+                assert!(!forward.is_blocked);
+                assert_eq!(forward.loopback, listener_ip);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wsl_offers_links_that_the_windows_http_relay_cannot_handle_without_a_forward() {
+        let attempt = Attempt::new("agent", "work", SignInHost::Wsl("engine".into()), None);
+        attempt.pid.set(std::process::id()).unwrap();
+        for (bind, origin) in [
+            ("127.0.0.1:0", "https://localhost"),
+            ("127.0.0.1:0", "http://localhost"),
+            ("[::1]:0", "http://[::1]"),
+        ] {
+            let listener = std::net::TcpListener::bind(bind).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut link = login(&format!("{origin}:{port}/return"));
+            if origin != "http://localhost" {
+                link.push_str(&format!("&state={}", Uuid::new_v4()));
+            }
+            assert!(
+                attempt.forward(Source::Card, &link).unwrap().is_none(),
+                "{origin}"
             );
         }
     }
@@ -406,16 +485,18 @@ mod tests {
                 ] {
                     let attempt = Attempt::new("agent", "work", host.clone(), engine);
                     attempt.pid.set(pid).unwrap();
-                    let forward = attempt.forward(&link).unwrap().unwrap();
+                    let forward = attempt.forward(Source::Card, &link).unwrap();
+                    if !blocked && address.is_ipv6() && matches!(host, SignInHost::Wsl(_)) {
+                        assert!(forward.is_none());
+                        continue;
+                    }
+                    let forward = forward.unwrap();
                     assert_eq!(forward.is_blocked, blocked);
-                    assert_eq!(attempt.current.lock().unwrap().is_none(), blocked);
+                    assert_eq!(attempt.current.lock().unwrap().is_empty(), blocked);
                 }
             }
             drop(listener);
-            assert!(!owns_listener(
-                std::process::id(),
-                &callback(&link).unwrap()
-            ));
+            assert!(owned_listener(std::process::id(), &callback(&link).unwrap()).is_none());
         }
     }
 
@@ -426,14 +507,18 @@ mod tests {
         attempt.pid.set(std::process::id()).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let link = login(&format!("http://localhost:{port}/return"));
-        let first = attempt.forward(&link).unwrap().unwrap();
+        let link = format!(
+            "{}&state={}",
+            login(&format!("http://localhost:{port}/return")),
+            Uuid::new_v4()
+        );
+        let first = attempt.forward(Source::Card, &link).unwrap().unwrap();
         let ended = || {
             attempt
                 .current
                 .lock()
                 .unwrap()
-                .as_ref()
+                .get(&Source::Card)
                 .unwrap()
                 .ended
                 .clone()
@@ -443,12 +528,15 @@ mod tests {
             "https://login.example/device",
             "https://login.example/?redirect_uri=https://console.example/done",
         ] {
-            assert!(attempt.forward(other).unwrap().is_none());
+            assert!(attempt.forward(Source::Browser, other).unwrap().is_none());
             assert!(!initial.is_cancelled());
-            assert_eq!(attempt.forward(&link).unwrap().unwrap(), first);
+            assert_eq!(
+                attempt.forward(Source::Card, &link).unwrap().unwrap(),
+                first
+            );
         }
         attempt
-            .forward(&format!("{link}&state={}", Uuid::new_v4()))
+            .forward(Source::Card, &link.replace("return", "replacement"))
             .unwrap();
         assert!(initial.is_cancelled());
         let final_lease = ended();

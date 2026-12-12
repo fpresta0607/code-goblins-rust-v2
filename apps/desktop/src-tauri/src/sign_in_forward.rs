@@ -31,10 +31,10 @@ pub async fn forward_sign_in(
     shell: tauri::State<'_, crate::Shell>,
     attempt: String,
 ) -> Result<(), &'static str> {
-    use std::{process::Stdio, time::Duration};
+    use std::{collections::BTreeSet, process::Stdio, time::Duration};
     use tokio::{io::BufReader, process::Command, sync::Mutex};
 
-    static ACTIVE: Mutex<Option<String>> = Mutex::const_new(None);
+    static ACTIVE: Mutex<BTreeSet<String>> = Mutex::const_new(BTreeSet::new());
     const FAILED: &str = "Sign-in could not be forwarded";
     let page = window.url().map_err(|_| FAILED)?;
     let connected = shell.origin.lock().map_err(|_| FAILED)?.clone();
@@ -49,7 +49,7 @@ pub async fn forward_sign_in(
     }
 
     let mut active = ACTIVE.lock().await;
-    if active.as_ref() == Some(&attempt) {
+    if active.contains(&attempt) {
         return Ok(());
     }
     let engine_port = page.port().ok_or(FAILED)?;
@@ -75,14 +75,11 @@ pub async fn forward_sign_in(
     .await
     .map_err(|_| FAILED)?
     .map_err(|_| FAILED)?;
-    *active = Some(attempt.clone());
+    active.insert(attempt.clone());
     tauri::async_runtime::spawn(async move {
         let _ = relay::forward(listener, reader).await;
         let _ = child.kill().await;
-        let mut active = ACTIVE.lock().await;
-        if active.as_ref() == Some(&attempt) {
-            *active = None;
-        }
+        ACTIVE.lock().await.remove(&attempt);
     });
     Ok(())
 }

@@ -1168,7 +1168,8 @@ mod tests {
     #[test]
     fn the_forward_client_refuses_the_engine_port_and_unverified_destinations() {
         let line = |address| {
-            json!({"address":address,"is_localhost":false,"request_digest":null}).to_string()
+            json!({"address":address,"is_localhost":false,"via_ipv6":false,"request_digest":null})
+                .to_string()
         };
         for address in [
             "127.0.0.1:4321",

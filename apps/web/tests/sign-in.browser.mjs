@@ -82,7 +82,7 @@ try {
   await page.goto(origin);
   await card.getByText("First, your agents", { exact: true }).waitFor();
 
-  for (const setup of ["remote", "wsl", "unavailable", "blocked", "device", "hosted"]) {
+  for (const setup of ["remote", "wsl", "wsl-browser", "unavailable", "blocked", "device", "hosted"]) {
     await check("the sign-in step while the agent waits on " + setup, async () => {
       const fixture = signingInFixture();
       const owner = await openPage(fixture);
@@ -99,7 +99,7 @@ try {
       }
       const link = setup === "hosted" ? { url: "https://login.example.test/authorize?redirect_uri=https://console.example.test/done" } : setup === "device" ? { url: SIGN_IN_LINK } : {
         url: "https://login.example.test/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A48123%2Fdone&state=" + randomUUID(),
-        forward: { port: 48123, host: "engine.example", loopback: "127.0.0.1", attempt, is_wsl: isDesktop, is_localhost: true, is_blocked: setup === "blocked" },
+        forward: { port: 48123, host: "engine.example", loopback: "127.0.0.1", attempt, is_wsl: isDesktop || setup === "wsl-browser", is_localhost: true, is_blocked: setup === "blocked" },
       };
       await owner.route("**/v2/agents/pi/sign-in", async (route) => {
         fixture.signInLinks.set("pi", link);
@@ -111,12 +111,18 @@ try {
       const step = owner.getByRole("listitem", { name: "Forwarded connection" });
       try {
         const row = owner.locator('[data-feature="sign-in-link"]');
-        if (setup === "unavailable" || setup === "blocked") {
+        if (setup === "wsl-browser") {
+          await expect(step).toContainText("Use the Windows desktop app to forward port 48123");
+          await expect(row).toHaveCount(0);
+          await expect(step.locator("code")).toHaveCount(0);
+          await expect(step.getByRole("button", { name: "Copy command" })).toHaveCount(0);
+        } else if (setup === "unavailable" || setup === "blocked") {
           await expect(step).toContainText("Could not verify port 48123");
           await expect(row).toHaveCount(0);
           await expect(step.locator("code")).toHaveCount(0);
         } else {
           await expect(row).toBeVisible();
+          await expect(row.getByRole("link")).toHaveCSS("transition-duration", "0s");
         }
         if (setup === "device" || setup === "hosted") {
           await expect(step).toHaveCount(0);

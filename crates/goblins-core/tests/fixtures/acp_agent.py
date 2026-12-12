@@ -146,8 +146,17 @@ if mode.startswith('agent-'):
         elif method == 'authenticate':
             if 'FAKE_CALLBACK' in os.environ:
                 import socket
-                callback = socket.socket()
-                callback.bind(('127.0.0.1', 0))
+                if 'SECOND' in os.environ.get('FAKE_OPEN_LINKS', ''):
+                    second = socket.socket()
+                    second.bind(('127.0.0.1', 0))
+                    second.listen()
+                    os.environ['FAKE_OPEN_LINKS'] = os.environ['FAKE_OPEN_LINKS'].replace('SECOND', str(second.getsockname()[1]))
+                if 'FAKE_IPV6_PORT' in os.environ:
+                    callback = socket.socket(socket.AF_INET6)
+                    callback.bind(('::1', int(os.environ['FAKE_IPV6_PORT'])))
+                else:
+                    callback = socket.socket()
+                    callback.bind(('127.0.0.1', 0))
                 callback.listen()
                 for name in ['FAKE_ELICIT', 'FAKE_OPEN_LINKS']:
                     if name in os.environ:
