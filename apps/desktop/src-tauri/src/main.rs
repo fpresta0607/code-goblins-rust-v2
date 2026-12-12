@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app_update;
 mod connection;
+mod connector_oauth;
 mod edit_menu;
 #[cfg(unix)]
 #[path = "engine_unix.rs"]
@@ -37,7 +38,6 @@ use tauri::{
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     menu::{MenuBuilder, SubmenuBuilder},
     tray::TrayIconBuilder,
-    webview::NewWindowResponse,
 };
 #[cfg(target_os = "linux")]
 use webkit2gtk::{SettingsExt, WebViewExt};
@@ -231,6 +231,7 @@ fn main() {
             let opening = Arc::new(Mutex::new(None));
             let navigation = origin.clone();
             let engine_origin = origin.clone();
+            let callback_origin = origin.clone();
             let loaded_origin = origin.clone();
             let shell_opening = opening.clone();
             let proving = engine.clone();
@@ -316,14 +317,7 @@ fn main() {
                         refresh(&leaving, false);
                     }
                 })
-                .on_new_window(|url, _| {
-                    if let Some(address) =
-                        link::BrowserAddress::requested(&url, link::Request::NewWindow)
-                    {
-                        address.open();
-                    }
-                    NewWindowResponse::Deny
-                })
+                .on_new_window(move |url, _| connector_oauth::open(&url, &callback_origin))
                 .on_permission_request(move |webview, kind| {
                     let connected = engine_origin.lock().ok().and_then(|engine| engine.clone());
                     permission::answer_from_webview(

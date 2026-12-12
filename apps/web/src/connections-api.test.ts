@@ -48,6 +48,14 @@ test("the catalog gives each connector, with nothing about where it runs beyond 
   });
 });
 
+test("connector sign-in accepts only a public-facing link without token fields", async () => {
+  for (const reply of [{ link: "http://login.example" }, { link: "javascript:alert(1)" }, { link: "https://login.example", access_token: crypto.randomUUID() }, { link: "https://login.example/?code_verifier=" + crypto.randomUUID() }]) {
+    await withResponses([{ body: reply }], async () => {
+      await assert.rejects(createConnectionsClient("owner").start("weather", "atlas", false));
+    });
+  }
+});
+
 test("a connector with an unknown transport is refused", async () => {
   const unknown = { ...CATALOG, document: { ...CATALOG.document, mcp_servers: [{ ...GITHUB, transport: { kind: "pigeon" } }] } };
   await withResponses([{ body: unknown }], async () => {

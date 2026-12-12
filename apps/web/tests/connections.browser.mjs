@@ -118,7 +118,6 @@ try {
   assert.match(sentryMark, /^url\("data:image\/svg\+xml|\.svg"\)$/);
   assert.notEqual(githubMark, sentryMark, "each connector wears its own mark");
   await expect(row("Browser tools").locator(":scope > svg"), "a connector without a mark of its own shows the plug").toHaveCount(1);
-  await tile.getByText("Signing in is not available yet", { exact: true }).waitFor();
   const importButton = tile.getByRole("button", { name: "Import", exact: true });
   await expect(importButton).toBeEnabled();
   await expect(tile.getByRole("button", { name: /add|sign in|install|connect/i })).toHaveCount(0);
@@ -234,9 +233,69 @@ try {
   await expect(row("io.example/weather")).toContainText("2 tools");
   assert.deepEqual(imports, [expected, { ...expected, confirm: preview }]);
   assert.deepEqual(requests, [], "import never requests an installation or tool call");
+
+  const access = `${origin}/v2/mcp/servers/${server.id}/oauth`;
+  const login = "https://login.example/authorize";
+  let isSignedIn = false;
+  const actions = [];
+  await page.route(access, (route) => route.fulfill({ json: { accounts: [{ project_id: "atlas", signed_in: isSignedIn, needs_encrypted_store_approval: false }] } }));
+  await page.route(`${access}/start`, (route) => {
+    actions.push(route.request().postDataJSON());
+    return route.fulfill({ json: { link: login } });
+  });
+  await page.route(`${access}/sign-out`, (route) => {
+    actions.push(route.request().postDataJSON());
+    isSignedIn = false;
+    return route.fulfill({ json: { signed_in: false } });
+  });
+  await page.context().route(login, (route) => {
+    isSignedIn = true;
+    return route.fulfill({ body: "Signed in", contentType: "text/plain" });
+  });
+  await row("io.example/weather").click();
+  const account = detail.getByRole("group", { name: "Project access" });
+  await expect(account).toContainText("Atlas");
+  await expect(account).toContainText("Signed out");
+  const signIn = account.getByRole("button", { name: "Sign in", exact: true });
+  await signIn.focus();
+  await page.keyboard.press("Enter");
+  const open = account.getByRole("link", { name: "Open login.example" });
+  await expect(open).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(open).toHaveAttribute("href", login);
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme);
+    for (const [label, viewport] of [["desktop", DESKTOP], ["narrow", { width: 980, height: 800 }]]) {
+      await page.setViewportSize(viewport);
+      await open.focus();
+      await settle();
+      for (const [rule, offenders] of Object.entries(await page.evaluate(inspectUi))) assert.deepEqual(offenders, [], rule);
+      assert.deepEqual(await page.evaluate(outsideViewport), []);
+      if (output) await page.screenshot({ path: path.join(output, `oauth-${theme}-${label}.png`) });
+    }
+  }
+  await page.setViewportSize(DESKTOP);
+  const popup = page.waitForEvent("popup");
+  await open.click();
+  const provider = await popup;
+  await expect(provider.getByText("Signed in")).toBeVisible();
+  await provider.close();
+  await expect(account).toContainText("Signed in");
+  await expect(open).toHaveCount(0);
+  await account.getByRole("button", { name: "Sign out" }).click();
+  await expect(account).toContainText("Signed out");
+  assert.deepEqual(actions, [
+    { project_id: "atlas", approve_encrypted_store: false },
+    { project_id: "atlas" },
+  ]);
   await page.setViewportSize(PHONE);
   await expect(crew).toHaveCount(0);
   await expect(importButton).toHaveCount(0);
+  await expect(account).toHaveCount(0);
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme);
+    await settle();
+    if (output) await page.screenshot({ path: path.join(output, `oauth-${theme}-phone.png`) });
+  }
   await page.goto(`${origin}/#legacy`);
   await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
   await page.getByRole("button", { name: "Toggle project navigation", exact: true }).click();
@@ -246,7 +305,7 @@ try {
   await expect(classic.getByRole("button", { name: /Browser tools/ })).toBeVisible();
   await expect(classic.getByRole("button", { name: "Import", exact: true })).toHaveCount(0);
   assert.deepEqual(errors, []);
-  console.log("Connections passed in both themes with calls, approvals, offline state and reviewed desktop import.");
+  console.log("Connections passed in both themes with calls, approvals, offline state and reviewed desktop import and sign-in.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

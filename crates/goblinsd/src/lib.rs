@@ -1,3 +1,4 @@
+mod connector_oauth;
 pub mod control;
 
 pub mod api;

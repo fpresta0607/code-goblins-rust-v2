@@ -66,9 +66,30 @@ function checked<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, value
   return result.data;
 }
 
+const accountSchema = z.object({
+  project_id: id,
+  signed_in: z.boolean(),
+  needs_encrypted_store_approval: z.boolean(),
+});
+export type ConnectorAccount = z.infer<typeof accountSchema>;
+
+const authorizationLink = z.string().url().refine((value) => {
+  if (!URL.canParse(value)) return false;
+  const link = new URL(value);
+  return link.protocol === "https:" && !link.username && !link.password && !link.hash
+    && !["access_token", "refresh_token", "code_verifier", "client_secret"].some((name) => link.searchParams.has(name));
+});
+
 export function createConnectionsClient(token: string) {
   const request = createRequester(token);
+  const oauth = (server: string) => `/mcp/servers/${encodeURIComponent(server)}/oauth`;
   return {
+    accounts: async (server: string, signal: AbortSignal) =>
+      checked(z.object({ accounts: z.array(accountSchema) }), await request(oauth(server), undefined, signal)).accounts,
+    start: async (server: string, project: string, approveEncryptedStore: boolean) =>
+      checked(z.object({ link: authorizationLink }).strict(), await request(`${oauth(server)}/start`, { project_id: project, approve_encrypted_store: approveEncryptedStore })).link,
+    signOut: async (server: string, project: string) =>
+      checked(z.object({ signed_in: z.literal(false) }), await request(`${oauth(server)}/sign-out`, { project_id: project })),
     review: async (body: ImportRequest) =>
       checked(z.object({ review: reviewSchema }), await request("/mcp/import", body)).review,
     confirm: async (body: ImportRequest, confirm: ConnectorReview) =>

@@ -84,6 +84,14 @@ impl SecretAddress {
         Self::from_pairs([("service", SERVICE), ("scope", scope), ("variable", name)])
     }
 
+    pub(crate) fn connector(project: &str, server: &str) -> Self {
+        Self::from_pairs([
+            ("service", SERVICE),
+            ("project", project),
+            ("connector", server),
+        ])
+    }
+
     fn recognised<'a>(attribute: impl Fn(&'static str) -> Option<&'a str>) -> Option<Self> {
         match (
             attribute("provider"),
@@ -401,6 +409,38 @@ impl SecretStore {
             return Ok(self.adopt(StoreLocation::System).await?.location);
         }
         Ok(None)
+    }
+
+    pub(crate) fn uses_wsl_keyring(&self) -> bool {
+        matches!(
+            self.choice,
+            StoreChoice::Recorded {
+                host: Host::Wsl,
+                ..
+            }
+        )
+    }
+
+    pub(crate) async fn connector_keyring(&self) -> Result<Arc<dyn Keyring>> {
+        if self.uses_wsl_keyring() {
+            return self.keyring().await;
+        }
+        let keyring = match &self.choice {
+            StoreChoice::Supplied(keyring) => keyring.clone(),
+            StoreChoice::Recorded { host, .. } => system_keyring(*host)?,
+            StoreChoice::File { .. } => {
+                return Err(SecretError::Unreachable(
+                    "OAuth needs a system keyring".into(),
+                ));
+            }
+        };
+        match keyring.state().await? {
+            KeyringState::Available => Ok(keyring),
+            KeyringState::Locked => Err(SecretError::Locked),
+            KeyringState::Missing => Err(SecretError::Unreachable(
+                "OAuth needs a system keyring".into(),
+            )),
+        }
     }
 
     pub async fn keyring(&self) -> Result<Arc<dyn Keyring>> {
