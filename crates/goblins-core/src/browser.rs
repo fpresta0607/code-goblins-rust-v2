@@ -130,6 +130,11 @@ impl Chromium {
         })
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn install_gate(&self) -> &tokio::sync::RwLock<()> {
+        &self.install_gate
+    }
+
     pub fn version(&self) -> &'static str {
         self.install.release.version
     }
@@ -162,9 +167,7 @@ impl Chromium {
     }
 
     pub async fn install(&self) -> InstallStatus {
-        let Ok(_guard) = self.install_gate.try_write() else {
-            return InstallStatus::Installing;
-        };
+        let _guard = self.install_gate.write().await;
         if self.sandbox.ready().await.is_none() {
             return InstallStatus::SandboxUnavailable;
         }

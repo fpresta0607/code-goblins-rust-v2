@@ -883,13 +883,20 @@ async fn setup_reports_installing_and_cannot_start_until_the_files_are_ready() {
         .unwrap();
 
     assert_eq!(chromium.status().await, InstallStatus::Installing);
-    assert_eq!(chromium.install().await, InstallStatus::Installing);
+    let mut second = std::pin::pin!(chromium.install());
+    assert!(futures_util::poll!(&mut second).is_pending());
     let Err(error) = chromium.lease("atlas").await else {
         panic!("the browser started during an incomplete install");
     };
     assert_eq!(error.to_string(), InstallStatus::Installing.detail());
     fetch.finish.notify_one();
-    assert_eq!(installation.await.unwrap(), InstallStatus::Ready);
+    let (first, second) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(installation, second)
+    })
+    .await
+    .unwrap();
+    assert_eq!(first.unwrap(), InstallStatus::Ready);
+    assert_eq!(second, InstallStatus::Ready);
 }
 
 #[tokio::test]

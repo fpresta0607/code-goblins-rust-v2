@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FEATURE = "test-support"
 SEAMS = (
     ("crates/goblins-core/src/browser.rs", "pub fn with_source("),
+    ("crates/goblins-core/src/browser.rs", "pub fn install_gate("),
     ("crates/goblinsd/src/application.rs", "pub async fn open_with_browser("),
 )
 

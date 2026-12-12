@@ -625,6 +625,53 @@ async fn a_repeated_press_answers_once_and_a_new_one_finds_nothing_to_download()
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
+async fn a_browser_press_waits_for_a_reader_and_records_one_successful_download() {
+    use std::{future::poll_fn, task::Poll, time::Duration};
+
+    let fixture = Pressing::new(PINNED_HERDR);
+    let press = || {
+        fixture.machine.press_parts(
+            "install-browser",
+            Ok(PINNED_VERSION.to_owned()),
+            &fixture.browser,
+        )
+    };
+    let gate = fixture.browser.install_gate();
+    let reader = gate.read().await;
+    let mut installation = std::pin::pin!(press());
+    let deadline = Duration::from_secs(15);
+
+    tokio::time::timeout(
+        deadline,
+        poll_fn(|cx| {
+            if let Poll::Ready(answer) = installation.as_mut().poll(cx) {
+                panic!("the press finished while a reader held the gate: {answer:?}");
+            }
+            if gate.try_read().is_err() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 0);
+    drop(reader);
+    let prepared = tokio::time::timeout(deadline, installation)
+        .await
+        .unwrap()
+        .unwrap();
+    let replay = press().await.unwrap();
+
+    assert_eq!(prepared, Prepared::Installed);
+    assert_eq!(replay, prepared);
+    assert_eq!(fixture.browser.status().await, InstallStatus::Ready);
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
 async fn a_bad_browser_digest_is_reported_and_only_a_new_press_can_repair_it() {
     let fixture = Pressing::new(PINNED_HERDR);
     let path = fixture.directory.path().join("fixture.zip");
