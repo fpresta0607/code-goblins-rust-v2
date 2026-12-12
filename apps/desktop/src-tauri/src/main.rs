@@ -88,25 +88,25 @@ fn refresh(app: &AppHandle, is_pressed: bool) {
     drive(app, Lifecycle::Connect { is_pressed });
 }
 
-fn saved(app: &AppHandle) -> bool {
+fn save(app: &AppHandle) -> Result<bool, mpsc::RecvTimeoutError> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let shell = app.state::<Shell>();
-    let Some(window) = app.get_webview_window("workshop") else {
-        return false;
-    };
-    let Ok(page) = window.url() else {
-        return false;
-    };
     let connected = shell
         .origin
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     if connected.is_none() {
-        return true;
+        return Ok(true);
     }
+    let Some(window) = app.get_webview_window("workshop") else {
+        return Ok(false);
+    };
+    let Ok(page) = window.url() else {
+        return Ok(false);
+    };
     if !connection::is_engine_page(&page, connected.as_ref()) {
-        return connection::allowed_navigation(&page, connected.as_ref());
+        return Ok(connection::allowed_navigation(&page, connected.as_ref()));
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (send, receive) = mpsc::channel();
@@ -119,8 +119,11 @@ fn saved(app: &AppHandle) -> bool {
         document.title = "goblins-save:{id}:" + saved;
     }} }}))"#
     );
-    let accepted =
-        window.eval(script).is_ok() && receive.recv_timeout(Duration::from_secs(6)) == Ok(true);
+    let accepted = if window.eval(script).is_ok() {
+        receive.recv_timeout(Duration::from_secs(6))
+    } else {
+        Ok(false)
+    };
     shell
         .saving
         .lock()
@@ -142,15 +145,38 @@ fn acknowledge(saving: &Mutex<Option<(u64, mpsc::Sender<bool>)>>, title: &str) {
     }
 }
 
+fn may_leave(
+    saved: Result<bool, mpsc::RecvTimeoutError>,
+    ask: impl FnOnce(&dialog::Prompt) -> bool,
+) -> bool {
+    saved == Ok(true)
+        || ask(&dialog::Prompt {
+            title: "Unsaved changes",
+            body: "Unsaved drafts will be lost. Continue?".into(),
+            confirm: Some("Continue"),
+        })
+}
+
+fn may_start(action: Lifecycle, is_busy: bool, connected: bool) -> bool {
+    !is_busy || (matches!(action, Lifecycle::Quit) && !connected)
+}
+
 fn drive(app: &AppHandle, action: Lifecycle) {
-    if app.state::<Shell>().busy.swap(true, Ordering::AcqRel) {
+    let shell = app.state::<Shell>();
+    let is_busy = shell.busy.swap(true, Ordering::AcqRel);
+    let connected = shell
+        .origin
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some();
+    if !may_start(action, is_busy, connected) {
         return;
     }
     let app = app.clone();
     thread::spawn(move || {
         let shell = app.state::<Shell>();
         let engine = shell.engine.clone();
-        if !saved(&app) {
+        if !may_leave(save(&app), |prompt| dialog::ask(&app, prompt)) {
             report(&app, None, "Drafts and layout are unsaved");
             return;
         }
@@ -596,6 +622,35 @@ mod tests {
         Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
         test::{mock_builder, mock_context, noop_assets},
     };
+
+    #[test]
+    fn failed_and_timed_out_saves_require_explicit_permission_to_leave() {
+        for reply in [Ok(false), Err(std::sync::mpsc::RecvTimeoutError::Timeout)] {
+            for consent in [false, true] {
+                let mut asked = false;
+                let allowed = super::may_leave(reply, |prompt| {
+                    asked = true;
+                    assert_eq!(prompt.body, "Unsaved drafts will be lost. Continue?");
+                    assert_eq!(prompt.confirm, Some("Continue"));
+                    consent
+                });
+
+                assert!(asked);
+                assert_eq!(allowed, consent);
+            }
+        }
+        assert!(super::may_leave(Ok(true), |_| panic!("already saved")));
+    }
+
+    #[test]
+    fn quit_can_interrupt_setup_only_before_an_engine_is_connected() {
+        use super::{Lifecycle, may_start};
+
+        assert!(may_start(Lifecycle::Quit, true, false));
+        assert!(!may_start(Lifecycle::Quit, true, true));
+        assert!(!may_start(Lifecycle::Reload, true, false));
+        assert!(may_start(Lifecycle::Quit, false, true));
+    }
 
     #[test]
     fn only_the_pending_save_can_release_navigation() {

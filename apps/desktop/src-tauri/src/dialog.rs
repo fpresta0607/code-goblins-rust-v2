@@ -104,7 +104,7 @@ fn apple_script(prompt: &Prompt) -> String {
     let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
     let buttons = match prompt.confirm {
         Some(confirm) => format!(
-            "{{\"Cancel\", {}}} default button 2 cancel button 1 with icon caution",
+            "{{\"Cancel\", {}}} default button 1 cancel button 1 with icon caution",
             quoted(confirm)
         ),
         None => "{\"OK\"} default button 1".to_string(),
@@ -119,13 +119,13 @@ fn apple_script(prompt: &Prompt) -> String {
 #[cfg(windows)]
 pub fn ask(_app: &tauri::AppHandle, prompt: &Prompt) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TASKMODAL,
-        MB_YESNO, MessageBoxW,
+        IDOK, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_OKCANCEL,
+        MB_SETFOREGROUND, MB_TASKMODAL, MessageBoxW,
     };
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (text, caption) = (wide(&prompt.body), wide(prompt.title));
     let style = if prompt.confirm.is_some() {
-        MB_YESNO | MB_ICONQUESTION
+        MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONQUESTION
     } else {
         MB_OK | MB_ICONINFORMATION
     };
@@ -138,7 +138,7 @@ pub fn ask(_app: &tauri::AppHandle, prompt: &Prompt) -> bool {
             style | MB_SETFOREGROUND | MB_TASKMODAL,
         )
     };
-    answer == IDYES
+    prompt.confirm.is_some() && answer == IDOK
 }
 
 #[cfg(target_os = "macos")]
@@ -176,6 +176,7 @@ pub fn ask(app: &tauri::AppHandle, prompt: &Prompt) -> bool {
         if let Some(label) = confirm {
             dialog.add_button("Cancel", gtk::ResponseType::Cancel);
             dialog.add_button(label, gtk::ResponseType::Accept);
+            dialog.set_default_response(gtk::ResponseType::Cancel);
         }
         let answer = dialog.run();
         dialog.close();
@@ -264,7 +265,7 @@ mod tests {
 
         assert_eq!(
             apple_script(&prompt),
-            "display dialog \"say \\\"hi\\\"\\\\n\" with title \"Stop engine\" buttons {\"Cancel\", \"Stop engine\"} default button 2 cancel button 1 with icon caution"
+            "display dialog \"say \\\"hi\\\"\\\\n\" with title \"Stop engine\" buttons {\"Cancel\", \"Stop engine\"} default button 1 cancel button 1 with icon caution"
         );
     }
 }

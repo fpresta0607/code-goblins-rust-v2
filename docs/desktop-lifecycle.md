@@ -10,13 +10,17 @@ A quiet stop ends scheduling and closes the desktop, phone (including legacy mob
 Requests in flight, upgraded connections, background tasks and screen cleanup share ten seconds to finish.
 The engine reports an incomplete stop if that deadline expires.
 The stop client checks the completion record for that engine after its state lock is released.
-Messages queued during shutdown stay in the database for the next start.
+New turns, queued messages and session starts waiting for admission are refused once shutdown wins the lock.
+Messages committed before shutdown stay in the database for the next start.
 Drafts and the tile layout are kept by the engine, so they survive an engine restart on a new port.
 Home reads them before writing, and offers both copies when two windows change the same draft or an older browser copy differs.
 Before the shell leaves Home or stops the engine, it waits up to six seconds for Home to confirm its saves.
-If Home cannot confirm them the window stays open and reports unsaved changes.
-On ordinary browser navigation Home sends each pending entry separately with keepalive and a revision.
-Delivery on unload is best effort and subject to the browser's limit on outstanding keepalive bytes.
+If Home cannot confirm them the shell asks whether to continue and lose unsaved drafts, with Cancel selected by default.
+Quit remains available during setup before an engine is connected.
+After an engine restart, Reconnect or Try again in the shell requests a fresh launch code.
+When Home trims a draft from its thirty most recent chats, it deletes that entry from the engine too.
+On ordinary browser navigation Home sends each pending entry separately with a revision and uses keepalive only while outstanding bodies total less than 64 KiB.
+Delivery on unload is best effort, especially for larger writes that depend on the shell's acknowledged save.
 At launch it reaches the running engine or starts it without a menu choice, on every platform.
 The window shows one line per step, then Home, or the reason and the one action to take.
 On Windows that line sits in a short list of what the shell is preparing, under a block meter.
