@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -141,8 +143,7 @@ fn fixture_file(name: &str, content: &str) -> PathBuf {
     });
     let path = directory.path().join(name);
     if !path.exists() {
-        fs::write(&path, content).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&path, content, "500");
     }
     path
 }

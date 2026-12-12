@@ -1,6 +1,8 @@
 #![cfg(unix)]
 #![recursion_limit = "256"]
 
+mod support;
+
 use goblins_core::{
     away::{Away, Requester},
     bridge::{AgentToolCall, BridgeScope, BridgeService},
@@ -137,8 +139,7 @@ fn executables() -> &'static Path {
             let directory = tempfile::tempdir().unwrap();
             for (name, source) in [("gh", GH), ("hc", HERDR)] {
                 let path = directory.path().join(name);
-                fs::write(&path, source).unwrap();
-                fs::set_permissions(path, fs::Permissions::from_mode(0o500)).unwrap();
+                support::write_executable(&path, source, "500");
             }
             directory
         })
@@ -570,9 +571,10 @@ impl Fixture {
                 continue;
             }
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, text).unwrap();
             if name.starts_with(".githooks/") {
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+                support::write_executable(&path, text, "755");
+            } else {
+                fs::write(&path, text).unwrap();
             }
         }
         if let Some((name, message)) = self.goblin_commit {
