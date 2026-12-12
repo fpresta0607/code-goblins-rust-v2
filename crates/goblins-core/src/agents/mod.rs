@@ -60,7 +60,7 @@ pub use sign_in::{
 use crate::{
     controller::private_dir,
     environment::{EnvironmentError, EnvironmentService},
-    harness::{ChatService, HarnessError, TurnPosition},
+    harness::{ChatService, HarnessError},
     integrations::{
         AgentManifest, AgentReadiness, IntegrationError, IntegrationService, Offered,
         harness_profile, host_platform, parse_registry, seeded_agents,
@@ -298,7 +298,7 @@ pub struct AgentService {
     elicitations: Arc<elicitation::Elicitations>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
-    turns_seen_until: Mutex<TurnPosition>,
+    turns_seen_until: Mutex<observe::TurnsSeen>,
     program_reads: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
 }
 
@@ -458,7 +458,7 @@ impl AgentService {
             accounts_signing_in: Mutex::new(BTreeSet::new()),
             elicitations: Arc::default(),
             registry: Mutex::new(None),
-            turns_seen_until: Mutex::new(TurnPosition::default()),
+            turns_seen_until: Mutex::new(observe::TurnsSeen::default()),
             program_reads: Mutex::new(BTreeMap::new()),
         };
         service.turns_seen_until.lock().await.updated_at_ms =
