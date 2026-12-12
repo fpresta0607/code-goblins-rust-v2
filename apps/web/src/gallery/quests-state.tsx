@@ -23,6 +23,7 @@ export function QuestsState({ detail, groups, openQuest, work, route, failure, i
     <StateTile isBare icon="task" name="Quests" detail={detail}>
       <QuestsPanel
         groups={groups}
+        steps={{ "new-quest": noop }}
         openQuestId={openQuestId}
         openQuest={openQuest ?? null}
         openWork={work ?? null}

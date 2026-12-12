@@ -12,7 +12,7 @@ export function LauncherScene() {
   return (
     <AppWindow title="New tile">
       <CrewSidebar openIds={["ceo"]} commandCenterCount={1} />
-      <div className="relative isolate grid grid-work min-h-0 min-w-0">
+      <div className="relative isolate grid min-h-0 min-w-0 grid-cols-1 lg:grid-work">
         <Wall scene="working" isVeiled />
         <WorkChat
           prompt="Fix the failing login tests on atlas, then open a pull request."
@@ -20,7 +20,7 @@ export function LauncherScene() {
         >
           <FoldLine hasMark label="3 actions" onClick={noop} />
         </WorkChat>
-        <div className="grid min-h-0 min-w-0 border-l border-divider">
+        <div className="grid min-h-0 min-w-0 border-divider lg:border-l">
           <Tile lead={<Icon name="plus" />} name="New tile" onClose={noop}>
             <LauncherFixture />
           </Tile>

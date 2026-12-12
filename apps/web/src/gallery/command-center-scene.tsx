@@ -13,7 +13,7 @@ export function CommandCenterScene() {
   return (
     <AppWindow title="Command Center">
       <CrewSidebar openIds={["ceo"]} commandCenterCount={1} ceo={{ id: "ceo", persona: "ceo", state: "waiting", title: "CEO", detail: "all projects" }} />
-      <div className="relative isolate grid grid-work min-h-0 min-w-0">
+      <div className="relative isolate grid min-h-0 min-w-0 grid-cols-1 lg:grid-work">
         <Wall scene="working" isVeiled />
         <WorkChat
           prompt="Fix the failing login tests on atlas, then open a pull request."
@@ -21,7 +21,7 @@ export function CommandCenterScene() {
         >
           <StreamNote icon="inbox" text="1 card waits in the Command Center" />
         </WorkChat>
-        <div className="grid min-h-0 min-w-0 border-l border-divider">
+        <div className="grid min-h-0 min-w-0 border-divider lg:border-l">
           <Tile lead={<Icon name="inbox" />} name="Command Center" onNewTile={noop} onClose={noop}>
             <CommandCenterPanel>
               <QuestionCardFixture />

@@ -21,7 +21,7 @@ export function PlanReviewScene() {
   return (
     <AppWindow title="Review a plan" isCollapsed>
       <CrewSidebar isCollapsed openIds={["ceo"]} commandCenterCount={1} />
-      <div className="relative isolate grid grid-work-tiled min-h-0 min-w-0">
+      <div className="relative isolate grid min-h-0 min-w-0 grid-cols-1 lg:grid-work-tiled">
         <Wall scene="working" isVeiled />
         <WorkChat
           prompt="Plan the checkout retry before anyone builds it."
@@ -29,7 +29,7 @@ export function PlanReviewScene() {
         >
           <StreamNote icon="inbox" text="1 card waits in the Command Center" />
         </WorkChat>
-        <div className="grid min-h-0 min-w-0 border-l border-divider">
+        <div className="grid min-h-0 min-w-0 border-divider lg:border-l">
           <Tile lead={<Icon name="inbox" />} name="Command Center" detail="plan review" onNewTile={noop} onClose={noop}>
             <PlanReview
               persona="ceo"

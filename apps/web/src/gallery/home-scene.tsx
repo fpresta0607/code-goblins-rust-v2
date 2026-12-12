@@ -13,9 +13,9 @@ export function HomeScene({ waitingCount }: { waitingCount: number }) {
   return (
     <AppWindow title={isWaiting ? "Home" : "Home, nothing waiting"}>
       <CrewSidebar openIds={["ceo"]} commandCenterCount={waitingCount} />
-      <div className="relative isolate grid min-w-0 place-content-center justify-items-center gap-6 p-8">
+      <div className="relative isolate grid min-w-0 grid-cols-1 place-content-center justify-items-center gap-6 p-3 lg:p-8">
         <Wall scene="regular" isVeiled={false} />
-        <div className="absolute top-4 right-4 flex items-center gap-4">
+        <div className="absolute inset-x-3 top-4 flex items-center justify-end gap-4 lg:inset-x-4">
           {isWaiting && (
             <AlertToast persona="reviewer" state="waiting" title="Checkout review" detail="Moss needs your call" onOpen={noop} onDismiss={noop} />
           )}

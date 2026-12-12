@@ -9,7 +9,7 @@ export function FirstLaunchScene() {
   return (
     <AppWindow title="First launch">
       <FirstLaunchSidebar />
-      <div className="relative isolate grid min-w-0 place-content-center justify-items-center gap-6 p-8">
+      <div className="relative isolate grid min-w-0 grid-cols-1 place-content-center justify-items-center gap-6 p-3 lg:p-8">
         <Wall scene="regular" isVeiled={false} />
         <div className="grid justify-items-center gap-2">
           <Goblin persona="ceo" state="idle" size="hero" isLive />
