@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 import { byteLength, isPlainLine } from "./overlap-api.ts";
 
 export const MAX_TITLE_BYTES = 256;
 export const MAX_TEXT_BYTES = 1024;
-export const MAX_ENTRIES = 512;
+export const MAX_ENTRIES = 120;
 export const MAX_LANDING_ID_BYTES = 96;
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_EVIDENCE_BYTES = 4000;
@@ -65,7 +66,7 @@ const trainSchema = z
   .object({
     project_id: id,
     hold: holdSchema.nullable().default(null),
-    entries: z.array(trainEntrySchema).max(MAX_ENTRIES),
+    entries: boundedArray(trainEntrySchema, MAX_ENTRIES),
     open_not_listed: count,
   })
   .strict()
@@ -79,7 +80,7 @@ const resourcesSchema = z
 const gateSchema = z
   .object({
     id: bounded(MAX_STORED_TEXT_BYTES),
-    argv: z.array(bounded(MAX_ARGUMENT_BYTES)).max(MAX_ARGUMENTS),
+    argv: boundedArray(bounded(MAX_ARGUMENT_BYTES), MAX_ARGUMENTS),
     resources: resourcesSchema,
     priority: z.number().int(),
     environment_digest: bounded(MAX_STORED_TEXT_BYTES),

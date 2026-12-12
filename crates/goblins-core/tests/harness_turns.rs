@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     controller::write_json,
     harness::{
@@ -76,8 +78,7 @@ fn executables() -> (PathBuf, PathBuf) {
         let d = tempfile::tempdir().unwrap();
         for (name, source) in [("provider", PROVIDER), ("hc", PEER)] {
             let p = d.path().join(name);
-            fs::write(&p, source).unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o500)).unwrap();
+            support::write_executable(&p, source, "500");
         }
         d
     });
@@ -1018,7 +1019,7 @@ async fn send_next_chosen_while_a_turn_runs_is_no_leave_to_resume_after_it_is_ca
     chats.tick().await.unwrap();
     assert_eq!(
         queued(&chats).await[0].blocked_reason.as_deref(),
-        Some("Waiting for the current invocation to finish.")
+        Some("Waiting for the goblin to finish its current turn.")
     );
 
     chats
@@ -1412,15 +1413,7 @@ async fn a_chat_saved_with_caller_mounts_or_no_sandbox_opens_sandboxed_without_t
 
 #[tokio::test]
 async fn plan_standard_and_full_map_to_the_three_modes() {
-    let root = tempfile::tempdir().unwrap();
-    let (sessions, chats) = services(root.path()).await;
-    let project = root.path().join("project");
-    fs::create_dir(&project).unwrap();
-    chats
-        .grant_full_access("chat-full", &project)
-        .await
-        .unwrap();
-    for (index, (id, sandbox, mode, contained)) in [
+    for (id, sandbox, mode, contained) in [
         ("chat-unsaid", json!({}), "project_write", true),
         (
             "chat-plan",
@@ -1440,10 +1433,14 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
             "full_access",
             false,
         ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (sessions, chats) = services(root.path()).await;
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        if !contained {
+            chats.grant_full_access(id, &project).await.unwrap();
+        }
         let request: ChatCreateRequest = serde_json::from_value(json!({"id": id, "kind": "codex",
             "executable": executables().0, "cwd": project, "options": {"sandbox": sandbox}}))
         .unwrap();
@@ -1462,7 +1459,7 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
         chats.tick().await.unwrap();
         sessions.tick().await.unwrap();
 
-        assert_eq!(launched_terminals(root.path()), index + 1, "{id}");
+        assert_eq!(launched_terminals(root.path()), 1, "{id}");
         let session = sessions.status(&turn.session_id).await.unwrap();
         assert_eq!(
             session.launch_state, "running",
@@ -2443,8 +2440,7 @@ async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect()
     ] {
         let root = tempfile::tempdir().unwrap();
         let pi = root.path().join("pi-rpc");
-        fs::write(&pi, PI_RPC_FIXTURE).unwrap();
-        fs::set_permissions(&pi, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&pi, PI_RPC_FIXTURE, "500");
         if disconnect {
             fs::write(root.path().join("disconnect"), "").unwrap();
         }

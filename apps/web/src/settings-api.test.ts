@@ -773,3 +773,14 @@ test("agents are read under the names their owner gives them", () => {
 
   assert.deepEqual([...read.agents, ...read.available].map((agent) => agent.name), ["Claude Code", "Pi"]);
 });
+
+test("models accept the four startable efforts and refuse a fifth before reading entries", () => {
+  const levels = ["low", "medium", "high", "xhigh"];
+  const oversized = [...levels, "another"];
+  Object.defineProperty(oversized, 0, { get: () => assert.fail("read an oversized effort list") });
+
+  const read = (settable_efforts: string[]) => agentModelsSchema.safeParse({ ...fixtures.MODELS, settable_efforts });
+
+  assert.equal(read(levels).success, true);
+  assert.equal(read(oversized).success, false);
+});

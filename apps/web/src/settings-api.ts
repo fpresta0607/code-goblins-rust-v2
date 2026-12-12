@@ -12,6 +12,7 @@
  * No response in this file may ever contain a secret value: a key or a secret
  * variable travels only in the body of the request that sets it. */
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 import { agentName } from "./design-system/provider-identity.ts";
 import { assignmentSchema, waitsForSchema } from "./overlap-api.ts";
@@ -54,7 +55,7 @@ export const updatesReportSchema = z.object({
   app_version: z.string().min(1),
   /** When the checker last finished. Null before its first run. */
   checked_at_ms: timestamp.nullable(),
-  updates: z.array(pendingUpdateSchema),
+  updates: boundedArray(pendingUpdateSchema, 1024),
 });
 export type UpdatesReport = z.infer<typeof updatesReportSchema>;
 
@@ -96,7 +97,7 @@ export const availableAgentSchema = z.object({
 }).transform(withOwnerName);
 export type AvailableAgent = z.infer<typeof availableAgentSchema>;
 
-export const agentOverviewSchema = z.object({ agents: z.array(installedAgentSchema), available: z.array(availableAgentSchema) });
+export const agentOverviewSchema = z.object({ agents: boundedArray(installedAgentSchema, 2048), available: boundedArray(availableAgentSchema, 2048) });
 export type AgentOverview = z.infer<typeof agentOverviewSchema>;
 
 const signInMethodSchema = z.object({ id, name: z.string().min(1), description: z.string().nullable(), kind: z.enum(["agent", "terminal"]) });
@@ -111,7 +112,7 @@ export const signInReplySchema = z
       z.object({ outcome: z.literal("choose_method") }),
       z.object({ outcome: z.literal("not_signed_in") }),
     ]),
-    methods: z.array(signInMethodSchema),
+    methods: boundedArray(signInMethodSchema, 16),
   })
   .refine((reply) => reply.sign_in.outcome !== "choose_method" || reply.methods.length > 0);
 export type SignInReply = z.infer<typeof signInReplySchema>;
@@ -171,7 +172,7 @@ export type Account = z.infer<typeof accountSchema>;
 
 const choiceSchema = z.object({ id, name: z.string().min(1) });
 export const agentModelsSchema = z.object({
-  models: z.array(
+  models: boundedArray(
     z.object({
       id,
       name: z.string().min(1),
@@ -180,10 +181,11 @@ export const agentModelsSchema = z.object({
       input_price: z.number().min(0).optional(),
       output_price: z.number().min(0).optional(),
     }),
+    24,
   ),
-  modes: z.array(choiceSchema),
-  efforts: z.array(choiceSchema),
-  settable_efforts: z.array(id),
+  modes: boundedArray(choiceSchema, 24),
+  efforts: boundedArray(choiceSchema, 24),
+  settable_efforts: boundedArray(id, 4),
   selected: z.object({ model: id.nullable() }).optional(),
   defaults: z.object({ model: id.optional(), effort: id.optional() }),
   /** Absent when no model has a known price. */
@@ -201,7 +203,7 @@ export const providerKeySchema = z.object({
   failure: z.string().min(1).optional(),
   /** The name the provider reports for the key. Optional: not every provider names keys. */
   name: z.string().min(1).optional(),
-  used_for: z.array(z.string().min(1)),
+  used_for: boundedArray(z.string().min(1), 256),
   updated_at_ms: timestamp.optional(),
 });
 export type ProviderKey = z.infer<typeof providerKeySchema>;
@@ -226,7 +228,7 @@ export type CeoChoice = z.infer<typeof ceoChoiceSchema>;
 export const usageReportSchema = z.object({
   /** The calendar month, as YYYY-MM. */
   month: z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/),
-  plans: z.array(
+  plans: boundedArray(
     z.object({
       account_id: id,
       provider: id,
@@ -236,8 +238,9 @@ export const usageReportSchema = z.object({
       limit: z.object({ message: z.string().min(1), reached_at_ms: timestamp }).optional(),
       resets_at_ms: timestamp.optional(),
     }),
+    1024,
   ),
-  keys: z.array(
+  keys: boundedArray(
     z.object({
       provider: id,
       name: z.string().min(1).optional(),
@@ -245,6 +248,7 @@ export const usageReportSchema = z.object({
       spent: z.number().min(0).optional(),
       cap: z.number().positive().optional(),
     }),
+    1024,
   ),
   /** Absent when the host reports no usage. */
   actions: z
@@ -252,7 +256,7 @@ export const usageReportSchema = z.object({
       currency: currency.optional(),
       /** Minutes the host's plan includes this month. */
       included_minutes: z.number().positive().optional(),
-      repositories: z.array(z.object({ repository: z.string().min(1), minutes: z.number().min(0), cost: z.number().min(0).optional() })),
+      repositories: boundedArray(z.object({ repository: z.string().min(1), minutes: z.number().min(0), cost: z.number().min(0).optional() }), 4096),
     })
     .optional(),
   actions_failure: z.string().min(1).optional(),
@@ -271,20 +275,21 @@ export const goblinContextSchema = z.object({
   /** The share at which the agent compacts. Optional: not every agent reports it. */
   compacts_at_ratio: z.number().min(0).max(1).optional(),
   compacted_at_ms: timestamp.optional(),
-  parts: z.array(z.object({ kind: z.enum(["messages", "tools", "system", "skills", "memory"]), tokens: z.number().int().min(0) })),
+  parts: boundedArray(z.object({ kind: z.enum(["messages", "tools", "system", "skills", "memory"]), tokens: z.number().int().min(0) }), 5),
 });
 export type GoblinContext = z.infer<typeof goblinContextSchema>;
 
 /* What Goblins holds on disk. Proposed. Work that has not landed is never regenerable. */
 
 export const storageReportSchema = z.object({
-  kinds: z.array(
+  kinds: boundedArray(
     z.object({
       kind: z.enum(["worktrees", "build_caches", "package_stores", "agents", "logs", "history"]),
       bytes: z.number().int().min(0),
       is_regenerable: z.boolean(),
       regenerable_bytes: z.number().int().min(0).optional(),
     }),
+    7,
   ),
   regenerable_limit_bytes: z.number().int().positive(),
   measured_at_ms: timestamp,
@@ -296,7 +301,7 @@ export const storageReportSchema = z.object({
       level: z.enum(["ok", "warn", "hold", "unknown"]),
     })
     .optional(),
-  held: z.array(z.object({ what: z.string().min(1), why: z.string().min(1) })).optional(),
+  held: boundedArray(z.object({ what: z.string().min(1), why: z.string().min(1) }), 64).optional(),
 });
 export type StorageReport = z.infer<typeof storageReportSchema>;
 
@@ -317,7 +322,7 @@ export const archivedUnitSchema = z.object({
 });
 export type ArchivedUnit = z.infer<typeof archivedUnitSchema>;
 
-export const archivedPageSchema = z.object({ units: z.array(archivedUnitSchema), next: z.string().min(1).nullable() });
+export const archivedPageSchema = z.object({ units: boundedArray(archivedUnitSchema, 100), next: z.string().min(1).nullable() });
 export type ArchivedPage = z.infer<typeof archivedPageSchema>;
 
 const archivedTurnSchema = z.object({
@@ -340,7 +345,7 @@ const archivedRecordSchema = z
 
 const archivedReplySchema = z.object({
   turn_id: id,
-  messages: z.array(z.string()),
+  messages: boundedArray(z.string(), 4096),
   cut: z.string().min(1).optional(),
 });
 export type ArchivedReply = z.infer<typeof archivedReplySchema>;
@@ -348,15 +353,14 @@ export type ArchivedReply = z.infer<typeof archivedReplySchema>;
 export const archivedSchema = z.object({
   archived: archivedUnitSchema,
   record: archivedRecordSchema,
-  turns: z.array(archivedTurnSchema.nullable().catch(null)).transform((turns) => turns.filter((turn): turn is ArchivedTurn => turn !== null)),
-  replies: z
-    .array(archivedReplySchema.nullable().catch(null))
+  turns: boundedArray(archivedTurnSchema.nullable().catch(null), 10_000).transform((turns) => turns.filter((turn): turn is ArchivedTurn => turn !== null)),
+  replies: boundedArray(archivedReplySchema.nullable().catch(null), 10_000)
     .default([])
     .transform((replies) => replies.filter((reply): reply is ArchivedReply => reply !== null)),
 });
 export type Archived = z.infer<typeof archivedSchema>;
 
-export const archiveDeletedSchema = z.object({ through_month: archiveMonth, months: z.array(archiveMonth), units: z.number().int().min(0) });
+export const archiveDeletedSchema = z.object({ through_month: archiveMonth, months: boundedArray(archiveMonth, 1200), units: z.number().int().min(0) });
 export type ArchiveDeleted = z.infer<typeof archiveDeletedSchema>;
 
 const fullPath = z.string().regex(/^\//);
@@ -366,9 +370,9 @@ export const backupTakenSchema = z.object({
   backup: fullPath,
   state_dir: fullPath,
   bytes,
-  files: z.array(z.object({ path: z.string().min(1), bytes })),
+  files: boundedArray(z.object({ path: z.string().min(1), bytes }), 10_000),
   created_at_ms: timestamp,
-  left_out: z.array(z.string().min(1)),
+  left_out: boundedArray(z.string().min(1), 1024),
 });
 export type BackupTaken = z.infer<typeof backupTakenSchema>;
 
@@ -376,9 +380,9 @@ export const uninstallPlanSchema = z.object({
   state_dir: fullPath,
   install_dir: fullPath.nullable(),
   remove_data: z.boolean(),
-  removes: z.array(z.object({ path: fullPath, what: z.string().min(1) })),
-  keeps: z.array(z.object({ path: fullPath, why: z.string().min(1) })),
-  notes: z.array(z.string().min(1)),
+  removes: boundedArray(z.object({ path: fullPath, what: z.string().min(1) }), 10_000),
+  keeps: boundedArray(z.object({ path: fullPath, why: z.string().min(1) }), 10_000),
+  notes: boundedArray(z.string().min(1), 1024),
 });
 export type UninstallPlan = z.infer<typeof uninstallPlanSchema>;
 
@@ -398,13 +402,14 @@ export const doctorReportSchema = z.object({
     enforcement: z.object({ available: z.boolean(), backend: z.string().nullish(), reason: z.string().nullish() }),
   }),
   dictation: z.object({ configuration_ready: z.boolean() }),
-  harnesses: z.array(
+  harnesses: boundedArray(
     z.object({
       project_id: id,
       routing: z.object({ selected_profile_id: z.string().nullish() }).nullish(),
       error: z.string().nullish(),
       acp_error: z.string().nullish(),
     }),
+    4096,
   ),
 });
 export type DoctorReport = z.infer<typeof doctorReportSchema>;
@@ -418,7 +423,7 @@ const variableFields = {
   name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
   updated_at_ms: timestamp,
   /** The agents it is limited to. Empty: every agent working in the scope. */
-  agent_ids: z.array(id),
+  agent_ids: boundedArray(id, 64),
 };
 const environmentVariableSchema = z.discriminatedUnion("is_secret", [
   z.object({ ...variableFields, is_secret: z.literal(true) }),
@@ -430,9 +435,9 @@ export type EnvironmentVariable = z.infer<typeof environmentVariableSchema>;
 export type ScopedVariable = EnvironmentVariable & { inherited_from: "all_projects" | null };
 
 export const environmentSchema = z.object({
-  variables: z.array(environmentVariableSchema),
+  variables: boundedArray(environmentVariableSchema, 4096),
   /** Variables a running quest is waiting for, asked through a step card. */
-  requests: z.array(z.object({ name: variableFields.name, quest: z.string().min(1), card_id: id })),
+  requests: boundedArray(z.object({ name: variableFields.name, quest: z.string().min(1), card_id: id }), 16),
 });
 export type Environment = z.infer<typeof environmentSchema>;
 export type EnvironmentRequest = Environment["requests"][number];
@@ -455,11 +460,11 @@ const questCheckSchema = z.discriminatedUnion("result", [
     commit: commit.optional(),
     evidence: z.object({
       receipt_id: id,
-      command: z.array(z.string()).min(1).optional(),
+      command: boundedArray(z.string(), 4096, 1).optional(),
       output: z.string().optional(),
-      findings: z.array(z.string().min(1)),
-      decisions_needed: z.array(z.object({ kind: z.enum(["rules_file", "fixed_file"]), path: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/) })).optional(),
-      attachments: z.array(z.object({ name: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/) })).optional(),
+      findings: boundedArray(z.string().min(1), 4096),
+      decisions_needed: boundedArray(z.object({ kind: z.enum(["rules_file", "fixed_file"]), path: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/) }), 4096).optional(),
+      attachments: boundedArray(z.object({ name: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/) }), 8).optional(),
     }),
   }),
   z.object({ ...checkFields, result: z.literal("not_run") }),
@@ -470,13 +475,14 @@ export const questChecksSchema = z
   .object({
     tier: checkingTierSchema.nullable(),
     tier_note: z.string().min(1).optional(),
-    stages: z.array(
+    stages: boundedArray(
       z.object({
         step_id: id,
         kind: z.enum(["plan", "implement", "verify", "repair", "review", "product_test", "security_review", "adversarial_test"]),
-        depends_on: z.array(id),
-        checks: z.array(questCheckSchema),
+        depends_on: boundedArray(id, 48),
+        checks: boundedArray(questCheckSchema, 128),
       }),
+      48,
     ),
   })
   .refine(({ stages }) =>
@@ -503,14 +509,15 @@ export const playbookSchema = z.object({
   title: z.string().min(1),
   when_to_use: z.string(),
   default_tier: checkingTierSchema,
-  rules: z.array(z.string()),
-  stages: z.array(
+  rules: boundedArray(z.string(), 24),
+  stages: boundedArray(
     z.object({
       id,
       title: z.string().min(1),
       role: z.enum(["plan", "implement", "verify", "repair", "review"]),
-      connectors: z.array(z.object({ id, is_optional: z.boolean(), fallback: z.string() })),
+      connectors: boundedArray(z.object({ id, is_optional: z.boolean(), fallback: z.string() }), 512),
     }),
+    48,
   ),
 });
 export type Playbook = z.infer<typeof playbookSchema>;
@@ -519,20 +526,20 @@ export const connectorSchema = z.object({
   id,
   label: z.string().min(1),
   enabled: z.boolean().default(false),
-  allowed_tools: z.array(z.string()).default([]),
+  allowed_tools: boundedArray(z.string(), 256).default([]),
 });
 export type Connector = z.infer<typeof connectorSchema>;
 
 export const projectSchema = z.object({ id, name: z.string().min(1) });
 export type ProjectRef = z.infer<typeof projectSchema>;
 
-export const projectFilesSchema = z.object({ files: z.array(z.object({ path: z.string().min(1), kind: z.literal("file") })), truncated: z.boolean() });
+export const projectFilesSchema = z.object({ files: boundedArray(z.object({ path: z.string().min(1), kind: z.literal("file") }), 10_000), truncated: z.boolean() });
 export type ProjectFileList = { paths: readonly string[]; isTruncated: boolean };
 
 export const gateReceiptSchema = z.object({
   id,
   status: z.enum(["dispatching", "queued", "running", "passed", "failed", "stale", "cancelling", "cancelled", "uncertain"]),
-  command: z.array(z.string()).min(1),
+  command: boundedArray(z.string(), 4096, 1),
   head: commit.nullable(),
   verified_fingerprint: z.string().min(1).nullable(),
   environment_digest: z.string().min(1),
@@ -542,9 +549,9 @@ export type GateReceipt = z.infer<typeof gateReceiptSchema>;
 
 export const questPlanSchema = z.object({
   id,
-  runs: z.array(
+  runs: boundedArray(
     z.object({
-      nodes: z.array(
+      nodes: boundedArray(
         z.object({
           id,
           task_id: id,
@@ -555,8 +562,10 @@ export const questPlanSchema = z.object({
           assignment: assignmentSchema.nullish(),
           waits_for: waitsForSchema.nullish(),
         }),
+        32,
       ),
     }),
+    16,
   ),
 });
 export type QuestPlan = z.infer<typeof questPlanSchema>;
@@ -591,7 +600,7 @@ const awayDecisionSchema = z.object({
   record: z.object({
     outcome: z.literal("decided"),
     question: z.string().min(1),
-    options: z.array(z.string()),
+    options: boundedArray(z.string(), 12),
     decided: z.string().min(1),
     evidence: z.string(),
     subject: z.object({ kind: z.enum(["choice", "goblin_question", "proposal", "landing"]) }),
@@ -634,13 +643,13 @@ export const awayReportSchema = z.object({
   stretch: z.object({ id, since_ms: timestamp }),
   ending: z.object({ ended_at_ms: timestamp }),
   is_reset: z.boolean(),
-  finished: z.array(awayTaskSchema),
-  decided_for_owner: z.array(awayDecisionSchema),
-  decided_for_goblins: z.array(awayDecisionSchema),
-  done_through_owner_api: z.array(awayActSchema),
-  needs_owner: z.array(awayNeedSchema),
-  under_way: z.array(awayTaskSchema),
-  notes: z.array(z.string().min(1)),
+  finished: boundedArray(awayTaskSchema, 10_000),
+  decided_for_owner: boundedArray(awayDecisionSchema, 500),
+  decided_for_goblins: boundedArray(awayDecisionSchema, 500),
+  done_through_owner_api: boundedArray(awayActSchema, 500),
+  needs_owner: boundedArray(awayNeedSchema, 10_000),
+  under_way: boundedArray(awayTaskSchema, 10_000),
+  notes: boundedArray(z.string().min(1), 1024),
   shows_withheld: z.number().int().nonnegative().optional(),
 });
 export type AwayReport = z.infer<typeof awayReportSchema>;
@@ -694,7 +703,7 @@ export function createSettingsClient(token: string) {
     agentSignInStatus: async (agentId: string, signal?: AbortSignal) => (await read(agentSignInStatusSchema, `/agents/${segment(agentId)}`, signal)).agent,
 
     /** Exists. GET /v2/accounts */
-    accounts: async (signal?: AbortSignal) => (await read(z.object({ accounts: z.array(accountSchema) }), "/accounts", signal)).accounts,
+    accounts: async (signal?: AbortSignal) => (await read(z.object({ accounts: boundedArray(accountSchema, 1024) }), "/accounts", signal)).accounts,
     /** Exists. GET /v2/agents/{agent}/accounts/{account}/models */
     agentModels: (agentId: string, accountId: string, signal?: AbortSignal) =>
       read(agentModelsSchema, `/agents/${segment(agentId)}/accounts/${segment(accountId)}/models`, signal),
@@ -703,7 +712,7 @@ export function createSettingsClient(token: string) {
     },
 
     /** Proposed. GET /v2/keys */
-    keys: async (signal?: AbortSignal) => (await read(z.object({ keys: z.array(providerKeySchema) }), "/keys", signal)).keys,
+    keys: async (signal?: AbortSignal) => (await read(z.object({ keys: boundedArray(providerKeySchema, 1024) }), "/keys", signal)).keys,
     /** Proposed. POST /v2/keys/{provider} {secret}. The secret travels only in this body. */
     saveKey: async (provider: string, secret: string) => (await write(z.object({ key: providerKeySchema }), `/keys/${segment(provider)}`, { secret })).key,
     /** Proposed. POST /v2/keys/{provider}/remove {} */
@@ -717,15 +726,15 @@ export function createSettingsClient(token: string) {
       return { chat_id: binding.chat_id, harness: chat.kind, model: chat.model ?? null };
     },
     /** Proposed. GET /v2/portfolio/ceo/choices */
-    ceoChoices: async (signal?: AbortSignal) => (await read(z.object({ choices: z.array(ceoChoiceSchema) }), "/portfolio/ceo/choices", signal)).choices,
+    ceoChoices: async (signal?: AbortSignal) => (await read(z.object({ choices: boundedArray(ceoChoiceSchema, 4096) }), "/portfolio/ceo/choices", signal)).choices,
     /** Proposed. POST /v2/portfolio/ceo/runner {choice_id, operation_id} */
     setCeoRunner: async (choice_id: string, operation_id: string) =>
-      (await write(z.object({ choices: z.array(ceoChoiceSchema) }), "/portfolio/ceo/runner", { choice_id, operation_id })).choices,
+      (await write(z.object({ choices: boundedArray(ceoChoiceSchema, 4096) }), "/portfolio/ceo/runner", { choice_id, operation_id })).choices,
 
     /** Exists. GET /v2/usage?month=YYYY-MM */
     usage: (month: string, signal?: AbortSignal) => read(usageReportSchema, `/usage?month=${segment(month)}`, signal),
     /** Proposed. GET /v2/usage/contexts */
-    goblinContexts: async (signal?: AbortSignal) => (await read(z.object({ contexts: z.array(goblinContextSchema) }), "/usage/contexts", signal)).contexts,
+    goblinContexts: async (signal?: AbortSignal) => (await read(z.object({ contexts: boundedArray(goblinContextSchema, 4096) }), "/usage/contexts", signal)).contexts,
     /** Proposed. POST /v2/chats/{id}/compact {operation_id} */
     compactContext: async (chatId: string, operation_id: string) =>
       (await write(z.object({ context: goblinContextSchema }), `/chats/${segment(chatId)}/compact`, { operation_id })).context,
@@ -758,18 +767,18 @@ export function createSettingsClient(token: string) {
 
     questChecks: (taskId: string, signal?: AbortSignal) => read(questChecksSchema, `/tasks/${segment(taskId)}/checks`, signal),
     projectRules: async (projectId: string, signal?: AbortSignal) =>
-      (await read(z.object({ rules: z.array(projectRuleSchema) }), `/projects/${segment(projectId)}/rules`, signal)).rules,
-    questPlans: async (signal?: AbortSignal) => (await read(z.object({ plans: z.array(questPlanSchema) }), "/portfolio/plans", signal)).plans,
+      (await read(z.object({ rules: boundedArray(projectRuleSchema, 64) }), `/projects/${segment(projectId)}/rules`, signal)).rules,
+    questPlans: async (signal?: AbortSignal) => (await read(z.object({ plans: boundedArray(questPlanSchema, 128) }), "/portfolio/plans", signal)).plans,
     gateReceipt: async (projectId: string, gateId: string, signal?: AbortSignal) =>
       (await read(z.object({ gate: gateReceiptSchema }), `/projects/${segment(projectId)}/gates/${segment(gateId)}`, signal)).gate,
 
     /** Exists. GET /v2/playbooks */
-    playbooks: async (signal?: AbortSignal) => (await read(z.object({ playbooks: z.array(playbookSchema) }), "/playbooks", signal)).playbooks,
+    playbooks: async (signal?: AbortSignal) => (await read(z.object({ playbooks: boundedArray(playbookSchema, 256) }), "/playbooks", signal)).playbooks,
     /** Exists. GET /v2/catalog, the mcp_servers of its document. */
     connectors: async (signal?: AbortSignal) =>
-      (await read(z.object({ document: z.object({ mcp_servers: z.array(connectorSchema) }) }), "/catalog", signal)).document.mcp_servers,
+      (await read(z.object({ document: z.object({ mcp_servers: boundedArray(connectorSchema, 512) }) }), "/catalog", signal)).document.mcp_servers,
     /** Exists. GET /v2/projects */
-    projects: async (signal?: AbortSignal) => (await read(z.object({ projects: z.array(projectSchema) }), "/projects", signal)).projects,
+    projects: async (signal?: AbortSignal) => (await read(z.object({ projects: boundedArray(projectSchema, 4096) }), "/projects", signal)).projects,
     projectFiles: async (projectId: string, signal?: AbortSignal) => (await projectFileList(projectId, signal)).paths,
     projectFileList,
 

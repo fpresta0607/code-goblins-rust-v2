@@ -366,9 +366,9 @@ impl AgentService {
     pub async fn spend_approvals(&self) -> Result<Vec<SpendCard>> {
         Ok(self.store.call(|db, _| {
             let mut query = db.prepare(
-                "SELECT detail FROM spend_requests_v1 WHERE state='approved' AND model<>'' ORDER BY task_id,provider,id"
+                "SELECT detail FROM spend_requests_v1 WHERE state='approved' AND model<>'' ORDER BY task_id,provider,id LIMIT ?1"
             )?;
-            let mut rows = query.query([])?;
+            let mut rows = query.query([crate::owner_cards::MAX_CARDS as i64])?;
             let mut cards = Vec::new();
             while let Some(row) = rows.next()? {
                 cards.push(serde_json::from_str(&row.get::<_, String>(0)?)?);

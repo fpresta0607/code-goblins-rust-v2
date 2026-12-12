@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export GDK_BACKEND=x11
 export WEBKIT_DISABLE_COMPOSITING_MODE=1
 export LIBGL_ALWAYS_SOFTWARE=1
+export LANG=C.UTF-8
 openbox --sm-disable >"$GOBLINS_STATE_DIR/window-manager.log" 2>&1 &
 wm=$!
 pid=""
@@ -113,6 +115,8 @@ test "$started" = 1
 engine="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$first/connection.json")"
 tr '\0' '\n' < "/proc/$engine/cmdline" | grep -Fx -- "$runtime/herdr-core"
 close_shell
+engine=""
+/usr/bin/python3 "$(dirname "$0")/native_tray_smoke.py" "$first" "$project"
 stop_first_engine
 printf '%s\n' 'First launch from the installed package started its own engine on the Herdr Core the package carries.'
 # Start the actual installed controller and verify reconnect through the

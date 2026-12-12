@@ -187,3 +187,13 @@ test("the pinned listing and a page read whole", () => {
   assert.equal(readPullRequests({ pull_requests: PINNED.pull_requests, fetched_at_ms: null, error: null }).rows.length, PINNED.pull_requests.length);
   assert.equal(readPageRead(PAGE, "atlas", 48).page?.body, "Streams it.");
 });
+
+test("a deployment link preserves the limits on checks and comments", () => {
+  const checks = Array(50).fill(PAGE.page.checks[0]);
+  const comments = Array(30).fill({ author: null, body: "Ready", created_at: "2026-01-01T00:00:00Z", url: "https://example.test/review" });
+  const page = { ...PAGE.page, deploy_url: "https://example.test/preview", checks, comments };
+
+  assert.equal(readPageRead({ ...PAGE, page }, "atlas", 48).page?.deploy_url, page.deploy_url);
+  assert.throws(() => readPageRead({ ...PAGE, page: { ...page, checks: [...checks, checks[0]] } }, "atlas", 48), /does not understand/);
+  assert.throws(() => readPageRead({ ...PAGE, page: { ...page, comments: [...comments, comments[0]] } }, "atlas", 48), /does not understand/);
+});

@@ -240,3 +240,22 @@ test("an approval without a safe withdrawal identity cannot hide the feed or sup
   assert.deepEqual(listed.cards, [KEY]);
   assert.deepEqual(listed.spendApprovals, [SPEND]);
 });
+
+test("the owner can read a full list of standing approvals alongside pending cards", () => {
+  const approvals = Array.from({ length: 64 }, (_, index) => ({ ...SPEND, id: `spend-${index}` }));
+
+  const listed = readCards({ cards: [KEY], spend_approvals: approvals });
+
+  assert.deepEqual(listed.cards, [KEY]);
+  assert.deepEqual(listed.spendApprovals, approvals);
+});
+
+test("an approval over the field limit keeps withdrawal without reading its details", () => {
+  const approval = { ...SPEND, extra: 1, another: 2 };
+  Object.defineProperty(approval, "quest", { get: () => assert.fail("read an oversized approval") });
+
+  const listed = readCards({ cards: [KEY], spend_approvals: [approval] });
+
+  assert.deepEqual(listed.cards, [KEY]);
+  assert.deepEqual(listed.spendApprovals, [{ kind: "unreadable", id: SPEND.id, task_id: SPEND.task_id }]);
+});

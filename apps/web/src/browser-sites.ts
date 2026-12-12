@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { ADDRESS_FORMAT_CHARACTERS, MAX_ADDRESS_LENGTH, MAX_TITLE_LENGTH } from "./browser-api.ts";
 import { createRequester } from "./client.ts";
 import { readPicture, type Picture } from "./project-api.ts";
 
 export const SITE_PICTURE = { width: 640, height: 400 } as const;
 export const MAX_SITE_PICTURE_BYTES = 192 * 1024;
-const MAX_SITES = 1024;
+const MAX_SITES = 24;
 const MAX_GOBLINS = 64;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
@@ -32,7 +33,7 @@ const siteSchema = z
     name: absent(plainText(1, MAX_TITLE_LENGTH)),
     name_from: z.enum(["profile", "page"]).nullable(),
     started_by: z.object({ kind: z.enum(["goblin", "terminal"]), id: z.string().min(1) }).strict(),
-    goblins: z.array(z.string().min(1)).max(MAX_GOBLINS),
+    goblins: boundedArray(z.string().min(1), MAX_GOBLINS),
     answers: z.boolean().nullable(),
     checked_at_ms: time,
     picture: pictureSchema.nullable(),
@@ -41,7 +42,7 @@ const siteSchema = z
   .refine((site) => (site.name === null) === (site.name_from === null));
 export type Site = z.infer<typeof siteSchema>;
 
-const listSchema = z.object({ scanned_at_ms: time, truncated: z.boolean(), sites: z.array(siteSchema).max(MAX_SITES) }).strict();
+const listSchema = z.object({ scanned_at_ms: time, truncated: z.boolean(), sites: boundedArray(siteSchema, MAX_SITES) }).strict();
 
 export type SiteList = { scannedAtMs: number; isTruncated: boolean; sites: Site[] };
 

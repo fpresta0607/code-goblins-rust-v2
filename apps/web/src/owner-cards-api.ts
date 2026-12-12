@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
 import { byteLength, isPlainLine } from "./overlap-api.ts";
 
@@ -45,7 +46,7 @@ export type SignInCard = z.infer<typeof signInCardSchema>;
 
 const keyNeedSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("provider_key"), provider: id, provider_name: shown(MAX_AGENT_NAME_BYTES) }).strict(),
-  z.object({ kind: z.literal("project_secret"), variable: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), agent_ids: z.array(id) }).strict(),
+  z.object({ kind: z.literal("project_secret"), variable: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), agent_ids: boundedArray(id, 65) }).strict(),
 ]);
 
 const keyCardSchema = z
@@ -125,6 +126,15 @@ const eventSchema = z.discriminatedUnion("kind", [
 export type EventCard = z.infer<typeof eventSchema>;
 
 const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, spendCardSchema, eventSchema]);
+const listedCardSchema = z.unknown().refine((value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return true;
+  let count = 0;
+  for (const key in value) {
+    if (Object.hasOwn(value, key) && ++count > 16) return false;
+  }
+  return true;
+});
+const cardIdentitySchema = z.object({ id: z.unknown(), kind: z.unknown(), created_at_ms: z.unknown() });
 
 export type UnreadableCard = {
   kind: "unreadable";
@@ -138,7 +148,7 @@ export type OwnerCard = z.infer<typeof cardSchema> | UnreadableCard;
 function readListed(value: unknown, index: number): OwnerCard {
   const read = cardSchema.safeParse(value);
   if (read.success) return read.data;
-  const raw = z.record(z.unknown()).safeParse(value).data ?? {};
+  const raw = cardIdentitySchema.safeParse(value).data ?? {};
   const named = id.safeParse(raw.id);
   const of = z.enum(["sign_in", "key", "elicitation", "spend"]).safeParse(raw.kind).data ?? null;
   return {
@@ -150,7 +160,7 @@ function readListed(value: unknown, index: number): OwnerCard {
   };
 }
 
-const approvalSchema = spendCardSchema.extend({ model: line });
+const approvalSchema = listedCardSchema.pipe(spendCardSchema.extend({ model: line }));
 const approvalIdentity = z.object({ id, task_id: id });
 
 function readApproval(value: unknown) {
@@ -163,8 +173,8 @@ function readApproval(value: unknown) {
 export function readCards(value: unknown) {
   const refusal = "The controller returned cards this screen does not understand.";
   const reply = z.object({
-    cards: z.array(z.unknown()).max(MAX_CARDS),
-    spend_approvals: z.array(z.unknown()).default([]),
+    cards: boundedArray(listedCardSchema, MAX_CARDS),
+    spend_approvals: boundedArray(z.unknown(), MAX_CARDS).default([]),
   }).strict().safeParse(value);
   if (!reply.success) throw new Error(refusal);
   const cards = reply.data.cards.map(readListed);

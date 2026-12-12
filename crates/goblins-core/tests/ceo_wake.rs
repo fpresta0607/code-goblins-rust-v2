@@ -4,6 +4,8 @@
 //! directly, so only their committed state transitions are under test here.
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     ceo_wake::{CeoWake, WAKE_ID_PREFIX},
@@ -28,7 +30,6 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{Arc, OnceLock},
 };
@@ -57,8 +58,7 @@ fn peer() -> PathBuf {
     let directory = DIRECTORY.get_or_init(|| {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("hc");
-        fs::write(&path, PEER).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&path, PEER, "500");
         directory
     });
     directory.path().join("hc")

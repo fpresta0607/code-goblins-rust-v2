@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -8,6 +10,7 @@ use axum::{
 use goblins_core::{
     agents::{AgentConfig, Fetch, FetchFuture},
     decision_model::{GhFuture, GhReader},
+    owner_cards::MAX_CARDS,
     resources::ResourcePolicy,
     session::SessionService,
     workflow::WorkflowService,
@@ -120,9 +123,7 @@ impl Fixture {
             1,
         );
         for (name, source) in [("hc", script(PEER)), ("npm", npm)] {
-            fs::write(path("tools").join(name), source).unwrap();
-            fs::set_permissions(path("tools").join(name), fs::Permissions::from_mode(0o700))
-                .unwrap();
+            support::write_executable(&path("tools").join(name), source, "700");
         }
         let agent = json!({
             "id": "fixture-agent", "name": "Fixture Agent", "version": "1.0.0",
@@ -941,4 +942,37 @@ async fn only_the_owner_can_withdraw_a_standing_spend_approval_once() {
     assert_eq!(again, StatusCode::CONFLICT);
     assert_eq!(fixture.spend_state("spend-1").0, "consumed");
     assert!(after.get("spend_approvals").is_none());
+}
+
+#[tokio::test]
+async fn standing_approvals_fill_one_bounded_list_and_advance_on_withdrawal() {
+    let fixture = Fixture::new().await;
+    for index in 0..=MAX_CARDS {
+        fixture.raise_spend(&format!("spend-{index:03}"));
+    }
+    fixture
+        .sql()
+        .execute("UPDATE spend_requests_v1 SET state='approved'", [])
+        .unwrap();
+    fixture.raise_spend("spend-pending");
+
+    let (_, before) = fixture.get("/v2/cards").await;
+    let withdrawn = fixture
+        .post("/v2/cards/spend-000/withdraw", json!({}))
+        .await
+        .0;
+    let (_, after) = fixture.get("/v2/cards").await;
+
+    assert_eq!(before["cards"][0]["id"], "spend-pending");
+    assert_eq!(
+        before["spend_approvals"].as_array().unwrap().len(),
+        MAX_CARDS
+    );
+    assert_eq!(before["spend_approvals"][0]["id"], "spend-000");
+    assert_eq!(withdrawn, StatusCode::OK);
+    assert_eq!(after["spend_approvals"][0]["id"], "spend-001");
+    assert_eq!(
+        after["spend_approvals"][MAX_CARDS - 1]["id"],
+        format!("spend-{MAX_CARDS:03}")
+    );
 }
