@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, time::Duration};
 use tokio::process::Command;
+use uuid::Uuid;
 
 const TRAIN_MERGE_SETTINGS: [&str; 10] = [
     "-c",
@@ -53,6 +54,8 @@ pub struct UpdateRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<Uuid>,
     pub operation_id: String,
     pub project_id: String,
     pub state: String,
@@ -317,6 +320,7 @@ impl GateService {
         let tip = default_tip(&repo).await?;
         let is_current = holds(&repo, &tip, &request.expected_head).await?;
         let mut record = UpdateRecord {
+            installation_id: Some(self.sessions.installation_id()),
             operation_id: request.operation_id.clone(),
             project_id: project_id.into(),
             state: if is_current { "current" } else { "pending" }.into(),
@@ -417,7 +421,7 @@ impl GateService {
         }
         let directory = self.sessions.state_dir.join("shipping");
         crate::controller::private_dir(&directory)?;
-        let message = private_text(&directory, &request.message)?;
+        let message = private_text(&directory, &self.commit_message(&request.message))?;
         let mut merge = train_git(repo, &record.tip);
         merge.args(TRAIN_MERGE_FLAGS).arg(&message).arg(&record.tip);
         let merged = run_read(&mut merge, MAX_NAME_LIST_BYTES, NETWORK_TIMEOUT).await;

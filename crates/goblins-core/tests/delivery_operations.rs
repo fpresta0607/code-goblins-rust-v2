@@ -211,6 +211,12 @@ impl Fixture {
             &repo,
             &["remote", "add", "origin", remote.to_str().unwrap()],
         );
+        let fixture = Self::open(root, repo, remote).await;
+        assert_eq!(fixture.pass_gate("verified").await, fixture.head);
+        fixture
+    }
+
+    async fn open(root: PathBuf, repo: PathBuf, remote: PathBuf) -> Self {
         let head = git(&repo, &["rev-parse", "HEAD"]);
         fs::write(root.join("github.json"), "{}").unwrap();
         let state_dir = root.join("state");
@@ -253,7 +259,7 @@ impl Fixture {
         let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone())
             .await
             .unwrap();
-        let fixture = Self {
+        Self {
             root,
             repo,
             remote,
@@ -262,9 +268,7 @@ impl Fixture {
             projects,
             chats,
             gates,
-        };
-        assert_eq!(fixture.pass_gate("verified").await, fixture.head);
-        fixture
+        }
     }
 
     async fn pass_gate(&self, id: &str) -> String {
@@ -846,6 +850,71 @@ async fn run_case(name: &str, root: PathBuf) {
                 .count();
             assert_eq!(pushes, 0);
         }
+        "a_collision_names_the_remote_installation_and_keeps_its_commit" => {
+            git(&fixture.repo, &["push", "--quiet", "origin", "HEAD:main"]);
+            git(
+                &fixture.remote,
+                &["symbolic-ref", "HEAD", "refs/heads/main"],
+            );
+            let root = fixture.root.join("second");
+            fs::create_dir(&root).unwrap();
+            git(
+                &root,
+                &[
+                    "clone",
+                    "--quiet",
+                    fixture.remote.to_str().unwrap(),
+                    "source",
+                ],
+            );
+            let repo = root.join("source");
+            git(&repo, &["config", "user.name", "Fixture"]);
+            git(&repo, &["config", "user.email", "fixture@example.invalid"]);
+            git(&repo, &["config", "commit.gpgsign", "false"]);
+            let other = Fixture::open(root, repo, fixture.remote.clone()).await;
+            let origin = other.sessions.installation_id();
+            let branch = format!("goblins/{:08x}/task", origin.as_fields().0);
+            fs::write(other.repo.join("other.md"), "other work\n").unwrap();
+            let commit = other
+                .gates
+                .commit(
+                    "project",
+                    CommitRequest {
+                        operation_id: "commit".into(),
+                        branch: branch.clone(),
+                        message: "Other work".into(),
+                        expected_fingerprint: fingerprint(&Repo::checkout(&other.repo))
+                            .unwrap()
+                            .digest,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(commit.installation_id, Some(origin));
+            assert_eq!(commit.state, "committed", "{commit:?}");
+            git(&other.repo, &["push", "--quiet", "origin", &branch]);
+            let mut request = fixture.ship_request("collision");
+            request.branch = Some(branch.clone());
+
+            let rejected = fixture.gates.ship("project", request).await.unwrap();
+
+            let local = fixture.sessions.installation_id();
+            assert_ne!(local, origin);
+            assert_eq!(rejected.installation_id, Some(local));
+            assert_eq!(rejected.branch.as_ref(), Some(&branch));
+            assert_eq!(rejected.state, "failed", "{rejected:?}");
+            let message = rejected.error.unwrap();
+            assert!(
+                message.contains(&format!("installation {origin}")),
+                "{message}"
+            );
+            assert!(!message.contains(&local.to_string()));
+            assert_eq!(
+                git(&fixture.remote, &["rev-parse", &branch]),
+                commit.head.unwrap()
+            );
+            assert_eq!(fixture.gh_count("create"), 0);
+        }
         "rejected_push_is_a_definite_failure_naming_the_branch" => {
             let other = fixture.root.join("other clone");
             fs::create_dir(&other).unwrap();
@@ -875,6 +944,7 @@ async fn run_case(name: &str, root: PathBuf) {
             assert_eq!(record.state, "failed", "{record:?}");
             let message = record.error.as_deref().unwrap();
             assert!(message.contains(BRANCH), "{message}");
+            assert!(message.contains("installation is unknown"), "{message}");
             assert!(
                 message.contains("already exists on the remote with different commits"),
                 "{message}"
@@ -1293,6 +1363,11 @@ fn queued_merge_head_change_is_observed_without_repeating_merge() {
 #[test]
 fn lost_merge_reply_does_not_repeat_ready_or_merge() {
     isolated_case("lost_merge_reply_does_not_repeat_ready_or_merge");
+}
+
+#[test]
+fn a_collision_names_the_remote_installation_and_keeps_its_commit() {
+    isolated_case("a_collision_names_the_remote_installation_and_keeps_its_commit");
 }
 
 #[test]

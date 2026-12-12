@@ -2141,6 +2141,10 @@ async fn task_creation_accepts_an_explicit_base_even_when_behind_its_remote() {
     let task = fixture.tasks.create(request).await.unwrap();
 
     assert!(task.last_error.is_none());
+    assert_eq!(
+        git_text(&fixture.source, &["rev-parse", "@{upstream}"]),
+        git_text(&tracked.other, &["rev-parse", "HEAD"])
+    );
 }
 
 #[tokio::test]

@@ -52,9 +52,9 @@ pub struct MergeHeld {
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "the remote rejected the push: branch `{0}` already exists on the remote with different commits; use a new branch name or reconcile it with the remote"
+    "the remote rejected the push: branch `{0}` already exists on the remote with different commits; {1}. Use a new branch name or reconcile it with the remote"
 )]
-struct PushRejected(String);
+struct PushRejected(String, String);
 
 use crate::{
     harness::{ChatService, run_product_command},
@@ -96,6 +96,8 @@ fn default_environment() -> String {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GateRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<Uuid>,
     pub id: String,
     pub project_id: String,
     pub session_id: String,
@@ -138,6 +140,10 @@ fn default_true() -> bool {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShipRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<Uuid>,
     pub operation_id: String,
     pub project_id: String,
     pub gate_id: String,
@@ -152,6 +158,51 @@ pub(crate) fn gh_command(cwd: &Path) -> Command {
     let mut command = Command::new("gh");
     command.current_dir(cwd);
     command
+}
+
+async fn remote_installation(repo: &Repo, branch: &str) -> Result<Uuid> {
+    let reference = format!("refs/heads/{branch}");
+    let listing = git_read(repo, &["ls-remote", "--refs", "origin", &reference], 4096)
+        .await?
+        .checked()?;
+    let listing = std::str::from_utf8(&listing)?;
+    let (head, name) = listing
+        .trim_end()
+        .split_once('\t')
+        .context("no remote ref")?;
+    ensure!(
+        name == reference
+            && matches!(head.len(), 40 | 64)
+            && head.bytes().all(|b| b.is_ascii_hexdigit()),
+        "unexpected remote ref"
+    );
+    git_read(
+        repo,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "origin",
+            head,
+        ],
+        64 * 1024,
+    )
+    .await?
+    .checked()?;
+    let trailer = git_read(
+        repo,
+        &[
+            "--no-replace-objects",
+            "show",
+            "--no-patch",
+            "--format=%(trailers:key=Goblins-Installation,valueonly)",
+            head,
+        ],
+        4096,
+    )
+    .await?
+    .checked()?;
+    Ok(Uuid::parse_str(std::str::from_utf8(&trailer)?.trim())?)
 }
 
 pub struct GateService {
@@ -345,6 +396,7 @@ impl GateService {
         };
         let normalized = self.sessions.normalize_request(session)?;
         let record = GateRecord {
+            installation_id: Some(self.sessions.installation_id()),
             id: request.id,
             project_id: project_id.into(),
             session_id,
@@ -769,6 +821,8 @@ impl GateService {
             "commit the verified changes and run verification again before shipping"
         );
         let mut record = ShipRecord {
+            branch: Some(branch.clone()),
+            installation_id: Some(self.sessions.installation_id()),
             operation_id: request.operation_id.clone(),
             project_id: project_id.into(),
             gate_id: request.gate_id.clone(),
@@ -851,7 +905,8 @@ impl GateService {
         self.assert_fresh(&record.project_id, &request.gate_id)
             .await?;
         let push = format!("{}:refs/heads/{branch}", record.head);
-        let mut pushing = Command::from(self.projects.repo(cwd).await?.git_command());
+        let repo = self.projects.repo(cwd).await?;
+        let mut pushing = Command::from(repo.git_command());
         let pushed = run_read(
             pushing.args(["push", "--porcelain", "origin", &push]),
             128 * 1024,
@@ -863,7 +918,11 @@ impl GateService {
                 .lines()
                 .any(|line| line.starts_with('!') && line.contains("[rejected]"))
         {
-            return Err(PushRejected(branch.into()).into());
+            let origin = match remote_installation(&repo, branch).await {
+                Ok(id) => format!("the remote commit records installation {id}"),
+                Err(_) => "the originating installation is unknown".into(),
+            };
+            return Err(PushRejected(branch.into(), origin).into());
         }
         pushed.checked()?;
         self.assert_ship_fence(record).await?;

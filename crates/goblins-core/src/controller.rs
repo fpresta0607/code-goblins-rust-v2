@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 pub struct Controller {
     pub state_dir: PathBuf,
-    pub installation_id: String,
+    pub installation_id: Uuid,
     _lock: StateLock,
 }
 
@@ -73,10 +73,9 @@ impl Controller {
         let identity_path = state_dir.join("installation.json");
         let installation_id = if identity_path.exists() {
             let value: String = serde_json::from_slice(&std::fs::read(&identity_path)?)?;
-            Uuid::parse_str(&value).context("invalid installation identity")?;
-            value
+            Uuid::parse_str(&value).context("invalid installation identity")?
         } else {
-            let value = Uuid::new_v4().to_string();
+            let value = Uuid::new_v4();
             write_json(&identity_path, &value)?;
             value
         };

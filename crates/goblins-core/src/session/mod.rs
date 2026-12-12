@@ -44,6 +44,10 @@ pub struct SessionService {
 }
 
 impl SessionService {
+    pub fn installation_id(&self) -> Uuid {
+        self.controller.installation_id
+    }
+
     pub async fn open(
         state_dir: &Path,
         hc_path: &Path,
@@ -478,7 +482,7 @@ impl SessionService {
         BTreeMap::from([
             (
                 "goblins.installation".into(),
-                self.controller.installation_id.clone(),
+                self.installation_id().to_string(),
             ),
             ("goblins.session".into(), value.record.id.clone()),
             ("goblins.launch".into(), value.launch_id.clone()),

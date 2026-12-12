@@ -18,6 +18,8 @@ pub struct CommitRequest {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommitRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<Uuid>,
     pub operation_id: String,
     pub project_id: String,
     pub branch: String,
@@ -46,6 +48,8 @@ pub struct MergeRequest {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MergeRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<Uuid>,
     pub operation_id: String,
     pub project_id: String,
     pub gate_id: String,
@@ -70,6 +74,8 @@ pub struct SaveFile {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation_id: Option<Uuid>,
     path: String,
     sha256: String,
     state: String,
@@ -120,6 +126,14 @@ pub(super) async fn initialize(store: &StateStore, projects: &ProjectService) ->
 }
 
 impl GateService {
+    pub(super) fn commit_message(&self, message: &str) -> String {
+        format!(
+            "{}\n\nGoblins-Installation: {}\n",
+            message.trim_end(),
+            self.sessions.installation_id()
+        )
+    }
+
     pub async fn commit(&self, project_id: &str, request: CommitRequest) -> Result<CommitRecord> {
         validate_id(&request.operation_id)?;
         bounded_text(&request.branch, 256, false)?;
@@ -171,6 +185,7 @@ impl GateService {
             );
         }
         let mut record = CommitRecord {
+            installation_id: Some(self.sessions.installation_id()),
             operation_id: request.operation_id.clone(),
             project_id: project_id.into(),
             branch: request.branch.clone(),
@@ -207,7 +222,7 @@ impl GateService {
             self.assert_delivery_fence(record.fence).await?;
             let directory = self.sessions.state_dir.join("shipping");
             crate::controller::private_dir(&directory)?;
-            let file = private_text(&directory, &request.message)?;
+            let file = private_text(&directory, &self.commit_message(&request.message))?;
             let result = git_read(
                 &repo,
                 &[
@@ -328,6 +343,7 @@ impl GateService {
             .into());
         }
         let mut saved = SavedFile {
+            installation_id: Some(self.sessions.installation_id()),
             path: request.path.clone(),
             sha256: hex::encode(Sha256::digest(request.content.as_bytes())),
             state: "pending".into(),
@@ -553,6 +569,7 @@ impl GateService {
             "PR must be open; explicitly authorize ready=true to publish a draft for review"
         );
         let mut record = MergeRecord {
+            installation_id: Some(self.sessions.installation_id()),
             operation_id: request.operation_id.clone(),
             project_id: project_id.into(),
             gate_id: request.gate_id.clone(),

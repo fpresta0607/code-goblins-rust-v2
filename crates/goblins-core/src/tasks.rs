@@ -177,7 +177,7 @@ fn default_base() -> String {
 
 /// Refuses a checkout that is behind its upstream after a bounded fetch. An
 /// unreachable remote is returned as a note instead of blocking offline work.
-async fn check_against_remote(cwd: &Path) -> Result<Option<String>> {
+async fn check_against_remote(cwd: &Path, has_explicit_base: bool) -> Result<Option<String>> {
     let cwd = &Repo::checkout(cwd);
     if git_read(cwd, &["remote", "get-url", "origin"], 4096)
         .await?
@@ -193,6 +193,9 @@ async fn check_against_remote(cwd: &Path) -> Result<Option<String>> {
         return Ok(Some(
             "origin could not be reached; the base was not compared with the remote".into(),
         ));
+    }
+    if has_explicit_base {
+        return Ok(None);
     }
     let behind = git_read(cwd, &["rev-list", "--count", "HEAD..@{upstream}"], 4096).await?;
     if behind.status != 0 {
@@ -665,6 +668,8 @@ pub enum CleanupState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<Uuid>,
     pub id: String,
     pub project_id: String,
     pub title: String,
@@ -933,11 +938,8 @@ impl TaskService {
             (-1000..=1000).contains(&request.gate.priority),
             "gate priority is out of bounds"
         );
-        let remote_note = if request.base == default_base() {
-            check_against_remote(&project.cwd).await?
-        } else {
-            None
-        };
+        let remote_note =
+            check_against_remote(&project.cwd, request.base != default_base()).await?;
         let source = Repo::checkout(&project.cwd);
         let resolved = git_read(
             &source,
@@ -957,6 +959,7 @@ impl TaskService {
         let now = now_ms();
         let worktree_project_id = format!("task-{}", Uuid::new_v4().simple());
         let record = TaskRecord {
+            installation_id: Some(self.sessions.installation_id()),
             id: request.id.clone(),
             project_id: request.project_id.clone(),
             title: request.title.clone(),

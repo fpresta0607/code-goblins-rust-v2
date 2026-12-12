@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 use tokio::process::Command;
+use uuid::Uuid;
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "landing",
@@ -201,6 +202,8 @@ pub enum Lander {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<Uuid>,
     pub id: String,
     pub project_id: String,
     pub position: i64,
@@ -1137,7 +1140,9 @@ impl TaskService {
             }),
             _ => None,
         };
+        let installation_id = self.sessions.installation_id();
         let entry = Entry {
+            installation_id: Some(installation_id),
             id: request.id,
             project_id: record.project_id.clone(),
             position: 0,
@@ -1145,7 +1150,7 @@ impl TaskService {
             state: EntryState::Queued,
             lander,
             worktree_project_id: record.worktree_project_id.clone(),
-            branch: format!("goblins/{task_id}"),
+            branch: format!("goblins/{:08x}/{task_id}", installation_id.as_fields().0),
             fingerprint: committed
                 .as_ref()
                 .map_or(fingerprint, |(_, content)| content.clone()),
@@ -2367,6 +2372,7 @@ mod tests {
 
     fn landing(task: &str, project: &str, attempt: usize) -> Entry {
         Entry {
+            installation_id: None,
             id: format!("{task}-{attempt}"),
             project_id: project.into(),
             position: 0,

@@ -1164,7 +1164,7 @@ async fn a_clone_never_runs_as_the_original_installation_and_two_clones_are_two_
     let first = Controller::open(&first).unwrap().installation_id;
     let second = Controller::open(&second).unwrap().installation_id;
     let same = Controller::open(&restored_here).unwrap().installation_id;
-    assert!(uuid::Uuid::parse_str(&first).is_ok(), "{first}");
+    assert_eq!(first.get_version_num(), 4);
     assert_ne!(first, original);
     assert_ne!(second, original);
     assert_ne!(first, second);

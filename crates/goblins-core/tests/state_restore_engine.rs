@@ -242,6 +242,7 @@ fn landing() -> MergeRequest {
 fn record_a_merge_sent_without_its_reply(state: &Path) {
     let request = landing();
     let record = MergeRecord {
+        installation_id: None,
         operation_id: request.operation_id.clone(),
         project_id: "one".into(),
         gate_id: request.gate_id.clone(),

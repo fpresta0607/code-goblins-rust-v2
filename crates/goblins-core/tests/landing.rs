@@ -5,6 +5,7 @@ mod support;
 
 use goblins_core::{
     away::{Away, Requester},
+    backup,
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     checking::{CheckingTier, TierRequest},
     controller::write_json,
@@ -379,6 +380,13 @@ impl Fixture {
         let (root, source) = (self.root.clone(), self.source.clone());
         drop(self);
         Self::open(root, source, &hc).await
+    }
+
+    fn task_branch(&self) -> String {
+        format!(
+            "goblins/{:08x}/task",
+            self.sessions.installation_id().as_fields().0
+        )
     }
 
     fn database(&self) -> Connection {
@@ -973,10 +981,17 @@ async fn ceo_lands_a_standard_task_without_owner_action(fixture: Fixture) {
     assert_eq!(state, EntryState::Landed);
     let entry = fixture.tasks.landing("land-notes").await.unwrap();
     let head = entry.head.clone().unwrap();
+    let installation = fixture.sessions.installation_id();
+    assert_eq!(task.installation_id, Some(installation));
+    assert_eq!(entry.installation_id, Some(installation));
+    assert_eq!(
+        entry.branch,
+        format!("goblins/{}/task", &installation.to_string()[..8])
+    );
     assert_eq!(
         git(
             &fixture.root.join("origin.git"),
-            &["rev-parse", "refs/heads/goblins/task"]
+            &["rev-parse", &format!("refs/heads/{}", entry.branch)]
         ),
         head
     );
@@ -1014,6 +1029,50 @@ async fn ceo_lands_a_standard_task_without_owner_action(fixture: Fixture) {
     let repeated = fixture.ceo_lands(&scope, "land-notes").await.unwrap();
     assert_eq!(repeated["entry"]["state"], "landed");
     assert_eq!(fixture.gh_calls("merge"), 1);
+
+    let snapshot = fixture.root.join("snapshot");
+    let copy = fixture.root.join("copy");
+    fs::create_dir(&copy).unwrap();
+    backup::write(&fixture.sessions.state_dir, &snapshot).unwrap();
+    backup::clone(&snapshot, &copy.join("state")).unwrap();
+    let hc = PathBuf::from(std::env::var_os("GOBLINS_LANDING_BIN").unwrap()).join("hc");
+    let cloned = Fixture::open(copy, fixture.source.clone(), &hc).await;
+    assert_ne!(cloned.sessions.installation_id(), installation);
+    assert_eq!(cloned.task().await.installation_id, Some(installation));
+    assert_eq!(cloned.tasks.landing("land-notes").await.unwrap(), entry);
+    let project = &entry.worktree_project_id;
+    let gates = &cloned.gates;
+    let gate = gates
+        .get(project, entry.gate_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    let commit = gates
+        .commit_status(project, &entry.operation("commit"))
+        .await
+        .unwrap();
+    let update = gates
+        .update_status(project, &entry.operation("update"))
+        .await
+        .unwrap();
+    let ship = gates
+        .ship_status(project, &entry.operation("ship"))
+        .await
+        .unwrap();
+    let merge = gates
+        .merge_status(project, &entry.operation("merge"))
+        .await
+        .unwrap();
+    for recorded in [
+        gate.installation_id,
+        commit.installation_id,
+        update.installation_id,
+        ship.installation_id,
+        merge.installation_id,
+    ] {
+        assert_eq!(recorded, Some(installation));
+    }
+    assert_eq!(commit.branch, entry.branch);
+    assert_eq!(ship.branch.as_ref(), Some(&entry.branch));
 }
 
 async fn landing_keeps_the_worktree_and_removal_refuses_ignored_files_until_confirmed(
@@ -1208,7 +1267,7 @@ async fn restart_mid_landing_never_repeats_a_merge(fixture: Fixture) {
 async fn the_ceo_never_lands_again_while_a_push_or_merge_may_have_happened(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let scope = fixture.bind_ceo().await;
-    fixture.configure(|state| state["queued_branches"] = json!(["goblins/task"]));
+    fixture.configure(|state| state["queued_branches"] = json!([fixture.task_branch()]));
     fixture.land("task", "land-queued").await;
     fixture
         .ticked_until("land-queued", EntryState::Requested)
@@ -1231,7 +1290,7 @@ async fn the_ceo_never_lands_again_while_a_push_or_merge_may_have_happened(fixtu
 async fn the_ceo_never_lands_again_while_a_push_may_have_happened(fixture: Fixture) {
     fixture.ready(PLANNED).await;
     let scope = fixture.bind_ceo().await;
-    fixture.configure(|state| state["failing_creates"] = json!(["goblins/task"]));
+    fixture.configure(|state| state["failing_creates"] = json!([fixture.task_branch()]));
     fixture.land("task", "land-pushed").await;
     fixture
         .ticked_until("land-pushed", EntryState::Uncertain)
@@ -1268,7 +1327,7 @@ async fn resume_is_refused_unless_the_worktree_holds_exactly_its_commit(fixture:
             "push",
             "--quiet",
             "origin",
-            &format!("{elsewhere}:refs/heads/goblins/task"),
+            &format!("{elsewhere}:refs/heads/{}", fixture.task_branch()),
         ],
     );
     fixture.land("task", "land-notes").await;
@@ -1356,7 +1415,7 @@ async fn a_failed_landing_resumes_from_its_committed_head(fixture: Fixture) {
             "push",
             "--quiet",
             "origin",
-            &format!("{elsewhere}:refs/heads/goblins/task"),
+            &format!("{elsewhere}:refs/heads/{}", fixture.task_branch()),
         ],
     );
     fixture.land("task", "land-notes").await;
@@ -1364,7 +1423,12 @@ async fn a_failed_landing_resumes_from_its_committed_head(fixture: Fixture) {
     let first = fixture.tasks.landing("land-notes").await.unwrap();
     git(
         &fixture.source,
-        &["push", "--quiet", "origin", ":refs/heads/goblins/task"],
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!(":refs/heads/{}", first.branch),
+        ],
     );
 
     let resumed = fixture.land("task", "land-again").await;
@@ -1402,7 +1466,7 @@ async fn an_error_before_a_step_acts_is_retried_and_not_a_failure(fixture: Fixtu
     fixture
         .ticked_until("land-notes", EntryState::Merging)
         .await;
-    fixture.configure(|state| state["failing_views"] = json!(["goblins/task"]));
+    fixture.configure(|state| state["failing_views"] = json!([fixture.task_branch()]));
 
     fixture.tick().await;
     let waiting = fixture.tasks.landing("land-notes").await.unwrap();
@@ -1437,12 +1501,12 @@ async fn one_projects_stuck_merge_queue_does_not_stop_another_projects_train(fix
     fixture
         .ready_task("other", "second", &second, PLANNED)
         .await;
-    fixture.configure(|state| state["queued_branches"] = json!(["goblins/task"]));
+    fixture.configure(|state| state["queued_branches"] = json!([fixture.task_branch()]));
     fixture.land("task", "land-task").await;
     fixture
         .ticked_until("land-task", EntryState::Requested)
         .await;
-    fixture.configure(|state| state["failing_views"] = json!(["goblins/task"]));
+    fixture.configure(|state| state["failing_views"] = json!([fixture.task_branch()]));
 
     fixture.land("other", "land-other").await;
     let other = fixture.settle("land-other").await;
