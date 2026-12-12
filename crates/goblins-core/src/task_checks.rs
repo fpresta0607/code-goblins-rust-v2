@@ -802,6 +802,9 @@ fn review_check(
         .filter(|_| is_finished)
         .and_then(|summary| parse_review(summary).ok());
     let review = match review {
+        Some(_) if step.kind == TaskStepKind::ProductTest => {
+            Err("The product test has no validated run receipt".into())
+        }
         Some(review)
             if review
                 .attachments

@@ -525,6 +525,14 @@ fn exists(root: &Path, relative: &str) -> std::io::Result<bool> {
 }
 
 fn move_to_trash(root: &Path, unit: &str) -> std::io::Result<Outcome> {
+    if matches!(
+        unit.split('/').collect::<Vec<_>>().as_slice(),
+        ["gates", _, "products" | "product-builds", ..]
+    ) {
+        return Ok(Outcome::Refused(
+            "gate products are protected from cleanup".into(),
+        ));
+    }
     let Some((parent, name)) = parent_of(root, unit)? else {
         return Ok(Outcome::Done);
     };
@@ -1860,6 +1868,20 @@ mod tests {
             std::fs::read_to_string(outside.path().join("kept")).unwrap(),
             "owner's file"
         );
+    }
+
+    #[test]
+    fn a_previously_queued_cleanup_cannot_move_a_sealed_product() {
+        let state = tempfile::tempdir().unwrap();
+        let file = "gates/project/products/session/dist/.write-data";
+        let path = state.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "built").unwrap();
+
+        let outcome = move_to_trash(state.path(), file).unwrap();
+
+        assert!(matches!(outcome, Outcome::Refused(_)));
+        assert!(path.exists());
     }
 
     #[test]

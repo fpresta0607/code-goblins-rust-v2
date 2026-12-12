@@ -313,7 +313,15 @@ impl Fixture {
         path: Option<&Path>,
         checking: Value,
     ) {
-        let stored = json!({"record":{"id":task_id,"project_id":"source","state":"ready","updated_at_ms":1,
+        let steps = [
+            "verify",
+            "review",
+            "product_test",
+            "security_review",
+            "adversarial_test",
+        ]
+        .map(|kind| json!({"id":kind, "kind":kind, "state":"completed"}));
+        let stored = json!({"record":{"id":task_id,"project_id":"source","state":"ready","updated_at_ms":1,"steps":steps,
             "worktree_project_id":worktree_project_id,"worktree":path.map(|path| json!({"path":path})),"checking":checking}});
         Connection::open(self.root.join("state/state.sqlite3"))
             .unwrap()
@@ -1032,6 +1040,35 @@ async fn run_case(name: &str, root: PathBuf) {
             );
             assert_eq!(fixture.gh_count("merge"), 0);
         }
+        "test_delivery_needs_completed_stages_and_a_ready_task" => {
+            fixture.own_checkout("notes", "project", None, critical());
+            let db = Connection::open(fixture.root.join("state/state.sqlite3")).unwrap();
+            db.execute("UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.steps[4].state','pending') WHERE id='notes'", []).unwrap();
+
+            let incomplete = fixture
+                .gates
+                .ship("project", fixture.ship_request("incomplete"))
+                .await
+                .unwrap_err();
+            db.execute("UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.steps[4].state','completed','$.record.checking.tier','standard') WHERE id='notes'", []).unwrap();
+            fixture
+                .gates
+                .ship("project", fixture.ship_request("ship"))
+                .await
+                .unwrap();
+            db.execute("UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.record.state','verifying') WHERE id='notes'", []).unwrap();
+            let blocked = fixture
+                .refused_merge(fixture.merge_request("merge", "ship"))
+                .await;
+
+            assert!(
+                incomplete
+                    .to_string()
+                    .contains("every required checking stage")
+            );
+            assert!(blocked.contains("only a ready task"), "{blocked}");
+            assert_eq!(fixture.gh_count("merge"), 0);
+        }
         "test_standard_task_merges_without_the_owner" => {
             fixture.own_checkout(
                 "readme-fix",
@@ -1161,6 +1198,11 @@ fn test_merge_refuses_critical_worktree_registered_under_another_project() {
 #[test]
 fn test_no_bridge_tool_or_away_decision_records_a_merge_decision() {
     isolated_case("test_no_bridge_tool_or_away_decision_records_a_merge_decision");
+}
+
+#[test]
+fn test_delivery_needs_completed_stages_and_a_ready_task() {
+    isolated_case("test_delivery_needs_completed_stages_and_a_ready_task");
 }
 
 #[test]

@@ -17,7 +17,6 @@ const MAX_ENTRIES: usize = 100_000;
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
-const DIGEST_FILE: &str = ".goblins-product-digest";
 
 pub(super) fn location(state: &Path, project: &str) -> PathBuf {
     state.join("gates").join(project)
@@ -62,27 +61,92 @@ pub(super) fn prepare(
                 Err(error) => return Err(error.into()),
             }
         }
-        let source = builds.join(folder);
-        private_dir(&source)?;
-        mounts.push((source, target));
+        mounts.push((builds.join(folder), target));
+    }
+    for (source, _) in &mounts {
+        private_dir(source)?;
     }
     Ok(mounts)
+}
+
+pub(super) fn bounded_build(
+    root: &Path,
+    session: &str,
+    cwd: &Path,
+    folders: &[String],
+    launch: Vec<String>,
+) -> Result<Vec<String>> {
+    if folders.is_empty() {
+        return Ok(launch);
+    }
+    let builds = root.join("product-builds").join(session);
+    let output = root.join("product-output");
+    private_dir(&output)?;
+    let home = root.join("home");
+    let mut command = vec![
+        launch[0].clone(),
+        "--die-with-parent".into(),
+        "--ro-bind".into(),
+        "/".into(),
+        "/".into(),
+        "--unshare-pid".into(),
+        "--proc".into(),
+        "/proc".into(),
+    ];
+    for (source, target) in [
+        (cwd, cwd),
+        (home.as_path(), home.as_path()),
+        (builds.as_path(), output.as_path()),
+    ] {
+        command.extend([
+            "--bind".into(),
+            source.to_string_lossy().into_owned(),
+            target.to_string_lossy().into_owned(),
+        ]);
+    }
+    command.extend([
+        "--size".into(),
+        MAX_SNAPSHOT_BYTES.to_string(),
+        "--tmpfs".into(),
+        builds.to_string_lossy().into_owned(),
+        "--".into(),
+        "/bin/sh".into(),
+        "-ec".into(),
+        r#"build=$1 output=$2 count=$3
+shift 3
+while [ "$count" -gt 0 ]; do
+    /bin/mkdir -p -- "$build/$1"
+    shift
+    count=$((count - 1))
+done
+"$@"
+/bin/cp -a -- "$build/." "$output/""#
+            .into(),
+        "product-build".into(),
+        builds.to_string_lossy().into_owned(),
+        output.to_string_lossy().into_owned(),
+        folders.len().to_string(),
+    ]);
+    command.extend_from_slice(folders);
+    command.extend(launch);
+    Ok(command)
 }
 
 struct Capture {
     tree: Sha256,
     entries: usize,
     bytes: u64,
+    missing: Vec<PathBuf>,
 }
 
 impl Capture {
     fn folder(
         &mut self,
         from: &Dir,
-        destination: &Path,
+        destination: Option<&Path>,
         relative: &Path,
         depth: usize,
-    ) -> Result<usize> {
+    ) -> Result<()> {
         ensure!(
             depth < MAX_DEPTH,
             "built product has too many nested folders"
@@ -98,7 +162,6 @@ impl Capture {
             names.push(entry.file_name());
         }
         names.sort_unstable();
-        let mut files = 0;
         for name in names {
             let name = Path::new(&name);
             ensure!(
@@ -107,27 +170,35 @@ impl Capture {
             );
             let kind = from.symlink_metadata(name)?.file_type();
             let path = relative.join(name);
-            let target = destination.join(name);
+            let target = destination.map(|directory| directory.join(name));
             if kind.is_dir() {
                 let directory = Dir::from_std_file(open_entry(from, name, true)?);
-                private_dir(&target)?;
+                if let Some(target) = &target {
+                    private_dir(target)?;
+                }
                 framed(&mut self.tree, b"folder");
                 framed(&mut self.tree, path.as_os_str().as_encoded_bytes());
-                files += self.folder(&directory, &target, &path, depth + 1)?;
+                self.folder(&directory, target.as_deref(), &path, depth + 1)?;
             } else {
                 ensure!(
                     kind.is_file(),
                     "built product path {} must be a regular file",
                     path.display()
                 );
-                self.file(from, name, &target, &path)?;
-                files += 1;
+                self.file(from, name, target.as_deref(), &path)?;
+                self.missing.retain(|folder| !path.starts_with(folder));
             }
         }
-        Ok(files)
+        Ok(())
     }
 
-    fn file(&mut self, from: &Dir, name: &Path, target: &Path, relative: &Path) -> Result<()> {
+    fn file(
+        &mut self,
+        from: &Dir,
+        name: &Path,
+        target: Option<&Path>,
+        relative: &Path,
+    ) -> Result<()> {
         let file = open_entry(from, name, false)?;
         let before = file.metadata()?;
         ensure!(
@@ -141,10 +212,7 @@ impl Capture {
             "built product exceeds the snapshot byte limit"
         );
         let mut input = (&file).take(before.len() + 1);
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(target)?;
+        let mut output = target.map(fs::File::create_new).transpose()?;
         let mut digest = Sha256::new();
         let mut buffer = [0; 64 * 1024];
         let mut copied = 0;
@@ -154,7 +222,9 @@ impl Capture {
                 break;
             }
             digest.update(&buffer[..read]);
-            output.write_all(&buffer[..read])?;
+            if let Some(output) = &mut output {
+                output.write_all(&buffer[..read])?;
+            }
             copied += read as u64;
         }
         let after = file.metadata()?;
@@ -171,7 +241,14 @@ impl Capture {
         } else {
             0o400
         };
-        output.set_permissions(fs::Permissions::from_mode(mode))?;
+        if let Some(output) = output {
+            output.set_permissions(fs::Permissions::from_mode(mode))?;
+        } else {
+            ensure!(
+                before.permissions().mode() & 0o7777 == mode,
+                "product snapshot permissions changed"
+            );
+        }
         framed(&mut self.tree, b"file");
         framed(&mut self.tree, relative.as_os_str().as_encoded_bytes());
         framed(&mut self.tree, &mode.to_le_bytes());
@@ -180,43 +257,51 @@ impl Capture {
     }
 }
 
-pub(super) fn seal(root: &Path, session: &str, folders: &[String]) -> Result<String> {
-    let products = root.join("products");
-    private_dir(&products)?;
-    let snapshot = products.join(session);
-    if snapshot.is_dir() {
-        return Ok(fs::read_to_string(snapshot.join(DIGEST_FILE))?);
-    }
-    let staged = tempfile::tempdir_in(&products)?;
-    let builds = root.join("product-builds").join(session);
-    let builds = Dir::open_ambient_dir(&builds, ambient_authority())?;
-    let mut folders = folders.to_vec();
-    folders.sort_unstable();
+fn capture_tree(source: &Path, destination: Option<&Path>, folders: &[String]) -> Result<String> {
+    ensure!(
+        fs::symlink_metadata(source)?.is_dir(),
+        "the product snapshot is not a folder"
+    );
+    let directory = Dir::open_ambient_dir(source, ambient_authority())?;
     let mut capture = Capture {
         tree: Sha256::new(),
         entries: 0,
         bytes: 0,
+        missing: folders.iter().map(PathBuf::from).collect(),
     };
-    framed(&mut capture.tree, b"goblins-product-v1");
-    for folder in folders {
-        let relative = Path::new(&folder);
-        let mut directory = builds.try_clone()?;
-        for part in relative.components() {
-            directory =
-                Dir::from_std_file(open_entry(&directory, Path::new(part.as_os_str()), true)?);
-        }
-        let destination = staged.path().join(relative);
-        private_dir(&destination)?;
-        framed(&mut capture.tree, b"product");
-        framed(&mut capture.tree, folder.as_bytes());
-        ensure!(
-            capture.folder(&directory, &destination, relative, 0)? != 0,
-            "declared product folder {folder} is missing build output"
+    framed(&mut capture.tree, b"goblins-product-v2");
+    capture.folder(&directory, destination, Path::new(""), 0)?;
+    if let Some(folder) = capture.missing.first() {
+        anyhow::bail!(
+            "declared product folder {} is missing build output",
+            folder.display()
         );
     }
-    let digest = hex::encode(capture.tree.finalize());
-    fs::write(staged.path().join(DIGEST_FILE), &digest)?;
-    fs::rename(staged.path(), snapshot)?;
+    Ok(hex::encode(capture.tree.finalize()))
+}
+
+pub(super) fn verify(snapshot: &Path, expected: &str) -> Result<()> {
+    let actual = capture_tree(snapshot, None, &[])
+        .context("the product snapshot could not be verified; run the gate again")?;
+    ensure!(
+        actual == expected,
+        "the product snapshot changed after verification; run the gate again"
+    );
+    Ok(())
+}
+
+pub(super) fn seal(root: &Path, session: &str, folders: &[String]) -> Result<String> {
+    let products = root.join("products");
+    private_dir(&products)?;
+    let snapshot = products.join(session);
+    let staged = tempfile::tempdir_in(&products)?;
+    let builds = root.join("product-builds").join(session);
+    let digest = capture_tree(&builds, Some(staged.path()), folders)?;
+    if snapshot.try_exists()? {
+        verify(&snapshot, &digest)?;
+    } else {
+        fs::rename(staged.path(), snapshot)?;
+    }
     Ok(digest)
 }
 

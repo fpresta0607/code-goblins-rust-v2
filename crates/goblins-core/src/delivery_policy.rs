@@ -71,8 +71,16 @@ fn parse_tiers(document: &str) -> Result<BTreeMap<CheckingTier, TierPolicy>> {
             tier.name()
         );
     }
+    ensure!(
+        tiers[&CheckingTier::Critical].allows_uncountable_changes,
+        "critical checking must accept uncountable changes"
+    );
     for pair in CheckingTier::ALL.windows(2) {
         let (lower, higher) = (&tiers[&pair[0]], &tiers[&pair[1]]);
+        ensure!(
+            !lower.allows_uncountable_changes || higher.allows_uncountable_changes,
+            "a higher tier must still accept uncountable changes"
+        );
         ensure!(
             higher.repairs >= lower.repairs,
             "a higher tier never gets fewer repairs"
@@ -811,6 +819,25 @@ mod tests {
             let refused = parse_tiers(&changed.to_string()).unwrap_err().to_string();
 
             assert!(refused.contains(reason), "{pointer}: {refused}");
+        }
+    }
+
+    #[test]
+    fn uncountable_changes_stay_eligible_through_critical() {
+        for eligibility in [
+            [false, false, false, false],
+            [true, false, true, true],
+            [false, true, false, true],
+            [false, false, true, false],
+        ] {
+            let mut changed = document();
+            for (tier, allowed) in CheckingTier::ALL.into_iter().zip(eligibility) {
+                changed[tier.name()]["allows_uncountable_changes"] = json!(allowed);
+            }
+
+            let result = parse_tiers(&changed.to_string());
+
+            assert!(result.is_err(), "{changed}");
         }
     }
 

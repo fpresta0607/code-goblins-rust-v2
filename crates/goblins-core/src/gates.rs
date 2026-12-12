@@ -16,6 +16,11 @@ pub(crate) const SCHEMA: Schema = Schema {
           CREATE TABLE IF NOT EXISTS ship_fence_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token INTEGER NOT NULL);
           INSERT OR IGNORE INTO ship_fence_v1 VALUES(1,0);
           CREATE INDEX IF NOT EXISTS gates_unsettled_v1 ON gates_v1(project_id,id) WHERE json_extract(data,'$.record.status') IN ('dispatching','queued','running','cancelling');",
+        "CREATE TABLE product_runs_v1(
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, chat_id TEXT NOT NULL, gate_id TEXT NOT NULL,
+            product_digest TEXT NOT NULL, command TEXT NOT NULL, exit_code INTEGER,
+            output_digest TEXT, stdout_digest TEXT, stderr_digest TEXT, finished_at_ms INTEGER NOT NULL
+        );",
     ],
 };
 
@@ -281,10 +286,15 @@ impl GateService {
         let session = SessionStartRequest {
             id: session_id.clone(),
             cwd: project.cwd.clone(),
-            argv: self
-                .chats
-                .gate_launch(project_id, &project.cwd, &command, &mounts)
-                .await?,
+            argv: product::bounded_build(
+                &product::location(&self.sessions.state_dir, project_id),
+                &session_id,
+                &project.cwd,
+                &product_folders,
+                self.chats
+                    .gate_launch(project_id, &project.cwd, &command, &mounts)
+                    .await?,
+            )?,
             resources,
             priority: request.priority,
         };
@@ -552,6 +562,7 @@ impl GateService {
         &self,
         project_id: &str,
         gate_id: &str,
+        chat_id: &str,
         path: &str,
         arguments: &[String],
     ) -> Result<Value> {
@@ -564,12 +575,66 @@ impl GateService {
         let snapshot = product::location(&self.sessions.state_dir, project_id)
             .join("products")
             .join(&gate.session_id);
+        let checked = snapshot.clone();
+        let expected = digest.clone();
+        tokio::task::spawn_blocking(move || product::verify(&checked, &expected)).await??;
         let launch = product::command(&snapshot, path, arguments)?;
         let sandbox = self.chats.sandbox().product_launch(&snapshot, launch)?;
         let mut command = crate::agents::async_agent_process(&sandbox.executable);
         command.args(sandbox.args);
-        let result = run_read(&mut command, 64 * 1024, Duration::from_secs(30)).await?;
+        let result = run_read(&mut command, 64 * 1024, Duration::from_secs(30)).await;
+        let receipt = Uuid::new_v4().to_string();
+        let id = receipt.clone();
+        let project = project_id.to_owned();
+        let chat = chat_id.to_owned();
+        let gate = gate_id.to_owned();
+        let product = digest.clone();
+        let argv = serde_json::to_string(
+            &std::iter::once(path)
+                .chain(arguments.iter().map(String::as_str))
+                .collect::<Vec<_>>(),
+        )?;
+        let (status, output, stdout, stderr) = match &result {
+            Ok(ran) => {
+                let mut hash = Sha256::new();
+                workspace::framed(&mut hash, &ran.stdout);
+                workspace::framed(&mut hash, &ran.stderr);
+                let stream = |bytes: &[u8]| {
+                    hex::encode(Sha256::digest(String::from_utf8_lossy(bytes).as_bytes()))
+                };
+                (
+                    Some(ran.status),
+                    Some(hex::encode(hash.finalize())),
+                    Some(stream(&ran.stdout)),
+                    Some(stream(&ran.stderr)),
+                )
+            }
+            Err(_) => (None, None, None, None),
+        };
+        self.store
+            .call(move |db, clock| {
+                db.execute(
+                    "INSERT INTO product_runs_v1 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    params![
+                        id,
+                        project,
+                        chat,
+                        gate,
+                        product,
+                        argv,
+                        status,
+                        output,
+                        stdout,
+                        stderr,
+                        clock.now_ms()
+                    ],
+                )?;
+                Ok(())
+            })
+            .await?;
+        let result = result?;
         Ok(serde_json::json!({
+            "receipt_id": receipt,
             "product_digest": digest,
             "exit_code": result.status,
             "output": String::from_utf8_lossy(&result.stdout),
@@ -652,6 +717,7 @@ impl GateService {
             .call(move |db, clock| {
                 let tx = db.transaction()?;
                 crate::away::require_readable(&tx)?;
+                crate::tasks::authorize_delivery(&tx, &to_save.project_id, &to_save.gate_id, None)?;
                 crate::away::record_act(
                     &tx,
                     &crate::away::Act::Delivery {
@@ -928,8 +994,21 @@ impl GateService {
             .await?)
     }
     async fn save(&self, gate: &StoredGate) -> Result<()> {
+        let finished_build = (!gate.product_folders.is_empty()
+            && matches!(
+                gate.record.status.as_str(),
+                "passed" | "failed" | "cancelled" | "stale" | "product_unavailable"
+            ))
+        .then(|| {
+            product::location(&self.sessions.state_dir, &gate.record.project_id)
+                .join("product-builds")
+                .join(&gate.record.session_id)
+        });
         let gate = gate.clone();
         self.store.call(move|db,_|{db.execute("INSERT INTO gates_v1 VALUES(?1,?2,?3) ON CONFLICT(project_id,id) DO UPDATE SET data=excluded.data",params![gate.record.project_id,gate.record.id,serde_json::to_string(&gate)?])?;Ok(())}).await?;
+        if let Some(build) = finished_build {
+            tokio::task::spawn_blocking(move || std::fs::remove_dir_all(build)).await??;
+        }
         Ok(())
     }
 }
