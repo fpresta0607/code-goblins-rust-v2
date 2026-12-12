@@ -221,15 +221,18 @@ impl Drop for ProjectView {
         let cdp = self.cdp.clone();
         let context = self.context.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = cdp
-                    .call(
-                        "Target.disposeBrowserContext",
-                        json!({"browserContextId": context}),
-                        None,
-                    )
-                    .await;
-            });
+            self.sites.store.tasks.spawn_on(
+                async move {
+                    let _ = cdp
+                        .call(
+                            "Target.disposeBrowserContext",
+                            json!({"browserContextId": context}),
+                            None,
+                        )
+                        .await;
+                },
+                &runtime,
+            );
         }
     }
 }
@@ -820,7 +823,7 @@ impl Drop for Viewing {
         };
         let views = self.views.clone();
         let view = self.view.clone();
-        runtime.spawn(async move {
+        self.view.sites.store.tasks.spawn_on(async move {
             let project_id = view.project_id.clone();
             let generation = {
                 let mut kept = views.kept.lock().await;
@@ -837,7 +840,10 @@ impl Drop for Viewing {
                 }
                 kept.generation
             };
-            let _ = tokio::time::timeout(KEPT_AFTER_LAST_VIEWER, views.returned.notified()).await;
+            tokio::select! {
+                () = view.sites.store.shutdown.cancelled() => {}
+                _ = tokio::time::timeout(KEPT_AFTER_LAST_VIEWER, views.returned.notified()) => {}
+            }
             let mut kept = views.kept.lock().await;
             if kept
                 .get(&project_id)
@@ -845,7 +851,7 @@ impl Drop for Viewing {
             {
                 kept.remove(&project_id);
             }
-        });
+        }, &runtime);
     }
 }
 
@@ -904,9 +910,13 @@ impl SiteTabs {
         });
         let mut heard = cdp.events();
         let listening = Arc::downgrade(&view);
-        let listen = tokio::spawn(async move {
+        let shutdown = self.sites.store.shutdown.clone();
+        let listen = self.sites.store.tasks.spawn(async move {
             loop {
-                let event = match heard.recv().await {
+                let event = match tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    event = heard.recv() => event,
+                } {
                     Ok(event) => event,
                     Err(broadcast::error::RecvError::Lagged(missed)) => {
                         eprintln!("browser tabs missed {missed} browser events");
@@ -941,11 +951,15 @@ impl SiteTabs {
             }
         });
         let following = Arc::downgrade(&view);
-        let follow = tokio::spawn(async move {
+        let shutdown = self.sites.store.shutdown.clone();
+        let follow = self.sites.store.tasks.spawn(async move {
             let mut said = String::new();
             let mut checks = tokio::time::interval(RELOAD_CHECK_EVERY);
             loop {
-                checks.tick().await;
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    _ = checks.tick() => {}
+                }
                 let Some(view) = following.upgrade() else {
                     break;
                 };

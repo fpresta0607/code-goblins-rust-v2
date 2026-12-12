@@ -549,6 +549,20 @@ impl ScreenService {
         Ok(true)
     }
 
+    pub async fn stop_all(&self) -> Result<()> {
+        let projects = self
+            .screens
+            .lock()
+            .await
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        for project in projects {
+            self.stop(&project).await?;
+        }
+        Ok(())
+    }
+
     pub async fn end_finished(&self) -> Result<usize> {
         let projects = self
             .screens

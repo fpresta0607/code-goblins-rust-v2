@@ -74,6 +74,106 @@ impl Problem {
             "The engine did not give this window a launch code",
         )
     }
+
+    pub fn engine_stopped() -> Self {
+        Self::new("engine-stopped", "The engine is stopped")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub turns: u64,
+    pub queued_messages: u64,
+    pub active_jobs: u64,
+    pub queued_jobs: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quiet {
+    Stopped,
+    NotRunning,
+    Busy(Work),
+    Unconfirmed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checked {
+    NotRunning,
+    Running(Work),
+    Unconfirmed,
+}
+
+#[cfg(any(unix, test))]
+pub const ENGINE_BUSY_EXIT: i32 = 75;
+
+fn counted(count: u64, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+impl Work {
+    #[cfg(any(unix, test))]
+    pub fn from_json(answer: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            turns: answer.get("turns")?.as_u64()?,
+            queued_messages: answer.get("queued_messages")?.as_u64()?,
+            active_jobs: answer.get("active_jobs")?.as_u64()?,
+            queued_jobs: answer.get("queued_jobs")?.as_u64()?,
+        })
+    }
+
+    pub fn is_idle(self) -> bool {
+        self.turns == 0
+            && self.queued_messages == 0
+            && self.active_jobs == 0
+            && self.queued_jobs == 0
+    }
+
+    pub fn summary(self) -> String {
+        format!(
+            "{}, {} waiting, {} running and {} queued",
+            counted(self.turns, "turn", "turns"),
+            counted(self.queued_messages, "message", "messages"),
+            counted(self.active_jobs, "job", "jobs"),
+            self.queued_jobs
+        )
+    }
+}
+
+impl Checked {
+    #[cfg(any(unix, test))]
+    pub fn from_command(code: Option<i32>, stdout: &[u8]) -> Self {
+        match code {
+            Some(0) => serde_json::from_slice::<serde_json::Value>(stdout)
+                .ok()
+                .and_then(|answer| Work::from_json(&answer))
+                .map_or(Self::Unconfirmed, Self::Running),
+            _ => Self::Unconfirmed,
+        }
+    }
+}
+
+impl Quiet {
+    #[cfg(any(unix, test))]
+    pub fn from_command(code: Option<i32>, stdout: &[u8]) -> Self {
+        match code {
+            Some(0) => Self::Stopped,
+            Some(ENGINE_BUSY_EXIT) => serde_json::from_slice::<serde_json::Value>(stdout)
+                .ok()
+                .and_then(|answer| Work::from_json(&answer))
+                .map_or(Self::Unconfirmed, Self::Busy),
+            _ => Self::Unconfirmed,
+        }
+    }
+
+    pub fn refusal(self, action: &str) -> String {
+        match self {
+            Self::Busy(work) => {
+                format!("{action}: the engine keeps running for {}", work.summary())
+            }
+            Self::Unconfirmed => format!("{action}: the engine did not confirm it stopped"),
+            Self::Stopped | Self::NotRunning => action.to_string(),
+        }
+    }
 }
 
 /// The packaged page must hold a block for every anchor the shell can show,
@@ -141,6 +241,13 @@ pub mod page {
     }
 
     #[test]
+    fn a_stopped_engine_is_shown_with_one_press_to_start_it() {
+        for page in [SHELL, WINDOWS] {
+            assert_has_press(page, &Problem::engine_stopped());
+        }
+    }
+
+    #[test]
     fn both_pages_show_one_block_at_a_time_and_stay_free_of_script() {
         for page in [SHELL, WINDOWS] {
             assert!(!page.contains("<script"));
@@ -159,5 +266,78 @@ pub mod page {
             .expect("meter");
         assert_eq!(meter.matches("<i></i>").count(), 6);
         assert_eq!(WINDOWS.matches("<li>").count(), 6);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Checked, ENGINE_BUSY_EXIT, Quiet, Work};
+
+    const WORK: Work = Work {
+        turns: 1,
+        queued_messages: 2,
+        active_jobs: 3,
+        queued_jobs: 0,
+    };
+    const COUNTS: &[u8] =
+        br#"{"turns":1,"queued_messages":2,"active_jobs":3,"queued_jobs":0,"waiting_for":[]}"#;
+
+    #[test]
+    fn the_stop_command_is_read_from_its_exit_code_and_counts() {
+        let cases: [(Option<i32>, &[u8], Quiet); 6] = [
+            (Some(0), b"{\"stopped\":true}", Quiet::Stopped),
+            (Some(ENGINE_BUSY_EXIT), COUNTS, Quiet::Busy(WORK)),
+            (Some(ENGINE_BUSY_EXIT), b"not json", Quiet::Unconfirmed),
+            (Some(ENGINE_BUSY_EXIT), b"{\"turns\":1}", Quiet::Unconfirmed),
+            (Some(1), b"", Quiet::Unconfirmed),
+            (None, b"", Quiet::Unconfirmed),
+        ];
+
+        for (code, stdout, expected) in cases {
+            assert_eq!(Quiet::from_command(code, stdout), expected, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn the_work_command_is_read_from_its_exit_code_and_counts() {
+        let cases: [(Option<i32>, &[u8], Checked); 4] = [
+            (Some(0), COUNTS, Checked::Running(WORK)),
+            (Some(0), b"{\"turns\":1}", Checked::Unconfirmed),
+            (Some(1), COUNTS, Checked::Unconfirmed),
+            (None, b"", Checked::Unconfirmed),
+        ];
+
+        for (code, stdout, expected) in cases {
+            assert_eq!(Checked::from_command(code, stdout), expected, "{code:?}");
+        }
+        assert!(!WORK.is_idle());
+        assert!(
+            Work {
+                turns: 0,
+                queued_messages: 0,
+                active_jobs: 0,
+                queued_jobs: 0
+            }
+            .is_idle()
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_what_keeps_the_engine_running() {
+        let busy = Quiet::Busy(Work {
+            turns: 1,
+            queued_messages: 1,
+            active_jobs: 0,
+            queued_jobs: 3,
+        });
+
+        assert_eq!(
+            busy.refusal("Not stopped"),
+            "Not stopped: the engine keeps running for 1 turn, 1 message waiting, 0 jobs running and 3 queued"
+        );
+        assert_eq!(
+            Quiet::Unconfirmed.refusal("Not restarted"),
+            "Not restarted: the engine did not confirm it stopped"
+        );
     }
 }

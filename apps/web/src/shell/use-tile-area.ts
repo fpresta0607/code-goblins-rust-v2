@@ -45,7 +45,10 @@ export function useTileArea() {
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [chosenIds, setChosenIds] = useState<ReadonlySet<string>>(() => new Set());
   const focusBeforeSwap = useRef<{ element: HTMLElement; tileId: string; label: string | null } | null>(null);
+  const previous = useRef(layout);
   useEffect(() => {
+    if (previous.current === layout) return;
+    previous.current = layout;
     PREFERENCES.setItem(TILE_LAYOUT_STORAGE_KEY, serializeTileLayout(layout));
   }, [layout]);
   useLayoutEffect(() => {

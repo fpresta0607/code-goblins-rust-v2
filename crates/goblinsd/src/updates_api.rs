@@ -55,10 +55,10 @@ pub fn tick(control: &Control) {
     let Some(claim) = control.app.update_checks.claim(now_ms()) else {
         return;
     };
-    let control = control.clone();
-    tokio::spawn(async move {
+    let pass = control.clone();
+    control.app.engine_stop.tasks.spawn(async move {
         let _claim = claim;
-        match check_and_apply(&control).await {
+        match check_and_apply(&pass).await {
             Ok(pass) => {
                 for applied in pass.applied {
                     eprintln!(
@@ -158,9 +158,12 @@ async fn apply_all(
 ) -> ApiResult<Json<UpdatesReport>> {
     c.app.away.owners_step("Updating agents").await?;
     let agents = c.app.agents.clone();
-    let refused =
-        tokio::spawn(async move { updates::apply_all(&agents, &request.operation_id).await })
-            .await??;
+    let refused = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move { updates::apply_all(&agents, &request.operation_id).await })
+        .await??;
     let mut report = check(&c).await?;
     updates::note_refusals(&mut report, refused);
     record_updates(&c.sessions.store, &report).await?;
@@ -207,10 +210,11 @@ async fn apply(
     }
     c.app.away.owners_step("Updating an agent").await?;
     let agents = c.app.agents.clone();
-    let applied =
-        tokio::spawn(
-            async move { updates::apply_agent(&agents, &id, &request.operation_id).await },
-        )
+    let applied = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move { updates::apply_agent(&agents, &id, &request.operation_id).await })
         .await??;
     if let Err(error) = report(State(c)).await {
         eprintln!(
