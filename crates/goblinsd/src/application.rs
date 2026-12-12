@@ -1072,7 +1072,7 @@ impl Application {
         // Independent review excludes the lead and every writer chosen by the
         // policy. Explicit user choices retain the prior separate read-only
         // review semantics and are not silently overridden.
-        let review_order = policy
+        let mut review_order = policy
             .as_ref()
             .map(|p| {
                 if let Some(lead) = lead.as_ref() {
@@ -1090,6 +1090,22 @@ impl Application {
                 }
             })
             .unwrap_or_default();
+        let build_models = if request
+            .stage
+            .as_ref()
+            .is_some_and(|stage| stage.role == TaskStepKind::Review)
+        {
+            self.tasks.build_models(&predecessors).await?
+        } else {
+            BTreeSet::new()
+        };
+        let wanted_review = review_order.first().cloned();
+        if !build_models.is_empty()
+            && auto_reviewer
+            && let Some(policy) = &policy
+        {
+            policy.exclude_build_models(&mut review_order, &build_models)?;
+        }
         let adversary_template = request.reviewer.clone();
         let exclude = routing.values().cloned().collect::<Vec<_>>();
         let reviewer_policy = policy
@@ -1106,7 +1122,24 @@ impl Application {
                 reviewer_policy,
             )
             .await?;
-        if let Some(choice) = review_choice {
+        if !build_models.is_empty() {
+            let model = reviewer
+                .model
+                .as_deref()
+                .filter(|model| goblins_core::delivery_policy::is_known_model(model))
+                .context("independent critique requires a known reviewer model")?;
+            anyhow::ensure!(
+                !build_models.contains(&model.to_ascii_lowercase()),
+                "critique requires a different model from every writer of the build"
+            );
+        }
+        if let Some(mut choice) = review_choice {
+            if let Some(wanted) = wanted_review
+                && choice.wanted != wanted
+            {
+                choice.wanted = wanted;
+                choice.notes.push("Skipped the requested lane to keep critique independent of build and repair models.".into());
+            }
             routing.insert("review".into(), choice);
         }
         let mut adversary = None;

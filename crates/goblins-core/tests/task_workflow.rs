@@ -6607,3 +6607,63 @@ async fn a_failed_read_only_gate_never_launches_a_writer() {
     assert_eq!(task.repairs_used, 0);
     assert_eq!(task.steps.len(), 2);
 }
+
+#[tokio::test]
+async fn critique_excludes_the_models_of_completed_writes_and_repairs_after_restart() {
+    let fixture = Fixture::new().await;
+    let mut request = fixture.request();
+    let mut repairer = request.worker.clone();
+    repairer.model = Some("fixture-repairer".into());
+    request.repairer = Some(repairer);
+    fixture.tasks.create(request).await.unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    fixture.finish_gate(1).await;
+    fixture
+        .finish_chat(TaskStepKind::Repair, Some("Fixed."))
+        .await;
+    fixture.finish_gate(0).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+    let fixture = fixture.restart().await;
+
+    let models = fixture.tasks.build_models(&["task".into()]).await.unwrap();
+
+    assert_eq!(
+        models,
+        ["fixture-worker".into(), "fixture-repairer".into()]
+            .into_iter()
+            .collect()
+    );
+}
+
+#[tokio::test]
+async fn critique_refuses_an_unidentified_writer() {
+    let fixture = Fixture::new().await;
+    let mut request = fixture.request();
+    request.worker.model = Some("default".into());
+    fixture.tasks.create(request).await.unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    fixture.finish_gate(0).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+
+    let error = fixture
+        .tasks
+        .build_models(&["task".into()])
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("unknown build model"), "{error}");
+}

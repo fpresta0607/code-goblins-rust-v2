@@ -504,3 +504,23 @@ fn allowance_status_reports_reserve_unknown_and_stale_without_inventing_capacity
     assert_eq!(lead.state, "stale_or_reset");
     assert!(lead.minimum_fresh_percent.is_none());
 }
+
+#[test]
+fn critique_skips_every_account_with_an_author_model_and_names_a_missing_alternative() {
+    let mut policy = policy();
+    policy.lanes.get_mut("verify").unwrap().model = "WRITER".into();
+    policy.lanes.get_mut("small").unwrap().model = "repairer".into();
+    let authors = ["writer".to_owned(), "repairer".to_owned()]
+        .into_iter()
+        .collect();
+    let mut order = vec!["verify".into(), "small".into(), "alternate".into()];
+
+    policy.exclude_build_models(&mut order, &authors).unwrap();
+
+    assert_eq!(order, ["alternate"]);
+    policy.lanes.get_mut("alternate").unwrap().model = "Writer".into();
+    let error = policy
+        .exclude_build_models(&mut order, &authors)
+        .unwrap_err();
+    assert!(error.to_string().contains("independent critique"));
+}

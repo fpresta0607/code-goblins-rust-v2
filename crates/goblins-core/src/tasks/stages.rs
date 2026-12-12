@@ -1,4 +1,4 @@
-use super::{CleanupState, StoredTask, TaskService, TaskState, clip};
+use super::{CleanupState, StoredTask, TaskService, TaskState, TaskStepKind, TaskStepState, clip};
 use crate::{
     portfolio_queue::{Dispatch, PortfolioQueue, Predecessor, StageStart},
     projects::{CommandOutput, git_read, run_with_input},
@@ -96,6 +96,39 @@ fn quoted_path(out: &mut Vec<u8>, path: &[u8]) {
 }
 
 impl TaskService {
+    pub async fn build_models(&self, predecessors: &[String]) -> Result<BTreeSet<String>> {
+        let mut models = BTreeSet::new();
+        for id in predecessors {
+            let task = self.load(id).await?;
+            ensure!(
+                task.record.state == TaskState::Ready,
+                "critique needs a verified predecessor"
+            );
+            if task.spec.is_read_only_stage() {
+                continue;
+            }
+            let mut has_writer = false;
+            for step in task.record.steps.iter().filter(|step| {
+                matches!(step.kind, TaskStepKind::Implement | TaskStepKind::Repair)
+                    && step.state == TaskStepState::Completed
+            }) {
+                let chat = self
+                    .chats
+                    .status(step.chat_id.as_deref().context("missing build chat")?)
+                    .await?;
+                let model = chat.model.as_deref().filter(|model| crate::delivery_policy::is_known_model(model))
+                    .context("unknown build model, so the controller cannot establish an independent critique")?;
+                models.insert(model.to_ascii_lowercase());
+                has_writer = true;
+            }
+            ensure!(
+                has_writer,
+                "no completed writer identifies the build model for critique"
+            );
+        }
+        Ok(models)
+    }
+
     pub async fn start_from_predecessors(
         &self,
         queue: &PortfolioQueue,

@@ -249,6 +249,14 @@ fn default_age() -> u32 {
     300
 }
 
+pub fn is_known_model(model: &str) -> bool {
+    valid_text(model, 256)
+        && model.trim() == model
+        && !["default", "auto", "unknown"]
+            .iter()
+            .any(|name| model.eq_ignore_ascii_case(name))
+}
+
 fn safe_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 96
@@ -477,6 +485,23 @@ impl DispatchPolicy {
             order.extend([self.default_lane.clone(), self.escalation_lane.clone()]);
         }
         unique(order)
+    }
+
+    pub fn exclude_build_models(
+        &self,
+        order: &mut Vec<String>,
+        models: &BTreeSet<String>,
+    ) -> Result<()> {
+        order.retain(|name| {
+            self.lanes.get(name).is_some_and(|lane| {
+                is_known_model(&lane.model) && !models.contains(&lane.model.to_ascii_lowercase())
+            })
+        });
+        ensure!(
+            !order.is_empty(),
+            "no independent critique lane has a known model distinct from every build and repair model"
+        );
+        Ok(())
     }
 
     pub fn adversary_order(&self) -> Vec<String> {
