@@ -162,6 +162,7 @@ fn acp_support() -> RuntimeSupport {
 /// Serves named local files in place of the network, and remembers what was asked.
 #[derive(Default)]
 struct LocalFetch {
+    archive_started: tokio::sync::Notify,
     documents: Mutex<BTreeMap<String, PathBuf>>,
     requests: Mutex<Vec<String>>,
 }
@@ -170,6 +171,10 @@ impl Fetch for LocalFetch {
     fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, limit: u64) -> FetchFuture<'a> {
         Box::pin(async move {
             self.requests.lock().unwrap().push(url.to_owned());
+            if url == ARCHIVE_URL && !self.documents.lock().unwrap().contains_key(url) {
+                self.archive_started.notify_one();
+                std::future::pending::<()>().await;
+            }
             let source = self.documents.lock().unwrap().get(url).cloned();
             let source = source.ok_or_else(|| anyhow::anyhow!("fixture network is offline"))?;
             anyhow::ensure!(

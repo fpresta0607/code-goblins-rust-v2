@@ -368,18 +368,28 @@ async fn compiled_daemon_native_and_interactive_mcp_sessions_survive_restart_wit
         fs::metadata(&descriptor).unwrap().permissions().mode() & 0o077,
         0
     );
-    let wrong_authority = daemon
-        .client
-        .get(format!("{}/v2/projects", daemon.origin()))
-        .header("Origin", daemon.origin())
-        .header("X-Goblins-Token", old["capability_token"].as_str().unwrap())
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        !wrong_authority.status().is_success(),
-        "a scoped bridge capability must not authorize controller endpoints"
-    );
+    for (method, path) in [
+        (Method::GET, "/v2/projects"),
+        (Method::GET, "/v2/ui-state"),
+        (Method::GET, "/v2/engine/work"),
+        (Method::PUT, "/v2/ui-state"),
+        (Method::POST, "/v2/engine/stop-if-quiet"),
+        (Method::POST, "/v2/engine/stop-when-quiet"),
+    ] {
+        let wrong_authority = daemon
+            .client
+            .request(method.clone(), format!("{}{path}", daemon.origin()))
+            .header("Origin", daemon.origin())
+            .header("X-Goblins-Token", old["capability_token"].as_str().unwrap())
+            .json(&json!({"key": "goblins-drafts", "value": "[]"}))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            !wrong_authority.status().is_success(),
+            "a scoped bridge capability must not authorize {method} {path}"
+        );
+    }
 
     daemon.stop();
     daemon.spawn().await;
@@ -571,4 +581,120 @@ async fn compiled_daemon_native_and_interactive_mcp_sessions_survive_restart_wit
         runtime["terminals"]["t2"]["argv"][1],
         "internal-harness-interactive"
     );
+}
+
+#[tokio::test]
+async fn the_compiled_daemon_stops_when_quiet_and_its_next_start_keeps_home_state() {
+    let mut daemon = Daemon::start().await;
+    daemon
+        .client
+        .put(format!("{}/v2/ui-state", daemon.origin()))
+        .header("Origin", daemon.origin())
+        .header("X-Goblins-Token", &daemon.info().instance)
+        .json(&json!({"key": "goblins-drafts", "value": "[[\"ceo\",\"kept\"]]", "writer":"home", "sequence":1, "base":""}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let stopped = Command::new(env!("CARGO_BIN_EXE_goblinsd"))
+        .arg("--state-dir")
+        .arg(daemon.root.path().join("state"))
+        .args(["stop", "--if-quiet"])
+        .output()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let exited = loop {
+        if let Some(status) = daemon.child.as_mut().unwrap().try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "{}", daemon.log());
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    daemon.child = None;
+    daemon.connection = None;
+    daemon.spawn().await;
+    let kept = daemon.request(Method::GET, "/v2/ui-state", None).await;
+
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stopped.stdout).unwrap(),
+        json!({"stopped": true})
+    );
+    assert!(exited.success(), "{}", daemon.log());
+    assert_eq!(
+        kept,
+        json!({"entries": {"goblins-drafts": "[[\"ceo\",\"kept\"]]"},"revisions":{"goblins-drafts":"home:1"}})
+    );
+}
+
+#[tokio::test]
+async fn desktop_shutdown_finishes_an_in_flight_write_and_bounds_a_stalled_one() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::time::timeout;
+
+    let mut daemon = Daemon::start().await;
+    let address = daemon.info().address;
+    let body = json!({"key":"draft.ceo","value":"last","writer":"home","sequence":1,"base":""})
+        .to_string();
+    let request = format!(
+        "PUT /v2/ui-state HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nX-Goblins-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        daemon.info().instance,
+        body.len()
+    );
+    let mut writing = TcpStream::connect(address).await.unwrap();
+    let mut stalled = TcpStream::connect(address).await.unwrap();
+    for stream in [&mut writing, &mut stalled] {
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut head = [0; 25];
+        timeout(Duration::from_secs(5), stream.read_exact(&mut head))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&head, b"HTTP/1.1 100 Continue\r\n\r\n");
+    }
+
+    let stopped = daemon
+        .request(Method::POST, "/v2/engine/stop-if-quiet", None)
+        .await;
+    writing.write_all(body.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    timeout(Duration::from_secs(5), writing.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut unfinished = Vec::new();
+    timeout(
+        Duration::from_secs(13),
+        stalled.read_to_end(&mut unfinished),
+    )
+    .await
+    .expect("the engine must drop stalled requests at the shutdown deadline")
+    .unwrap();
+
+    assert!(stopped["stopping"].is_string());
+    assert!(reply.starts_with("HTTP/1.1 204"));
+    assert!(unfinished.is_empty());
+    assert!(TcpStream::connect(address).await.is_err());
+    let mut child = daemon.child.take().unwrap();
+    let exited = timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || child.wait()),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert!(!exited.success());
+    assert!(daemon.log().contains("incomplete stop"), "{}", daemon.log());
+    daemon.connection = None;
+    daemon.spawn().await;
+    let kept = daemon.request(Method::GET, "/v2/ui-state", None).await;
+    assert_eq!(kept["entries"]["draft.ceo"], "last");
 }

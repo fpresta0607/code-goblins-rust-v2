@@ -11,7 +11,7 @@ use crate::{
     setup::{
         self, Ended, Event, Linux, Machine, Phase, Port, Progress, Setup, Shown, Subsystem, Wait,
     },
-    status::{Problem, Step},
+    status::{Checked, Problem, Quiet, Step},
     wsl::{self, Answers, EngineState, Layout, Outcome, Plan, Wsl},
 };
 use std::{
@@ -38,8 +38,7 @@ const START: Duration = Duration::from_secs(60);
 const FORWARD: Duration = Duration::from_secs(10);
 const PROOF: Duration = Duration::from_secs(5);
 const DOWNLOAD: Duration = Duration::from_secs(30 * 60);
-/// The shell is closing and nobody is watching, so it does not linger.
-const EXIT: Duration = Duration::from_secs(10);
+const QUIET_STOP: Duration = Duration::from_secs(50);
 const RECORD_FILE: &str = "windows-setup.json";
 const RESTART_ARGUMENTS: [&str; 5] = ["/r", "/t", "0", "/d", "p:4:2"];
 
@@ -703,31 +702,52 @@ impl Engine {
         })
     }
 
-    /// An idle engine would hold the WSL virtual machine and its memory for
-    /// nothing, so the shell stops the one it installed when it has no
-    /// running or queued job. Anything it cannot confirm is left running.
-    pub fn shell_exited(&self) {
+    pub fn work(&self) -> Checked {
         let Some(target) = self
             .reached
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
         else {
-            return;
+            return Checked::NotRunning;
         };
-        if !self
-            .state(&target, EXIT)
-            .is_ok_and(|state| wsl::should_stop(&state))
-        {
-            return;
-        }
-        let stopped = self.host(&target, "stop", &[], EXIT);
-        if !stopped.is_ok_and(|answers| {
-            answers
-                .get("stopped")
-                .is_some_and(|stopped| stopped == "yes")
-        }) {
-            eprintln!("desktop exit: engine stop not confirmed");
+        self.host(&target, "work", &[], QUIET_STOP)
+            .map_or(Checked::Unconfirmed, |answers| wsl::work(&answers))
+    }
+
+    pub fn stop_when_quiet(&self) -> Quiet {
+        let Some(target) = self
+            .reached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Quiet::NotRunning;
+        };
+        self.host(&target, "quiet-stop", &[], QUIET_STOP)
+            .map_or(Quiet::Unconfirmed, |answers| wsl::quiet(&answers))
+    }
+
+    pub fn shell_exited(&self) -> Option<String> {
+        let target = self
+            .reached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let result = match self.host(&target, "stop", &[], QUIET_STOP) {
+            Ok(answers)
+                if answers
+                    .get("quiet")
+                    .is_some_and(|answer| answer == "not-owned") =>
+            {
+                return None;
+            }
+            Ok(answers) => wsl::quiet(&answers),
+            Err(_) => Quiet::Unconfirmed,
+        };
+        match result {
+            Quiet::Stopped | Quiet::NotRunning => None,
+            refused => Some(refused.refusal("Desktop quit")),
         }
     }
 }
@@ -855,7 +875,7 @@ mod live {
                 ..
             }
         ));
-        engine.shell_exited();
+        let _ = engine.shell_exited();
         assert_eq!(engine.state(&target, ANSWER), Ok(before));
     }
 
@@ -868,7 +888,7 @@ mod live {
             .start_or_connect(&narrate(started), false)
             .expect("reconnected to the running engine");
         let stopping = Instant::now();
-        engine.shell_exited();
+        let _ = engine.shell_exited();
         println!("{:>6} ms  to stop", stopping.elapsed().as_millis());
         assert_eq!(engine.state(&ubuntu(), ANSWER), Ok(EngineState::Stopped));
     }

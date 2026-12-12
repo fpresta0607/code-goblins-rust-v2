@@ -109,13 +109,21 @@ async fn socket(
         held: Mutex::new(Held::default()),
     });
     let viewing = c.app.screen_viewers.admit(&project_id);
+    let tracked = c.app.engine_stop.tasks.token();
+    let shutdown = c.app.engine_stop.token.clone();
     Ok(upgrade
         .protocols([SCREEN_PROTOCOL])
         .max_message_size(SCREEN_LIMITS.max_inbound_bytes)
         .max_frame_size(SCREEN_LIMITS.max_inbound_bytes)
         .on_upgrade(move |socket| async move {
+            let _tracked = tracked;
+            if shutdown.is_cancelled() {
+                return;
+            }
             match viewing {
-                Some(_viewing) => frame_socket::serve(socket, source, SCREEN_LIMITS).await,
+                Some(_viewing) => {
+                    frame_socket::serve(socket, source, SCREEN_LIMITS, shutdown).await
+                }
                 None => frame_socket::refuse(socket, "too_many_viewers").await,
             }
         }))

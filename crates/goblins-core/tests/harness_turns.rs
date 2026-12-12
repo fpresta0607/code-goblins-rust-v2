@@ -350,6 +350,77 @@ async fn completed_chat(
 }
 
 #[tokio::test]
+async fn takeover_waiting_on_the_idle_check_cannot_start_after_stop() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = completed_chat(root.path()).await;
+    let mut takeover = Box::pin(chats.takeover(
+        "chat-one",
+        TakeoverRequest {
+            operation_id: "late".into(),
+        },
+    ));
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        chats
+            .when_quiet(Path::new("/"), |_| async {
+                assert!(futures_util::poll!(&mut takeover).is_pending());
+                sessions.store.shutdown.cancel();
+                Ok::<_, goblins_core::harness::HarnessError>(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            takeover
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("engine is stopping")
+        );
+        assert!(chats.takeovers("chat-one").await.unwrap().is_empty());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_refused_before_session_admission_stays_queued_for_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let (sessions, chats) = services(root.path()).await;
+    create(&chats, root.path()).await;
+    let request = TurnRequest {
+        id: "waiting".into(),
+        text: "Work".into(),
+    };
+    let queued = chats.turn("chat-one", request).await.unwrap();
+
+    sessions.store.shutdown.cancel();
+    chats.tick().await.unwrap();
+    drop(chats);
+    drop(sessions);
+    let (sessions, chats) = services(root.path()).await;
+
+    assert_eq!(
+        chats.status("chat-one").await.unwrap().turns[0].state,
+        TurnState::Queued
+    );
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    chats.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    assert_eq!(
+        sessions
+            .status(&queued.session_id)
+            .await
+            .unwrap()
+            .launch_state,
+        "running"
+    );
+    let terminals: Value =
+        serde_json::from_slice(&fs::read(root.path().join("terminals.json")).unwrap()).unwrap();
+    assert_eq!(terminals.as_object().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn takeover_intent_survives_restart_blocks_turns_and_cancels_without_launch() {
     let root = tempfile::tempdir().unwrap();
     let (sessions, chats) = completed_chat(root.path()).await;
@@ -358,6 +429,14 @@ async fn takeover_intent_survives_restart_blocks_turns_and_cancels_without_launc
     };
     let takeover = chats.takeover("chat-one", request.clone()).await.unwrap();
     assert_eq!(takeover.state, TurnState::Queued);
+    let active = chats
+        .when_quiet(Path::new("/"), |active| async {
+            Ok::<_, goblins_core::harness::HarnessError>(active)
+        })
+        .await
+        .unwrap();
+    assert_eq!(active.len(), 1);
+    assert!(active[0].contains("manual-1"));
     assert_eq!(takeover.provider_session_id, "stable-thread");
     assert!(sessions.status(&takeover.session_id).await.is_err());
     assert!(

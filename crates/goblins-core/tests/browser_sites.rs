@@ -706,6 +706,27 @@ async fn only_a_running_site_of_the_project_opens_in_a_tab() {
 }
 
 #[tokio::test]
+async fn shutdown_releases_the_last_view_without_waiting_for_reconnection() {
+    let fixture = Fixture::new().await;
+    let (_server, view, _) = open_site(&fixture).await;
+    let store = &fixture.sessions.store;
+    let disposed = fixture.calls("Target.disposeBrowserContext").len();
+    assert!(!store.tasks.is_empty());
+
+    drop(view);
+    store.shutdown.cancel();
+    store.tasks.close();
+    tokio::time::timeout(std::time::Duration::from_secs(5), store.tasks.wait())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.calls("Target.disposeBrowserContext").len(),
+        disposed + 1
+    );
+}
+
+#[tokio::test]
 async fn the_owner_tabs_outlive_a_viewer_that_reconnects() {
     let fixture = Fixture::new().await;
     let (server, view, address) = open_site(&fixture).await;

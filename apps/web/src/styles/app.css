@@ -395,6 +395,10 @@
   will-change: transform;
   pointer-events: none;
   background: var(--color-canvas) var(--wall-scene) var(--wall-anchor) / cover no-repeat;
+
+  [data-theme="light"] &:not(.wall-veiled) {
+    background-image: radial-gradient(circle at top right, var(--color-canvas) var(--control-lg), transparent calc(4 * var(--control-md))), var(--wall-scene);
+  }
 }
 
 @utility wall-veiled {
@@ -415,8 +419,8 @@
   --wall-scene: url("../assets/roster/backgrounds/workshop-regular.webp");
   --wall-veil-map: url("../assets/roster/backgrounds/workshop-regular-veil.png");
   [data-theme="light"] & {
-    --wall-scene: none;
-    --wall-veil-map: none;
+    --wall-scene: url("../assets/roster/backgrounds/workshop-regular-light.webp");
+    --wall-veil-map: url("../assets/roster/backgrounds/workshop-regular-light-veil.png");
   }
 }
 
@@ -424,8 +428,8 @@
   --wall-scene: url("../assets/roster/backgrounds/workshop-working.webp");
   --wall-veil-map: url("../assets/roster/backgrounds/workshop-working-veil.png");
   [data-theme="light"] & {
-    --wall-scene: none;
-    --wall-veil-map: none;
+    --wall-scene: url("../assets/roster/backgrounds/workshop-working-light.webp");
+    --wall-veil-map: url("../assets/roster/backgrounds/workshop-working-light-veil.png");
   }
 }
 
@@ -433,8 +437,8 @@
   --wall-scene: url("../assets/roster/backgrounds/workshop-afk.webp");
   --wall-veil-map: url("../assets/roster/backgrounds/workshop-afk-veil.png");
   [data-theme="light"] & {
-    --wall-scene: none;
-    --wall-veil-map: none;
+    --wall-scene: url("../assets/roster/backgrounds/workshop-afk-light.webp");
+    --wall-veil-map: url("../assets/roster/backgrounds/workshop-afk-light-veil.png");
   }
 }
 

@@ -21,7 +21,7 @@ impl TaskService {
         let task_id = id.to_owned();
         builds.insert(
             id.to_owned(),
-            tokio::spawn(async move {
+            self.store.tasks.spawn(async move {
                 let built = this.context.build_stage_pack(&order).await;
                 this.attach_built(&task_id, &order, built).await
             }),

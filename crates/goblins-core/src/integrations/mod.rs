@@ -9,6 +9,7 @@ pub use agents::{
     AgentBinary, AgentDistribution, AgentManifest, AgentPackage, DistributionChoice,
     agent_environment_id, harness_profile, host_platform, parse_registry, seeded_agents,
 };
+pub mod mcp_registry;
 pub mod ssh;
 mod types;
 pub use types::*;

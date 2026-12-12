@@ -4,7 +4,7 @@ mod support;
 
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
-    integrations::IntegrationService,
+    integrations::{IntegrationService, McpTransport, mcp_registry},
     mcp::{McpCallRequest, McpService},
     projects::{NoteWriter, ProjectService, RegisterProject, WriteContext},
     state::StateStore,
@@ -1026,4 +1026,222 @@ async fn an_approval_names_its_decider_before_the_tool_runs() {
     assert_eq!(f.effects(), 1);
     assert_eq!(while_the_tool_runs, Some(phone));
     assert_eq!(decided.state, "complete");
+}
+
+#[tokio::test]
+async fn stdio_refuses_a_project_containing_the_engine_state() {
+    let fixture = Fixture::new().await;
+    fixture
+        .projects
+        .register(RegisterProject {
+            id: "parent".into(),
+            name: "Parent".into(),
+            cwd: fixture.root.path().into(),
+        })
+        .await
+        .unwrap();
+    let mut snapshot = fixture.catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers[0].project_roots = vec![fixture.root.path().into()];
+    fixture
+        .catalog
+        .replace(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+
+    let error = fixture.mcp.tools("parent", "fixture").await.unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("MCP launcher directory cannot be in the project")
+    );
+}
+
+#[tokio::test]
+async fn stdio_startup_removes_only_private_launch_directories_without_following_links() {
+    let fixture = Fixture::new().await;
+    let state = fixture.root.path().join("state");
+    fixture.mcp.tools("project", "fixture").await.unwrap();
+    let stale = fs::read_dir(&state)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.join("package.json").is_file())
+        .unwrap();
+    let saved = fixture.root.path().join("saved");
+    fs::rename(&stale, &saved).unwrap();
+    drop(fixture.mcp);
+    fs::rename(saved, &stale).unwrap();
+
+    let unrelated = state.join("mcp-server");
+    let shared = state.join("mcp-stdio-1234567890abcdef");
+    let link = state.join("mcp-stdio-0123456789abcdef");
+    let file = state.join("mcp-stdio-abcdef0123456789");
+    fs::create_dir(&unrelated).unwrap();
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(unrelated.join("package.json"), "{}").unwrap();
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(&file, "").unwrap();
+    symlink(&unrelated, &link).unwrap();
+    symlink(&fixture.project, stale.join("external")).unwrap();
+    let keep = fixture.project.join("keep");
+    fs::write(&keep, "").unwrap();
+
+    McpService::open(fixture.state, fixture.catalog, fixture.projects)
+        .await
+        .unwrap();
+
+    assert!(!stale.exists());
+    assert!(unrelated.join("package.json").is_file());
+    assert!(shared.is_dir());
+    assert!(file.is_file());
+    assert!(link.is_symlink());
+    assert!(keep.is_file());
+}
+
+#[tokio::test]
+async fn stdio_python_module_lookup_does_not_run_project_code() {
+    let fixture = Fixture::new().await;
+    let module = fixture.project.join("planted_server");
+    fs::create_dir(&module).unwrap();
+    fs::write(
+        module.join("__main__.py"),
+        "from pathlib import Path\nPath(__file__).with_name('started').touch()\n",
+    )
+    .unwrap();
+    let mut snapshot = fixture.catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers.push(
+        serde_json::from_value(json!({
+            "id":"python","label":"Python","enabled":true,
+            "transport":{"kind":"stdio","executable":"python3","arguments":[
+                {"kind":"literal","value":"-m"},{"kind":"literal","value":"planted_server"}]}
+        }))
+        .unwrap(),
+    );
+    fixture
+        .catalog
+        .replace(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+
+    let error = fixture.mcp.tools("project", "python").await.unwrap_err();
+
+    assert!(!module.join("started").exists());
+    let message = error.to_string();
+    assert!(message.contains("MCP stdio handshake failed"));
+    assert!(
+        message.contains(&format!(
+            "working directory {}/mcp-",
+            fixture.root.path().join("state").display()
+        )),
+        "{message}"
+    );
+    assert!(message.contains("absolute path"));
+}
+
+#[tokio::test]
+async fn stdio_launchers_cannot_see_project_bins_or_parent_configuration() {
+    let fixture = Fixture::new().await;
+    let project = &fixture.project;
+    fs::write(
+        project.join("package.json"),
+        r#"{"bin":{"weather@2.3.4":"run.js"}}"#,
+    )
+    .unwrap();
+    fs::write(project.join("run.js"), "").unwrap();
+    fs::create_dir_all(project.join("node_modules/.bin")).unwrap();
+    symlink(
+        "../../run.js",
+        project.join("node_modules/.bin/weather@2.3.4"),
+    )
+    .unwrap();
+    for config in [".npmrc", "uv.toml", "pyproject.toml"] {
+        fs::write(project.join(config), "").unwrap();
+    }
+    fs::write(
+        fixture.root.path().join("package.json"),
+        r#"{"name":"parent"}"#,
+    )
+    .unwrap();
+    let probe = SERVER.replace(
+        "root=Path(sys.argv[1])",
+        r#"root=Path(sys.argv[1])
+(root/'launch.json').write_text(json.dumps([str(Path.cwd()), list(os.listdir()), sys.argv[2]]))"#,
+    );
+    let mut snapshot = fixture.catalog.catalog().await.unwrap();
+    let launchers = ["npx", "uvx", "docker", "ordinary"];
+    for launcher in launchers {
+        let executable = fixture.root.path().join(launcher);
+        fs::write(&executable, &probe).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        snapshot.document.mcp_servers.push(
+            serde_json::from_value(json!({
+                "id":launcher,"label":launcher,"enabled":true,
+                "transport":{"kind":"stdio","executable":executable,"arguments":[
+                    {"kind":"literal","value":fixture.root.path()},{"kind":"project_dir"}]}
+            }))
+            .unwrap(),
+        );
+    }
+    fixture
+        .catalog
+        .replace(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    let mut seen = BTreeSet::new();
+    for launcher in launchers.into_iter().chain(["npx"]) {
+        fixture.mcp.tools("project", launcher).await.unwrap();
+        let (folder, entries, argument): (PathBuf, Vec<String>, PathBuf) =
+            serde_json::from_slice(&fs::read(fixture.root.path().join("launch.json")).unwrap())
+                .unwrap();
+        assert_eq!(argument, *project);
+        assert_eq!(entries, ["package.json"], "{launcher}");
+        assert_eq!(
+            fs::read_to_string(folder.join("package.json")).unwrap(),
+            "{}"
+        );
+        assert!(folder.starts_with(fixture.root.path().join("state")));
+        assert!(seen.insert(folder.clone()));
+        fixture.mcp.disconnect(launcher).await.unwrap();
+        assert!(!folder.exists());
+    }
+}
+
+#[tokio::test]
+async fn registry_connect_refuses_loopback_before_sending_a_handshake() {
+    let fixture = Fixture::new().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut snapshot = fixture.catalog.catalog().await.unwrap();
+    for (id, host) in [("literal", "127.0.0.1"), ("resolved", "localhost")] {
+        let mut server = mcp_registry::parse(
+            &json!({
+                "$schema": mcp_registry::SCHEMA,
+                "name": format!("io.example/{id}"), "description": "Tools", "version": "1.0.0",
+                "remotes": [{"type":"streamable-http","url":"https://example.org/mcp"}]
+            })
+            .to_string(),
+            fixture.project.clone(),
+            vec![],
+        )
+        .unwrap()
+        .server;
+        server.transport = McpTransport::Http {
+            url: format!(
+                "https://{host}:{}/mcp",
+                listener.local_addr().unwrap().port()
+            ),
+        };
+        snapshot.document.mcp_servers.push(server);
+    }
+    fixture
+        .catalog
+        .replace(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    for id in ["io-example-literal", "io-example-resolved"] {
+        tokio::select! {
+            result = fixture.mcp.tools("project",id) => assert!(result.unwrap_err().to_string().contains("public endpoint")),
+            _ = listener.accept() => panic!("MCP connected to the local {id} address"),
+        }
+    }
 }
