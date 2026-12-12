@@ -3,9 +3,9 @@ import { Icon } from "../Icon";
 import { PlanProposal } from "../ui/cards/plan-proposal";
 import { Tile } from "../ui/tile";
 import { Wall } from "../ui/wall";
+import { StreamNote } from "../shell/stream-note";
 import { AppWindow } from "./app-window";
 import { PROPOSAL_STAGE_ROWS, ROUTING_AXES, STAGE_ROUTING } from "./card-fixtures";
-import { CommandCenterKeycap } from "./command-center-keycap";
 import { CrewSidebar } from "./crew-sidebar";
 import { noop } from "./fixtures";
 import { WorkChat } from "./work-chat";
@@ -26,7 +26,7 @@ export function PlanProposalScene() {
           prompt="Redesign the checkout page."
           reply="This is design work, so I picked the Design work playbook: five stages, with Iris on the design itself."
         >
-          <CommandCenterKeycap />
+          <StreamNote icon="inbox" text="1 card waits in the Command Center" />
         </WorkChat>
         <div className="grid min-h-0 min-w-0 border-l border-divider">
           <Tile lead={<Icon name="inbox" />} name="Command Center" detail="plan" onNewTile={noop} onClose={noop}>
