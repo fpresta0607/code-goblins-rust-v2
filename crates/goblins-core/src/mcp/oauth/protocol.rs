@@ -330,10 +330,11 @@ impl Network {
         ))
     }
 
-    pub(super) async fn revoke(&self, grant: &Grant) -> Result<()> {
-        let Some(address) = &grant.revocation_endpoint else {
-            return Ok(());
-        };
+    pub(super) async fn revoke(&self, grant: &Grant, replacement: Option<&Grant>) -> Result<()> {
+        let address = grant
+            .revocation_endpoint
+            .as_deref()
+            .context("The provider does not offer revocation")?;
         endpoint(address)?;
         let client = client()?;
         let mut succeeded = true;
@@ -343,6 +344,11 @@ impl Network {
             .map(|token| (token, "refresh_token"))
             .chain([(&grant.access, "access_token")])
         {
+            if replacement
+                .is_some_and(|new| new.access == *token || new.refresh.as_ref() == Some(token))
+            {
+                continue;
+            }
             let body = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("client_id", &grant.client_id)
                 .append_pair("token_type_hint", hint)

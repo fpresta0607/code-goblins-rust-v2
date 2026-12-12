@@ -51,7 +51,7 @@ export function ConnectionsTile({ tileId, connectorId }: { tileId: string; conne
         <ConnectionsPanel
           connectors={connectors}
           openId={connectorId}
-          accounts={!isPhone && selected?.transport.kind === "http" && !selected.auth_profile_id && (
+          accounts={!isPhone && selected && (
             <ConnectorAccounts key={selected.id} client={client} server={selected.id} projects={projects} />
           )}
           failure={data.value ? data.error : ""}

@@ -31,6 +31,7 @@ fn origins() -> ConnectorOrigins {
 #[derive(Default)]
 struct Keys {
     locked: AtomicBool,
+    fail_delete: Mutex<Option<SecretAddress>>,
     items: Mutex<BTreeMap<SecretAddress, SecretValue>>,
 }
 
@@ -44,8 +45,15 @@ impl Keyring for Keys {
             })
         })
     }
-    fn find<'a>(&'a self, _: &'a SecretAddress) -> KeyringFuture<'a, Option<StoredSecret>> {
-        unreachable!()
+    fn find<'a>(&'a self, key: &'a SecretAddress) -> KeyringFuture<'a, Option<StoredSecret>> {
+        Box::pin(async move {
+            Ok(self
+                .items
+                .lock()
+                .await
+                .contains_key(key)
+                .then_some(StoredSecret { modified_ms: None }))
+        })
     }
     fn addresses(&self) -> KeyringFuture<'_, Vec<SecretAddress>> {
         unreachable!()
@@ -64,7 +72,12 @@ impl Keyring for Keys {
         })
     }
     fn delete<'a>(&'a self, key: &'a SecretAddress) -> KeyringFuture<'a, bool> {
-        Box::pin(async move { Ok(self.items.lock().await.remove(key).is_some()) })
+        Box::pin(async move {
+            if self.fail_delete.lock().await.as_ref() == Some(key) {
+                return Err(SecretError::Locked);
+            }
+            Ok(self.items.lock().await.remove(key).is_some())
+        })
     }
 }
 
@@ -79,6 +92,7 @@ struct Provider {
     revoked: AtomicBool,
     is_same_origin: AtomicBool,
     supports_issuer: AtomicBool,
+    can_revoke: AtomicBool,
     revocations: Mutex<Vec<String>>,
     resource: &'static str,
 }
@@ -130,7 +144,7 @@ impl Provider {
             }
             "GET /.well-known/openid-configuration/tenant" => json!({
                 "issuer":issuer, "authorization_endpoint":format!("{}/authorize", issuer.trim_end_matches("/tenant")),
-                "revocation_endpoint":"https://login.example/revoke",
+                "revocation_endpoint":self.can_revoke.load(Ordering::Relaxed).then_some("https://login.example/revoke"),
                 "token_endpoint":"https://login.example/token", "registration_endpoint":"https://login.example/register",
                 "code_challenge_methods_supported":["S256"], "authorization_response_iss_parameter_supported":self.supports_issuer.load(Ordering::Relaxed)
             }),
@@ -280,6 +294,7 @@ impl Fixture {
             revoked: AtomicBool::default(),
             is_same_origin: AtomicBool::default(),
             supports_issuer: AtomicBool::new(true),
+            can_revoke: AtomicBool::new(true),
             revocations: Mutex::default(),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -323,7 +338,7 @@ impl Fixture {
         params["state"].clone()
     }
 
-    async fn finish(&self, state: &str) -> Result<()> {
+    async fn finish(&self, state: &str) -> Result<SignInOutcome> {
         self.service
             .finish_connector_sign_in(
                 CALLBACK,
@@ -430,6 +445,192 @@ async fn sign_out_revokes_both_tokens_even_when_the_provider_fails() {
             result.unwrap();
         }
     }
+}
+
+#[tokio::test]
+async fn sign_out_reports_missing_revocation_endpoint() {
+    let fixture = Fixture::new(RESOURCE).await;
+    fixture.provider.can_revoke.store(false, Ordering::Relaxed);
+    fixture.finish(&fixture.start().await).await.unwrap();
+    check_local_sign_out(&fixture).await;
+}
+
+#[tokio::test]
+async fn sign_out_deletes_and_reports_an_unreadable_grant() {
+    let fixture = Fixture::new(RESOURCE).await;
+    fixture.finish(&fixture.start().await).await.unwrap();
+    let address = fixture.service.oauth.address("atlas", "weather");
+    fixture
+        .keys
+        .write(
+            &address,
+            &SecretValue::new(fixture.provider.refresh.clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(fixture.service.connector_accounts("weather").await.unwrap()[0].signed_in);
+    check_local_sign_out(&fixture).await;
+    assert!(
+        fixture
+            .service
+            .connector_accounts("weather")
+            .await
+            .unwrap()
+            .iter()
+            .all(|account| !account.signed_in)
+    );
+}
+
+async fn check_local_sign_out(fixture: &Fixture) {
+    let service = &fixture.service;
+    let result = service.connector_sign_out("atlas", "weather").await;
+    assert!(fixture.keys.items.lock().await.is_empty());
+    assert_eq!(
+        service.binding("atlas", "weather").await.unwrap(),
+        Some(false)
+    );
+    let error = result.unwrap_err();
+    fixture.check(&format!("{error:?}"));
+    assert!(
+        error
+            .to_string()
+            .contains("Revoke access in the provider's account settings")
+    );
+    assert!(fixture.provider.revocations.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn removal_cleans_up_a_grant_left_by_a_failed_local_delete() {
+    let fixture = Fixture::new(RESOURCE).await;
+    let service = &fixture.service;
+    fixture.finish(&fixture.start().await).await.unwrap();
+    *fixture.keys.fail_delete.lock().await = Some(service.oauth.address("atlas", "weather"));
+    assert!(service.revoke("atlas", "weather").await.is_err());
+    assert_eq!(
+        service.binding("atlas", "weather").await.unwrap(),
+        Some(false)
+    );
+    assert!(service.connector_accounts("weather").await.unwrap()[0].signed_in);
+    assert!(service.tools("atlas", "weather").await.is_err());
+    *fixture.keys.fail_delete.lock().await = None;
+    let mut snapshot = service.catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers.clear();
+    service
+        .replace_catalog(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    assert!(fixture.keys.items.lock().await.is_empty());
+    assert!(service.binding("atlas", "weather").await.unwrap().is_none());
+    assert_eq!(fixture.provider.revocations.lock().await.len(), 2);
+}
+
+#[tokio::test]
+async fn removal_attempts_every_delete_and_revocation_after_failures() {
+    let fixture = Fixture::new(RESOURCE).await;
+    let service = &fixture.service;
+    let mut snapshot = service.catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers[0].project_roots.clear();
+    let mut snapshot = service
+        .replace_catalog(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    for project in ["atlas", "other"] {
+        fixture
+            .finish(&fixture.start_for(project).await)
+            .await
+            .unwrap();
+    }
+    let failed = service.oauth.address("atlas", "weather");
+    *fixture.keys.fail_delete.lock().await = Some(failed.clone());
+    fixture.provider.revoked.store(true, Ordering::Relaxed);
+    snapshot.document.mcp_servers.clear();
+    let error = service
+        .replace_catalog(snapshot.revision, snapshot.document)
+        .await
+        .unwrap_err();
+    fixture.check(&format!("{error:?}"));
+    assert_eq!(fixture.provider.revocations.lock().await.len(), 4);
+    assert!(error.to_string().contains("keyring"));
+    assert!(error.to_string().contains("Revoke access"));
+    assert_eq!(fixture.keys.items.lock().await.len(), 1);
+    assert!(fixture.keys.items.lock().await.contains_key(&failed));
+    assert_eq!(
+        service.binding("atlas", "weather").await.unwrap(),
+        Some(false)
+    );
+    assert!(service.binding("other", "weather").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_profile_does_not_hide_or_reuse_an_existing_sign_in() {
+    let fixture = Fixture::new(RESOURCE).await;
+    let service = &fixture.service;
+    fixture.finish(&fixture.start().await).await.unwrap();
+    let mut snapshot = service.catalog.catalog().await.unwrap();
+    snapshot.document.auth_profiles.push(
+        serde_json::from_value(json!({
+            "id":"login", "label":"Login", "kind":"external_login", "enabled":true
+        }))
+        .unwrap(),
+    );
+    snapshot.document.mcp_servers[0].auth_profile_id = Some("login".into());
+    service
+        .replace_catalog(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+    let accounts = service.connector_accounts("weather").await.unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert!(accounts[0].signed_in);
+    assert!(service.tools("atlas", "weather").await.is_err());
+    service
+        .connector_sign_out("atlas", "weather")
+        .await
+        .unwrap();
+    assert!(
+        service
+            .connector_accounts("weather")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fixture.provider.revocations.lock().await.len(), 2);
+}
+
+#[tokio::test]
+async fn signing_in_again_revokes_the_replaced_grant_and_keeps_the_new_one() {
+    let fixture = Fixture::new(RESOURCE).await;
+    let service = &fixture.service;
+    fixture.finish(&fixture.start().await).await.unwrap();
+    service.tools("atlas", "weather").await.unwrap();
+    assert!(matches!(
+        fixture.finish(&fixture.start().await).await.unwrap(),
+        SignInOutcome::SignedIn
+    ));
+    assert_eq!(
+        *fixture.provider.revocations.lock().await,
+        ["refresh_token", "access_token"]
+    );
+    let saved = service
+        .grant(fixture.keys.as_ref(), "atlas", "weather")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.access == fixture.provider.initial_access);
+    assert!(service.connector_accounts("weather").await.unwrap()[0].signed_in);
+}
+
+#[tokio::test]
+async fn a_replacement_reports_when_the_previous_grant_cannot_be_revoked() {
+    let fixture = Fixture::new(RESOURCE).await;
+    fixture.provider.can_revoke.store(false, Ordering::Relaxed);
+    fixture.finish(&fixture.start().await).await.unwrap();
+    fixture.service.tools("atlas", "weather").await.unwrap();
+    fixture.provider.can_revoke.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        fixture.finish(&fixture.start().await).await.unwrap(),
+        SignInOutcome::PreviousGrantNotRevoked
+    ));
+    assert!(fixture.service.connector_accounts("weather").await.unwrap()[0].signed_in);
 }
 
 #[tokio::test]
@@ -676,8 +877,13 @@ async fn sign_out_invalidates_pending_links_and_endpoint_changes_cannot_reuse_gr
         .replace(snapshot.revision, snapshot.document)
         .await
         .unwrap();
-    assert!(!service.connector_accounts("weather").await.unwrap()[0].signed_in);
+    assert!(service.connector_accounts("weather").await.unwrap()[0].signed_in);
     assert!(service.tools("atlas", "weather").await.is_err());
+    service
+        .connector_sign_out("atlas", "weather")
+        .await
+        .unwrap();
+    assert_eq!(fixture.provider.revocations.lock().await.len(), 2);
     assert_eq!(fixture.provider.exchanges.load(Ordering::Relaxed), 1);
 }
 

@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use goblins_core::mcp::ConnectorOrigins;
+use goblins_core::mcp::{ConnectorOrigins, SignInOutcome};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -107,7 +107,7 @@ async fn callback(
         return refused;
     };
     let code = reply.code.as_deref().filter(|_| reply.error.is_none());
-    if control
+    match control
         .app
         .mcp
         .finish_connector_sign_in(
@@ -117,9 +117,12 @@ async fn callback(
             code,
         )
         .await
-        .is_err()
     {
-        return refused;
+        Ok(SignInOutcome::SignedIn) => (StatusCode::OK, "Signed in. Return to Connections."),
+        Ok(SignInOutcome::PreviousGrantNotRevoked) => (
+            StatusCode::OK,
+            "Signed in. The previous sign-in could not be revoked. Revoke its access in the provider's account settings.",
+        ),
+        Err(_) => refused,
     }
-    (StatusCode::OK, "Signed in. Return to Connections.")
 }

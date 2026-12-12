@@ -139,11 +139,25 @@ try {
   for (const name of ["Browser tools", "GitHub", "Sentry"]) await expect(row(name)).toHaveAttribute("aria-expanded", "false");
   await review("connections-list");
 
+  const remainingGrants = new Set(["github", "sentry"]);
+  for (const id of remainingGrants) {
+    const url = `${origin}/v2/mcp/servers/${id}/oauth`;
+    await page.route(url, (route) => route.fulfill({ json: { accounts: remainingGrants.has(id) ? [{ project_id: "atlas", signed_in: true, needs_encrypted_store_approval: false }] : [] } }));
+    await page.route(`${url}/sign-out`, (route) => {
+      assert.deepEqual(route.request().postDataJSON(), { project_id: "atlas" });
+      remainingGrants.delete(id);
+      return route.fulfill({ json: { signed_in: false } });
+    });
+  }
+  const signOut = detail.getByRole("button", { name: "Sign out", exact: true });
+  const projectAccess = detail.getByRole("group", { name: "Project access" });
   await row("GitHub").click();
   await expect(row("GitHub")).toHaveAttribute("aria-expanded", "true");
-  await expect(detail.getByRole("listitem")).toHaveText(["Needs you to sign in", "Runs on a remote server", "Asks you before each call"]);
+  await expect(projectAccess).toContainText("Signed in with OAuth");
+  await expect(signOut).toBeEnabled();
+  await expect(detail.getByRole("listitem")).toHaveText(["Profile needs sign-in", "Runs on a remote server", "Asks you before each call"]);
   const factColor = (text) => detail.getByRole("listitem").filter({ hasText: text }).evaluate((item) => getComputedStyle(item).color);
-  assert.equal(await factColor("Needs you to sign in"), NIGHT_WAITING, "the fact that needs the owner stands out");
+  assert.equal(await factColor("Profile needs sign-in"), NIGHT_WAITING, "the fact that needs the owner stands out");
   assert.notEqual(await factColor("Runs on a remote server"), NIGHT_WAITING);
   const tools = detail.getByRole("group", { name: "Tools", exact: true });
   await expect(tools.getByText("Search issues", { exact: true })).toBeVisible();
@@ -165,6 +179,9 @@ try {
   assert.ok(!leaked.includes("not-for-the-screen") && !leaked.includes("/secret/github-token") && !leaked.includes("<script>"), "nothing about where a connector lives or what it answered reaches the screen");
   assert.equal(await page.evaluate(() => "owned" in window), false);
   await review("connections-open");
+  await signOut.click();
+  await expect(projectAccess).toHaveCount(0);
+  assert.equal(remainingGrants.has("github"), false);
 
   await past.getByRole("button", { name: /^Search issues/ }).click();
   const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
@@ -174,19 +191,12 @@ try {
   await row("GitHub").click();
   await expect(row("GitHub")).toHaveAttribute("aria-expanded", "false");
   await expect(detail).toHaveCount(0);
-  const disabled = `${origin}/v2/mcp/servers/sentry/oauth`;
-  let hasGrant = true;
-  await page.route(disabled, (route) => route.fulfill({ json: { accounts: hasGrant ? [{ project_id: "atlas", signed_in: true, needs_encrypted_store_approval: false }] : [] } }));
-  await page.route(`${disabled}/sign-out`, (route) => {
-    hasGrant = false;
-    return route.fulfill({ json: { signed_in: false } });
-  });
   await row("Sentry").click();
-  await detail.getByRole("button", { name: "Sign out", exact: true }).click();
-  await expect(detail.getByRole("group", { name: "Project access" })).toHaveCount(0);
-  assert.equal(hasGrant, false);
+  await signOut.click();
+  await expect(projectAccess).toHaveCount(0);
+  assert.equal(remainingGrants.size, 0);
   for (const text of ["Runs its tools without asking", "List issues", "No calls yet"]) await expect(detail.getByText(text, { exact: true })).toBeVisible();
-  await expect(detail.getByText("Needs you to sign in", { exact: true })).toHaveCount(0);
+  await expect(detail.getByText("Profile needs sign-in", { exact: true })).toHaveCount(0);
 
   operations.push(call("snapshot", "browser-tools", "browser_snapshot", "awaiting_approval", 0, "studio"));
   await expect(row("Browser tools").getByRole("img", { name: "waiting", exact: true }), "a call that starts waiting shows on its connector").toBeVisible();

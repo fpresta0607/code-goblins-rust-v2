@@ -15,7 +15,7 @@ const CALL_STATES: Readonly<Record<ConnectorCall["state"], CallState>> = {
 };
 
 const SIGN_IN_FACTS: Readonly<Record<ConnectorSignIn["readiness"], CardFact>> = {
-  needs_login: { icon: "key", text: "Needs you to sign in", tone: "waiting" },
+  needs_login: { icon: "key", text: "Profile needs sign-in", tone: "waiting" },
   declared_ready: { icon: "key", text: "Marked as signed in" },
   unchecked: { icon: "key", text: "Sign-in not checked" },
 };

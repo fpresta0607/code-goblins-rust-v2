@@ -14,7 +14,7 @@ use crate::{
     state::{Schema, StateError, StateStore, now_ms},
 };
 use anyhow::{Context, Result, bail, ensure};
-pub use oauth::{ConnectorOrigins, ConnectorSignIn};
+pub use oauth::{ConnectorOrigins, ConnectorSignIn, SignInOutcome};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "mcp",

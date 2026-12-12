@@ -48,7 +48,7 @@ export function ConnectorAccounts({ client, server, projects }: Props) {
         const authorization = !account.signed_in && pending?.project === project ? pending.authorization : null;
         return (
           <Fragment key={project}>
-            <AccountLine lead={null} name={projects.find((item) => item.id === project)?.name ?? project} detail={account.signed_in ? "Signed in" : "Signed out"}>
+            <AccountLine lead={null} name={projects.find((item) => item.id === project)?.name ?? project} detail={account.signed_in ? "Signed in with OAuth" : "Signed out"}>
               <TextButton disabled={isBusy} onClick={() => void change(account)}>{account.signed_in ? "Sign out" : "Sign in"}</TextButton>
             </AccountLine>
             {authorization && (authorization.link ? (

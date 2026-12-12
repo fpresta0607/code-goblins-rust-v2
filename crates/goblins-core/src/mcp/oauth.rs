@@ -55,6 +55,12 @@ pub struct ConnectorOrigins {
     issuer_origin: String,
 }
 
+#[derive(Debug)]
+pub enum SignInOutcome {
+    SignedIn,
+    PreviousGrantNotRevoked,
+}
+
 #[derive(Serialize)]
 pub struct ConnectorSignIn {
     #[serde(flatten)]
@@ -116,6 +122,40 @@ pub struct ConnectorAccount {
     project_id: String,
     signed_in: bool,
     needs_encrypted_store_approval: bool,
+}
+
+#[derive(Default)]
+struct GrantCleanup {
+    grants: Vec<Grant>,
+    local_failures: Vec<String>,
+    needs_manual_revocation: bool,
+}
+
+impl GrantCleanup {
+    async fn finish(mut self, network: &Network, catalog_saved: bool) -> Result<()> {
+        for grant in self.grants {
+            self.needs_manual_revocation |= network.revoke(&grant, None).await.is_err();
+        }
+        if self.local_failures.is_empty() && !self.needs_manual_revocation {
+            return Ok(());
+        }
+        let mut report = Vec::new();
+        if catalog_saved {
+            report.push("Catalog saved.".to_owned());
+        }
+        if self.local_failures.is_empty() {
+            report.push("Signed out locally.".to_owned());
+        } else {
+            report.extend(self.local_failures);
+        }
+        if self.needs_manual_revocation {
+            report.push(
+                "Could not confirm revocation. Revoke access in the provider's account settings."
+                    .to_owned(),
+            );
+        }
+        anyhow::bail!("{}", report.join(" "))
+    }
 }
 
 type Connections = BTreeMap<String, Arc<Connection>>;
@@ -215,34 +255,28 @@ impl McpService {
             .iter()
             .find(|s| s.id == server)
             .context("MCP server is missing")?;
-        let McpTransport::Http { url } = &definition.transport else {
-            return Ok(vec![]);
-        };
-        if definition.auth_profile_id.is_some()
-            || definition.environment_id.is_some()
-            || endpoint(url).is_err()
-        {
-            return Ok(vec![]);
-        }
+        let can_sign_in = definition.enabled
+            && definition.auth_profile_id.is_none()
+            && definition.environment_id.is_none()
+            && matches!(&definition.transport, McpTransport::Http { url } if endpoint(url).is_ok());
         let mut accounts = Vec::new();
         for project in self.projects.list().await? {
-            let roots = self.projects.authorization_roots(&project.id).await?;
-            if check_scope(&roots, &definition.project_roots).is_err() {
-                continue;
-            }
-            let mut signed_in = false;
-            if self.binding(&project.id, server).await? == Some(true) {
-                let keyring = self.keyring().await?;
-                signed_in = self
-                    .grant(keyring.as_ref(), &project.id, server)
+            let signed_in = self.binding(&project.id, server).await?.is_some()
+                && self
+                    .keyring()
                     .await?
-                    .filter(|grant| grant.resource == *url)
-                    .is_some_and(|grant| {
-                        grant.refresh.is_some()
-                            || grant.expires.is_none_or(|expiry| expiry > now_ms())
-                    });
-            }
-            if !definition.enabled && !signed_in {
+                    .find(&self.oauth.address(&project.id, server))
+                    .await
+                    .map_err(keyring_error)?
+                    .is_some();
+            if !signed_in
+                && (!can_sign_in
+                    || check_scope(
+                        &self.projects.authorization_roots(&project.id).await?,
+                        &definition.project_roots,
+                    )
+                    .is_err())
+            {
                 continue;
             }
             accounts.push(ConnectorAccount {
@@ -315,7 +349,7 @@ impl McpService {
         state: &str,
         issuer: Option<&str>,
         code: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<SignInOutcome> {
         let digest = hex::encode(Sha256::digest(state));
         let (scope, item) = {
             let mut pending = self.oauth.pending.lock().await;
@@ -370,6 +404,9 @@ impl McpService {
             INVALID_CALLBACK
         );
         let keyring = self.keyring().await?;
+        let previous = self
+            .grant(keyring.as_ref(), &scope.project, &scope.server)
+            .await?;
         evict(&mut connections, &scope.project, &scope.server);
         grant
             .save(
@@ -377,7 +414,21 @@ impl McpService {
                 &self.oauth.address(&scope.project, &scope.server),
             )
             .await?;
-        self.set_binding(&scope.project, &scope.server, true).await
+        self.set_binding(&scope.project, &scope.server, true)
+            .await?;
+        drop(connections);
+        drop(pending);
+        if let Some(previous) = previous
+            && self
+                .oauth
+                .network
+                .revoke(&previous, Some(&grant))
+                .await
+                .is_err()
+        {
+            return Ok(SignInOutcome::PreviousGrantNotRevoked);
+        }
+        Ok(SignInOutcome::SignedIn)
     }
 
     pub async fn connector_sign_out(&self, project: &str, server: &str) -> Result<()> {
@@ -395,17 +446,12 @@ impl McpService {
             return Ok(());
         }
         let keyring = self.keyring().await?;
-        let grant = self.remove_grant(keyring.as_ref(), project, server).await?;
+        let mut cleanup = GrantCleanup::default();
+        self.remove_grant(keyring.as_ref(), project, server, false, &mut cleanup)
+            .await;
         drop(connections);
         drop(pending);
-        if let Some(grant) = grant {
-            self.oauth
-                .network
-                .revoke(&grant)
-                .await
-                .context("Signed out locally. Revoke access in the provider's account settings.")?;
-        }
-        Ok(())
+        cleanup.finish(&self.oauth.network, false).await
     }
 
     async fn remove_grant(
@@ -413,14 +459,41 @@ impl McpService {
         keyring: &dyn Keyring,
         project: &str,
         server: &str,
-    ) -> Result<Option<Grant>> {
-        let grant = self.grant(keyring, project, server).await?;
-        keyring
+        removed: bool,
+        cleanup: &mut GrantCleanup,
+    ) {
+        match self.grant(keyring, project, server).await {
+            Ok(Some(grant)) => cleanup.grants.push(grant),
+            Ok(None) => {}
+            Err(_) => cleanup.needs_manual_revocation = true,
+        }
+        let deleted = keyring
             .delete(&self.oauth.address(project, server))
             .await
-            .map_err(keyring_error)?;
-        self.set_binding(project, server, false).await?;
-        Ok(grant)
+            .is_ok();
+        if !deleted {
+            cleanup.local_failures.push(format!(
+                "Could not delete the keyring entry for {server} in {project}."
+            ));
+        }
+        let ids = (project.to_owned(), server.to_owned());
+        let result = self
+            .store
+            .call(move |db, _| {
+                let sql = if removed && deleted {
+                    "DELETE FROM mcp_oauth_v1 WHERE project_id=?1 AND server_id=?2"
+                } else {
+                    "UPDATE mcp_oauth_v1 SET signed_in=0 WHERE project_id=?1 AND server_id=?2"
+                };
+                db.execute(sql, ids)?;
+                Ok(())
+            })
+            .await;
+        if result.is_err() {
+            cleanup.local_failures.push(format!(
+                "Could not update the sign-in record for {server} in {project}."
+            ));
+        }
     }
 
     pub async fn replace_catalog(
@@ -433,24 +506,19 @@ impl McpService {
         let mut bindings = self
             .store
             .call(|db, _| {
-                let mut query =
-                    db.prepare("SELECT project_id,server_id,signed_in FROM mcp_oauth_v1")?;
+                let mut query = db.prepare("SELECT project_id,server_id FROM mcp_oauth_v1")?;
                 Ok(query
                     .query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, bool>(2)?,
-                        ))
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?)
             })
             .await?;
-        bindings.retain(|(_, server, _)| !document.mcp_servers.iter().any(|s| s.id == *server));
-        let keyring = if bindings.iter().any(|(_, _, signed_in)| *signed_in) {
-            Some(self.keyring().await?)
-        } else {
+        bindings.retain(|(_, server)| !document.mcp_servers.iter().any(|s| s.id == *server));
+        let keyring = if bindings.is_empty() {
             None
+        } else {
+            Some(self.keyring().await?)
         };
         let snapshot = self.catalog.replace(revision, document).await?;
         pending.retain(|_, item| {
@@ -463,36 +531,16 @@ impl McpService {
         for (_, connection) in std::mem::take(&mut *connections) {
             connection.peer.cancellation_token().cancel();
         }
-        let mut grants = Vec::new();
-        for (project, server, signed_in) in bindings {
-            if signed_in
-                && let Some(keyring) = &keyring
-                && let Some(grant) = self
-                    .remove_grant(keyring.as_ref(), &project, &server)
-                    .await?
-            {
-                grants.push(grant);
+        let mut cleanup = GrantCleanup::default();
+        if let Some(keyring) = keyring {
+            for (project, server) in bindings {
+                self.remove_grant(keyring.as_ref(), &project, &server, true, &mut cleanup)
+                    .await;
             }
-            self.store
-                .call(move |db, _| {
-                    db.execute(
-                        "DELETE FROM mcp_oauth_v1 WHERE project_id=?1 AND server_id=?2",
-                        params![project, server],
-                    )?;
-                    Ok(())
-                })
-                .await?;
         }
         drop(connections);
         drop(pending);
-        let mut failed = false;
-        for grant in grants {
-            failed |= self.oauth.network.revoke(&grant).await.is_err();
-        }
-        ensure!(
-            !failed,
-            "Catalog saved and signed out locally. Revoke access in the provider's account settings."
-        );
+        cleanup.finish(&self.oauth.network, true).await?;
         Ok(snapshot)
     }
 
