@@ -269,14 +269,14 @@ async fn a_message_still_reading_its_body_at_stop_is_refused() {
     let engine = Engine::start(root.path()).await;
     let chats = &engine.application.chats;
     chats
-        .grant_full_access("chat-one", root.path())
+        .grant_outside_sandbox("chat-one", root.path())
         .await
         .unwrap();
     chats
         .create(
             serde_json::from_value(json!({
                 "id": "chat-one", "kind": "codex", "executable": "/bin/sh",
-                "cwd": root.path(), "options": {"sandbox": {"mode": "full_access"}}
+                "cwd": root.path(), "options": {"sandbox": {"mode": "outside_sandbox"}}
             }))
             .unwrap(),
         )
@@ -392,12 +392,12 @@ async fn a_message_queued_with_no_turn_yet_keeps_the_engine_running() {
     let engine = Engine::start(root.path()).await;
     let chats = &engine.application.chats;
     chats
-        .grant_full_access("chat-one", root.path())
+        .grant_outside_sandbox("chat-one", root.path())
         .await
         .unwrap();
     let request: ChatCreateRequest = serde_json::from_value(json!({
         "id": "chat-one", "kind": "codex", "executable": "/bin/sh",
-        "cwd": root.path(), "options": {"sandbox": {"mode": "full_access"}}
+        "cwd": root.path(), "options": {"sandbox": {"mode": "outside_sandbox"}}
     }))
     .unwrap();
     chats.create(request).await.unwrap();
@@ -684,14 +684,14 @@ async fn signal_stop_waits_for_dispatch_and_the_next_start_launches_once() {
     let engine = Engine::start(root.path()).await;
     let chats = &engine.application.chats;
     chats
-        .grant_full_access("chat-one", root.path())
+        .grant_outside_sandbox("chat-one", root.path())
         .await
         .unwrap();
     chats
         .create(
             serde_json::from_value(json!({
                 "id": "chat-one", "kind": "codex", "executable": "/bin/sh",
-                "cwd": root.path(), "options": {"sandbox": {"mode": "full_access"}},
+                "cwd": root.path(), "options": {"sandbox": {"mode": "outside_sandbox"}},
                 "resources":{"memory_bytes":1048576,"cpu_slots":1}
             }))
             .unwrap(),
