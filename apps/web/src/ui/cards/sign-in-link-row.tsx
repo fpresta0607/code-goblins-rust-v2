@@ -31,7 +31,7 @@ export function SignInLinkRow({ url, number, forward, onOpen }: { url: string; n
       {forward && command && (
         <li aria-label="Forwarded connection" className="grid min-w-0 gap-1">
           {isBlocked ? (
-            <StateLine kind="error" text={`Could not verify port ${forward.port} for this sign-in. Close anything else using it and try again.`} />
+            <StateLine kind="error" text={`Could not verify port ${forward.port} for this sign-in`} />
           ) : desktop && status === "opening" ? (
             <StateLine kind="loading" text={`Forwarding port ${forward.port}`} />
           ) : desktop && status === "ready" ? (
