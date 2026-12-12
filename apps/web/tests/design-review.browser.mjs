@@ -41,6 +41,11 @@ const LAYOUT_FIX = "a7d42c8ba21a2df90955e7cb04256905de722ca1";
 const EMPTY_FIX = "a647e4a78722339c50b8b2dbbb08480c5a35084e";
 const MOTION_FIX = "683bd268c4e26f67ba42eb1b1aceda144055298a";
 const BUDGET_FIX = "c8797542ac65ca4b75bf849abb3a00e37542aff2";
+const BROWSER_SETUP = {
+  "Setup: herdr core and browser missing": { meter: "0 of 2 ready", primary: "Download" },
+  "Setup: browser digest mismatch": { meter: "0 of 1 ready", primary: "Download" },
+  "Setup: computer ready": { meter: "3 of 3 ready", primary: "Continue" },
+};
 const EMPTY_ACTIONS = {
   "Decisions wait here": "Open crew",
   "Files open here": "Find file",
@@ -94,12 +99,15 @@ function comparison(surface) {
 function record(surface, route, theme, width, state, image, issues, actions, controls) {
   const feature = (routes.get(surface) ?? surface).replace(/^launcher-/, "");
   const [reference, pattern, comparisonNote] = PATTERNS[comparison(feature)];
+  const setup = BROWSER_SETUP[state.split(" / ")[0]];
   const expected = ({
     "review-card": "Checks, change size and evidence before Merge or Send back",
     "notice-stopped": "Stopped turn with a way back to the CEO",
     "notice-shipped": "Finished quest with a way to open it",
     "notice-update": "Version and a route to About",
-  })[feature] ?? TILES[feature] ?? DECISIONS[feature.replace(/-card.*$/, "")] ?? pattern;
+  })[feature] ?? TILES[feature] ?? DECISIONS[feature.replace(/-card.*$/, "")] ?? (setup
+    ? `First-run meter shows ${setup.meter} with ${setup.primary} as the only primary action (DESIGN.md lines 63 and 87)`
+    : pattern);
   assert.ok(REFERENCES[reference], reference);
   const row = { surface, route, theme, width: VIEWPORTS[width].width, state, reference, url: REFERENCES[reference], pattern, comparisonNote, expected, retestImage: image };
   const fixes = [];
@@ -352,7 +360,7 @@ const GALLERY_SECTIONS = {
   frames: [2, 1, 1],
   stream: Array(16).fill(1),
   scenes: Array(8).fill(1),
-  cards: [4, 2, 2, 1, 2, 3, 28, 12, 2],
+  cards: [4, 2, 2, 1, 2, 3, 30, 12, 2],
   "merge-train": [7, 4, 3],
   tiles: [1, 1, 1, 1, 1, 1, 2],
   plans: [1, 1, 1, 13],
@@ -420,6 +428,12 @@ async function reviewGallery(browser, width, theme) {
     }
     galleryInventory ??= inventory;
     assert.deepEqual(inventory, galleryInventory);
+    for (const [label, { meter, primary }] of Object.entries(BROWSER_SETUP)) {
+      assert.ok(inventory.some((surface) => surface.endsWith(` ${label}`)), label);
+      const card = page.getByRole("group", { name: label, exact: true });
+      assert.ok(await card.getByRole("img", { name: meter, exact: true }).isVisible(), label);
+      assert.deepEqual(await card.locator("[data-keycap]").allInnerTexts(), [primary], label);
+    }
     for (const state of ["loading", "error", "stale", "Empty:", "not served"]) assert.ok(inventory.some((item) => item.includes(state)), state);
   } finally {
     await page.close();
