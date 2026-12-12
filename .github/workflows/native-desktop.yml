@@ -8,6 +8,7 @@ on:
       - 'crates/**'
       - 'Cargo.*'
       - 'scripts/native-desktop-smoke.sh'
+      - 'scripts/native_tray_smoke.py'
       - 'scripts/native-desktop-smoke-macos.sh'
       - 'scripts/macos-window.swift'
       - 'scripts/mark-msi-program.py'
@@ -50,7 +51,7 @@ jobs:
             if grep -qF packages.microsoft.com "$source"; then sudo rm -f "$source"; fi
           done
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf xvfb imagemagick openbox xdotool x11-utils dbus-x11
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf xvfb imagemagick openbox xdotool x11-utils dbus-x11 python3-pyatspi python3-dbus at-spi2-core
       - name: Pinned Rust
         run: |
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -126,9 +127,16 @@ jobs:
           export GOBLINS_TEST_RUNTIME="/usr/lib/Code Goblins/runtime"
           export GOBLINS_TEST_HERDR="$GOBLINS_TEST_RUNTIME/herdr-core"
           "$GOBLINS_TEST_HERDR" --version
+          export HOME="$RUNNER_TEMP/goblins-native-home"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/goblins-native-runtime"
+          mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+          restriction="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)"
+          trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns="$restriction"' EXIT
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --unshare-pid --ro-bind / / /bin/true
           # Use software rendering for the isolated test display, not as a
           # production runtime default. Capture the actual mapped window.
-          dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" bash scripts/native-desktop-smoke.sh
+          xvfb-run -a -s "-nolisten local -screen 0 1440x1000x24" dbus-run-session -- bash scripts/native-desktop-smoke.sh
       - name: macOS mount native package and inspect bundled runtime
         if: runner.os == 'macOS'
         shell: bash
