@@ -97,7 +97,7 @@ export function createConnectionsClient(token: string) {
   const oauth = (server: string) => `/mcp/servers/${encodeURIComponent(server)}/oauth`;
   return {
     accounts: async (server: string, signal: AbortSignal) =>
-      checked(z.object({ accounts: z.array(accountSchema) }), await request(oauth(server), undefined, signal)).accounts,
+      checked(z.object({ accounts: boundedArray(accountSchema, 512) }), await request(oauth(server), undefined, signal)).accounts,
     start: async (server: string, project: string, approveEncryptedStore: boolean, confirm?: ConnectorOrigins) => {
       const result = checked(startSchema, await request(`${oauth(server)}/start`, { project_id: project, approve_encrypted_store: approveEncryptedStore, confirm }));
       const { resource_origin, issuer_origin, link } = result;
