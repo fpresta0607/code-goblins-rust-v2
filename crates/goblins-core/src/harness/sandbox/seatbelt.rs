@@ -6,6 +6,7 @@ const BASE: &str = r#"(version 1)
 (allow process-fork sysctl-read)
 (allow signal (target same-sandbox))
 (allow file-read-metadata)
+(allow file-read-data (literal "/"))
 (allow file-read* file-map-executable process-exec
     (subpath "/bin") (subpath "/sbin") (subpath "/usr/bin") (subpath "/usr/sbin")
     (subpath "/usr/lib") (subpath "/usr/libexec") (subpath "/usr/share")

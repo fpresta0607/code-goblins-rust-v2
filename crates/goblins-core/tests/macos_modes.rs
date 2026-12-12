@@ -11,7 +11,7 @@ use std::{
 use goblins_core::{
     harness::{
         ChatCreateRequest, ChatService, Sandbox, SandboxStatus, TakeoverRequest, TurnRequest,
-        TurnState, run_wrapper,
+        TurnState, run_interactive, run_wrapper,
     },
     resources::ResourcePolicy,
     session::SessionService,
@@ -22,6 +22,8 @@ const PROVIDER: &str = r#"#!/bin/sh
 set -eu
 if [ "$1" = exec ]; then
     /bin/cat >/dev/null
+else
+    [ "$1" = resume ] && [ -t 0 ] && [ -t 1 ] || exit 3
 fi
 [ "$(/bin/cat input)" = project ]
 if /bin/cat "$OUTSIDE" >/dev/null 2>&1; then read_outside=yes; else read_outside=no; fi
@@ -92,23 +94,26 @@ impl Fixture {
         .unwrap()
     }
 
-    async fn run(&self, id: &str, expected: &str) {
-        self.chats.turn("chat", turn(id)).await.unwrap();
+    async fn dispatch(&self) -> (PathBuf, Value) {
         self.chats.tick().await.unwrap();
         self.sessions.tick().await.unwrap();
         let path = self.root.path().join("runtime.json");
-        let mut runtime: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        let terminal = runtime["terminals"]
-            .as_array_mut()
-            .unwrap()
-            .last_mut()
-            .unwrap();
-        let launch = Path::new(terminal["argv"][2].as_str().unwrap());
-        let descriptor: Value = serde_json::from_slice(&fs::read(launch).unwrap()).unwrap();
+        let runtime: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let terminal = runtime["terminals"].as_array().unwrap().last().unwrap();
+        (
+            PathBuf::from(terminal["argv"][2].as_str().unwrap()),
+            runtime,
+        )
+    }
+
+    async fn run(&self, id: &str, expected: &str) {
+        self.chats.turn("chat", turn(id)).await.unwrap();
+        let (launch, mut runtime) = self.dispatch().await;
+        let descriptor: Value = serde_json::from_slice(&fs::read(&launch).unwrap()).unwrap();
         if id == "resumed" {
             assert_eq!(descriptor["resume_id"], "fixture-session");
         }
-        let code = run_wrapper(launch).await.unwrap();
+        let code = run_wrapper(&launch).await.unwrap();
         let directory = launch.parent().unwrap();
         let events = fs::read_to_string(directory.join("events.jsonl")).unwrap();
         assert_eq!(code, 0, "{events}");
@@ -118,10 +123,19 @@ impl Fixture {
             .find(|event| event["kind"] == "message")
             .unwrap();
         assert_eq!(message["text"], expected);
+        let terminal = runtime["terminals"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
         terminal["state"] = json!("finished");
         terminal["pid"] = Value::Null;
         terminal["exit_code"] = json!(0);
-        fs::write(path, serde_json::to_vec(&runtime).unwrap()).unwrap();
+        fs::write(
+            self.root.path().join("runtime.json"),
+            serde_json::to_vec(&runtime).unwrap(),
+        )
+        .unwrap();
         self.sessions.tick().await.unwrap();
         self.chats.tick().await.unwrap();
         let chat = self.chats.status("chat").await.unwrap();
@@ -282,5 +296,83 @@ async fn only_a_live_grant_permits_outside_writes_and_resuming_or_taking_over() 
 
     for error in [resume, takeover] {
         assert!(error.to_string().contains("live grant"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_takeover_keeps_the_chat_file_permissions() {
+    const TEST_NAME: &str = "a_terminal_takeover_keeps_the_chat_file_permissions";
+    const DESCRIPTOR: &str = "GOBLINS_TEST_INTERACTIVE_DESCRIPTOR";
+    if let Some(path) = std::env::var_os(DESCRIPTOR) {
+        assert_eq!(run_interactive(Path::new(&path)).await.unwrap(), 0);
+        return;
+    }
+
+    for (mode, expected) in [
+        ("project_readonly", "no no no no"),
+        ("project_write", "no no yes no"),
+        ("full_access", "yes yes yes yes"),
+    ] {
+        let fixture = Fixture::new().await;
+        if mode == "full_access" {
+            fixture
+                .chats
+                .grant_full_access("chat", &fixture.project)
+                .await
+                .unwrap();
+        }
+        fixture
+            .chats
+            .create(fixture.request(mode, false))
+            .await
+            .unwrap();
+        fixture.run("first", expected).await;
+        fixture
+            .chats
+            .takeover(
+                "chat",
+                TakeoverRequest {
+                    operation_id: "terminal".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let (launch, _) = fixture.dispatch().await;
+        let mut terminal = tokio::process::Command::new("/usr/bin/script");
+        let test = std::env::current_exe().unwrap();
+        if cfg!(target_os = "macos") {
+            terminal.args(["-q", "/dev/null"]).arg(test).args([
+                "--exact",
+                TEST_NAME,
+                "--nocapture",
+            ]);
+        } else {
+            terminal.env("TEST_BINARY", test).args([
+                "-qec",
+                &format!(r#"exec "$TEST_BINARY" --exact {TEST_NAME} --nocapture"#),
+                "/dev/null",
+            ]);
+        }
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            terminal
+                .env(DESCRIPTOR, &launch)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && output.contains(expected),
+            "{output}"
+        );
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(launch.with_file_name("result.json")).unwrap())
+                .unwrap();
+        assert_eq!(receipt["state"], "completed", "{receipt}");
+        assert_eq!(receipt["provider_session_id"], "fixture-session");
     }
 }
