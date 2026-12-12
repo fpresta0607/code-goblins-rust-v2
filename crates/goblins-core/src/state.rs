@@ -439,7 +439,7 @@ pub(crate) fn inspect(path: &Path) -> Result<Connection> {
     )?)
 }
 
-pub(crate) fn preflight(path: &Path) -> Result<()> {
+pub(crate) fn check_database_files(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -459,6 +459,11 @@ pub(crate) fn preflight(path: &Path) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+pub(crate) fn preflight(path: &Path) -> Result<()> {
+    check_database_files(path)?;
     if path.try_exists()? && path.metadata()?.len() > 0 {
         let database = inspect(path)?;
         if is_engine_database(&database)? {

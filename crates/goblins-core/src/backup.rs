@@ -132,6 +132,10 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
         );
     }
     ensure!(listed.contains(DATABASE), "the backup holds no database");
+    ensure!(
+        listed.contains(IDENTITY),
+        "the backup holds no installation identity"
+    );
     for path in &manifest.folders {
         ensure!(
             is_plain_path(path) && durable(path, true),
@@ -190,6 +194,11 @@ pub fn verify(directory: &Path) -> Result<Manifest> {
         state::is_engine_database(&database)?,
         "the backup's database is not a Goblins state database"
     );
+    let identity: String = serde_json::from_slice(
+        &read_plain(&directory.join(IDENTITY), MAX_SMALL_FILE)?
+            .context("missing installation identity")?,
+    )?;
+    uuid::Uuid::parse_str(&identity).context("invalid backup installation identity")?;
     let recorded = state::recorded_versions(&database)?;
     for (module, version) in &recorded {
         known(module, *version)?;
@@ -378,7 +387,11 @@ fn validate_references(database: &Connection, files: &[Entry]) -> Result<()> {
 }
 
 fn fill(state_dir: &Path, directory: &Path) -> Result<Manifest> {
-    state::preflight(&state_dir.join(DATABASE))?;
+    state::check_database_files(&state_dir.join(DATABASE))?;
+    ensure!(
+        !state_dir.join("restore-pending.json").try_exists()?,
+        "finish the interrupted restore before making a backup"
+    );
     let mut inventory = Inventory::scan(state_dir)?;
     let live = open_live(&state_dir.join(DATABASE))?;
     live.execute_batch("BEGIN")?;
@@ -408,6 +421,7 @@ fn fill(state_dir: &Path, directory: &Path) -> Result<Manifest> {
         let from = state_dir.join(path);
         let to = directory.join(path);
         if is_archived_month(path) {
+            state::check_database_files(&from)?;
             let month = copy_open(&open_live(&from)?, &to)?;
             let names = table_names(&month)?;
             if names.iter().any(|name| name == "archived_parts_v1") {
@@ -473,7 +487,9 @@ pub(crate) fn check_archive_versions(state_dir: &Path) -> Result<()> {
         "archive must be a real directory"
     );
     for name in archive_months(&folder)? {
-        let month = state::inspect(&folder.join(&name))?;
+        let path = folder.join(&name);
+        state::check_database_files(&path)?;
+        let month = state::inspect(&path)?;
         ensure!(
             matches!(month_state(&month)?, MonthState::Readable(_)),
             "the archive month {name} is foreign or was written by a newer build"

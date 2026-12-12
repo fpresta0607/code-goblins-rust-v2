@@ -1400,3 +1400,20 @@ async fn archived_launch_material_stays_off_the_copy_and_turn_paths_follow_the_c
         target.join("chats/instance-anchor/turn").to_str().unwrap()
     );
 }
+
+#[tokio::test]
+async fn future_archive_versions_are_refused_before_installation_writes() {
+    let fixture = Fixture::new();
+    engine(&fixture.state).await.stop().await;
+    archive_month(&fixture.state, "2025-01");
+    Connection::open(fixture.state.join(ARCHIVED_MONTH))
+        .unwrap()
+        .pragma_update(None, "user_version", 999)
+        .unwrap();
+    fs::remove_file(fixture.state.join(backup::IDENTITY)).unwrap();
+    fs::remove_file(fixture.state.join("controller.lock")).unwrap();
+    let before = tree(&fixture.state);
+
+    assert!(Controller::open(&fixture.state).is_err());
+    assert_eq!(tree(&fixture.state), before);
+}
