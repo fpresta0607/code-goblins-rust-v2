@@ -3,6 +3,11 @@ use crate::{
     connection, record,
     status::{Problem, Step},
 };
+use goblins_desktop_update::{
+    Update, Version,
+    launch::{self as first_launch, Stopped},
+    recorded::Recorded,
+};
 use std::{
     env,
     fs::{self, OpenOptions},
@@ -12,6 +17,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -22,6 +28,7 @@ pub const QUIT_LABEL: &str = "Quit desktop (leave engine running)";
 pub struct Engine {
     state: PathBuf,
     resources: PathBuf,
+    update: Arc<Recorded>,
 }
 
 fn home_dir() -> connection::Result<PathBuf> {
@@ -65,12 +72,20 @@ fn herdr(resources: &Path) -> connection::Result<PathBuf> {
 }
 
 impl Engine {
-    pub fn locate(resources: PathBuf, _local_data: PathBuf) -> connection::Result<Self> {
+    pub fn locate(
+        resources: PathBuf,
+        _local_data: PathBuf,
+        update: Arc<Recorded>,
+    ) -> connection::Result<Self> {
         let home = home_dir()?;
         let state = env::var_os("GOBLINS_STATE_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/state/goblins-v2"));
-        Ok(Self { state, resources })
+        Ok(Self {
+            state,
+            resources,
+            update,
+        })
     }
 
     /// Reach the running engine, or start the bundled one. Each step is
@@ -82,7 +97,13 @@ impl Engine {
     ) -> Result<Url, Problem> {
         let (state, resources) = (self.state.as_path(), self.resources.as_path());
         progress(Step::FINDING);
-        if let Ok(engine) = record::connect(state) {
+        let bundled = resources.join("runtime");
+        let connected = record::connect(state);
+        let prepared = self.prepare(&bundled, connected.is_ok());
+        if let Ok(engine) = connected {
+            if matches!(prepared, Some(Update::Switching { .. })) {
+                self.answered();
+            }
             return record::home(&engine).map_err(|_| Problem::launch_refused());
         }
         record::private_state(state, true).map_err(|_| Problem::start_failed())?;
@@ -90,39 +111,58 @@ impl Engine {
         if fs::symlink_metadata(state.join("connection.json")).is_ok() {
             return Err(Problem::engine_unverified());
         }
-        let binary = executable(&resources.join("runtime/goblinsd"))
-            .map_err(|_| Problem::engine_files_missing())?;
-        let ui = resources
-            .join("runtime/web")
-            .canonicalize()
-            .map_err(|_| Problem::engine_files_missing())?;
-        if !ui.join("index.html").is_file() {
-            return Err(Problem::engine_files_missing());
+        let mut machine = Machine {
+            state,
+            resources,
+            progress,
+        };
+        let Some(update) = prepared else {
+            return start_from(&machine, &bundled);
+        };
+        let (after, started) = first_launch::start(
+            &mut machine,
+            &update,
+            self.update.shell(),
+            &bundled,
+            self.update.builds(),
+        );
+        self.record(after);
+        started.map_err(|stopped| match stopped {
+            Stopped::Launch(problem) => problem,
+            Stopped::Unavailable(why) => Problem::new(
+                "start-failed",
+                format!("The previous engine was not started: {why}"),
+            ),
+        })
+    }
+
+    fn prepare(&self, bundled: &Path, is_engine_running: bool) -> Option<Update> {
+        let update = self
+            .update
+            .update()
+            .inspect_err(|problem| eprintln!("app update: {problem}"))
+            .ok()?;
+        let prepared =
+            first_launch::prepare(&update, self.update.shell(), is_engine_running, || {
+                probe(bundled)
+            });
+        Some(self.record(prepared))
+    }
+
+    fn record(&self, update: Update) -> Update {
+        if let Err(problem) = self.update.set(update.clone()).and(self.update.tidy()) {
+            eprintln!("app update: {problem}");
         }
-        let hc = herdr(resources).map_err(|_| herdr_missing())?;
-        progress(Step::STARTING);
-        let mut child = launch(state, &binary, &ui, &hc).map_err(|_| Problem::start_failed())?;
-        progress(Step::WAITING);
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(None) => {}
-                Ok(Some(_)) => return Err(Problem::engine_exited()),
-                Err(_) => return Err(Problem::start_failed()),
+        update
+    }
+
+    fn answered(&self) {
+        match self.update.mark_engine_answered() {
+            Ok(update) => {
+                self.record(update);
             }
-            if let Ok(engine) = record::connect(state) {
-                thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return record::home(&engine).map_err(|_| Problem::launch_refused());
-            }
-            thread::sleep(Duration::from_millis(200));
+            Err(problem) => eprintln!("app update: {problem}"),
         }
-        // Never kill or relaunch on timeout. Reconcile the possible live child.
-        thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Err(Problem::start_unconfirmed())
     }
 
     pub fn proves(&self, page: &Url) -> bool {
@@ -131,6 +171,118 @@ impl Engine {
 
     /// The controller is this user's own process here and outlives the shell.
     pub fn shell_exited(&self) {}
+}
+
+struct Machine<'a> {
+    state: &'a Path,
+    resources: &'a Path,
+    progress: &'a dyn Fn(Step),
+}
+
+impl first_launch::Host for Machine<'_> {
+    type Engine = Url;
+    type Problem = Problem;
+
+    fn launch(&mut self, runtime: &Path) -> Result<Url, Problem> {
+        start_from(self, runtime)
+    }
+
+    fn reason(&self, problem: &Problem) -> String {
+        problem.reason.clone()
+    }
+
+    fn may_still_answer(&self, problem: &Problem) -> bool {
+        *problem == Problem::start_unconfirmed()
+    }
+
+    fn back_up_state(&mut self, previous: &Path, copy: &Path) -> Result<(), String> {
+        state_command(previous, self.state, ["backup", "--to"], copy)
+    }
+
+    fn restore_state(&mut self, previous: &Path, copy: &Path) -> Result<(), String> {
+        state_command(previous, self.state, ["restore", "--from"], copy)
+    }
+}
+
+fn start_from(machine: &Machine<'_>, runtime: &Path) -> Result<Url, Problem> {
+    let (state, resources, progress) = (machine.state, machine.resources, machine.progress);
+    let binary =
+        executable(&runtime.join("goblinsd")).map_err(|_| Problem::engine_files_missing())?;
+    let ui = runtime
+        .join("web")
+        .canonicalize()
+        .map_err(|_| Problem::engine_files_missing())?;
+    if !ui.join("index.html").is_file() {
+        return Err(Problem::engine_files_missing());
+    }
+    let hc = herdr(resources).map_err(|_| herdr_missing())?;
+    progress(Step::STARTING);
+    let mut child = launch(state, &binary, &ui, &hc).map_err(|_| Problem::start_failed())?;
+    progress(Step::WAITING);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(Problem::engine_exited()),
+            Err(_) => return Err(Problem::start_failed()),
+        }
+        if let Ok(engine) = record::connect(state) {
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return record::home(&engine).map_err(|_| Problem::launch_refused());
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    // Never kill or relaunch on timeout. Reconcile the possible live child.
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Err(Problem::start_unconfirmed())
+}
+
+fn probe(runtime: &Path) -> Result<Version, String> {
+    let binary = executable(&runtime.join("goblinsd"))
+        .map_err(|_| "the engine file is missing or cannot be run".to_string())?;
+    let output = Command::new(binary)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "asked for its version, it exited with {}",
+            output.status
+        ));
+    }
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let version = printed
+        .split_whitespace()
+        .last()
+        .ok_or("asked for its version, it printed nothing")?;
+    Version::try_from(version.to_string())
+}
+
+fn state_command(
+    previous: &Path,
+    state: &Path,
+    words: [&str; 2],
+    copy: &Path,
+) -> Result<(), String> {
+    let binary = executable(&previous.join("goblinsd")).map_err(|error| error.to_string())?;
+    let output = Command::new(binary)
+        .arg("--state-dir")
+        .arg(state)
+        .args(words)
+        .arg(copy)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
 }
 
 fn herdr_missing() -> Problem {

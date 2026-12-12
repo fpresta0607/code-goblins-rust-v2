@@ -89,6 +89,7 @@ pub struct Application {
     dispatch_policy_path: PathBuf,
     pub decision_model: Arc<DecisionService>,
     pub update_checks: goblins_core::auto_update::CheckSchedule,
+    pub automatic_refusals: goblins_core::updates::AutomaticRefusals,
     pub github: GitHubReads,
 }
 
@@ -533,6 +534,7 @@ impl Application {
             decision_model,
             tickets: Mutex::new(BTreeMap::new()),
             update_checks: goblins_core::auto_update::CheckSchedule::default(),
+            automatic_refusals: goblins_core::updates::AutomaticRefusals::default(),
             screen_tickets: crate::frame_socket::Tickets::default(),
             screen_viewers: crate::frame_socket::Viewers::new(
                 crate::frame_socket::VIEWERS_PER_TARGET,
