@@ -31,7 +31,6 @@ const MAX_PROJECT_FILES: i64 = 500;
 const MAX_NAME_BYTES: usize = 255;
 const UNUSED_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_MESSAGE_FILES: usize = 8;
-const PNG_START: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const SANDBOX_FOLDER: &str = "/tmp/goblins-attachments";
 
 #[derive(Debug, thiserror::Error)]
@@ -147,8 +146,8 @@ impl SentFile {
         Path::new(SANDBOX_FOLDER).join(format!("{}{extension}", self.id))
     }
 
-    pub fn picture_bytes(&self) -> Result<Vec<u8>> {
-        let bytes = crate::harness::read_private_bytes(&self.source, MAX_PICTURE_BYTES)?;
+    pub fn verified_bytes(&self, limit: usize) -> Result<Vec<u8>> {
+        let bytes = crate::harness::read_private_bytes(&self.source, limit)?;
         ensure!(
             hex::encode(Sha256::digest(&bytes)) == self.id,
             "the stored attachment no longer matches its digest"
@@ -269,12 +268,10 @@ pub(crate) async fn sent_files(
                     is_current,
                 };
                 if kind == AttachmentKind::Image.name() {
-                    let media_type = if is_current {
-                        raster(&file.picture_bytes()?)?.0
-                    } else {
-                        earlier_picture_type(&file.source)?
-                    };
-                    file.media_type = Some(media_type.to_owned());
+                    let bytes = file.verified_bytes(MAX_PICTURE_BYTES)?;
+                    file.media_type = Some(raster(&bytes)?.0.to_owned());
+                } else {
+                    file.verified_bytes(MAX_FILE_BYTES)?;
                 }
                 Ok(file)
             })
@@ -283,17 +280,6 @@ pub(crate) async fn sent_files(
     .await
     .map_err(anyhow::Error::from)??;
     Ok(files)
-}
-
-fn earlier_picture_type(source: &Path) -> Result<&'static str> {
-    use std::io::Read;
-    let mut start = [0; PNG_START.len()];
-    std::fs::File::open(source)?.read_exact(&mut start)?;
-    Ok(if start == *PNG_START {
-        "image/png"
-    } else {
-        "image/jpeg"
-    })
 }
 
 fn remove_unheld(root: &Path, held: &BTreeSet<(String, String)>) -> Result<()> {
@@ -358,7 +344,8 @@ impl AttachmentService {
             "an attachment's name is 1 to 255 bytes of text without control, bidirectional or zero-width characters"
         );
         ensure!(
-            !name.contains(['\\', ':'])
+            !name.contains('\\')
+                && !matches!(name.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..])
                 && name.split('/').all(|part| !matches!(part, "" | "." | "..")),
             "an attachment needs a relative name within its folder"
         );

@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app_update;
 mod attachment_drop;
+mod attachment_picker;
 mod connection;
 mod dialog;
 mod edit_menu;
@@ -55,6 +56,8 @@ use crate::{
 };
 
 struct Shell {
+    #[cfg(target_os = "linux")]
+    internal_drag: Arc<AtomicBool>,
     selection: Mutex<Option<attachment_drop::Selection>>,
     engine: Arc<engine::Engine>,
     origin: Arc<Mutex<Option<Url>>>,
@@ -491,6 +494,8 @@ fn main() {
             let shell_opening = opening.clone();
             let proving = engine.clone();
             app.manage(Shell {
+                #[cfg(target_os = "linux")]
+                internal_drag: Arc::new(AtomicBool::new(false)),
                 selection: Mutex::new(None),
                 engine: engine.clone(),
                 origin,
@@ -623,7 +628,10 @@ fn main() {
                 engine.set_owner(handle.0 as isize);
             }
             #[cfg(target_os = "linux")]
-            window.with_webview(|webview| {
+            let internal_drag = app.state::<Shell>().internal_drag.clone();
+            #[cfg(target_os = "linux")]
+            window.with_webview(move |webview| {
+                attachment_drop::observe_drag(&webview.inner(), internal_drag);
                 if let Some(settings) = WebViewExt::settings(&webview.inner()) {
                     settings.set_enable_media_stream(true);
                 }

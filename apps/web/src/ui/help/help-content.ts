@@ -52,6 +52,8 @@ export const IDEAS = [
 
 export type IdeaId = (typeof IDEAS)[number]["id"];
 
+export const ATTACHMENT_HELP = "On Windows, Attach and folder drops require local files because the desktop cannot verify links on network shares or wsl.localhost.";
+
 export const TOUR = {
   title: "A short tour",
   text: "The tour shows five ideas, one card each. Help can start it later.",

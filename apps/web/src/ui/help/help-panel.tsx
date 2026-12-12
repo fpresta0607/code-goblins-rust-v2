@@ -3,7 +3,7 @@ import { Icon } from "../../Icon";
 import { AccountLine } from "../cards/account-line";
 import { ListGroup } from "../list-group";
 import { PanelBody } from "../panel-body";
-import { HELP_KEYS, HELP_STARTS, IDEAS, TOUR, type HelpKey, type HelpStartId, type IdeaId } from "./help-content";
+import { ATTACHMENT_HELP, HELP_KEYS, HELP_STARTS, IDEAS, TOUR, type HelpKey, type HelpStartId, type IdeaId } from "./help-content";
 import { KeyHint } from "./key-hint";
 
 type HelpPanelProps = {
@@ -63,6 +63,9 @@ export function HelpPanel({ onAsk, onTour, onIdea, onStart, keys = HELP_KEYS }: 
             onSelect={() => onStart(start.id)}
           />
         ))}
+      </ListGroup>
+      <ListGroup label="Attachments">
+        <p className="text-sm text-muted">{ATTACHMENT_HELP}</p>
       </ListGroup>
       <ListGroup label="Keys">
         <ul className="grid gap-1">

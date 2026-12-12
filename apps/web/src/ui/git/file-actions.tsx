@@ -8,7 +8,7 @@ declare global {
   interface Window {
     __TAURI_INTERNALS__?: {
       invoke(command: "open_project_file", args: { projectId: string; path: string; action: Action }): Promise<void>;
-      invoke(command: "take_attachment_drop", args: { selection: number }): Promise<ArrayBuffer>;
+      invoke(command: "take_attachment_drop", args: { selection: number | null }): Promise<ArrayBuffer>;
     };
   }
 }

@@ -199,7 +199,7 @@ export function useChatSession({ api, chat, isConnected, drafts, attachments, in
       canAdd: canAttach,
       onAdd: (files: readonly File[]) => attach(files),
       onRefuse: (text: string) => setAttachmentLine({ text, tone: "danger" }),
-      onDesktopDrop: (selection: number) => run(async () => {
+      onDesktopDrop: (selection: number | null) => run(async () => {
         setAttachmentLine({ text: "Reading files", tone: "muted" });
         try {
           const files = await desktopDrop(selection);

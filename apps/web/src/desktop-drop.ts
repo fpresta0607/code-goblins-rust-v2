@@ -1,6 +1,6 @@
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES } from "./chat-attachments.ts";
 
-export async function desktopDrop(selection: number): Promise<File[]> {
+export async function desktopDrop(selection: number | null): Promise<File[]> {
   const desktop = window.__TAURI_INTERNALS__;
   if (!desktop) throw new Error("Desktop unavailable");
   const data = await desktop.invoke("take_attachment_drop", { selection });
@@ -14,7 +14,7 @@ export async function desktopDrop(selection: number): Promise<File[]> {
     offset += length;
     const size = view.getUint32(offset, true);
     offset += 4;
-    if (files.length >= MAX_ATTACHMENTS || !size || size > MAX_FILE_BYTES || name.includes("\\") || name.includes(":") || name.split("/").some((part) => !part || part === "." || part === "..")) {
+    if (files.length >= MAX_ATTACHMENTS || !size || size > MAX_FILE_BYTES || name.includes("\\") || /^[a-z]:/i.test(name) || name.split("/").some((part) => !part || part === "." || part === "..")) {
       throw new Error("Invalid selection");
     }
     files.push(new File([new Uint8Array(data, offset, size)], name));

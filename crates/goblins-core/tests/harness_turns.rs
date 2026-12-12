@@ -2874,6 +2874,20 @@ async fn a_stored_picture_that_changed_since_its_upload_is_not_sent() {
 }
 
 #[tokio::test]
+async fn a_changed_resource_is_not_linked_on_a_turn() {
+    for (media_type, bytes) in [(Some("text/plain"), b"notes"), (None, b"data\0")] {
+        let stored = tempfile::tempdir().unwrap();
+        let file = stored_file(stored.path(), "data", media_type, bytes);
+        fs::write(file["source"].as_str().unwrap(), b"other").unwrap();
+
+        let (_root, path) = attached_turn("files-image", &[file]).await;
+
+        assert_ne!(result(&path)["state"], "completed");
+        assert!(!events(&path).contains("linked"));
+    }
+}
+
+#[tokio::test]
 async fn a_native_agent_is_told_where_its_files_are() {
     let stored = tempfile::tempdir().unwrap();
     let file = stored_file(stored.path(), "notes.md", None, b"# Notes\n");

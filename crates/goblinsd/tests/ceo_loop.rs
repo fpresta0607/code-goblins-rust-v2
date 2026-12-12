@@ -2178,6 +2178,7 @@ async fn test_upload_checks_relative_names_and_the_project_of_a_picture() {
         "src//name",
         "src/./name",
         "C:/name",
+        "c:relative",
         r"src\name",
     ] {
         let (status, reason) = f.upload("invalid", name, b"inside".to_vec()).await;
@@ -2237,7 +2238,7 @@ async fn test_upload_refuses_cumulative_bytes_but_allows_duplicate_content() {
 #[tokio::test]
 async fn test_upload_name_never_becomes_a_path() {
     let f = Fixture::new().await;
-    let name = "src/escape.txt";
+    let name = "src/notes:escape.txt";
 
     let (status, uploaded) = f.upload("upload-1", name, b"inside\n".to_vec()).await;
     let (long, refused) = f
@@ -2256,7 +2257,7 @@ async fn test_upload_name_never_becomes_a_path() {
             let path = entry.unwrap().path();
             assert_ne!(
                 path.file_name().unwrap(),
-                "escape.txt",
+                "notes:escape.txt",
                 "{}",
                 path.display()
             );

@@ -28,7 +28,7 @@ export type ComposerAttachments = {
   canAdd: boolean;
   onAdd: (files: readonly File[]) => void;
   onRefuse?: (text: string) => void;
-  onDesktopDrop?: (selection: number) => Promise<void>;
+  onDesktopDrop?: (selection: number | null) => Promise<void>;
   onPasteText: (text: string) => void;
   onRemove: (key: string) => void;
 };
@@ -292,7 +292,11 @@ export function Composer({
       addFiles(takenFiles(event.dataTransfer.items));
     },
   };
-  const attachButton = (isLarge: boolean) => <IconButton isLarge={isLarge} isStrong icon="attach" label="Attach" disabled={!attachments?.canAdd} onClick={() => pickerRef.current?.click()} />;
+  const pickFiles = () => {
+    if (window.__TAURI_INTERNALS__ && attachments?.onDesktopDrop) void attachments.onDesktopDrop(null);
+    else pickerRef.current?.click();
+  };
+  const attachButton = (isLarge: boolean) => <IconButton isLarge={isLarge} isStrong icon="attach" label="Attach" disabled={!attachments?.canAdd} onClick={pickFiles} />;
   const attached = attachments && (
     <>
       <input

@@ -14,7 +14,7 @@ use tauri::{
     ipc::{CommandScope, Response},
 };
 
-use crate::{Shell, connection};
+use crate::{Shell, connection, dialog};
 
 const MAX_FILES: usize = 8;
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -29,8 +29,28 @@ pub struct Selection {
     paths: Vec<PathBuf>,
 }
 
+#[cfg(target_os = "linux")]
+pub fn observe_drag(
+    webview: &webkit2gtk::WebView,
+    internal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use gtk::prelude::*;
+    let started_here = internal.clone();
+    webview.connect_drag_begin(move |_, _| started_here.store(true, Ordering::Release));
+    webview.connect_drag_data_received(move |_, context, _, _, _, _, _| {
+        internal.store(
+            context.drag_get_source_widget().is_some(),
+            Ordering::Release,
+        );
+    });
+}
+
 pub fn offer(app: &AppHandle, paths: Vec<PathBuf>, x: f64, y: f64) {
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    #[cfg(target_os = "linux")]
+    if app.state::<Shell>().internal_drag.load(Ordering::Acquire) {
+        return;
+    }
     let Some(window) = app.get_webview_window("workshop") else {
         return;
     };
@@ -54,9 +74,22 @@ pub fn offer(app: &AppHandle, paths: Vec<PathBuf>, x: f64, y: f64) {
         paths,
     });
     drop(pending);
+    let scale = if cfg!(windows) {
+        window.scale_factor().unwrap_or(0.0)
+    } else {
+        1.0
+    };
+    let Some((x, y)) = drop_point(x, y, scale) else {
+        return;
+    };
     let _ = window.eval(format!(
-        "document.elementFromPoint({x}/devicePixelRatio,{y}/devicePixelRatio)?.closest('[data-mode]')?.querySelector('textarea')?.dispatchEvent(new CustomEvent('goblins-drop',{{detail:{id}}}))"
+        "document.elementFromPoint({x},{y})?.closest('[data-mode]')?.querySelector('textarea')?.dispatchEvent(new CustomEvent('goblins-drop',{{detail:{id}}}))"
     ));
+}
+
+fn drop_point(x: f64, y: f64, scale: f64) -> Option<(f64, f64)> {
+    let divisor = if cfg!(windows) { scale } else { 1.0 };
+    (divisor > 0.0 && x.is_finite() && y.is_finite()).then_some((x / divisor, y / divisor))
 }
 
 fn take(
@@ -73,30 +106,82 @@ fn take(
         .ok_or(UNAVAILABLE)
 }
 
+fn authorized<'a>(
+    label: &str,
+    page: &Url,
+    connected: Option<&Url>,
+    mut allowed: impl Iterator<Item = &'a str>,
+) -> bool {
+    let origin = page.origin().ascii_serialization();
+    label == "workshop"
+        && connection::is_engine_page(page, connected)
+        && allowed.any(|item| item == origin)
+}
+
+fn confirmed(
+    paths: &[PathBuf],
+    ask: impl FnOnce(&dialog::Prompt) -> bool,
+) -> Result<Vec<u8>, &'static str> {
+    if paths.is_empty() || paths.len() > MAX_FILES {
+        return Err(INVALID);
+    }
+    let mut body = String::from("Attach these files and folder contents to this chat?\n");
+    for path in paths {
+        let name = path.to_str().ok_or(INVALID)?;
+        if !path.is_absolute()
+            || name.chars().any(|ch| {
+                ch.is_control() || matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+        {
+            return Err(INVALID);
+        }
+        #[cfg(windows)]
+        if name.starts_with(r"\\") && !name.starts_with(r"\\?\") {
+            return Err("Share unsupported");
+        }
+        body.push('\n');
+        body.push_str(name);
+    }
+    if !ask(&dialog::Prompt {
+        title: "Attach files",
+        body,
+        confirm: Some("Attach"),
+    }) {
+        return Err("Attachment cancelled");
+    }
+    collect(paths).map_err(|_| INVALID)
+}
+
 #[tauri::command]
 pub async fn take_attachment_drop(
     window: WebviewWindow,
     scope: CommandScope<String>,
     shell: State<'_, Shell>,
-    selection: u64,
+    selection: Option<u64>,
 ) -> Result<Response, &'static str> {
     let page = window.url().map_err(|_| UNAVAILABLE)?;
     let connected = shell.origin.lock().map_err(|_| UNAVAILABLE)?.clone();
-    if window.label() != "workshop"
-        || !connection::is_engine_page(&page, connected.as_ref())
-        || !scope
-            .allows()
-            .iter()
-            .any(|allowed| **allowed == page.origin().ascii_serialization())
-    {
+    if !authorized(
+        window.label(),
+        &page,
+        connected.as_ref(),
+        scope.allows().iter().map(|entry| entry.as_str()),
+    ) {
         return Err(UNAVAILABLE);
     }
-    let paths = take(&shell.selection, &page, selection)?;
-    tauri::async_runtime::spawn_blocking(move || collect(&paths))
-        .await
-        .map_err(|_| UNAVAILABLE)?
-        .map(Response::new)
-        .map_err(|_| INVALID)
+    let paths = selection
+        .map(|id| take(&shell.selection, &page, id))
+        .transpose()?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = match paths {
+            Some(paths) => paths,
+            None => crate::attachment_picker::choose(&app).ok_or("Attachment cancelled")?,
+        };
+        confirmed(&paths, |prompt| dialog::ask(&app, prompt)).map(Response::new)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
 }
 
 #[derive(Default)]
@@ -140,7 +225,8 @@ impl Batch {
         self.entries += 1;
         if self.entries > 512
             || name.len() > 255
-            || name.contains(['\\', ':'])
+            || name.contains('\\')
+            || matches!(name.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..])
             || name.chars().any(char::is_control)
             || name.split('/').count() > 32
         {
@@ -203,10 +289,41 @@ mod platform {
         for part in path.parent().ok_or_else(invalid)?.components().skip(1) {
             parent = open(&parent, part.as_os_str(), true)?;
         }
-        walk(open(&parent, OsStr::new(name), false)?, name, batch)
+        let root = open(&parent, OsStr::new(name), false)?;
+        let device = rustix::fs::fstat(&root)?.st_dev;
+        walk(root, name, batch, device)
     }
 
-    fn walk(file: File, name: &str, batch: &mut Batch) -> io::Result<()> {
+    #[test]
+    fn an_entry_replaced_after_opening_the_parent_cannot_redirect_the_walk() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let parent = File::open(root.path()).unwrap();
+        let entry = root.path().join("entry");
+        std::fs::write(&entry, "inside").unwrap();
+        let child = Dir::read_from(&parent)
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|child| child.file_name().to_bytes() == b"entry")
+            .unwrap();
+        std::fs::remove_file(&entry).unwrap();
+        symlink(root.path(), &entry).unwrap();
+        assert!(
+            open(
+                &parent,
+                OsStr::from_bytes(child.file_name().to_bytes()),
+                false
+            )
+            .is_err()
+        );
+        let device = rustix::fs::fstat(&parent).unwrap().st_dev;
+        assert!(walk(parent, "folder", &mut Batch::default(), device ^ 1).is_err());
+    }
+
+    fn walk(file: File, name: &str, batch: &mut Batch, device: libc::dev_t) -> io::Result<()> {
+        if rustix::fs::fstat(&file)?.st_dev != device {
+            return Err(invalid());
+        }
         batch.check(name)?;
         if !file.metadata()?.is_dir() {
             return batch.add(name, file);
@@ -218,7 +335,7 @@ mod platform {
                 continue;
             }
             let relative = format!("{name}/{}", child.to_str().ok_or_else(invalid)?);
-            walk(open(&file, child, false)?, &relative, batch)?;
+            walk(open(&file, child, false)?, &relative, batch, device)?;
         }
         Ok(())
     }
@@ -228,6 +345,7 @@ mod platform {
 mod platform {
     use std::{
         fs,
+        os::windows::ffi::OsStringExt,
         os::windows::{
             fs::{MetadataExt, OpenOptionsExt},
             io::AsRawHandle,
@@ -241,6 +359,23 @@ mod platform {
     };
 
     use super::*;
+
+    fn final_path(file: &File) -> io::Result<PathBuf> {
+        use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+        let mut path = vec![0u16; 32768];
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                path.as_mut_ptr(),
+                path.len() as u32,
+                0,
+            )
+        } as usize;
+        if length == 0 || length >= path.len() {
+            return Err(invalid());
+        }
+        Ok(std::ffi::OsString::from_wide(&path[..length]).into())
+    }
 
     fn open(path: &Path) -> io::Result<File> {
         let file = File::options()
@@ -281,19 +416,24 @@ mod platform {
         {
             parents.push(open(parent)?);
         }
-        walk(path, name, batch)
+        let file = open(path)?;
+        let root = final_path(&file)?;
+        walk(path, file, name, &root, batch)
     }
 
-    fn walk(path: &Path, name: &str, batch: &mut Batch) -> io::Result<()> {
+    fn walk(path: &Path, file: File, name: &str, root: &Path, batch: &mut Batch) -> io::Result<()> {
         batch.check(name)?;
-        let file = open(path)?;
+        if !final_path(&file)?.starts_with(root) {
+            return Err(invalid());
+        }
         if !file.metadata()?.is_dir() {
             return batch.add(name, file);
         }
         for entry in fs::read_dir(path)? {
             let entry = entry?;
             let relative = format!("{name}/{}", entry.file_name().to_str().ok_or_else(invalid)?);
-            walk(&entry.path(), &relative, batch)?;
+            let child = entry.path();
+            walk(&child, open(&child)?, &relative, root, batch)?;
         }
         Ok(())
     }
@@ -304,6 +444,135 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a native GTK display"]
+    fn a_webview_uri_list_is_an_internal_drag() {
+        use gtk::{gdk, prelude::*};
+        use std::sync::{Arc, atomic::AtomicBool};
+        use webkit2gtk::{LoadEvent, WebView, WebViewExt};
+
+        gtk::init().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fixture.txt");
+        fs::write(&path, "fixture").unwrap();
+        let uri = Url::from_file_path(&path).unwrap();
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        let page = WebView::new();
+        window.add(&page);
+        window.show_all();
+        let internal = Arc::new(AtomicBool::new(false));
+        observe_drag(&page, internal.clone());
+        page.connect_load_changed(|_, event| {
+            if event == LoadEvent::Finished {
+                gtk::main_quit();
+            }
+        });
+        page.load_html(
+            &format!(r#"<a draggable="true" href="{uri}">Fixture</a>"#),
+            None,
+        );
+        gtk::main();
+        let targets = gtk::TargetList::new(&[gtk::TargetEntry::new(
+            "text/uri-list",
+            gtk::TargetFlags::empty(),
+            2,
+        )]);
+        let context = page
+            .drag_begin_with_coordinates(&targets, gdk::DragAction::COPY, 1, None, 1, 1)
+            .unwrap();
+        assert!(context.drag_get_source_widget().is_some());
+        assert!(internal.load(Ordering::Acquire));
+        context.drag_cancel();
+        assert_eq!(confirmed(&[path], |_| false), Err("Attachment cancelled"));
+        window.close();
+    }
+
+    #[test]
+    fn a_drop_needs_the_workshop_scope_and_a_live_selection() {
+        let page = Url::parse("http://127.0.0.1:49212/").unwrap();
+        let other = Url::parse("http://127.0.0.1:49213/").unwrap();
+        let origin = page.origin().ascii_serialization();
+        let allows =
+            |label, connected, scoped| authorized(label, &page, connected, std::iter::once(scoped));
+        assert!(allows("workshop", Some(&page), &origin));
+        assert!(!allows("other", Some(&page), &origin));
+        assert!(!allows("workshop", None, &origin));
+        assert!(!allows("workshop", Some(&other), &origin));
+        assert!(!allows("workshop", Some(&page), ""));
+        let expired = Mutex::new(Some(Selection {
+            id: 1,
+            page: page.clone(),
+            at: Instant::now() - Duration::from_secs(6),
+            paths: vec![],
+        }));
+        assert!(take(&expired, &page, 1).is_err());
+    }
+
+    #[test]
+    fn scaled_drop_positions_stay_on_the_intended_composer() {
+        let expected = if cfg!(windows) {
+            (200.0, 300.0)
+        } else {
+            (400.0, 600.0)
+        };
+        assert_eq!(drop_point(400.0, 600.0, 2.0), Some(expected));
+    }
+
+    #[test]
+    fn declining_lists_the_full_selection_and_never_opens_it() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = [root.path().join("one"), root.path().join("two")];
+        let result = confirmed(&paths, |prompt| {
+            for path in &paths {
+                assert!(prompt.body.contains(path.to_str().unwrap()));
+            }
+            false
+        });
+        assert_eq!(result, Err("Attachment cancelled"));
+        assert_eq!(confirmed(&paths, |_| true), Err(INVALID));
+    }
+
+    #[test]
+    fn excessive_depth_and_directory_counts_are_refused_even_with_one_file() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let deep = root.join("deep");
+        let last = deep.join("a/".repeat(31));
+        fs::create_dir_all(&last).unwrap();
+        fs::write(last.join("note"), "inside").unwrap();
+        assert!(collect(&[deep]).is_err());
+
+        let wide = root.join("wide");
+        fs::create_dir(&wide).unwrap();
+        fs::write(wide.join("note"), "inside").unwrap();
+        for index in 0..511 {
+            fs::create_dir(wide.join(index.to_string())).unwrap();
+        }
+        assert!(collect(&[wide]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fifo_and_a_link_swapped_in_during_confirmation_are_refused() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let src = root.join("src");
+        let entry = src.join("note");
+        fs::create_dir(&src).unwrap();
+        fs::write(&entry, "inside").unwrap();
+        let result = confirmed(std::slice::from_ref(&src), |_| {
+            fs::remove_file(&entry).unwrap();
+            symlink(&root, &entry).unwrap();
+            true
+        });
+        assert_eq!(result, Err(INVALID));
+        fs::remove_file(&entry).unwrap();
+        rustix::fs::mkfifoat(rustix::fs::CWD, &entry, rustix::fs::Mode::RUSR).unwrap();
+        assert!(collect(&[src]).is_err());
+    }
 
     #[test]
     fn nested_files_have_relative_names_and_little_endian_lengths() {
@@ -336,7 +605,12 @@ mod tests {
         assert!(read().is_err());
         fs::remove_file(src.join("data")).unwrap();
         assert!(read().is_ok());
-        assert!(collect(&[src.join("../src")]).is_err());
+        let mut traversal = src.into_os_string();
+        traversal.push(std::path::MAIN_SEPARATOR_STR);
+        traversal.push("..");
+        traversal.push(std::path::MAIN_SEPARATOR_STR);
+        traversal.push("src");
+        assert!(collect(&[traversal.into()]).is_err());
     }
 
     #[test]
@@ -402,6 +676,16 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_linux_share_explains_why_it_was_refused() {
+        let paths = [PathBuf::from(r"\\wsl.localhost\Ubuntu\home\src")];
+        assert_eq!(
+            confirmed(&paths, |_| panic!("no share access")),
+            Err("Share unsupported")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_junction_is_never_used_as_a_folder_or_parent() {
         let root = tempfile::tempdir().unwrap();
         let outside = root.path().join("outside");
@@ -415,6 +699,7 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert!(collect(&[src.join("note")]).is_err());
+        assert!(collect(&[root.path().to_path_buf()]).is_err());
         assert!(collect(&[src]).is_err());
     }
 }

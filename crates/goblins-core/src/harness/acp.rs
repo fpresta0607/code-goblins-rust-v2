@@ -909,11 +909,12 @@ fn attachment_blocks(
         .filter(|file| file.is_current)
         .map(|file| match file.media_type.as_deref() {
             Some(media_type @ ("image/png" | "image/jpeg")) if takes_pictures => {
-                let bytes = file.picture_bytes()?;
+                let bytes = file.verified_bytes(crate::attachments::MAX_PICTURE_BYTES)?;
                 let data = base64::engine::general_purpose::STANDARD.encode(bytes);
                 Ok(ContentBlock::Image(ImageContent::new(data, media_type)))
             }
             _ => {
+                file.verified_bytes(crate::attachments::MAX_FILE_BYTES)?;
                 let uri = url::Url::from_file_path(descriptor.attached_path(file))
                     .map_err(|()| anyhow::anyhow!("an attached file needs an absolute path"))?;
                 Ok(ContentBlock::ResourceLink(ResourceLink::new(

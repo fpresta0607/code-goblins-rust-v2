@@ -103,6 +103,16 @@ try {
   await expect(alert).toHaveText("Not added: linked file");
   await expect(rows).toHaveCount(2);
   assert.equal(fixture.attachmentUploads.length, 4);
+  await page.evaluate(() => {
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== "take_attachment_drop" || args.selection !== null) throw new Error("Unexpected picker");
+      const name = new TextEncoder().encode("notes:today");
+      return Uint8Array.from([name.length, ...name, 1, 0, 0, 0, 65]).buffer;
+    };
+  });
+  page.on("filechooser", () => errors.push("Desktop Attach opened the browser picker"));
+  await page.getByRole("button", { name: "Attach", exact: true }).click();
+  await expect(rows.last()).toHaveText(/^notes:today\s*1 B$/);
   assert.deepEqual(errors, []);
   console.log("Folder checks passed for browser refusal, file picker, duplicate content and the desktop drop fixture.");
 } finally {
