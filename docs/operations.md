@@ -152,6 +152,12 @@ Even listing tools starts the server, so keep trusted programs outside the proje
 Registry imports require a public HTTPS endpoint for remote servers.
 To use a local or private HTTP server, add it manually in Connections.
 
+On a multi-user computer, another local user may see the sign-in URL and its one-time state in the process list while the desktop app opens your browser.
+That user could complete sign-in with their own account through the shared loopback callback, linking your connector to their account.
+If a sign-in completes unexpectedly, sign out of the connector in Connections before using it.
+To keep the URL out of the browser launch command, use Copy address in Connections and paste it into an already open browser on a trusted computer running the controller.
+If you think someone saw the URL, start sign-in again for the same project and connector to invalidate the previous link.
+
 The exact `allowed_tools` list and project scope control what Goblins exposes.
 An empty allowlist permits no tool calls.
 Tools requiring approval appear in Home's approval flow.

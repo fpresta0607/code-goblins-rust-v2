@@ -71,7 +71,7 @@ const LOGIN = (readiness: ConnectorSignIn["readiness"]): ConnectorSignIn[] => [{
 const FACTS: readonly (readonly [string, Partial<ConnectorDetail>, readonly ConnectorSignIn[], readonly (readonly [string, string | undefined])[]])[] = [
   ["a local connector that asks first", {}, [], [["Runs on your computer", undefined], ["Asks you before each call", undefined]]],
   ["a remote connector that runs without asking", { transport: { kind: "http" }, approval_required: false }, [], [["Runs on a remote server", undefined], ["Runs its tools without asking", undefined]]],
-  ["a connector whose sign-in needs the owner", { auth_profile_id: "login" }, LOGIN("needs_login"), [["Needs you to sign in", "waiting"], ["Runs on your computer", undefined], ["Asks you before each call", undefined]]],
+  ["a connector whose sign-in needs the owner", { auth_profile_id: "login" }, LOGIN("needs_login"), [["Profile needs sign-in", "waiting"], ["Runs on your computer", undefined], ["Asks you before each call", undefined]]],
   ["a connector marked signed in", { auth_profile_id: "login" }, LOGIN("declared_ready"), [["Marked as signed in", undefined], ["Runs on your computer", undefined], ["Asks you before each call", undefined]]],
   ["a connector whose sign-in was not checked", { auth_profile_id: "login" }, LOGIN("unchecked"), [["Sign-in not checked", undefined], ["Runs on your computer", undefined], ["Asks you before each call", undefined]]],
   ["a connector naming a sign-in the catalog lacks", { auth_profile_id: "gone" }, [], [["Sign-in not set up", "waiting"], ["Runs on your computer", undefined], ["Asks you before each call", undefined]]],

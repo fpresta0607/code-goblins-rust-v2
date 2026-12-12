@@ -44,6 +44,10 @@ pub struct SessionService {
 }
 
 impl SessionService {
+    pub fn installation_id(&self) -> &str {
+        &self.controller.installation_id
+    }
+
     pub async fn open(
         state_dir: &Path,
         hc_path: &Path,

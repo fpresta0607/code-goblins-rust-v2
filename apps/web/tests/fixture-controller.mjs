@@ -696,6 +696,40 @@ export function isUnservedRoute(address) {
   return UNSERVED_ROUTES.some((pattern) => pattern.test(pathname));
 }
 
+function answerConnectorOAuth(fixture, method, parts, body) {
+  const server = fixture.catalog.document.mcp_servers.find((item) => item.id === decodeURIComponent(parts[4]));
+  assert.ok(server, "OAuth requests name a catalog connector");
+  const endpoint = server.transport.kind === "http" ? new URL(server.transport.url) : null;
+  const canSignIn = server.enabled && !server.auth_profile_id && !server.environment_id &&
+    endpoint?.protocol === "https:" && !endpoint.search && !endpoint.hash;
+  const roots = server.project_roots ?? [];
+  const inScope = (project) => !roots.length || roots.some((root) => project.cwd === root || project.cwd.startsWith(`${root}/`));
+  const grant = (projectId) => `${server.id}:${projectId}`;
+  if (method === "GET" && parts.length === 6) {
+    const accounts = [];
+    for (const project of fixture.projects) {
+      const isSignedIn = fixture.oauthGrants.has(grant(project.id));
+      if (isSignedIn || (canSignIn && inScope(project))) {
+        accounts.push({ project_id: project.id, signed_in: isSignedIn, needs_encrypted_store_approval: false });
+      }
+    }
+    return { accounts };
+  }
+  assert.equal(method, "POST");
+  assert.equal(parts.length, 7);
+  if (parts[6] === "sign-out") {
+    assert.ok(fixture.oauthGrants.delete(grant(body.project_id)), "sign-out names a saved project grant");
+    return { signed_in: false };
+  }
+  assert.equal(parts[6], "start");
+  assert.ok(canSignIn && fixture.projects.some((project) => project.id === body.project_id && inScope(project)));
+  const resource_origin = endpoint.origin;
+  const issuer_origin = fixture.oauthIssuers.get(server.id) ?? resource_origin;
+  const origins = { resource_origin, issuer_origin };
+  if (body.confirm) assert.deepEqual(body.confirm, origins);
+  return { ...origins, link: resource_origin === issuer_origin || body.confirm ? `${issuer_origin}/authorize` : null };
+}
+
 export function createFixtureController() {
   const requests = [],
     reads = [],
@@ -962,6 +996,8 @@ export function createFixtureController() {
     projects,
     sessions,
     catalog,
+    oauthGrants: new Set(),
+    oauthIssuers: new Map(),
     tasks,
     operations,
     chats,
@@ -1386,6 +1422,8 @@ export function createFixtureController() {
           value={status:{configuration_ready:fixture.speech.isReady,engine:"sherpa-onnx-offline",message:fixture.speech.isReady?"Local speech is ready.":"Local speech model is not configured."},
             entries:[{id:"11111111-1111-4111-8111-111111111111",text:"Check the test suite",created_at_ms:1000}]};
         }
+        else if (parts[2] === "mcp" && parts[3] === "servers" && parts[5] === "oauth")
+          value = answerConnectorOAuth(fixture, method, parts, body);
         else if (url.pathname === "/v2/mcp/operations")
           value = {
             operations: operations.filter(

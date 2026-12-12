@@ -1017,6 +1017,10 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         ("GET", "/v2/tool-stores"),
         ("POST", "/v2/catalog"),
         ("POST", "/v2/mcp/import"),
+        ("GET", "/v2/mcp/servers/{id}/oauth"),
+        ("POST", "/v2/mcp/servers/{id}/oauth/start"),
+        ("POST", "/v2/mcp/servers/{id}/oauth/sign-out"),
+        ("GET", "/v2/mcp/oauth/callback"),
         ("POST", "/v2/tool-stores"),
         ("POST", "/v2/tool-stores/remove"),
         ("POST", "/v2/agents/{id}/install"),
@@ -2755,6 +2759,62 @@ async fn only_the_owner_can_confirm_the_exact_reviewed_connector() {
         json!([fixture.root.path().join("project")])
     );
     let id = server["id"].as_str().unwrap();
+    let oauth = format!("/v2/mcp/servers/{id}/oauth");
+    let (status, accounts) = fixture.owner("GET", &oauth, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(accounts["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(accounts["accounts"][0]["project_id"], "project");
+    assert_eq!(accounts["accounts"][0]["signed_in"], false);
+    for action in ["start", "sign-out"] {
+        let path = format!("{oauth}/{action}");
+        let (status, _) = fixture
+            .owner("POST", &path, Some(json!({"project_id":"other"})))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let response = fixture
+            .owner
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("Host", OWNER_ADDRESS)
+                    .header("Origin", OWNER_ORIGIN)
+                    .header(
+                        "Authorization",
+                        format!("Bearer {}", bridge["capability_token"].as_str().unwrap()),
+                    )
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(json!({"project_id":"project"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    for (origin, status) in [
+        (Some("https://wrong.example"), StatusCode::FORBIDDEN),
+        (None, StatusCode::BAD_REQUEST),
+    ] {
+        let mut request = Request::builder()
+            .uri(format!(
+                "/v2/mcp/oauth/callback?state={}",
+                uuid::Uuid::new_v4()
+            ))
+            .header("Host", OWNER_ADDRESS)
+            .header("Sec-Fetch-Site", "cross-site")
+            .header("Sec-Fetch-Mode", "navigate");
+        if let Some(origin) = origin {
+            request = request.header("Origin", origin);
+        }
+        let response = fixture
+            .owner
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
     for (project, server, tool, error) in [
         ("other", id, "forecast", "outside"),
         ("project", "other", "forecast", "not enabled"),

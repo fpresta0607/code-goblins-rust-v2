@@ -94,6 +94,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         )
         .route("/v2/sessions/{id}/events/stream", get(session_stream))
         .merge(crate::api::routes())
+        .merge(crate::connector_oauth::routes())
         .merge(crate::away_api::routes())
         .merge(crate::update_preference_api::routes())
         .merge(crate::decision_api::routes())
@@ -159,6 +160,15 @@ fn authorize(control: &Control, request: &Request) -> Option<Response> {
     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
     if header("host") != Some(expected_host.as_str()) {
         return Some(refused("unexpected Host header"));
+    }
+    if request.uri().path() == crate::connector_oauth::CALLBACK {
+        return (!(control.connection.address.ip().is_loopback()
+            && request.method() == Method::GET
+            && !request.headers().contains_key(header::AUTHORIZATION)
+            && (!request.headers().contains_key(header::ORIGIN)
+                || header("origin") == Some(&expected_origin))
+            && header("sec-fetch-mode").is_none_or(|mode| mode == "navigate")))
+        .then(|| refused("Unexpected sign-in callback"));
     }
     if header("sec-fetch-site") == Some("cross-site") {
         return Some(refused("cross-site requests are not allowed"));

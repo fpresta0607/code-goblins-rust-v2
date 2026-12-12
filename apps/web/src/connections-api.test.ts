@@ -48,6 +48,32 @@ test("the catalog gives each connector, with nothing about where it runs beyond 
   });
 });
 
+test("connector sign-in requires canonical HTTPS origins and confirmation before a cross-origin link", async () => {
+  const origins = { resource_origin: "https://weather.example", issuer_origin: "https://login.example" };
+  const link = "https://login.example/authorize";
+  for (const body of [{ link }, { ...origins, link }, { ...origins, link: null, issuer_origin: "http://login.example" }, { ...origins, link: null, resource_origin: "https://weather.example/path" }]) {
+    await withResponses([{ body }], async () => {
+      await assert.rejects(createConnectionsClient("owner").start("weather", "atlas", false));
+    });
+  }
+  await withResponses([{ body: { ...origins, link: null } }, { body: { ...origins, link } }], async (calls) => {
+    const client = createConnectionsClient("owner");
+    const preview = await client.start("weather", "atlas", false);
+    assert.deepEqual(preview, { ...origins, link: null });
+    const confirmed = await client.start("weather", "atlas", false, origins);
+    assert.deepEqual(confirmed, { ...origins, link });
+    assert.deepEqual(JSON.parse(String(calls[1].options.body)).confirm, origins);
+  });
+});
+
+test("connector sign-in accepts only a public-facing link without token fields", async () => {
+  for (const reply of [{ link: "http://login.example" }, { link: "javascript:alert(1)" }, { link: "https://login.example", access_token: crypto.randomUUID() }, { link: "https://login.example/?code_verifier=" + crypto.randomUUID() }]) {
+    await withResponses([{ body: { resource_origin: "https://login.example", issuer_origin: "https://login.example", ...reply } }], async () => {
+      await assert.rejects(createConnectionsClient("owner").start("weather", "atlas", false));
+    });
+  }
+});
+
 test("a connector with an unknown transport is refused", async () => {
   const unknown = { ...CATALOG, document: { ...CATALOG.document, mcp_servers: [{ ...GITHUB, transport: { kind: "pigeon" } }] } };
   await withResponses([{ body: unknown }], async () => {

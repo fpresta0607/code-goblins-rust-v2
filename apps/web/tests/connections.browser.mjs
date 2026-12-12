@@ -75,6 +75,20 @@ function outsideViewport() {
     .map(({ element }) => `${element.tagName.toLowerCase()}:${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 30)}`);
 }
 
+const reviewAction = async (name, action) => {
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme);
+    for (const [label, viewport] of [["desktop", DESKTOP], ["narrow", { width: 980, height: 800 }]]) {
+      await page.setViewportSize(viewport);
+      await action.focus();
+      await settle();
+      for (const [rule, offenders] of Object.entries(await page.evaluate(inspectUi))) assert.deepEqual(offenders, [], rule);
+      assert.deepEqual(await page.evaluate(outsideViewport), []);
+      if (output) await page.screenshot({ path: path.join(output, `${name}-${theme}-${label}.png`) });
+    }
+  }
+};
+
 const review = async (name) => {
   for (const theme of ["night", "light"]) {
     await setTheme(theme);
@@ -118,7 +132,6 @@ try {
   assert.match(sentryMark, /^url\("data:image\/svg\+xml|\.svg"\)$/);
   assert.notEqual(githubMark, sentryMark, "each connector wears its own mark");
   await expect(row("Browser tools").locator(":scope > svg"), "a connector without a mark of its own shows the plug").toHaveCount(1);
-  await tile.getByText("Signing in is not available yet", { exact: true }).waitFor();
   const importButton = tile.getByRole("button", { name: "Import", exact: true });
   await expect(importButton).toBeEnabled();
   await expect(tile.getByRole("button", { name: /add|sign in|install|connect/i })).toHaveCount(0);
@@ -126,11 +139,24 @@ try {
   for (const name of ["Browser tools", "GitHub", "Sentry"]) await expect(row(name)).toHaveAttribute("aria-expanded", "false");
   await review("connections-list");
 
+  const oauth = (id) => `/v2/mcp/servers/${id}/oauth`;
+  const signOutRequest = (id) => ({ path: `${oauth(id)}/sign-out`, body: { project_id: "atlas" } });
+  const projectAccess = detail.getByRole("group", { name: "Project access" });
+  const browserAccounts = page.waitForResponse(origin + oauth("browser-tools"));
+  await row("Browser tools").click();
+  const status = await browserAccounts;
+  assert.deepEqual(await status.json(), { accounts: [] });
+  await expect(projectAccess).toHaveCount(0);
+  fixture.oauthGrants.add("github:atlas");
+  fixture.oauthGrants.add("sentry:atlas");
+  const signOut = detail.getByRole("button", { name: "Sign out", exact: true });
   await row("GitHub").click();
   await expect(row("GitHub")).toHaveAttribute("aria-expanded", "true");
-  await expect(detail.getByRole("listitem")).toHaveText(["Needs you to sign in", "Runs on a remote server", "Asks you before each call"]);
+  await expect(projectAccess).toContainText("Signed in with OAuth");
+  await expect(signOut).toBeEnabled();
+  await expect(detail.getByRole("listitem")).toHaveText(["Profile needs sign-in", "Runs on a remote server", "Asks you before each call"]);
   const factColor = (text) => detail.getByRole("listitem").filter({ hasText: text }).evaluate((item) => getComputedStyle(item).color);
-  assert.equal(await factColor("Needs you to sign in"), NIGHT_WAITING, "the fact that needs the owner stands out");
+  assert.equal(await factColor("Profile needs sign-in"), NIGHT_WAITING, "the fact that needs the owner stands out");
   assert.notEqual(await factColor("Runs on a remote server"), NIGHT_WAITING);
   const tools = detail.getByRole("group", { name: "Tools", exact: true });
   await expect(tools.getByText("Search issues", { exact: true })).toBeVisible();
@@ -157,6 +183,10 @@ try {
   assert.ok(!leaked.includes("not-for-the-screen") && !leaked.includes("/secret/github-token") && !leaked.includes("<script>"), "nothing about where a connector lives or what it answered reaches the screen");
   assert.equal(await page.evaluate(() => "owned" in window), false);
   await review("connections-open");
+  assert.deepEqual(requests, [], "browsing connections never writes");
+  await signOut.click();
+  await expect(projectAccess).toHaveCount(0);
+  assert.deepEqual(requests, [signOutRequest("github")]);
 
   await past.getByRole("button", { name: /^Search issues/ }).click();
   const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
@@ -167,21 +197,30 @@ try {
   await expect(row("GitHub")).toHaveAttribute("aria-expanded", "false");
   await expect(detail).toHaveCount(0);
   await row("Sentry").click();
+  await signOut.click();
+  await expect(projectAccess).toHaveCount(0);
+  const signOuts = [signOutRequest("github"), signOutRequest("sentry")];
+  assert.deepEqual(requests, signOuts);
   for (const text of ["Runs its tools without asking", "List issues", "No calls yet"]) await expect(detail.getByText(text, { exact: true })).toBeVisible();
-  await expect(detail.getByText("Needs you to sign in", { exact: true })).toHaveCount(0);
+  await expect(detail.getByText("Profile needs sign-in", { exact: true })).toHaveCount(0);
 
   operations.push(call("snapshot", "browser-tools", "browser_snapshot", "awaiting_approval", 0, "studio"));
   await expect(row("Browser tools").getByRole("img", { name: "waiting", exact: true }), "a call that starts waiting shows on its connector").toBeVisible();
 
+  const reads = [origin + "/v2/catalog", origin + oauth("sentry")];
   fixture.isOffline = true;
+  await Promise.all(reads.map((url) => page.waitForEvent("requestfailed", (request) => request.url() === url)));
   const failure = tile.getByRole("alert");
   await failure.waitFor();
   await expect(row("GitHub")).toBeVisible();
   fixture.isOffline = false;
-  await failure.getByRole("button", { name: "Retry", exact: true }).click();
+  await Promise.all([
+    ...reads.map((url) => page.waitForResponse(url)),
+    failure.getByRole("button", { name: "Retry", exact: true }).click(),
+  ]);
   await expect(failure).toHaveCount(0);
 
-  assert.deepEqual(requests, [], "browsing connections never writes");
+  assert.deepEqual(requests, signOuts, "browsing connections adds no writes");
   const endpoint = "https://weather.example/mcp";
   const manifest = JSON.stringify({
     $schema: "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
@@ -224,24 +263,73 @@ try {
   for (const [name, value] of [["Endpoint", endpoint], ["Connector", server.label], ["Allowed tools", "forecast, read_alerts"]]) {
     await expect(tile.getByRole("group", { name, exact: true })).toContainText(value);
   }
-  for (const theme of ["night", "light"]) {
-    await setTheme(theme);
-    for (const [label, viewport] of [["desktop", DESKTOP], ["narrow", { width: 980, height: 800 }]]) {
-      await page.setViewportSize(viewport);
-      await confirm.focus();
-      await settle();
-      for (const [rule, offenders] of Object.entries(await page.evaluate(inspectUi))) assert.deepEqual(offenders, [], rule);
-      assert.deepEqual(await page.evaluate(outsideViewport), []);
-      if (output) await page.screenshot({ path: path.join(output, `import-${theme}-${label}.png`) });
-    }
-  }
+  await reviewAction("import", confirm);
   await confirm.click();
   await expect(row("io.example/weather")).toContainText("2 tools");
   assert.deepEqual(imports, [expected, { ...expected, confirm: preview }]);
-  assert.deepEqual(requests, [], "import never requests an installation or tool call");
+  assert.deepEqual(requests, signOuts, "import never requests an installation or tool call");
+
+  const login = "https://login.example/authorize";
+  const origins = { resource_origin: "https://weather.example", issuer_origin: "https://login.example" };
+  await page.context().route(login, (route) => {
+    fixture.oauthGrants.add(`${server.id}:atlas`);
+    return route.fulfill({ body: "Signed in", contentType: "text/plain" });
+  });
+  await row("io.example/weather").click();
+  const account = detail.getByRole("group", { name: "Project access" });
+  await expect(account).toContainText("Atlas");
+  await expect(account).not.toContainText("Studio");
+  await expect(account).toContainText("Signed out");
+  const signIn = account.getByRole("button", { name: "Sign in", exact: true });
+  await signIn.focus();
+  await page.keyboard.press("Enter");
+  const open = account.getByRole("link");
+  await expect(open).toHaveAttribute("href", "https://weather.example/authorize");
+  const warning = account.getByText("weather.example will receive access granted at login.example", { exact: true });
+  await expect(warning).toHaveCount(0);
+  fixture.oauthIssuers.set(server.id, origins.issuer_origin);
+  await signIn.click();
+  await expect(warning).toBeVisible();
+  await expect(open).toHaveCount(0);
+  await account.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(warning).toHaveCount(0);
+  await expect(open).toHaveCount(0);
+  await signIn.click();
+  await expect(warning).toBeVisible();
+  const allow = account.getByRole("button", { name: "Confirm", exact: true });
+  await reviewAction("oauth-confirm", allow);
+  await page.keyboard.press("Enter");
+  await expect(warning).toHaveCount(0);
+  await expect(open).toHaveAccessibleName("Open login.example");
+  await expect(open).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(open).toHaveAttribute("href", login);
+  await reviewAction("oauth", open);
+  await page.setViewportSize(DESKTOP);
+  const popup = page.waitForEvent("popup");
+  await open.click();
+  const provider = await popup;
+  await expect(provider.getByText("Signed in")).toBeVisible();
+  await provider.close();
+  await expect(account).toContainText("Signed in with OAuth");
+  await expect(open).toHaveCount(0);
+  await account.getByRole("button", { name: "Sign out" }).click();
+  await expect(account).toContainText("Signed out");
+  const start = { path: `${oauth(server.id)}/start`, body: { project_id: "atlas", approve_encrypted_store: false } };
+  assert.deepEqual(requests, [
+    ...signOuts,
+    start, start, start,
+    { ...start, body: { ...start.body, confirm: origins } },
+    signOutRequest(server.id),
+  ]);
   await page.setViewportSize(PHONE);
   await expect(crew).toHaveCount(0);
   await expect(importButton).toHaveCount(0);
+  await expect(account).toHaveCount(0);
+  for (const theme of ["night", "light"]) {
+    await setTheme(theme);
+    await settle();
+    if (output) await page.screenshot({ path: path.join(output, `oauth-${theme}-phone.png`) });
+  }
   await page.goto(`${origin}/#legacy`);
   await page.getByRole("status").filter({ hasText: "Connected" }).waitFor();
   await page.getByRole("button", { name: "Toggle project navigation", exact: true }).click();
@@ -251,7 +339,7 @@ try {
   await expect(classic.getByRole("button", { name: /Browser tools/ })).toBeVisible();
   await expect(classic.getByRole("button", { name: "Import", exact: true })).toHaveCount(0);
   assert.deepEqual(errors, []);
-  console.log("Connections passed in both themes with calls, approvals, offline state and reviewed desktop import.");
+  console.log("Connections passed in both themes with calls, approvals, offline state and reviewed desktop import and sign-in.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

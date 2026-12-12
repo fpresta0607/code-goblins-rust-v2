@@ -61,18 +61,21 @@ pub(crate) fn public_host(url: &url::Url) -> bool {
     }
 }
 
+pub(crate) async fn public_addresses(host: &str) -> std::io::Result<Vec<SocketAddr>> {
+    let addresses: Vec<_> = tokio::net::lookup_host((host, 0)).await?.collect();
+    if addresses.is_empty() || !addresses.iter().all(|address| public_address(address.ip())) {
+        return Err(std::io::Error::other("Only public addresses are allowed"));
+    }
+    Ok(addresses)
+}
+
 pub(crate) struct PublicResolver;
 
 impl reqwest_mcp::dns::Resolve for PublicResolver {
     fn resolve(&self, name: reqwest_mcp::dns::Name) -> reqwest_mcp::dns::Resolving {
         let host = name.as_str().to_owned();
         Box::pin(async move {
-            let addresses: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            if addresses.is_empty() || !addresses.iter().all(|address| public_address(address.ip()))
-            {
-                return Err(format!("{host} does not resolve to public addresses only").into());
-            }
+            let addresses = public_addresses(&host).await?;
             let addresses: reqwest_mcp::dns::Addrs = Box::new(addresses.into_iter());
             Ok(addresses)
         })

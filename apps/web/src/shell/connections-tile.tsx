@@ -3,6 +3,7 @@ import { createConnectionsClient } from "../connections-api";
 import { Icon } from "../Icon";
 import type { ConnectorView } from "../ui/connections/connection-types";
 import { ConnectionsPanel } from "../ui/connections/connections-panel";
+import { ConnectorAccounts } from "../ui/connections/connector-accounts";
 import { ConnectorImport } from "../ui/connections/connector-import";
 import { ready, type Loadable } from "../ui/loadable";
 import { TextButton } from "../ui/text-button";
@@ -21,6 +22,17 @@ export function ConnectionsTile({ tileId, connectorId }: { tileId: string; conne
     return { ...catalog, calls: calls.flat() };
   }, POLL_INTERVAL_MS);
 
+  const selected = data.value?.connectors.find((item) => item.id === connectorId);
+  const accounts = !isPhone && selected && (
+    <ConnectorAccounts
+      key={selected.id}
+      client={client}
+      server={selected.id}
+      projects={projects}
+      failure={data.error}
+      onRetry={data.refresh}
+    />
+  );
   const connectors: Loadable<readonly ConnectorView[]> = data.value
     ? ready(connectorViews(data.value.connectors, data.value.signIns, data.value.calls, projects, Date.now()))
     : data.error
@@ -49,7 +61,8 @@ export function ConnectionsTile({ tileId, connectorId }: { tileId: string; conne
         <ConnectionsPanel
           connectors={connectors}
           openId={connectorId}
-          failure={data.value ? data.error : ""}
+          accounts={accounts}
+          failure={data.value && !accounts ? data.error : ""}
           steps={{
             "classic-workspace": () => {
               window.location.hash = "#legacy";

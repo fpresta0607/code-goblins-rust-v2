@@ -1,6 +1,7 @@
 //! Universal MCP connections use the official Rust SDK. Tool effects require
 //! explicit per-server allowlists and durable operation identities.
 
+mod oauth;
 use crate::{
     controller::ensure_private_dir,
     integrations::{
@@ -13,11 +14,13 @@ use crate::{
     state::{Schema, StateError, StateStore, now_ms},
 };
 use anyhow::{Context, Result, bail, ensure};
+pub use oauth::{ConnectorOrigins, ConnectorSignIn, SignInOutcome};
 
 pub(crate) const SCHEMA: Schema = Schema {
     module: "mcp",
     migrations: &[
         "CREATE TABLE IF NOT EXISTS mcp_operations_v1(project_id TEXT NOT NULL,server_id TEXT NOT NULL,operation_id TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(project_id,server_id,operation_id));",
+        "CREATE TABLE mcp_oauth_v1(project_id TEXT NOT NULL, server_id TEXT NOT NULL, signed_in INTEGER NOT NULL, PRIMARY KEY(project_id,server_id));",
     ],
 };
 use rmcp::{
@@ -41,6 +44,7 @@ use std::{
     time::Duration,
 };
 use tokio::{process::Command, sync::Mutex};
+use tokio_util::sync::CancellationToken;
 
 const MAX_RESULT: usize = 4 * 1024 * 1024;
 const LAUNCH_PREFIX: &str = "mcp-stdio-";
@@ -48,6 +52,7 @@ const LAUNCH_RANDOM_CHARS: usize = 16;
 type Peer = RunningService<RoleClient, ()>;
 struct Connection {
     peer: Peer,
+    revoked: CancellationToken,
     secrets: Vec<String>,
     _launch_dir: Option<tempfile::TempDir>,
 }
@@ -92,12 +97,22 @@ pub struct McpService {
     projects: Arc<ProjectService>,
     connections: Mutex<BTreeMap<String, Arc<Connection>>>,
     operations: Mutex<()>,
+    oauth: oauth::OAuth,
 }
 impl McpService {
     pub async fn open(
         store: StateStore,
         catalog: Arc<IntegrationService>,
         projects: Arc<ProjectService>,
+    ) -> Result<Arc<Self>> {
+        Self::open_with_secrets(store, catalog, projects, None).await
+    }
+
+    pub async fn open_with_secrets(
+        store: StateStore,
+        catalog: Arc<IntegrationService>,
+        projects: Arc<ProjectService>,
+        secrets: Option<(Arc<crate::secrets::SecretStore>, &str)>,
     ) -> Result<Arc<Self>> {
         let state_dir = projects.state_dir().to_owned();
         tokio::task::spawn_blocking(move || -> Result<()> {
@@ -141,13 +156,19 @@ impl McpService {
             projects,
             connections: Mutex::new(BTreeMap::new()),
             operations: Mutex::new(()),
+            oauth: oauth::OAuth::new(secrets),
         }))
     }
     pub async fn tools(&self, project_id: &str, server_id: &str) -> Result<Vec<Tool>> {
         let (document, server, cwd, revision) = self.configuration(project_id, server_id).await?;
-        let connection = self.connect(&document, &server, &cwd, revision).await?;
-        let tools = tokio::time::timeout(Duration::from_secs(15), connection.peer.list_all_tools())
-            .await
+        let connection = self
+            .connect(project_id, &document, &server, &cwd, revision)
+            .await?;
+        let result =
+            tokio::time::timeout(Duration::from_secs(15), connection.peer.list_all_tools()).await;
+        self.check_revocation(project_id, server_id, &connection)
+            .await?;
+        let tools = result
             .context("MCP tool discovery timed out")?
             .map_err(|_| {
                 anyhow::anyhow!(
@@ -158,6 +179,11 @@ impl McpService {
             tools.len() <= 1024 && serde_json::to_vec(&tools)?.len() <= MAX_RESULT,
             "MCP tool catalog exceeds its limit"
         );
+        if !connection.secrets.is_empty() {
+            let mut value = serde_json::to_value(tools)?;
+            redact_value(&mut value, &connection.secrets);
+            return serde_json::from_value(value).context("Invalid tool catalog");
+        }
         Ok(tools)
     }
     pub async fn call(
@@ -230,7 +256,9 @@ impl McpService {
         }
         // Connection/handshake failures have no tool effect, so happen before
         // the mutation intent. Once tools/call begins, failure stays uncertain.
-        let connection = self.connect(&document, &server, &cwd, revision).await?;
+        let connection = self
+            .connect(&request.project_id, &document, &server, &cwd, revision)
+            .await?;
         stored.record.state = "pending".into();
         self.save(&stored, decider).await?;
         drop(_guard);
@@ -263,6 +291,8 @@ impl McpService {
             }
         }
         self.save(&stored, None).await?;
+        self.check_revocation(&request.project_id, server_id, &connection)
+            .await?;
         Ok(stored.record)
     }
     pub async fn approvals(&self) -> Result<Vec<ApprovalRecord>> {
@@ -371,12 +401,6 @@ impl McpService {
             .stored(project_id, server_id, operation_id)
             .await?
             .map(|s| s.record))
-    }
-    pub async fn disconnect_all(&self) {
-        let mut connections = self.connections.lock().await;
-        for (_, connection) in std::mem::take(&mut *connections) {
-            connection.peer.cancellation_token().cancel();
-        }
     }
     pub async fn disconnect(&self, server_id: &str) -> Result<()> {
         let mut connections = self.connections.lock().await;
@@ -504,20 +528,46 @@ impl McpService {
     }
     async fn connect(
         &self,
+        project: &str,
         document: &CatalogDocument,
         server: &McpServerDefinition,
         cwd: &Path,
         revision: u64,
     ) -> Result<Arc<Connection>> {
         let key = format!(
-            "{}:{}:{revision}",
-            hex::encode(Sha256::digest(cwd.to_string_lossy().as_bytes())),
-            server.id
+            "{project}:{}:{revision}:{}",
+            server.id,
+            hex::encode(Sha256::digest(cwd.as_os_str().as_encoded_bytes()))
         );
         let mut connections = self.connections.lock().await;
+        let access = if let McpTransport::Http { url } = &server.transport
+            && server.auth_profile_id.is_none()
+        {
+            match self.connector_access(project, &server.id, url).await {
+                Ok(access) => access,
+                Err(error) => {
+                    oauth::evict(&mut connections, project, &server.id);
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         if let Some(connection) = connections.get(&key) {
-            return Ok(connection.clone());
+            if connection.revoked.is_cancelled() {
+                oauth::evict(&mut connections, project, &server.id);
+                self.revoke(project, &server.id).await?;
+                bail!("Sign in to this connector in Connections");
+            }
+            if access
+                .as_ref()
+                .is_none_or(|token| connection.secrets.first() == Some(token))
+            {
+                return Ok(connection.clone());
+            }
+            oauth::evict(&mut connections, project, &server.id);
         }
+        let revoked = CancellationToken::new();
         ensure!(
             connections.len() < 8,
             "eight MCP connections are open; disconnect an unused server first"
@@ -639,15 +689,17 @@ impl McpService {
                     environment.is_none(),
                     "HTTP MCP does not apply process environment profiles"
                 );
-                if server.is_registry_import {
+                if server.is_registry_import || access.is_some() {
                     let endpoint = url::Url::parse(url)?;
                     ensure!(
                         endpoint.scheme() == "https" && public_host(&endpoint),
                         "Imported MCP servers require a public endpoint over HTTPS"
                     );
                 }
-                let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone())
-                    .max_concurrent_requests(1);
+                let mut config = StreamableHttpClientTransportConfig::with_uri(
+                    self.oauth.network.destination(url),
+                )
+                .max_concurrent_requests(1);
                 config.reinit_on_expired_session = false;
                 config.max_json_response_size = MAX_RESULT;
                 config.max_sse_event_size = MAX_RESULT;
@@ -666,22 +718,44 @@ impl McpService {
                     config = config.auth_header(&token);
                     secrets.push(token);
                 }
-                let transport = StreamableHttpClientTransport::with_client(
-                    http_client(server.is_registry_import)?,
-                    config,
-                );
-                tokio::time::timeout(Duration::from_secs(15), ().serve(transport))
-                    .await
-                    .context("MCP handshake timed out")?
-                    .map_err(|_| {
-                        anyhow::anyhow!(
-                            "MCP HTTP handshake failed; check its URL and authentication"
-                        )
-                    })?
+                let client = if let Some(token) = access {
+                    config = config.auth_header(&token);
+                    secrets.push(token);
+                    let unauthorized = revoked.clone();
+                    let policy = reqwest_mcp::retry::for_host(
+                        url::Url::parse(url)?
+                            .host_str()
+                            .context("Missing host")?
+                            .to_owned(),
+                    )
+                    .classify_fn(move |response| {
+                        if response.status() == Some(reqwest_mcp::StatusCode::UNAUTHORIZED) {
+                            unauthorized.cancel();
+                        }
+                        response.success()
+                    });
+                    http_builder(true).retry(policy).build()?
+                } else {
+                    http_builder(server.is_registry_import).build()?
+                };
+                let transport = StreamableHttpClientTransport::with_client(client, config);
+                let handshake = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    ().serve_with_ct(transport, revoked.child_token()),
+                )
+                .await;
+                if revoked.is_cancelled() {
+                    self.revoke(project, &server.id).await?;
+                    bail!("Sign in to this connector in Connections");
+                }
+                handshake.context("MCP handshake timed out")?.map_err(|_| {
+                    anyhow::anyhow!("MCP HTTP handshake failed; check its URL and authentication")
+                })?
             }
         };
         let connection = Arc::new(Connection {
             peer,
+            revoked,
             secrets,
             _launch_dir: launch_dir,
         });
@@ -727,7 +801,7 @@ impl McpService {
     }
 }
 
-fn http_client(is_registry_import: bool) -> Result<reqwest_mcp::Client> {
+fn http_builder(is_registry_import: bool) -> reqwest_mcp::ClientBuilder {
     let mut builder = reqwest_mcp::Client::builder()
         .redirect(reqwest_mcp::redirect::Policy::none())
         .no_proxy()
@@ -736,7 +810,7 @@ fn http_client(is_registry_import: bool) -> Result<reqwest_mcp::Client> {
     if is_registry_import {
         builder = builder.dns_resolver(Arc::new(PublicResolver));
     }
-    Ok(builder.build()?)
+    builder
 }
 
 fn configuration_digest(
@@ -822,8 +896,14 @@ fn redact_value(value: &mut Value, secrets: &[String]) {
             }
         }
         Value::Object(values) => {
-            for value in values.values_mut() {
-                redact_value(value, secrets)
+            for (mut key, mut value) in std::mem::take(values) {
+                for secret in secrets {
+                    if !secret.is_empty() {
+                        key = key.replace(secret, "[redacted]");
+                    }
+                }
+                redact_value(&mut value, secrets);
+                values.insert(key, value);
             }
         }
         _ => {}
@@ -843,7 +923,7 @@ fn redact_argument_names(mut arguments: Map<String, Value>) -> Map<String, Value
 
 #[cfg(test)]
 mod tests {
-    use super::http_client;
+    use super::http_builder;
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
@@ -852,7 +932,7 @@ mod tests {
     #[tokio::test]
     async fn mcp_dns_rejects_a_hostname_resolving_to_loopback() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client = http_client(true).unwrap();
+        let client = http_builder(true).build().unwrap();
         let url = format!(
             "http://localhost:{}/mcp",
             listener.local_addr().unwrap().port()
@@ -883,7 +963,7 @@ mod tests {
             while !lines.next_line().await.unwrap().unwrap().is_empty() {}
             socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost:{port}/mcp\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
         });
-        let client = http_client(true).unwrap();
+        let client = http_builder(true).build().unwrap();
         tokio::select! {
             result = client.post(url).send() => assert_eq!(result.unwrap().status(), 307),
             _ = target.accept() => panic!("MCP followed a redirect"),

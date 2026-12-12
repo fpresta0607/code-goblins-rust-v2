@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import { AccountLine } from "../cards/account-line";
 import { emptyPanel, type NextSteps } from "../empty-panels";
 import { EmptyState } from "../empty-state";
@@ -16,6 +16,7 @@ import { ConnectorDetail } from "./connector-detail";
 type ConnectionsPanelProps = {
   connectors: Loadable<readonly ConnectorView[]>;
   openId: string | null;
+  accounts?: ReactNode;
   failure?: string;
   steps?: NextSteps;
   onBack?: () => void;
@@ -24,7 +25,7 @@ type ConnectionsPanelProps = {
   onOpenWaiting: () => void;
 };
 
-export function ConnectionsPanel({ connectors, openId, failure, steps, onBack, onToggle, onRetry, onOpenWaiting }: ConnectionsPanelProps) {
+export function ConnectionsPanel({ connectors, openId, accounts, failure, steps, onBack, onToggle, onRetry, onOpenWaiting }: ConnectionsPanelProps) {
   if (connectors.status === "ready" && connectors.data.length === 0 && !failure) return <EmptyState {...emptyPanel("connections", steps)} onBack={onBack} />;
   return (
     <PanelBody>
@@ -44,7 +45,7 @@ export function ConnectionsPanel({ connectors, openId, failure, steps, onBack, o
                   >
                     <ConnectionMark state={connector.state} />
                   </AccountLine>
-                  {isOpen && <ConnectorDetail connector={connector} onOpenWaiting={onOpenWaiting} />}
+                  {isOpen && <ConnectorDetail connector={connector} onOpenWaiting={onOpenWaiting}>{accounts}</ConnectorDetail>}
                 </Fragment>
               );
             })
@@ -52,7 +53,6 @@ export function ConnectionsPanel({ connectors, openId, failure, steps, onBack, o
         </Loaded>
         {failure && <StateLine kind="error" text={failure} onRetry={onRetry} />}
       </ListGroup>
-      <StateLine kind="note" text="Signing in is not available yet" />
     </PanelBody>
   );
 }

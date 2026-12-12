@@ -461,8 +461,13 @@ impl Application {
         )
         .await?;
         let gates = GateService::open(sessions.clone(), projects.clone(), chats.clone()).await?;
-        let mcp =
-            McpService::open(sessions.store.clone(), catalog.clone(), projects.clone()).await?;
+        let mcp = McpService::open_with_secrets(
+            sessions.store.clone(),
+            catalog.clone(),
+            projects.clone(),
+            Some((secret_store.clone(), sessions.installation_id())),
+        )
+        .await?;
         let bridge = BridgeService::open(
             sessions.store.clone(),
             projects.clone(),
