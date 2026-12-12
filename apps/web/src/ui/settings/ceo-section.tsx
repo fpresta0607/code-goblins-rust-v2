@@ -48,7 +48,7 @@ export function CeoSection({ ceo, choices, agents, failure, steps, onChoose, onR
                     type="button"
                     aria-expanded={isOpen}
                     onClick={() => setIsOpen((open) => !open)}
-                    className="flex h-control-md items-center gap-2 rounded-control px-2 transition-colors hover:bg-tint aria-expanded:bg-tint motion-reduce:transition-none"
+                    className="flex h-control-md items-center gap-2 rounded-control px-2 hover:bg-tint aria-expanded:bg-tint"
                   >
                     {current}
                   </button>

@@ -17,7 +17,7 @@ export function PlaybookRow({ name, detail, personas, isOpen = false, onSelect }
       onClick={onSelect}
       aria-current={isOpen ? "true" : undefined}
       className={joinClasses(
-        "flex w-full items-center gap-3 rounded-control p-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none",
+        "flex w-full items-center gap-3 rounded-control p-2 text-left hover:bg-tint",
         isOpen && "bg-tint",
       )}
     >

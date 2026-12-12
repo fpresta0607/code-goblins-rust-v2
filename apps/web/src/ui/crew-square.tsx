@@ -27,7 +27,7 @@ export function CrewSquare({ persona, state, title, goblinName, step, label, fac
       aria-label={spoken}
       onClick={onOpen}
       onFocus={onFocus}
-      className="grid w-full min-w-0 content-start justify-normal gap-2 rounded-surface p-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none"
+      className="grid w-full min-w-0 content-start justify-normal gap-2 rounded-surface p-2 text-left hover:bg-tint"
     >
       <span className="relative grid aspect-square w-full place-items-center overflow-hidden rounded-control bg-tint ring-1 ring-divider">
         {face ?? <Goblin persona={persona} state={state} size="lg" />}

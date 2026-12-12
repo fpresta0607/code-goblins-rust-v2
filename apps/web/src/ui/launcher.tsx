@@ -46,7 +46,7 @@ export function Launcher({ query, recents, unavailableTools = [], onQueryChange,
               type="button"
               disabled={unavailableTools.includes(tool.id)}
               onClick={() => onOpenTool(tool.id)}
-              className="grid content-start justify-normal justify-items-center gap-2 rounded-surface bg-tint px-2 py-4 transition-colors hover:bg-divider disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
+              className="grid content-start justify-normal justify-items-center gap-2 rounded-surface bg-tint px-2 py-4 hover:bg-divider disabled:cursor-not-allowed disabled:opacity-50"
             >
               {tool.icon ? <Icon name={tool.icon} className="size-6" /> : <Goblin persona="general" state="idle" size="sm" />}
               {tool.label}

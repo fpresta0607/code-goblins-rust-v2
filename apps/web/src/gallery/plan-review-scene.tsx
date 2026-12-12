@@ -4,9 +4,9 @@ import { isAnsweredOnly, planMarks, withAnswer, type NoteAnchor, type PlanNote }
 import { PlanReview } from "../ui/cards/plan-review";
 import { Tile } from "../ui/tile";
 import { Wall } from "../ui/wall";
+import { StreamNote } from "../shell/stream-note";
 import { AppWindow } from "./app-window";
 import { PLAN_NOTES, PLAN_QUESTION } from "./card-fixtures";
-import { CommandCenterKeycap } from "./command-center-keycap";
 import { CrewSidebar } from "./crew-sidebar";
 import { noop } from "./fixtures";
 import { PlanDocumentFixture } from "./plan-document-fixture";
@@ -21,15 +21,15 @@ export function PlanReviewScene() {
   return (
     <AppWindow title="Review a plan" isCollapsed>
       <CrewSidebar isCollapsed openIds={["ceo"]} commandCenterCount={1} />
-      <div className="relative isolate grid grid-work-tiled min-h-0 min-w-0">
+      <div className="relative isolate grid min-h-0 min-w-0 grid-cols-1 lg:grid-work-tiled">
         <Wall scene="working" isVeiled />
         <WorkChat
           prompt="Plan the checkout retry before anyone builds it."
           reply="I wrote the plan. It changes how failed charges are handled, so I want your eyes on it first."
         >
-          <CommandCenterKeycap />
+          <StreamNote icon="inbox" text="1 card waits in the Command Center" />
         </WorkChat>
-        <div className="grid min-h-0 min-w-0 border-l border-divider">
+        <div className="grid min-h-0 min-w-0 border-divider lg:border-l">
           <Tile lead={<Icon name="inbox" />} name="Command Center" detail="plan review" onNewTile={noop} onClose={noop}>
             <PlanReview
               persona="ceo"

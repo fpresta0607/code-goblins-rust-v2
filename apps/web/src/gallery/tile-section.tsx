@@ -16,7 +16,7 @@ export function TileSection() {
     <GallerySection id="tiles" title="Tiles">
       <GalleryGroup title="Title line, action and footer">
         <div className="flex flex-wrap items-start gap-6">
-          <div className="h-scene w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+          <div className="h-scene w-full max-w-composer overflow-hidden rounded-surface ring-1 ring-divider">
             <Tile
               lead={<Icon name="terminal" />}
               name="Terminal"
@@ -41,7 +41,7 @@ export function TileSection() {
 
       <GalleryGroup title="A tile another tile is dragged over by its title: dropping swaps their places">
         <div className="flex flex-wrap items-start gap-6">
-          <div className="w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+          <div className="w-full max-w-composer overflow-hidden rounded-surface ring-1 ring-divider">
             <Tile lead={<Icon name="inbox" />} name="Command Center" isDropTarget onNewTile={noop} onClose={noop}>
               <CommandCenterPanel isWaiting={false}>
                 <p className="text-muted">Nothing needs you</p>
@@ -52,13 +52,13 @@ export function TileSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Crew tile: four goblins, running and waiting">
-        <div className="w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+        <div className="w-full max-w-composer overflow-hidden rounded-surface ring-1 ring-divider">
           <CrewTileFixture count={4} />
         </div>
       </GalleryGroup>
 
       <GalleryGroup title="Crew tile: twenty goblins, running and waiting, in a tile that scrolls">
-        <div className="h-scene w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+        <div className="h-scene w-full max-w-composer overflow-hidden rounded-surface ring-1 ring-divider">
           <CrewTileFixture count={20} />
         </div>
       </GalleryGroup>
@@ -70,14 +70,14 @@ export function TileSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Crew tile at phone width: two a row">
-        <div className="h-scene w-phone max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+        <div className="h-scene w-full max-w-phone overflow-hidden rounded-surface ring-1 ring-divider">
           <CrewTileFixture count={20} isPhone />
         </div>
       </GalleryGroup>
 
       <GalleryGroup title="Nothing waiting, tools not available yet, and a field with nothing to send">
         <div className="flex flex-wrap items-start gap-6">
-          <div className="w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+          <div className="w-full max-w-composer overflow-hidden rounded-surface ring-1 ring-divider">
             <Tile lead={<Icon name="inbox" />} name="Command Center" onNewTile={noop} onClose={noop} footer={
                 <div className="px-4 pb-4">
                   <Composer variant="dock" mode="ask" draft="" placeholder="Message Pip" canSend={false} onDraftChange={noop} onSend={noop} />
@@ -88,7 +88,7 @@ export function TileSection() {
               </CommandCenterPanel>
             </Tile>
           </div>
-          <div className="w-composer max-w-full overflow-hidden rounded-surface ring-1 ring-divider">
+          <div className="w-full max-w-composer overflow-hidden rounded-surface ring-1 ring-divider">
             <Tile lead={<Icon name="plus" />} name="New tile" onClose={noop}>
               <Launcher query="" recents={<p className="px-2 text-muted">No goblins at work</p>} unavailableTools={["terminal", "browser", "files", "git"]} onQueryChange={noop} onOpenTool={noop} />
             </Tile>

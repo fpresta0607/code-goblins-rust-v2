@@ -49,8 +49,8 @@ export function PlanProposal({
   onApprove,
 }: PlanProposalProps) {
   return (
-    <div className="grid grid-route h-full min-h-0">
-      <div className="grid min-h-0 content-start justify-items-start gap-2 overflow-auto px-6 pt-2 pb-6">
+    <div className="grid min-h-0 grid-cols-1 lg:grid-route lg:h-full">
+      <div className="grid min-h-0 grid-cols-1 content-start justify-items-start gap-2 overflow-auto px-3 pt-2 pb-6 lg:px-6">
         <div className="flex items-center gap-2">
           <Goblin persona="ceo" state="idle" size="sm" />
           <span className="font-semibold">{asker}</span>

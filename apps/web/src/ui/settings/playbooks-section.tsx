@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Playbook } from "../../settings-api";
-import { emptyPanel } from "../empty-panels";
+import { emptyPanel, type NextSteps } from "../empty-panels";
 import { EmptyState } from "../empty-state";
 import { Goblin } from "../goblin";
 import type { Loadable } from "../loadable";
@@ -9,9 +9,9 @@ import { PlaybookRow } from "../playbook-row";
 import { playbookDetail, playbookPersonas } from "../playbook-view";
 
 /** The saved graphs the CEO picks from. A playbook opens to its stages in order. */
-export function PlaybooksSection({ playbooks, onRetry }: { playbooks: Loadable<readonly Playbook[]>; onRetry: () => void }) {
+export function PlaybooksSection({ playbooks, steps, onRetry }: { steps?: NextSteps; playbooks: Loadable<readonly Playbook[]>; onRetry: () => void }) {
   const [openId, setOpenId] = useState<string | null>(null);
-  if (playbooks.status === "ready" && playbooks.data.length === 0) return <EmptyState {...emptyPanel("playbooks")} />;
+  if (playbooks.status === "ready" && playbooks.data.length === 0) return <EmptyState {...emptyPanel("playbooks", steps)} />;
   return (
     <Loaded state={playbooks} unavailable="Playbooks are not reported yet" onRetry={onRetry}>
       {(list) => (

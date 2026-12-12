@@ -62,7 +62,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
       <SessionStream
         chat={chat}
         speaker={CEO_SPEAKER}
-        empty={emptyPanel("ceo")}
+        empty={emptyPanel("ceo", { "ask-ceo": () => dockRef.current?.querySelector("textarea")?.focus() })}
         hasTrailing={session.queued.length > 0 || waiting !== null || isTourShown(tour)}
         isCentered={isCentered}
         pointsToCards={false}

@@ -21,7 +21,7 @@ export function NavRow({ icon, label, hint, tone = "muted", mark, isCollapsed = 
       aria-label={mark ? `${label}, ${mark}` : label}
       title={isCollapsed ? label : undefined}
       className={joinClasses(
-        "flex w-full items-center gap-3 rounded-control p-2 text-left transition-colors hover:bg-tint disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent motion-reduce:transition-none",
+        "flex w-full items-center gap-3 rounded-control p-2 text-left hover:bg-tint disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent",
         tone === "danger" && "text-danger",
         buttonProps["aria-current"] === "page" && "bg-tint font-semibold",
         isCollapsed && "justify-center px-0 py-1",

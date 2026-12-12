@@ -29,7 +29,7 @@ export function PlanStage({ title, detail, marks, onTakeNote, onGoToNote }: Plan
         <button
           type="button"
           onClick={onTakeNote}
-          className="flex min-w-0 items-start gap-3 rounded-control text-left transition-colors hover:bg-tint motion-reduce:transition-none"
+          className="flex min-w-0 items-start gap-3 rounded-control text-left hover:bg-tint"
         >
           {body}
         </button>

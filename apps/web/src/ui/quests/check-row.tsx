@@ -31,7 +31,7 @@ export function CheckRow({ check, isOpen, isLast, isNextReached, onToggle }: Che
         <i className="stage-rail h-3" data-reached={hasRun} />
         <i
           className={joinClasses(
-            "size-3 flex-none transition-colors motion-reduce:transition-none",
+            "size-3 flex-none",
             CHECK_BLOCK_CLASSES[check.result],
             isOpen && "outline-2 outline-offset-2 outline-focus",
           )}

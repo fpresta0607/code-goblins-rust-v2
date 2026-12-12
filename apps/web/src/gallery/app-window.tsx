@@ -9,8 +9,8 @@ export function AppWindow({ title, isTall = false, isCollapsed = false, children
       <h3 className="font-semibold text-muted">{title}</h3>
       <div
         className={joinClasses(
-          "grid overflow-hidden rounded-surface bg-canvas ring-1 ring-divider",
-          isCollapsed ? "grid-app-collapsed" : "grid-app",
+          "grid grid-cols-1 overflow-hidden rounded-surface bg-canvas ring-1 ring-divider",
+          isCollapsed ? "lg:grid-app-collapsed" : "lg:grid-app",
           isTall ? "h-scene-tall" : "h-scene",
         )}
       >

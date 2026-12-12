@@ -158,14 +158,13 @@ async function assertSettingsContent(page, label) {
   await assertNamed(state("Settings: general"), "checkbox", ["Quiet shows"], label);
   for (const [name, heading, button] of [
     ["no CEO", "Your CEO runs here", "Set up"],
-    ["no keys", "Keys live here", null],
+    ["no keys", "Keys live here", "Open agents"],
     ["no connectors", "Connections live here", "Open connections"],
-    ["no playbooks", "Playbooks save here", null],
+    ["no playbooks", "Playbooks save here", "New quest"],
   ]) {
     const shown = state(`Settings: ${name}`);
     await assertNamed(shown, "heading", [heading], label);
-    if (button) await assertNamed(shown, "button", [button], label);
-    else assert.equal(await shown.locator('[data-feature="empty-state"] button').count(), 0, `${label}: ${name} offers no button`);
+    await assertNamed(shown, "button", [button], label);
   }
   await assertShown(state("Settings: diagnostics"), ["0.1.0, linux x86_64", "needs herdr-core 0.1.23", "9.6 GB free of 16 GB", "not set up", "routes to claude-code", "no agent fits"], label);
   await assertNamed(state("Settings: diagnostics"), "img", ["passed", "not run", "failed"], label);

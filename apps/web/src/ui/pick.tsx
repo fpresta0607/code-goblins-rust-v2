@@ -20,7 +20,7 @@ export function Pick({ lead, label, value, note, isLarge = false, isActive, ...b
       aria-pressed={isActive}
       title={label}
       className={joinClasses(
-        "inline-flex flex-none items-center gap-2 rounded-control font-medium whitespace-nowrap transition-colors hover:bg-tint disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none",
+        "inline-flex flex-none items-center gap-2 rounded-control font-medium whitespace-nowrap hover:bg-tint disabled:cursor-not-allowed disabled:opacity-50",
         isLarge ? "h-control-lg px-3 text-md" : "h-control-md px-2",
         isActive && "bg-tint",
       )}

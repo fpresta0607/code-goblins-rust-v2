@@ -26,7 +26,7 @@ function Chips<Id extends string>({ label, choices, value, onChoose }: Choices<I
           type="button"
           aria-pressed={choice.id === value}
           onClick={() => onChoose(choice.id)}
-          className={joinClasses("h-control-md flex-none rounded-control px-2 font-medium whitespace-nowrap transition-colors hover:bg-tint motion-reduce:transition-none", choice.id === value ? "bg-tint text-text" : "text-muted")}
+          className={joinClasses("h-control-md flex-none rounded-control px-2 font-medium whitespace-nowrap hover:bg-tint", choice.id === value ? "bg-tint text-text" : "text-muted")}
         >
           {choice.label}
         </button>

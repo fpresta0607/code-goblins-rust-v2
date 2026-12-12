@@ -78,7 +78,7 @@ export function MenuButton<Id extends string>({ label, choices, value, onChoose,
           setIsOpen(true);
         }}
         className={joinClasses(
-          "inline-flex max-w-full items-center gap-2 rounded-control transition-colors hover:bg-tint aria-expanded:bg-tint motion-reduce:transition-none",
+          "inline-flex max-w-full items-center gap-2 rounded-control hover:bg-tint aria-expanded:bg-tint",
           isTitle ? "-ml-2 h-control-md px-2 font-semibold whitespace-nowrap" : "h-control-md flex-none px-2 font-medium whitespace-nowrap",
           isActive && "bg-tint",
         )}
@@ -99,7 +99,7 @@ export function MenuButton<Id extends string>({ label, choices, value, onChoose,
               aria-checked={choice.id === value}
               tabIndex={-1}
               onClick={() => choose(choice.id)}
-              className="flex h-control-md items-center gap-2 rounded-control px-2 text-left whitespace-nowrap transition-colors hover:bg-tint focus-visible:bg-tint motion-reduce:transition-none"
+              className="flex h-control-md items-center gap-2 rounded-control px-2 text-left whitespace-nowrap hover:bg-tint focus-visible:bg-tint"
             >
               {choice.icon && <Icon name={choice.icon} className="flex-none text-muted" />}
               <span className="flex-1">{choice.label}</span>

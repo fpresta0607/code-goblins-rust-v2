@@ -44,7 +44,7 @@ export function ContextGauge({ context, onOpen, isOpen }: ContextGaugeProps) {
       aria-expanded={isOpen}
       title="Context"
       onClick={onOpen}
-      className="flex h-control-md flex-none items-center gap-2 rounded-control px-2 transition-colors hover:bg-tint motion-reduce:transition-none"
+      className="flex h-control-md flex-none items-center gap-2 rounded-control px-2 hover:bg-tint"
     >
       {meter}
     </button>

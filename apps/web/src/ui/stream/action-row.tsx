@@ -5,7 +5,7 @@ import { joinClasses } from "../join-classes";
 export const ACTION_ROW_CLASSES = "flex w-full items-center gap-2 rounded-control px-2 py-1 text-left";
 
 export function actionRowClasses(isOpen: boolean): string {
-  return joinClasses(ACTION_ROW_CLASSES, "transition-colors hover:bg-tint motion-reduce:transition-none", isOpen && "bg-tint");
+  return joinClasses(ACTION_ROW_CLASSES, "hover:bg-tint", isOpen && "bg-tint");
 }
 
 type ActionRowProps = {

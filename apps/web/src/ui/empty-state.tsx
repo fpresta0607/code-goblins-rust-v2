@@ -3,13 +3,16 @@ import { Goblin } from "./goblin";
 import { IconButton } from "./icon-button";
 import { Keycap } from "./keycap";
 import { PixelHeading } from "./pixel-heading";
+import { TextButton } from "./text-button";
 
 type EmptyStateProps = EmptyView & {
   isBusy?: boolean;
+  isSecondary?: boolean;
   onBack?: () => void;
 };
 
-export function EmptyState({ persona, title, action, isBusy = false, onBack }: EmptyStateProps) {
+export function EmptyState({ persona, title, action, isBusy = false, isSecondary = false, onBack }: EmptyStateProps) {
+  const Action = isSecondary ? TextButton : Keycap;
   return (
     <div data-feature="empty-state" className="relative flex h-full flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
       {onBack && (
@@ -22,9 +25,9 @@ export function EmptyState({ persona, title, action, isBusy = false, onBack }: E
         {title}
       </PixelHeading>
       {action && (
-        <Keycap disabled={isBusy} onClick={action.onPress}>
+        <Action disabled={isBusy} onClick={action.onPress}>
           {action.label}
-        </Keycap>
+        </Action>
       )}
     </div>
   );

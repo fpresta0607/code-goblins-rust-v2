@@ -20,7 +20,7 @@ export function SiteCard({ card, pictureUrl, ref, onOpen }: SiteCardProps) {
       type="button"
       aria-label={card.label}
       onClick={onOpen}
-      className="grid w-full min-w-0 content-start justify-normal gap-2 rounded-surface p-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none"
+      className="grid w-full min-w-0 content-start justify-normal gap-2 rounded-surface p-2 text-left hover:bg-tint"
     >
       <span
         data-picture

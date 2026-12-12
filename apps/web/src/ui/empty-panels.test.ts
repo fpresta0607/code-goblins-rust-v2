@@ -4,20 +4,20 @@ import { emptyPanel, type EmptyPanelId, type NextStep, type NextSteps } from "./
 
 const press = () => {};
 const EVERY_STEP: NextSteps = Object.fromEntries(
-  (["new-quest", "classic-workspace", "add-project", "pick-project", "open-terminal", "new-tab", "open-crew", "set-up-phone", "set-up-ceo", "add-variable", "open-connections"] satisfies NextStep[]).map((step) => [step, press]),
+  (["new-quest", "classic-workspace", "add-project", "pick-project", "open-terminal", "new-tab", "open-crew", "set-up-phone", "set-up-ceo", "add-variable", "open-connections", "find-file", "open-change", "open-files", "ask-ceo", "message-goblin", "open-agents"] satisfies NextStep[]).map((step) => [step, press]),
 );
 
-const BUTTONS: readonly (readonly [EmptyPanelId, string | undefined])[] = [
+const BUTTONS: readonly (readonly [EmptyPanelId, string])[] = [
   ["crew", "New quest"],
   ["quests", "New quest"],
   ["usage", "New quest"],
   ["connections", "Classic workspace"],
   ["connectors", "Open connections"],
-  ["command-center", undefined],
-  ["no-file-open", undefined],
+  ["command-center", "Open crew"],
+  ["no-file-open", "Find file"],
   ["no-files", "New quest"],
-  ["nothing-open", undefined],
-  ["no-changes", undefined],
+  ["nothing-open", "Open change"],
+  ["no-changes", "Open files"],
   ["pull-requests", "Add project"],
   ["merge-train", "New quest"],
   ["issues", "Add project"],
@@ -27,17 +27,19 @@ const BUTTONS: readonly (readonly [EmptyPanelId, string | undefined])[] = [
   ["projects", "Add project"],
   ["project-gone", "Pick project"],
   ["goblin-gone", "Open crew"],
-  ["ceo", undefined],
-  ["goblin", undefined],
+  ["ceo", "Ask CEO"],
+  ["goblin", "Message goblin"],
   ["ceo-runner", "Set up"],
-  ["keys", undefined],
+  ["keys", "Open agents"],
   ["variables", "Add variable"],
-  ["playbooks", undefined],
+  ["playbooks", "New quest"],
 ];
 for (const [panel, label] of BUTTONS) {
-  test(`an empty ${panel} panel offers ${label ?? "no button"}`, () => {
+  test(`an empty ${panel} panel offers ${label}`, () => {
     const view = emptyPanel(panel, EVERY_STEP);
     assert.equal(view.action?.label, label);
+    assert.ok(label.split(" ").length <= 2);
+    assert.equal(view.action?.onPress, press);
     assert.ok(view.title.length > 0 && !view.title.endsWith("."));
   });
 }

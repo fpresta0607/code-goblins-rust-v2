@@ -134,7 +134,7 @@ try {
   await expect(commitKey, "nothing commits before it is described").toBeDisabled();
   await review("git-changes", () => changes);
 
-  await changes.getByRole("button", { name: /^session\.rs/ }).click();
+  await detail.getByRole("button", { name: "Open change", exact: true }).click();
   await expect(changes.getByRole("button", { name: /^session\.rs/ })).toHaveAttribute("aria-current", "true");
   const lines = detail.getByRole("group", { name: "Changes to src/auth/session.rs", exact: true });
   await lines.waitFor();

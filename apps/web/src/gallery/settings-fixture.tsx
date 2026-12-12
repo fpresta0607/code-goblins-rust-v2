@@ -62,7 +62,7 @@ export function SettingsFixture({ data, initialSection = null, failures = {}, op
       actions={actions}
       now={FIXTURE_NOW}
       slots={slots}
-      steps={{ "set-up-ceo": noop, "open-connections": noop }}
+      steps={{ "set-up-ceo": noop, "open-connections": noop, "open-agents": () => setSection("agents"), "new-quest": noop }}
     />
   );
 }

@@ -15,7 +15,7 @@ export function ChangeRow({ row, isActive, onClick }: ChangeRowProps) {
       aria-label={`${row.name}, ${row.word}${counts}`}
       onClick={onClick}
       className={joinClasses(
-        "flex w-full items-center gap-3 rounded-control p-2 text-left transition-colors hover:bg-tint motion-reduce:transition-none",
+        "flex w-full items-center gap-3 rounded-control p-2 text-left hover:bg-tint",
         isActive && "bg-tint",
       )}
     >

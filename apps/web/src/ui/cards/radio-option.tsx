@@ -20,7 +20,7 @@ export function RadioOption({ label, isChecked, lead, hint, note, disabled, onSe
       disabled={disabled}
       onClick={onSelect}
       className={joinClasses(
-        "flex w-full items-center gap-3 rounded-control p-3 text-left transition-colors hover:bg-tint disabled:cursor-not-allowed disabled:hover:bg-transparent motion-reduce:transition-none",
+        "flex w-full items-center gap-3 rounded-control p-3 text-left hover:bg-tint disabled:cursor-not-allowed disabled:hover:bg-transparent",
         isChecked && "bg-tint",
       )}
     >

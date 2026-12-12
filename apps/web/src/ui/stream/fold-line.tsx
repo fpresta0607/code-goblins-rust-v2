@@ -14,7 +14,7 @@ export function FoldLine({ label, icon, hasMark = false, isOpen, onClick }: Fold
       type="button"
       aria-expanded={isOpen}
       onClick={onClick}
-      className="flex w-fit items-center gap-2 rounded-control py-1 pr-2 text-sm text-muted transition-colors hover:text-text motion-reduce:transition-none"
+      className="flex w-fit items-center gap-2 rounded-control py-1 pr-2 text-sm text-muted hover:text-text"
     >
       {icon && <Icon name={icon} />}
       {hasMark && <span className="size-2 flex-none bg-action" />}

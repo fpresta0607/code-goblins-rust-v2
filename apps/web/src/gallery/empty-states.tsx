@@ -22,6 +22,12 @@ const EVERY_STEP: NextSteps = {
   "set-up-ceo": noop,
   "add-variable": noop,
   "open-connections": noop,
+  "find-file": noop,
+  "open-change": noop,
+  "open-files": noop,
+  "ask-ceo": noop,
+  "message-goblin": noop,
+  "open-agents": noop,
 };
 
 const SHOWN: readonly EmptyPanelId[] = ["crew", "quests", "usage", "connections", "command-center", "no-file-open", "no-files", "nothing-open", "no-changes", "terminals", "pages", "phone", "projects", "project-gone", "goblin-gone", "ceo", "goblin"];

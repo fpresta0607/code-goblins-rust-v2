@@ -1,12 +1,13 @@
 import type { ProviderKey } from "../../settings-api";
 import { EmptyState } from "../empty-state";
-import { emptyPanel } from "../empty-panels";
+import { emptyPanel, type NextSteps } from "../empty-panels";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
 import { StateLine } from "../state-line";
 import { KeyRow } from "./key-row";
 
 type KeysSectionProps = {
+  steps?: NextSteps;
   keys: Loadable<readonly ProviderKey[]>;
   failure?: string;
   /** The provider whose entry field starts open. */
@@ -16,8 +17,8 @@ type KeysSectionProps = {
   onRetry: () => void;
 };
 
-export function KeysSection({ keys, failure, openProvider, onSave, onRemove, onRetry }: KeysSectionProps) {
-  if (keys.status === "ready" && keys.data.length === 0 && !failure) return <EmptyState {...emptyPanel("keys")} />;
+export function KeysSection({ keys, steps, failure, openProvider, onSave, onRemove, onRetry }: KeysSectionProps) {
+  if (keys.status === "ready" && keys.data.length === 0 && !failure) return <EmptyState {...emptyPanel("keys", steps)} />;
   return (
     <>
       <Loaded state={keys} unavailable="Keys are not reported yet" onRetry={onRetry}>

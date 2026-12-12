@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Icon } from "../Icon";
 import { createProjectClient } from "../project-api";
 import { createSettingsClient } from "../settings-api";
@@ -25,12 +25,14 @@ export function FilesBrowser({ tileId, project, path }: { tileId: string; projec
   const shown = useFileShown(client, project.id, path);
   const [folder, setFolder] = useState(() => (path ? folderOf(path) : ""));
   const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const pickProject = () => tiles.choose(tileId, { kind: "files", projectId: null, path: null });
   const openFile = (filePath: string | null) => tiles.choose(tileId, { kind: "files", projectId: project.id, path: filePath });
 
   if (path === null && list.state.status === "ready" && list.state.data.paths.length === 0 && !list.staleError) {
     return (
       <TileFrame tileId={tileId} data-feature="files" lead={<Icon name="folder" />} name="Files" detail={project.name}>
-        <EmptyState {...emptyPanel("no-files", { "new-quest": newQuest })} onBack={() => tiles.choose(tileId, { kind: "files", projectId: null, path: null })} />
+        <EmptyState {...emptyPanel("no-files", { "new-quest": newQuest })} onBack={pickProject} />
       </TileFrame>
     );
   }
@@ -44,6 +46,7 @@ export function FilesBrowser({ tileId, project, path }: { tileId: string; projec
         onBack={() => openFile(null)}
         list={
           <FilesList
+            searchRef={searchRef}
             query={query}
             listing={mapLoadable(list.state, (files) => fileListView(files, folder, query))}
             staleError={list.staleError}
@@ -56,7 +59,7 @@ export function FilesBrowser({ tileId, project, path }: { tileId: string; projec
         }
         detail={
           path === null ? (
-            <EmptyState {...emptyPanel("no-file-open")} />
+            <EmptyState {...emptyPanel("no-file-open", { "find-file": () => searchRef.current?.focus() })} onBack={pickProject} />
           ) : (
             <FileView
               name={baseName(path)}

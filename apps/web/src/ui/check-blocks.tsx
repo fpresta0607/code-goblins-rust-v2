@@ -12,7 +12,7 @@ export function CheckBlocks({ checks, isCentered = false }: CheckBlocksProps) {
     <span role="img" aria-label={checksLabel(checks)} className={joinClasses("flex min-h-2 flex-wrap gap-1 py-1", isCentered && "justify-center")}>
       {checks.status === "ready" &&
         checks.data.map((check, index) => (
-          <i key={index} className={joinClasses("size-2 flex-none transition-colors motion-reduce:transition-none", CHECK_BLOCK_CLASSES[check.result])} />
+          <i key={index} className={joinClasses("size-2 flex-none", CHECK_BLOCK_CLASSES[check.result])} />
         ))}
     </span>
   );
