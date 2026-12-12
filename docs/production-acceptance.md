@@ -497,6 +497,9 @@ Distributed execution, named for 2.1:
   That command creates an unprivileged user for Goblins, authorizes one key made for that machine alone, and installs only what the machine lacks for the work it will take; it changes no other setting and opens no port.
   The engine then reaches the machine over SSH as that user, records its host key at pairing and refuses a different one afterwards, and reads its cores, memory, disk and installed tools before it shows the machine as a worker.
   No credential is ever stored on a paired machine; what a task needs is granted for that task under F07.
+  The same day the owner asked that the machines screen take its layout from T3 Code's Environments map and its look from the Goblins style in `DESIGN.md`.
+  This device sits in the middle, each paired machine is joined to it by a line that names how it connects, and each shows whether it is in use, on standby or offline.
+  A list view sits beside the map, with a way to add a machine and the load balancing setting below.
 - F02 Remote host capacity and resource monitoring.
 - F03 Authenticated worker dispatch with fenced leases.
   Work goes to a paired machine as an exact revision of the project, which the machine builds and tests in its own checkout under the same sandbox rules as the controller, one build at a time within the memory it reported at pairing.
