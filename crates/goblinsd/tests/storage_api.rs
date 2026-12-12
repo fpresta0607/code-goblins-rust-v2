@@ -601,6 +601,101 @@ async fn the_controllers_own_tick_archives_a_settled_quest_with_its_sessions_jou
     assert_eq!(archived["record"]["state"], "ready");
 }
 
+fn finish_a_chat_whose_turn_replied(state: &std::path::Path) {
+    let db = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let turn = state.join("chats/instance-talk/turn-1");
+    db.execute(
+        "INSERT INTO harness_chats(id,stored) VALUES('talk',?1)",
+        [json!({"instance_id": "instance-talk", "updated_at_ms": SETTLED_IN_JANUARY_2025, "spec": {"cwd": "/work/shop", "environment": {"set": {"API_TOKEN": "kept-out"}}}}).to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('talk','turn-1',0,?1)",
+        [json!({"directory": turn, "record": {"id": "turn-1", "state": "completed", "text": "Why is the build red?", "updated_at_ms": SETTLED_IN_JANUARY_2025}}).to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO harness_chats(id,stored) VALUES('newer','{\"instance_id\":\"newer\"}')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('newer','turn-1',0,?1)",
+        [json!({"record": {"state": "completed", "updated_at_ms": now_ms()}}).to_string()],
+    )
+    .unwrap();
+    fs::create_dir_all(&turn).unwrap();
+    let events = [
+        ("user", Some("Why is the build red?")),
+        ("text_delta", Some("A test ")),
+        ("text_delta", Some("fails.")),
+        ("message", Some("A test fails.")),
+        ("tool_start", None),
+        ("message", Some("I fixed the test.")),
+        ("message", Some("I fixed the test.")),
+    ];
+    let journal: String = events
+        .iter()
+        .enumerate()
+        .map(|(at, (kind, text))| {
+            let event = json!({"seq": at + 1, "turn_id": "turn-1", "kind": kind, "text": text, "data": {}, "created_at_ms": 0});
+            format!("{event}\n")
+        })
+        .collect();
+    fs::write(turn.join("events.jsonl"), journal).unwrap();
+}
+
+#[tokio::test]
+async fn an_archived_chat_reads_back_its_agents_replies_from_the_archive() {
+    let fixture = Fixture::new().await;
+    let state = fixture.root.path().join("state");
+    finish_a_chat_whose_turn_replied(&state);
+    let archive = fixture.application.housekeeping.archive();
+    let mut cursor = None;
+    loop {
+        match archive.step(cursor.clone(), now_ms()).await.unwrap() {
+            goblins_core::archive::Step::Finished => break,
+            goblins_core::archive::Step::Examined(next) => cursor = Some(next),
+            goblins_core::archive::Step::Working => {}
+            goblins_core::archive::Step::Held { why, .. } => panic!("{why}"),
+        }
+    }
+    assert!(
+        !state.join("chats/instance-talk").exists(),
+        "the turn folder and its journal left the live state"
+    );
+
+    let (read, archived) = fixture
+        .call("GET", "/v2/storage/archive/chat/talk", None)
+        .await;
+
+    assert_eq!(read, StatusCode::OK, "{archived}");
+    assert_eq!(archived["turns"][0]["text"], "Why is the build red?");
+    assert_eq!(archived["record"]["spec"]["cwd"], "/work/shop");
+    assert!(
+        !archived.to_string().contains("kept-out"),
+        "the chat's environment never leaves the archive: {archived}"
+    );
+    assert_eq!(
+        archived["replies"],
+        json!([{"turn_id": "turn-1", "messages": ["A test fails.", "I fixed the test."]}])
+    );
+    assert_eq!(
+        count(
+            &state,
+            "SELECT count(*) FROM harness_chats WHERE id=?1",
+            "talk"
+        ),
+        0,
+        "reading the archive leaves the chat archived"
+    );
+    let (again, _) = fixture
+        .call("GET", "/v2/storage/archive/chat/talk", None)
+        .await;
+    assert_eq!(again, StatusCode::OK);
+}
+
 const GIGABYTE: u64 = 1_000_000_000;
 
 fn measured_as(state: &std::path::Path, unit: &str, bytes: u64, modified_at_ms: i64) {
