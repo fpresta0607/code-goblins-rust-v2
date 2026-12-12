@@ -332,7 +332,8 @@ impl World {
             }
             Action::CeoAtANewOwnerMessage => {
                 let words = self.owner_says(said, true);
-                refused.push(self.ceo_quotes(format!("  {words}\n"), said).await);
+                assert!(self.ceo_flips(format!("  {words}\n")).await);
+                refused.push(self.ceo_quotes(words, said).await);
             }
             Action::CeoQuotesTheNewestOwnerMessage => {
                 if let Some(newest) = said.last() {
