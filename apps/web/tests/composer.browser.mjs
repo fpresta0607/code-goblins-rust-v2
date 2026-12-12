@@ -563,56 +563,31 @@ try {
   });
   await pipField.dispatchEvent("drop", { dataTransfer: tooLarge });
   await pipTile.getByRole("alert").getByText("Not added: a file is at most 20 MiB", { exact: true }).waitFor();
-  const dropFolder = (tree, moved = {}) =>
-    pipField.evaluate(
-      (field, { tree, moved }) => {
-        const entryOf = (fullPath, content) => {
-          const name = fullPath.split("/").at(-1);
-          const path = moved[fullPath] ?? fullPath;
-          if (content === null) return { isFile: false, isDirectory: false, name, fullPath: path };
-          if (typeof content === "string") return { isFile: true, isDirectory: false, name, fullPath: path, file: (found) => found(new File([content], name)) };
-          const children = Object.entries(content).map(([child, inner]) => entryOf(`${fullPath}/${child}`, inner));
-          return {
-            isFile: false,
-            isDirectory: true,
-            name,
-            fullPath: path,
-            createReader: () => {
-              let isRead = false;
-              return { readEntries: (found) => found(isRead ? [] : ((isRead = true), children)) };
-            },
-          };
-        };
-        const data = new DataTransfer();
-        data.items.add(new File([], "src"));
-        const entry = DataTransferItem.prototype.webkitGetAsEntry;
-        DataTransferItem.prototype.webkitGetAsEntry = () => entryOf("/src", tree);
-        field.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
-        DataTransferItem.prototype.webkitGetAsEntry = entry;
-      },
-      { tree, moved },
-    );
-  await dropFolder({ "a.rs": "a", "b.rs": "b", "c.rs": "c", "d.rs": "d", "e.rs": "e" });
-  await pipTile.getByRole("alert").getByText("Not added: only 4 more files fit, and the folder holds more", { exact: true }).waitFor();
-  await dropFolder({ "main.rs": "fn main() {}" }, { "/src/main.rs": "/src/../outside.txt" });
-  await pipTile.getByRole("alert").getByText("Not added: a folder's files must stay inside it", { exact: true }).waitFor();
-  await dropFolder({ "main.rs": "fn main() {}", current: null });
-  await pipTile.getByRole("alert").getByText("Not added: the folder holds a link or something else that is not a file", { exact: true }).waitFor();
+  const refuseFolder = () => pipField.evaluate((field) => {
+    const data = new DataTransfer();
+    data.items.add(new File(["plain"], "plain.txt"));
+    data.items.add(new File([], "src"));
+    const original = DataTransferItem.prototype.webkitGetAsEntry;
+    try {
+      DataTransferItem.prototype.webkitGetAsEntry = function () {
+        if (this.getAsFile()?.name !== "src") return null;
+        return { isDirectory: true, isFile: false, createReader: () => { throw new Error("untrusted tree opened"); } };
+      };
+      field.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+    } finally {
+      DataTransferItem.prototype.webkitGetAsEntry = original;
+    }
+  });
+  await refuseFolder();
+  await expect(pipTile.getByRole("alert")).toContainText("This browser cannot check folder links");
   await expect(attached).toHaveCount(4);
-  assert.equal(fixture.attachmentUploads.length, uploadsBeforeRefusals, "a refused file or folder is never uploaded");
-  await dropFolder({ "main.rs": "fn main() {}", lib: { "login.rs": "pub fn login() {}" } });
-  await expect(attached).toHaveCount(6);
-  await expect(attached.nth(4)).toHaveText(/^src\/main\.rs\s*12 B$/);
-  await expect(attached.nth(5)).toHaveText(/^src\/lib\/login\.rs\s*17 B$/);
-  await expect(pipTile.getByRole("alert")).toHaveCount(0);
-  const byName = (left, right) => left[0].localeCompare(right[0]);
-  assert.deepEqual(fixture.attachmentUploads.slice(-2).map((upload) => [upload.name, upload.text, upload.chat]).sort(byName), [["src/lib/login.rs", "pub fn login() {}", "pip-chat"], ["src/main.rs", "fn main() {}", "pip-chat"]], "a folder arrives as its files, each named by its path inside it");
+  assert.equal(fixture.attachmentUploads.length, uploadsBeforeRefusals, "a refused selection is never uploaded");
   await page.mouse.move(0, 0);
-  await review("folder-dropped");
-  await reviewPhonePane("folder-dropped");
-  await pipTile.getByRole("button", { name: "Remove src/main.rs", exact: true }).click();
-  await pipTile.getByRole("button", { name: "Remove src/lib/login.rs", exact: true }).click();
-  await expect(attached).toHaveCount(4);
+  await review("folder-refused", async (label) => {
+    if (label === "desktop") await refuseFolder();
+  });
+  await reviewPhonePane("folder-refused", refuseFolder);
+  assert.equal(fixture.attachmentUploads.length, uploadsBeforeRefusals);
   pipChat.live_steering.available = true;
   await pipField.fill("Read these before the next run");
   await expect(pipTile.getByRole("button", { name: "Send", exact: true }), "a message with files takes the queue, which carries them").toBeEnabled();
@@ -752,7 +727,7 @@ try {
   assert.equal(posts("/chats/ceo-chat/queue").at(-1).body.text, "Ask @Pip to rerun the suite", "a goblin mention reaches the CEO as the goblin's name in the text");
 
   assert.deepEqual(errors, []);
-  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, the interrupt key, a command run in a terminal, files attached by the picker, a paste and a drop, a long paste kept as a file, a folder dropped as its files, a picture refused for an agent that takes none, send now through live steering and the line that says when a message queues instead, a queued message edited and an edit that met another screen's change kept in the field without sending, and file and goblin mentions, in both themes at desktop and phone width.");
+  console.log("Composer browser check passed against the fixture controller: drafts across a reload, Up and Down recall, Escape after the tour, the interrupt key, a command run in a terminal, files attached by the picker, a paste and a drop, a long paste kept as a file, a browser folder refused before traversal, a picture refused for an agent that takes none, send now through live steering and the line that says when a message queues instead, a queued message edited and an edit that met another screen's change kept in the field without sending, and file and goblin mentions, in both themes at desktop and phone width.");
 } catch (error) {
   if (output) {
     await mkdir(output, { recursive: true });

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { MAX_ATTACHMENTS, PASTED_FILE_NAME, attachmentNotice, folderFiles, isUnserved, readyIds, roomFor, takable, type AttachmentNotice, type AttachmentStore, type FolderEntry, type NamedFile } from "./chat-attachments";
+import { MAX_ATTACHMENTS, PASTED_FILE_NAME, attachmentNotice, isUnserved, readyIds, roomFor, takable, type AttachmentNotice, type AttachmentStore } from "./chat-attachments";
 import type { DraftSource, DraftStore } from "./chat-drafts";
 import { canSend, draftAfterSend, findActiveTurn, ownerMessages, pendingMessages, sendNowTarget, steerOutcome, stopTarget, waitsForTurn } from "./chat-session";
 import { ApiError } from "./client";
+import { desktopDrop } from "./desktop-drop";
 import type { OperationIntents } from "./operation-intents";
 import { shellCommand } from "./shell-command";
 import { errorMessage } from "./use-polled";
@@ -98,9 +99,10 @@ export function useChatSession({ api, chat, isConnected, drafts, attachments, in
     }
   }, [isLoaded, pendingIds, edits]);
 
-  const upload = (named: readonly NamedFile[], onRefused?: () => void) => {
+  const upload = (files: readonly File[], onRefused?: () => void) => {
     if (!chat) return;
-    for (const { file, name } of named) {
+    for (const file of files) {
+      const name = file.name;
       const key = crypto.randomUUID();
       attachments.begin(chat.id, { key, name, bytes: file.size });
       api.uploadAttachment(chat.id, key, file, name).then(
@@ -121,19 +123,7 @@ export function useChatSession({ api, chat, isConnected, drafts, attachments, in
     const room = roomFor(attachments.read(chat.id), files.length);
     setAttachmentLine(notice ?? (room < files.length ? { text: `${MAX_ATTACHMENTS} files at most`, tone: "muted" } : null));
     if (room === 0) onRefused?.();
-    upload(
-      files.slice(0, room).map((file) => ({ file, name: file.name })),
-      onRefused,
-    );
-  };
-
-  const attachFolders = async (folders: readonly FolderEntry[]) => {
-    for (const folder of folders) {
-      const room = MAX_ATTACHMENTS - attachments.read(chatId).length;
-      const read = room === 0 ? { files: [], refusal: `${MAX_ATTACHMENTS} files at most` } : await folderFiles(folder, room);
-      setAttachmentLine(read.refusal === null ? null : { text: `Not added: ${read.refusal}`, tone: "danger" });
-      upload(read.files);
-    }
+    upload(files.slice(0, room), onRefused);
   };
 
   const sendNow = () => {
@@ -207,10 +197,21 @@ export function useChatSession({ api, chat, isConnected, drafts, attachments, in
       rows: attachedRows,
       notice: attachmentLine,
       canAdd: canAttach,
-      onAdd: (files: readonly File[], folders: readonly FolderEntry[] = []) => {
-        attach(files);
-        if (folders.length > 0) attachFolders(folders).catch(() => setAttachmentLine({ text: "Not added: the folder could not be read", tone: "danger" }));
-      },
+      onAdd: (files: readonly File[]) => attach(files),
+      onRefuse: (text: string) => setAttachmentLine({ text, tone: "danger" }),
+      onDesktopDrop: (selection: number) => run(async () => {
+        setAttachmentLine({ text: "Reading files", tone: "muted" });
+        try {
+          const files = await desktopDrop(selection);
+          if (roomFor(attachments.read(chat.id), files.length) < files.length) {
+            setAttachmentLine({ text: "Not added: the selection exceeds eight files", tone: "danger" });
+            return;
+          }
+          attach(files);
+        } catch (failure) {
+          setAttachmentLine({ text: typeof failure === "string" ? failure : "Not added: the selection could not be read", tone: "danger" });
+        }
+      }),
       onPasteText: (text: string) => attach([new File([text], PASTED_FILE_NAME, { type: "text/plain" })], () => typeInstead(text)),
       onRemove: (key: string) => {
         attachments.drop(chat.id, key);

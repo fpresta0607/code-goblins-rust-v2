@@ -357,6 +357,11 @@ impl AttachmentService {
                 && !name.chars().any(crate::shows::is_hidden),
             "an attachment's name is 1 to 255 bytes of text without control, bidirectional or zero-width characters"
         );
+        ensure!(
+            !name.contains(['\\', ':'])
+                && name.split('/').all(|part| !matches!(part, "" | "." | "..")),
+            "an attachment needs a relative name within its folder"
+        );
         ensure!(!bytes.is_empty(), "an attachment holds at least one byte");
         if bytes.len() > MAX_FILE_BYTES {
             return Err(AttachmentTooLarge.into());
@@ -474,14 +479,14 @@ impl AttachmentService {
             is_digest(id),
             "an attachment is named by its SHA-256 digest in lowercase hex"
         );
-        let key = (chat_id.to_owned(), id.to_owned());
+        let key = (chat_id.to_owned(), id.to_owned(), project_id.to_owned());
         let kind: Option<String> = self
             .store
             .call(move |db, _| {
                 Ok(db
                     .query_row(
-                        "SELECT kind FROM chat_attachments_v1 WHERE chat_id=?1 AND id=?2 LIMIT 1",
-                        params![key.0, key.1],
+                        "SELECT kind FROM chat_attachments_v1 WHERE chat_id=?1 AND id=?2 AND project_id=?3 LIMIT 1",
+                        params![key.0, key.1, key.2],
                         |row| row.get(0),
                     )
                     .optional()?)

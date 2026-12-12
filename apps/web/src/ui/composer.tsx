@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
-import { pasteAction, takenFiles, type AttachmentNotice, type DraftAttachment, type FolderEntry } from "../chat-attachments";
+import { pasteAction, takenFiles, type AttachmentNotice, type DraftAttachment } from "../chat-attachments";
 import type { DraftSource } from "../chat-drafts";
 import { DEFAULT_COMPOSER_PREFERENCES, sendKeyAction, sendNowShortcuts, type ComposerPreferences } from "../composer-preferences";
 import type { DictationPhase } from "../dictation";
@@ -26,7 +26,9 @@ export type ComposerAttachments = {
   rows: readonly DraftAttachment[];
   notice: AttachmentNotice | null;
   canAdd: boolean;
-  onAdd: (files: readonly File[], folders?: readonly FolderEntry[]) => void;
+  onAdd: (files: readonly File[]) => void;
+  onRefuse?: (text: string) => void;
+  onDesktopDrop?: (selection: number) => Promise<void>;
   onPasteText: (text: string) => void;
   onRemove: (key: string) => void;
 };
@@ -118,8 +120,24 @@ export function Composer({
   sendKeys = DEFAULT_COMPOSER_PREFERENCES,
 }: ComposerProps) {
   const menuId = useId();
+  const addFiles = (files: File[] | null) => {
+    if (files === null || files.some((file) => file.webkitRelativePath)) {
+      attachments?.onRefuse?.("This browser cannot check folder links, so folder drops require the desktop app");
+    } else {
+      attachments?.onAdd(files);
+    }
+  };
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const pickerRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    const field = fieldRef.current;
+    if (!field || !attachments?.canAdd || !attachments.onDesktopDrop) return;
+    const takeDrop = (event: Event) => {
+      if (event instanceof CustomEvent && Number.isSafeInteger(event.detail)) void attachments.onDesktopDrop?.(event.detail);
+    };
+    field.addEventListener("goblins-drop", takeDrop);
+    return () => field.removeEventListener("goblins-drop", takeDrop);
+  }, [attachments]);
   const [isDropTarget, setIsDropTarget] = useState(false);
   const caretAfterDraft = useRef<number | null>(null);
   const isPasteAtStart = useRef(false);
@@ -248,8 +266,7 @@ export function Composer({
         const action = pasteAction({ fileCount: clip.files.length, text, hasMarkup: clip.types.includes("text/html") });
         if (action === "leave" || (isCommand && action === "keep-as-file")) return;
         event.preventDefault();
-        const pasted = takenFiles(clip.items);
-        if (action === "attach") attachments.onAdd(pasted.files, pasted.folders);
+        if (action === "attach") addFiles(takenFiles(clip.items));
         else attachments.onPasteText(text);
       }}
       className={joinClasses(
@@ -272,8 +289,7 @@ export function Composer({
       if (!carriesFiles(event)) return;
       event.preventDefault();
       setIsDropTarget(false);
-      const dropped = takenFiles(event.dataTransfer.items);
-      attachments?.onAdd(dropped.files, dropped.folders);
+      addFiles(takenFiles(event.dataTransfer.items));
     },
   };
   const attachButton = (isLarge: boolean) => <IconButton isLarge={isLarge} isStrong icon="attach" label="Attach" disabled={!attachments?.canAdd} onClick={() => pickerRef.current?.click()} />;
@@ -285,7 +301,7 @@ export function Composer({
         multiple
         hidden
         onChange={(event) => {
-          attachments.onAdd(Array.from(event.target.files ?? []));
+          addFiles(Array.from(event.target.files ?? []));
           event.target.value = "";
         }}
       />

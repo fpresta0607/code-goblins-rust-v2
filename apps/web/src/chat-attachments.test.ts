@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ATTACHMENT_STORAGE_KEY, LONG_PASTE_BYTES, MAX_ATTACHMENTS, MAX_FILE_BYTES, attachmentNotice, createAttachmentStore, fileNameHeader, isLongPaste, isUnserved, pasteAction, readyIds, roomFor, folderFiles, takable, takenFiles, type FolderEntry, type PasteAction, type StoredAttachment } from "./chat-attachments.ts";
+import { ATTACHMENT_STORAGE_KEY, LONG_PASTE_BYTES, MAX_ATTACHMENTS, MAX_FILE_BYTES, attachmentNotice, createAttachmentStore, fileNameHeader, isLongPaste, isUnserved, pasteAction, readyIds, roomFor, takable, takenFiles, type PasteAction, type StoredAttachment } from "./chat-attachments.ts";
 import { ApiError } from "./client.ts";
 import type { PreferenceStorage } from "./shell/preferences.ts";
 
@@ -176,63 +176,19 @@ test("a file name with a control character has no header form", () => {
   assert.equal(fileNameHeader("delete\u007f.md"), null);
 });
 
-type FakeTree = { [name: string]: string | FakeTree | null };
-
-function folder(fullPath: string, tree: FakeTree, renamed: Record<string, string> = {}): FolderEntry {
-  const name = fullPath.split("/").at(-1) ?? "";
-  const entries = Object.entries(tree).map(([child, content]): FolderEntry => {
-    const path = renamed[child] ?? `${fullPath}/${child}`;
-    if (content === null) return { isFile: false, isDirectory: false, name: child, fullPath: path };
-    if (typeof content === "string") return { isFile: true, isDirectory: false, name: child, fullPath: path, file: (found) => found(new File([content], child)) };
-    return folder(path, content);
-  });
-  return {
-    isFile: false,
-    isDirectory: true,
-    name,
-    fullPath,
-    createReader: () => {
-      let next = 0;
-      return {
-        readEntries: (found) => {
-          found(entries.slice(next, next + 2));
-          next += 2;
-        },
-      };
-    },
+test("a browser folder refuses the entire selection without enumerating it", () => {
+  const notes = new File(["notes"], "notes.txt");
+  const item = { kind: "file", getAsFile: () => notes, webkitGetAsEntry: () => null };
+  const folder = {
+    kind: "file",
+    getAsFile: () => assert.fail("a folder must never be read as a file"),
+    webkitGetAsEntry: () => ({ isDirectory: true, isFile: false, createReader: () => assert.fail("no browser traversal") }),
   };
-}
 
-const item = (file: File, entry: FolderEntry | null) => ({ kind: "file", getAsFile: () => file, webkitGetAsEntry: () => entry });
-
-test("a drop gives its files and its folders apart", () => {
-  const notes = new File(["# Notes\n"], "notes.md");
-  const src = folder("/src", {});
-  const words = { kind: "string", getAsFile: () => null, webkitGetAsEntry: () => null };
-  assert.deepEqual(takenFiles([words, item(notes, null)]), { files: [notes], folders: [] });
-  assert.deepEqual(takenFiles([item(new File([], "src"), src), item(notes, null)]), { files: [notes], folders: [src] });
+  assert.deepEqual(takenFiles([item]), [notes]);
+  assert.equal(takenFiles([item, folder]), null);
+  assert.equal(takenFiles([{ ...item, webkitGetAsEntry: () => ({ isDirectory: false, isFile: false }) }]), null);
 });
-
-test("a folder gives each of its files named by its path from the folder", async () => {
-  const read = await folderFiles(folder("/src", { "main.rs": "fn main() {}", lib: { "one.rs": "1", deeper: { "two.rs": "2" } }, "notes.md": "# Notes" }), MAX_ATTACHMENTS);
-  assert.equal(read.refusal, null);
-  assert.deepEqual(read.files.map(({ name }) => name).sort(), ["src/lib/deeper/two.rs", "src/lib/one.rs", "src/main.rs", "src/notes.md"]);
-  assert.equal(await read.files.find(({ name }) => name === "src/lib/deeper/two.rs")?.file.text(), "2");
-});
-
-const FOLDER_REFUSALS: readonly (readonly [string, FolderEntry, number, string])[] = [
-  ["more files than fit", folder("/src", { "a.rs": "a", "b.rs": "b", "c.rs": "c" }), 2, "only 2 more files fit, and the folder holds more"],
-  ["a name that climbs out of it", folder("/src", { "a.rs": "a" }, { "a.rs": "/src/../secrets.txt" }), MAX_ATTACHMENTS, "a folder's files must stay inside it"],
-  ["a path outside it", folder("/src", { "a.rs": "a" }, { "a.rs": "/elsewhere/a.rs" }), MAX_ATTACHMENTS, "a folder's files must stay inside it"],
-  ["a link", folder("/src", { "a.rs": "a", current: null }), MAX_ATTACHMENTS, "the folder holds a link or something else that is not a file"],
-  ["nothing at all", folder("/src", { empty: {} }), MAX_ATTACHMENTS, "the folder holds no files"],
-];
-
-for (const [name, subject, room, refusal] of FOLDER_REFUSALS) {
-  test(`a folder holding ${name} is refused whole in plain words`, async () => {
-    assert.deepEqual(await folderFiles(subject, room), { files: [], refusal });
-  });
-}
 
 test("a file at the size limit is taken and one byte more is refused in plain words", () => {
   const largest = { size: MAX_FILE_BYTES };

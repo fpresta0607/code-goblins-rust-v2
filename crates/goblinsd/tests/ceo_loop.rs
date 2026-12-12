@@ -2169,9 +2169,75 @@ async fn test_upload_refuses_over_project_quota() {
 }
 
 #[tokio::test]
+async fn test_upload_checks_relative_names_and_the_project_of_a_picture() {
+    let f = Fixture::new().await;
+    for name in [
+        "../outside",
+        "/root",
+        "src/../name",
+        "src//name",
+        "src/./name",
+        "C:/name",
+        r"src\name",
+    ] {
+        let (status, reason) = f.upload("invalid", name, b"inside".to_vec()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {reason}");
+    }
+    let picture = png(3, 2, 16);
+    let digest = digest_of(&picture);
+    f.application
+        .attachments
+        .upload("ceo", "other", "other-picture", "diagram.png", &picture)
+        .await
+        .unwrap();
+    f.application
+        .attachments
+        .upload(
+            "another",
+            "project",
+            "project-picture",
+            "diagram.png",
+            &picture,
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.attachment(&digest).await.0, StatusCode::NOT_FOUND);
+    let (status, _) = f.upload("own", "src/images/diagram.png", picture).await;
+    assert_eq!(status, StatusCode::OK);
+    fs::write(f.stored_attachment(&digest), png(2, 3, 16)).unwrap();
+    assert_ne!(f.attachment(&digest).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_upload_refuses_cumulative_bytes_but_allows_duplicate_content() {
+    let f = Fixture::new().await;
+    let held = f.uploaded("held", "held.txt", b"held").await;
+    rusqlite::Connection::open(f.root.path().join("state/state.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE chat_attachments_v1 SET bytes=?1 WHERE id=?2",
+            rusqlite::params![256 * 1024 * 1024 - 1, held],
+        )
+        .unwrap();
+
+    assert_eq!(
+        f.upload("last", "last.txt", vec![1]).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.upload("over", "extra.txt", vec![2]).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        f.upload("again", "copy.txt", vec![1]).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn test_upload_name_never_becomes_a_path() {
     let f = Fixture::new().await;
-    let name = "../../escape.txt";
+    let name = "src/escape.txt";
 
     let (status, uploaded) = f.upload("upload-1", name, b"inside\n".to_vec()).await;
     let (long, refused) = f
