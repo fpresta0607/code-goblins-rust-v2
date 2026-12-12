@@ -197,7 +197,15 @@ async function assertSettingsContent(page, label) {
   }
   await assertShown(state("Settings: diagnostics"), ["0.1.0, linux x86_64", "needs herdr-core 0.1.23", "9.6 GB free of 16 GB", "not set up", "routes to claude-code", "no agent fits"], label);
   await assertNamed(state("Settings: diagnostics"), "img", ["passed", "not run", "failed"], label);
-  assert.equal(await state("Settings: loading").getByRole("status").count(), 1, `${label}: one loading line for the section`);
+  for (const reducedMotion of ["no-preference", "reduce"]) {
+    await page.emulateMedia({ reducedMotion });
+    for (const [name, count] of [["Settings: loading", 1], ["Usage: loading", 2]]) {
+      const lines = state(name).getByRole("status");
+      assert.deepEqual(await lines.allInnerTexts(), Array(count).fill("Loading"), `${label}: ${name} stays legible with ${reducedMotion}`);
+      if (reducedMotion === "reduce") assert.equal(await lines.evaluateAll((nodes) => nodes.flatMap((node) => node.getAnimations({ subtree: true })).length), 0);
+    }
+  }
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   assert.equal(await state("Settings: one failed section").getByRole("alert").count(), 1, `${label}: the failed section says so once`);
   await assertNamed(state("Settings: one failed section"), "button", ["Retry"], label);
   await assertShown(state("Settings: not served yet"), ["Accounts are not reported yet", "Agents are not reported yet"], label);
@@ -266,7 +274,6 @@ async function assertSettingsContent(page, label) {
 
   await assertNamed(state("Usage: empty"), "heading", ["Usage shows here"], label);
   await assertNamed(state("Usage: empty"), "button", ["New quest"], label);
-  assert.equal(await state("Usage: loading").getByRole("status").count(), 2, `${label}: usage loading`);
   assert.equal(await state("Usage: error").getByRole("alert").count(), 2, `${label}: usage error`);
   await assertShown(state("Usage: not served yet"), ["Usage is not reported yet", "Context is not reported yet"], label);
   await assertShown(state("Usage: no documented source"), ["dana: no documented source", "voices-main: no documented source", "Minutes and cost: no documented source"], label);

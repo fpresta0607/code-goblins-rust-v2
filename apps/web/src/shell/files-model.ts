@@ -7,7 +7,7 @@ export type FileKind = { kind: "text" } | { kind: "picture" } | { kind: "other";
 export const SEARCH_LIMIT = 50;
 export const ROOT_LABEL = "All files";
 
-const PICTURE_EXTENSIONS: readonly string[] = ["png", "jpg", "jpeg"];
+const PICTURE_EXTENSIONS: readonly string[] = ["png", "jpg", "jpeg", "gif", "webp"];
 const NAMED_KINDS: Readonly<Record<string, string>> = {
   pdf: "PDF document",
   zip: "ZIP archive",
@@ -16,8 +16,6 @@ const NAMED_KINDS: Readonly<Record<string, string>> = {
   xz: "Compressed file",
   tar: "Archive",
   "7z": "Archive",
-  gif: "GIF picture",
-  webp: "WebP picture",
   avif: "AVIF picture",
   bmp: "Bitmap picture",
   tif: "TIFF picture",
