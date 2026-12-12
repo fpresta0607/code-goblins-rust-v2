@@ -985,9 +985,10 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
     f.away.turn_on(OWNER).await.unwrap();
     let (directory, turn_id) = f.running_acp_turn().await;
     private_dir(&directory.join("permissions")).unwrap();
-    let raise = |title: &str| {
+    let created_at_ms = now_ms();
+    let raise = |id, title: &str| {
         let request = PermissionRequest {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: uuid::Uuid::from_u128(id).to_string(),
             turn_id: turn_id.clone(),
             title: title.into(),
             tool_kind: "execute".into(),
@@ -996,8 +997,8 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
                 kind: PermissionKind::AllowOnce,
                 label: "Allow once".into(),
             }],
-            created_at_ms: now_ms(),
-            expires_at_ms: now_ms() + 60_000,
+            created_at_ms,
+            expires_at_ms: created_at_ms + 60_000,
         };
         let file = directory
             .join("permissions")
@@ -1005,8 +1006,8 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
         write_json(&file, &request).unwrap();
         (request, file)
     };
-    let (mut migration, migration_file) = raise("Run the migration");
-    let (cleanup, _) = raise("Clean the cache");
+    let (mut migration, migration_file) = raise(2, "Run the migration");
+    let (cleanup, _) = raise(1, "Clean the cache");
 
     let shown_while_away = f.chats.permissions().await.unwrap();
     let held = f.chats.hold_permissions().await.unwrap();
@@ -1033,6 +1034,8 @@ async fn a_permission_request_while_away_is_held_unexpired_and_reaches_the_owner
 
     assert!(shown_while_away.is_empty());
     assert_eq!(held.len(), 2);
+    assert_eq!(held[0].request_id, cleanup.id);
+    assert_eq!(held[1].request_id, migration.id);
     assert_eq!(held, held_past_its_deadline);
     assert_eq!(answered_unseen.option_index, Some(0));
     assert!(held_after.is_empty());
