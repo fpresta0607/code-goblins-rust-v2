@@ -1128,6 +1128,15 @@ impl TaskService {
                     self.advance(&mut task).await
                 };
                 if let Err(error) = result {
+                    if matches!(
+                        error.downcast_ref::<HarnessError>(),
+                        Some(HarnessError::Session(SessionError::Stopping))
+                    ) || matches!(
+                        error.downcast_ref::<SessionError>(),
+                        Some(SessionError::Stopping)
+                    ) {
+                        return Ok(());
+                    }
                     task.record.state = TaskState::NeedsAttention;
                     task.record.last_error = Some(clip(&error.to_string(), 2048));
                     // A failed binding or a possibly applied control is never

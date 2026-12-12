@@ -6,6 +6,7 @@ pub mod away_api;
 pub mod browser_api;
 pub mod cards_api;
 pub mod decision_api;
+pub mod engine_api;
 pub mod engine_challenge;
 pub mod engine_stop_api;
 pub mod environment_api;

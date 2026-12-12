@@ -470,7 +470,15 @@ pub(crate) fn mounted_in(root: &Path) -> std::io::Result<Option<String>> {
     Ok(None)
 }
 
-fn purge_entry(parent: &Dir, name: &Path, spent: &mut Spent) -> std::io::Result<bool> {
+fn purge_entry(
+    parent: &Dir,
+    name: &Path,
+    spent: &mut Spent,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> std::io::Result<bool> {
+    if shutdown.is_cancelled() {
+        return Ok(false);
+    }
     let metadata = match parent.symlink_metadata(name) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
@@ -499,7 +507,7 @@ fn purge_entry(parent: &Dir, name: &Path, spent: &mut Spent) -> std::io::Result<
             return Ok(false);
         }
         let entry = entry?;
-        if !purge_entry(&folder, Path::new(&entry.file_name()), spent)? {
+        if !purge_entry(&folder, Path::new(&entry.file_name()), spent, shutdown)? {
             return Ok(false);
         }
     }
@@ -512,15 +520,25 @@ fn purge_entry(parent: &Dir, name: &Path, spent: &mut Spent) -> std::io::Result<
 }
 
 pub fn purge(root: &Path, relative: &str) -> std::io::Result<Outcome> {
+    purge_until(root, relative, &Default::default())
+}
+
+fn purge_until(
+    root: &Path,
+    relative: &str,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> std::io::Result<Outcome> {
     let Some((parent, name)) = parent_of(root, relative)? else {
         return Ok(Outcome::Done);
     };
     let mut spent = Spent::default();
-    Ok(if purge_entry(&parent, Path::new(name), &mut spent)? {
-        Outcome::Done
-    } else {
-        Outcome::More
-    })
+    Ok(
+        if purge_entry(&parent, Path::new(name), &mut spent, shutdown)? {
+            Outcome::Done
+        } else {
+            Outcome::More
+        },
+    )
 }
 
 fn trash_name(unit: &str) -> String {
@@ -955,7 +973,11 @@ impl Housekeeping {
             }
             Action::Purge { unit } => {
                 let trashed = format!("{TRASH}/{}", trash_name(unit));
-                refused_on_error(tokio::task::spawn_blocking(move || purge(&root, &trashed)).await?)
+                let shutdown = self.store.shutdown.clone();
+                refused_on_error(
+                    tokio::task::spawn_blocking(move || purge_until(&root, &trashed, &shutdown))
+                        .await?,
+                )
             }
             Action::Archive { cursor } => match self.archive.step(cursor.clone(), now_ms).await {
                 Ok(Step::Working) => Outcome::More,
@@ -1023,8 +1045,9 @@ impl Housekeeping {
         for folder in ignored {
             let inside = format!("{unit}/{folder}");
             let root = self.root.clone();
+            let shutdown = self.store.shutdown.clone();
             match refused_on_error(
-                tokio::task::spawn_blocking(move || purge(&root, &inside)).await?,
+                tokio::task::spawn_blocking(move || purge_until(&root, &inside, &shutdown)).await?,
             ) {
                 Outcome::Done => {}
                 other => return Ok(other),
@@ -1899,6 +1922,20 @@ mod tests {
             }
             Ok(_) => 1,
         }
+    }
+
+    #[test]
+    fn cancelled_purge_leaves_the_next_unit_for_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("kept");
+        std::fs::write(&file, "kept").unwrap();
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        shutdown.cancel();
+
+        let outcome = purge_until(root.path(), "kept", &shutdown).unwrap();
+
+        assert_eq!(outcome, Outcome::More);
+        assert!(file.exists());
     }
 
     #[test]

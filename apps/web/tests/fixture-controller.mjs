@@ -953,6 +953,15 @@ export function createFixtureController() {
     registry: [],
     playbooks: [],
     updates: null,
+    uiState: new Map(),
+    uiVersions: new Map(),
+    keptEntries: (prefix) =>
+      [...fixture.uiState]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([, value]) => JSON.parse(value))
+        .sort((one, other) => one.at - other.at)
+        .flatMap((chat) => chat.entries),
+    isRefusingUiState: false,
     agents: null,
     setup: null,
     folders: createFolders(),
@@ -1177,7 +1186,7 @@ export function createFixtureController() {
         const isSpeechUpload = method === "POST" && url.pathname.endsWith("/speech");
         const isAttachmentUpload = method === "POST" && /^\/v2\/chats\/[^/]+\/attachments\/[^/]+$/.test(url.pathname);
         const body = (method === "POST" && !isSpeechUpload && !isAttachmentUpload) || method === "PUT" ? request.postDataJSON() : undefined;
-        if (body) requests.push({ path: url.pathname, body });
+        if (body && url.pathname !== "/v2/ui-state") requests.push({ path: url.pathname, body });
         if (method === "GET") reads.push({ path: url.pathname, at: Date.now() });
         let value;
         const parts = url.pathname.split("/");
@@ -1418,6 +1427,27 @@ export function createFixtureController() {
           sessions.push(session);
           value = { session };
         } else if (url.pathname === "/v2/resources") value = resources;
+        else if (url.pathname === "/v2/ui-state" && method === "GET") value = { entries: Object.fromEntries(fixture.uiState), revisions: Object.fromEntries([...fixture.uiVersions].map(([key, change]) => [key, change.writer + ":" + change.sequence])) };
+        else if (url.pathname === "/v2/ui-state" && method === "PUT") {
+          if (fixture.isRefusingUiState) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 503, json: { error: "the engine is stopping and takes no new work" } });
+            return;
+          }
+          assert.deepEqual(Object.keys(body).sort(), ["base", "key", "sequence", "value", "writer"]);
+          const previous = fixture.uiVersions.get(body.key);
+          const revision = previous ? previous.writer + ":" + previous.sequence : "";
+          if (body.base !== revision && !(previous?.writer === body.writer && previous.base === body.base && previous.sequence < body.sequence)) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: "another window saved this entry" } });
+            return;
+          }
+          fixture.uiVersions.set(body.key, body);
+          if (body.value === "") fixture.uiState.delete(body.key);
+          else fixture.uiState.set(body.key, body.value);
+          await route.fulfill({ status: 204, body: "" });
+          return;
+        }
         else if (url.pathname === "/v2/workflows" && method === "GET")
           value = { workflows };
         else if (url.pathname === "/v2/workflows" && method === "POST") {

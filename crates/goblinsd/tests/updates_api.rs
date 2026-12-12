@@ -44,14 +44,25 @@ fn script(source: &str) -> String {
     source.replace("\r\n", "\n")
 }
 
+type FetchPause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 #[derive(Default)]
 struct LocalFetch {
+    pause: Mutex<Option<FetchPause>>,
     documents: Mutex<BTreeMap<String, PathBuf>>,
 }
 
 impl Fetch for LocalFetch {
     fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, _limit: u64) -> FetchFuture<'a> {
         Box::pin(async move {
+            let pause = self.pause.lock().unwrap().take();
+            if let Some((started, release)) = pause {
+                started.send(()).unwrap();
+                release.await.unwrap();
+            }
             let source = self.documents.lock().unwrap().get(url).cloned();
             let source = source.ok_or_else(|| anyhow::anyhow!("fixture network is offline"))?;
             fs::copy(source, destination)?;
@@ -869,19 +880,84 @@ async fn the_engine_tick_starts_the_periodic_check_with_the_preference_off() {
     let before = agents.programs().await.unwrap();
 
     tick(&fixture.control).await;
-    let mut programs = Vec::new();
-    for _ in 0..1000 {
-        programs = agents.programs().await.unwrap();
-        if !programs.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        fixture.control.app.engine_stop.drain(),
+    )
+    .await
+    .unwrap();
+    let programs = agents.programs().await.unwrap();
 
     assert!(before.is_empty(), "{before:?}");
     assert_eq!(programs.len(), 1, "{programs:?}");
     assert_eq!(programs[0].offered_version.as_deref(), Some("1.2.0"));
     assert!(fixture.operations().is_empty());
+}
+
+#[tokio::test]
+async fn a_quiet_stop_waits_for_the_periodic_check_the_tick_started() {
+    let fixture = Fixture::recorded(packaged()).await;
+    fixture.offer("@fixture/fixture-agent", "1.2.0");
+    fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
+    let agents = &fixture.control.app.agents;
+
+    tick(&fixture.control).await;
+    let (stopped, answer) = fixture.post("/v2/engine/stop-if-quiet", json!({})).await;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        fixture.control.app.engine_stop.drain(),
+    )
+    .await
+    .unwrap();
+    let programs = agents.programs().await.unwrap();
+
+    assert_eq!(stopped, StatusCode::OK, "{answer}");
+    assert_eq!(
+        programs.len(),
+        1,
+        "the stop returned while the check it did not wait for was still running: {programs:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_abandoned_manual_update_stays_tracked_through_shutdown() {
+    let fixture = Fixture::installed("agent-ready").await;
+    fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (finish, release) = tokio::sync::oneshot::channel();
+    *fixture.fetch.pause.lock().unwrap() = Some((started, release));
+    let mut request = Box::pin(fixture.post(
+        "/v2/updates/agent/fixture-agent/apply",
+        json!({"operation_id":"press-2"}),
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            result = &mut request => panic!("update returned early: {result:?}"),
+            result = ready => result.unwrap(),
+        }
+    })
+    .await
+    .unwrap();
+    drop(request);
+
+    let (status, _) = fixture.post("/v2/engine/stop-if-quiet", json!({})).await;
+    let mut draining = Box::pin(fixture.control.app.engine_stop.drain());
+    let is_waiting = futures_util::poll!(&mut draining).is_pending();
+    finish.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), draining)
+        .await
+        .unwrap();
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(is_waiting);
+    let current = fixture
+        .control
+        .app
+        .agents
+        .status("fixture-agent")
+        .await
+        .unwrap();
+    assert_eq!(current.version.as_deref(), Some("1.1.0"));
 }
 
 const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");

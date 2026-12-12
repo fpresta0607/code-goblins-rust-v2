@@ -52,7 +52,7 @@ export function ConnectionsPanel({ connectors, openId, failure, steps, onBack, o
         </Loaded>
         {failure && <StateLine kind="error" text={failure} onRetry={onRetry} />}
       </ListGroup>
-      <StateLine kind="note" text="Adding connectors and signing in are not reported yet" />
+      <StateLine kind="note" text="Signing in is not available yet" />
     </PanelBody>
   );
 }
