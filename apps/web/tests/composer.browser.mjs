@@ -475,6 +475,13 @@ try {
   await dockField.fill("");
   await dockField.pressSequentially("!git log");
   await expect(dockRun).toBeEnabled();
+  const saved = await page.evaluate(() => new Promise((resolve, reject) => {
+    const deadline = AbortSignal.timeout(6000);
+    deadline.addEventListener("abort", () => reject(deadline.reason), { once: true });
+    window.dispatchEvent(new CustomEvent("goblins-save", { detail: resolve }));
+  }));
+  assert.equal(saved, true, "Restart UI waits for the final keystroke");
+  assert.deepEqual(fixture.keptEntries("draft.").find(([chat]) => chat === ceoChat.id), [ceoChat.id, "!git log"]);
   await page.reload();
   await isNeverRun("!git log", "a restored draft is a message");
   await dockField.fill("");
