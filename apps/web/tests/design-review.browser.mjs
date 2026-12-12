@@ -36,6 +36,40 @@ const EXTRA = {
 };
 const CONTROL_FIX = "1f35bfb10a2deb13b32ce5514824ff06e78ab1ad";
 const LAYOUT_FIX = "a7d42c8ba21a2df90955e7cb04256905de722ca1";
+const EMPTY_FIX = "a647e4a78722339c50b8b2dbbb08480c5a35084e";
+const MOTION_FIX = "683bd268c4e26f67ba42eb1b1aceda144055298a";
+const EMPTY_ACTIONS = {
+  "Decisions wait here": "Open crew",
+  "Files open here": "Find file",
+  "Diffs show here": "Open change",
+  "Changes show here": "Open files",
+  "Your CEO answers here": "Ask CEO",
+  "Replies show here": "Message goblin",
+  "Keys live here": "Open agents",
+  "Playbooks save here": "New quest",
+};
+const ROUTED = {
+  "Motion: sign-in link transitions color or shadow": {
+    owner: "B04",
+    source: "apps/web/src/ui/cards/sign-in-link-row.tsx:29",
+    rule: "DESIGN.md:144 permits only transform and opacity transitions",
+  },
+  "Phone card gallery overflows the viewport": {
+    owner: "permission modes",
+    source: "apps/web/src/gallery/cards-section.tsx:23,34,41,68,84,91-92",
+    rule: "DESIGN.md:64,80 requires one focused phone pane and tiles that reflow",
+  },
+  "Run and Skip omit the working folder and chat grant": {
+    owner: "permission modes",
+    source: "apps/web/src/shell/permission-decision-card.tsx:17,24-33",
+    rule: "DESIGN.md:44 requires the working folder and Allow once, Allow in this chat or Decline",
+  },
+  "The gate and commit omit change size, checks and evidence": {
+    owner: "merge review integration",
+    source: "apps/web/src/shell/event-decision-card.tsx:33-35, apps/web/src/ui/cards/review-card.tsx:28-31, apps/web/src/owner-cards-api.ts:95",
+    rule: "DESIGN.md:44 requires checks, size and evidence before Merge or Send back",
+  },
+};
 const rows = [];
 const failures = [];
 
@@ -54,7 +88,7 @@ function comparison(surface) {
   return "workbench";
 }
 
-function record(surface, route, theme, width, state, image, issues) {
+function record(surface, route, theme, width, state, image, issues, actions, controls) {
   const feature = (routes.get(surface) ?? surface).replace(/^launcher-/, "");
   const [reference, pattern, comparisonNote] = PATTERNS[comparison(feature)];
   const expected = ({
@@ -82,13 +116,25 @@ function record(surface, route, theme, width, state, image, issues) {
   }
   if (width === "phone" && surface.startsWith("stream / Numbers")) fixes.push(["The bar chart widened the entire stream column", "ce88316250a92c2fbc59d7b7afb0f510d0fd2878"]);
   if (surface === "home" && !state.includes("reduced") && !issues.includes("Button transitions color")) fixes.push(["Navigation and icon buttons animated color changes", CONTROL_FIX]);
+  for (const [title, label] of Object.entries(actions)) {
+    if (label === EMPTY_ACTIONS[title]) fixes.push([`No next action in empty panel: ${title}`, EMPTY_FIX]);
+  }
+  if (!state.includes("reduced")) {
+    for (const control of controls) fixes.push([`Motion: ${control} transitions color or shadow`, MOTION_FIX]);
+  }
   for (const [finding, fixCommit] of fixes) rows.push({ ...row, finding, status: "fixed", fixCommit });
-  for (const finding of issues) rows.push({ ...row, finding, status: "open", fixCommit: null });
+  for (const finding of issues) {
+    const routed = ROUTED[finding];
+    rows.push({ ...row, finding, status: routed ? "routed" : "open", ...routed, fixCommit: null });
+    if (!routed) failures.push(`${surface} ${width} ${theme} ${finding}`);
+  }
   if (!issues.length && !fixes.length) rows.push({ ...row, finding: "No discrepancy observed", status: "reviewed", fixCommit: null });
 }
 
 function reviewChecks(root) {
   const issues = [];
+  const actions = {};
+  const controls = new Set();
   const primary = new Set();
   for (const key of root.querySelectorAll('[data-keycap]:not([aria-label^="Command Center,"])')) {
     const view = key.closest('[data-tile-id], [data-feature="ceo"], dialog, [role="dialog"]') ?? root;
@@ -104,7 +150,9 @@ function reviewChecks(root) {
   }
   for (const element of root.querySelectorAll(".glyph-key, .stage-line, .stage-rail, .tile-divider, [data-feature=sign-in-link] a")) {
     const style = getComputedStyle(element);
-    if (style.transitionDuration !== "0s" && /color|shadow/.test(style.transitionProperty)) issues.push(`Motion: ${element.matches("a") ? "sign-in link" : element.classList[0]} transitions color or shadow`);
+    const name = element.matches("a") ? "sign-in link" : [...element.classList].find((name) => ["glyph-key", "stage-line", "stage-rail", "tile-divider"].includes(name));
+    if (style.transitionDuration !== "0s" && /all|color|shadow/.test(style.transitionProperty)) issues.push(`Motion: ${name} transitions color or shadow`);
+    else if (name !== "sign-in link") controls.add(name);
   }
   const faces = root.querySelector('[data-feature="crew-faces"]');
   const composer = root.querySelector('[data-feature="home"] [data-feature="composer"]');
@@ -115,26 +163,30 @@ function reviewChecks(root) {
   const review = root.querySelector('[data-feature="review-card"]');
   if (review && review.textContent.includes("Verified by") && !/files? changed|lines? changed/.test(review.textContent)) issues.push("The gate and commit omit change size, checks and evidence");
   for (const panel of root.querySelectorAll('[data-feature="empty-state"]')) {
-    if (!panel.querySelector("[data-keycap]")) issues.push("No next action in empty panel: " + panel.querySelector("h3").textContent);
+    const title = panel.querySelector("h3").textContent;
+    const buttons = panel.querySelectorAll(":scope > button");
+    if (buttons.length !== 1) issues.push("Expected one next action in empty panel: " + title);
+    else actions[title] = buttons[0].textContent.trim();
   }
   if (matchMedia("(prefers-reduced-motion: reduce)").matches && root.getAnimations({ subtree: true }).some((animation) => animation.playState === "running")) issues.push("Motion under reduced motion");
-  return [...new Set(issues)];
+  return { issues, actions, controls: [...controls] };
 }
 
 async function capture(page, target, surface, route, theme, width, state, gallery) {
   const image = gallery?.image ?? `${surface}-${width}-${theme}${state.includes("keyboard") ? "-focus" : ""}.png`;
-  const checks = gallery?.checks ?? await page.evaluate(inspectUi);
-  const issues = Object.entries(checks).flatMap(([rule, found]) => found.map((item) => `${rule}: ${item}`));
-  const findings = await target.evaluate(reviewChecks);
+  await target.evaluate((element) => element.setAttribute("data-review-target", ""));
+  const checks = await page.evaluate(inspectUi, "[data-review-target]");
+  await target.evaluate((element) => element.removeAttribute("data-review-target"));
+  const { issues, actions, controls } = await target.evaluate(reviewChecks);
+  for (const [rule, found] of Object.entries(checks)) issues.push(...found.map((item) => `${rule}: ${item}`));
+  for (const [title, label] of Object.entries(actions)) {
+    if (!label || label.split(/\s+/).length > 2 || (EMPTY_ACTIONS[title] && label !== EMPTY_ACTIONS[title])) issues.push(`Unexpected next action for ${title}: ${label}`);
+  }
   if (gallery && gallery.clip.x + gallery.clip.width > VIEWPORTS[width].width + 1) {
-    findings.push(`Gallery group reaches ${Math.round(gallery.clip.width)}px and overflows the viewport`);
+    issues.push(surface.startsWith("cards /") && width === "phone" ? "Phone card gallery overflows the viewport" : "Gallery group overflows the viewport");
   }
-  for (const issue of findings) {
-    if (/^(Button transitions|Crew follows|Alert competes|Missing tooltip|Motion under)/.test(issue) || (issue.startsWith("Gallery group") && !surface.startsWith("cards /"))) issues.push(issue);
-  }
-  failures.push(...issues.map((issue) => `${surface} ${width} ${theme} ${issue}`));
   if (!gallery) await page.screenshot({ path: path.join(OUTPUT, image), animations: "disabled" });
-  record(surface, route, theme, width, state, image, [...new Set([...issues, ...findings])]);
+  record(surface, route, theme, width, state, image, [...new Set(issues)], actions, controls);
 }
 
 async function openPage(browser, fixture, width, theme, address = "") {
@@ -153,7 +205,6 @@ async function openPage(browser, fixture, width, theme, address = "") {
 
 async function settle(page, theme) {
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForFunction(() => [...document.images].every((image) => image.complete));
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme ?? "night"), theme);
 }
 
@@ -198,10 +249,12 @@ for (const variant of Object.keys(EXTRA)) {
   assert.ok(routes.has(variant), variant);
 }
 routes.set("offline", "terminal-screen");
+routes.set("goblin-empty", "goblin");
 
 async function reviewRoute(browser, surface, id, width, theme) {
   const { mark, state, reach: steps } = FEATURES[id];
   const fixture = fixtureFor(state);
+  if (surface === "goblin-empty") fixture.chats.find((chat) => chat.id === "pip-chat").turns = [];
   if (EXTRA[surface]) fixture.ownerCards.cards = [EXTRA[surface]()];
   const page = await openPage(browser, fixture, width, theme);
   try {
@@ -244,6 +297,10 @@ async function reviewRoute(browser, surface, id, width, theme) {
     await root.locator(":focus-visible").first().waitFor({ state: "attached" });
     await settle(page, theme);
     await capture(page, root, surface, route, theme, width, variant + " / keyboard focus / reduced motion");
+    if (surface === "goblin-empty") {
+      await target.getByRole("button", { name: "Message goblin", exact: true }).press("Enter");
+      assert.equal(await page.locator("textarea:focus").getAttribute("aria-label"), "Message Pip");
+    }
   } finally {
     await page.close();
   }
@@ -309,16 +366,15 @@ async function reviewGallery(browser, width, theme) {
           const overflow = await group.evaluate((group) => [...group.querySelectorAll("button span")].some((span) => span.textContent.trim() && span.clientWidth > 0 && span.scrollWidth > span.clientWidth + 1));
           assert.equal(overflow, false, "Stage metadata must fit its lane");
         }
-        const checks = await page.evaluate(inspectUi, `section[aria-labelledby="${section}-heading"] > div:nth-of-type(${groupIndex + 1})`);
         const image = `gallery-${section}-${groupIndex + 1}-${width}-${theme}.png`;
-        await page.screenshot({ path: path.join(OUTPUT, image), fullPage: true, clip });
         for (const [index, { label, target }] of samples.entries()) {
           const surface = `${section} / ${heading} / ${index + 1} ${label}`;
           inventory.push(surface);
           assert.ok(await target.isVisible(), surface);
           if (label === "Quests: no quests") assert.ok(await target.$('[data-feature="empty-state"] [data-keycap]'), surface);
-          await capture(page, target, surface, "#gallery > " + section, theme, width, label + " / reduced motion", { image, checks, clip });
+          await capture(page, target, surface, "#gallery > " + section, theme, width, label + " / reduced motion", { image, clip });
         }
+        await page.screenshot({ path: path.join(OUTPUT, image), fullPage: true, clip });
       }
     }
     galleryInventory ??= inventory;
@@ -371,4 +427,4 @@ try {
   await writeFile(path.join(OUTPUT, "review.json"), JSON.stringify({ source: "Compiled app with fixture controller and gallery data", references: REFERENCES, tiles: Object.keys(TILES), decisions: Object.keys(DECISIONS), ownerCards: OWNER_FEATURES, rows, failures }, null, 2));
 }
 assert.deepEqual(failures, []);
-console.log(`${routes.size} routes and ${galleryInventory.length} gallery examples, ${rows.length} review rows, ${rows.filter((row) => row.status === "open").length} open`);
+console.log(`${routes.size} routes and ${galleryInventory.length} gallery examples, ${rows.length} review rows, ${rows.filter((row) => row.status === "routed").length} routed`);
