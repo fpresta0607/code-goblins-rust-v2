@@ -1,0 +1,86 @@
+import importlib.util
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+SCRIPT = Path(__file__).with_name("clean-install.py")
+SPEC = importlib.util.spec_from_file_location("clean_install", SCRIPT)
+DRIVER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(DRIVER)
+
+
+class CleanInstallTests(unittest.TestCase):
+    def test_webkit_section_text_identifies_the_setup_card_before_an_action(self):
+        access = Mock()
+        section = Mock(name="section")
+        section.name = ""
+        section.get_interfaces.return_value = ["Text"]
+        section.queryText.return_value.getText.return_value = "This computer\ufffc"
+        section.getState.return_value.contains.return_value = False
+        button = Mock()
+        button.name = "Install"
+        button.getRole.return_value = access.ROLE_PUSH_BUTTON
+        button.getState.return_value.contains.side_effect = lambda state: state == access.STATE_ENABLED
+        section.__iter__ = Mock(return_value=iter([button]))
+        button.__iter__ = Mock(return_value=iter([]))
+        section.get_process_id.return_value = 22
+        access.Registry.getDesktop.return_value = [section]
+        process = Mock(pid=22)
+        process.poll.return_value = None
+        with patch.dict(sys.modules, {"pyatspi": access, "gi.repository": Mock()}):
+            self.assertIs(DRIVER.card(process, "This computer", "Install"), button.queryAction.return_value)
+
+    def test_close_delivers_the_shortcut_to_the_window_manager(self):
+        process = Mock(pid=22)
+        process.wait.return_value = 0
+        with patch.object(DRIVER, "run") as run:
+            DRIVER.close(process)
+        run.assert_called_with("xdotool", "key", "alt+F4")
+        process.wait.assert_called_once()
+
+    def test_browser_is_optional_only_when_the_candidate_has_no_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "install.rs"
+            self.assertEqual(DRIVER.browser_pin(source), "unavailable")
+            source.write_text('pub const PINNED_CHROMIUM: ChromiumRelease = ChromiumRelease {\n    version: "123.4.5.6",\n};')
+            self.assertEqual(DRIVER.browser_pin(source), "123.4.5.6")
+            for value in ("", 'version: "1.2.3.4"', 'PINNED_CHROMIUM: X = X { version: "unknown"'):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    source.write_text(value)
+                    DRIVER.browser_pin(source)
+
+    def test_only_the_expected_package_for_this_checkout_can_run(self):
+        values = ["code-goblins", "2.0.0-2", "amd64"]
+        DRIVER.check_package(values, "2.0.0-2")
+        for index, bad in enumerate(("other", "2.0.0", "arm64")):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                DRIVER.check_package(values[:index] + [bad] + values[index + 1:], "2.0.0-2")
+
+    def test_requires_the_engine_to_use_the_installed_herdr(self):
+        path = str(DRIVER.RUNTIME / "herdr-core")
+        DRIVER.check_engine(["serve", "--hc", path])
+        for arguments in ([], ["serve", path], ["serve", "--hc", "/other", path], ["--hc", path, "--hc", path]):
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                DRIVER.check_engine(arguments)
+
+    def test_only_an_ordered_complete_journey_and_numeric_versions_can_leave_the_guest(self):
+        values = ["v18.19.1", "9.2.0", "0.1.23"]
+        stages = list(DRIVER.STAGES)
+        valid = stages + values
+        self.assertEqual(DRIVER.measurements(valid)["herdr"], "0.1.23")
+        for lines in ([], valid[1:], valid[:-1], valid + ["extra"], valid[::-1], stages + ["private"] + values[1:],
+                      stages + values[:-1] + ["0.1.22"], stages + values[:-1] + ["0.1.23\nextra"]):
+            with self.subTest(lines=lines), self.assertRaises(ValueError):
+                DRIVER.measurements(lines)
+
+    def test_retained_files_are_checked_by_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "work"
+            path.write_bytes(b"unlanded")
+            digest = DRIVER.digest(path)
+            DRIVER.check_digest(path, digest)
+            path.write_bytes(b"replaced")
+            with self.assertRaises(ValueError):
+                DRIVER.check_digest(path, digest)

@@ -1,0 +1,84 @@
+name: Clean installation
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/clean-install.yml'
+      - 'scripts/clean-install.py'
+      - 'scripts/test_clean_install.py'
+      - 'apps/desktop/src-tauri/tauri.conf.json'
+      - 'crates/goblins-core/src/browser/install.rs'
+      - 'crates/goblinsd/src/setup*.rs'
+      - 'apps/web/src/ui/cards/setup-machine-card.tsx'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  clean-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Check KVM and driver refusals
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
+          python3 -m unittest discover -s scripts -p test_clean_install.py
+      - name: Prepare build tools and virtual machine
+        run: |
+          for source in /etc/apt/sources.list.d/*; do
+            if grep -qF packages.microsoft.com "$source"; then sudo rm -f "$source"; fi
+          done
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils genisoimage libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.13.0'
+      - name: Build the locked engine, Home and Debian package with verified Herdr Core
+        env:
+          HERDR_SHA256: c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d
+        run: |
+          set -euo pipefail
+          curl -fsSL --max-time 60 https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz -o "$RUNNER_TEMP/herdr.tar.gz"
+          printf '%s  %s\n' "$HERDR_SHA256" "$RUNNER_TEMP/herdr.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/herdr.tar.gz" -C "$RUNNER_TEMP" herdr-core
+          npm --prefix apps/web ci --include=dev
+          npm --prefix apps/web run build
+          cargo build --locked --release -p goblinsd
+          runtime=apps/desktop/src-tauri/runtime
+          mkdir -p "$runtime/web"
+          install -m 755 "$RUNNER_TEMP/herdr-core" "$runtime/herdr-core"
+          cp target/release/goblinsd "$runtime/"
+          cp -R apps/web/dist/. "$runtime/web/"
+          cp LICENSE apps/web/NOTICE.md apps/web/src/assets/{pixelify-sans,nunito,jetbrains-mono}-OFL.txt "$runtime/"
+          cp apps/web/src/assets/goblin-mark.svg apps/web/src/assets/pixelify-sans.woff2 apps/web/src/styles/tokens.css apps/desktop/offline/
+          cd apps/desktop
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/tauri icon ../web/src/assets/goblin-app.png
+          ./node_modules/.bin/tauri build --ci --bundles deb -- --locked
+      - name: Inspect the only package and boot an isolated Ubuntu desktop
+        run: |
+          set -euo pipefail
+          packages=(apps/desktop/src-tauri/target/release/bundle/deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          python3 -I scripts/check-linux-package.py "${packages[0]}" --herdr "$RUNNER_TEMP/herdr-core"
+          python3 -I scripts/clean-install.py host "${packages[0]}" "$RUNNER_TEMP/clean-linux.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: clean-linux-${{ env.CANDIDATE_SHA }}
+          path: ${{ runner.temp }}/clean-linux.json
+          if-no-files-found: error
+          retention-days: 30
