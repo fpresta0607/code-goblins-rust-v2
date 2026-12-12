@@ -289,7 +289,6 @@
     "scripts/native-desktop-smoke.sh": 2,
     "scripts/package-dev.sh": 9,
     "scripts/publish-development.sh": 4,
-    "scripts/qualify-acp-local.py": 2,
     "scripts/release-manifest.py": 5,
     "scripts/state-snapshot.py": 2,
     "scripts/test_dispatch_policy.py": 1

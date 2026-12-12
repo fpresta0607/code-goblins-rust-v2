@@ -1198,3 +1198,62 @@ async fn an_address_too_long_to_show_is_refused_to_the_agent() {
     assert_eq!(status, StatusCode::OK, "{ended}");
     assert_eq!(f.agent_notes("answers.jsonl"), ["error"]);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn qualification_is_one_owner_operation_bound_to_the_installed_files() {
+    let fixture = Fixture::new(json!([fixture_agent("agent-qualification")])).await;
+    let (status, installed) = fixture.install("fixture-agent", "install").await;
+    assert_eq!(status, StatusCode::OK, "{installed}");
+    let path = "/v2/agents/fixture-agent/qualify";
+    let request = json!({"operation_id":"qualify","account_id":"default","version":"1.0.0","allow_provider_call":true});
+    for (field, value, expected) in [
+        ("allow_provider_call", json!(false), StatusCode::BAD_REQUEST),
+        ("version", json!("2.0.0"), StatusCode::CONFLICT),
+        ("account_id", json!("missing"), StatusCode::NOT_FOUND),
+        ("operation_id", json!("install"), StatusCode::CONFLICT),
+        ("outcome", json!("passed"), StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let mut invalid = request.clone();
+        invalid[field] = value;
+        let (status, body) = fixture.call("POST", path, Some(invalid)).await;
+        assert_eq!(status, expected, "{field} {body}");
+    }
+    let (status, receipt) = fixture.call("POST", path, Some(request.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["outcome"], "passed", "{receipt}");
+    assert_eq!(receipt["source"], "installed");
+    assert_eq!(receipt["binding"]["registry_id"], "fixture-agent");
+    assert_eq!(receipt["binding"]["account_alias"], "default");
+    assert!(receipt["binding"]["machine_id"].is_string());
+    assert!(!receipt.to_string().contains("private-fixture-session"));
+    assert!(!receipt.to_string().contains("agent-qualification"));
+    let state = fixture.root.path().join("state");
+    let file = state
+        .join("qualifications")
+        .join(format!("{}.json", receipt["run_id"].as_str().unwrap()));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap(),
+        receipt
+    );
+    let database = rusqlite::Connection::open(state.join("state.sqlite3")).unwrap();
+    assert!(
+        database
+            .execute("UPDATE agent_qualifications_v1 SET receipt='{}'", [])
+            .is_err()
+    );
+    let (_, replayed) = fixture.call("POST", path, Some(request.clone())).await;
+    assert_eq!(replayed, receipt);
+    let mut interrupted = request.clone();
+    interrupted["operation_id"] = json!("interrupted");
+    database.execute("INSERT INTO agent_operations SELECT 'interrupted',agent_id,kind,?1,'uncertain','null',created_at_ms,updated_at_ms FROM agent_operations WHERE operation_id='qualify'",
+        [interrupted.to_string()]).unwrap();
+    let (status, _) = fixture.call("POST", path, Some(interrupted)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, shown) = fixture.call("GET", "/v2/agents/fixture-agent", None).await;
+    let program = Path::new(shown["installs"][0]["program"].as_str().unwrap());
+    fs::set_permissions(program, fs::Permissions::from_mode(0o600)).unwrap();
+    write_executable(program, "changed");
+    let (status, _) = fixture.call("POST", path, Some(request)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}

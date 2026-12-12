@@ -1018,6 +1018,7 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         ("POST", "/v2/tool-stores"),
         ("POST", "/v2/tool-stores/remove"),
         ("POST", "/v2/agents/{id}/install"),
+        ("POST", "/v2/agents/{id}/qualify"),
         ("POST", "/v2/agents/{id}/update"),
         ("POST", "/v2/agents/{id}/sign-in"),
         ("GET", "/v2/agents/{id}/sign-in-link"),

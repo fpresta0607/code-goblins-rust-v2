@@ -1,7 +1,9 @@
 import importlib.util
 from pathlib import Path
-import tempfile
+import platform
 import unittest
+from uuid import uuid4
+
 
 SPEC = importlib.util.spec_from_file_location("qualify_acp", Path(__file__).with_name("qualify-acp-local.py"))
 QUALIFY = importlib.util.module_from_spec(SPEC)
@@ -9,21 +11,31 @@ SPEC.loader.exec_module(QUALIFY)
 
 
 class QualificationTests(unittest.TestCase):
-    def test_challenge_requires_clean_session_end(self):
-        report = {"protocol":"acp-v1", "stop_reason":"end_turn",
-                  "events":{"assistant_text":"GOBLINS-fixture", "message_chunks":1,
-                            "truncated":False,"denied_permissions":0,"tool_calls":0,"tool_updates":0}}
-        self.assertTrue(QUALIFY.evaluate(report,"GOBLINS-fixture"))
-        self.assertFalse(QUALIFY.evaluate(report,"different"))
-        for field, value in [("truncated",True),("tool_calls",1),("denied_permissions",1),("message_chunks",0)]:
-            self.assertFalse(QUALIFY.evaluate({**report,"events":{**report["events"],field:value}},"GOBLINS-fixture"))
-        self.assertFalse(QUALIFY.evaluate({**report,"stop_reason":"cancelled"},"GOBLINS-fixture"))
+    def setUp(self):
+        self.binding = dict.fromkeys(QUALIFY.DIGESTS, "a" * 64)
+        self.binding.update(registry_id="fixture", adapter_version="1.0.0", account_alias="work",
+                            machine_id=str(uuid4()), sdk_version="5.6.1", scenario="acp-six-step-v1",
+                            platform=f"{platform.system().lower()}-{platform.machine()}")
+        self.report = dict(schema_version=1, source="installed", run_id=str(uuid4()), binding=self.binding,
+                           started_at_ms=1, finished_at_ms=2, continuation="load", outcome="passed",
+                           steps=dict.fromkeys(QUALIFY.STEPS, "passed"))
 
-    def test_private_receipt_is_not_overwritten(self):
-        with tempfile.TemporaryDirectory() as root:
-            path = Path(root).resolve() / "report.json"
-            QUALIFY.private_receipt(path,{"outcome":"started_uncertain"})
-            self.assertEqual(path.stat().st_mode & 0o777,0o600)
-            with self.assertRaises(FileExistsError):
-                QUALIFY.private_receipt(path,{"outcome":"passed"})
-            self.assertIn("started_uncertain",path.read_text())
+    def passes(self, **changes):
+        return QUALIFY.evaluate({**self.report, **changes}, "fixture", "1.0.0", "work", "a" * 64)
+
+    def test_only_a_complete_installed_run_can_pass(self):
+        self.assertTrue(self.passes())
+        self.assertTrue(self.passes(continuation="same_connection"))
+        for field, value in [("source", "ad_hoc"), ("outcome", "failed"), ("run_id", "../other"),
+                             ("finished_at_ms", 0), ("raw_prompt", "private"), ("schema_version", True)]:
+            with self.subTest(field=field):
+                self.assertFalse(self.passes(**{field: value}))
+        for name in QUALIFY.STEPS:
+            with self.subTest(step=name):
+                self.assertFalse(self.passes(steps={**self.report["steps"], name: "not_run"}))
+
+    def test_binding_must_match_the_owner_request(self):
+        for name in self.binding:
+            with self.subTest(field=name):
+                self.assertFalse(self.passes(binding={**self.binding, name: "wrong"}))
+        self.assertFalse(self.passes(binding={**self.binding, "build_sha256": "b" * 64}))

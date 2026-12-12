@@ -25,6 +25,8 @@ mod overview;
 mod probe;
 mod program_versions;
 mod programs;
+mod qualification;
+pub use qualification::QualificationRequest;
 mod sign_in;
 mod update;
 pub(crate) use accounts::{AccountChoice, account_for_new_session};
@@ -95,6 +97,11 @@ pub(crate) const SCHEMA: Schema = Schema {
                          CREATE TRIGGER IF NOT EXISTS agent_events_no_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'agent events are append-only'); END;",
         "CREATE TABLE IF NOT EXISTS agent_accounts(agent_id TEXT NOT NULL,account_id TEXT NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)),PRIMARY KEY(agent_id,account_id));",
         "CREATE TABLE IF NOT EXISTS agent_programs_v1(agent_id TEXT PRIMARY KEY NOT NULL,record TEXT NOT NULL CHECK(json_valid(record)));",
+        "CREATE TABLE qualification_machine_v1(id BLOB PRIMARY KEY NOT NULL);
+         INSERT INTO qualification_machine_v1 VALUES(randomblob(16));
+         CREATE TABLE agent_qualifications_v1(run_id TEXT PRIMARY KEY NOT NULL,operation_id TEXT UNIQUE NOT NULL,agent_id TEXT NOT NULL,account_id TEXT NOT NULL,receipt TEXT NOT NULL CHECK(json_valid(receipt)));
+         CREATE TRIGGER agent_qualification_no_update BEFORE UPDATE ON agent_qualifications_v1 BEGIN SELECT RAISE(ABORT,'immutable qualification'); END;
+         CREATE TRIGGER agent_qualification_no_delete BEFORE DELETE ON agent_qualifications_v1 BEGIN SELECT RAISE(ABORT,'immutable qualification'); END;",
     ],
 };
 const MAX_REGISTRY: u64 = 4 * 1024 * 1024;

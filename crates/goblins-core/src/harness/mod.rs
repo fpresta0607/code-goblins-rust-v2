@@ -63,7 +63,7 @@ fn validate_id(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn digest(value: &impl serde::Serialize) -> Result<String> {
+pub(crate) fn digest(value: &impl serde::Serialize) -> Result<String> {
     use sha2::{Digest, Sha256};
     Ok(hex::encode(Sha256::digest(serde_json::to_vec(value)?)))
 }

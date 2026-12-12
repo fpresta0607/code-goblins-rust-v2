@@ -111,8 +111,21 @@ enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         argv: Vec<String>,
     },
-    #[command(about = "Exercise the six ACP steps offline in an isolated diagnostic workspace")]
+    #[command(about = "Qualify an installed agent and account through the owner controller")]
     AcpQualify {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        agent_version: String,
+        #[arg(long)]
+        account: String,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long)]
+        allow_provider_call: bool,
+    },
+    #[command(about = "Exercise the six ACP steps offline in an isolated diagnostic workspace")]
+    AcpDiagnose {
         #[arg(long)]
         output_dir: PathBuf,
         #[arg(long, default_value_t = 120)]
@@ -452,6 +465,25 @@ async fn run() -> Result<()> {
             return goblins_core::harness::qualification::proxy();
         }
         Command::AcpQualify {
+            agent,
+            agent_version,
+            account,
+            operation_id,
+            allow_provider_call,
+        } => {
+            ensure!(
+                *allow_provider_call,
+                "qualification requires --allow-provider-call"
+            );
+            let state_dir = args
+                .state_dir
+                .as_deref()
+                .context("qualification needs --state-dir")?;
+            return show(call_within(state_dir,"POST",&format!("/v2/agents/{}/qualify",safe_id(agent)?),
+                Some(json!({"operation_id":operation_id,"version":agent_version,"account_id":account,"allow_provider_call":true})),
+                Duration::from_secs(180)).await?);
+        }
+        Command::AcpDiagnose {
             output_dir,
             timeout_seconds,
             allow_provider_call,
@@ -564,6 +596,7 @@ async fn run() -> Result<()> {
         | Command::AcpRegistry
         | Command::AcpProbe { .. }
         | Command::AcpQualify { .. }
+        | Command::AcpDiagnose { .. }
         | Command::AcpQualifyPictures { .. }
         | Command::InternalQualificationBridge
         | Command::InternalPictureTool { .. }

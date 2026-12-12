@@ -601,7 +601,7 @@ fn replace_grants(
     Ok(())
 }
 
-fn read_ceiling(db: &Connection) -> rusqlite::Result<Option<Ceiling>> {
+pub(crate) fn read_ceiling(db: &Connection) -> rusqlite::Result<Option<Ceiling>> {
     db.query_row(
         "SELECT per_million,currency FROM price_ceiling_v1 WHERE id=1",
         [],

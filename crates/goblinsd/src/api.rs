@@ -71,6 +71,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agents/{id}/models", get(agent_models))
         .route("/v2/agents/{id}/install", post(install_agent))
         .route("/v2/agents/{id}/probe", post(probe_agent))
+        .route("/v2/agents/{id}/qualify", post(qualify_agent))
         .route("/v2/agents/{id}/update", post(update_agent))
         .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
         .route("/v2/agents/{id}/sign-in-link", get(sign_in_link))
@@ -506,6 +507,22 @@ async fn update_agent(
         .spawn(async move { agents.update(&id, &request.operation_id).await })
         .await??;
     Ok(Json(json!({"agent": status})))
+}
+
+async fn qualify_agent(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    Json(request): Json<goblins_core::agents::QualificationRequest>,
+) -> ApiResult<Json<Value>> {
+    c.app.away.owners_step("Qualifying an agent").await?;
+    let agents = c.app.agents.clone();
+    let receipt = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move { agents.qualify(&id, request).await })
+        .await??;
+    Ok(Json(json!(receipt)))
 }
 
 async fn probe_agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {

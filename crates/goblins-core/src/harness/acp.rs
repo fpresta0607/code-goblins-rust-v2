@@ -889,6 +889,31 @@ pub(crate) fn current_mode(snapshot: &mut Value, id: &str) -> bool {
     false
 }
 
+pub(in crate::harness) async fn confirm_model(
+    connection: &ConnectionTo<Agent>,
+    session: &SessionId,
+    options: Option<Vec<SessionConfigOption>>,
+    model: Option<&str>,
+) -> std::result::Result<(), Error> {
+    if model.is_some() {
+        let mut settings = SessionSettings {
+            options: options.unwrap_or_default(),
+            modes: None,
+        };
+        configure(
+            connection,
+            session,
+            &mut settings,
+            None,
+            model,
+            None,
+            &Mutex::new(None),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn configure(
     connection: &ConnectionTo<Agent>,
     session: &SessionId,

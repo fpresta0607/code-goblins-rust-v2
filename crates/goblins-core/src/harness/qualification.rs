@@ -29,6 +29,9 @@ use tokio::{io::AsyncReadExt, net::UnixListener, sync::Notify};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use uuid::Uuid;
 
+pub(crate) const SCENARIO: &str = "acp-six-step-v1";
+pub(crate) const SDK: &str = "5.6.1";
+
 const WORK: &str = "/run/goblins/work";
 const CONTROLLER: &str = "/run/goblins/controller";
 const SOCKET: &str = "/run/goblins/qualification.sock";
@@ -168,12 +171,18 @@ pub async fn diagnose(
         program_sha256,
         launch_sha256: super::digest(&command)?,
         account_alias: "unverified".into(),
-        sdk_version: "5.6.1".into(),
-        scenario: "acp-six-step-v1".into(),
+        sdk_version: SDK.into(),
+        scenario: SCENARIO.into(),
     };
     let launch = SandboxedCommand::contained(bwrap, options, command, false);
     let receipt = run(
-        launch,
+        Candidate {
+            launch,
+            controller: std::env::current_exe()?,
+            environment: Default::default(),
+            model: None,
+            home: None,
+        },
         Source::AdHoc,
         Uuid::new_v4(),
         binding,
@@ -317,13 +326,33 @@ impl Evidence {
 
 pub use bridge::proxy;
 
+pub(crate) struct Candidate {
+    pub launch: SandboxedCommand,
+    pub controller: PathBuf,
+    pub environment: crate::environment::ResolvedEnvironment,
+    pub model: Option<String>,
+    pub home: Option<PathBuf>,
+}
+
 pub(crate) async fn run(
-    mut launch: SandboxedCommand,
+    mut candidate: Candidate,
     source: Source,
     run_id: Uuid,
     binding: QualificationBinding,
     timeout: Duration,
 ) -> Result<QualificationReceipt> {
+    let launch = &mut candidate.launch;
+    if let Some(home) = &candidate.home {
+        super::agent_context::mount(
+            launch,
+            Some(home),
+            &super::AcpInstructions {
+                role: String::new(),
+                owner_rules: None,
+                skills: vec![],
+            },
+        )?;
+    }
     ensure!(launch.is_contained, "qualification requires containment");
     let started_at_ms = crate::state::now_ms();
     let scratch = tempfile::tempdir()?;
@@ -336,7 +365,7 @@ pub(crate) async fn run(
     sandbox::bind(&mut options, &socket, Path::new(SOCKET), false);
     sandbox::bind(
         &mut options,
-        &std::env::current_exe()?,
+        &candidate.controller,
         Path::new(CONTROLLER),
         false,
     );
@@ -361,7 +390,7 @@ pub(crate) async fn run(
     }));
     let scenario = async {
         let resume = exchange(
-            &launch,
+            &candidate,
             state.clone(),
             scratch.path().to_owned(),
             run_id,
@@ -370,7 +399,7 @@ pub(crate) async fn run(
         .await?;
         if let Some(id) = resume {
             exchange(
-                &launch,
+                &candidate,
                 state.clone(),
                 scratch.path().to_owned(),
                 run_id,
@@ -411,18 +440,22 @@ pub(crate) async fn run(
 }
 
 async fn exchange(
-    launch: &SandboxedCommand,
+    candidate: &Candidate,
     state: Arc<Mutex<Evidence>>,
     directory: PathBuf,
     run_id: Uuid,
     resume: Option<SessionId>,
 ) -> Result<Option<SessionId>> {
-    let mut child = tokio::process::Command::from(launch.launcher(&[])?)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
+    let mut child = tokio::process::Command::from(
+        candidate
+            .launch
+            .launcher(&candidate.environment.variables())?,
+    )
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true)
+    .spawn()?;
     let transport = ByteStreams::new(
         child.stdin.take().context("ACP input")?.compat_write(),
         child
@@ -432,6 +465,7 @@ async fn exchange(
             .take(MAX_JOURNAL as u64)
             .compat(),
     );
+    let model = candidate.model.clone();
     let messages = state.clone();
     let permissions = state.clone();
     let result = Client
@@ -459,7 +493,7 @@ async fn exchange(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, move |connection: ConnectionTo<Agent>| {
-            converse(connection, state, resume)
+            converse(connection, state, resume, model)
         })
         .await;
     let _ = child.kill().await;
@@ -470,6 +504,7 @@ async fn converse(
     connection: ConnectionTo<Agent>,
     state: Arc<Mutex<Evidence>>,
     resume: Option<SessionId>,
+    model: Option<String>,
 ) -> Result<Option<SessionId>, Error> {
     let init = connection
         .send_request(
@@ -489,20 +524,28 @@ async fn converse(
         if !can_load {
             return Err(Error::invalid_params());
         }
-        connection
+        let reply = connection
             .send_request(
                 LoadSessionRequest::new(id.clone(), PathBuf::from(WORK)).mcp_servers(servers),
             )
             .block_task()
             .await?;
+        acp::confirm_model(&connection, &id, reply.config_options, model.as_deref()).await?;
         id
     } else {
-        let session = connection
+        let reply = connection
             .send_request(NewSessionRequest::new(PathBuf::from(WORK)).mcp_servers(servers))
             .block_task()
-            .await?
-            .session_id;
+            .await?;
+        let session = reply.session_id;
         acp::validate_session(&session)?;
+        acp::confirm_model(
+            &connection,
+            &session,
+            reply.config_options,
+            model.as_deref(),
+        )
+        .await?;
         let (challenge, completed) = {
             let mut proof = state.lock().map_err(|_| Error::internal_error())?;
             proof.session = Some(session.clone());

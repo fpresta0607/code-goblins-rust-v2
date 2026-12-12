@@ -23,7 +23,7 @@ fn qualification_requires_all_six_steps_in_one_contained_run() {
     ] {
         let temp = tempfile::tempdir().unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_goblinsd"))
-            .args(["acp-qualify", "--output-dir"])
+            .args(["acp-diagnose", "--output-dir"])
             .arg(temp.path())
             .args([
                 "--timeout-seconds",
@@ -84,7 +84,7 @@ fn qualification_requires_all_six_steps_in_one_contained_run() {
 fn qualification_requires_explicit_provider_call_authorization() {
     let temp = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_goblinsd"))
-        .args(["acp-qualify", "--output-dir"])
+        .args(["acp-diagnose", "--output-dir"])
         .arg(temp.path())
         .args(["--", "/nonexistent"])
         .output()
