@@ -328,17 +328,24 @@ try {
   assert.deepEqual(revised.body.notes[5], { anchor: { kind: "phrase", component_id: "charge:0", start: 22, end: 33, quote: "twice, then" }, text: "Wait a day between them." });
   assert.deepEqual(lastPoint, { anchor: { kind: "point", component_id: "banner:1", x: lastPoint.anchor.x, y: lastPoint.anchor.y }, text: "Not over the face." });
   assert.equal(fixture.proposals.find((proposal) => proposal.id === "retry").state, "revising");
-  const heldPictures = [];
-  await page.route(PICTURE_ROUTE, (route) => void heldPictures.push(route));
-  await page.setViewportSize(PHONE);
-  await expect(crew).toHaveCount(0);
-  await expect(card.getByRole("status").filter({ hasText: /^Loading$/ })).toBeVisible();
-  assert.equal(await page.evaluate(hasLoaded), false, "a review waits while the redrawn card's picture is still on its way");
-  await page.unroute(PICTURE_ROUTE);
-  await Promise.all(heldPictures.map((route) => route.fallback()));
-  await page.waitForFunction(hasLoaded);
-  await page.setViewportSize(DESKTOP);
-  await expect(crew).toHaveCount(1);
+  for (const reducedMotion of ["no-preference", "reduce"]) {
+    await page.emulateMedia({ reducedMotion });
+    const heldPictures = [];
+    await page.route(PICTURE_ROUTE, (route) => void heldPictures.push(route));
+    await page.setViewportSize(PHONE);
+    await expect(crew).toHaveCount(0);
+    const loading = card.getByRole("status").filter({ hasText: /^Loading$/ });
+    await expect(loading).toBeVisible();
+    if (reducedMotion === "reduce") assert.equal(await loading.evaluate((line) => line.getAnimations({ subtree: true }).length), 0);
+    assert.equal(await page.evaluate(hasLoaded), false, "a review waits while the redrawn card's picture is still on its way");
+    await page.unroute(PICTURE_ROUTE);
+    await Promise.all(heldPictures.map((route) => route.fallback()));
+    await page.waitForFunction(hasLoaded);
+    await page.setViewportSize(DESKTOP);
+    await expect(crew).toHaveCount(1);
+    await page.waitForFunction(hasLoaded);
+  }
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await review("plan-notes-sent");
 
   propose("receipt", "Receipt banner", 1);
