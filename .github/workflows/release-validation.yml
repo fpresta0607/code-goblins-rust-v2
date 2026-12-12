@@ -76,7 +76,7 @@ jobs:
           [[ "$port" =~ ^127\.0\.0\.1:[0-9]+$ ]]
           printf 'Redis qualification source commit: %s\n' "$(git rev-parse HEAD)"
           GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_REDIS8=1 \
-            cargo test --locked -p goblins-core --lib live_ -- --nocapture --test-threads=1
+            cargo test --locked -p goblins-core --lib live_redis_ -- --ignored --nocapture --test-threads=1
           if [[ "$QUALIFICATION" == local-embeddings ]]; then
             provider="$(mktemp -d)"
             curl --fail --silent --show-error --location --retry 2 --max-time 540 \
@@ -99,10 +99,17 @@ jobs:
             export GOBLINS_EMBED_DIGEST=1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef
             "$provider/bin/ollama" pull "$GOBLINS_EMBED_MODEL"
             GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_EMBEDDING=1 \
-              cargo test --locked -p goblins-core --test repository_index live_hybrid_search -- --nocapture
+              cargo test --locked -p goblins-core --test repository_index live_hybrid_search -- --ignored --nocapture
             GOBLINS_REDIS_PORT="${port##*:}" GOBLINS_TEST_EMBEDDING=1 \
-              cargo test --locked -p goblins-core --lib semantic_index::tests::live_ -- --nocapture --test-threads=1
+              cargo test --locked -p goblins-core --lib semantic_index::tests:: -- --ignored --skip live_redis_ --nocapture --test-threads=1
           fi
+      - name: Save semantic retrieval baseline
+        if: env.QUALIFICATION == 'local-embeddings'
+        uses: actions/upload-artifact@v4
+        with:
+          name: semantic-baseline-${{ github.sha }}
+          path: crates/goblins-core/tests/fixtures/semantic-baseline.json
+          if-no-files-found: error
       - name: Keyring and sandbox test dependencies
         if: env.QUALIFICATION == 'release'
         run: |
