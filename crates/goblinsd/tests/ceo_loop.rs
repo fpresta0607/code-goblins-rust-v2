@@ -3,6 +3,8 @@
 //! protocol fixtures; no provider, account or network is used.
 #![cfg(unix)]
 
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -76,8 +78,7 @@ fn peer_executable() -> PathBuf {
             .tempdir()
             .unwrap();
         let executable = directory.path().join("hc-fixture");
-        fs::write(&executable, PEER).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&executable, PEER, "500");
         directory
     });
     directory.path().join("hc-fixture")

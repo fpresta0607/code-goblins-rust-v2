@@ -579,7 +579,6 @@ impl AgentService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn numbered(offered: &str, installed: &str) -> Option<bool> {
         let parts = |text: &str| {
@@ -716,8 +715,7 @@ mod tests {
     async fn script_version(body: &str) -> std::result::Result<String, String> {
         let folder = tempfile::tempdir().unwrap();
         let script = folder.path().join("program");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::support::write_executable(&script, format!("#!/bin/sh\n{body}\n"), "700");
         run_version(async_agent_process(&script), Duration::from_secs(2)).await
     }
 

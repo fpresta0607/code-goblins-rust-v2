@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     integrations::{IntegrationService, McpTransport, mcp_registry},
@@ -43,8 +45,7 @@ fn server() -> PathBuf {
     let dir = DIRECTORY.get_or_init(|| {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("mcp-peer");
-        fs::write(&path, SERVER).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&path, SERVER, "500");
         dir
     });
     dir.path().join("mcp-peer")
@@ -1171,8 +1172,7 @@ async fn stdio_launchers_cannot_see_project_bins_or_parent_configuration() {
     let launchers = ["npx", "uvx", "docker", "ordinary"];
     for launcher in launchers {
         let executable = fixture.root.path().join(launcher);
-        fs::write(&executable, &probe).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&executable, &probe, "500");
         snapshot.document.mcp_servers.push(
             serde_json::from_value(json!({
                 "id":launcher,"label":launcher,"enabled":true,

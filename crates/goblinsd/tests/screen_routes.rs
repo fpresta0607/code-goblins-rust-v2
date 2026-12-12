@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use futures_util::{SinkExt, StreamExt};
 use goblins_core::{
     bridge::BridgeScope, driving::Driver, projects::RegisterProject, resources::ResourcePolicy,
@@ -15,7 +17,6 @@ use std::{
     fs,
     io::Read,
     net::SocketAddr,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -69,8 +70,7 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let tools = root.path().join("tools");
         fs::create_dir_all(&tools).unwrap();
-        fs::write(tools.join("hc"), PEER.replace("\r\n", "\n")).unwrap();
-        fs::set_permissions(tools.join("hc"), fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_executable(&tools.join("hc"), PEER.replace("\r\n", "\n"), "700");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let state = root.path().join("state");

@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     controller::write_json,
     harness::{
@@ -76,8 +78,7 @@ fn executables() -> (PathBuf, PathBuf) {
         let d = tempfile::tempdir().unwrap();
         for (name, source) in [("provider", PROVIDER), ("hc", PEER)] {
             let p = d.path().join(name);
-            fs::write(&p, source).unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o500)).unwrap();
+            support::write_executable(&p, source, "500");
         }
         d
     });
@@ -2439,8 +2440,7 @@ async fn pi_rpc_steering_acknowledges_once_and_never_replays_an_unknown_effect()
     ] {
         let root = tempfile::tempdir().unwrap();
         let pi = root.path().join("pi-rpc");
-        fs::write(&pi, PI_RPC_FIXTURE).unwrap();
-        fs::set_permissions(&pi, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&pi, PI_RPC_FIXTURE, "500");
         if disconnect {
             fs::write(root.path().join("disconnect"), "").unwrap();
         }

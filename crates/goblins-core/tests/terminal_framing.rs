@@ -1,11 +1,13 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     herdr::{Herdr, TerminalIdentity},
     terminal::{self, TerminalInput, TerminalNotice, TerminalOutput},
 };
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::OnceLock, time::Duration};
+use std::{fs, path::PathBuf, sync::OnceLock, time::Duration};
 
 const PEER: &str = r#"#!/usr/bin/python3
 import json,os,struct,sys,time
@@ -60,8 +62,7 @@ fn executable() -> PathBuf {
         .get_or_init(|| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("hc-framed");
-            fs::write(&path, PEER).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+            support::write_executable(&path, PEER, "500");
             dir
         })
         .path()

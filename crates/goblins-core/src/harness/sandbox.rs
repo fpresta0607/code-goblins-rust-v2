@@ -1051,18 +1051,15 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_failed_start_check_names_one_reason_and_one_step() {
-        use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().unwrap();
         let refusing = folder.path().join("bwrap");
-        std::fs::write(
+        crate::support::write_executable(
             &refusing,
             "#!/bin/sh\necho 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&refusing, std::fs::Permissions::from_mode(0o700)).unwrap();
+            "700",
+        );
         let replaceable = folder.path().join("own-bwrap");
-        std::fs::write(&replaceable, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&replaceable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::support::write_executable(&replaceable, "#!/bin/sh\nexit 0\n", "700");
         let missing = folder.path().join("absent");
         let abstract_bus = "Num RefCount Protocol Flags Type St Inode Path\n\
             0000000000000000: 00000002 00000000 00010000 0001 01 4242 @/tmp/dbus-AveryBus\n";
