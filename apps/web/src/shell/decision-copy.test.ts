@@ -61,6 +61,12 @@ const SEARCH_QUEST: TaskRecord = {
   created_at_ms: 0,
   updated_at_ms: 0,
 };
+const budget = (taskId: string): Decision => ({
+  kind: "budget",
+  id: `budget:budget-${taskId}`,
+  createdAtMs: 0,
+  card: { kind: "budget_spent", id: `budget-${taskId}`, task_id: taskId, project_id: "atlas", title: "Search ranking", repairs: 2, why: "Its checking allows 2 automatic repairs and all of them are used.", created_at_ms: 0 },
+});
 const approval: Decision = {
   kind: "approval",
   id: "approval",
@@ -87,6 +93,8 @@ const CASES: readonly { name: string; decision: Decision; expected: ReturnType<t
   { name: "an uncertain landing names its quest and asks for an inspection", decision: landing("uncertain"), expected: { persona: "general", title: "Search ranking", detail: "Landing to inspect" } },
   { name: "a parked landing asks for the owner's approval", decision: landing("awaiting_owner"), expected: { persona: "general", title: "Search ranking", detail: "Waits for your approval" } },
   { name: "a failed landing says it did not land", decision: landing("failed"), expected: { persona: "general", title: "Search ranking", detail: "Did not land" } },
+  { name: "a quest whose repairs are used up wears its quest's goblin and says so", decision: budget("search"), expected: { persona: "general", title: "Search ranking", detail: "Its repairs are used up" } },
+  { name: "a quest that is gone is still named from its card", decision: budget("gone"), expected: { persona: "general", title: "Search ranking", detail: "Its repairs are used up" } },
   { name: "a removal that may have merged says so", decision: landing("possible_merge"), expected: { persona: "general", title: "Search ranking", detail: "May have merged" } },
 ];
 
@@ -103,6 +111,7 @@ const ASKED_CASES: readonly (readonly [string, Decision, string])[] = [
   ["a plan by its title", plan("ceo-chat"), "Plan: Checkout hardening"],
   ["a decision model proposal by what it is, never its text", modelChange, "Decision model change"],
   ["a landing by its quest", landing("failed"), "Landing: Search ranking"],
+  ["a quest whose repairs are used up by its title", budget("search"), "Repairs used up: Search ranking"],
 ];
 
 for (const [name, decision, expected] of ASKED_CASES) {

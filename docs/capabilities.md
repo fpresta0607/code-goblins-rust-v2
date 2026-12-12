@@ -82,6 +82,9 @@ A contained turn runs a program from the agents folder only when it lies in an i
 
 The managed MCP broker enforces its own exact allowlists, project scopes, and approvals. Native harness tools or separately configured plugins are governed by the harness. Restricted reviewers constrain known provider configuration/tool surfaces, and Linux filesystem isolation adds a separate boundary; shared networking is not an outbound-service firewall.
 
+A product tester's program runs in its own sandbox with no network, a read-only root, bounded memory folders and per-process limits.
+Its total memory is capped only on a Linux machine whose user has a systemd user manager with delegated controllers; elsewhere the run and the Checks section say that no cgroup capped it.
+
 A reviewer sandbox has a private HOME.
 No request can add a credential or runtime mount to it.
 Mounting a project does not grant the whole user's home, the whole Goblins state directory, or Windows drives.
@@ -96,7 +99,7 @@ A project that wants a trustworthy gate lists its check scripts under a `fixed_f
 The network is shared: a sandboxed agent reaches loopback services, the engine's port included, every host abstract socket, the local network and cloud metadata addresses.
 A review stage may look at and act on its quest's own screen, so it reaches whatever the builder left open there, such as a signed-in browser or a running program.
 A goblin that outlives the engine can take the abstract name of the goblin display before the next start; that start then refuses every goblin screen with that reason, and this stays possible until each sandbox has a network of its own.
-On macOS, Goblins 2.0 launches an agent only under the owner's recorded full-access grant, because the sandbox for macOS is not built yet: the sandbox status there is unavailable with that reason, and every probe, sign-in, install, gate, takeover and sandboxed chat is refused.
+On macOS, Goblins 2.0.0-3 launches an agent only under the owner's recorded full-access grant, because the sandbox for macOS is not built yet: the sandbox status there is unavailable with that reason, and every probe, sign-in, install, gate, takeover and sandboxed chat is refused.
 Still open, all low: agents can create nested user namespaces because the profile has no general seccomp filter, one agent's home is shared by all its chats so a configuration it writes in one project is read in the next, and agent homes have no disk quota.
 
 ## Verification boundaries
