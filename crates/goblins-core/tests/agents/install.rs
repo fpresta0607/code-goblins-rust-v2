@@ -273,8 +273,8 @@ async fn the_installed_files_are_read_only_and_a_change_made_anyway_fails_the_ne
 
     let edited = fs::write(&script, &changed).unwrap_err();
     let added = fs::write(folder.join("cache.json"), "{}").unwrap_err();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(&script, changed).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o600)).unwrap();
+    support::write_executable(&script, changed, "700");
     let probed = fixture.service.probe("fixture-agent").await.unwrap();
 
     assert_eq!(edited.kind(), std::io::ErrorKind::PermissionDenied);

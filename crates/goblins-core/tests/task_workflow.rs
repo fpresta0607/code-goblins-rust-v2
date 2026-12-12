@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::retention::DAY_MS;
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
@@ -33,10 +35,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{Arc, OnceLock},
 };
 use tempfile::TempDir;
@@ -65,28 +66,11 @@ for line in sys.stdin:
  print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
 "#;
 
-fn write_executable(path: &Path, contents: &str, mode: &str) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", "cat > \"$0\" && chmod \"$1\" \"$0\""])
-        .arg(path)
-        .arg(mode)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writer
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(contents.as_bytes())
-        .unwrap();
-    assert!(writer.wait().unwrap().success());
-}
-
 fn peer() -> PathBuf {
     static DIRECTORY: OnceLock<TempDir> = OnceLock::new();
     let directory = DIRECTORY.get_or_init(|| {
         let directory = tempfile::tempdir().unwrap();
-        write_executable(&directory.path().join("hc"), PEER, "500");
+        support::write_executable(&directory.path().join("hc"), PEER, "500");
         directory
     });
     directory.path().join("hc")
@@ -507,9 +491,9 @@ impl Fixture {
         let folder = self.root.path().join("stand-in");
         fs::create_dir_all(&folder).unwrap();
         let agent = folder.join("acp_agent.py");
-        write_executable(
+        support::write_executable(
             &agent,
-            &format!("#!/usr/bin/python3\n{STAND_IN_AGENT}"),
+            format!("#!/usr/bin/python3\n{STAND_IN_AGENT}"),
             "700",
         );
         let mut request = self.request();
@@ -1401,8 +1385,7 @@ async fn pending_tool_approval_stops_completed_worker_until_explicit_resolution_
 async fn relative_verification_script_is_resolved_in_the_isolated_worktree() {
     let fixture = Fixture::new().await;
     let script = fixture.source.join("verify.sh");
-    fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    support::write_executable(&script, "#!/bin/sh\nexit 0\n", "755");
     git(&fixture.source, &["add", "verify.sh"]);
     git(
         &fixture.source,
@@ -4401,9 +4384,9 @@ async fn a_task_whose_agent_has_every_account_held_waits_and_names_each_until_wh
         .join("agents/stand-in/1.0.0");
     fs::create_dir_all(&folder).unwrap();
     let agent = folder.join("acp_agent.py");
-    write_executable(
+    support::write_executable(
         &agent,
-        &format!("#!/usr/bin/python3\n{STAND_IN_AGENT}"),
+        format!("#!/usr/bin/python3\n{STAND_IN_AGENT}"),
         "700",
     );
     let held = json!({

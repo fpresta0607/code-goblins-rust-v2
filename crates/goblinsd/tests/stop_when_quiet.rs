@@ -1,10 +1,11 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblinsd::control::ConnectionInfo;
 use serde_json::Value;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
     thread,
@@ -36,8 +37,7 @@ impl Engine {
         let tools = root.path().join("tools");
         fs::create_dir_all(&tools).unwrap();
         let hc = tools.join("hc");
-        fs::write(&hc, PEER.replace("\r\n", "\n")).unwrap();
-        fs::set_permissions(&hc, fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_executable(&hc, PEER.replace("\r\n", "\n"), "700");
         let policy = root.path().join("policy.json");
         fs::write(&policy, POLICY).unwrap();
         let log = fs::File::create(root.path().join("engine.log")).unwrap();

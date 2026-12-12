@@ -5,6 +5,8 @@
 //! an isolated copy of this test executable, never changed in the parent test
 //! process, so these cases can run beside the rest of the workspace suite.
 
+mod support;
+
 use goblins_core::{
     away::{Away, DecisionRequest, Requester, Subject},
     bridge::{AgentToolCall, BridgeScope, BridgeService},
@@ -21,7 +23,6 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, OnceLock},
@@ -113,8 +114,7 @@ fn executables() -> &'static Path {
             let directory = tempfile::tempdir().unwrap();
             for (name, source) in [("gh", GH), ("git", GIT), ("hc", HERDR)] {
                 let path = directory.path().join(name);
-                fs::write(&path, source).unwrap();
-                fs::set_permissions(path, fs::Permissions::from_mode(0o500)).unwrap();
+                support::write_executable(&path, source, "500");
             }
             directory
         })

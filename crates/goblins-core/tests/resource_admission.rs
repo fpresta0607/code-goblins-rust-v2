@@ -1,3 +1,6 @@
+#[cfg(unix)]
+mod support;
+
 use goblins_core::resources::{
     EnforcementCapabilities, EnforcementMode, ResourceError, ResourceMonitor, ResourcePolicy,
     ResourceRequest, ResourceSnapshot, WaitCode, admit, admit_scoped, prepare_launch, scope_name,
@@ -460,28 +463,9 @@ fn a_monitor_sample_keeps_unknowns_explicit_and_never_claims_physical_host_measu
 
 #[cfg(unix)]
 fn fake_systemctl(script: &str) -> (tempfile::TempDir, EnforcementCapabilities) {
-    use std::{
-        os::unix::fs::{PermissionsExt, symlink},
-        sync::OnceLock,
-    };
-    static EXECUTABLE_DIRECTORY: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let executable_directory = EXECUTABLE_DIRECTORY.get_or_init(|| {
-        let dir = tempfile::Builder::new()
-            .prefix("goblins-systemctl-peer-")
-            .tempdir()
-            .unwrap();
-        let binary = dir.path().join("systemctl");
-        // Only this shared dispatcher is executable. The sourced per-test
-        // script is data, so concurrent forks cannot retain an executable's
-        // writable descriptor and make another launch fail with ETXTBSY.
-        std::fs::write(&binary, "#!/bin/sh\n. \"$0.script\"\n").unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o500)).unwrap();
-        dir
-    });
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("systemctl");
-    std::fs::write(dir.path().join("systemctl.script"), script).unwrap();
-    symlink(executable_directory.path().join("systemctl"), &binary).unwrap();
+    support::write_executable(&binary, format!("#!/bin/sh\n{script}\n"), "500");
     let capabilities = EnforcementCapabilities {
         systemctl: Some(binary),
         ..limits()

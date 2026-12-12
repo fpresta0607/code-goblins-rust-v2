@@ -261,7 +261,7 @@
     "crates/goblins-core/tests/herdr_adapter.rs": 5,
     "crates/goblins-core/tests/integration_catalog.rs": 4,
     "crates/goblins-core/tests/repository_index.rs": 1,
-    "crates/goblins-core/tests/resource_admission.rs": 4,
+    "crates/goblins-core/tests/resource_admission.rs": 1,
     "crates/goblins-core/tests/session_recovery.rs": 7,
     "crates/goblins-core/tests/task_workflow.rs": 9,
     "crates/goblins-core/tests/workflow_graph.rs": 6,
@@ -304,6 +304,7 @@
     "crates/goblinsd/src/commands.rs": 1,
     "crates/goblinsd/src/control.rs": 1
   },
+  "in_process_executables": {},
   "markdown_files": [
     ".agents/skills/goblins-ui/SKILL.md",
     ".agents/skills/goblins-verify/SKILL.md",

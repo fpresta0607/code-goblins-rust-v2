@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use axum::{
     Router,
     body::Body,
@@ -18,7 +20,6 @@ use serde_json::{Value, json};
 use std::{
     fs,
     net::SocketAddr,
-    os::unix::fs::PermissionsExt,
     sync::{Arc, atomic::AtomicBool},
 };
 use tempfile::TempDir;
@@ -38,8 +39,7 @@ impl Fixture {
         let root = tempfile::tempdir().unwrap();
         let tools = root.path().join("tools");
         fs::create_dir(&tools).unwrap();
-        fs::write(tools.join("hc"), PEER.replace("\r\n", "\n")).unwrap();
-        fs::set_permissions(tools.join("hc"), fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_executable(&tools.join("hc"), PEER.replace("\r\n", "\n"), "700");
         let service = SessionService::open(
             &root.path().join("state"),
             &tools.join("hc"),

@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::{
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     integrations::IntegrationService,
@@ -43,8 +45,7 @@ fn server() -> PathBuf {
     let dir = DIRECTORY.get_or_init(|| {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("mcp-peer");
-        fs::write(&path, SERVER).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&path, SERVER, "500");
         dir
     });
     dir.path().join("mcp-peer")

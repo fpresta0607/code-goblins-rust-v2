@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use goblins_core::{
     resources::{EnforcementMode, ResourcePolicy, ResourceRequest, WaitCode},
     session::{
@@ -85,8 +87,7 @@ fn peer_executable() -> PathBuf {
             .tempdir()
             .unwrap();
         let executable = directory.path().join("hc-fixture");
-        fs::write(&executable, PEER).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&executable, PEER, "500");
         directory
     });
     // Close the only executable writer before any peer or service probe can
@@ -631,8 +632,7 @@ async fn workflow_binding_checks_the_frozen_request_without_resolving_paths_agai
     let fixture = Fixture::new(json!({}));
     let service = fixture.service().await;
     let program = fixture.project.join("program");
-    fs::write(&program, b"#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_executable(&program, b"#!/bin/sh\nexit 0\n", "700");
     let mut frozen = fixture.request("workflow-child");
     frozen.argv[0] = program.canonicalize().unwrap().to_str().unwrap().to_owned();
     frozen.cwd = frozen.cwd.canonicalize().unwrap();
@@ -672,8 +672,7 @@ async fn non_utf8_canonical_paths_are_rejected_without_enqueuing_a_changed_path(
     let non_utf8 = fixture
         .project
         .join(OsString::from_vec(b"program-\xff".to_vec()));
-    fs::write(&non_utf8, b"#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&non_utf8, fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_executable(&non_utf8, b"#!/bin/sh\nexit 0\n", "700");
     let alias = fixture.project.join("valid-name");
     symlink(&non_utf8, &alias).unwrap();
     let mut request = fixture.request("invalid-executable");

@@ -69,12 +69,11 @@ async fn test_macos_without_a_sandbox_refuses_every_launch() {
         .await
         .unwrap();
     let provider = project.join("codex");
-    fs::write(
+    support::write_executable(
         &provider,
         "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"thread.started\",\"thread_id\":\"thread-before\"}'\necho '{\"type\":\"turn.completed\"}'\n",
-    )
-    .unwrap();
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+        "755",
+    );
     let before: ChatCreateRequest = serde_json::from_value(json!({
         "id": "chat-before", "kind": "codex", "executable": provider, "cwd": project,
         "options": {"sandbox": {"mode": "project_write"}}
@@ -201,12 +200,11 @@ async fn test_macos_runs_a_chat_only_under_the_owners_full_access_grant() {
     let fixture = Fixture::new().await;
     let project = fixture.project();
     let provider = project.join("codex");
-    fs::write(
+    support::write_executable(
         &provider,
         "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"thread.started\",\"thread_id\":\"thread-granted\"}'\necho '{\"type\":\"turn.completed\"}'\n",
-    )
-    .unwrap();
-    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+        "755",
+    );
     let (chats, _) = fixture.on_macos().await;
     let chat: ChatCreateRequest = serde_json::from_value(json!({
         "id": "chat-granted", "kind": "codex", "executable": provider, "cwd": project,
@@ -765,8 +763,7 @@ async fn a_program_in_an_agents_home_or_link_folder_is_never_run_contained() {
     ] {
         fs::create_dir_all(&folder).unwrap();
         let program = folder.join("planted");
-        fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_executable(&program, "#!/bin/sh\nexit 0\n", "700");
         let request: ChatCreateRequest = serde_json::from_value(json!({
             "id": chat, "kind": "acp", "executable": program, "cwd": fixture.project(),
             "options": {"timeout_seconds": 10}

@@ -71,3 +71,7 @@ pub mod screen_connector;
 pub mod screens;
 
 pub mod worker_ledger;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
