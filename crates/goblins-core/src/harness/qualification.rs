@@ -18,7 +18,6 @@ use agent_client_protocol::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
