@@ -2438,18 +2438,20 @@ async fn default_branches(repo: &Repo) -> Result<Vec<String>> {
     }
     let mut listing = Command::from(repo.git_command());
     listing.args(["ls-remote", "--symref", "origin", "HEAD"]);
-    let listed = run_read(&mut listing, 64 * 1024, REMOTE_TIMEOUT)
+    let answered = run_read(&mut listing, 64 * 1024, REMOTE_TIMEOUT)
         .await
-        .context(UNREACHABLE_ORIGIN)?;
-    ensure!(listed.status == 0, UNREACHABLE_ORIGIN);
-    if let Some(branch) = String::from_utf8_lossy(&listed.stdout)
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("ref: refs/heads/")?
-                .strip_suffix("\tHEAD")
-        })
-    {
-        return Ok(vec![branch.to_owned()]);
+        .ok()
+        .filter(|listed| listed.status == 0);
+    if let Some(branch) = answered.as_ref().and_then(|listed| {
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("ref: refs/heads/")?
+                    .strip_suffix("\tHEAD")
+                    .map(str::to_owned)
+            })
+    }) {
+        return Ok(vec![branch]);
     }
     let cached = git_read(
         repo,
@@ -2457,18 +2459,26 @@ async fn default_branches(repo: &Repo) -> Result<Vec<String>> {
         4096,
     )
     .await?;
-    if cached.status == 0
-        && let Some(branch) = String::from_utf8_lossy(&cached.stdout)
-            .trim()
-            .strip_prefix("refs/remotes/origin/")
-    {
-        return Ok(vec![branch.to_owned()]);
+    let cached = (cached.status == 0)
+        .then(|| {
+            String::from_utf8_lossy(&cached.stdout)
+                .trim()
+                .strip_prefix("refs/remotes/origin/")
+                .map(str::to_owned)
+        })
+        .flatten();
+    if answered.is_none() {
+        let mut guarded = conventional();
+        guarded.extend(cached.filter(|branch| !guarded.contains(branch)));
+        return Ok(guarded);
+    }
+    if let Some(branch) = cached {
+        return Ok(vec![branch]);
     }
     Ok(conventional())
 }
 
-const REMOTE_TIMEOUT: Duration = Duration::from_secs(120);
-const UNREACHABLE_ORIGIN: &str = "origin did not answer when asked for its default branch, so the default branch guard refuses every branch until origin can be reached";
+const REMOTE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct CommandOutput {
     pub status: i32,
@@ -2668,7 +2678,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unreachable_origin_refuses_every_branch() {
+    async fn an_unreachable_origin_guards_the_cached_default_and_main_and_master() {
         let root = tempfile::tempdir().unwrap();
         let work = clone_of_a_trunk_remote(root.path()).await;
         let missing = root.path().join("missing.git");
@@ -2677,14 +2687,10 @@ mod tests {
             &["remote", "set-url", "origin", missing.to_str().unwrap()],
         )
         .await;
-        let repo = Repo::checkout(&work);
-        for name in ["goblins/task", "trunk", "main"] {
-            let refused = is_default_branch(&repo, name).await.unwrap_err();
-            assert!(
-                refused.to_string().contains("default branch"),
-                "{refused:#}"
-            );
-        }
+        assert_eq!(
+            defaults(&work, &["goblins/task", "trunk", "main", "master"]).await,
+            [false, true, true, true]
+        );
     }
 
     #[tokio::test]

@@ -809,32 +809,28 @@ async fn run_case(name: &str, root: PathBuf) {
                     .contains(&json!(format!("{}:refs/heads/main", fixture.head)))
             );
         }
-        "an_unreachable_remote_refuses_commit_and_ship" => {
+        "an_unreachable_remote_still_guards_main_and_master" => {
             let missing = fixture.root.join("missing origin.git");
             git(
                 &fixture.repo,
                 &["remote", "set-url", "origin", missing.to_str().unwrap()],
             );
-            let commit = fixture
-                .gates
-                .commit(
-                    "project",
-                    CommitRequest {
-                        operation_id: "commit".into(),
-                        branch: "goblins/other".into(),
-                        message: "Unknown default".into(),
-                        expected_fingerprint: "unused".into(),
-                    },
-                )
-                .await
-                .unwrap_err();
-            assert!(commit.to_string().contains("default branch"), "{commit:#}");
-            let ship = fixture
-                .gates
-                .ship("project", fixture.ship_request("ship"))
-                .await
-                .unwrap_err();
-            assert!(ship.to_string().contains("default branch"), "{ship:#}");
+            for branch in ["main", "master"] {
+                let commit = fixture
+                    .gates
+                    .commit(
+                        "project",
+                        CommitRequest {
+                            operation_id: format!("commit-{branch}"),
+                            branch: branch.into(),
+                            message: "Unknown default".into(),
+                            expected_fingerprint: "unused".into(),
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(commit.to_string().contains("task branch"), "{commit:#}");
+            }
             let pushes = fixture
                 .calls("git")
                 .into_iter()
@@ -1230,8 +1226,8 @@ fn the_remote_default_branch_is_refused_and_a_branch_named_main_is_not() {
 }
 
 #[test]
-fn an_unreachable_remote_refuses_commit_and_ship() {
-    isolated_case("an_unreachable_remote_refuses_commit_and_ship");
+fn an_unreachable_remote_still_guards_main_and_master() {
+    isolated_case("an_unreachable_remote_still_guards_main_and_master");
 }
 
 #[test]
