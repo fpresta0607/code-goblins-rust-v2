@@ -330,12 +330,7 @@ mod tests {
 
         let finished = new_shell.mark_engine_answered();
 
-        assert_eq!(
-            finished,
-            Ok(Update::Switched {
-                running: version("2.1.0")
-            })
-        );
+        assert_eq!(finished, Ok(Update::Switched { upgrade: upgrade() }));
         assert!(matches!(old_shell.update(), Ok(Update::RolledBack { .. })));
     }
 }

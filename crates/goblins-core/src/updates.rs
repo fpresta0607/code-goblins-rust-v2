@@ -14,12 +14,14 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+pub mod app_report;
+pub use app_report::{AppOutcome, AppReport, AppReportRefused, LastAppUpdate};
+
 pub const APP_ID: &str = "goblins";
 pub const TERMINAL_SERVICE_ID: &str = "herdr_core";
 const LIVE_REGISTRY: &str = "live";
 const MAX_OPERATION_ID: usize = 96;
-const APP_RELEASE_NOT_READ: &str =
-    "the signed release manifest is read by the desktop updater, which this build does not run yet";
+const APP_RELEASE_NOT_READ: &str = "the signed release manifest is read by the desktop app's Update Code Goblins item, not by the engine";
 const PROGRAM_NOT_READ: &str =
     "the version of the program this agent's adapter drives was not read in this check";
 const PROGRAM_APART: &str =
