@@ -9,6 +9,7 @@ use axum::{
 use goblins_core::{
     auto_update::UpdatePreferences,
     herdr::{HerdrError, PINNED_VERSION},
+    owner_cards::record_updates,
     state::now_ms,
     updates::{
         self, AppReport, AppReportRefused, AutomaticPass, Kind, Sources, TerminalService,
@@ -100,11 +101,12 @@ pub async fn may_update_by_itself(control: &Control) -> Result<(), String> {
 }
 
 pub async fn check_and_apply(control: &Control) -> anyhow::Result<AutomaticPass> {
-    let report = check(control).await.map_err(|error| error.0)?;
+    let mut report = check(control).await.map_err(|error| error.0)?;
     let preference = UpdatePreferences::new(control.sessions.store.clone())
         .get()
         .await?;
     if !preference.is_automatic {
+        record_updates(&control.sessions.store, &report).await?;
         let pass = AutomaticPass::default();
         control.app.automatic_refusals.record(&pass);
         return Ok(pass);
@@ -115,6 +117,15 @@ pub async fn check_and_apply(control: &Control) -> anyhow::Result<AutomaticPass>
     })
     .await;
     control.app.automatic_refusals.record(&pass);
+    report.updates.retain(|update| {
+        !pass.applied.iter().any(|applied| {
+            applied.update.kind == update.kind
+                && applied.update.id == update.id
+                && applied.update.part == update.part
+        })
+    });
+    control.app.automatic_refusals.note(&mut report);
+    record_updates(&control.sessions.store, &report).await?;
     Ok(pass)
 }
 
@@ -122,6 +133,7 @@ async fn report(State(c): State<Control>) -> ApiResult<Json<UpdatesReport>> {
     let mut report = check(&c).await?;
     c.app.automatic_refusals.note(&mut report);
     c.app.last_app_update.note(&mut report);
+    record_updates(&c.sessions.store, &report).await?;
     Ok(Json(report))
 }
 
@@ -154,6 +166,7 @@ async fn apply_all(
         .await??;
     let mut report = check(&c).await?;
     updates::note_refusals(&mut report, refused);
+    record_updates(&c.sessions.store, &report).await?;
     Ok(Json(report))
 }
 
@@ -203,5 +216,11 @@ async fn apply(
         .tasks
         .spawn(async move { updates::apply_agent(&agents, &id, &request.operation_id).await })
         .await??;
+    if let Err(error) = report(State(c)).await {
+        eprintln!(
+            "updates: could not refresh cards after applying the update: {:#}",
+            error.0
+        );
+    }
     Ok(Json(applied).into_response())
 }

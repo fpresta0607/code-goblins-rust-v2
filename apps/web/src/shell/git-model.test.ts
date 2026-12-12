@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   addedLines,
+  diffRows,
+  wholeFileLines,
   changeNote,
   changeRow,
   changeViews,
@@ -134,6 +136,16 @@ test("a change row names the file, its folder, its letter and how it reads", () 
   const [modified, folder] = changeViews(parseStatus(" M src/auth/session.rs\n?? notes/"), []);
   assert.deepEqual(changeRow(modified), { path: "src/auth/session.rs", name: "session.rs", folder: "src/auth", letter: "M", word: "modified", tone: "change", added: undefined, removed: undefined });
   assert.deepEqual(changeRow(folder), { path: "notes/", name: "notes/", folder: "", letter: "N", word: "new file", tone: "add", added: undefined, removed: undefined });
+});
+
+test("Git labels escape hidden characters without changing the path used for file operations", () => {
+  const path = "src\u2066/café\u{e0100}.rs";
+  const [change] = changeViews([{ path, previousPath: "old\u200d.rs", status: "renamed" }], []);
+  const row = changeRow(change);
+  assert.equal(row.path, path);
+  assert.equal(row.folder, "src\\u{2066}");
+  assert.equal(row.name, "café\\u{e0100}.rs");
+  assert.equal(changeNote(change), "Renamed from old\\u{200d}.rs");
 });
 
 test("a new file's content reads as added lines numbered from one", () => {
@@ -273,4 +285,22 @@ test("notes gather under the line they were left on, for one file only", () => {
     [2, ["a", "b"]],
     [4, ["c"]],
   ]);
+});
+
+test("split rows align replacements, gaps, unmatched lines and context", () => {
+  const rows = diffRows(parseDiff(DIFF)[0].lines, true);
+  assert.deepEqual(rows.map(({ before, after, skipped }) => [before?.oldLine, after?.newLine, skipped]), [
+    [1, 1, undefined], [2, 2, undefined], [undefined, 3, undefined], [3, 4, undefined],
+    [undefined, undefined, 6], [10, 11, undefined], [11, 12, undefined],
+  ]);
+  assert.deepEqual(diffRows(parseDiff(DIFF)[3].lines, true).map((row) => row.after), [undefined]);
+});
+
+test("whole files include unchanged ends and mark only matching new lines", () => {
+  const diff = parseDiff("diff --git a/x b/x\n@@ -2 +2 @@\n-old\n+new\n")[0].lines;
+  const lines = wholeFileLines("first\r\nnew\r\nlast", diff);
+  assert.deepEqual(lines.map((line) => line.tone), ["context", "add", "context"]);
+  assert.deepEqual(wholeFileLines("", []), []);
+  assert.throws(() => wholeFileLines("first\nother", diff), /File changed/);
+  assert.throws(() => wholeFileLines("first", diff), /File changed/);
 });

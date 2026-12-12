@@ -400,6 +400,9 @@ export interface DecisionAnnotation {
 }
 export type OwnerAnswer = OwnerDecision | { kind: "annotated"; decision: OwnerDecision; annotations: DecisionAnnotation[] };
 export interface OwnerQuestion {
+  can_attach?: boolean;
+  chat_id?: string;
+  corrections?: { revision: number; text: string; created_at_ms: number }[];
   id: string;
   project_id: string;
   prompt: string;
@@ -866,8 +869,10 @@ export function createWorkspaceClient(token: string) {
     acpRegistry: async () => list<AcpListing>(await request("/acp/registry"), "agents"),
     questions: async (signal?: AbortSignal) =>
       list<OwnerQuestion>(await request("/questions", undefined, signal), "questions"),
-    answerQuestion: (card: OwnerQuestion, answer: OwnerAnswer) =>
-      request(`/projects/${segment(card.project_id)}/questions/${segment(card.id)}/answer`, answer),
+    answerQuestion: (card: OwnerQuestion, answer: OwnerAnswer, attachments?: string[]) =>
+      request(`/projects/${segment(card.project_id)}/questions/${segment(card.id)}/answer`, attachments?.length ? { answer, attachments } : answer),
+    correctAnswer: (card: OwnerQuestion, revision: number, correction: string) =>
+      request(`/projects/${segment(card.project_id)}/questions/${segment(card.id)}/answer`, { expected_revision: revision, correction }),
     approvals: async (signal?: AbortSignal) =>
       list<Approval>(
         await request("/approvals", undefined, signal),
