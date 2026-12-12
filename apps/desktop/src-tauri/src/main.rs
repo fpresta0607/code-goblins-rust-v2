@@ -157,8 +157,14 @@ fn may_leave(
         })
 }
 
-fn may_start(action: Lifecycle, is_busy: bool, connected: bool) -> bool {
-    !is_busy || (matches!(action, Lifecycle::Quit) && !connected)
+fn admitted_action(action: Lifecycle, is_busy: bool, connected: bool) -> Option<Lifecycle> {
+    if is_busy && (connected || !matches!(action, Lifecycle::Quit)) {
+        return None;
+    }
+    Some(match action {
+        Lifecycle::Reload if connected => Lifecycle::Connect { is_pressed: false },
+        other => other,
+    })
 }
 
 fn drive(app: &AppHandle, action: Lifecycle) {
@@ -169,9 +175,9 @@ fn drive(app: &AppHandle, action: Lifecycle) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .is_some();
-    if !may_start(action, is_busy, connected) {
+    let Some(action) = admitted_action(action, is_busy, connected) else {
         return;
-    }
+    };
     let app = app.clone();
     thread::spawn(move || {
         let shell = app.state::<Shell>();
@@ -329,6 +335,16 @@ fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected
         let again = app.clone();
         engine.when_previous_stops(move || refresh(&again, false));
     }
+    let result = result.map(|url| {
+        if origin
+            .lock()
+            .is_ok_and(|current| connection::is_engine_page(&url, current.as_ref()))
+        {
+            connection::reloaded(url)
+        } else {
+            url
+        }
+    });
     let returned = app
         .try_state::<app_update::AppUpdate>()
         .and_then(|update| update.recorded.returned());
@@ -719,12 +735,33 @@ mod tests {
 
     #[test]
     fn quit_can_interrupt_setup_only_before_an_engine_is_connected() {
-        use super::{Lifecycle, may_start};
+        use super::{Lifecycle, admitted_action};
 
-        assert!(may_start(Lifecycle::Quit, true, false));
-        assert!(!may_start(Lifecycle::Quit, true, true));
-        assert!(!may_start(Lifecycle::Reload, true, false));
-        assert!(may_start(Lifecycle::Quit, false, true));
+        assert!(admitted_action(Lifecycle::Quit, true, false).is_some());
+        assert!(admitted_action(Lifecycle::Quit, true, true).is_none());
+        assert!(admitted_action(Lifecycle::Reload, true, false).is_none());
+        assert!(admitted_action(Lifecycle::Quit, false, true).is_some());
+    }
+
+    #[test]
+    fn restart_ui_reconnects_in_the_admitted_action_before_busy_blocks_navigation() {
+        use super::{Lifecycle, Navigation, admitted_action, connection};
+
+        let home = tauri::Url::parse("http://127.0.0.1:4729/").unwrap();
+        assert_eq!(
+            connection::navigation(&home, Some(&home), None, Some(&home)),
+            Navigation::Reconnect
+        );
+        let reconnect = Lifecycle::Connect { is_pressed: false };
+        assert!(admitted_action(reconnect, true, true).is_none());
+        assert!(matches!(
+            admitted_action(Lifecycle::Reload, false, true),
+            Some(Lifecycle::Connect { is_pressed: false })
+        ));
+        assert!(matches!(
+            admitted_action(Lifecycle::Reload, false, false),
+            Some(Lifecycle::Reload)
+        ));
     }
 
     #[test]
