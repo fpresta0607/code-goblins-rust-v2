@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rm, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { webkit, devices, expect } from "@playwright/test";
 
 const binary = path.resolve(process.env.GOBLINS_TEST_BINARY || "../../target/release/goblinsd");
@@ -87,6 +88,22 @@ try {
   cli("project", "add", "--id", "beta", "--name", "Private Beta", "--cwd", secondProject);
   question("alpha", "choice", "Approve the scoped test?");
   question("beta", "private-choice", "Do not expose this project");
+  question("alpha", "unassigned", "Desktop only");
+  const database = new DatabaseSync(path.join(state, "state.sqlite3"), { timeout: 5000 });
+  try {
+    const chat = database.prepare("INSERT INTO harness_chats(id,stored) VALUES(?,?)");
+    const asker = database.prepare("INSERT INTO question_sessions_v1(project_id,question_id,chat_id,request_id) VALUES(?,?,?,?)");
+    for (const [project, cwd, id] of [["alpha", firstProject, "choice"], ["beta", secondProject, "private-choice"]]) {
+      const chatId = "asker-" + project;
+      chat.run(chatId, JSON.stringify({
+        request_digest: id, instance_id: chatId, created_at_ms: 1, updated_at_ms: 1,
+        spec: { id: chatId, kind: "codex", executable: "/bin/true", cwd, options: { sandbox: { mode: "project_readonly" } } },
+      }));
+      asker.run(project, id, chatId, id);
+    }
+  } finally {
+    database.close();
+  }
   const ticket = cli("mobile", "pair", "--label", "WebKit test phone", "--project", "alpha").ticket;
   assert.ok(ticket.code && ticket.device.id);
   browser = await webkit.launch();
@@ -99,6 +116,7 @@ try {
   await page.getByRole("button", {name:"Pair securely"}).click();
   await expect(page.getByText("Approve the scoped test?", {exact:true})).toBeVisible();
   await expect(page.getByText("Do not expose this project", {exact:true})).toHaveCount(0);
+  await expect(page.getByText("Desktop only", {exact:true})).toHaveCount(0);
   await expect(page.getByRole("button", {name:"CEO", exact:true})).toBeHidden();
   const cookie = (await context.cookies()).find(item => item.name === "__Host-goblins-mobile");
   assert.ok(cookie && cookie.secure && cookie.httpOnly && cookie.sameSite === "Strict" && cookie.path === "/");
@@ -108,6 +126,7 @@ try {
   });
   assert.equal(observed.status, 200);
   assert.deepEqual(observed.data.projects.map(project=>project.id), ["alpha"]);
+  assert.deepEqual(observed.data.questions.map(question => question.id), ["choice"]);
   assert.ok(!JSON.stringify(observed.data).includes(firstProject));
   assert.ok(!JSON.stringify(observed.data).includes(secondProject));
   const ownerToken = JSON.parse(await readFile(path.join(state, "connection.json"), "utf8")).instance;
