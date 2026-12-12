@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { addProjectFiles } from "./feature-driver.mjs";
-import { ARCHIVED_MESSAGE, createFixtureController, isUnservedRoute, origin, serveArchive, serveDecisionModel, servePhone, serveShows } from "./fixture-controller.mjs";
+import { ARCHIVED_MESSAGE, ARCHIVED_REPLY, createFixtureController, isUnservedRoute, origin, serveArchive, serveDecisionModel, servePhone, serveShows } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -214,6 +214,7 @@ try {
   await expect(rows, "archived chats and CEO turns are listed newest first").toHaveText([/^Chat in atlas/, /^CEO chat/]);
   await rows.first().click();
   await expect(archive.getByRole("list", { name: "Messages", exact: true }).getByText(ARCHIVED_MESSAGE, { exact: true })).toBeVisible();
+  await expect(archive.getByRole("group", { name: "Reply", exact: true }).getByText(ARCHIVED_REPLY, { exact: true })).toBeVisible();
   await expect(archive.getByRole("textbox"), "an archived chat is read only").toHaveCount(0);
   await picture(page, "settings-archived-chat-desktop-night");
   const deleteThrough = archive.getByRole("button", { name: "Delete archive through February 2025", exact: true });
