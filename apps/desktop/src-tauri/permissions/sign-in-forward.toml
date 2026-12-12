@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-forward-sign-in"
+description = "Forward a pending agent sign-in from the verified workshop to WSL."
+commands.allow = ["forward_sign_in"]

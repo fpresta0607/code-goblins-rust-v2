@@ -125,7 +125,16 @@ function isHttpsAddress(text: string): boolean {
   }
 }
 
-export const signInLinkSchema = z.object({ link: z.object({ url: z.string().refine(isHttpsAddress) }).nullable() });
+export const signInForwardSchema = z.object({
+  attempt: z.string().uuid(),
+  host: z.string().max(253).refine((host) => !/[^a-z0-9.-]/i.test(host) && host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))),
+  port: z.number().int().min(1024).max(65535),
+  loopback: z.enum(["127.0.0.1", "::1"]),
+  is_wsl: z.boolean(),
+});
+export type SignInForward = z.infer<typeof signInForwardSchema>;
+
+export const signInLinkSchema = z.object({ link: z.object({ url: z.string().refine(isHttpsAddress), forward: signInForwardSchema.optional() }).nullable() });
 
 const agentSignInStatusSchema = z.object({
   agent: z.object({ state: z.enum(["not_installed", "installed", "needs_sign_in", "ready", "failed"]), sign_in: pendingSignInSchema.nullable() }),

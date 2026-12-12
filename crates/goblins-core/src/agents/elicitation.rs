@@ -1,4 +1,4 @@
-use super::sign_in::https_link;
+use super::{Attempt, Forward, sign_in::https_link};
 use crate::{
     owner_cards::card_words,
     secrets::{Scrubber, SecretValue},
@@ -31,6 +31,8 @@ pub enum ElicitationAsk {
     Address {
         url: String,
         host: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        forward: Option<Forward>,
     },
     HostOnly {
         host: String,
@@ -100,6 +102,7 @@ impl Elicitations {
 
 pub(super) struct Asking {
     elicitations: Arc<Elicitations>,
+    attempt: std::sync::Weak<Attempt>,
     agent_id: String,
     agent_name: String,
     account: String,
@@ -142,7 +145,14 @@ fn wanted(
                 .ok()
                 .and_then(|parsed| parsed.host_str().map(str::to_owned))
                 .ok_or_else(|| refused("the address names no host"))?;
-            Ok((ElicitationAsk::Address { url, host }, None))
+            Ok((
+                ElicitationAsk::Address {
+                    url,
+                    host,
+                    forward: None,
+                },
+                None,
+            ))
         }
         _ => Err(refused("only a form or an address is taken")),
     }
@@ -151,12 +161,14 @@ fn wanted(
 impl Asking {
     pub(super) fn new(
         elicitations: Arc<Elicitations>,
+        attempt: std::sync::Weak<Attempt>,
         agent_id: &str,
         agent_name: &str,
         account: &str,
     ) -> Arc<Self> {
         Arc::new(Self {
             elicitations,
+            attempt,
             agent_id: agent_id.into(),
             agent_name: agent_name.into(),
             account: account.into(),
@@ -169,7 +181,14 @@ impl Asking {
         &self,
         request: CreateElicitationRequest,
     ) -> Result<ElicitationAction, Error> {
-        let (ask, field) = wanted(request.mode, &self.agent_name)?;
+        let (mut ask, field) = wanted(request.mode, &self.agent_name)?;
+        if let ElicitationAsk::Address { url, forward, .. } = &mut ask
+            && let Some(attempt) = self.attempt.upgrade()
+        {
+            *forward = attempt
+                .forward(url)
+                .map_err(|_| refused("invalid sign-in callback"))?;
+        }
         let id = format!("ask-{}", Uuid::new_v4().simple());
         let (answer, answered) = oneshot::channel();
         {
@@ -235,7 +254,13 @@ mod tests {
     #[tokio::test]
     async fn one_agent_holds_only_a_few_requests_and_takes_them_all_when_it_goes() {
         let elicitations = Arc::new(Elicitations::default());
-        let asking = Asking::new(elicitations.clone(), "agent", "Agent", "default");
+        let asking = Asking::new(
+            elicitations.clone(),
+            Default::default(),
+            "agent",
+            "Agent",
+            "default",
+        );
         let held: Vec<_> = (0..MAX_WAITING)
             .map(|_| {
                 let asking = asking.clone();
@@ -262,6 +287,7 @@ mod tests {
         let elicitations = Arc::new(Elicitations::default());
         let asking = Asking::new(
             elicitations.clone(),
+            Default::default(),
             "fixture-agent",
             "Fixture Agent",
             "default",

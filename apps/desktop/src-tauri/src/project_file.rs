@@ -21,11 +21,14 @@ pub enum Action {
 
 pub fn capability(page: &Url) -> CapabilityBuilder {
     let origin = page.origin().ascii_serialization();
-    CapabilityBuilder::new("project-file")
+    let grant = CapabilityBuilder::new("project-file")
         .window("workshop")
         .local(false)
         .remote(origin.clone())
-        .permission_scoped("allow-open-project-file", vec![origin], vec![])
+        .permission_scoped("allow-open-project-file", vec![origin.clone()], vec![]);
+    #[cfg(windows)]
+    let grant = grant.permission_scoped("allow-forward-sign-in", vec![origin], vec![]);
+    grant
 }
 
 fn is_relative(relative: &str) -> bool {

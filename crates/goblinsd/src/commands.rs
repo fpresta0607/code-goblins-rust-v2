@@ -246,6 +246,11 @@ pub enum AgentCommand {
         #[arg(long)]
         operation_id: Option<String>,
     },
+    #[command(hide = true)]
+    ForwardSignIn {
+        engine: std::net::SocketAddr,
+        attempt: uuid::Uuid,
+    },
     /// Install the version the registry now offers beside the running one and
     /// probe it. It takes over once it passes and no turn is active.
     Update {
@@ -576,6 +581,9 @@ pub async fn agent(state: &Path, command: AgentCommand) -> Result<()> {
             });
             call(state, "POST", &path, Some(body)).await?
         }
+        AgentCommand::ForwardSignIn { engine, attempt } => {
+            return forward_sign_in(state, engine, attempt).await;
+        }
         AgentCommand::Update { id, operation_id } => {
             let path = format!("/v2/agents/{}/update", safe_id(&id)?);
             let body = json!({"operation_id": operation(operation_id)});
@@ -590,6 +598,78 @@ pub async fn agent(state: &Path, command: AgentCommand) -> Result<()> {
         }
     };
     show(value)
+}
+
+async fn forward_sign_in(
+    state: &Path,
+    engine: std::net::SocketAddr,
+    attempt: uuid::Uuid,
+) -> Result<()> {
+    let controller = crate::connection(state).await?;
+    ensure!(controller.address() == engine, "the engine has changed");
+    let mut lease = controller
+        .request(
+            reqwest::Method::POST,
+            "/v2/sign-in-forward",
+            Duration::from_secs(120),
+        )?
+        .json(&attempt)
+        .send()
+        .await?
+        .error_for_status()?;
+    let address: std::net::SocketAddr = lease
+        .headers()
+        .get("x-goblins-callback")
+        .context("no sign-in callback")?
+        .to_str()?
+        .parse()?;
+    ensure!(
+        address.ip().is_loopback() && address.port() >= 1024 && address.port() != engine.port(),
+        "invalid sign-in callback"
+    );
+    println!("{address}");
+    std::io::stdout().flush()?;
+
+    let (finished, result) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = finished.send(relay_callback(address));
+    });
+    tokio::select! {
+        biased;
+        ended = lease.chunk() => { ended?; Ok(()) }
+        copied = result => Ok(copied??),
+    }
+}
+
+fn relay_callback(address: std::net::SocketAddr) -> std::io::Result<()> {
+    use std::os::fd::AsFd;
+
+    let mut input = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+    let mut output = std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
+    let mut first = [0; 8192];
+    let count = input.read(&mut first)?;
+    if count == 0 {
+        return Ok(());
+    }
+    let mut callback = std::net::TcpStream::connect(address)?;
+    callback.write_all(&first[..count])?;
+    let mut writer = callback.try_clone()?;
+    std::thread::spawn(move || {
+        let _ = relay_bytes(&mut input, &mut writer);
+        let _ = writer.shutdown(std::net::Shutdown::Write);
+    });
+    relay_bytes(&mut callback, &mut output)
+}
+
+fn relay_bytes(input: &mut impl Read, output: &mut impl Write) -> std::io::Result<()> {
+    let mut buffer = [0; 8192];
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        output.write_all(&buffer[..count])?;
+    }
 }
 
 pub async fn chat(state: &Path, command: ChatCommand) -> Result<()> {

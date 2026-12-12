@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { InstalledAgent, SettingsClient } from "../settings-api";
+import { SigningInLink } from "../shell/signing-in-link";
 import { SignInStep } from "./cards/sign-in-step";
 import { PendingSignIn } from "./pending-sign-in";
 import { signInEffect, signInStep, type SignInAsk } from "./sign-in-outcome";
@@ -15,13 +16,16 @@ type AgentSignInSources = {
 };
 
 export function useAgentSignIn({ client, agents, isBusy, press, reloadAgents, openTerminal, isPlain = false }: AgentSignInSources) {
+  const [signingIn, setSigningIn] = useState<string | null>(null);
   const [asks, setAsks] = useState<ReadonlyMap<string, SignInAsk>>(() => new Map());
   const latestOpenTerminal = useRef(openTerminal);
   latestOpenTerminal.current = openTerminal;
 
   const signIn = (agentId: string, methodId?: string) =>
     press(methodId === undefined ? `sign-in:${agentId}` : `sign-in:${agentId}:${methodId}`, async (operationId) => {
-      const effect = signInEffect(await client.signInAgent(agentId, operationId, methodId));
+      setSigningIn(agentId);
+      const reply = await client.signInAgent(agentId, operationId, methodId).finally(() => setSigningIn(null));
+      const effect = signInEffect(reply);
       setAsks((current) => {
         const next = new Map(current);
         if (effect.ask) next.set(agentId, effect.ask);
@@ -35,7 +39,9 @@ export function useAgentSignIn({ client, agents, isBusy, press, reloadAgents, op
   const steps: Record<string, ReactNode> = {};
   for (const agent of agents) {
     const step = signInStep(agent, asks.get(agent.id));
-    if (step?.kind === "pending") {
+    if (signingIn === agent.id) {
+      steps[agent.id] = <SigningInLink client={client} agentId={agent.id} agentName={agent.name} />;
+    } else if (step?.kind === "pending") {
       steps[agent.id] = (
         <PendingSignIn
           key={step.sessionId}

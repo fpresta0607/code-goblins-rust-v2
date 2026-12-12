@@ -1021,6 +1021,7 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
         ("POST", "/v2/agents/{id}/update"),
         ("POST", "/v2/agents/{id}/sign-in"),
         ("GET", "/v2/agents/{id}/sign-in-link"),
+        ("POST", "/v2/sign-in-forward"),
         ("GET", "/v2/setup"),
         ("POST", "/v2/setup/prepare"),
         ("POST", "/v2/setup/parts"),

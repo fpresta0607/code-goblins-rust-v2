@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { z } from "zod";
 import { ApiError } from "./client.ts";
@@ -392,6 +393,15 @@ test("a sign-in link is read from its own path, and no link reads as none", asyn
     assert.equal(await client.signInLink("codex-acp"), null);
     assert.equal(calls[0].path, "/v2/agents/codex-acp/sign-in-link");
   });
+});
+
+test("a sign-in forward cannot supply shell options, other destinations or invalid ports", () => {
+  const forward = { attempt: randomUUID(), host: "engine.example", port: 48123, loopback: "127.0.0.1", is_wsl: true };
+  const parse = (changes: Record<string, unknown>) => signInLinkSchema.safeParse({ link: { url: fixtures.SIGN_IN_LINK, forward: { ...forward, ...changes } } });
+  assert.equal(parse({}).success, true);
+  for (const changes of [{ attempt: "bad" }, { host: "-F" }, { host: "host;cmd" }, { host: "host\n" }, { port: 0 }, { port: 65536 }, { port: 12.5 }, { loopback: "192.0.2.3" }]) {
+    assert.equal(parse(changes).success, false);
+  }
 });
 
 const WITH_CREDENTIALS = Object.assign(new URL("https://login.example.test/"), { username: "owner", password: "example-value" }).href;

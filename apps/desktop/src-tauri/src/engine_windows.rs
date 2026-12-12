@@ -673,6 +673,25 @@ impl Engine {
         }
     }
 
+    pub fn sign_in_client(&self, page: &Url, attempt: &str) -> Option<Command> {
+        if !self.proves(page) {
+            return None;
+        }
+        let target = self.reached.lock().ok()?.clone()?;
+        let mut command = system_program("wsl.exe")?;
+        command.args(&in_distribution(&target)[..7]).args([
+            "/usr/bin/python3",
+            "-I",
+            "-c",
+            crate::sign_in_forward::CLIENT,
+            self.layout.root,
+            self.layout.state,
+            &page.socket_addrs(None).ok()?.first()?.to_string(),
+            attempt,
+        ]);
+        Some(command)
+    }
+
     pub fn project_file(&self, page: &Url, project_id: &str, relative: &str) -> Option<PathBuf> {
         if !self.proves(page) {
             return None;

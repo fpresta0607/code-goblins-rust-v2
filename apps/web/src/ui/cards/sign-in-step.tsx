@@ -1,5 +1,5 @@
 import { Icon } from "../../Icon";
-import type { SignInMethod } from "../../settings-api";
+import type { SignInForward, SignInMethod } from "../../settings-api";
 import { IconButton } from "../icon-button";
 import { StateLine } from "../state-line";
 import { TextButton } from "../text-button";
@@ -8,7 +8,7 @@ import { SignInLinkRow } from "./sign-in-link-row";
 
 export type SignInStepView =
   | { kind: "pending"; url: string | null; failure: string; onOpenTerminal: () => void }
-  | { kind: "link"; url: string | null; failure: string }
+  | { kind: "link"; url: string | null; forward?: SignInForward; failure: string }
   | { kind: "choose"; methods: readonly SignInMethod[]; onChoose: (methodId: string) => void }
   | { kind: "refused"; reason: string | null; onSignIn: () => void };
 
@@ -52,7 +52,7 @@ export function SignInStep({ agentName, step, isBusy = false }: SignInStepProps)
       <div className="grid gap-1 pl-8">
         {step.url !== null && (
           <ol aria-label={`${agentName} sign-in`} className="grid gap-1">
-            <SignInLinkRow url={step.url} number={1} />
+            <SignInLinkRow key={step.forward?.attempt} url={step.url} number={1} forward={step.forward} />
           </ol>
         )}
         {step.failure && <StateLine kind="error" text={step.failure} />}

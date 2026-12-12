@@ -21,6 +21,8 @@ mod record;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod setup;
+#[cfg(any(windows, test))]
+mod sign_in_forward;
 mod status;
 // The Windows host logic is built on other platforms only so its tests run
 // there too.
@@ -460,8 +462,14 @@ fn main() {
     let builder = builder.register_uri_scheme_protocol(connection::SCHEME, |context, request| {
         serve_page(context.app_handle(), request.uri().path())
     });
+    #[cfg(windows)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        project_file::open_project_file,
+        sign_in_forward::forward_sign_in
+    ]);
+    #[cfg(not(windows))]
+    let builder = builder.invoke_handler(tauri::generate_handler![project_file::open_project_file]);
     builder
-        .invoke_handler(tauri::generate_handler![project_file::open_project_file])
         .setup(|app| {
             let resources = app.path().resource_dir()?;
             let local_data = app.path().app_local_data_dir()?;

@@ -7,8 +7,8 @@
 //! owner types into Herdr's terminal and the engine never reads what is typed.
 
 use super::{
-    AgentAccount, AgentError, AgentService, AgentState, AgentStatus, Event, FIRST_ACCOUNT,
-    InstallRecord, Result, SignInKind, SignInMethod,
+    AgentAccount, AgentError, AgentService, AgentState, AgentStatus, Attempt, Event, FIRST_ACCOUNT,
+    Forward, InstallRecord, Result, SignInKind, SignInMethod,
     accounts::account_name,
     life,
     login::{LOGIN_COMMAND, LoginLaunch},
@@ -24,8 +24,9 @@ use agent_client_protocol::v1::schema::AuthMethodTerminal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::Path,
+    sync::{Arc, PoisonError},
 };
 use uuid::Uuid;
 
@@ -46,6 +47,8 @@ pub struct AccountSignInLink {
     pub account_id: String,
     #[serde(flatten)]
     pub link: SignInLink,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward: Option<Forward>,
 }
 
 pub(super) fn https_link(text: &str) -> Option<String> {
@@ -178,15 +181,13 @@ impl AgentService {
 
     pub async fn sign_in_link(&self, agent_id: &str) -> Result<Option<AccountSignInLink>> {
         let pending = self.status(agent_id).await?.sign_in;
-        let mut accounts: BTreeSet<String> = self
-            .accounts_signing_in
-            .lock()
-            .await
+        let active = self
+            .active_sign_in()
+            .filter(|attempt| attempt.agent == agent_id);
+        let accounts = active
             .iter()
-            .filter(|(agent, _)| agent == agent_id)
-            .map(|(_, account)| account.clone())
-            .collect();
-        accounts.extend(pending.map(|pending| pending.account_id().to_owned()));
+            .map(|attempt| attempt.account.clone())
+            .chain(pending.map(|pending| pending.account_id().to_owned()));
         let mut links = Vec::new();
         for account_id in accounts {
             let file = self.link_file(agent_id, &account_id);
@@ -198,7 +199,17 @@ impl AgentService {
             let handed: SignInLink = serde_json::from_slice(&bytes)?;
             if let Some(url) = https_link(&handed.url) {
                 let link = SignInLink { url, ..handed };
-                links.push(AccountSignInLink { account_id, link });
+                let forward = active
+                    .as_ref()
+                    .filter(|attempt| attempt.account == account_id)
+                    .map(|attempt| attempt.forward(&link.url))
+                    .transpose()?
+                    .flatten();
+                links.push(AccountSignInLink {
+                    account_id,
+                    link,
+                    forward,
+                });
             }
         }
         Ok(links.into_iter().max_by_key(|handed| handed.link.at_ms))
@@ -337,15 +348,19 @@ impl AgentService {
         match method.kind {
             SignInKind::Agent => {
                 let limit = self.config.sign_in_timeout;
-                let signing_in = (agent_id.to_owned(), account_id.to_owned());
-                self.accounts_signing_in
+                let attempt = Arc::new(Attempt::new(
+                    agent_id,
+                    account_id,
+                    self.config.sign_in_host.clone(),
+                ));
+                *self
+                    .signing_in
                     .lock()
-                    .await
-                    .insert(signing_in.clone());
+                    .unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&attempt);
                 let found = self
                     .negotiate_with(&record, Some((&method.id, limit)), None, account_id)
                     .await;
-                self.accounts_signing_in.lock().await.remove(&signing_in);
+                drop(attempt);
                 let found = found?;
                 let outcome = if found.state() == AgentState::Ready {
                     SignInOutcome::SignedIn

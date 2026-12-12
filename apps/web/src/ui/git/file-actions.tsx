@@ -7,7 +7,8 @@ type Action = "editor" | "reveal";
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: {
-      invoke: (command: string, args: { projectId: string; path: string; action: Action }) => Promise<void>;
+      invoke(command: "open_project_file", args: { projectId: string; path: string; action: Action }): Promise<void>;
+      invoke(command: "forward_sign_in", args: { attempt: string }): Promise<void>;
     };
   }
 }

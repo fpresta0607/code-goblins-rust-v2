@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { chromium, expect } from "@playwright/test";
 import { addSigningInAgents, SIGN_IN_LINK, SIGN_IN_REASON } from "./feature-driver.mjs";
 import { createFixtureController, isUnservedRoute, openSettingsSection, origin } from "./fixture-controller.mjs";
@@ -80,6 +81,66 @@ try {
   const engineAnswer = first.answerSignIn;
   await page.goto(origin);
   await card.getByText("First, your agents", { exact: true }).waitFor();
+
+  for (const setup of ["remote", "wsl", "unavailable", "device"]) {
+    await check("the sign-in step while the agent waits on " + setup, async () => {
+      const fixture = signingInFixture();
+      const owner = await openPage(fixture);
+      const held = Promise.withResolvers();
+      const attempt = randomUUID();
+      const isDesktop = setup === "wsl" || setup === "unavailable";
+      const calls = [];
+      if (isDesktop) {
+        await owner.exposeFunction("requestForward", (command, args) => {
+          calls.push({ command, args });
+          if (setup === "unavailable") throw new Error("Unavailable");
+        });
+        await owner.addInitScript(() => { window.__TAURI_INTERNALS__ = { invoke: window.requestForward }; });
+      }
+      const link = setup === "device" ? { url: SIGN_IN_LINK } : {
+        url: "https://login.example.test/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A48123%2Fdone",
+        forward: { port: 48123, host: "engine.example", loopback: "127.0.0.1", attempt, is_wsl: isDesktop },
+      };
+      await owner.route("**/v2/agents/pi/sign-in", async (route) => {
+        fixture.signInLinks.set("pi", link);
+        await held.promise;
+        await route.fulfill({ json: { agent: { reason: null }, sign_in: { outcome: "not_signed_in" }, methods: [] } });
+      });
+      await owner.goto(origin);
+      await owner.getByRole("button", { name: "Sign in Pi", exact: true }).click();
+      const step = owner.getByRole("listitem", { name: "Forwarded connection" });
+      try {
+        await expect(owner.locator('[data-feature="sign-in-link"]')).toBeVisible();
+        if (setup === "device") {
+          await expect(step).toHaveCount(0);
+        } else if (setup === "wsl") {
+          await expect(step).toContainText("Port 48123 forwarded to WSL");
+          await expect(step.locator("code")).toHaveCount(0);
+        } else {
+          const command = "ssh -N -L 127.0.0.1:48123:127.0.0.1:48123 engine.example";
+          await expect(step).toContainText("Port 48123 needs a forwarded connection");
+          await expect(step.locator("code")).toHaveText(command);
+          await step.getByRole("button", { name: "Copy command" }).click();
+          assert.equal(await owner.evaluate(() => navigator.clipboard.readText()), command);
+          if (setup === "remote") {
+            await owner.emulateMedia({ reducedMotion: "reduce" });
+            for (const width of [1440, 720, 390]) {
+              await owner.setViewportSize({ width, height: 900 });
+              await step.getByRole("button", { name: "Copy command" }).focus();
+              await reviewInBothThemes(owner, "sign-in-forward-" + width);
+            }
+          }
+        }
+        assert.deepEqual(calls, isDesktop ? [{ command: "forward_sign_in", args: { attempt } }] : []);
+      } finally {
+        fixture.signInLinks.delete("pi");
+        held.resolve();
+      }
+      await expect(owner.locator('[data-feature="sign-in-refused"]')).toBeVisible();
+      await expect(step).toHaveCount(0);
+      await owner.context().close();
+    });
+  }
 
   await check("test_sign_in_refuses_reply_without_outcome", async () => {
     let isGarbled = true;
@@ -171,6 +232,7 @@ try {
     assert.equal(await page.evaluate((address) => document.body.innerText.includes(address), SIGN_IN_LINK), false, "the address itself is never shown");
     assert.equal(await page.evaluate(() => document.body.innerText.includes("WXYZ-1234")), false, "nor any part of its path");
     assert.equal(popups.length, 0, "nothing opens by itself");
+    await expect(card.getByRole("listitem", { name: "Forwarded connection" })).toHaveCount(0);
     await reviewInBothThemes(page, "sign-in-link");
 
     await card.getByRole("button", { name: "Copy address", exact: true }).click();

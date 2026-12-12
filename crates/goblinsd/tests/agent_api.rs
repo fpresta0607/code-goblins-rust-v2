@@ -145,6 +145,7 @@ impl Fixture {
             "http://127.0.0.1:32123".into(),
             AgentConfig {
                 npm: path("tools/npm"),
+                sign_in_host: goblins_core::agents::SignInHost::Wsl("engine.example".into()),
                 registry_url: REGISTRY_URL.into(),
                 fetch,
                 // A test changes the registry between two requests.
@@ -235,7 +236,14 @@ fn fixture_agent(mode: &str) -> Value {
 
 #[tokio::test]
 async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_https() {
-    let offered = "https://login.example.com/device?code=AVERY";
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let callback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = callback.local_addr().unwrap();
+    let offered = format!(
+        "https://login.example.com/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{}%2Fdone",
+        address.port()
+    );
     let refused = [
         "file:///etc/passwd",
         "http://login.example.com/device",
@@ -243,7 +251,7 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
         "https://127.0.0.1:8080/callback",
     ];
     let mut agent = fixture_agent("agent-auth");
-    let links: Vec<&str> = refused.iter().copied().chain([offered]).collect();
+    let links: Vec<&str> = refused.iter().copied().chain([offered.as_str()]).collect();
     agent["distribution"]["npx"]["env"] = json!({
         "FAKE_OPEN_LINKS": json!(links).to_string(),
         "FAKE_SIGN_IN_HOLD": "until-the-test-releases-it"
@@ -289,6 +297,65 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
     let (_, during) = f
         .call("GET", "/v2/agents/fixture-agent/sign-in-link", None)
         .await;
+    let attempt = during["link"]["forward"]["attempt"].clone();
+    let state = f.root.path().join("state");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine = listener.local_addr().unwrap();
+    let connection = ConnectionInfo {
+        protocol_version: 1,
+        address: engine,
+        instance: uuid::Uuid::new_v4().to_string(),
+        pid: std::process::id(),
+    };
+    goblins_core::controller::write_json(&state.join("connection.json"), &connection).unwrap();
+    let app = router(Control {
+        app: f.application.clone(),
+        sessions: f.sessions.clone(),
+        workflows: WorkflowService::open(f.sessions.clone()).await.unwrap(),
+        connection,
+        stopping: Arc::new(AtomicBool::new(false)),
+        ui_dist: None,
+    });
+    let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut client = tokio::process::Command::new(env!("CARGO_BIN_EXE_goblinsd"))
+        .arg("--state-dir")
+        .arg(&state)
+        .args([
+            "agent",
+            "forward-sign-in",
+            &engine.to_string(),
+            attempt.as_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(client.stdout.take().unwrap());
+    let mut announced = String::new();
+    output.read_line(&mut announced).await.unwrap();
+    assert_eq!(announced.trim(), address.to_string());
+    client
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"request")
+        .await
+        .unwrap();
+    let (mut agent, _) = callback.accept().await.unwrap();
+    let mut request = [0; 7];
+    agent.read_exact(&mut request).await.unwrap();
+    assert_eq!(&request, b"request");
+    agent.write_all(b"answer").await.unwrap();
+    let mut response = [0; 6];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        output.read_exact(&mut response),
+    )
+    .await
+    .expect("the browser gets the reply while the callback is open")
+    .unwrap();
+    assert_eq!(&response, b"answer");
     let release = home.join("auth-release");
     tokio::task::spawn_blocking(move || fs::write(release, "released"))
         .await
@@ -304,18 +371,26 @@ async fn a_sign_in_link_is_served_only_while_its_sign_in_is_pending_and_only_as_
     let opened: Vec<(String, i32)> =
         serde_json::from_slice(&fs::read(home.join("opened.json")).unwrap()).unwrap();
     for (link, code) in &opened {
-        assert_eq!(*code == 0, link == offered, "{link} exited {code}");
+        assert_eq!(*code == 0, link == &offered, "{link} exited {code}");
     }
     assert_eq!(opened.len(), refused.len() + 1);
     assert_eq!(before["link"], Value::Null);
     assert_eq!(during["link"]["url"], offered);
+    assert_eq!(during["link"]["forward"]["port"], address.port());
+    assert!(client.wait().await.unwrap().success());
+    assert_eq!(agent.read(&mut [0]).await.unwrap(), 0);
+    serving.abort();
+    assert_eq!(
+        f.call("POST", "/v2/sign-in-forward", Some(attempt)).await.0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(during["link"]["account_id"], "default");
     assert_eq!(after["link"], Value::Null);
 }
 
 #[tokio::test]
 async fn each_accounts_sign_in_link_stays_its_own_and_a_second_sign_in_for_it_is_refused() {
-    let offered = "https://login.example.com/device";
+    let offered = "https://login.example.com/authorize?redirect_uri=http://localhost:48501";
     let mut agent = fixture_agent("agent-auth");
     agent["distribution"]["npx"]["env"] = json!({"FAKE_OPEN_LINKS": json!([offered]).to_string()});
     let f = Fixture::new(json!([agent])).await;
@@ -357,6 +432,7 @@ async fn each_accounts_sign_in_link_stays_its_own_and_a_second_sign_in_for_it_is
     let work_link = format!("{offered}/work");
     assert_eq!(handed["link"]["url"], work_link, "{handed}");
     assert_eq!(handed["link"]["account_id"], "work");
+    assert!(handed["link"].get("forward").is_none());
     assert_eq!(again, StatusCode::CONFLICT, "{refused}");
     assert_eq!(first, StatusCode::OK, "{signed}");
     assert_eq!(signed["sign_in"]["outcome"], "signed_in");
@@ -1037,11 +1113,20 @@ impl Fixture {
                 break card.clone();
             }
         };
+        let forward = card["ask"]["forward"]["attempt"].as_str().map(|id| {
+            self.application
+                .agents
+                .sign_in_forward(id.parse().unwrap())
+                .unwrap()
+        });
         let path = format!("/v2/cards/{}/answer", card["id"].as_str().unwrap());
         let (status, answered) = self.call("POST", &path, Some(answer)).await;
         assert_eq!(status, StatusCode::OK, "{answered}");
         let (status, signed) = press.await;
         assert_eq!(status, StatusCode::OK, "{signed}");
+        if let Some((_, ended)) = forward {
+            assert!(ended.is_cancelled());
+        }
         (card, signed["sign_in"].clone())
     }
 
@@ -1149,6 +1234,34 @@ async fn an_address_the_agent_asks_to_open_is_shown_with_its_host_and_only_over_
     assert_eq!(status, StatusCode::OK, "{unshown}");
     assert_eq!(unshown["sign_in"]["outcome"], "not_signed_in", "{unshown}");
     assert_eq!(plain.agent_notes("answers.jsonl"), ["error"]);
+}
+
+#[tokio::test]
+async fn cancelled_and_declined_agent_addresses_revoke_the_forward_without_signing_in() {
+    for action in ["cancel", "decline"] {
+        let f = Fixture::new(json!([asking_agent(json!({
+            "mode": "url", "elicitationId": "login", "message": "Sign in",
+            "url": "https://login.example.com/authorize?redirect_uri=http://localhost:4567/done"
+        }))]))
+        .await;
+        f.install("fixture-agent", "press-1").await;
+        let (card, signed) = f
+            .sign_in_answering("press-2", json!({"action":action}))
+            .await;
+        let forward = &card["ask"]["forward"];
+        assert_eq!(forward["port"], 4567);
+        assert_eq!(signed["outcome"], "not_signed_in");
+        assert_eq!(
+            f.call(
+                "POST",
+                "/v2/sign-in-forward",
+                Some(forward["attempt"].clone())
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+    }
 }
 
 #[tokio::test]

@@ -54,7 +54,7 @@ export function ElicitationDecisionCard({ decision, pager }: ElicitationDecision
         <>
           <FactList facts={[{ icon: "external", text: <bdi className="min-w-0 font-mono text-xs wrap-anywhere">{card.ask.url}</bdi> }]} />
           <ol aria-label="Address" className="grid gap-1">
-            <SignInLinkRow url={card.ask.url} number={1} onOpen={() => answer({ action: "accept" })} />
+            <SignInLinkRow key={card.ask.forward?.attempt} url={card.ask.url} forward={card.ask.forward} number={1} onOpen={() => answer({ action: "accept" })} />
           </ol>
         </>
       )}

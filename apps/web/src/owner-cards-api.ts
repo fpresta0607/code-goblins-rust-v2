@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createRequester } from "./client.ts";
 import { isPlainLine } from "./overlap-api.ts";
+import { signInForwardSchema } from "./settings-api.ts";
 
 export const MAX_CARDS = 64;
 export const MAX_TEXT_BYTES = 240;
@@ -69,7 +70,7 @@ const isHttpsOf = (url: string, host: string) => {
 
 const askSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("field"), title: line.optional(), receives: line }).strict(),
-  z.object({ kind: z.literal("address"), url: z.string().refine((url) => isPlainLine(url, MAX_ADDRESS_BYTES)), host: line }).strict(),
+  z.object({ kind: z.literal("address"), url: z.string().refine((url) => isPlainLine(url, MAX_ADDRESS_BYTES)), host: line, forward: signInForwardSchema.optional() }).strict(),
 ]);
 
 const elicitationCardSchema = z

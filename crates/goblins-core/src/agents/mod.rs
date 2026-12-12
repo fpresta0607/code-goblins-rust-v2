@@ -16,6 +16,7 @@ mod archive;
 mod cards;
 mod elicitation;
 mod failure;
+mod forwarding;
 mod install;
 mod keys;
 mod life;
@@ -33,6 +34,8 @@ pub use cards::{ACCOUNT, SignInCard, SignInCause};
 pub use elicitation::{ElicitationAnswer, ElicitationAsk, ElicitationCard};
 pub use failure::{AgentFailure, FailureCategory, utc_time};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain as plain_words};
+use forwarding::Attempt;
+pub use forwarding::{Forward, SignInHost};
 pub use install::{Fetch, FetchFuture, HttpsFetch, unpack_tar_gz};
 pub use life::{Candidate, CandidateStage, Stage, UpdateOutcome, UpdateRecord, stage};
 use life::{Event, Finding, TurnOutcome};
@@ -174,6 +177,7 @@ pub struct AgentConfig {
     pub probe_timeout: Duration,
     /// How long an agent's own sign-in may take before it is given up on.
     pub sign_in_timeout: Duration,
+    pub sign_in_host: SignInHost,
     pub agent_variables: String,
     pub agent_programs: String,
     pub package_registry_url: String,
@@ -189,6 +193,7 @@ impl Default for AgentConfig {
             install_timeout: Duration::from_secs(600),
             probe_timeout: Duration::from_secs(15),
             sign_in_timeout: Duration::from_secs(110),
+            sign_in_host: SignInHost::detect(),
             agent_variables: AGENT_VARIABLES.into(),
             agent_programs: program_versions::AGENT_PROGRAMS.into(),
             package_registry_url: PACKAGE_REGISTRY_URL.into(),
@@ -292,7 +297,7 @@ pub struct AgentService {
     config: AgentConfig,
     /// One install, update, probe or sign-in at a time.
     mutations: Mutex<()>,
-    accounts_signing_in: Mutex<BTreeSet<(String, String)>>,
+    signing_in: std::sync::Mutex<std::sync::Weak<Attempt>>,
     elicitations: Arc<elicitation::Elicitations>,
     registry: Mutex<Option<(Instant, RegistryView)>>,
     /// The position of the newest finished turn the controller has looked at.
@@ -453,7 +458,7 @@ impl AgentService {
             directory,
             config,
             mutations: Mutex::new(()),
-            accounts_signing_in: Mutex::new(BTreeSet::new()),
+            signing_in: Default::default(),
             elicitations: Arc::default(),
             registry: Mutex::new(None),
             turns_seen_until: Mutex::new(observe::TurnsSeen::default()),
@@ -726,6 +731,10 @@ impl AgentService {
         let asking = authenticate.map(|_| {
             elicitation::Asking::new(
                 self.elicitations.clone(),
+                self.signing_in
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
                 &record.agent_id,
                 &record.name,
                 account,

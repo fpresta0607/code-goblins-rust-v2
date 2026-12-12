@@ -74,6 +74,7 @@ pub fn routes() -> Router<Control> {
         .route("/v2/agents/{id}/update", post(update_agent))
         .route("/v2/agents/{id}/sign-in", post(sign_in_agent))
         .route("/v2/agents/{id}/sign-in-link", get(sign_in_link))
+        .route("/v2/sign-in-forward", post(sign_in_forward))
         .route("/v2/agents/{id}/tool-pictures", post(record_tool_pictures))
         .route("/v2/tool-stores", get(tool_stores).post(add_tool_store))
         .route("/v2/tool-stores/remove", post(remove_tool_store))
@@ -574,6 +575,24 @@ async fn sign_in_agent(
 
 async fn sign_in_link(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({"link": c.app.agents.sign_in_link(&id).await?})))
+}
+
+async fn sign_in_forward(
+    State(c): State<Control>,
+    Json(attempt): Json<Uuid>,
+) -> ApiResult<Response> {
+    let (address, ended) = c.app.agents.sign_in_forward(attempt)?;
+    if address.port() == c.connection.address.port() {
+        return Err(goblins_core::agents::AgentError::Invalid(
+            "the engine cannot be a callback".into(),
+        )
+        .into());
+    }
+    let body = axum::body::Body::from_stream(futures_util::stream::once(async move {
+        ended.cancelled().await;
+        Ok::<_, Infallible>(Bytes::new())
+    }));
+    Ok(([("x-goblins-callback", address.to_string())], body).into_response())
 }
 
 async fn acp_permissions(State(c): State<Control>) -> ApiResult<Json<Value>> {

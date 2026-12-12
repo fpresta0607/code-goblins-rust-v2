@@ -86,10 +86,18 @@ fn web_build(root: &Path) -> PathBuf {
     ui.canonicalize().unwrap()
 }
 
-fn owner_routes() -> [(&'static str, String); 5] {
+fn owner_routes() -> [(&'static str, String); 7] {
     [
         ("/v2/launch-code", String::new()),
         ("/v2/away/on", String::new()),
+        (
+            "/v2/agents/fixture-agent/sign-in",
+            json!({"operation_id":"press-1"}).to_string(),
+        ),
+        (
+            "/v2/sign-in-forward",
+            json!(uuid::Uuid::new_v4()).to_string(),
+        ),
         (
             "/v2/projects/project/rules/decisions",
             json!({"sha256": "0".repeat(64)}).to_string(),
