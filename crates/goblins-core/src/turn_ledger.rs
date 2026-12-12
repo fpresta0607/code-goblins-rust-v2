@@ -27,10 +27,11 @@ pub struct TurnAccounting {
     pub was_stalled: bool,
     pub is_slow: bool,
     pub(crate) offset: u64,
-    pub(crate) agent: Option<HarnessKind>,
-    pub(crate) model: Option<String>,
-    pub(crate) previous_cost: Option<UsageCost>,
-    pub(crate) resumed_session: Option<String>,
+    harness: Option<HarnessKind>,
+    agent: Option<String>,
+    model: Option<String>,
+    previous_cost: Option<UsageCost>,
+    resumed_session: Option<String>,
     seq: u64,
     running_since: Option<i64>,
     quiet_since: Option<i64>,
@@ -38,13 +39,15 @@ pub struct TurnAccounting {
 
 impl TurnAccounting {
     pub(crate) fn new(
-        agent: HarnessKind,
+        harness: HarnessKind,
+        agent: Option<String>,
         model: Option<String>,
         resumed_session: Option<String>,
         previous_cost: Option<UsageCost>,
     ) -> Self {
         Self {
-            agent: Some(agent),
+            harness: Some(harness),
+            agent,
             model,
             resumed_session,
             previous_cost,
@@ -65,11 +68,25 @@ impl TurnAccounting {
                 let number = |key: &str, alternate: &str| {
                     data[key].as_u64().or_else(|| data[alternate].as_u64())
                 };
-                self.input_tokens = number("input_tokens", "input");
-                self.output_tokens = number("output_tokens", "output");
-                self.cached_tokens = number("cached_input_tokens", "cache_read_input_tokens")
-                    .or_else(|| data["cacheRead"].as_u64());
-                self.cache_write_tokens = number("cache_creation_input_tokens", "cacheWrite");
+                let token_count = |previous: Option<u64>, value: Option<u64>| {
+                    if self.harness == Some(HarnessKind::Pi) {
+                        previous.unwrap_or(0).checked_add(value?)
+                    } else {
+                        value
+                    }
+                };
+                self.input_tokens = token_count(self.input_tokens, number("input_tokens", "input"));
+                self.output_tokens =
+                    token_count(self.output_tokens, number("output_tokens", "output"));
+                self.cached_tokens = token_count(
+                    self.cached_tokens,
+                    number("cached_input_tokens", "cache_read_input_tokens")
+                        .or_else(|| data["cacheRead"].as_u64()),
+                );
+                self.cache_write_tokens = token_count(
+                    self.cache_write_tokens,
+                    number("cache_creation_input_tokens", "cacheWrite"),
+                );
             }
             "context_usage" if !data["cost"].is_null() => {
                 self.session_cost = Some(serde_json::from_value(data["cost"].clone())?);
@@ -156,7 +173,7 @@ impl TurnAccounting {
             }
         }
         let reading = serde_json::json!({
-            "agent":self.agent,"chat_id":chat, "model":self.model, "state":turn.state,
+            "agent":self.agent,"harness":self.harness,"chat_id":chat, "model":self.model, "state":turn.state,
             "first_event_ms":self.first_event_ms, "last_event_ms":self.last_event_ms,
             "input_tokens":self.input_tokens,"output_tokens":self.output_tokens,
             "cached_tokens":self.cached_tokens,"cache_write_tokens":self.cache_write_tokens,
@@ -184,12 +201,12 @@ impl TurnAccounting {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Summary {
-    pub turns: u64,
-    pub stalled: u64,
-    pub slow: u64,
-    pub tools: u64,
-    pub tool_errors: u64,
-    pub unknown_costs: u64,
+    pub turns: i64,
+    pub stalled: i64,
+    pub slow: i64,
+    pub tools: i64,
+    pub tool_errors: i64,
+    pub unknown_costs: i64,
     pub costs_micros: BTreeMap<String, i64>,
 }
 
@@ -206,12 +223,12 @@ pub async fn summary(store: &StateStore, month: String) -> state::Result<Summary
             let mut rows = statement.query([month])?;
             let mut result = Summary::default();
             while let Some(row) = rows.next()? {
-                let count = row.get::<_, u64>(1)?;
+                let count = row.get::<_, i64>(1)?;
                 result.turns += count;
-                result.stalled += row.get::<_, u64>(2)?;
-                result.slow += row.get::<_, u64>(3)?;
-                result.tools += row.get::<_, u64>(4)?;
-                result.tool_errors += row.get::<_, u64>(5)?;
+                result.stalled += row.get::<_, i64>(2)?;
+                result.slow += row.get::<_, i64>(3)?;
+                result.tools += row.get::<_, i64>(4)?;
+                result.tool_errors += row.get::<_, i64>(5)?;
                 if let Some(currency) = row.get::<_, Option<String>>(0)? {
                     result.costs_micros.insert(currency, row.get(6)?);
                 } else {

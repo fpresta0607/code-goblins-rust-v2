@@ -730,6 +730,16 @@ async fn a_stalled_writer_moves_after_restart_with_dirty_and_untracked_work_and_
         let step = running.steps.last().unwrap();
         let old = step.chat_id.as_deref().unwrap();
         let tree = running.worktree.as_ref().unwrap();
+        f.chats
+            .enqueue(
+                old,
+                goblins_core::harness::TurnRequest {
+                    id: "pending".into(),
+                    text: "Inspect again".into(),
+                },
+            )
+            .await
+            .unwrap();
         fs::write(tree.path.join("README.md"), "unfinished\n").unwrap();
         let extra = tree.path.join("draft.txt");
         fs::write(&extra, "new file\n").unwrap();
@@ -817,6 +827,10 @@ async fn a_stalled_writer_moves_after_restart_with_dirty_and_untracked_work_and_
             )
             .unwrap();
         assert_eq!(checks, 1);
+        let retired = f.chats.status(old).await.unwrap();
+        assert_eq!(retired.turns.len(), 1);
+        assert_eq!(retired.message_queue.len(), 1);
+        assert!(f.chats.grant_full_access(old, &tree.path).await.is_err());
     }
 }
 

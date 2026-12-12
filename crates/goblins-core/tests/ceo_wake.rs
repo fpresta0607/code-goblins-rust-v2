@@ -163,7 +163,9 @@ impl Fixture {
         let portfolio = Portfolio::open(store.clone()).await.unwrap();
         let proposals = PortfolioQueue::open(store.clone()).await.unwrap();
         let questions = QuestionInbox::open(store.clone()).await.unwrap();
-        Orchestration::open(store.clone()).await.unwrap();
+        bridge
+            .attach_orchestration(Arc::new(Orchestration::open(store.clone()).await.unwrap()))
+            .unwrap();
         let wake = CeoWake::open(store).await.unwrap();
         Self {
             root,
