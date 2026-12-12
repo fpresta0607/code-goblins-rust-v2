@@ -389,6 +389,7 @@ try {
   await expectEmpty(settingsOf(empty), "Your phone connects here", "Set up");
   await picture(empty, "empty-phone-section-narrow");
   await empty.setViewportSize(PHONE);
+  await expect(crewOf(empty)).toHaveCount(0);
   await expectEmpty(settingsOf(empty), "Your phone connects here", "Set up");
   await picture(empty, "empty-phone-section-phone");
   await empty.setViewportSize(DESKTOP);
