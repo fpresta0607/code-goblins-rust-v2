@@ -5031,6 +5031,68 @@ async fn an_approval_rests_on_a_run_that_exited_zero_and_the_output_it_printed()
 }
 
 #[tokio::test]
+async fn a_task_moved_to_a_base_without_a_product_stops_instead_of_testing_nothing() {
+    let fixture = Fixture::new().await;
+    commit_files(
+        &fixture.source,
+        &[
+            (".goblins/rules.json", r#"{"product":["dist"]}"#),
+            (".gitignore", "/dist/\n"),
+        ],
+    );
+    fixture
+        .tasks
+        .create(fixture.product_request(CheckingTier::Deep))
+        .await
+        .unwrap();
+    fixture
+        .finish_chat(TaskStepKind::Plan, Some("Plan the change."))
+        .await;
+    let implementing = fixture.wait_running(TaskStepKind::Implement).await;
+    commit_files(&fixture.source, &[(".goblins/rules.json", "{}")]);
+    let tip = git_text(&fixture.source, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    git(
+        &implementing.worktree.unwrap().path,
+        &["merge", "--quiet", "--ff-only", &tip],
+    );
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,'$.spec.base',?1) WHERE id='task'",
+            [&tip],
+        )
+        .unwrap();
+
+    fixture
+        .finish_chat(TaskStepKind::Implement, Some("Implemented."))
+        .await;
+    fixture.finish_gate(0).await;
+    fixture
+        .finish_chat(TaskStepKind::Review, Some(APPROVED))
+        .await;
+
+    let task = fixture.active().await;
+    assert_eq!(
+        task.state,
+        TaskState::NeedsAttention,
+        "{:?}",
+        task.last_error
+    );
+    assert!(
+        task.last_error
+            .as_deref()
+            .unwrap()
+            .contains("names no product folders"),
+        "{:?}",
+        task.last_error
+    );
+    assert_eq!(task.repairs_used, 0);
+    assert!(!step_kinds(&task).contains(&TaskStepKind::ProductTest));
+}
+
+#[tokio::test]
 async fn a_product_test_says_in_its_checks_when_no_cgroup_capped_its_memory() {
     for is_capped in [true, false] {
         let fixture = Fixture::new().await;

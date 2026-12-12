@@ -2187,6 +2187,10 @@ impl TaskService {
         }
         if kind == TaskStepKind::ProductTest {
             let product = declared_product(&repo, &task.spec.base).await?;
+            ensure!(
+                !product.is_empty(),
+                "the base this task now verifies against names no product folders in {RULES_PATH}, so the required product test has nothing to run; restore the declaration or start a new task"
+            );
             feedback = format!(
                 "The verified product folders are {}. Call goblins_product with the relative path to the built program and its arguments to see its output.",
                 product.join(", ")
