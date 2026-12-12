@@ -8,11 +8,11 @@ import { TextButton } from "./text-button";
 
 export type ComposerPermission = { mode: ApprovalMode; hasApprovals?: boolean; isBusy?: boolean; onChoose: (mode: ApprovalMode) => void };
 
-const FULL_ACCESS_DETAIL = "Approves all requests except mode changes and requests that can't be shown in full.";
+const FULL_ACCESS_DETAIL = "Approves everything except mode changes and requests that can't be shown in full";
 
 export const PERMISSION_MODES: readonly { id: ApprovalMode; name: string; detail: string; icon: IconName }[] = [
-  { id: "supervised", name: "Supervised", detail: "Approves reads in this folder and remembered requests. Asks about everything else.", icon: "shield" },
-  { id: "auto_accept_edits", name: "Auto-accept edits", detail: "Also approves file changes in this folder outside .git. Asks before new commands.", icon: "edit" },
+  { id: "supervised", name: "Supervised", detail: "Approves only reads in this folder and remembered requests", icon: "shield" },
+  { id: "auto_accept_edits", name: "Auto-accept edits", detail: "Also approves changes in this folder outside .git, but asks before new commands", icon: "edit" },
   { id: "full_access", name: "Full access", detail: FULL_ACCESS_DETAIL, icon: "warning" },
 ];
 

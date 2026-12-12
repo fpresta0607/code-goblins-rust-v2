@@ -189,9 +189,9 @@ try {
     return modes;
   });
   if ((await modes.count()) === 0) await picker.click();
-  const fullDetail = "Approves all requests except mode changes and requests that can't be shown in full.";
-  await expect(modes.getByRole("option", { name: /^Supervised/ })).toContainText("Approves reads in this folder and remembered requests. Asks about everything else.");
-  await expect(modes.getByRole("option", { name: /^Auto-accept edits/ })).toContainText("Also approves file changes in this folder outside .git. Asks before new commands.");
+  const fullDetail = "Approves everything except mode changes and requests that can't be shown in full";
+  await expect(modes.getByRole("option", { name: /^Supervised/ })).toContainText("Approves only reads in this folder and remembered requests");
+  await expect(modes.getByRole("option", { name: /^Auto-accept edits/ })).toContainText("Also approves changes in this folder outside .git, but asks before new commands");
   await expect(modes.getByRole("option", { name: /^Full access/ })).toContainText(fullDetail);
   await modes.getByRole("option", { name: /^Supervised/ }).click();
   const clear = page.getByRole("button", { name: "Clear approvals in this chat", exact: true });
