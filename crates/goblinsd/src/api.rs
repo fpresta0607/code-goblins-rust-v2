@@ -485,8 +485,12 @@ async fn install_agent(
     let agents = c.app.agents.clone();
     // The install runs to its end even when the request is abandoned, so a
     // closed window cannot leave it half done.
-    let status =
-        tokio::spawn(async move { agents.install(&id, &request.operation_id).await }).await??;
+    let status = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move { agents.install(&id, &request.operation_id).await })
+        .await??;
     Ok(Json(json!({"agent": status})))
 }
 
@@ -497,14 +501,23 @@ async fn update_agent(
 ) -> ApiResult<Json<Value>> {
     c.app.away.owners_step("Updating an agent").await?;
     let agents = c.app.agents.clone();
-    let status =
-        tokio::spawn(async move { agents.update(&id, &request.operation_id).await }).await??;
+    let status = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move { agents.update(&id, &request.operation_id).await })
+        .await??;
     Ok(Json(json!({"agent": status})))
 }
 
 async fn probe_agent(State(c): State<Control>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let agents = c.app.agents.clone();
-    let status = tokio::spawn(async move { agents.probe(&id).await }).await??;
+    let status = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move { agents.probe(&id).await })
+        .await??;
     Ok(Json(json!({"agent": status})))
 }
 
@@ -528,17 +541,21 @@ async fn sign_in_agent(
     let account = request
         .account_id
         .unwrap_or_else(|| goblins_core::agents::FIRST_ACCOUNT.to_owned());
-    let signed = tokio::spawn(async move {
-        agents
-            .sign_in_account(
-                &id,
-                &account,
-                &request.operation_id,
-                request.method_id.as_deref(),
-            )
-            .await
-    })
-    .await??;
+    let signed = c
+        .app
+        .engine_stop
+        .tasks
+        .spawn(async move {
+            agents
+                .sign_in_account(
+                    &id,
+                    &account,
+                    &request.operation_id,
+                    request.method_id.as_deref(),
+                )
+                .await
+        })
+        .await??;
     let mut reply = json!({
         "agent": signed.agent,
         "sign_in": {
@@ -1964,7 +1981,7 @@ async fn terminal_ws(
     }
     let listener_stopped = arrived_on_phone
         .map(|Extension(ArrivedOnPhone(stopped))| stopped)
-        .unwrap_or_default();
+        .unwrap_or_else(|| c.app.engine_stop.token.clone());
     let ended = match &ticket.phone {
         Some(phone) => c.app.phone_sessions.hold(phone),
         None => CancellationToken::new(),
@@ -1981,12 +1998,14 @@ async fn terminal_ws(
     let (herdr, identity) = c.sessions.terminal_target(&id).await?;
     let (reader, writer) =
         terminal::attach(&herdr, &identity, ticket.cols, ticket.rows, observe).await?;
+    let tracked = c.app.engine_stop.tasks.token();
     Ok(ws
         .protocols(["goblins-terminal"])
         .max_message_size(128 * 1024)
         .max_frame_size(128 * 1024)
-        .on_upgrade(move |socket| {
-            terminal_socket(socket, reader, writer, [ended, listener_stopped], activity)
+        .on_upgrade(move |socket| async move {
+            let _tracked = tracked;
+            terminal_socket(socket, reader, writer, [ended, listener_stopped], activity).await
         }))
 }
 

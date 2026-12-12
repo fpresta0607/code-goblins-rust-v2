@@ -163,6 +163,13 @@ impl SessionService {
         self.begin(request, Some(client)).await
     }
 
+    pub(crate) fn ensure_accepting(&self) -> Result<()> {
+        if self.store.shutdown.is_cancelled() {
+            return Err(SessionError::Stopping);
+        }
+        Ok(())
+    }
+
     async fn begin(
         &self,
         request: SessionStartRequest,
@@ -180,6 +187,7 @@ impl SessionService {
         )?;
         let digest = digest(&request)?;
         let _guard = self.operations.lock().await;
+        self.ensure_accepting()?;
         match store::get(&self.store, &request.id).await {
             Ok(previous) if previous.request_digest == digest => return Ok(previous.record),
             Ok(_) => {
@@ -272,6 +280,10 @@ impl SessionService {
     /// start the core, as any session launch would.
     pub async fn runtime_version(&self) -> herdr::Result<String> {
         Ok(self.herdr.hello().await?.version)
+    }
+
+    pub async fn hold_admission(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.operations.lock().await
     }
 
     pub async fn resources(&self) -> Result<ResourceOverview> {
