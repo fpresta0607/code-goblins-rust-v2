@@ -19,6 +19,10 @@ export type FixtureState =
   | "streaming"
   | "ceo-working"
   | "waiting-question"
+  | "waiting-review"
+  | "waiting-update"
+  | "shipped"
+  | "ceo-stopped"
   | "waiting-permission"
   | "waiting-approval"
   | "waiting-plan"
@@ -182,7 +186,11 @@ export type FeatureId =
   | "browser-sites"
   | "browser-site-open"
   | `launcher-${LauncherToolId}`
-  | `${Decision["kind"]}-card`
+  | `${Exclude<Decision["kind"], "event">}-card`
+  | "review-card"
+  | "notice-update"
+  | "notice-shipped"
+  | "notice-stopped"
   | "plan-notes"
   | "plan-numbers"
   | "plan-picture"
@@ -531,6 +539,10 @@ export const FEATURES = {
   "launcher-files": { name: "Files tool", mark: "files", state: "ready", reach: everywhere(OPEN_FILES) },
   "launcher-git": { name: "Git tool", mark: "git", state: "ready", reach: everywhere(OPEN_GIT) },
   "launcher-browser": { name: "Browser tool", mark: "browser", state: "ready", reach: everywhere(OPEN_BROWSER) },
+  "review-card": { name: "Merge review", mark: "review-card", state: "waiting-review", reach: WAITING_CARD },
+  "notice-update": { name: "Update ready", mark: "notice-update", state: "waiting-update", reach: WAITING_CARD },
+  "notice-shipped": { name: "Quest shipped", mark: "notice-shipped", state: "shipped", reach: WAITING_CARD },
+  "notice-stopped": { name: "CEO stopped", mark: "notice-stopped", state: "ceo-stopped", reach: WAITING_CARD },
   "question-card": { name: "Question card", mark: "question-card", state: "waiting-question", reach: WAITING_CARD },
   "permission-card": { name: "Run card", mark: "permission-card", state: "waiting-permission", reach: WAITING_CARD },
   "approval-card": { name: "Connector run card", mark: "approval-card", state: "waiting-approval", reach: WAITING_CARD },

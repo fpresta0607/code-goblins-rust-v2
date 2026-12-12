@@ -168,16 +168,21 @@ pub(crate) fn check_message_files(ids: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn find_in(db: &Connection, project_id: &str, id: &str) -> crate::state::Result<(String, String)> {
+fn find_in(
+    db: &Connection,
+    project_id: &str,
+    chat_id: &str,
+    id: &str,
+) -> crate::state::Result<(String, String)> {
     db.query_row(
-        "SELECT name,kind FROM chat_attachments_v1 WHERE project_id=?1 AND id=?2 ORDER BY created_at_ms LIMIT 1",
-        params![project_id, id],
+        "SELECT name,kind FROM chat_attachments_v1 WHERE project_id=?1 AND id=?2 AND chat_id=?3 ORDER BY created_at_ms LIMIT 1",
+        params![project_id, id, chat_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()?
     .ok_or_else(|| {
         StateError::InvalidInput(
-            "the message names a file that is not an upload of this conversation's project; attach it again"
+            "the file was not uploaded to this conversation; attach it again"
                 .into(),
         )
     })
@@ -191,7 +196,7 @@ pub(crate) fn use_in(
     ids: &[String],
 ) -> crate::state::Result<()> {
     for id in ids {
-        find_in(db, project_id, id)?;
+        find_in(db, project_id, chat_id, id)?;
         db.execute(
             "INSERT OR IGNORE INTO chat_attachment_uses_v1(project_id,id,chat_id,message_id) VALUES(?1,?2,?3,?4)",
             params![project_id, id, chat_id, message_id],
@@ -225,7 +230,7 @@ pub(crate) async fn sent_files(
             let mut rows: Vec<(String, String, String, String, bool)> = db
                 .prepare(
                     "SELECT u.project_id,u.id,a.name,a.kind FROM chat_attachment_uses_v1 u
-                     JOIN chat_attachments_v1 a ON a.project_id=u.project_id AND a.id=u.id
+                     JOIN chat_attachments_v1 a ON a.project_id=u.project_id AND a.id=u.id AND a.chat_id=u.chat_id
                      WHERE u.chat_id=?1 AND NOT EXISTS(SELECT 1 FROM harness_message_queue_v1 q
                        WHERE q.chat_id=u.chat_id AND q.id=u.message_id AND json_extract(q.stored,'$.record.state')='pending')
                      GROUP BY u.project_id,u.id ORDER BY u.id",
@@ -242,7 +247,7 @@ pub(crate) async fn sent_files(
                             .into(),
                     )
                 })?;
-                let (name, kind) = find_in(db, project_id, &id)?;
+                let (name, kind) = find_in(db, project_id, &chat_id, &id)?;
                 rows.push((project_id.to_owned(), id, name, kind, true));
             }
             Ok(rows)

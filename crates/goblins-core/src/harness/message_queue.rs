@@ -151,6 +151,7 @@ impl ChatService {
     ) -> Result<QueuedMessage> {
         self.enqueue_message(chat, request, attachments, |_| Ok(()))
             .await
+            .map(|(message, ())| message)
     }
 
     pub(crate) async fn enqueue_guarded<F>(
@@ -162,18 +163,21 @@ impl ChatService {
     where
         F: FnOnce(&rusqlite::Connection) -> crate::state::Result<()> + Send + 'static,
     {
-        self.enqueue_message(chat, request, Vec::new(), guard).await
+        self.enqueue_message(chat, request, Vec::new(), guard)
+            .await
+            .map(|(message, ())| message)
     }
 
-    async fn enqueue_message<F>(
+    pub(crate) async fn enqueue_message<F, T>(
         &self,
         chat: &str,
         request: TurnRequest,
         attachments: Vec<String>,
         guard: F,
-    ) -> Result<QueuedMessage>
+    ) -> Result<(QueuedMessage, T)>
     where
-        F: FnOnce(&rusqlite::Connection) -> crate::state::Result<()> + Send + 'static,
+        F: FnOnce(&rusqlite::Connection) -> crate::state::Result<T> + Send + 'static,
+        T: Send + 'static,
     {
         validate_message(&request, &attachments)?;
         let original_digest = message_digest(&request, &attachments)?;
@@ -189,15 +193,16 @@ impl ChatService {
                     "queue ID already describes another message".into(),
                 ));
             }
-            self.store
+            let result = self
+                .store
                 .call(move |db, _| {
                     let tx = db.transaction()?;
-                    guard(&tx)?;
+                    let result = guard(&tx)?;
                     tx.commit()?;
-                    Ok(())
+                    Ok(result)
                 })
                 .await?;
-            return Ok(previous.record.clone());
+            return Ok((previous.record.clone(), result));
         }
         let turns = load_turns(&self.store, chat).await?;
         if turns.iter().any(|t| t.record.id == request.id) {
@@ -247,10 +252,10 @@ impl ChatService {
         };
         let chat = chat.to_owned();
         let saved = message.clone();
-        self.store
+        let result = self.store
             .call(move |db, _| {
                 let tx = db.transaction()?;
-                guard(&tx)?;
+                let result = guard(&tx)?;
                 if let Some(project) = &project {
                     crate::attachments::use_in(
                         &tx,
@@ -265,10 +270,10 @@ impl ChatService {
                     params![chat, saved.record.id, saved.ordinal, serde_json::to_string(&saved)?],
                 )?;
                 tx.commit()?;
-                Ok(())
+                Ok(result)
             })
             .await?;
-        Ok(message.record)
+        Ok((message.record, result))
     }
 
     /// Edit/cancel/promote only pending messages, using a compare-and-set revision.
