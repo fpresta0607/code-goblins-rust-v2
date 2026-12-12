@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "@playwright/test";
 import { openSettingsSection } from "./fixture-controller.mjs";
+import { inspectUi } from "./inspect-ui.mjs";
 
 const dist = new URL("../dist/", import.meta.url);
 const types = {
@@ -40,52 +41,6 @@ const MERGE_TRAIN_SECTION = 'section[aria-labelledby="merge-train-heading"]';
 /** A fictional key. It must never leave the field it is typed into. */
 const TYPED_SECRET = "example-value-typed-in-the-test";
 
-function inspectGallery(rootSelector) {
-  const root = document.querySelector(rootSelector);
-  const everything = [...root.querySelectorAll("*")];
-  const describe = (element) => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 60)}:${(element.textContent ?? "").trim().slice(0, 30)}`;
-
-  const unnamedButtons = [...root.querySelectorAll("button")]
-    .filter((button) => !(button.getAttribute("aria-label") || button.textContent.trim() || button.getAttribute("title")))
-    .map(describe);
-
-  const smallText = everything
-    .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
-    .filter((element) => parseFloat(getComputedStyle(element).fontSize) < 12)
-    .map(describe);
-
-  const smallFields = [...root.querySelectorAll("input")].filter((input) => parseFloat(getComputedStyle(input).fontSize) < 12).map(describe);
-
-  const smallPixelText = everything
-    .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
-    .filter((element) => getComputedStyle(element).fontFamily.includes("Pixelify") && parseFloat(getComputedStyle(element).fontSize) < 18)
-    .map(describe);
-
-  const isBox = (element) => {
-    if (element.hasAttribute("data-frame")) return true;
-    const style = getComputedStyle(element);
-    return ["Top", "Right", "Bottom", "Left"].filter((side) => parseFloat(style[`border${side}Width`]) > 0 && style[`border${side}Style`] !== "none" && style[`border${side}Color`] !== "rgba(0, 0, 0, 0)").length >= 3;
-  };
-  const nestedBorders = everything
-    .filter((element) => !element.hasAttribute("data-keycap") && isBox(element))
-    .filter((element) => {
-      for (let ancestor = element.parentElement; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
-        if (isBox(ancestor)) return true;
-      }
-      return false;
-    })
-    .map(describe);
-
-  const clippedText = everything
-    .filter((element) => element.children.length === 0 && element.textContent.trim())
-    .filter((element) => getComputedStyle(element).overflowX !== "visible" && element.scrollWidth > element.clientWidth + 1)
-    .map(describe);
-
-  const brokenImages = [...root.querySelectorAll("img")].filter((image) => !image.complete || image.naturalWidth === 0).map((image) => image.src);
-
-  return { unnamedButtons, smallText, smallFields, smallPixelText, nestedBorders, clippedText, brokenImages };
-}
-
 /** Elements that reach past the right edge of the root, which a phone would cut off or scroll sideways. */
 function overflowing(rootSelector) {
   const root = document.querySelector(rootSelector);
@@ -96,7 +51,7 @@ function overflowing(rootSelector) {
 }
 
 async function assertClean(page, rootSelector, label) {
-  const found = await page.evaluate(inspectGallery, rootSelector);
+  const found = await page.evaluate(inspectUi, rootSelector);
   for (const [rule, offenders] of Object.entries(found)) {
     assert.deepEqual(offenders, [], `${label}: ${rule}`);
   }
@@ -197,7 +152,15 @@ async function assertSettingsContent(page, label) {
   }
   await assertShown(state("Settings: diagnostics"), ["0.1.0, linux x86_64", "needs herdr-core 0.1.23", "9.6 GB free of 16 GB", "not set up", "routes to claude-code", "no agent fits"], label);
   await assertNamed(state("Settings: diagnostics"), "img", ["passed", "not run", "failed"], label);
-  assert.equal(await state("Settings: loading").getByRole("status").count(), 1, `${label}: one loading line for the section`);
+  for (const reducedMotion of ["no-preference", "reduce"]) {
+    await page.emulateMedia({ reducedMotion });
+    for (const [name, count] of [["Settings: loading", 1], ["Usage: loading", 2]]) {
+      const lines = state(name).getByRole("status");
+      assert.deepEqual(await lines.allInnerTexts(), Array(count).fill("Loading"), `${label}: ${name} stays legible with ${reducedMotion}`);
+      if (reducedMotion === "reduce") assert.equal(await lines.evaluateAll((nodes) => nodes.flatMap((node) => node.getAnimations({ subtree: true })).length), 0);
+    }
+  }
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   assert.equal(await state("Settings: one failed section").getByRole("alert").count(), 1, `${label}: the failed section says so once`);
   await assertNamed(state("Settings: one failed section"), "button", ["Retry"], label);
   await assertShown(state("Settings: not served yet"), ["Accounts are not reported yet", "Agents are not reported yet"], label);
@@ -266,7 +229,6 @@ async function assertSettingsContent(page, label) {
 
   await assertNamed(state("Usage: empty"), "heading", ["Usage shows here"], label);
   await assertNamed(state("Usage: empty"), "button", ["New quest"], label);
-  assert.equal(await state("Usage: loading").getByRole("status").count(), 2, `${label}: usage loading`);
   assert.equal(await state("Usage: error").getByRole("alert").count(), 2, `${label}: usage error`);
   await assertShown(state("Usage: not served yet"), ["Usage is not reported yet", "Context is not reported yet"], label);
   await assertShown(state("Usage: no documented source"), ["dana: no documented source", "voices-main: no documented source", "Minutes and cost: no documented source"], label);
