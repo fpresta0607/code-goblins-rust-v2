@@ -11,6 +11,8 @@ pub type Result<T> = std::result::Result<T, SessionError>;
 
 #[derive(Debug, Error)]
 pub enum SessionError {
+    #[error("engine is stopping")]
+    Stopping,
     #[error("invalid request: {0}")]
     Invalid(String),
     #[error("request conflicts with durable state: {0}")]

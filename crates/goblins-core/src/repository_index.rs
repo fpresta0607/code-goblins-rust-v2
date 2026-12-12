@@ -90,7 +90,8 @@ pub(crate) const SCHEMA: Schema = Schema {
                 vectors_expired INTEGER NOT NULL DEFAULT 0 CHECK(vectors_expired IN (0,1)),
                 checked_at_ms INTEGER NOT NULL DEFAULT 0,
                 error TEXT CHECK(error IS NULL OR length(CAST(error AS BLOB)) <= 2048)
-            );"],
+            );",
+        "ALTER TABLE repository_index_upkeep_v1 ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;"],
 };
 
 pub(crate) fn queue_upkeep(
@@ -100,7 +101,7 @@ pub(crate) fn queue_upkeep(
     now_ms: i64,
 ) -> rusqlite::Result<bool> {
     Ok(db.execute(
-        "INSERT INTO repository_index_upkeep_v1(project_id,due_at_ms,vectors_expired) SELECT project_id,?2,?3 FROM repository_index_choice_v1 WHERE project_id=?1 ON CONFLICT(project_id) DO UPDATE SET due_at_ms=coalesce(due_at_ms,excluded.due_at_ms),vectors_expired=max(vectors_expired,excluded.vectors_expired)",
+        "INSERT INTO repository_index_upkeep_v1(project_id,due_at_ms,vectors_expired) SELECT project_id,?2,?3 FROM repository_index_choice_v1 WHERE project_id=?1 ON CONFLICT(project_id) DO UPDATE SET revision=revision+1,due_at_ms=coalesce(due_at_ms,excluded.due_at_ms),vectors_expired=max(vectors_expired,excluded.vectors_expired)",
         params![project_id, now_ms, is_vectors_expired],
     )? > 0)
 }
@@ -323,16 +324,10 @@ impl ProjectService {
                 Ok(())
             }).await?;
         }
-        let due: Option<(String, bool)> = self.store.call(|db, _| {
-            let tx = db.transaction()?;
-            let due: Option<(String, bool)> = tx.query_row("SELECT project_id,vectors_expired FROM repository_index_upkeep_v1 WHERE due_at_ms IS NOT NULL ORDER BY due_at_ms,project_id LIMIT 1", [], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
-            if let Some((project_id, _)) = &due {
-                tx.execute("UPDATE repository_index_upkeep_v1 SET due_at_ms=NULL,vectors_expired=0 WHERE project_id=?1", [project_id])?;
-            }
-            tx.commit()?;
-            Ok(due)
+        let due: Option<(String, bool, i64)> = self.store.call(|db, _| {
+            Ok(db.query_row("SELECT project_id,vectors_expired,revision FROM repository_index_upkeep_v1 WHERE due_at_ms IS NOT NULL ORDER BY due_at_ms,project_id LIMIT 1", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?)
         }).await?;
-        let Some((project_id, is_vectors_expired)) = due else {
+        let Some((project_id, is_vectors_expired, revision)) = due else {
             return Ok(None);
         };
         let error = self
@@ -344,8 +339,8 @@ impl ProjectService {
         self.store
             .call(move |db, _| {
                 db.execute(
-                    "UPDATE repository_index_upkeep_v1 SET error=?2 WHERE project_id=?1",
-                    params![id, error],
+                    "UPDATE repository_index_upkeep_v1 SET due_at_ms=NULL,vectors_expired=0,error=?2 WHERE project_id=?1 AND revision=?3",
+                    params![id, error, revision],
                 )?;
                 Ok(())
             })

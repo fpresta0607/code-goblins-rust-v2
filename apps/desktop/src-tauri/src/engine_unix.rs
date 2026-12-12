@@ -1,7 +1,7 @@
 //! Linux and macOS: the engine is a bundled native binary on this machine.
 use crate::{
     connection, record,
-    status::{Problem, Step},
+    status::{Checked, Problem, Quiet, Step},
 };
 use goblins_desktop_update::{
     Update, Version,
@@ -13,6 +13,7 @@ use std::{
     env,
     ffi::OsStr,
     fs::{self, OpenOptions},
+    io::{self, Read},
     os::unix::{
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         process::CommandExt,
@@ -22,11 +23,15 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
 };
 use tauri::Url;
+
+const QUIET_STOP: Duration = Duration::from_secs(50);
+const MAX_ANSWER_BYTES: u64 = 64 * 1024;
 
 pub const QUIT_LABEL: &str = "Quit desktop (leave engine running)";
 
@@ -250,7 +255,90 @@ impl Engine {
     }
 
     /// The controller is this user's own process here and outlives the shell.
-    pub fn shell_exited(&self) {}
+    pub fn shell_exited(&self) -> Option<String> {
+        None
+    }
+
+    pub fn work(&self) -> Checked {
+        self.work_within(QUIET_STOP)
+    }
+
+    fn work_within(&self, limit: Duration) -> Checked {
+        if !self.is_recorded() {
+            return Checked::NotRunning;
+        }
+        self.ask_client("work", limit)
+            .map_or(Checked::Unconfirmed, |(code, answer)| {
+                Checked::from_command(code, &answer)
+            })
+    }
+
+    pub fn stop_when_quiet(&self) -> Quiet {
+        self.stop_within(QUIET_STOP)
+    }
+
+    fn stop_within(&self, limit: Duration) -> Quiet {
+        if !self.is_recorded() {
+            return Quiet::NotRunning;
+        }
+        self.ask_client("stop", limit)
+            .map_or(Quiet::Unconfirmed, |(code, answer)| {
+                Quiet::from_command(code, &answer)
+            })
+    }
+
+    fn is_recorded(&self) -> bool {
+        fs::symlink_metadata(self.state.join("connection.json")).is_ok()
+    }
+
+    fn ask_client(&self, command: &str, limit: Duration) -> Option<(Option<i32>, Vec<u8>)> {
+        let binary = executable(&self.resources.join("runtime/goblinsd")).ok()?;
+        let mut child = Command::new(binary)
+            .arg("--state-dir")
+            .arg(&self.state)
+            .arg(command)
+            .args(if command == "stop" {
+                &["--if-quiet"][..]
+            } else {
+                &[]
+            })
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let deadline = Instant::now() + limit;
+        let mut stdout = child.stdout.take()?;
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let mut answer = Vec::new();
+            let read = (&mut stdout)
+                .take(MAX_ANSWER_BYTES + 1)
+                .read_to_end(&mut answer);
+            let is_complete = read.is_ok() && answer.len() as u64 <= MAX_ANSWER_BYTES;
+            let _ = io::copy(&mut stdout, &mut io::sink());
+            let _ = sender.send(is_complete.then_some(answer));
+        });
+        let answer = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some((status.code(), answer.ok()??)),
+                Ok(None) if Instant::now() < deadline => {
+                    thread::park_timeout(
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(Duration::from_millis(10)),
+                    );
+                }
+                Ok(None) => {
+                    child.kill().ok()?;
+                    let _ = child.wait();
+                    return None;
+                }
+                Err(_) => return None,
+            }
+        }
+    }
 }
 
 struct Machine<'a> {
@@ -423,6 +511,137 @@ mod tests {
                 "/home/owner/.local/share/code-goblins-v2/herdr-core/0.1.23/herdr-core"
             ),
             "the Herdr Core the setup press installed comes next"
+        );
+    }
+
+    #[test]
+    fn stop_engine_reports_what_the_engines_own_client_answered() {
+        use super::Duration;
+        use crate::status::{Checked, Quiet, Work};
+        use std::{fs, process::Command};
+        let root = tempfile::tempdir().unwrap();
+        let engine_with = |name: &str, client: Option<&str>| {
+            let state = root.path().join(name).join("state");
+            let resources = root.path().join(name).join("resources");
+            fs::create_dir_all(&state).unwrap();
+            fs::create_dir_all(resources.join("runtime")).unwrap();
+            fs::write(state.join("connection.json"), "{}").unwrap();
+            if let Some(client) = client {
+                let written = Command::new("/bin/sh")
+                    .args(["-c", "printf '%s' \"$1\" > \"$0\" && chmod 700 \"$0\""])
+                    .arg(resources.join("runtime/goblinsd"))
+                    .arg(client)
+                    .status()
+                    .unwrap();
+                assert!(written.success());
+            }
+            let update = crate::app_update::AppUpdate::open(
+                state.clone(),
+                resources.clone(),
+                env!("CARGO_PKG_VERSION"),
+            )
+            .unwrap()
+            .recorded;
+            super::Engine {
+                state,
+                resources,
+                update,
+                watching: Default::default(),
+            }
+        };
+        let cases = [
+            (
+                "stopped",
+                Some("#!/bin/sh\nprintf '{\"stopped\":true}'\n"),
+                Quiet::Stopped,
+            ),
+            (
+                "busy",
+                Some(
+                    "#!/bin/sh\nprintf '{\"turns\":1,\"queued_messages\":0,\"active_jobs\":0,\"queued_jobs\":2}'\nexit 75\n",
+                ),
+                Quiet::Busy(Work {
+                    turns: 1,
+                    queued_messages: 0,
+                    active_jobs: 0,
+                    queued_jobs: 2,
+                }),
+            ),
+            ("failed", Some("#!/bin/sh\nexit 1\n"), Quiet::Unconfirmed),
+            ("no-client", None, Quiet::Unconfirmed),
+        ];
+
+        for (name, client, expected) in cases {
+            assert_eq!(
+                engine_with(name, client).stop_when_quiet(),
+                expected,
+                "{name}"
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let abandoned = engine_with(
+                "abandoned",
+                Some("#!/bin/sh\necho $$ > \"$2/pid\"\nexec >&-\nexec tail -f /dev/null\n"),
+            );
+            let result = abandoned.stop_within(Duration::from_secs(1));
+            let pid = fs::read_to_string(abandoned.state.join("pid")).unwrap();
+            assert_eq!(result, Quiet::Unconfirmed);
+            assert!(
+                !std::path::Path::new("/proc").join(pid.trim()).exists(),
+                "the timeout must finish reaping its own client"
+            );
+        }
+        let hung = engine_with("hung", Some("#!/bin/sh\nexec sleep 60\n"));
+        let started = std::time::Instant::now();
+        assert_eq!(
+            hung.stop_within(Duration::from_millis(500)),
+            Quiet::Unconfirmed
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "a client that never answers is left behind"
+        );
+        for (name, script) in [
+            (
+                "floods",
+                "#!/bin/sh\nhead -c 200000 /dev/zero\nexec sleep 60\n",
+            ),
+            ("lingers", "#!/bin/sh\nexec >&-\nexec sleep 60\n"),
+        ] {
+            let started = std::time::Instant::now();
+            assert_eq!(
+                engine_with(name, Some(script)).stop_within(Duration::from_millis(500)),
+                Quiet::Unconfirmed,
+                "{name}"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "{name}: the deadline covers the exit, not only the output"
+            );
+        }
+        let idle = engine_with("idle", None);
+        fs::remove_file(idle.state.join("connection.json")).unwrap();
+        assert_eq!(idle.stop_when_quiet(), Quiet::NotRunning);
+        assert_eq!(idle.work(), Checked::NotRunning);
+        let counting = engine_with(
+            "counting",
+            Some(
+                "#!/bin/sh\nprintf '{\"turns\":0,\"queued_messages\":1,\"active_jobs\":0,\"queued_jobs\":0}'\n",
+            ),
+        );
+        assert_eq!(
+            counting.work(),
+            Checked::Running(Work {
+                turns: 0,
+                queued_messages: 1,
+                active_jobs: 0,
+                queued_jobs: 0,
+            })
+        );
+        assert_eq!(
+            hung.work_within(Duration::from_millis(500)),
+            Checked::Unconfirmed
         );
     }
 }

@@ -79,3 +79,39 @@ test("a call in a state this build does not know is refused", async () => {
     await assert.rejects(createConnectionsClient("token").calls("atlas"));
   });
 });
+
+test("a package confirmation carries the exact review and only the owner's tools", async () => {
+  const input = { project_id: "atlas", manifest: "{}", allowed_tools: ["read"] };
+  const review = {
+    revision: 5, project_id: input.project_id,
+    connector: {
+      version: "2.0.0",
+      server: {
+        id: "io-example-reader", label: "io.example/reader 2.0.0", enabled: true, approval_required: true, is_registry_import: true,
+        project_roots: ["/projects/atlas"], allowed_tools: input.allowed_tools, environment_id: "io-example-reader", auth_profile_id: null,
+        transport: { kind: "stdio", executable: "uvx", arguments: [{ kind: "literal", value: "reader==2.0.0" }] },
+      },
+      environment: {
+        id: "io-example-reader", mode: "allowlist", inherit: ["PATH", "HOME"],
+        set: { REGION: { kind: "secret", reference: { kind: "environment", name: "MCP_READER_REGION" } } },
+      },
+    },
+  };
+  await withResponses([{ body: { review } }, { body: { saved: true } }], async (calls) => {
+    const client = createConnectionsClient("token");
+    const preview = await client.review(input);
+    assert.deepEqual(preview, review);
+    assert.equal(calls.length, 1);
+    await client.confirm(input, preview);
+    assert.deepEqual(calls.map(({ path }) => path), ["/v2/mcp/import", "/v2/mcp/import"]);
+    assert.deepEqual(calls.map(({ options }) => JSON.parse(String(options.body))), [input, { ...input, confirm: review }]);
+    assert.ok(calls.every(({ options }) => options.redirect === "error"));
+  });
+});
+
+test("an invalid review cannot be confirmed", async () => {
+  await withResponses([{ body: { review: { connector: {} } } }], async (calls) => {
+    await assert.rejects(createConnectionsClient("token").review({ project_id: "atlas", manifest: "{}", allowed_tools: [] }));
+    assert.equal(calls.length, 1);
+  });
+});

@@ -21,8 +21,9 @@ pub fn tick(control: &Control) {
     let Some(claim) = control.app.stop_when_quiet.claim() else {
         return;
     };
+    let tasks = &control.app.engine_stop.tasks;
     let control = control.clone();
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         let _claim = claim;
         let checked = control
             .app
