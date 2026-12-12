@@ -178,7 +178,7 @@ export function StreamSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Numbers and bars">
-        <div className="grid gap-4">
+        <div className="grid grid-cols-1 gap-4">
           <StatGroup
             stats={[
               { value: "14", label: "tests passed", tone: "working" },
