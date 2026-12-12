@@ -2,6 +2,8 @@
 //! model provider are explicitly isolated protocol fixtures, not live services.
 #![cfg(unix)]
 
+mod support;
+
 use goblins_core::resources::ResourcePolicy;
 use goblinsd::control::ConnectionInfo;
 use reqwest::{Client, Method};
@@ -162,8 +164,7 @@ fn executables() -> &'static (TempDir, PathBuf, PathBuf) {
         let hc = root.path().join("herdr-protocol-fixture");
         let provider = root.path().join("codex-protocol-fixture");
         for (path, source) in [(&hc, HERDR_FIXTURE), (&provider, PROVIDER_FIXTURE)] {
-            fs::write(path, source).unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o500)).unwrap();
+            support::write_executable(path, source, "500");
         }
         (root, hc, provider)
     })
