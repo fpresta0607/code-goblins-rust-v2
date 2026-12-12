@@ -96,7 +96,7 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("POST", "/v2/updates/apply", Reach::Denied),
     ("POST", "/v2/updates/{kind}/{id}/apply", Reach::Denied),
     ("POST", "/v2/updates/app/report", Reach::Denied),
-    ("POST", "/v2/engine/stop-when-quiet", Reach::Denied),
+    ("POST", "/v2/engine/stop-if-quiet", Reach::Denied),
     ("GET", "/v2/accounts", Reach::Denied),
     (
         "GET",
@@ -254,6 +254,7 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("GET", "/v2/context/search", Reach::Phone),
     ("GET", "/v2/catalog", Reach::Phone),
     ("POST", "/v2/catalog", Reach::Denied),
+    ("POST", "/v2/mcp/import", Reach::Denied),
     ("POST", "/v2/route", Reach::Phone),
     ("GET", "/v2/dispatch/quotas", Reach::Phone),
     ("GET", "/v2/chats", Reach::Phone),
@@ -362,6 +363,10 @@ pub const OWNER_ROUTES: &[(&str, &str, Reach)] = &[
     ("GET", "/v2/storage/archive/{kind}/{id}", Reach::Denied),
     ("GET", "/v2/storage/retention", Reach::Denied),
     ("POST", "/v2/storage/retention", Reach::Denied),
+    ("GET", "/v2/ui-state", Reach::Denied),
+    ("PUT", "/v2/ui-state", Reach::Denied),
+    ("GET", "/v2/engine/work", Reach::Denied),
+    ("POST", "/v2/engine/stop-when-quiet", Reach::Denied),
     ("POST", "/v2/storage/backup", Reach::Denied),
     ("GET", "/v2/storage/uninstall-plan", Reach::Denied),
     ("GET", "/v2/updates/preference", Reach::Phone),
@@ -557,7 +562,11 @@ async fn admit(gate: &Gate, mut request: Request, next: Next) -> Response {
     let (parts, body) = response.into_parts();
     Response::from_parts(
         parts,
-        Body::from_stream(body.into_data_stream().take_until(ended.cancelled_owned())),
+        Body::from_stream(
+            body.into_data_stream()
+                .take_until(ended.cancelled_owned())
+                .take_until(gate.stop.clone().cancelled_owned()),
+        ),
     )
 }
 

@@ -353,6 +353,38 @@ async fn nonzero_and_unknown_exit_block_all_downstream_nodes() {
 }
 
 #[tokio::test]
+async fn shutdown_refuses_new_workflows_and_preserves_pending_nodes() {
+    let fixture = Fixture::new();
+    let (sessions, workflows) = fixture.open().await;
+    let spec = graph(vec![fixture.node("task", &[])]);
+    workflows.submit("prior", spec.clone()).await.unwrap();
+
+    sessions.store.shutdown.cancel();
+    workflows.tick().await.unwrap();
+    let refused = workflows.submit("late", spec).await;
+
+    assert_eq!(
+        workflows.status("prior").await.unwrap().nodes[0].state,
+        WorkflowNodeState::Pending
+    );
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("engine is stopping")
+    );
+    assert!(workflows.status("late").await.is_err());
+    drop(workflows);
+    drop(sessions);
+    let (sessions, workflows) = fixture.open().await;
+    workflows.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    workflows.tick().await.unwrap();
+    sessions.tick().await.unwrap();
+    assert_eq!(fixture.launches(), 1);
+}
+
+#[tokio::test]
 async fn repeated_submit_and_restart_keep_exact_child_identity_without_relaunch() {
     let fixture = Fixture::new();
     let (sessions, workflows) = fixture.open().await;

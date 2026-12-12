@@ -10,6 +10,7 @@ use goblins_core::{
     harness::{ChatRecord, HarnessError, QueueAction, TurnRequest},
     mobile::Device,
     questions::Answer,
+    session::SessionError,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -436,6 +437,9 @@ async fn ceo_steer(
 
 fn queue_error(cause: HarnessError) -> Response {
     match cause {
+        HarnessError::Session(SessionError::Stopping) => {
+            error(StatusCode::CONFLICT, "engine is stopping")
+        }
         HarnessError::NotFound(_) => error(
             StatusCode::NOT_FOUND,
             "queued message is no longer available",

@@ -107,6 +107,7 @@ pub(crate) fn owner_routes() -> Router<Control> {
         .merge(crate::browser_api::routes())
         .merge(crate::usage_api::routes())
         .merge(crate::storage_api::routes())
+        .merge(crate::engine_api::routes())
         .merge(crate::updates_api::routes())
         .merge(crate::engine_stop_api::routes())
 }
@@ -517,6 +518,11 @@ async fn static_file(
 /// the later steps still run. Workflow graphs are not advanced here: tasks and
 /// portfolio plans are the single orchestration path.
 pub async fn tick(control: &Control) {
+    let stop = &control.app.engine_stop;
+    let _tick = stop.scheduler.lock().await;
+    if stop.token.is_cancelled() {
+        return;
+    }
     if let Err(error) = control.sessions.tick().await {
         eprintln!("admission: {error:#}");
     }
@@ -578,14 +584,6 @@ pub async fn serve(
     )
     .await?;
     write_json(&sessions.state_dir.join("connection.json"), &connection)?;
-    let worker_server = worker_listener.map(|listener| {
-        let router = crate::worker::router(sessions.workers.clone());
-        tokio::spawn(async move {
-            if let Err(error) = axum::serve(listener, router).await {
-                eprintln!("worker gateway: {error}");
-            }
-        })
-    });
     println!(
         "{}",
         json!({"address":connection.address,"home":format!("http://{}/",connection.address),"state_dir":sessions.state_dir,"runtime":"herdr"})
@@ -599,19 +597,39 @@ pub async fn serve(
         ui_dist,
     };
     control.app.phone.start(&control, phone).await?;
-    let scheduler = {
-        let control = control.clone();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(1));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                tick(&control).await;
+    let stop = &control.app.engine_stop;
+    let desktop = axum::serve(listener, router(control.clone()))
+        .with_graceful_shutdown(stop.requested())
+        .into_future();
+    let worker = async {
+        if let Some(listener) = worker_listener {
+            let router = crate::worker::router(sessions.workers.clone());
+            if let Err(error) = axum::serve(listener, router)
+                .with_graceful_shutdown(stop.requested())
+                .await
+            {
+                eprintln!("worker gateway: {error}");
             }
-        })
+        }
     };
-    let quiet = control.app.stop_when_quiet.clone();
-    let shutdown = async move {
+    let servers = async { tokio::join!(desktop, worker).0 };
+    tokio::pin!(servers);
+    let scheduled = control.clone();
+    stop.tasks.spawn(async move {
+        let stop = &scheduled.app.engine_stop;
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                () = stop.requested() => break,
+                _ = interval.tick() => {}
+            }
+            tick(&scheduled).await;
+        }
+    });
+    let quiet = &control.app.stop_when_quiet;
+    let shutdown = async {
         #[cfg(unix)]
         {
             let mut term =
@@ -620,31 +638,106 @@ pub async fn serve(
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {},
                 _ = term.recv() => {},
-                _ = quiet.stopped() => eprintln!("engine: stopping, as asked, now that nothing is in flight"),
+                () = stop.requested() => {},
+                () = quiet.stopped() => eprintln!("engine: stopping, as asked, now that nothing is in flight"),
             }
         }
         #[cfg(not(unix))]
-        {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {},
-                _ = quiet.stopped() => eprintln!("engine: stopping, as asked, now that nothing is in flight"),
-            }
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            () = stop.requested() => {},
+            () = quiet.stopped() => eprintln!("engine: stopping, as asked, now that nothing is in flight"),
         }
-        stopping.store(true, Ordering::Relaxed);
     };
-    let result = axum::serve(listener, router(control.clone()))
-        .with_graceful_shutdown(shutdown)
-        .await;
-    scheduler.abort();
-    let _ = scheduler.await;
-    control.app.phone.stop().await;
-    if let Some(server) = worker_server {
-        server.abort();
-        let _ = server.await;
-    }
+    let served = tokio::select! {
+        biased;
+        () = shutdown => None,
+        result = &mut servers => Some(result),
+    };
+    stopping.store(true, Ordering::Relaxed);
+    let mut stage = "scheduler";
+    let drained = tokio::time::timeout(Duration::from_secs(10), async {
+        let finish = async {
+            match served {
+                Some(result) => result,
+                None => servers.await,
+            }
+        };
+        let result = finish_listeners(stop, finish, control.app.phone.stop(), &mut stage).await;
+        stage = "background tasks";
+        stop.drain().await;
+        stage = "screen connectors";
+        control.app.computer.screens().stop_all().await?;
+        result.context("serve Goblins")
+    })
+    .await;
     // Viewer/controller shutdown leaves Herdr-owned terminals intact.
     let _ = std::fs::remove_file(sessions.state_dir.join("connection.json"));
-    result.context("serve Goblins")
+    match drained {
+        Ok(result) => {
+            result?;
+            write_json(&sessions.state_dir.join("stopped.json"), &stop.id)
+        }
+        Err(_) => {
+            sessions.store.drain_expired.cancel();
+            anyhow::bail!(
+                "incomplete stop after ten seconds waiting for {stage} ({} tracked tasks)",
+                stop.tasks.len()
+            )
+        }
+    }
+}
+
+async fn finish_listeners(
+    stop: &crate::engine_api::EngineStop,
+    servers: impl Future<Output = std::io::Result<()>>,
+    phone: impl Future<Output = ()>,
+    stage: &mut &'static str,
+) -> std::io::Result<()> {
+    let shutdown = async {
+        stop.stop_after_tick().await;
+        *stage = "listeners";
+        phone.await;
+    };
+    tokio::join!(servers, shutdown).0
+}
+
+#[tokio::test]
+async fn a_signal_stop_keeps_serving_requests_until_the_running_tick_finishes() {
+    let stop = crate::engine_api::EngineStop::default();
+    let tick = stop.scheduler.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new().route("/", get(|| async { "ready" }));
+    let server = axum::serve(listener, router).with_graceful_shutdown(stop.requested());
+    let mut stage = "scheduler";
+    let mut finishing = Box::pin(finish_listeners(
+        &stop,
+        async { server.await },
+        async {},
+        &mut stage,
+    ));
+    assert!(futures_util::poll!(&mut finishing).is_pending());
+
+    let request = async {
+        let reply = reqwest::get(format!("http://{address}/"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        drop(tick);
+        reply
+    };
+    let (served, reply) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(finishing, request)
+    })
+    .await
+    .expect("listener stalled while the scheduler was busy");
+
+    served.unwrap();
+    assert_eq!(reply, "ready");
+    assert_eq!(stage, "listeners");
 }
 
 pub struct ApiError(pub(crate) anyhow::Error);
@@ -794,7 +887,9 @@ fn session_error_status(error: &SessionError) -> StatusCode {
     match error {
         SessionError::Invalid(_) => StatusCode::BAD_REQUEST,
         SessionError::NotFound(_) => StatusCode::NOT_FOUND,
-        SessionError::Conflict(_) | SessionError::Uncertain(_) => StatusCode::CONFLICT,
+        SessionError::Stopping | SessionError::Conflict(_) | SessionError::Uncertain(_) => {
+            StatusCode::CONFLICT
+        }
         SessionError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }

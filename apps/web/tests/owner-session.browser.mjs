@@ -83,6 +83,18 @@ try {
   await shell.page.getByRole("button", { name: "Try again", exact: true }).click();
   await again;
 
+  const expired = await openTab();
+  for (const path of ["/v2/ui-state", "/v2/projects"]) {
+    fixture.failedOnPurpose.add(origin + path);
+    await expired.page.route(origin + path, (route) => route.fulfill({ status: 403, json: {} }));
+  }
+  await expired.page.route(origin + "/launch-again", (route) => route.fulfill({ status: 204, body: "" }));
+  await expired.goWithoutCode(fixture.launchAddress(origin + "/#shell"));
+  await expired.page.getByText("The engine restarted. Choose Reconnect.", { exact: true }).first().waitFor({ timeout: 10000 });
+  const reconnect = expired.page.waitForRequest(origin + "/launch-again", { timeout: 5000 });
+  await expired.page.locator('[data-note="unsaved"]').getByRole("button", { name: "Try again" }).click();
+  await reconnect;
+
   assert.deepEqual(errors, []);
   console.log(
     "Owner session browser check passed against the fixture controller: a fresh launch code leaves the address and opens Home with the token in the tab's session storage only, a reload keeps working without a code, a tab without a code shows the closed screen and asks the engine for nothing, a used code is refused, the served page never carries the token, and in the shell Try again asks the shell for a new code.",

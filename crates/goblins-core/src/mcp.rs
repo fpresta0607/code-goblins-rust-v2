@@ -2,12 +2,14 @@
 //! explicit per-server allowlists and durable operation identities.
 
 use crate::{
+    controller::ensure_private_dir,
     integrations::{
         ArgumentTemplate, AuthKind, AuthReadiness, BrowserControlProtocol, BrowserKind,
         CatalogDocument, EnvironmentMode, EnvironmentValue, IntegrationService,
         McpServerDefinition, McpTransport, SecretReference,
     },
     projects::{ProjectService, bounded_text, validate_id},
+    public_network::{PublicResolver, public_host},
     state::{Schema, StateError, StateStore, now_ms},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -41,10 +43,13 @@ use std::{
 use tokio::{process::Command, sync::Mutex};
 
 const MAX_RESULT: usize = 4 * 1024 * 1024;
+const LAUNCH_PREFIX: &str = "mcp-stdio-";
+const LAUNCH_RANDOM_CHARS: usize = 16;
 type Peer = RunningService<RoleClient, ()>;
 struct Connection {
     peer: Peer,
     secrets: Vec<String>,
+    _launch_dir: Option<tempfile::TempDir>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,6 +99,28 @@ impl McpService {
         catalog: Arc<IntegrationService>,
         projects: Arc<ProjectService>,
     ) -> Result<Arc<Self>> {
+        let state_dir = projects.state_dir().to_owned();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            ensure_private_dir(&state_dir)?;
+            for entry in std::fs::read_dir(state_dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(suffix) = name
+                    .to_str()
+                    .and_then(|name| name.strip_prefix(LAUNCH_PREFIX))
+                else {
+                    continue;
+                };
+                if suffix.len() == LAUNCH_RANDOM_CHARS
+                    && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    && ensure_private_dir(&entry.path()).is_ok()
+                {
+                    std::fs::remove_dir_all(entry.path())?;
+                }
+            }
+            Ok(())
+        })
+        .await??;
         store.call(|db,_| {
             let mut statement=db.prepare("SELECT data FROM mcp_operations_v1")?;
             let saved=statement.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
@@ -504,14 +531,30 @@ impl McpService {
             .environment_id
             .as_ref()
             .and_then(|id| document.environments.iter().find(|e| e.id == *id));
+        let mut launch_dir = None;
         let peer = match &server.transport {
             McpTransport::Stdio {
                 executable,
                 arguments,
             } => {
                 let program = crate::controller::executable_path(executable, cwd)?;
+                let mut builder = tempfile::Builder::new();
+                builder
+                    .prefix(LAUNCH_PREFIX)
+                    .rand_bytes(LAUNCH_RANDOM_CHARS);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    builder.permissions(std::fs::Permissions::from_mode(0o700));
+                }
+                let directory = builder.tempdir_in(self.projects.state_dir())?;
+                ensure!(
+                    !directory.path().starts_with(cwd),
+                    "MCP launcher directory cannot be in the project"
+                );
+                tokio::fs::write(directory.path().join("package.json"), b"{}").await?;
                 let mut command = Command::new(program);
-                command.current_dir(cwd);
+                command.current_dir(directory.path());
                 for (name, _) in std::env::vars_os() {
                     let key = name.to_string_lossy();
                     if key.starts_with("GOBLINS_")
@@ -583,16 +626,26 @@ impl McpService {
                 let (transport, _) = TokioChildProcess::builder(command)
                     .stderr(Stdio::null())
                     .spawn()?;
-                tokio::time::timeout(Duration::from_secs(15), ().serve(transport))
+                let working_dir = directory.path().display();
+                let peer = tokio::time::timeout(Duration::from_secs(15), ().serve(transport))
                     .await
-                    .context("MCP handshake timed out")?
-                    .map_err(|_| anyhow::anyhow!("MCP stdio handshake failed"))?
+                    .with_context(|| format!("MCP stdio handshake timed out in working directory {working_dir}"))?
+                    .map_err(|_| anyhow::anyhow!("MCP stdio handshake failed in working directory {working_dir}. Use an absolute path for script arguments."))?;
+                launch_dir = Some(directory);
+                peer
             }
             McpTransport::Http { url } => {
                 ensure!(
                     environment.is_none(),
                     "HTTP MCP does not apply process environment profiles"
                 );
+                if server.is_registry_import {
+                    let endpoint = url::Url::parse(url)?;
+                    ensure!(
+                        endpoint.scheme() == "https" && public_host(&endpoint),
+                        "Imported MCP servers require a public endpoint over HTTPS"
+                    );
+                }
                 let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone())
                     .max_concurrent_requests(1);
                 config.reinit_on_expired_session = false;
@@ -613,12 +666,10 @@ impl McpService {
                     config = config.auth_header(&token);
                     secrets.push(token);
                 }
-                let client = reqwest_mcp::Client::builder()
-                    .redirect(reqwest_mcp::redirect::Policy::none())
-                    .connect_timeout(Duration::from_secs(10))
-                    .timeout(Duration::from_secs(130))
-                    .build()?;
-                let transport = StreamableHttpClientTransport::with_client(client, config);
+                let transport = StreamableHttpClientTransport::with_client(
+                    http_client(server.is_registry_import)?,
+                    config,
+                );
                 tokio::time::timeout(Duration::from_secs(15), ().serve(transport))
                     .await
                     .context("MCP handshake timed out")?
@@ -629,7 +680,11 @@ impl McpService {
                     })?
             }
         };
-        let connection = Arc::new(Connection { peer, secrets });
+        let connection = Arc::new(Connection {
+            peer,
+            secrets,
+            _launch_dir: launch_dir,
+        });
         connections.insert(key, connection.clone());
         Ok(connection)
     }
@@ -670,6 +725,18 @@ impl McpService {
             .await?;
         Ok(())
     }
+}
+
+fn http_client(is_registry_import: bool) -> Result<reqwest_mcp::Client> {
+    let mut builder = reqwest_mcp::Client::builder()
+        .redirect(reqwest_mcp::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(130));
+    if is_registry_import {
+        builder = builder.dns_resolver(Arc::new(PublicResolver));
+    }
+    Ok(builder.build()?)
 }
 
 fn configuration_digest(
@@ -772,4 +839,55 @@ fn redact_argument_names(mut arguments: Map<String, Value>) -> Map<String, Value
         }
     }
     arguments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::http_client;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn mcp_dns_rejects_a_hostname_resolving_to_loopback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = http_client(true).unwrap();
+        let url = format!(
+            "http://localhost:{}/mcp",
+            listener.local_addr().unwrap().port()
+        );
+        tokio::select! {
+            result = client.get(url).send() => assert!(result.unwrap_err().is_connect()),
+            _ = listener.accept() => panic!("MCP connected to a private DNS result"),
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_does_not_follow_a_redirect_to_another_host() {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", origin.local_addr().unwrap());
+        let port = target.local_addr().unwrap().port();
+        let redirect = tokio::spawn(async move {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut socket).lines();
+            assert!(
+                lines
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .starts_with("POST /mcp")
+            );
+            while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+            socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost:{port}/mcp\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        });
+        let client = http_client(true).unwrap();
+        tokio::select! {
+            result = client.post(url).send() => assert_eq!(result.unwrap().status(), 307),
+            _ = target.accept() => panic!("MCP followed a redirect"),
+        }
+        redirect.await.unwrap();
+    }
 }

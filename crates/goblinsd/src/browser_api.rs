@@ -76,11 +76,17 @@ async fn socket(
     }
     let viewing = c.app.browser_viewers.admit(&project_id);
     let app = c.app.clone();
+    let tracked = c.app.engine_stop.tasks.token();
+    let shutdown = c.app.engine_stop.token.clone();
     Ok(upgrade
         .protocols([BROWSER_PROTOCOL])
         .max_message_size(MAX_INBOUND_BYTES)
         .max_frame_size(MAX_INBOUND_BYTES)
         .on_upgrade(move |socket| async move {
+            let _tracked = tracked;
+            if shutdown.is_cancelled() {
+                return;
+            }
             match viewing {
                 Some(_viewing) => serve(socket, app, project_id).await,
                 None => close(socket, "too_many_viewers").await,
@@ -233,6 +239,8 @@ async fn serve(socket: WebSocket, app: Arc<Application>, project_id: String) {
     }
     let reason = loop {
         tokio::select! {
+            biased;
+            () = app.engine_stop.requested() => break Some("engine_stopping"),
             message = inbound.next() => {
                 let Some(Ok(message)) = message else { break None };
                 if counted_since.elapsed() >= Duration::from_secs(1) {

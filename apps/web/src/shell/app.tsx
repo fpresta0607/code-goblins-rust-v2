@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createAttachmentStore } from "../chat-attachments";
 import { createDraftStore } from "../chat-drafts";
 import { createDecisionModelClient, type DecisionModel } from "../decision-model-api";
@@ -20,6 +20,7 @@ import { windowTitle } from "./attention-model";
 import { AwayReturn } from "./away-return";
 import { CeoArea } from "./ceo-area";
 import { CopiedNote } from "./copied-note";
+import { UnsavedNote } from "./unsaved-note";
 import { buildCrew, ceoState, type CrewSources } from "./crew-model";
 import { CrewSidebar } from "./crew-sidebar";
 import { DecisionAlert } from "./decision-alert";
@@ -29,7 +30,7 @@ import { projectChoices } from "./project-choices";
 import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
-import { PREFERENCES } from "./preferences";
+import { PREFERENCES, unsavedPreferences } from "./preferences";
 import { IDEA_TARGETS, isTourShown, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
 import { ownerTerminalId } from "./terminal-model";
 import { useShellData, type ShellData } from "./use-shell-data";
@@ -58,8 +59,9 @@ function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | 
 export function ShellApp() {
   const [token] = useState(() => ownerToken());
   const [api] = useState(() => createWorkspaceClient(token));
-  const [drafts] = useState(() => createDraftStore(PREFERENCES));
-  const [attachments] = useState(() => createAttachmentStore(PREFERENCES));
+  const generation = useSyncExternalStore(unsavedPreferences.subscribe, unsavedPreferences.generation);
+  const drafts = useMemo(() => createDraftStore(PREFERENCES), [generation]);
+  const attachments = useMemo(() => createAttachmentStore(PREFERENCES), [generation]);
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
   const [commandIntents] = useState(() => createOperationIntents(() => ownerTerminalId(crypto.randomUUID())));
   const [showsClient] = useState(() => createShowsClient(token));
@@ -84,6 +86,7 @@ export function ShellApp() {
   const copied = useCopyOnSelect();
   const isPhone = usePhone();
   const away = useAway(token);
+  const isUnsaved = useSyncExternalStore(unsavedPreferences.subscribe, unsavedPreferences.isUnsaved);
   const [tour, setTour] = useState<TourState>(() => readTour(PREFERENCES));
   const [theme, setThemeState] = useState<Theme>(() => {
     const stored = readTheme(localStorage);
@@ -256,7 +259,11 @@ export function ShellApp() {
   };
 
   const blocker = homeBlocker(data, ceoChat);
-  const connectionError = (data.isLoaded ? data.error : "") || (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") || updateNotice.failure || away.problem;
+  const connectionError =
+    (data.isLoaded ? data.error : "") ||
+    (data.wakeError ? `The CEO was not told: ${data.wakeError}` : "") ||
+    updateNotice.failure ||
+    away.problem;
   const unseen = isCommandCenterOpen ? undefined : queue.find((decision) => !acknowledgedIds.has(decision.id));
   const alert = away.isSilencing ? null : unseen ? (
     <DecisionAlert decision={unseen} onDismiss={() => setAcknowledgedIds((current) => new Set([...current, unseen.id]))} />
@@ -289,6 +296,7 @@ export function ShellApp() {
           <Wall scene={wallScene(isPhoneHome)} isVeiled />
           {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
           {copiedNote}
+          {isUnsaved && <UnsavedNote />}
           <AwayReturn />
           <WhatsNewPanel />
         </div>
@@ -315,6 +323,7 @@ export function ShellApp() {
           {ceoArea(isDesktopHome ? "home" : "chat")}
         </main>
         {copiedNote}
+        {isUnsaved && <UnsavedNote />}
         <AwayReturn />
         <WhatsNewPanel />
       </div>
