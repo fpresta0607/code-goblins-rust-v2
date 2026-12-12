@@ -194,7 +194,6 @@ These are on the integration branch and not in 2.0.0-2.
 
 These are in open pull requests.
 
-- Archiving that tries a kept CEO turn again after a week and moves a quest's file uses with it, so its files can be cleared.
 - Root issues and scheduled asks, which come after 2.0.
 
 ### Planned
