@@ -15,6 +15,18 @@ on:
       - '.github/workflows/native-desktop.yml'
       - '.github/workflows/check-windows-installer-content.yml'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      rehearsal:
+        required: true
+        type: boolean
+    outputs:
+      windows_sha256:
+        value: ${{ jobs.windows-installer-content.outputs.sha256 }}
+      disk_sha256:
+        value: ${{ jobs.desktop.outputs.disk_sha256 }}
+      update_sha256:
+        value: ${{ jobs.desktop.outputs.update_sha256 }}
 
 permissions:
   contents: read
@@ -29,14 +41,13 @@ concurrency:
 
 jobs:
   desktop:
+    outputs:
+      disk_sha256: ${{ steps.mounted.outputs.disk_sha256 }}
+      update_sha256: ${{ steps.mounted.outputs.update_sha256 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            bundle: deb
-          - os: macos-15
-            bundle: dmg
+        os: ${{ fromJSON(inputs.rehearsal && '["macos-15"]' || '["ubuntu-24.04","macos-15"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -110,7 +121,7 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
       - name: Bundle development desktop
         working-directory: apps/desktop
-        run: cargo tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
+        run: cargo tauri build --ci --bundles "${{ runner.os == 'Linux' && 'deb' || 'dmg' }}" -- --locked
       - name: Linux package check, install and visible native WebView smoke
         if: runner.os == 'Linux'
         shell: bash
@@ -130,7 +141,10 @@ jobs:
           # production runtime default. Capture the actual mapped window.
           dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" bash scripts/native-desktop-smoke.sh
       - name: macOS mount native package and inspect bundled runtime
+        id: mounted
         if: runner.os == 'macOS'
+        env:
+          REHEARSAL: ${{ inputs.rehearsal }}
         shell: bash
         run: |
           set -euo pipefail
@@ -148,6 +162,20 @@ jobs:
           file "$app/Contents/MacOS/goblins-desktop"
           file "$app/Contents/Resources/runtime/goblinsd"
           echo "Mounted development DMG, verified runtime and Home assets. No notarization or physical-device claim."
+          if [[ "$REHEARSAL" == true ]]; then
+            mkdir "$RUNNER_TEMP/mac-rehearsal"
+            cp "$package" "$RUNNER_TEMP/mac-rehearsal/disk.dmg"
+            COPYFILE_DISABLE=1 tar -C "$mount" -czf "$RUNNER_TEMP/mac-rehearsal/update.tar.gz" "Code Goblins.app"
+            echo "disk_sha256=$(shasum -a 256 "$package" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+            echo "update_sha256=$(shasum -a 256 "$RUNNER_TEMP/mac-rehearsal/update.tar.gz" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: runner.os == 'macOS' && inputs.rehearsal
+        with:
+          name: mac-rehearsal
+          path: ${{ runner.temp }}/mac-rehearsal
+          if-no-files-found: error
+          retention-days: 7
       - name: macOS launch from the dmg without Herdr, its window title and a picture
         if: runner.os == 'macOS'
         shell: bash
@@ -193,7 +221,7 @@ jobs:
   # right for recorded output. It starts no engine and builds no installer.
   windows-shell:
     name: Windows shell build and recorded-output tests (no WSL2, no installer)
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 45
     defaults:
       run:
@@ -232,7 +260,7 @@ jobs:
 
   windows-installer:
     name: Windows MSI build, unsigned, for the installer content check
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 60
     outputs:
       version: ${{ steps.placed.outputs.version }}

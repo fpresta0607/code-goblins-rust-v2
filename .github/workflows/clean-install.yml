@@ -20,6 +20,7 @@ env:
 
 jobs:
   clean-linux:
+    if: github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && github.ref_protected)
     runs-on: ubuntu-24.04
     timeout-minutes: 95
     steps:
@@ -33,7 +34,9 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle
-          test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
+          test -c /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
           python3 -m unittest discover -s scripts -p test_clean_install.py
       - name: Prepare build tools and virtual machine
         run: |
@@ -76,9 +79,58 @@ jobs:
           test "${#packages[@]}" -eq 1
           python3 -I scripts/check-linux-package.py "${packages[0]}" --herdr "$RUNNER_TEMP/herdr-core"
           python3 -I scripts/clean-install.py host "${packages[0]}" "$RUNNER_TEMP/clean-linux.json"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then cp "${packages[0]}" "$RUNNER_TEMP/candidate.deb"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: linux-rehearsal
+          path: ${{ runner.temp }}/candidate.deb
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: clean-linux-${{ env.CANDIDATE_SHA }}
           path: ${{ runner.temp }}/clean-linux.json
+          if-no-files-found: error
+          retention-days: 30
+
+  native:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected
+    uses: ./.github/workflows/native-desktop.yml
+    with:
+      rehearsal: true
+
+  rehearsal:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected
+    needs: [clean-linux, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require the candidate on main and run the release refusal matrix
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git merge-base --is-ancestor "$CANDIDATE_SHA" refs/remotes/origin/main
+          python3 -m unittest discover -s scripts -p 'test_release*.py'
+          python3 -m unittest discover -s scripts -p test_update_manifest.py
+          python3 -m unittest discover -s scripts -p test_signing_identity.py
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: '{linux-rehearsal,mac-rehearsal,windows-installer-development,clean-linux-${{ github.sha }}}'
+          path: ${{ runner.temp }}/candidate
+          merge-multiple: true
+      - name: Rehearse the checked inventory using only disposable test signatures
+        env:
+          WINDOWS_SHA256: ${{ needs.native.outputs.windows_sha256 }}
+          DISK_IMAGE_SHA256: ${{ needs.native.outputs.disk_sha256 }}
+          MACOS_SHA256: ${{ needs.native.outputs.update_sha256 }}
+        run: python3 scripts/test_release_matrix.py --rehearse "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/receipt.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rehearsal-receipt-${{ github.sha }}
+          path: ${{ runner.temp }}/receipt.json
           if-no-files-found: error
           retention-days: 30
