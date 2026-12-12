@@ -17,7 +17,7 @@ import { SetupProjectsFixture } from "./setup-projects-fixture";
 
 function SetupState({ name, children }: { name: string; children: ReactNode }) {
   return (
-    <div role="group" aria-label={`Setup: ${name}`} className="grid content-start">
+    <div role="group" aria-label={`Setup: ${name}`} className="grid grid-cols-1 content-start">
       {children}
     </div>
   );
@@ -26,7 +26,7 @@ function SetupState({ name, children }: { name: string; children: ReactNode }) {
 export function SetupStates() {
   return (
     <GalleryGroup title="Setup: each card in each state">
-      <div className="grid items-start gap-6 rounded-surface p-6 ring-1 ring-divider xl:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-6 rounded-surface p-2 ring-1 ring-divider sm:p-6 xl:grid-cols-2">
         <SetupState name="computer missing programs">
           <SetupMachineFixture />
         </SetupState>

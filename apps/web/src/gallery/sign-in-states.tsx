@@ -17,7 +17,7 @@ const CHOOSE: SignInStepView = { kind: "choose", methods: SIGN_IN_METHODS, onCho
 
 function SignInState({ name, children }: { name: string; children: ReactNode }) {
   return (
-    <div role="group" aria-label={`Sign-in: ${name}`} className="grid content-start">
+    <div role="group" aria-label={`Sign-in: ${name}`} className="grid grid-cols-1 content-start">
       {children}
     </div>
   );
@@ -37,7 +37,7 @@ function SetupSignIn({ status, step, isBusy, failure }: { status: SetupAgent["st
 export function SignInStates() {
   return (
     <GalleryGroup title="Sign-in: each outcome of a press">
-      <div className="wall-tile grid items-start gap-6 rounded-surface p-6 ring-1 ring-divider xl:grid-cols-2">
+      <div className="wall-tile grid grid-cols-1 items-start gap-6 rounded-surface p-2 ring-1 ring-divider sm:p-6 xl:grid-cols-2">
         <SignInState name="under way in a terminal">
           <SetupSignIn status="signing-in" step={PENDING} />
         </SignInState>

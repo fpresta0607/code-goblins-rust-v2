@@ -23,7 +23,7 @@ export function CardsSection() {
   return (
     <GallerySection id="cards" title="Cards">
       <GalleryGroup title="Question, command and sign-in step">
-        <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2 rounded-surface p-2 ring-1 ring-divider sm:p-6">
           <QuestionCardFixture />
           <div className="grid gap-6">
             <RunCard persona="operations" asker="Rook asks you to run this" command="npm run migrate -- --env staging" facts={RUN_FACTS} onCopy={noop} onSkip={noop} onRun={noop} />
@@ -34,7 +34,7 @@ export function CardsSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Permission: a command, a file change, and a command from outside the sandbox">
-        <div className="grid grid-cols-3 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+        <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3 rounded-surface p-2 ring-1 ring-divider sm:p-6">
           <PermissionCard persona="operations" asker="Rook" command="npm run migrate -- --env staging" rawInput={JSON.stringify({ command: "npm run migrate -- --env staging" })} facts={PERMISSION_FACTS} onCopy={noop} onDecline={noop} onAllowInChat={noop} onAllowOnce={noop} />
           <PermissionCard
             persona="builder"
@@ -52,14 +52,14 @@ export function CardsSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Question with no answer yet">
-        <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2 rounded-surface p-2 ring-1 ring-divider sm:p-6">
           <QuestionCardFixture initialSelectedId={null} />
           <QuestionCardFixture initialSelectedId="other" />
         </div>
       </GalleryGroup>
 
       <GalleryGroup title="A lone question with its evidence, and a command in a stack">
-        <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2 rounded-surface p-2 ring-1 ring-divider sm:p-6">
           <QuestionCardFixture
             total={1}
             evidence={
@@ -86,7 +86,7 @@ export function CardsSection() {
       </GalleryGroup>
 
       <GalleryGroup title="Review">
-        <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2 rounded-surface p-2 ring-1 ring-divider sm:p-6">
           <ReviewCard
             persona="reviewer"
             asker="Moss reviewed Login tests"
@@ -102,15 +102,15 @@ export function CardsSection() {
       </GalleryGroup>
 
       <GalleryGroup title="The return report panel: three things need you, one decision already changed and one change refused; and a quiet stretch after a reset">
-        <div className="grid grid-cols-2 items-start gap-6">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
           <AwayReportFixture label="Return report: needs you" needsYou={AWAY_NEEDS} failure={{ seq: 5, message: "this decision was already changed with other words" }} heldShows={6} />
           <AwayReportFixture label="Return report: nothing needs you" needsYou={[]} problems={AWAY_PROBLEMS} />
         </div>
       </GalleryGroup>
 
       <GalleryGroup title="Setup">
-        <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
-          <div className="col-span-2">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2 rounded-surface p-2 ring-1 ring-divider sm:p-6">
+          <div className="col-span-full">
             <SetupAgentsFixture />
           </div>
           <SetupProjectsFixture initialId="atlas" />

@@ -616,7 +616,7 @@ try {
     await assertClean(phone, SETTINGS_SECTION, label);
     assert.deepEqual(await phone.evaluate(overflowing, QUESTS_SECTION), [], `${label}: no quest state reaches past the edge`);
     await assertClean(phone, QUESTS_SECTION, label);
-    for (const section of [TERMINAL_SECTION, BROWSER_SECTION, CONNECTIONS_SECTION, FILES_SECTION, GIT_SECTION]) {
+    for (const section of ['section[aria-labelledby="cards-heading"]', TERMINAL_SECTION, BROWSER_SECTION, CONNECTIONS_SECTION, FILES_SECTION, GIT_SECTION]) {
       assert.deepEqual(await phone.evaluate(overflowing, section), [], `${label}: nothing in ${section} reaches past the edge`);
       await assertClean(phone, section, label);
     }

@@ -8,7 +8,7 @@ export function ModelChangeStates() {
   const stopping = { ...PROPOSAL, text: "The CEO proposes that the decision model send no project's briefs.", changes: { project_ids: [] } };
   return (
     <GalleryGroup title="Decision model proposal">
-      <div className="grid grid-cols-2 items-start gap-6 rounded-surface p-6 ring-1 ring-divider">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2 rounded-surface p-2 ring-1 ring-divider sm:p-6">
         <ModelChangeCard age="4m" text={PROPOSAL.text} changes={cardChanges(PROPOSAL, DECISION_MODEL)} onDecline={noop} onApply={noop} />
         <ModelChangeCard age="2h" text={stopping.text} changes={cardChanges(stopping, DECISION_MODEL)} pager={{ position: 1, total: 2, onPositionChange: noop }} isBusy onDecline={noop} onApply={noop} />
       </div>
