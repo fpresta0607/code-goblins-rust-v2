@@ -139,18 +139,17 @@ try {
   for (const name of ["Browser tools", "GitHub", "Sentry"]) await expect(row(name)).toHaveAttribute("aria-expanded", "false");
   await review("connections-list");
 
-  const remainingGrants = new Set(["github", "sentry"]);
-  for (const id of remainingGrants) {
-    const url = `${origin}/v2/mcp/servers/${id}/oauth`;
-    await page.route(url, (route) => route.fulfill({ json: { accounts: remainingGrants.has(id) ? [{ project_id: "atlas", signed_in: true, needs_encrypted_store_approval: false }] : [] } }));
-    await page.route(`${url}/sign-out`, (route) => {
-      assert.deepEqual(route.request().postDataJSON(), { project_id: "atlas" });
-      remainingGrants.delete(id);
-      return route.fulfill({ json: { signed_in: false } });
-    });
-  }
-  const signOut = detail.getByRole("button", { name: "Sign out", exact: true });
+  const oauth = (id) => `/v2/mcp/servers/${id}/oauth`;
+  const signOutRequest = (id) => ({ path: `${oauth(id)}/sign-out`, body: { project_id: "atlas" } });
   const projectAccess = detail.getByRole("group", { name: "Project access" });
+  const browserAccounts = page.waitForResponse(origin + oauth("browser-tools"));
+  await row("Browser tools").click();
+  const status = await browserAccounts;
+  assert.deepEqual(await status.json(), { accounts: [] });
+  await expect(projectAccess).toHaveCount(0);
+  fixture.oauthGrants.add("github:atlas");
+  fixture.oauthGrants.add("sentry:atlas");
+  const signOut = detail.getByRole("button", { name: "Sign out", exact: true });
   await row("GitHub").click();
   await expect(row("GitHub")).toHaveAttribute("aria-expanded", "true");
   await expect(projectAccess).toContainText("Signed in with OAuth");
@@ -179,9 +178,10 @@ try {
   assert.ok(!leaked.includes("not-for-the-screen") && !leaked.includes("/secret/github-token") && !leaked.includes("<script>"), "nothing about where a connector lives or what it answered reaches the screen");
   assert.equal(await page.evaluate(() => "owned" in window), false);
   await review("connections-open");
+  assert.deepEqual(requests, [], "browsing connections never writes");
   await signOut.click();
   await expect(projectAccess).toHaveCount(0);
-  assert.equal(remainingGrants.has("github"), false);
+  assert.deepEqual(requests, [signOutRequest("github")]);
 
   await past.getByRole("button", { name: /^Search issues/ }).click();
   const commandCenter = page.getByRole("region", { name: "Command Center", exact: true });
@@ -194,7 +194,8 @@ try {
   await row("Sentry").click();
   await signOut.click();
   await expect(projectAccess).toHaveCount(0);
-  assert.equal(remainingGrants.size, 0);
+  const signOuts = [signOutRequest("github"), signOutRequest("sentry")];
+  assert.deepEqual(requests, signOuts);
   for (const text of ["Runs its tools without asking", "List issues", "No calls yet"]) await expect(detail.getByText(text, { exact: true })).toBeVisible();
   await expect(detail.getByText("Profile needs sign-in", { exact: true })).toHaveCount(0);
 
@@ -209,7 +210,7 @@ try {
   await failure.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(failure).toHaveCount(0);
 
-  assert.deepEqual(requests, [], "browsing connections never writes");
+  assert.deepEqual(requests, signOuts, "browsing connections adds no writes");
   const endpoint = "https://weather.example/mcp";
   const manifest = JSON.stringify({
     $schema: "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
@@ -256,41 +257,27 @@ try {
   await confirm.click();
   await expect(row("io.example/weather")).toContainText("2 tools");
   assert.deepEqual(imports, [expected, { ...expected, confirm: preview }]);
-  assert.deepEqual(requests, [], "import never requests an installation or tool call");
+  assert.deepEqual(requests, signOuts, "import never requests an installation or tool call");
 
-  const access = `${origin}/v2/mcp/servers/${server.id}/oauth`;
   const login = "https://login.example/authorize";
   const origins = { resource_origin: "https://weather.example", issuer_origin: "https://login.example" };
-  let sameOrigin = true;
-  let isSignedIn = false;
-  const actions = [];
-  await page.route(access, (route) => route.fulfill({ json: { accounts: [{ project_id: "atlas", signed_in: isSignedIn, needs_encrypted_store_approval: false }] } }));
-  await page.route(`${access}/start`, (route) => {
-    actions.push(route.request().postDataJSON());
-    if (sameOrigin) return route.fulfill({ json: { ...origins, resource_origin: origins.issuer_origin, link: login } });
-    return route.fulfill({ json: { ...origins, link: actions.at(-1).confirm ? login : null } });
-  });
-  await page.route(`${access}/sign-out`, (route) => {
-    actions.push(route.request().postDataJSON());
-    isSignedIn = false;
-    return route.fulfill({ json: { signed_in: false } });
-  });
   await page.context().route(login, (route) => {
-    isSignedIn = true;
+    fixture.oauthGrants.add(`${server.id}:atlas`);
     return route.fulfill({ body: "Signed in", contentType: "text/plain" });
   });
   await row("io.example/weather").click();
   const account = detail.getByRole("group", { name: "Project access" });
   await expect(account).toContainText("Atlas");
+  await expect(account).not.toContainText("Studio");
   await expect(account).toContainText("Signed out");
   const signIn = account.getByRole("button", { name: "Sign in", exact: true });
   await signIn.focus();
   await page.keyboard.press("Enter");
-  const open = account.getByRole("link", { name: "Open login.example" });
-  await expect(open).toBeVisible();
+  const open = account.getByRole("link");
+  await expect(open).toHaveAttribute("href", "https://weather.example/authorize");
   const warning = account.getByText("weather.example will receive access granted at login.example", { exact: true });
   await expect(warning).toHaveCount(0);
-  sameOrigin = false;
+  fixture.oauthIssuers.set(server.id, origins.issuer_origin);
   await signIn.click();
   await expect(warning).toBeVisible();
   await expect(open).toHaveCount(0);
@@ -303,6 +290,7 @@ try {
   await reviewAction("oauth-confirm", allow);
   await page.keyboard.press("Enter");
   await expect(warning).toHaveCount(0);
+  await expect(open).toHaveAccessibleName("Open login.example");
   await expect(open).toHaveAttribute("rel", "noopener noreferrer");
   await expect(open).toHaveAttribute("href", login);
   await reviewAction("oauth", open);
@@ -312,16 +300,16 @@ try {
   const provider = await popup;
   await expect(provider.getByText("Signed in")).toBeVisible();
   await provider.close();
-  await expect(account).toContainText("Signed in");
+  await expect(account).toContainText("Signed in with OAuth");
   await expect(open).toHaveCount(0);
   await account.getByRole("button", { name: "Sign out" }).click();
   await expect(account).toContainText("Signed out");
-  assert.deepEqual(actions, [
-    { project_id: "atlas", approve_encrypted_store: false },
-    { project_id: "atlas", approve_encrypted_store: false },
-    { project_id: "atlas", approve_encrypted_store: false },
-    { project_id: "atlas", approve_encrypted_store: false, confirm: origins },
-    { project_id: "atlas" },
+  const start = { path: `${oauth(server.id)}/start`, body: { project_id: "atlas", approve_encrypted_store: false } };
+  assert.deepEqual(requests, [
+    ...signOuts,
+    start, start, start,
+    { ...start, body: { ...start.body, confirm: origins } },
+    signOutRequest(server.id),
   ]);
   await page.setViewportSize(PHONE);
   await expect(crew).toHaveCount(0);
