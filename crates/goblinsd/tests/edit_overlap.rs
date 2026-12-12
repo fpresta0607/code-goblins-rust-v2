@@ -598,7 +598,7 @@ fn by_id<'a>(nodes: &'a [Value], id: &str) -> &'a Value {
 #[tokio::test]
 async fn work_whose_claims_meet_a_running_quest_waits_and_names_it_while_separate_work_starts() {
     let f = Fixture::new().await;
-    f.create_task("quest-a", &["src/auth"]).await;
+    f.create_task("quest-a", &["src/forms"]).await;
     f.implement(
         "quest-a",
         |worktree| {
@@ -640,7 +640,7 @@ async fn work_whose_claims_meet_a_running_quest_waits_and_names_it_while_separat
     assert_eq!(claims_src["waits_for"], "quest-a");
     assert_eq!(
         claims_src["reason"],
-        "waiting for quest quest-a \"Quest quest-a\": it claims \"src/auth\", which overlaps this work's claim \"src\""
+        "waiting for quest quest-a \"Quest quest-a\": it claims \"src/forms\", which overlaps this work's claim \"src\""
     );
     assert_eq!(
         claims_src["assignment"],
