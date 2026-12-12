@@ -312,6 +312,32 @@
   clip-path: inherit;
 }
 
+@utility tour-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  color: var(--color-text);
+  background: transparent;
+  overflow: hidden;
+  &::backdrop {
+    background: transparent;
+  }
+  & [data-spotlight] {
+    box-shadow: 0 0 0 150vmax var(--tour-scrim);
+    outline: 2px solid var(--color-focus);
+    outline-offset: var(--space-1);
+  }
+  & [data-tour-card] {
+    width: min(var(--tour-width), calc(100% - 2 * var(--gap-block)));
+  }
+}
+
 @utility panel-dialog {
   width: min(var(--panel-width), calc(100vw - 2 * var(--space-8)));
   max-width: none;
@@ -385,6 +411,10 @@
     linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
     var(--composer-away-edge) border-box;
   box-shadow: var(--composer-away-glow);
+}
+
+@utility goblin-wall {
+  background: linear-gradient(155deg, var(--color-surface), var(--color-canvas) 65%, var(--color-sunk));
 }
 
 @utility wall {

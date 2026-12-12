@@ -44,8 +44,8 @@ export function SessionScene() {
     <AppWindow title="Dig in" isTall>
       <CrewSidebar openIds={["ceo", "login"]} commandCenterCount={1} ceo={{ id: "ceo", persona: "ceo", state: "waiting", title: "CEO", detail: "all projects" }} />
       <div className="relative isolate grid grid-work min-h-0 min-w-0">
-        <Wall scene="working" isVeiled />
-        <div className="grid grid-chat min-h-0 min-w-0">
+        <div className="relative isolate grid grid-chat min-h-0 min-w-0">
+          <Wall scene="working" isVeiled />
           <Stream>
             <UserMessage>Fix the failing login tests on atlas, then open a pull request.</UserMessage>
             <p className="max-w-measure">On it. Pip has the fix and Moss will check the patch before anything merges.</p>
@@ -62,6 +62,7 @@ export function SessionScene() {
         </div>
         <div className="grid min-h-0 min-w-0 border-l border-divider">
           <Tile
+            data-feature="goblin"
             lead={<Goblin persona="builder" state="working" size="sm" />}
             name="Login tests"
             detail={<GoblinMeta goblinName="Pip" repository="atlas" harness="codex" />}

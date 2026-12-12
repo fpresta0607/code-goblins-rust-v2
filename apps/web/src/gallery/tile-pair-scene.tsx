@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { CrewSidebar } from "./crew-sidebar";
 import { WorkChat } from "./work-chat";
-import { Wall } from "../ui/wall";
 
 type TilePairSceneProps = { title: string; prompt: string; reply: string; openIds: readonly string[]; children: ReactNode };
 
@@ -15,7 +14,6 @@ export function TilePairScene({ title, prompt, reply, openIds, children }: TileP
           <CrewSidebar isCollapsed openIds={openIds} commandCenterCount={0} />
         </div>
         <div className="relative isolate grid min-h-0 min-w-0 lg:grid-work-tiled">
-          <Wall scene="working" isVeiled />
           <div className="hidden min-h-0 min-w-0 lg:grid">
             <WorkChat prompt={prompt} reply={reply} />
           </div>

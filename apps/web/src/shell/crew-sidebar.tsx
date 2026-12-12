@@ -40,6 +40,7 @@ export function CrewSidebar({ isCollapsed, ceoState, ceoDetail, isCeoOpen, crewS
             <CrewRow
               key={member.id}
               data-feature="sidebar-goblin"
+              hasQuest={questId !== null}
               persona={member.persona}
               state={member.state}
               title={member.title}

@@ -28,11 +28,11 @@ export function TileFrame({ tileId, "data-feature": feature, lead, name, heading
   const swap = useTileSwap(tileId, tiles);
   if (isPhone) {
     return (
-      <>
+      <div className={feature === "goblin" ? "goblin-wall flex min-h-0 flex-1 flex-col" : "contents"}>
         <PhoneTopBar lead={lead} name={name} heading={heading} detail={detail} onBack={showHome} />
         <div data-feature={feature} className="min-h-0 flex-1 overflow-auto">{children}</div>
         {footer}
-      </>
+      </div>
     );
   }
   const isMaximized = tiles.layout.maximizedId === tileId;

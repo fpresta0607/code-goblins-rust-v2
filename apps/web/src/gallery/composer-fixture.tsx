@@ -12,7 +12,8 @@ import { noop } from "./fixtures";
 const SWITCHED: Readonly<Partial<Record<ComposerMode, ComposerMode>>> = { ask: "away", away: "ask", unreadable: "ask" };
 
 type ComposerFixtureProps = {
-  variant: "hero" | "dock";
+  variant: "hero" | "home" | "dock";
+  onSend?: (draft: string) => void;
   initialMode: ComposerMode;
   placeholder: string;
   initialDraft?: string;
@@ -30,6 +31,7 @@ const NOTHING_ATTACHED: readonly DraftAttachment[] = [];
 
 export function ComposerFixture({
   variant,
+  onSend,
   initialMode,
   placeholder,
   initialDraft = "",
@@ -61,7 +63,7 @@ export function ComposerFixture({
       onModeSwitch={switched && (() => setMode(switched))}
       attachments={{ rows, notice: attachmentNotice ?? null, canAdd: canAttach, onAdd: noop, onPasteText: noop, onRemove: (key) => setRows(rows.filter((row) => row.key !== key)) }}
       onDictate={noop}
-      onSend={noop}
+      onSend={onSend ? () => { onSend(draft); setDraft(""); } : noop}
       onSendNow={canSendNow ? noop : undefined}
       onStop={isTurnRunning ? noop : undefined}
     />

@@ -211,12 +211,13 @@ try {
   await launcher.getByRole("textbox", { name: "Search", exact: true }).fill("help");
   await launcher.getByRole("button", { name: /^Help/ }).click();
   await page.getByRole("region", { name: "Help", exact: true }).getByRole("button", { name: /^Start tour/ }).click();
-  const tour = ceo.getByRole("group", { name: "Tour", exact: true });
+  const tour = page.getByRole("dialog", { name: "Tour", exact: true });
   await tour.waitFor();
-  await dockField.focus();
+  await expect(tour.getByRole("button", { name: "Next" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(tour).toHaveCount(0);
   assert.equal(posts("/cancel").length, 0, "Escape leaves the tour before it stops anything");
+  await dockField.focus();
   await page.keyboard.press("Escape");
   await ceo.getByText("Stopped", { exact: true }).waitFor();
   assert.equal(posts(`/chats/ceo-chat/turns/${ceoTurn.id}/cancel`).length, 1);

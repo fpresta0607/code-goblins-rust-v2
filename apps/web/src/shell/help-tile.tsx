@@ -11,7 +11,7 @@ import { TileFrame } from "./tile-frame";
 import { useComposerPreferences } from "./use-composer-preferences";
 
 export function HelpTile({ tileId }: { tileId: string }) {
-  const { api, intents, ceoChat, crewSources, isFresh, refresh, showCeo, showHome, newQuest, openCommandCenter, away, tiles, moveTour, openIdea } = useShell();
+  const { api, intents, ceoChat, crewSources, isFresh, refresh, showHome, isPhone, newQuest, openCommandCenter, away, tiles, moveTour, openIdea } = useShell();
   const [failure, setFailure] = useState("");
   const sendKeys = useComposerPreferences();
 
@@ -22,7 +22,7 @@ export function HelpTile({ tileId }: { tileId: string }) {
       () => {
         intents.complete(scope);
         refresh();
-        showCeo();
+        newQuest();
       },
       (error: unknown) => setFailure(errorMessage(error)),
     );
@@ -35,7 +35,7 @@ export function HelpTile({ tileId }: { tileId: string }) {
   };
   const startTour = () => {
     moveTour("start");
-    showHome();
+    if (!isPhone) showHome();
   };
 
   return (

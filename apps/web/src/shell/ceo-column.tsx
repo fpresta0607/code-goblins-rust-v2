@@ -16,8 +16,6 @@ import { useShell } from "./shell-context";
 import { areShowsHeld, chatShows } from "./shows-model";
 import { StatusLine } from "./status-line";
 import { StreamNote } from "./stream-note";
-import { Tour } from "./tour";
-import { isTourShown } from "./tour-model";
 import type { Speaker } from "./turn-stream";
 import type { ComposerVoice } from "./use-composer-dictation";
 import { useComposerPreferences } from "./use-composer-preferences";
@@ -37,7 +35,7 @@ type CeoColumnProps = {
 
 /** The CEO's one durable conversation beside the tiles. It points to waiting cards and never repeats them. */
 export function CeoColumn({ chat, session, slash, mention, voice, blocker, connectionError, focusRevision }: CeoColumnProps) {
-  const { away, decisions, isPhone, tiles, tour, moveTour, shows } = useShell();
+  const { away, decisions, isPhone, tiles, shows } = useShell();
   const sendKeys = useComposerPreferences();
   const dockRef = useRef<HTMLDivElement>(null);
   const shown = useMemo(() => chatShows(shows, areShowsHeld(away.mode)), [shows, away.mode]);
@@ -63,7 +61,7 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
         chat={chat}
         speaker={CEO_SPEAKER}
         empty={emptyPanel("ceo")}
-        hasTrailing={session.queued.length > 0 || waiting !== null || isTourShown(tour)}
+        hasTrailing={session.queued.length > 0 || waiting !== null}
         isCentered={isCentered}
         pointsToCards={false}
         shows={shown}
@@ -87,20 +85,19 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
               />
             ))}
             {waiting && <StreamNote icon="inbox" text={waiting.text} note={waiting.note} />}
-            <Tour onClose={() => dockRef.current?.querySelector("textarea")?.focus()} />
           </>
         }
       />
-      <div ref={dockRef} className={joinClasses(isPhone ? "dock-safe px-3" : "composer-dock", isCentered && "mx-auto w-composer max-w-full")}>
+      <div data-feature="composer" ref={dockRef} className={joinClasses(isPhone ? "dock-safe px-3" : "composer-dock", isCentered && "mx-auto w-composer max-w-full")}>
         {away.notice && <StatusLine tone={away.notice.tone} text={away.notice.text} className="pb-2" />}
         {sentNow && <StatusLine tone={sentNow.tone} text={sentNow.text} className="pb-2" />}
         {failure && <StatusLine tone="danger" text={failure} className="pb-2" />}
         <DictationLine voice={voice} className="pb-2" />
         <Composer
-          variant="dock"
+          variant={isCentered || isPhone ? "home" : "dock"}
           mode={away.mode}
           draft={session.draft}
-          placeholder="Tell the CEO"
+          placeholder={isCentered || isPhone ? "Tell the CEO what to build" : "Tell the CEO"}
           canSend={session.canSend}
           slash={slash}
           mention={mention}
@@ -114,7 +111,6 @@ export function CeoColumn({ chat, session, slash, mention, voice, blocker, conne
           onSendNow={session.canSendNow ? session.sendNow : undefined}
           sendKeys={sendKeys}
           onStop={session.canStop ? session.stop : undefined}
-          onDismiss={isTourShown(tour) ? () => moveTour("leave") : undefined}
           onDictate={voice.onDictate}
           dictationPhase={voice.phase}
         />

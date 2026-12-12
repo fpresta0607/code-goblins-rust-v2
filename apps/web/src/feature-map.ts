@@ -13,6 +13,7 @@ export type FixtureState =
   | "first-run-new"
   | "first-run-machine"
   | "signing-in"
+  | "empty-home"
   | "ready"
   | "crew"
   | "steering"
@@ -206,7 +207,6 @@ export type FeatureId =
   | "sign-in-link"
   | "sign-in-methods"
   | "sign-in-refused"
-  | "tour-offer"
   | "tour"
   | `tour-${IdeaId}`
   | "help-tour"
@@ -287,14 +287,13 @@ const browserOf = (project: string): readonly Step[] => [...OPEN_BROWSER, press(
 const IN_CONTROL: readonly Step[] = [...browserOf("Atlas"), press("Take control", { within: "browser" })];
 const OPEN_TABS: readonly Step[] = [...browserOf("Atlas"), press("2 tabs", { within: "browser-address" })];
 const IN_MY_TAB: readonly Step[] = [...OPEN_TABS, press("Vite app", { isNamePrefix: true, within: "browser-tabs" })];
-const OPEN_CEO = { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] };
 const tourCard = (...shown: readonly FeatureId[]): Reach =>
   everywhere([...OPEN_HELP, press("Start tour", { isNamePrefix: true, within: "help" }), ...shown.map((card) => press("Next", { within: card }))]);
 
 export const FEATURES = {
-  home: { name: "Home", mark: "home", state: "ready", reach: ON_HOME },
-  wall: { name: "Wall", mark: "wall", state: "ready", reach: ON_HOME },
-  "wall-veiled": { name: "Wall behind the work", mark: "wall", state: "ready", reach: OPEN_CEO },
+  home: { name: "Home greeting", mark: "home", state: "empty-home", reach: ON_HOME },
+  wall: { name: "Home wall", mark: "wall", state: "empty-home", reach: ON_HOME },
+  "wall-veiled": { name: "Wall behind the CEO", mark: "wall", state: "ready", reach: ON_HOME },
   composer: { name: "Composer", mark: "composer", state: "ready", reach: ON_HOME },
   away: { name: "Away", mark: "home", state: "ready", reach: everywhere([press("Mode: Ask first. Shift Tab switches")]) },
   "away-saving": { name: "Away saving its report", mark: "home", state: "away-saving", reach: ON_HOME },
@@ -307,9 +306,9 @@ export const FEATURES = {
     state: "away-report",
     reach: everywhere([press("Close", { within: "away-report" }), ...searchFor("away", press("Away report", { isNamePrefix: true, within: "launcher" }))]),
   },
-  ceo: { name: "CEO", mark: "ceo", state: "streaming", reach: { desktop: [press("CEO", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("CEO, conversation")] } },
-  "working-line": { name: "CEO at work", mark: "working-line", state: "ceo-working", reach: OPEN_CEO },
-  "message-foot": { name: "Message foot", mark: "message-foot", state: "ready", reach: OPEN_CEO },
+  ceo: { name: "Home conversation", mark: "ceo", state: "streaming", reach: ON_HOME },
+  "working-line": { name: "CEO at work", mark: "working-line", state: "ceo-working", reach: ON_HOME },
+  "message-foot": { name: "Message foot", mark: "message-foot", state: "ready", reach: ON_HOME },
   "slash-menu": { name: "Skills and commands", mark: "slash-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "/" }]) },
   "mention-menu": { name: "File mentions", mark: "mention-menu", state: "streaming", reach: everywhere([{ kind: "type", field: "Tell the CEO what to build", text: "Look at @" }]) },
   copied: {
@@ -356,7 +355,7 @@ export const FEATURES = {
   "sidebar-away": { name: "Away row", mark: "sidebar-away", state: "ready", reach: ON_DESKTOP },
   "sidebar-settings": { name: "Settings row", mark: "sidebar-settings", state: "ready", reach: ON_DESKTOP },
   goblin: {
-    name: "Goblin tile",
+    name: "Goblin conversation on a gradient",
     mark: "goblin",
     state: "crew",
     reach: { desktop: [press("Login tests", { isNamePrefix: true, within: "crew-sidebar" })], phone: [press("Login tests", { isNamePrefix: true, within: "crew-faces" })] },
@@ -491,18 +490,18 @@ export const FEATURES = {
   },
   "file-search": { name: "File search", mark: "files", state: "files", reach: everywhere([...IN_ATLAS_FILES, { kind: "type", field: "Search files", text: "session" }]) },
   "launcher-file": { name: "File from search", mark: "file-view", state: "files", reach: everywhere(searchFor("session", press("session.rs", { isNamePrefix: true, within: "launcher" }))) },
-  "stream-picture": { name: "Picture in the stream", mark: "stream-picture", state: "files", reach: OPEN_CEO },
+  "stream-picture": { name: "Picture in the stream", mark: "stream-picture", state: "files", reach: ON_HOME },
   artifact: {
     name: "Artifact tile",
     mark: "artifact",
     state: "artifacts",
-    reach: { desktop: [...OPEN_CEO.desktop, press("Open Suite times")], phone: [...OPEN_CEO.phone, press("Open Suite times")] },
+    reach: everywhere([press("Open Suite times")]),
   },
-  drawing: { name: "Drawing in the stream", mark: "drawing", state: "artifacts", reach: OPEN_CEO },
-  component: { name: "Component in the stream", mark: "component", state: "artifacts", reach: OPEN_CEO },
-  "stream-file": { name: "File in the stream", mark: "stream-file", state: "artifacts", reach: OPEN_CEO },
+  drawing: { name: "Drawing in the stream", mark: "drawing", state: "artifacts", reach: ON_HOME },
+  component: { name: "Component in the stream", mark: "component", state: "artifacts", reach: ON_HOME },
+  "stream-file": { name: "File in the stream", mark: "stream-file", state: "artifacts", reach: ON_HOME },
   "question-evidence": { name: "Question with evidence", mark: "component", state: "waiting-evidence", reach: WAITING_CARD },
-  show: { name: "Show", mark: "show", state: "shows", reach: OPEN_CEO },
+  show: { name: "Show", mark: "show", state: "shows", reach: ON_HOME },
   git: { name: "Git", mark: "git", state: "git", reach: everywhere(IN_QUEST_GIT) },
   "git-diff": { name: "Diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("session.rs", { isNamePrefix: true, within: "git" })]) },
   "git-new-file": { name: "New file diff", mark: "git-diff", state: "git", reach: everywhere([...IN_QUEST_GIT, press("refresh.rs", { isNamePrefix: true, within: "git" })]) },
@@ -587,13 +586,12 @@ export const FEATURES = {
   "sign-in-link": { name: "Sign-in link", mark: "sign-in-link", state: "signing-in", reach: SIGN_IN_CODEX_THEN_LEAVE_ITS_TERMINAL_ON_PHONE },
   "sign-in-methods": { name: "Sign-in methods", mark: "sign-in-methods", state: "signing-in", reach: everywhere([signInPress("Gemini CLI")]) },
   "sign-in-refused": { name: "Sign-in refused", mark: "sign-in-refused", state: "signing-in", reach: everywhere([signInPress("Pi")]) },
-  "tour-offer": { name: "Tour offer", mark: "tour-offer", state: "first-run", reach: everywhere(FINISH_FIRST_RUN) },
-  tour: { name: "Tour", mark: "tour-ceo", state: "first-run", reach: everywhere([...FINISH_FIRST_RUN, press("Start tour", { within: "tour-offer" })]) },
-  "tour-ceo": { name: "The CEO card", mark: "tour-ceo", state: "ready", reach: tourCard() },
-  "tour-quest": { name: "Quests card", mark: "tour-quest", state: "ready", reach: tourCard("tour-ceo") },
-  "tour-goblin": { name: "Goblins card", mark: "tour-goblin", state: "ready", reach: tourCard("tour-ceo", "tour-quest") },
-  "tour-command-center": { name: "Command Center card", mark: "tour-command-center", state: "ready", reach: tourCard("tour-ceo", "tour-quest", "tour-goblin") },
-  "tour-away": { name: "Away card", mark: "tour-away", state: "ready", reach: tourCard("tour-ceo", "tour-quest", "tour-goblin", "tour-command-center") },
+  tour: { name: "Tour", mark: "tour-ceo", state: "first-run", reach: everywhere(FINISH_FIRST_RUN) },
+  "tour-ceo": { name: "The CEO card", mark: "tour-ceo", state: "crew", reach: tourCard() },
+  "tour-quest": { name: "Quests card", mark: "tour-quest", state: "crew", reach: tourCard("tour-ceo") },
+  "tour-goblin": { name: "Goblins card", mark: "tour-goblin", state: "crew", reach: tourCard("tour-ceo", "tour-quest") },
+  "tour-command-center": { name: "Command Center card", mark: "tour-command-center", state: "crew", reach: tourCard("tour-ceo", "tour-quest", "tour-goblin") },
+  "tour-away": { name: "Away card", mark: "tour-away", state: "crew", reach: tourCard("tour-ceo", "tour-quest", "tour-goblin", "tour-command-center") },
   "help-tour": { name: "Start tour", mark: "help-tour", state: "ready", reach: IN_HELP },
   "help-idea-ceo": { name: "The CEO idea", mark: "help-idea-ceo", state: "ready", reach: IN_HELP },
   "help-idea-quest": { name: "Quests idea", mark: "help-idea-quest", state: "ready", reach: IN_HELP },

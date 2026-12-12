@@ -1,17 +1,18 @@
-import { useEffect, useRef, type HTMLAttributes, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from "react";
 
 const FOCUSABLE = "button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])";
 
 type PanelDialogProps = Pick<HTMLAttributes<HTMLDialogElement>, "data-feature"> & {
   label: string;
   isFullScreen: boolean;
+  isSpotlight?: boolean;
   children: ReactNode;
   onClose: () => void;
 };
 
-export function PanelDialog({ label, isFullScreen, children, onClose, "data-feature": feature }: PanelDialogProps) {
+export function PanelDialog({ label, isFullScreen, isSpotlight, children, onClose, "data-feature": feature }: PanelDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     const opener = document.activeElement;
     dialog?.showModal();
@@ -26,7 +27,7 @@ export function PanelDialog({ label, isFullScreen, children, onClose, "data-feat
       aria-label={label}
       data-feature={feature}
       data-full={isFullScreen ? "" : undefined}
-      className="panel-dialog"
+      className={isSpotlight ? "tour-dialog" : "panel-dialog"}
       onCancel={(event) => {
         event.preventDefault();
         onClose();

@@ -107,7 +107,6 @@ const review = async (name, beforePicture = async () => {}, shown = chat) => {
 };
 
 try {
-  await page.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^CEO/ }).click();
   await chat.getByText(LAST_REPLY, { exact: true }).waitFor();
   await expect(showOf("Why I kept the retry table on disk")).toBeVisible();
 
@@ -228,7 +227,6 @@ try {
   await pipTile.getByRole("button", { name: "Close tile", exact: true }).click();
 
   const second = await openPage();
-  await second.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^CEO/ }).click();
   await second.locator('[data-feature="ceo"]').getByText(LAST_REPLY, { exact: true }).waitFor();
   assert.deepEqual(await second.evaluate(streamEntries), await page.evaluate(streamEntries), "two pages show the same shows in the same order");
 
@@ -259,7 +257,6 @@ try {
   assert.deepEqual(outsideReads, [], "a show never reads from another site");
 
   await page.reload();
-  await page.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^CEO/ }).click();
   await showOf("A new picture arrives while you watch").waitFor();
   const labels = await page.evaluate(streamEntries);
   const refused = ["A picture from another site", "A picture too large to draw", "A widget the schema refuses"];
@@ -329,7 +326,6 @@ try {
   fixture.shows = null;
   await page.reload();
   const readsBeforeUnserved = showsReads.length;
-  await page.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^CEO/ }).click();
   await chat.getByText("I will.", { exact: true }).waitFor();
   for (const poll of [1, 2]) await page.waitForResponse((response) => new URL(response.url()).pathname === "/v2/chats", { timeout: 10_000 * poll });
   assert.equal(showsReads.length - readsBeforeUnserved, 1, "an engine that does not serve shows is asked once, not on every poll");

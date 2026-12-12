@@ -1118,6 +1118,10 @@ const FIXTURE_STATES = {
     fixture.setup = createSetup();
   },
   "signing-in": addSigningInAgents,
+  "empty-home": (fixture) => {
+    const chat = addCeo(fixture);
+    fixture.turnEvents.set(chat.turns[0].id, []);
+  },
   ready: (fixture) => {
     addCeo(fixture);
   },

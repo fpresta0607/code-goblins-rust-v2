@@ -29,9 +29,9 @@ export function PhoneTopBar({ lead, name, heading, detail, onBack }: PhoneTopBar
           {waitingCount}
         </Keycap>
       ) : (
-        <IconButton isStrong icon="inbox" label="Command Center" onClick={openCommandCenter} />
+        <IconButton isStrong icon="inbox" data-feature="command-center-button" label="Command Center" onClick={openCommandCenter} />
       )}
-      <IconButton isStrong icon="plus" label="New tile" onClick={() => tiles.openLauncher(null)} />
+      <IconButton isStrong icon="plus" data-tour-launcher="" label="New tile" onClick={() => tiles.openLauncher(null)} />
     </header>
   );
 }

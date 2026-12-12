@@ -607,6 +607,17 @@ try {
   for (const theme of ["Night", "Light"]) {
     await chooseTheme(page, theme);
     await assertClean(page, ".ui", theme);
+    const home = page.locator("[data-tour-root]").last();
+    const field = home.getByRole("textbox", { name: /^Tell the CEO/ });
+    await field.fill("Check the build");
+    await field.press("Enter");
+    await home.locator("p").filter({ hasText: "Check the build" }).waitFor();
+    assert.equal(await home.getByRole("button", { name: /Open CEO/ }).count(), 0);
+    assert.match(await page.locator('[data-feature="goblin"]').first().evaluate((node) => getComputedStyle(node).backgroundImage), /^linear-gradient/);
+    await home.getByRole("button", { name: "Start tour" }).click();
+    const tour = page.getByRole("dialog", { name: "Tour" });
+    await tour.locator("[data-spotlight]").waitFor();
+    await tour.getByRole("button", { name: "End tour" }).click();
     await assertSettingsContent(page, theme);
     await assertToolsContent(page, theme);
     await assertOverlapContent(page, theme);

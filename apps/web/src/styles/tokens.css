@@ -134,6 +134,8 @@
   --setup-clearance: 320px;
   --setup-clearance-phone: 256px;
   --panel-width: 640px;
+  --tour-width: 368px;
+  --tour-scrim: color-mix(in srgb, var(--night-975) 72%, transparent);
   --panel-scrim: color-mix(in srgb, var(--color-sunk) 72%, transparent);
   --launcher-width: 440px;
   --chat-min-width: 320px;

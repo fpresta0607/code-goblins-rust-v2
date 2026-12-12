@@ -12,7 +12,6 @@ import type { IdeaId } from "../ui/help/help-content";
 import { joinClasses } from "../ui/join-classes";
 import { readSettingsSection, type SettingsSectionId } from "../ui/settings-sections";
 import { UpdateNotice } from "../ui/settings/update-notice";
-import { Wall, type Scene } from "../ui/wall";
 import { useDecisions } from "../use-decisions";
 import { usePhone } from "../use-phone";
 import { createWorkspaceClient, type Chat } from "../workspace-api";
@@ -31,6 +30,7 @@ import type { HomeBlocker } from "./home-composer";
 import { ShellContext, type Shell } from "./shell-context";
 import { TileView } from "./tile-view";
 import { PREFERENCES, unsavedPreferences } from "./preferences";
+import { Tour } from "./tour";
 import { IDEA_TARGETS, isTourShown, nextTourState, offerTour, persistTour, readTour, type TourEvent, type TourState } from "./tour-model";
 import { ownerTerminalId } from "./terminal-model";
 import { useShellData, type ShellData } from "./use-shell-data";
@@ -94,8 +94,7 @@ export function ShellApp() {
     return stored;
   });
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => localStorage.getItem(SIDEBAR_STORAGE_KEY) === "collapsed");
-  // Where the owner is: Home, the CEO conversation, or the tile last asked for.
-  const [view, setView] = useState<"home" | "ceo" | "tile">("home");
+  const [isTileShown, setTileShown] = useState(false);
   const [focusRevision, setFocusRevision] = useState(0);
   const [acknowledgedIds, setAcknowledgedIds] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -116,7 +115,7 @@ export function ShellApp() {
 
   const { openLauncher, focus } = tiles;
   useEffect(() => {
-    if (focus.revision > 0) setView("tile");
+    if (focus.revision > 0) setTileShown(true);
   }, [focus.revision]);
 
   const toggleSidebar = () => {
@@ -126,7 +125,7 @@ export function ShellApp() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (isTourShown(tour) || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
       if (key !== "k" && key !== "b") return;
       event.preventDefault();
@@ -180,12 +179,12 @@ export function ShellApp() {
   });
   const ceoGoblinState = ceoState(ceoChat, isFresh, ceoChat !== undefined && waitingChatIds.includes(ceoChat.id));
 
-  const showCeoColumn = (next: "home" | "ceo") => {
-    setView(next);
+  const showHome = () => {
+    setTileShown(false);
     if (tiles.layout.maximizedId !== null) tiles.toggleMaximized(tiles.layout.maximizedId);
   };
   const newQuest = () => {
-    showCeoColumn("home");
+    showHome();
     setFocusRevision((revision) => revision + 1);
   };
   const openCommandCenter = () => tiles.open({ kind: "command-center" });
@@ -202,7 +201,7 @@ export function ShellApp() {
   });
   const openIdea = (id: IdeaId) => {
     const target = IDEA_TARGETS[id];
-    if (target.kind === "ceo") showCeoColumn("ceo");
+    if (target.kind === "ceo") newQuest();
     if (target.kind === "tile") tiles.open(target.content);
     if (target.kind === "away") away.turnOn();
   };
@@ -248,13 +247,12 @@ export function ShellApp() {
     addProject: isFirstRunNeeded
       ? () => {
           firstRun.go("projects");
-          showCeoColumn("ceo");
+          showHome();
         }
       : undefined,
-    setUpCeo: isFirstRunNeeded ? () => showCeoColumn("ceo") : undefined,
+    setUpCeo: isFirstRunNeeded ? showHome : undefined,
     openUsage: (chatId) => tiles.open({ kind: "usage", chatId }),
-    showHome: () => setView("home"),
-    showCeo: () => showCeoColumn("ceo"),
+    showHome,
     newQuest,
   };
 
@@ -272,60 +270,66 @@ export function ShellApp() {
   );
   const focusedTile = tiles.tiles.find((tile) => tile.id === focus.tileId);
   const copiedNote = copied.notice && <CopiedNote key={copied.notice.id} notice={copied.notice} onGone={copied.clearNotice} />;
-  const ceoArea = (ceoView: "home" | "chat") => (
+  const ceoArea = (
     <CeoArea
       chat={ceoChat}
-      view={ceoView}
       ceoState={ceoGoblinState}
       blocker={blocker}
       connectionError={connectionError}
       focusRevision={focusRevision}
       alert={alert}
-      onSent={() => setView("ceo")}
-      onOpenConversation={() => setView("ceo")}
     />
   );
 
-  const wallScene = (isHome: boolean): Scene => (away.mode === "away" ? "afk" : isHome ? "regular" : "working");
-
-  if (isPhone) {
-    const isPhoneHome = view === "home" || (view === "tile" && !focusedTile);
-    return (
-      <ShellContext.Provider value={shell}>
-        <div className={joinClasses(ROOT_CLASSES, "touch-targets relative isolate flex flex-col")}>
-          <Wall scene={wallScene(isPhoneHome)} isVeiled />
-          {view === "tile" && focusedTile ? <TileView tile={focusedTile} /> : ceoArea(view === "ceo" ? "chat" : "home")}
-          {copiedNote}
-          {isUnsaved && <UnsavedNote />}
-          <AwayReturn />
-          <WhatsNewPanel />
-        </div>
-      </ShellContext.Provider>
-    );
-  }
-
-  const isDesktopHome = view === "home" && tiles.tiles.length === 0;
+  const isTourOpen = tour.kind === "card" && !blocker;
+  const previousTour = useRef(tour);
+  useLayoutEffect(() => {
+    const previous = previousTour.current;
+    previousTour.current = tour;
+    if (previous.kind !== "card" || tour.kind === "card") return;
+    const opener = !previous.isFirstRun && document.querySelector<HTMLElement>('[data-feature="help-tour"]');
+    (opener || document.querySelector<HTMLElement>('[data-feature="composer"] textarea'))?.focus();
+  }, [tour]);
+  const phoneTile = isTileShown && !isTourOpen ? focusedTile : undefined;
   return (
     <ShellContext.Provider value={shell}>
-      <div className={joinClasses(ROOT_CLASSES, "grid", isSidebarCollapsed ? "grid-app-collapsed" : "grid-app")}>
-        <CrewSidebar
-          isCollapsed={isSidebarCollapsed}
-          ceoState={ceoGoblinState}
-          ceoDetail={ceo ? "all projects" : data.isLoaded ? "not set up" : ""}
-          isCeoOpen
-          crewStatus={!data.isLoaded ? (data.error ? null : "Loading the crew") : crew.length === 0 ? "No goblins at work" : null}
-          onToggleCollapsed={toggleSidebar}
-          onNewQuest={newQuest}
-          onOpenCeo={() => showCeoColumn("ceo")}
-        />
-        <main className="relative isolate min-h-0 min-w-0">
-          <Wall scene={wallScene(isDesktopHome)} isVeiled={!isDesktopHome} />
-          {ceoArea(isDesktopHome ? "home" : "chat")}
-        </main>
+      <div className={joinClasses(ROOT_CLASSES, isPhone ? "touch-targets relative isolate flex flex-col" : isSidebarCollapsed ? "grid grid-app-collapsed" : "grid grid-app")}>
+        {isPhone ? (
+          phoneTile ? <TileView tile={phoneTile} /> : ceoArea
+        ) : (
+          <>
+            <CrewSidebar
+              isCollapsed={isSidebarCollapsed}
+              ceoState={ceoGoblinState}
+              ceoDetail={ceo ? "all projects" : data.isLoaded ? "not set up" : ""}
+              isCeoOpen
+              crewStatus={!data.isLoaded ? (data.error ? null : "Loading the crew") : crew.length === 0 ? "No goblins at work" : null}
+              onToggleCollapsed={toggleSidebar}
+              onNewQuest={newQuest}
+              onOpenCeo={newQuest}
+            />
+            <main className="relative isolate min-h-0 min-w-0">{ceoArea}</main>
+          </>
+        )}
         {copiedNote}
         {isUnsaved && <UnsavedNote />}
         <AwayReturn />
         <WhatsNewPanel />
+        {isTourOpen && (
+          <Tour
+            idea={tour.idea}
+            mode={away.mode}
+            onMove={moveTour}
+            onPress={(idea) => {
+              if (idea !== "away") moveTour("leave");
+              const quest = crew.find((member) => member.questId !== null);
+              const goblin = crew.find((member) => member.chatId !== null);
+              if (idea === "quest" && quest?.questId) tiles.open({ kind: "quests", questId: quest.questId });
+              else if (idea === "goblin" && goblin?.chatId) shell.openGoblin(goblin.chatId);
+              else openIdea(idea);
+            }}
+          />
+        )}
       </div>
     </ShellContext.Provider>
   );

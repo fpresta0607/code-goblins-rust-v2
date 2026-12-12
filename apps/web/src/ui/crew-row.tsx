@@ -10,6 +10,7 @@ type CrewRowProps = Pick<HTMLAttributes<HTMLButtonElement>, "data-feature"> & {
   title: string;
   label?: string;
   detail: ReactNode;
+  hasQuest?: boolean;
   isOpen?: boolean;
   isExpanded?: boolean;
   isLive?: boolean;
@@ -22,11 +23,12 @@ function spokenName(label: string | undefined, title: string, state: GoblinState
   return isCollapsed ? title : undefined;
 }
 
-export function CrewRow({ persona, state, title, label, detail, isOpen = false, isExpanded, isLive = false, isCollapsed = false, onSelect, "data-feature": feature }: CrewRowProps) {
+export function CrewRow({ persona, state, title, label, detail, hasQuest, isOpen = false, isExpanded, isLive = false, isCollapsed = false, onSelect, "data-feature": feature }: CrewRowProps) {
   return (
     <button
       type="button"
       data-feature={feature}
+      data-tour-quest={hasQuest && isCollapsed ? "" : undefined}
       onClick={onSelect}
       aria-current={isOpen ? "true" : undefined}
       aria-expanded={isExpanded}
@@ -42,7 +44,7 @@ export function CrewRow({ persona, state, title, label, detail, isOpen = false, 
       {!isCollapsed && (
         <>
           <span className="min-w-0">
-            <span className="block leading-snug font-semibold">{title}</span>
+            <span data-tour-quest={hasQuest ? "" : undefined} className="block leading-snug font-semibold">{title}</span>
             <span className="flex items-center gap-1 text-xs whitespace-nowrap text-muted">{detail}</span>
           </span>
           <span className="ml-auto grid place-items-center pl-1">

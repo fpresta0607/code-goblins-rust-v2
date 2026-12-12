@@ -1,7 +1,5 @@
-import type { ReactNode } from "react";
 import { Goblin } from "../ui/goblin";
 import type { GoblinState } from "../ui/goblin-art";
-import { IconButton } from "../ui/icon-button";
 import { PixelHeading } from "../ui/pixel-heading";
 import type { ComposerMention, ComposerSlash } from "../ui/composer";
 import type { ChatSession } from "../use-chat-session";
@@ -18,23 +16,20 @@ type HomeStageProps = {
   blocker: HomeBlocker | null;
   connectionError: string;
   focusRevision: number;
-  alert: ReactNode;
 };
 
 /** Home: the CEO's greeting and one composer over the workshop. A waiting card shows on the sidebar's Command Center entry. */
-export function HomeStage({ session, slash, mention, voice, ceoState, blocker, connectionError, focusRevision, alert }: HomeStageProps) {
-  const { tiles } = useShell();
+export function HomeStage({ session, slash, mention, voice, ceoState, blocker, connectionError, focusRevision }: HomeStageProps) {
+  const { isPhone } = useShell();
   return (
-    <div data-feature="home" className="relative grid h-full min-w-0 grid-cols-1 place-content-center-safe justify-items-center gap-6 overflow-auto p-8">
-      <div className="absolute top-4 right-4 flex items-center gap-4">
-        {alert}
-        <IconButton icon="plus" label="New tile" onClick={() => tiles.openLauncher(null)} />
-      </div>
+    <div className="grid min-h-0 flex-1 grid-cols-1 place-content-center-safe justify-items-center gap-4 overflow-auto p-4">
       <div className="grid grid-cols-1 justify-items-center gap-2">
-        <Goblin persona="ceo" state={ceoState} size="hero" isLive />
-        <PixelHeading as="h1" size="hero" className="text-center">
-          {blocker?.isFirstRun ? "Welcome to the workshop" : "What are we building?"}
-        </PixelHeading>
+        <Goblin persona="ceo" state={ceoState} size={isPhone ? "lg" : "hero"} isLive />
+        {(blocker === null || blocker.isFirstRun) && (
+          <PixelHeading as="h1" size={isPhone ? "xl" : "hero"} className="text-center">
+            {blocker?.isFirstRun ? "Welcome to the workshop" : "What are we building?"}
+          </PixelHeading>
+        )}
       </div>
       <HomeComposer session={session} slash={slash} mention={mention} voice={voice} blocker={blocker} connectionError={connectionError} focusRevision={focusRevision} />
     </div>

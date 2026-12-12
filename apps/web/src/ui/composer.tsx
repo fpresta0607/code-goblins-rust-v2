@@ -42,7 +42,7 @@ function mentionMenu(mention: ComposerMention, token: MentionToken): OpenMenu {
 }
 
 type ComposerProps = {
-  variant: "hero" | "dock";
+  variant: "hero" | "home" | "dock";
   mode: ComposerMode;
   draft: string;
   isCommand?: boolean;
@@ -60,7 +60,6 @@ type ComposerProps = {
   onSend: () => void;
   onSendNow?: () => void;
   onStop?: () => void;
-  onDismiss?: () => void;
   sendKeys?: ComposerPreferences;
 };
 
@@ -114,7 +113,6 @@ export function Composer({
   onSend,
   onSendNow,
   onStop,
-  onDismiss,
   sendKeys = DEFAULT_COMPOSER_PREFERENCES,
 }: ComposerProps) {
   const menuId = useId();
@@ -201,11 +199,10 @@ export function Composer({
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const sendAction = sendKeyAction(event, sendKeys, onSendNow !== undefined);
     if (event.key === "Escape") {
-      const action = escapeAction({ isMenuOpen: menu !== null, canDismiss: onDismiss !== undefined, canStop: onStop !== undefined });
+      const action = escapeAction({ isMenuOpen: menu !== null, canStop: onStop !== undefined });
       if (action === "none") return;
       event.preventDefault();
       if (action === "close-menu") setDraftWithMenuClosed(draft);
-      if (action === "dismiss") onDismiss?.();
       if (action === "stop") onStop?.();
     } else if (active && handleMenuKey(event, active)) {
       event.preventDefault();
@@ -314,10 +311,10 @@ export function Composer({
 
   if (!isHero) {
     return (
-      <div data-mode={mode} {...dropHandlers} className={joinClasses("relative grid gap-1 rounded-surface border-2 bg-surface p-2", DOCK_EDGES[mode])}>
+      <div data-mode={mode} {...dropHandlers} className={joinClasses("relative grid gap-1 rounded-surface border-2 p-2", variant === "home" ? HERO_EDGES[mode] : joinClasses("bg-surface", DOCK_EDGES[mode]))}>
         {menuPanel}
         {attached}
-          <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1">
           {attachButton(false)}
           {field}
           {dictate(false)}
@@ -329,6 +326,7 @@ export function Composer({
             <GlyphKey glyph={keyKind} label={SEND_KEY_LABELS[keyKind]} disabled={keyKind === "send" && !canSend} onClick={keyKind === "stop" ? onStop : onSend} />
           )}
         </div>
+        {variant === "home" && <div><ModeButton mode={mode} onClick={onModeSwitch} /></div>}
       </div>
     );
   }

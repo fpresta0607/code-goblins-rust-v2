@@ -13,6 +13,8 @@ export function CrewFixtureRow({ crew, isOpen = false, isCollapsed = false }: Cr
     );
   return (
     <CrewRow
+      data-feature={crew.id === "ceo" ? "sidebar-ceo" : "sidebar-goblin"}
+      hasQuest={crew.id !== "ceo"}
       persona={crew.persona}
       state={crew.state}
       title={crew.title}

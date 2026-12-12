@@ -18,7 +18,7 @@ type EventDecisionProps = {
 };
 
 export function EventDecisionCard({ decision, pager, tileId }: EventDecisionProps) {
-  const { crewSources, decisions, mergeTrains, tiles, openSettings, showCeo, isPhone } = useShell();
+  const { crewSources, decisions, mergeTrains, tiles, openSettings, newQuest, isPhone } = useShell();
   const { card } = decision;
   const summary = summarizeDecision(decision, crewSources);
   const isBusy = decisions.busyId !== null;
@@ -48,7 +48,7 @@ export function EventDecisionCard({ decision, pager, tileId }: EventDecisionProp
   const detail = isUpdate ? `Version ${card.version}` : isStopped ? `Turn ${card.state}` : card.title;
   const open = () => {
     if (isUpdate) openSettings("about");
-    else if (isStopped) showCeo();
+    else if (isStopped) newQuest();
     else tiles.open({ kind: "quests", questId: card.task_id }, tileId);
   };
   return (

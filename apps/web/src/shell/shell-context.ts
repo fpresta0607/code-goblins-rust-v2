@@ -59,7 +59,6 @@ export type Shell = {
   setUpCeo?: () => void;
   openUsage: (chatId: string | null) => void;
   showHome: () => void;
-  showCeo: () => void;
   newQuest: () => void;
 };
 

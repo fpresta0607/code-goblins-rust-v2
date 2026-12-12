@@ -1,8 +1,8 @@
 import { IDEAS, type IdeaId } from "../ui/help/help-content.ts";
 import type { TileContent } from "./tile-layout.ts";
 
-export type TourState = { kind: "unoffered" } | { kind: "offered" } | { kind: "card"; idea: IdeaId } | { kind: "left" } | { kind: "finished" };
-export type TourEvent = "offer" | "start" | "next" | "leave";
+export type TourState = { kind: "unoffered" } | { kind: "card"; idea: IdeaId; isFirstRun: boolean } | { kind: "left" } | { kind: "finished" };
+export type TourEvent = "offer" | "start" | "next" | "back" | "leave";
 export type IdeaTarget = { kind: "ceo" } | { kind: "tile"; content: TileContent } | { kind: "away" };
 
 export const IDEA_TARGETS: Readonly<Record<IdeaId, IdeaTarget>> = {
@@ -19,21 +19,23 @@ const OFFERED = "offered";
 export function nextTourState(state: TourState, event: TourEvent): TourState {
   switch (event) {
     case "offer":
-      return state.kind === "unoffered" ? { kind: "offered" } : state;
     case "start":
-      return { kind: "card", idea: IDEAS[0].id };
+      if (event === "offer" && state.kind !== "unoffered") return state;
+      return { kind: "card", idea: IDEAS[0].id, isFirstRun: event === "offer" };
+    case "back":
     case "next": {
       if (state.kind !== "card") return state;
-      const following = IDEAS.at(IDEAS.findIndex((idea) => idea.id === state.idea) + 1);
-      return following ? { kind: "card", idea: following.id } : { kind: "finished" };
+      const index = IDEAS.findIndex((idea) => idea.id === state.idea);
+      const following = IDEAS[event === "back" ? Math.max(0, index - 1) : index + 1];
+      return following ? { ...state, idea: following.id } : { kind: "finished" };
     }
     case "leave":
-      return state.kind === "offered" || state.kind === "card" ? { kind: "left" } : state;
+      return state.kind === "card" ? { kind: "left" } : state;
   }
 }
 
 export function isTourShown(state: TourState): boolean {
-  return state.kind === "offered" || state.kind === "card";
+  return state.kind === "card";
 }
 
 export function offerTour(state: TourState, storage: Pick<Storage, "getItem">): TourState {

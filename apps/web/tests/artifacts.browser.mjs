@@ -129,16 +129,14 @@ const review = async (name, shown, bring) => {
   await setTheme("night");
   await page.setViewportSize(VIEWPORTS.desktop);
 };
-const openCeo = async () => {
-  if (page.viewportSize().width === VIEWPORTS.phone.width) await page.getByRole("button", { name: "CEO, conversation", exact: true }).click();
-  else await crew.getByRole("button", { name: /^CEO/ }).click();
+const waitForCeo = async () => {
   await chat.getByText("The full report is in the project.", { exact: true }).waitFor();
 };
 
 try {
   await page.goto(origin);
   await page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
-  await openCeo();
+  await waitForCeo();
 
   const fileRow = chat.locator('[data-feature="stream-file"]').getByRole("button", { name: /^Release report/ });
   await expect(fileRow, "the stream follows its newest line while pictures and components arrive").toBeInViewport();
@@ -197,7 +195,7 @@ try {
   await filesTile.getByRole("button", { name: "Close tile", exact: true }).click();
 
   await review("artifacts-stream", () => chat.locator('[data-feature="component"]'), async () => {
-    if (!(await chat.isVisible())) await openCeo();
+    if (!(await chat.isVisible())) await waitForCeo();
     await chat.locator('[data-feature="component"]').first().scrollIntoViewIfNeeded();
   });
 
@@ -212,7 +210,7 @@ try {
         if (isPhone) await page.getByRole("button", { name: "Back", exact: true }).click();
         else await closeArtifact();
       }
-      if (!(await chat.isVisible())) await openCeo();
+      if (!(await chat.isVisible())) await waitForCeo();
       await open.scrollIntoViewIfNeeded();
       if (isPhone) {
         assert.ok((await open.boundingBox()).height >= 44);
@@ -332,7 +330,7 @@ try {
   turn.updated_at_ms++;
   await tableTile.getByRole("button", { name: "Close tile", exact: true }).click();
   await closeArtifact();
-  await openCeo();
+  await waitForCeo();
 
   const askedAt = WORKSHOP_OPENED_AT + 60_000;
   const risky = { id: "owner-risky", session_id: "api-cleanup", state: "completed", text: "Show me what you refused.", created_at_ms: askedAt, updated_at_ms: askedAt };

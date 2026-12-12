@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { escapeAction, isInterruptKey, type EscapeAction } from "./composer-keys.ts";
 
-const ESCAPE_CASES: readonly (readonly [string, { isMenuOpen: boolean; canDismiss: boolean; canStop: boolean }, EscapeAction])[] = [
-  ["an open menu closes before anything else", { isMenuOpen: true, canDismiss: true, canStop: true }, "close-menu"],
-  ["the tour is left before a turn is stopped", { isMenuOpen: false, canDismiss: true, canStop: true }, "dismiss"],
-  ["with nothing open a running turn stops", { isMenuOpen: false, canDismiss: false, canStop: true }, "stop"],
-  ["with nothing open and nothing running Escape does nothing", { isMenuOpen: false, canDismiss: false, canStop: false }, "none"],
+const ESCAPE_CASES: readonly (readonly [string, { isMenuOpen: boolean; canStop: boolean }, EscapeAction])[] = [
+  ["an open menu closes before anything else", { isMenuOpen: true, canStop: true }, "close-menu"],
+  ["with nothing open a running turn stops", { isMenuOpen: false, canStop: true }, "stop"],
+  ["with nothing open and nothing running Escape does nothing", { isMenuOpen: false, canStop: false }, "none"],
 ];
 
 for (const [name, state, expected] of ESCAPE_CASES) {

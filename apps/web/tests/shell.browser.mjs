@@ -166,6 +166,7 @@ async function checkStreaming(page, fixture, reducedMotion) {
   };
 
   // A streaming CEO turn that finishes.
+  await expect(page.getByRole("button", { name: /Open CEO|CEO, conversation/ })).toHaveCount(0);
   await heroField.fill("Fix the failing login tests on atlas.");
   await page.keyboard.press("Enter");
   await ceo.getByText("Fix the failing login tests on atlas.").waitFor();
@@ -174,7 +175,7 @@ async function checkStreaming(page, fixture, reducedMotion) {
   assert.equal(ceoTurn.state, "running");
   const working = ceo.getByRole("status").filter({ hasText: "Working" });
   await working.waitFor();
-  const dockField = ceo.getByRole("textbox", { name: "Tell the CEO", exact: true });
+  const dockField = ceo.getByRole("textbox", { name: /^Tell the CEO/ });
   await expect(dockField).toHaveValue("");
   const ceoJournal = [row(ceoTurn, 1, "text_delta", "On it. Pip has the fix ")];
   fixture.turnEvents.set(ceoTurn.id, ceoJournal);
@@ -242,7 +243,8 @@ async function checkStreaming(page, fixture, reducedMotion) {
   const atWork = fixtureFor("ceo-working");
   const workPage = await openPage(atWork, { reducedMotion });
   await workPage.goto(origin);
-  await workPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^CEO/ }).click();
+  await expect(workPage.getByRole("heading", { name: "What are we building?" })).toHaveCount(0);
+  await expect(workPage.getByRole("button", { name: /Open CEO|CEO, conversation/ })).toHaveCount(0);
   const workingCeo = workPage.getByRole("region", { name: "CEO", exact: true });
   const reportedStep = workingCeo.getByRole("status").filter({ hasText: CEO_STEP });
   await reportedStep.waitFor();
@@ -478,7 +480,8 @@ try {
   await expect(setupPage.getByRole("textbox", { name: /^Tell the CEO/ })).toHaveCount(0);
   setup.ceoStartError = null;
   await start.click();
-  await setupCeo.getByRole("textbox", { name: "Tell the CEO", exact: true }).waitFor();
+  await setupPage.getByRole("dialog", { name: "Tour" }).getByRole("button", { name: "End tour" }).click();
+  await setupCeo.getByRole("textbox", { name: /^Tell the CEO/ }).waitFor();
   await expect(setupPage.getByText("Last, who runs your CEO", { exact: true })).toHaveCount(0);
   assert.deepEqual(setupPosts("/portfolio/ceo/setup").map((request) => request.body), [{ project_id: registered.id, profile_id: "claude-acp" }]);
   assert.equal(setupPosts("/portfolio/ceo/start").length, 2, "the CEO is started again only when the owner presses Start again");
@@ -1159,7 +1162,8 @@ try {
   await expect(crew).toHaveCount(0);
   await expect(page.getByRole("navigation")).toHaveCount(0);
   await expect(page.getByRole("banner")).toHaveCount(1);
-  await page.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+  await expect(ceo).toBeVisible();
+  await expect(page.getByRole("button", { name: "CEO, conversation" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Command Center, 1 waiting", exact: true })).toBeVisible();
   const smallTargets = await page.evaluate(() =>
     [...document.querySelectorAll(".ui button")]
@@ -1177,14 +1181,14 @@ try {
   await page.getByText("Which task should run first?", { exact: true }).waitFor();
   await expect(page.getByRole("banner")).toContainText("Command Center");
   await page.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "CEO, conversation", exact: true }).click();
+  await expect(ceo).toBeVisible();
   await page.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
   const wallWork = () => {
     const made = fixtureFor("crew");
     addCheckoutReview(made);
-    addLongCeoConversation(made);
+    made.turnEvents.set("ceo-startup-v1", []);
     return made;
   };
   for (const reducedMotion of ["no-preference", "reduce"]) {
@@ -1227,7 +1231,8 @@ try {
   }
 
   for (const theme of ["night", "light"]) {
-    const wallPage = await openPage(wallWork());
+    const workshop = wallWork();
+    const wallPage = await openPage(workshop);
     await wallPage.addInitScript((value) => localStorage.setItem("goblins-theme", value), theme);
     const fetchedArt = [];
     wallPage.on("response", (response) => {
@@ -1255,6 +1260,13 @@ try {
     };
     await wallPage.goto(origin);
     await wallPage.getByRole("heading", { name: "What are we building?", exact: true }).waitFor();
+    const emptyComposer = wallPage.getByRole("textbox", { name: /^Tell the CEO/ });
+    await emptyComposer.fill("Draft on Home");
+    await wallCrew.getByRole("button", { name: /^CEO/ }).click();
+    await expect(emptyComposer).toBeFocused();
+    await expect(emptyComposer).toHaveValue("Draft on Home");
+    await expect(wallPage.getByRole("heading", { name: "What are we building?" })).toBeVisible();
+    await emptyComposer.fill("");
     assert.equal(await wallPage.locator(".ui").evaluate((node) => getComputedStyle(node).backgroundColor), theme === "light" ? LIGHT_CANVAS : NIGHT_CANVAS);
     await expectScene("regular");
     await expectReadable("Home");
@@ -1265,7 +1277,14 @@ try {
     assert.deepEqual(fetchedArt, [`${sceneName("regular")} 200`], "Home fetches only its own scene once");
 
     await wallPage.setViewportSize(DESKTOP);
-    await wallCrew.getByRole("button", { name: /^CEO/ }).click();
+    await expect(wallPage.getByRole("button", { name: "CEO, conversation" })).toHaveCount(0);
+    await emptyComposer.fill("Run the login checks");
+    await emptyComposer.press("Enter");
+    await expect(wallPage.getByText("Run the login checks", { exact: false }).first()).toBeVisible();
+    await expect(wallPage.getByRole("heading", { name: "What are we building?" })).toHaveCount(0);
+    assert.deepEqual(workshop.requests.filter((request) => request.path.endsWith("/chats/ceo-chat/queue")).map((request) => request.body.text), ["Run the login checks"]);
+    addLongCeoConversation(workshop);
+    await wallPage.reload();
     await wallPage.getByText(LONG_CONVERSATION_END, { exact: true }).waitFor();
     await expectScene("working");
     await expectReadable("the CEO's conversation down to the composer");
@@ -1279,10 +1298,21 @@ try {
     await wallCrew.getByRole("button", { name: /^Checkout review/ }).click();
     await wallPage.getByRole("region", { name: "Checkout review", exact: true }).getByText(CHECKOUT_LINE, { exact: true }).waitFor();
     await wallPage.getByRole("textbox", { name: "Message Pip", exact: true }).focus();
-    assert.equal(await wall.count(), 1, "the CEO's column and every tile share one wall");
+    const goblins = wallPage.locator('[data-feature="goblin"]');
+    await expect(goblins).toHaveCount(2);
+    const gradient = async (tile) => {
+      const background = await tile.evaluate((node) => getComputedStyle(node).backgroundImage);
+      assert.match(background, /^linear-gradient/);
+      assert.doesNotMatch(background, /url\(/);
+    };
+    await gradient(goblins.first());
+    await gradient(goblins.last());
+    assert.equal(await placement(goblins.first(), wall), "right");
     await expectReadable("the CEO's column and two goblin tiles");
     await wallPage.setViewportSize(PHONE);
     await expect(wallCrew).toHaveCount(0);
+    await expect(wall).toHaveCount(0);
+    await gradient(goblins.locator(".."));
     await expectReadable("a goblin's stream and plan on a phone", ".ui");
     const workScenes = ["regular", "working"].map((mode) => `${sceneName(mode)} 200`);
     assert.deepEqual(fetchedArt, workScenes, "open work fetches the working scene once and never the Away scene");
@@ -1308,7 +1338,7 @@ try {
   const touchFixture = fixtureFor("crew");
   const touchPage = await openPage(touchFixture, { viewport: PHONE, hasTouch: true });
   const touchBar = touchPage.getByRole("banner");
-  const touchHome = touchPage.getByRole("heading", { name: "What are we building?", exact: true });
+  const touchHome = touchPage.getByText("The workshop is open.", { exact: true });
   const touchField = touchPage.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
   await touchPage.goto(origin);
   await touchHome.waitFor();

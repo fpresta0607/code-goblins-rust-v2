@@ -1,10 +1,9 @@
-export type EscapeAction = "close-menu" | "dismiss" | "stop" | "none";
+export type EscapeAction = "close-menu" | "stop" | "none";
 
-type EscapeState = { isMenuOpen: boolean; canDismiss: boolean; canStop: boolean };
+type EscapeState = { isMenuOpen: boolean; canStop: boolean };
 
-export function escapeAction({ isMenuOpen, canDismiss, canStop }: EscapeState): EscapeAction {
+export function escapeAction({ isMenuOpen, canStop }: EscapeState): EscapeAction {
   if (isMenuOpen) return "close-menu";
-  if (canDismiss) return "dismiss";
   return canStop ? "stop" : "none";
 }
 

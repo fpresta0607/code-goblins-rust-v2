@@ -48,7 +48,7 @@ function walk(tabs: readonly Tab[], stored: string | null, offers: number, bound
     for (const event of EVENTS) {
       const taken = [...path, { tab: index, event }];
       const next = take(tab.state, stored, event);
-      const offersNow = offers + (next.state.kind === "offered" && tab.state.kind !== "offered" ? 1 : 0);
+      const offersNow = offers + (event === "offer" && next.state.kind === "card" && tab.state.kind === "unoffered" ? 1 : 0);
       check(offersNow <= 1, "the tour was offered twice", taken);
       if (tab.state.kind === "card" && event === "leave") check(next.state.kind === "left", "leaving a card did not end the tour", taken);
       if (tab.isClosedSinceStart && event !== "start") check(isClosed(next.state), "the tour came back by itself", taken);
@@ -92,7 +92,7 @@ test("a second tab that was open before the first offered the tour does not offe
   const first = offerTour(readTour(storage), storage);
   const second = readTour(storage);
   persistTour(first, storage);
-  assert.equal(first.kind, "offered");
+  assert.equal(first.kind, "card");
   assert.equal(offerTour(second, storage).kind, "left");
 });
 
@@ -119,20 +119,22 @@ test("the quest card's press opens the Quests tile on its list", () => {
   assert.deepEqual(IDEA_TARGETS.quest, { kind: "tile", content: { kind: "quests", questId: null } });
 });
 
-test("the end of the first run offers the tour", () => {
-  assert.deepEqual(offerTour(UNOFFERED, storageHolding(null)), { kind: "offered" });
+test("the end of the first run starts the first card immediately", () => {
+  assert.deepEqual(offerTour(UNOFFERED, storageHolding(null)), { kind: "card", idea: "ceo", isFirstRun: true });
 });
 
-const ANY_STATE: readonly TourState[] = [UNOFFERED, { kind: "offered" }, { kind: "card", idea: "goblin" }, { kind: "left" }, { kind: "finished" }];
+const ANY_STATE: readonly TourState[] = [UNOFFERED, { kind: "card", idea: "goblin", isFirstRun: false }, { kind: "left" }, { kind: "finished" }];
 
 for (const state of ANY_STATE) {
   test(`Help starts the tour at the first card from ${state.kind}`, () => {
-    assert.deepEqual(nextTourState(state, "start"), { kind: "card", idea: "ceo" });
+    assert.deepEqual(nextTourState(state, "start"), { kind: "card", idea: "ceo", isFirstRun: false });
   });
 }
 
-test("declining the offer leaves the tour", () => {
-  assert.deepEqual(nextTourState({ kind: "offered" }, "leave"), { kind: "left" });
+test("Back returns to the previous idea and stops at the first", () => {
+  const first = nextTourState(UNOFFERED, "offer");
+  assert.deepEqual(nextTourState(nextTourState(first, "next"), "back"), first);
+  assert.deepEqual(nextTourState(first, "back"), first);
 });
 
 const STORED_CASES = [
@@ -148,7 +150,7 @@ for (const { stored, state } of STORED_CASES) {
 }
 
 for (const state of ANY_STATE) {
-  const isShown = state.kind === "offered" || state.kind === "card";
+  const isShown = state.kind === "card";
   test(`a ${state.kind} tour is ${isShown ? "shown, so Escape leaves it first" : "not shown"}`, () => {
     assert.equal(isTourShown(state), isShown);
   });

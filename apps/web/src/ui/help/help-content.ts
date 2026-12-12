@@ -14,7 +14,7 @@ export const IDEAS = [
     name: "The CEO",
     detail: "you talk to one CEO",
     text: "You talk to one CEO. Say what you want, and it decides who does the work.",
-    press: "Open CEO",
+    press: "Ask CEO",
   },
   {
     id: "quest",
@@ -53,10 +53,8 @@ export const IDEAS = [
 export type IdeaId = (typeof IDEAS)[number]["id"];
 
 export const TOUR = {
-  title: "A short tour",
-  text: "The tour shows five ideas, one card each. Help can start it later.",
   start: "Start tour",
-  decline: "Not now",
+  back: "Back",
   leave: "End tour",
   next: "Next",
   done: "Done",
