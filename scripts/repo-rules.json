@@ -7,7 +7,7 @@
     "apps/desktop/src-tauri/src/main.rs": 11,
     "apps/desktop/src-tauri/src/record.rs": 4,
     "apps/desktop/src-tauri/src/status.rs": 10,
-    "apps/desktop/src-tauri/src/wsl-host.sh": 17,
+    "apps/desktop/src-tauri/src/wsl-host.sh": 15,
     "apps/desktop/src-tauri/src/wsl.rs": 64,
     "apps/web/mockups/shell.css": 31,
     "apps/web/public/offline-worker.js": 2,
