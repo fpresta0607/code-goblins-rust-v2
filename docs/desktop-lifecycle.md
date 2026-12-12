@@ -3,20 +3,24 @@
 Status: required for the native shell release. The browser build includes Help & setup. The separate [Tauri desktop candidate](../apps/desktop/README.md) implements an offline screen, restart UI, restart controller, stop engine and quit.
 On Windows and macOS closing the last window hides it and the app stays in the tray, where a click brings it back; on Linux, where not every desktop shows a tray, closing the last window quits the shell and leaves the engine running.
 Restart controller and Stop engine first read what the engine is running, then ask in a native dialog that shows the running and queued counts.
-While a turn, a waiting message or a job is running or queued the dialog only names it and the engine is left running; draining and cancelling that work from the dialog are not built.
+If a turn, a terminal takeover, a message or a job is running or queued, the dialog reports the work and leaves the engine running.
 After confirmation the engine pauses scheduling, lets a tick already running finish, then checks the counts under the session and chat locks.
 It resumes scheduling and refuses to stop if any work is running or queued.
 A quiet stop ends scheduling and closes the desktop, phone (including legacy mobile) and optional worker listeners to new connections.
-Requests in flight, upgraded connections, background tasks and screen cleanup share ten seconds to finish.
+When the engine receives a stop signal, it lets the current scheduler tick finish before closing admission.
+That wait, requests in flight, upgraded connections, background tasks and screen cleanup share ten seconds to finish.
 The engine reports an incomplete stop if that deadline expires.
 The stop client checks the completion record for that engine after its state lock is released.
-New turns, queued messages and session starts waiting for admission are refused once shutdown wins the lock.
+New turns, terminal takeovers, messages, gates, workflows and session starts waiting for admission are refused once shutdown wins the lock.
 Messages committed before shutdown stay in the database for the next start.
 Drafts and the tile layout are kept by the engine, so they survive an engine restart on a new port.
 Home reads them before writing, and offers both copies when two windows change the same draft or an older browser copy differs.
 Before the shell leaves Home or stops the engine, it waits up to six seconds for Home to confirm its saves.
 If Home cannot confirm them the shell asks whether to continue and lose unsaved drafts, with Cancel selected by default.
 Quit remains available during setup before an engine is connected.
+On a Mac, choosing Quit from the Dock or logging out may close Home without giving the shell a chance to ask about unsaved drafts.
+Any changes the engine has not yet confirmed could be lost.
+Use Quit in the Workshop menu when you need the shell to check for unsaved changes.
 After an engine restart, Reconnect or Try again in the shell requests a fresh launch code.
 When Home trims a draft from its thirty most recent chats, it deletes that entry from the engine too.
 On ordinary browser navigation Home sends each pending entry separately with a revision and uses keepalive only while outstanding bodies total less than 64 KiB.
@@ -132,6 +136,9 @@ No forced update or restart while work is active unless the actual versions have
 
 - Fresh native install and first project, including missing Herdr, failed account login, recovery, setup resumption and standalone Mac/WSL onboarding.
 - Start, reconnect, restart UI, close/reopen window, quit/relaunch, controller restart and deliberate stop, with active and queued jobs. No duplicate daemon, agent or MCP operations. Unknown job survival is not presented as safe.
+- On a Mac, type a draft while the engine is unreachable and try Quit from the Dock, then repeat with logout.
+  Check whether the shell asks before discarding the draft, whether Cancel keeps Home open and whether the draft survives when you reopen Home.
+  Repeat with Quit in the Workshop menu and with a draft the engine has already saved.
 - Multiple account profiles including distinct credentials, provider reauthentication, account switching, revocation and explicit failover; no secret in logs, diagnostics, untrusted browser view or mobile data.
 - Desktop plus creates a blank tile; mobile uses the same tool picker and a focused pane. Layout, drafts, CEO conversation and attention decisions persist according to their defined storage policy.
 - Signed update, corrupt signature rejection, interrupted installation, incompatible active run, schema migration, rollback and uninstall preserving user data. Test on each advertised platform, not merely the build host.
