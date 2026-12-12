@@ -92,6 +92,25 @@ export const HELP_KEYS: readonly HelpKey[] = [
 
 export const WHATS_NEW: readonly ReleaseNote[] = [
   {
+    version: "2.0.0-3",
+    date: "2026-12-12",
+    changes: [
+      { title: "Your projects on first run", line: "Setup finds your projects folder and lets you pick the repositories to add." },
+      { title: "Files in messages", line: "Drop a folder into a chat to attach its files, or paste a picture." },
+      { title: "Messages waiting to go", line: "Edit a queued message, send it next or cancel it before the goblin reads it." },
+      { title: "Answers you can correct", line: "Dictate an answer or attach a file, then send a correction from your answer history." },
+      { title: "One square per goblin", line: "The crew shows each goblin on a quest, and its square opens its own chat." },
+      { title: "A closer look", line: "Open a chart, table, diagram or picture from a chat in a tile of its own." },
+      { title: "Review in Git", line: "Read changes side by side and send the CEO a note on several lines at once." },
+      { title: "Local sites", line: "The Browser tile previews a running site and reloads it as a goblin makes changes." },
+      { title: "Connectors from the registry", line: "Preview a connector in Connections before you add it to a project." },
+      { title: "Backups and old chats", line: "Open Storage in Settings to back up your work or read an archived chat." },
+      { title: "Drafts kept for you", line: "The engine saves your drafts, attachments and tile layout for when you come back." },
+      { title: "Desktop updates", line: "Update Code Goblins checks the new build's signature and keeps the previous build." },
+    ],
+    next: ["Checking tiers", "Pinned browser per project", "Connector sign-in", "Permission modes", "Usage limits", "Sign-in from another machine", "Live agent qualification"],
+  },
+  {
     version: "2.0.0-2",
     date: "2026-12-10",
     changes: [
