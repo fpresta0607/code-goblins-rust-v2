@@ -105,7 +105,7 @@ export class TurnObservationPool<T extends Row> {
       if (entry.controller.signal.aborted) return;
       entry.cursor = batch.cursor;
       delay = nextTurnRead(stateAtRead,entry.stage.state,batch.caughtUp,true);
-      const isComplete = delay === null;
+      const isComplete = batch.caughtUp && stateAtRead === entry.stage.state && !activeStage(stateAtRead);
       if (batch.events.length || entry.snapshot.error || entry.snapshot.isComplete !== isComplete) {
         const events = batch.events.length ? [...entry.snapshot.events,...batch.events] : entry.snapshot.events;
         this.publish(entry,{events,error:"",isComplete});

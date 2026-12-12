@@ -287,8 +287,15 @@ try {
   fixture.turnEvents.set(turn.id, []);
   await page.reload();
   await expect(artifact.getByText("Artifact unavailable", { exact: true }), "an empty, drained journal has no artifact").toHaveCount(2);
-  fixture.turnEvents.set(turn.id, journal);
+  turn.state = "uncertain";
+  turn.updated_at_ms++;
   await page.reload();
+  await expect(artifact.getByText("Artifact unavailable", { exact: true }), "an uncertain turn can finish replaying an empty journal").toHaveCount(2);
+  fixture.turnEvents.set(turn.id, journal);
+  await expect(chartTile, "an uncertain turn keeps polling for later artifacts").toBeVisible({ timeout: 12_000 });
+  await expect(tableTile).toBeVisible();
+  turn.state = "completed";
+  turn.updated_at_ms++;
   await tableTile.getByRole("button", { name: "Close tile", exact: true }).click();
   await closeArtifact();
   await openCeo();
