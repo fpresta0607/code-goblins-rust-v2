@@ -553,7 +553,7 @@ export const PULL_REQUEST_DIFF = [
   "diff --git a/src/export.rs b/src/export.rs",
   "--- a/src/export.rs",
   "+++ b/src/export.rs",
-  "@@ -10,4 +10,5 @@ pub fn export(rows: &[Row]) -> Result<()> {",
+  "@@ -10,3 +10,5 @@ pub fn export(rows: &[Row]) -> Result<()> {",
   "     let mut out = File::create(path)?;",
   "-    out.write_all(&render(rows))?;",
   "+    for chunk in rows.chunks(CHUNK_ROWS) {",

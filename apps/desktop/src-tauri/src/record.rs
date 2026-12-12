@@ -94,6 +94,23 @@ pub fn serves(record: &Connection, page: &Url) -> bool {
     page.origin().ascii_serialization() == format!("http://{}", record.address)
 }
 
+pub fn project_root(record: &Connection, project_id: &str) -> Option<std::path::PathBuf> {
+    let response = connection::client()
+        .ok()?
+        .get(format!("http://{}/v2/projects", record.address))
+        .header("x-goblins-token", &record.instance)
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let listed: serde_json::Value = serde_json::from_reader(response.take(4 * 1024 * 1024)).ok()?;
+    let project = listed["projects"]
+        .as_array()?
+        .iter()
+        .find(|item| item["id"] == project_id)?;
+    Some(project["cwd"].as_str()?.into())
+}
+
 pub fn post(record: &Connection, path: &str, body: &str) -> Result<()> {
     let origin = format!("http://{}", record.address);
     connection::client()?

@@ -59,6 +59,7 @@ const CHIPS = {
 const PAGE = {
   row: PULL_REQUEST_ROWS[0],
   url: "https://github.com/acme/atlas/pull/48",
+  deployUrl: null,
   branch: "goblins/export",
   author: "owner",
   description: <p>Streams the export in chunks so a large file never holds the whole response.</p>,
@@ -133,7 +134,7 @@ export function GitSection() {
             boundary={null}
             edit={null}
             onEdit={noop}
-            notes={{ byLine: SESSION_NOTES, openLine: 9, draft: "Log the expiry too", isBusy: false, onOpen: noop, onDraftChange: noop, onSend: noop }}
+            notes={{ byLine: SESSION_NOTES, selection: { line: 9 }, draft: "Log the expiry too", isBusy: false, onOpen: noop, onDraftChange: noop, onCancel: noop, onSend: noop }}
             onRetry={noop}
           />
         </StateTile>

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-open-project-file"
+description = "Open a registered project file from the workshop."
+commands.allow = ["open_project_file"]

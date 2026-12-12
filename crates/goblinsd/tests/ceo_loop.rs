@@ -1702,9 +1702,87 @@ impl Fixture {
     }
 }
 
+fn review_file(f: &Fixture) {
+    let source = f.root.path().join("project/src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("main.rs"), "line\n".repeat(201)).unwrap();
+}
+
+#[tokio::test]
+async fn test_note_range_must_be_ordered_bounded_and_inside_the_file() {
+    let f = Fixture::new().await;
+    review_file(&f);
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+
+    for (start, end) in [(0, 3), (4, 3), (201, 202), (202, 202), (1, 201)] {
+        let mut note = review_note("invalid", &head, "Here.");
+        note["line"] = json!(start);
+        note["end_line"] = json!(end);
+        let (status, refused) = f.add_note(note).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{start}-{end}: {refused}");
+    }
+    assert_eq!(f.notes().await, json!({"notes":[]}));
+
+    let mut note = review_note("limit", &head, "Here.");
+    note["line"] = json!(2);
+    note["end_line"] = json!(201);
+    let (status, added) = f.add_note(note).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(f.notes().await["notes"][0]["end_line"], 201);
+}
+
+#[tokio::test]
+async fn test_note_range_stops_at_the_scan_limit_on_a_sparse_file() {
+    use std::time::Duration;
+
+    let f = Fixture::new().await;
+    review_file(&f);
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+    let file = fs::File::create(f.root.path().join("project/src/main.rs")).unwrap();
+    file.set_len(128 * 1024 * 1024).unwrap();
+    let mut note = review_note("sparse", &head, "Here.");
+    note["line"] = json!(1);
+    note["end_line"] = json!(3);
+
+    let (status, refused) = tokio::time::timeout(Duration::from_secs(5), f.add_note(note.clone()))
+        .await
+        .expect("a sparse file must not hold the note request open");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused["error"],
+        "invalid state: a note must stay within the first 64 MiB of the file"
+    );
+    assert_eq!(f.notes().await, json!({"notes":[]}));
+
+    note["end_line"] = json!(1);
+    assert_eq!(f.add_note(note).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_ranges_count_lines_beyond_the_preview_limit_and_in_non_utf8_files() {
+    let f = Fixture::new().await;
+    review_file(&f);
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+    let file = f.root.path().join("project/src/main.rs");
+    let mut large = vec![b'a'; 512 * 1024];
+    large.extend_from_slice(b"\nb\nc\nd");
+    let mut results = Vec::new();
+    for (id, bytes) in [("large", large), ("bytes", b"\xff\nb\nc\nd\n".to_vec())] {
+        fs::write(&file, bytes).unwrap();
+        let mut note = review_note(id, &head, "Here.");
+        note["end_line"] = json!(4);
+        results.push(f.add_note(note.clone()).await.0);
+        note["operation_id"] = json!(format!("{id}-past"));
+        note["end_line"] = json!(5);
+        assert_eq!(f.add_note(note).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(results, [StatusCode::OK; 2]);
+}
+
 #[tokio::test]
 async fn test_notes_list_only_current_head() {
     let f = Fixture::new().await;
+    review_file(&f);
     let first = project_git(&f, &["rev-parse", "HEAD"]);
 
     let (status, added) = f
@@ -1807,23 +1885,36 @@ async fn test_note_refuses_a_path_that_is_not_plain_and_inside_the_project() {
 #[tokio::test]
 async fn test_note_refuses_moved_head() {
     let f = Fixture::new().await;
+    review_file(&f);
     let shown = project_git(&f, &["rev-parse", "HEAD"]);
     project_git(&f, &["commit", "-q", "--allow-empty", "-m", "moved"]);
 
-    let (status, refused) = f
-        .add_note(review_note("note-1", &shown, "Name this plainly."))
-        .await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let mut note = review_note("note-1", &shown, "Name this plainly.");
+    for end in [Value::Null, json!(8)] {
+        note["end_line"] = end;
+        let (status, refused) = f.add_note(note.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    }
     assert_eq!(f.notes().await, json!({"notes":[]}));
 }
 
 #[tokio::test]
 async fn test_note_reaches_ceo_once() {
+    check_note_delivery(None, "line 3").await;
+}
+
+#[tokio::test]
+async fn test_range_reaches_ceo_once() {
+    check_note_delivery(Some(8), "lines 3-8").await;
+}
+
+async fn check_note_delivery(end: Option<u32>, location: &str) {
     let f = Fixture::new().await;
+    review_file(&f);
     f.start_ceo().await;
     let head = project_git(&f, &["rev-parse", "HEAD"]);
-    let note = review_note("note-1", &head, "Name this plainly.");
+    let mut note = review_note("note-1", &head, "Name this plainly.");
+    note["end_line"] = json!(end);
     let told = |wakes: Vec<String>| {
         wakes
             .iter()
@@ -1831,20 +1922,22 @@ async fn test_note_reaches_ceo_once() {
             .count()
     };
 
-    let (_, first) = f.add_note(note.clone()).await;
+    let (status, first) = f.add_note(note.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
     f.tick().await;
     f.tick().await;
     let after_note = f.wakes().await;
     f.handle_wake().await;
+    fs::remove_file(f.root.path().join("project/src/main.rs")).unwrap();
     let (_, repeated) = f.add_note(note).await;
     f.tick().await;
     f.tick().await;
 
     assert_eq!(told(after_note.clone()), 1, "{after_note:?}");
     assert!(
-        after_note
-            .iter()
-            .any(|wake| wake.contains("review note on \"src/main.rs\" line 3 in project project")),
+        after_note.iter().any(|wake| wake.contains(&format!(
+            "review note on \"src/main.rs\" {location} in project project"
+        ))),
         "{after_note:?}"
     );
     assert_eq!(repeated, first);

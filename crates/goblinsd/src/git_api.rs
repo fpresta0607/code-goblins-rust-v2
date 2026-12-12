@@ -1,7 +1,7 @@
 use crate::control::{ApiResult, Control};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     routing::{get, post},
 };
 use goblins_core::github_reads::{Listing, PageRead};
@@ -13,6 +13,10 @@ pub fn routes() -> Router<Control> {
         .route(
             "/v2/git/pull-requests/{project}/{number}",
             get(pull_request),
+        )
+        .route(
+            "/v2/git/pull-requests/{project}/{number}/file",
+            get(pull_request_file),
         )
         .route("/v2/git/issues", get(issues))
         .route("/v2/git/refresh", post(refresh))
@@ -37,6 +41,26 @@ async fn pull_request(
     Path((project, number)): Path<(String, u64)>,
 ) -> ApiResult<Json<PageRead>> {
     Ok(Json(c.app.github.pull_request(&project, number).await?))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewFile {
+    path: String,
+    head: String,
+}
+
+async fn pull_request_file(
+    State(c): State<Control>,
+    Path((project, number)): Path<(String, u64)>,
+    Query(file): Query<ReviewFile>,
+) -> ApiResult<Json<Value>> {
+    let content = c
+        .app
+        .github
+        .pull_request_file(&project, number, &file.head, &file.path)
+        .await?;
+    Ok(Json(json!({"content":content})))
 }
 
 async fn refresh(State(c): State<Control>) -> Json<Listing> {

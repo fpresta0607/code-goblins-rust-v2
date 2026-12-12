@@ -1178,7 +1178,10 @@ export function createFixtureController() {
       }
       if (url.pathname.startsWith("/v2/")) {
         assert.equal(request.headers()["x-goblins-token"], OWNER_TOKEN);
-        assert.ok(!url.search.includes("token"));
+        for (const [key, value] of url.searchParams) {
+          assert.ok(!key.toLowerCase().includes("token"));
+          assert.ok(!value.includes(OWNER_TOKEN));
+        }
         const isSpeechUpload = method === "POST" && url.pathname.endsWith("/speech");
         const isAttachmentUpload = method === "POST" && /^\/v2\/chats\/[^/]+\/attachments\/[^/]+$/.test(url.pathname);
         const body = (method === "POST" && !isSpeechUpload && !isAttachmentUpload) || method === "PUT" ? request.postDataJSON() : undefined;
@@ -1765,11 +1768,14 @@ export function createFixtureController() {
         else if (parts[2] === "projects" && parts[4] === "history" && method === "GET" && fixture.history.has(parts[3])) {
           const commits = fixture.history.get(parts[3]);
           const commit = commits.find((candidate) => candidate.id === parts[5]);
-          value = parts.length === 5 ? { commits, truncated: false } : { commit, diff: fixture.commitDiffs.get(parts[5]) ?? "", truncated: false };
+          if (parts[6] === "file") {
+            assert.ok(commit);
+            value = { content: fixture.fileContents.get(url.searchParams.get("path")) };
+          } else value = parts.length === 5 ? { commits, truncated: false } : { commit, diff: fixture.commitDiffs.get(parts[5]) ?? "", truncated: false };
         } else if (parts[2] === "projects" && parts[4] === "permissions" && fixture.editing.has(parts[3])) value = { can_edit_files: fixture.editing.get(parts[3]) };
         else if (parts[2] === "projects" && parts[4] === "notes" && method === "GET" && fixture.notes.has(parts[3])) value = { notes: fixture.notes.get(parts[3]) };
         else if (parts[2] === "projects" && parts[4] === "notes" && method === "POST" && fixture.notes.has(parts[3])) {
-          const note = { id: body.operation_id, path: body.path, line: body.line, text: body.text, head: body.head, created_at_ms: Date.now() };
+          const note = { id: body.operation_id, path: body.path, line: body.line, end_line: body.end_line, text: body.text, head: body.head, created_at_ms: Date.now() };
           fixture.notes.get(parts[3]).push(note);
           value = { note };
         }
@@ -1945,6 +1951,10 @@ export function createFixtureController() {
             hosting.refreshes += 1;
             hosting.listing = hosting.afterRefresh ?? listing;
             value = hosting.listing;
+          } else if (parts[3] === "pull-requests" && parts[6] === "file" && method === "GET") {
+            const page = hosting.pages.get(`${decodeURIComponent(parts[4])}/${parts[5]}`).page;
+            assert.equal(url.searchParams.get("head"), page.head);
+            value = { content: fixture.fileContents.get(url.searchParams.get("path")) };
           } else if (parts[3] === "pull-requests" && parts.length === 6 && method === "GET") {
             const key = `${decodeURIComponent(parts[4])}/${parts[5]}`;
             value = hosting.pages.get(key) ?? { page: null, fetched_at_ms: null, error: "GitHub has no such pull request" };

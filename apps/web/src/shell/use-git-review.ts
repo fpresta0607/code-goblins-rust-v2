@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ProjectClient } from "../project-api";
 import type { EditControls } from "../ui/git/change-detail";
+import type { LineRange } from "../ui/git/git-types";
 import type { NoteControls } from "../ui/git/diff-lines";
 import { mapLoadable } from "../ui/loadable";
 import { useLoadable } from "../ui/use-loadable";
@@ -9,17 +10,21 @@ import { notesByLine, reviewBoundary } from "./git-model";
 
 export function useGitReview(client: ProjectClient, projectId: string, head: string | null, onSaved: () => void) {
   const permissions = useLoadable((signal) => client.permissions(projectId, signal), `permissions:${projectId}`);
-  const notes = useLoadable((signal) => client.notes(projectId, signal), `notes:${projectId}`);
+  const notes = useLoadable((signal) => client.notes(projectId, signal), `notes:${projectId}:${head}`);
   const operation = useOperationPress<"save" | "note">();
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const editFile = useLoadable(editingPath === null ? null : (signal) => client.file(projectId, editingPath, signal), `edit:${editingPath ?? ""}`);
-  const [noteLine, setNoteLine] = useState<number | null>(null);
+  const [selection, setSelection] = useState<(LineRange & { head: string | null }) | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const isBusy = operation.busy !== null;
   const failureOf = (scope: "save" | "note") => (operation.failure?.scope === scope ? operation.failure.message : undefined);
   const isEditingUnserved = permissions.state.status === "unavailable";
   const areNotesUnserved = notes.state.status === "unavailable";
 
+  const clearNote = () => {
+    setSelection(null);
+    setNoteDraft("");
+  };
   const save = (path: string, content: string) => {
     if (editFile.state.status !== "ready") return;
     const expected = editFile.state.data.sha256;
@@ -31,12 +36,11 @@ export function useGitReview(client: ProjectClient, projectId: string, head: str
   };
   const sendNote = (path: string) => {
     const text = noteDraft.trim();
-    if (noteLine === null || !text) return;
-    const line = noteLine;
-    void operation.press({ key: `note:${projectId}:${path}:${line}:${text}`, scope: "note" }, async (operationId) => {
-      await client.addNote(projectId, { operation_id: operationId, path, line, head, text });
-      setNoteLine(null);
-      setNoteDraft("");
+    if (!selection || !text) return;
+    const { line, end_line, head } = selection;
+    void operation.press({ key: `note:${projectId}:${head}:${path}:${line}:${end_line}:${text}`, scope: "note" }, async (operationId) => {
+      await client.addNote(projectId, { operation_id: operationId, path, line, end_line, head, text });
+      clearNote();
       notes.reload();
     });
   };
@@ -48,8 +52,7 @@ export function useGitReview(client: ProjectClient, projectId: string, head: str
     startEdit: setEditingPath,
     reset: () => {
       setEditingPath(null);
-      setNoteLine(null);
-      setNoteDraft("");
+      clearNote();
     },
     edit: (path: string): EditControls | null =>
       editingPath === path
@@ -66,14 +69,12 @@ export function useGitReview(client: ProjectClient, projectId: string, head: str
       notes.state.status === "ready"
         ? {
             byLine: notesByLine(notes.state.data, path),
-            openLine: noteLine,
+            selection,
             draft: noteDraft,
             isBusy,
-            onOpen: (line) => {
-              setNoteLine(line);
-              setNoteDraft("");
-            },
+            onOpen: (range) => setSelection({ ...range, head: selection ? selection.head : head }),
             onDraftChange: setNoteDraft,
+            onCancel: clearNote,
             onSend: () => sendNote(path),
           }
         : undefined,

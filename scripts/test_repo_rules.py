@@ -938,6 +938,10 @@ class RepositoryRuleTests(unittest.TestCase):
             for path, text in sorted(tracked_text().items()) if path.startswith(".github/workflows/")
             for name in unreleased_installer_objects(text)])
 
+    def test_desktop_file_actions_ignore_terminal_editor_overrides(self):
+        actions = (ROOT / "apps/desktop/src-tauri/src/project_file.rs").read_text(encoding="utf-8")
+        self.assertNotRegex(actions, r'"(?:VISUAL|EDITOR)"')
+
     def test_window_title_wait_matching(self):
         status = 'Self::new(\n            "engine-exited",\n            "The engine stopped while it was starting",\n        )'
         unix = 'Problem::new("herdr-missing", "Herdr Core 0.1.23 is not installed")'

@@ -15,6 +15,7 @@ mod link;
 #[cfg(windows)]
 mod native_windows;
 mod permission;
+mod project_file;
 #[cfg(unix)]
 mod record;
 #[cfg(any(windows, test))]
@@ -289,6 +290,17 @@ fn reveal(app: &AppHandle) {
     }
 }
 
+fn set_engine_origin(
+    current: &mut Option<Url>,
+    next: Option<Url>,
+) -> Option<tauri::ipc::CapabilityBuilder> {
+    let previous = std::mem::replace(current, next);
+    current
+        .as_ref()
+        .filter(|page| !connection::is_engine_page(page, previous.as_ref()))
+        .map(project_file::capability)
+}
+
 fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected: &'static str) {
     let shell = app.state::<Shell>();
     let busy = shell.busy.clone();
@@ -348,8 +360,11 @@ fn connect(app: &AppHandle, engine: &engine::Engine, is_pressed: bool, connected
             if let Ok(mut pending) = opening.lock() {
                 pending.clone_from(&url);
             }
-            if let Ok(mut allowed) = origin.lock() {
-                *allowed = url;
+            if let Ok(mut allowed) = origin.lock()
+                && let Some(grant) = set_engine_origin(&mut allowed, url)
+                && main.add_capability(grant).is_err()
+            {
+                eprintln!("desktop connection: project files unavailable");
             }
             show(&main, page, &title);
             reveal(&main);
@@ -446,6 +461,7 @@ fn main() {
         serve_page(context.app_handle(), request.uri().path())
     });
     builder
+        .invoke_handler(tauri::generate_handler![project_file::open_project_file])
         .setup(|app| {
             let resources = app.path().resource_dir()?;
             let local_data = app.path().app_local_data_dir()?;
@@ -652,6 +668,32 @@ mod tests {
         Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
         test::{mock_builder, mock_context, noop_assets},
     };
+
+    #[test]
+    fn project_file_grants_follow_the_verified_engine_across_restarts() {
+        use tauri::{Url, ipc::RuntimeCapability, utils::acl::capability::CapabilityFile};
+
+        use super::set_engine_origin;
+
+        let first = Url::parse("http://127.0.0.1:49212/").unwrap();
+        let restarted = Url::parse("http://127.0.0.1:49213/").unwrap();
+        let mut current = None;
+        assert!(set_engine_origin(&mut current, Some(first.clone())).is_some());
+        let same = first.join("workshop").unwrap();
+        assert!(set_engine_origin(&mut current, Some(same)).is_none());
+
+        let grant = set_engine_origin(&mut current, Some(restarted.clone())).unwrap();
+        let CapabilityFile::Capability(grant) = grant.build() else {
+            panic!("expected one workshop grant");
+        };
+        assert_eq!(grant.remote.unwrap().urls, ["http://127.0.0.1:49213"]);
+        assert_eq!(current, Some(restarted));
+        assert!(!super::connection::is_engine_page(&first, current.as_ref()));
+
+        assert!(set_engine_origin(&mut current, None).is_none());
+        assert!(current.is_none());
+        assert!(set_engine_origin(&mut current, Some(first)).is_some());
+    }
 
     #[test]
     fn failed_and_timed_out_saves_require_explicit_permission_to_leave() {

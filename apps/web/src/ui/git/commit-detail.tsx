@@ -1,12 +1,13 @@
+import { displayGitPath } from "../../shell/git-model";
 import type { Loadable } from "../loadable";
 import { Loaded } from "../loaded";
 import { StateLine } from "../state-line";
 import { DiffLines } from "./diff-lines";
-import type { FileDiffView, HistoryRowView } from "./git-types";
+import type { FileDiffView, HistoryRowView, ReviewFile } from "./git-types";
 
-type CommitDetailProps = { row: HistoryRowView; files: Loadable<readonly FileDiffView[]>; onRetry: () => void };
+type CommitDetailProps = { readFile?: ReviewFile; row: HistoryRowView; files: Loadable<readonly FileDiffView[]>; onRetry: () => void };
 
-export function CommitDetail({ row, files, onRetry }: CommitDetailProps) {
+export function CommitDetail({ row, files, readFile, onRetry }: CommitDetailProps) {
   return (
     <div className="grid content-start gap-3 px-4 pt-2 pb-6">
       <div className="grid gap-1">
@@ -24,8 +25,8 @@ export function CommitDetail({ row, files, onRetry }: CommitDetailProps) {
           ) : (
             list.map((file) => (
               <div key={file.path} className="grid gap-1">
-                <span className="font-mono text-xs leading-relaxed text-muted wrap-anywhere">{file.path}</span>
-                {file.note ? <StateLine kind="note" text={file.note} /> : <DiffLines label={`Changes to ${file.path}`} lines={file.lines} />}
+                <span className="font-mono text-xs leading-relaxed text-muted wrap-anywhere">{displayGitPath(file.path)}</span>
+                {file.note ? <StateLine kind="note" text={file.note} /> : <DiffLines label={`Changes to ${displayGitPath(file.path)}`} lines={file.lines} path={file.path} readFile={readFile} />}
               </div>
             ))
           )

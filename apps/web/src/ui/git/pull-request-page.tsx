@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Icon } from "../../Icon";
+import { displayGitPath } from "../../shell/git-model";
 import { CHECK_BLOCK_CLASSES, RESULT_WORDS, type CheckResult } from "../check-result";
 import { joinClasses } from "../join-classes";
 import { ListGroup } from "../list-group";
@@ -10,12 +11,13 @@ import type { QuestLinkView } from "../quests/edit-types";
 import { StateLine } from "../state-line";
 import { DiffCounts } from "../stream/diff-counts";
 import { DiffLines, type NoteControls } from "./diff-lines";
-import type { FileDiffView, PullRequestRowView } from "./git-types";
+import type { FileDiffView, PullRequestRowView, ReviewFile } from "./git-types";
 import { HostedStateIcon } from "./hosted-state-icon";
 
 export type PullRequestPageView = {
   row: PullRequestRowView;
   url: string;
+  deployUrl: string | null;
   branch: string;
   author: string | null;
   description: ReactNode | null;
@@ -29,12 +31,13 @@ type PullRequestPageProps = {
   page: Loadable<PullRequestPageView>;
   staleLine: string | null;
   notes: (path: string) => NoteControls | undefined;
+  readFile?: ReviewFile;
   noteFailure?: string;
   onOpenQuest: (taskId: string) => void;
   onRetry: () => void;
 };
 
-export function PullRequestPage({ page, staleLine, notes, noteFailure, onOpenQuest, onRetry }: PullRequestPageProps) {
+export function PullRequestPage({ page, staleLine, notes, readFile, noteFailure, onOpenQuest, onRetry }: PullRequestPageProps) {
   return (
     <div data-feature="pull-request-page" className="grid content-start gap-4 px-4 pt-2 pb-6">
       {staleLine && <StateLine kind="error" text={staleLine} onRetry={onRetry} />}
@@ -82,6 +85,13 @@ export function PullRequestPage({ page, staleLine, notes, noteFailure, onOpenQue
                 ))
               )}
             </ListGroup>
+            <ListGroup label="Deploy">
+              {shown.deployUrl ? (
+                <a href={shown.deployUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-control-md items-center gap-2 text-action hover:underline">
+                  Open deploy <Icon name="external" />
+                </a>
+              ) : <StateLine kind="note" text="Deploy unavailable" />}
+            </ListGroup>
             <ListGroup label="Changes">
               {noteFailure && <StateLine kind="error" text={noteFailure} />}
               {shown.files === null ? (
@@ -91,8 +101,8 @@ export function PullRequestPage({ page, staleLine, notes, noteFailure, onOpenQue
               ) : (
                 shown.files.map((file) => (
                   <div key={file.path} className="grid gap-1">
-                    <span className="font-mono text-xs leading-relaxed text-muted wrap-anywhere">{file.path}</span>
-                    {file.note ? <StateLine kind="note" text={file.note} /> : <DiffLines label={`Changes to ${file.path}`} lines={file.lines} notes={notes(file.path)} />}
+                    <span className="font-mono text-xs leading-relaxed text-muted wrap-anywhere">{displayGitPath(file.path)}</span>
+                    {file.note ? <StateLine kind="note" text={file.note} /> : <DiffLines label={`Changes to ${displayGitPath(file.path)}`} lines={file.lines} notes={notes(file.path)} path={file.path} readFile={readFile} />}
                   </div>
                 ))
               )}

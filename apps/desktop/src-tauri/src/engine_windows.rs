@@ -673,6 +673,56 @@ impl Engine {
         }
     }
 
+    pub fn project_file(&self, page: &Url, project_id: &str, relative: &str) -> Option<PathBuf> {
+        if !self.proves(page) {
+            return None;
+        }
+        let target = self.reached.lock().ok()?.clone()?;
+        const LIST: &str = r#"import json, pathlib, subprocess, sys
+root, state = map(pathlib.Path, sys.argv[1:])
+commit = json.loads((root / "selection.json").read_text())["selected"]
+if len(commit) not in (40, 64) or any(c not in "0123456789abcdef" for c in commit):
+    sys.exit(1)
+binary = root / "versions" / commit / "bin/goblinsd"
+listed = json.loads(subprocess.check_output([binary, "--state-dir", state, "project", "list"]))
+project_id, relative = json.load(sys.stdin)
+cwd = next(item["cwd"] for item in listed["projects"] if item["id"] == project_id)"#;
+        let script = format!("{LIST}\n{}", crate::project_file::WSL_RESOLVE);
+        let Outcome::Exited { code: 0, stdout } = run(
+            &[
+                "--distribution",
+                &target.distribution,
+                "--user",
+                &target.user,
+                "--cd",
+                "~",
+                "--exec",
+                "/usr/bin/python3",
+                "-I",
+                "-c",
+                &script,
+                self.layout.root,
+                self.layout.state,
+            ],
+            Some(serde_json::to_string(&(project_id, relative)).ok()?),
+            PROOF,
+        ) else {
+            return None;
+        };
+        let file: String = serde_json::from_slice(&stdout).ok()?;
+        if !file.starts_with('/')
+            || file.contains(['\\', ':', '"'])
+            || file.split('/').any(|part| part.ends_with(['.', ' ']))
+        {
+            return None;
+        }
+        Some(PathBuf::from(format!(
+            r"\\wsl.localhost\{}{}",
+            target.distribution,
+            file.replace('/', "\\")
+        )))
+    }
+
     pub fn proves(&self, page: &Url) -> bool {
         let Some(target) = self
             .reached
