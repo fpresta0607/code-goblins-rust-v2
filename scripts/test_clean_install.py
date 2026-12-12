@@ -1,4 +1,5 @@
 import importlib.util
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,39 @@ SPEC.loader.exec_module(DRIVER)
 
 
 class CleanInstallTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell")
+    def test_windows_requires_an_unambiguous_wsl2_registration_and_trusted_publisher(self):
+        script = r"""
+. ./scripts/clean-windows.ps1 Bootstrap Install demo ('f'*64) ('a'*40) Fixture
+$utf16 = [string]::Join([char]0, ('* Ubuntu-24.04 Running 2').ToCharArray())
+if ((Select-CleanUbuntu @('NAME STATE VERSION', $utf16)) -cne 'Ubuntu-24.04') { throw 'Invalid distribution' }
+if ((Select-CleanUbuntu @('Ubuntu Angehalten 2')) -cne 'Ubuntu') { throw 'Invalid translated row' }
+foreach ($row in @('', 'Ubuntu Running 1', 'Ubuntu Running 3', 'Debian Running 2', 'Ubuntu 2')) {
+    try { Select-CleanUbuntu @($row) } catch { continue }
+    throw 'Accepted invalid distribution'
+}
+try { Select-CleanUbuntu @('Ubuntu Running 2', 'Ubuntu-24.04 Running 2'); exit 1 } catch {}
+function Get-AuthenticodeSignature([string]$LiteralPath) {
+    $signer = [pscustomobject]@{}
+    $signer | Add-Member ScriptMethod GetNameInfo { $issuer }
+    [pscustomobject]@{Status=$status; TimeStamperCertificate=$timestamp; SignerCertificate=$signer}
+}
+$issuer = 'Fixture'
+$status = 'Valid'
+$timestamp = $true
+Assert-CandidateSignature example
+foreach ($case in @('wrong case', 'missing timestamp', 'invalid signature')) {
+    $issuer = if ($case -eq 'wrong case') { 'fixture' } else { 'Fixture' }
+    $timestamp = $case -ne 'missing timestamp'
+    $status = if ($case -eq 'invalid signature') { 'Invalid' } else { 'Valid' }
+    try { Assert-CandidateSignature example } catch { continue }
+    throw 'Accepted untrusted installer'
+}
+exit 0
+"""
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], check=True,
+                       cwd=SCRIPT.parent.parent)
+
     def test_webkit_section_text_identifies_the_setup_card_before_an_action(self):
         access = Mock()
         section = Mock(name="section")
