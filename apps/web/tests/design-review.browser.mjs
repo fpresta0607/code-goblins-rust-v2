@@ -68,6 +68,8 @@ function record(surface, route, theme, width, state, image, issues) {
   const fixes = [];
   if (/^scenes \/ (Command Center|Review a plan|The CEO proposes)/.test(surface)) fixes.push(["The CEO chat repeated the sidebar's Command Center button", "4cae6bfcd5bcb6373b938deddfb361b12f99095a"]);
   if (width === "phone" && surface.startsWith("plans / Stages")) fixes.push(["The model name reached the next stage portrait", "b17cae94652f69e328df36ea7a51e68fff0658bf"]);
+  if (width === "phone" && surface.startsWith("scenes /")) fixes.push(["Desktop navigation crowded the active pane out of the phone example", "462e9079a9cf33be0e2e17db1c755fa10c71214d"]);
+  if (state.startsWith("Quests: no quests")) fixes.push(["The empty Quests example omitted New quest", "462e9079a9cf33be0e2e17db1c755fa10c71214d"]);
   if (surface === "crew-faces") {
     fixes.push(["The crew row appeared below the phone composer", "328efabd659cc29fb8a184a2e020cc0632d9cd9d"]);
     fixes.push(["Portrait buttons lacked hover names", "328efabd659cc29fb8a184a2e020cc0632d9cd9d"]);
@@ -294,6 +296,15 @@ async function reviewGallery(browser, width, theme) {
         const samples = labels.flatMap((label, index) => label ? [{ label, target: elements.get(String(index)).asElement() }] : []);
         if (!samples.length) samples.push({ label: heading, target: group });
         assert.equal(samples.length, counts[groupIndex], `${section}: ${heading}`);
+        if (section === "scenes" && width === "phone") {
+          const fits = await group.evaluate((group) => {
+            const pane = group.querySelector(".tile-focus") ?? group.querySelector("textarea, [data-frame]");
+            const bounds = pane.getBoundingClientRect();
+            const scene = group.getBoundingClientRect();
+            return bounds.width > 0 && bounds.left >= scene.left - 1 && bounds.right <= scene.right + 1;
+          });
+          assert.ok(fits, heading);
+        }
         if (section === "plans" && heading === "Stages") {
           const overflow = await group.evaluate((group) => [...group.querySelectorAll("button span")].some((span) => span.textContent.trim() && span.clientWidth > 0 && span.scrollWidth > span.clientWidth + 1));
           assert.equal(overflow, false, "Stage metadata must fit its lane");
@@ -305,6 +316,7 @@ async function reviewGallery(browser, width, theme) {
           const surface = `${section} / ${heading} / ${index + 1} ${label}`;
           inventory.push(surface);
           assert.ok(await target.isVisible(), surface);
+          if (label === "Quests: no quests") assert.ok(await target.$('[data-feature="empty-state"] [data-keycap]'), surface);
           await capture(page, target, surface, "#gallery > " + section, theme, width, label + " / reduced motion", { image, checks, clip });
         }
       }
