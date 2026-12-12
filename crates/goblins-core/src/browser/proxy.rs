@@ -685,7 +685,7 @@ mod tests {
         let mut ready = [0; 7];
         tokio::time::timeout(
             DEADLINE,
-            replacement.stdout.take().unwrap().read_exact(&mut ready),
+            replacement.stdout.as_mut().unwrap().read_exact(&mut ready),
         )
         .await
         .unwrap()
@@ -694,6 +694,8 @@ mod tests {
         let (status, _) = request(&proxy, [127, 0, 0, 1], address.port()).await;
 
         assert_eq!(status, 2);
+        assert!(replacement.try_wait().unwrap().is_none());
+        replacement.kill().await.unwrap();
     }
 
     #[tokio::test]
