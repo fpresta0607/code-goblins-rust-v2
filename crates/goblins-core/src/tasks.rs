@@ -107,6 +107,7 @@ pub(crate) const SCHEMA: Schema = Schema {
 };
 
 const MAX_STAGE_TEXT: usize = 64 * 1024;
+pub(crate) const MAX_PRODUCT_STREAM: usize = MAX_STAGE_TEXT - 16 * 1024;
 const MAX_FRESHNESS_RESTARTS: u32 = 3;
 const MAX_STAGES: usize = 48;
 const NEARLY_FULL_PERCENT: u64 = 80;
@@ -3089,6 +3090,14 @@ impl TaskService {
         let kind = kind.to_owned();
         self.store.call(move|db,clock| {
             let tx=db.transaction()?;
+            if kind == "task.created" {
+                lineage_floor(
+                    &tx,
+                    &saved.record.project_id,
+                    saved.spec.tiering.parent.clone(),
+                    saved.predecessors.clone(),
+                )?;
+            }
             let before: Vec<TaskStepRecord> = tx
                 .query_row(
                     "SELECT json_extract(stored,'$.record.steps') FROM autonomous_tasks_v1 WHERE id=?1",
@@ -3259,7 +3268,7 @@ pub(crate) fn parse_review(value: &str) -> Result<TaskReview> {
             validate_id(receipt)?;
         }
         match (&attachment.text, &attachment.picture) {
-            (Some(text), None) => bounded_text(text, 16 * 1024, false)?,
+            (Some(text), None) => bounded_text(text, MAX_PRODUCT_STREAM, false)?,
             (None, Some(picture)) => ensure!(
                 picture.len() == 64
                     && picture

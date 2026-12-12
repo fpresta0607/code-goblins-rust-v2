@@ -2,6 +2,7 @@
 
 use goblins_core::retention::DAY_MS;
 use goblins_core::{
+    archive::{Archive, Step},
     bridge::{AgentToolCall, BridgeScope, BridgeService},
     checking::{CheckingTier, contract_template},
     controller::write_json,
@@ -580,8 +581,7 @@ impl Fixture {
         self.build_output(output).await;
     }
     async fn finish_product_gate(&self) {
-        self.build_output(&[("dist/check", "#!/bin/sh\nprintf 'fixture ok\\n'\n")])
-            .await;
+        self.build_output(&[("dist/check", PRODUCT_PROGRAM)]).await;
     }
     async fn build_output(&self, output: &[(&str, &str)]) {
         let task = self.wait_running(TaskStepKind::Verify).await;
@@ -3562,6 +3562,7 @@ async fn test_plan_without_acceptance_checks_is_reported_and_implementation_stil
     assert_eq!(implementing.state, TaskState::Implementing);
 }
 
+const PRODUCT_PROGRAM: &str = "#!/bin/sh\nprintf 'fixture ok\\n'\n";
 const PRODUCT_TESTED: &str = r#"{"verdict":"approved","summary":"I ran the fixture and it answered.","findings":[],"attachments":[{"name":"fixture output","text":"fixture ok\n"}]}"#;
 const BROKEN: &str = r#"{"verdict":"changes_requested","summary":"An empty input breaks it.","findings":["Empty input crashes the fixture."]}"#;
 
@@ -3576,7 +3577,7 @@ impl Fixture {
         request
     }
 
-    async fn run_product(&self) -> Value {
+    async fn run_product(&self) -> anyhow::Result<Value> {
         let testing = self.wait_running(TaskStepKind::ProductTest).await;
         let tester = BridgeScope {
             chat_id: testing.steps.last().unwrap().chat_id.clone().unwrap(),
@@ -3592,11 +3593,10 @@ impl Fixture {
             json!({"path":"dist/check","args":[]}),
         )
         .await
-        .unwrap()
     }
 
     async fn approve_product(&self) {
-        let result = self.run_product().await;
+        let result = self.run_product().await.unwrap();
         let mut approval: Value = serde_json::from_str(PRODUCT_TESTED).unwrap();
         approval["attachments"][0]["receipt_id"] = result["receipt_id"].clone();
         self.finish_chat(TaskStepKind::ProductTest, Some(&approval.to_string()))
@@ -3604,10 +3604,11 @@ impl Fixture {
     }
 
     async fn reviewed_at(&self, tier: CheckingTier) {
-        self.reviewed_with(self.product_request(tier)).await;
+        self.reviewed_with(self.product_request(tier), PRODUCT_PROGRAM)
+            .await;
     }
 
-    async fn reviewed_with(&self, request: CreateTask) {
+    async fn reviewed_with(&self, request: CreateTask, program: &str) {
         commit_files(
             &self.source,
             &[
@@ -3620,7 +3621,7 @@ impl Fixture {
             .await;
         self.finish_chat(TaskStepKind::Implement, Some("Implemented."))
             .await;
-        self.finish_product_gate().await;
+        self.build_output(&[("dist/check", program)]).await;
         self.finish_chat(TaskStepKind::Review, Some(APPROVED)).await;
     }
 
@@ -3649,7 +3650,7 @@ async fn a_restricted_pi_review_routes_product_testing_to_a_capable_agent_or_sto
                 request.reviewer.options.mcp_bridge.clone();
         }
 
-        fixture.reviewed_with(request).await;
+        fixture.reviewed_with(request, PRODUCT_PROGRAM).await;
 
         let task = fixture.active().await;
         if has_alternative {
@@ -4811,7 +4812,7 @@ async fn a_product_receipt_must_match_the_chat_gate_snapshot_and_output() {
     for field in ["chat_id", "gate_id", "product_digest", "output"] {
         let fixture = Fixture::new().await;
         fixture.reviewed_at(CheckingTier::Deep).await;
-        let run = fixture.run_product().await;
+        let run = fixture.run_product().await.unwrap();
         let mut approval: Value = serde_json::from_str(PRODUCT_TESTED).unwrap();
         approval["attachments"][0]["receipt_id"] = run["receipt_id"].clone();
         let database = Connection::open(&fixture.database).unwrap();
@@ -4976,6 +4977,56 @@ async fn a_task_that_waits_on_another_never_checks_below_it() {
         .unwrap();
 
     assert_eq!(after.checking.unwrap().tier, CheckingTier::Critical);
+}
+
+#[tokio::test]
+async fn archive_keeps_the_lineage_of_a_grandchild_through_verification() {
+    let fixture = Fixture::new().await;
+    let mut grandparent = fixture.request();
+    grandparent.id = "grandparent".into();
+    fixture.tasks.create(grandparent).await.unwrap();
+    let mut parent = fixture.request();
+    parent.id = "parent".into();
+    parent.tiering.parent = Some("grandparent".into());
+    fixture.tasks.create(parent).await.unwrap();
+    fixture
+        .tasks
+        .create_with_predecessors(fixture.request(), vec!["parent".into()])
+        .await
+        .unwrap();
+    Connection::open(&fixture.database)
+        .unwrap()
+        .execute(
+            "UPDATE autonomous_tasks_v1 SET stored=json_set(stored,
+            '$.record.state','ready','$.record.cleanup','removed',
+            '$.record.updated_at_ms',CASE id WHEN 'grandparent' THEN 1 ELSE 2 END,
+            '$.record.checking.tier',CASE id WHEN 'grandparent' THEN 'critical' ELSE 'standard' END)
+         WHERE id IN ('grandparent','parent')",
+            [],
+        )
+        .unwrap();
+    let archive = Archive::new(
+        fixture.sessions.store.clone(),
+        fixture.database.parent().unwrap(),
+    );
+    let mut cursor = None;
+
+    for id in ["grandparent", "parent"] {
+        let step = archive.step(cursor, now_ms()).await.unwrap();
+        let Step::Held {
+            unit, cursor: next, ..
+        } = step
+        else {
+            panic!("expected the archive to keep {id}, got {step:?}");
+        };
+        assert_eq!(unit, format!("tasks/{id}"));
+        cursor = next;
+    }
+    fixture.gate_after_implementing(|_| {}).await;
+
+    let task = fixture.active().await;
+    assert!(task.verified_fingerprint.is_some(), "{:?}", task.last_error);
+    assert_eq!(task.checking.unwrap().tier, CheckingTier::Critical);
 }
 
 #[tokio::test]
@@ -5194,6 +5245,146 @@ async fn the_product_command_runs_outside_the_testers_sandbox() {
         fixture.last_action()["request"]["options"]["sandbox"]["product"],
         json!([])
     );
+}
+
+#[tokio::test]
+async fn product_output_fits_the_verdict_with_json_escaping() {
+    let fixture = Fixture::new().await;
+    let output = "\"".repeat(20 * 1024);
+    let program = format!("#!/bin/sh\nprintf '%s' '{output}'\n");
+    fixture
+        .reviewed_with(fixture.product_request(CheckingTier::Deep), &program)
+        .await;
+    let run = fixture.run_product().await.unwrap();
+    assert_eq!(run["output"].as_str(), Some(output.as_str()));
+    let mut verdict: Value = serde_json::from_str(PRODUCT_TESTED).unwrap();
+    verdict["attachments"][0]["receipt_id"] = run["receipt_id"].clone();
+    verdict["attachments"][0]["text"] = run["output"].clone();
+
+    fixture
+        .finish_chat(TaskStepKind::ProductTest, Some(&verdict.to_string()))
+        .await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+    let check = named_check(
+        &stage_checks(&fixture.checks().await, "product_test", 0),
+        "review:product-test",
+    );
+    assert_eq!(
+        check["evidence"]["attachments"][0]["sha256"],
+        hex::encode(Sha256::digest(output))
+    );
+}
+
+#[tokio::test]
+async fn oversized_escaped_stderr_cannot_issue_a_usable_product_receipt() {
+    let fixture = Fixture::new().await;
+    let program = format!(
+        "#!/bin/sh\nprintf '%s' '{}' >&2\n",
+        "\x01".repeat(12 * 1024)
+    );
+    fixture
+        .reviewed_with(fixture.product_request(CheckingTier::Deep), &program)
+        .await;
+
+    let result = fixture.run_product().await;
+
+    assert!(result.unwrap_err().to_string().contains("JSON encoding"));
+    let usable: bool = Connection::open(&fixture.database)
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM product_runs_v1 WHERE exit_code IS NOT NULL)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!usable);
+}
+
+#[tokio::test]
+async fn documented_product_verdict_accepts_the_cited_run_and_a_later_picture() {
+    let example = include_str!("../../../docs/operations.md")
+        .split("```json")
+        .filter_map(|block| block.split_once("```"))
+        .map(|(example, _)| example.trim())
+        .find(|example| example.contains("PICTURE_SHA256"))
+        .expect("product verdict example");
+    let fixture = Fixture::new().await;
+    fixture.reviewed_at(CheckingTier::Deep).await;
+    let task = fixture.wait_running(TaskStepKind::ProductTest).await;
+    let run = fixture.run_product().await.unwrap();
+    let picture = hex::encode(Sha256::digest(b"product screen"));
+    took_picture(&fixture, &task, &picture, now_ms() + 1);
+    let verdict = example
+        .replace("RUN_ID", run["receipt_id"].as_str().unwrap())
+        .replace("PICTURE_SHA256", &picture);
+
+    fixture
+        .finish_chat(TaskStepKind::ProductTest, Some(&verdict))
+        .await;
+
+    let task = fixture.active().await;
+    assert_eq!(task.state, TaskState::Ready, "{:?}", task.last_error);
+}
+
+#[tokio::test]
+async fn missing_build_does_not_change_a_failed_gate_to_uncertain() {
+    let fixture = Fixture::new().await;
+    commit_files(
+        &fixture.source,
+        &[(".goblins/rules.json", r#"{"product":["dist"]}"#)],
+    );
+    fixture.through_implementation().await;
+    let task = fixture.wait_running(TaskStepKind::Verify).await;
+    let project = &task.worktree_project_id;
+    let id = task.steps.last().unwrap().gate_id.as_deref().unwrap();
+    let gate = fixture.gates.get(project, id).await.unwrap();
+    let build = fixture
+        .gate_folder(project)
+        .join("product-builds")
+        .join(gate.session_id);
+    fs::remove_dir_all(build).unwrap();
+
+    fixture.finish_gate(1).await;
+
+    assert_eq!(
+        fixture.gates.get(project, id).await.unwrap().status,
+        "failed"
+    );
+}
+
+#[tokio::test]
+async fn reopening_gates_finishes_interrupted_build_cleanup_only_once() {
+    let fixture = Fixture::new().await;
+    fixture.reviewed_at(CheckingTier::Deep).await;
+    let task = fixture.active().await;
+    let gate = fixture
+        .gates
+        .get(&task.worktree_project_id, task.gate_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    let root = fixture.gate_folder(&task.worktree_project_id);
+    let build = root.join("product-builds").join(&gate.session_id);
+    fs::create_dir_all(&build).unwrap();
+    fs::write(build.join("leftover"), "partial cleanup").unwrap();
+
+    for _ in 0..2 {
+        GateService::open(
+            fixture.sessions.clone(),
+            fixture.projects.clone(),
+            fixture.chats.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!build.exists());
+        assert!(
+            root.join("products")
+                .join(&gate.session_id)
+                .join("dist/check")
+                .is_file()
+        );
+    }
 }
 
 #[tokio::test]
@@ -5438,7 +5629,7 @@ async fn a_product_test_rests_on_a_picture_it_took_and_never_on_one_it_did_not()
         if !is_later {
             took_picture(&fixture, &testing, &taken, 0);
         }
-        let run = fixture.run_product().await;
+        let run = fixture.run_product().await.unwrap();
         if is_later {
             took_picture(&fixture, &testing, &taken, now_ms() + 1);
         }

@@ -202,8 +202,31 @@ Reaching `ready` requires fresh deterministic evidence, the project's rules pass
 A task whose reviewer or adversary runs on the same harness, executable, agent arguments and model as its implementer is refused when it is created, and a profile that names no model counts as the same as any model on that agent, since the agent's default may be that model.
 After the review approves, the task runs the further stages its checking tier requires, each in a new read-only conversation from the reviewer's template, except the adversarial test, which runs on the dispatch policy's escalation lane when the reviewer is chosen automatically, in this order: a product test for Deep and Critical, then a security review and an adversarial test for Critical.
 Each of them ends in the same JSON verdict as the review and is bound to the same fresh gate receipt; a stage that requests changes sends its findings to a repair, and every stage runs again after the repair's verification.
-The product test receives no diff and is told to use the product without reading the code; it passes only when its verdict carries `attachments`, each `{name, text}` with the exact output it saw, and the check keeps each attachment's name and the SHA-256 of its text.
-An approved product test without attachments counts as not run and stops the task for inspection.
+The product tester has no access to the source or diff and uses `goblins_product` to run a program from the snapshot sealed by the gate.
+Each attachment in an approval names the run's `receipt_id` and a short `name`.
+The engine checks the receipt against the tester's chat, the project, the current gate and the snapshot digest.
+For terminal evidence, copy one complete `output` or `stderr` stream into `text`, including trailing newlines.
+The engine compares the SHA-256 of that text with the recorded stream digests.
+Each stream can use up to 48 KiB after JSON escaping, and the entire verdict must fit in 64 KiB.
+For a picture, use `goblins_computer` in the same chat to capture the quest's screen after the cited run finishes and put the picture's SHA-256 in `picture`.
+The check keeps each attachment's name and digest.
+An approval needs at least one attachment or the test counts as not run and the task stops for inspection.
+
+This example shows both forms for a program that prints `fixture ok` and a newline.
+Replace `RUN_ID` and `PICTURE_SHA256` with the values returned by the tools.
+
+```json
+{
+  "verdict": "approved",
+  "summary": "The program printed its status and opened the results screen.",
+  "findings": [],
+  "attachments": [
+    {"receipt_id": "RUN_ID", "name": "Status", "text": "fixture ok\n"},
+    {"receipt_id": "RUN_ID", "name": "Results", "picture": "PICTURE_SHA256"}
+  ]
+}
+```
+
 For the Standard, Deep and Critical tiers the plan prompt asks the planner to end the plan with a line `Acceptance checks:` and one `- ` line per check below it: three to five for Standard and at least three for Deep and Critical.
 The plan stage reports them as the check `tier:acceptance-first`, passed when the count is what the tier asks for, failed when it is not, and not run when the plan wrote none; the task goes on to implementation either way.
 
