@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "@playwright/test";
 import { openSettingsSection } from "./fixture-controller.mjs";
+import { inspectUi } from "./inspect-ui.mjs";
 
 const dist = new URL("../dist/", import.meta.url);
 const types = {
@@ -40,52 +41,6 @@ const MERGE_TRAIN_SECTION = 'section[aria-labelledby="merge-train-heading"]';
 /** A fictional key. It must never leave the field it is typed into. */
 const TYPED_SECRET = "example-value-typed-in-the-test";
 
-function inspectGallery(rootSelector) {
-  const root = document.querySelector(rootSelector);
-  const everything = [...root.querySelectorAll("*")];
-  const describe = (element) => `${element.tagName.toLowerCase()}.${String(element.className).slice(0, 60)}:${(element.textContent ?? "").trim().slice(0, 30)}`;
-
-  const unnamedButtons = [...root.querySelectorAll("button")]
-    .filter((button) => !(button.getAttribute("aria-label") || button.textContent.trim() || button.getAttribute("title")))
-    .map(describe);
-
-  const smallText = everything
-    .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
-    .filter((element) => parseFloat(getComputedStyle(element).fontSize) < 12)
-    .map(describe);
-
-  const smallFields = [...root.querySelectorAll("input")].filter((input) => parseFloat(getComputedStyle(input).fontSize) < 12).map(describe);
-
-  const smallPixelText = everything
-    .filter((element) => [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
-    .filter((element) => getComputedStyle(element).fontFamily.includes("Pixelify") && parseFloat(getComputedStyle(element).fontSize) < 18)
-    .map(describe);
-
-  const isBox = (element) => {
-    if (element.hasAttribute("data-frame")) return true;
-    const style = getComputedStyle(element);
-    return ["Top", "Right", "Bottom", "Left"].filter((side) => parseFloat(style[`border${side}Width`]) > 0 && style[`border${side}Style`] !== "none" && style[`border${side}Color`] !== "rgba(0, 0, 0, 0)").length >= 3;
-  };
-  const nestedBorders = everything
-    .filter((element) => !element.hasAttribute("data-keycap") && isBox(element))
-    .filter((element) => {
-      for (let ancestor = element.parentElement; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
-        if (isBox(ancestor)) return true;
-      }
-      return false;
-    })
-    .map(describe);
-
-  const clippedText = everything
-    .filter((element) => element.children.length === 0 && element.textContent.trim())
-    .filter((element) => getComputedStyle(element).overflowX !== "visible" && element.scrollWidth > element.clientWidth + 1)
-    .map(describe);
-
-  const brokenImages = [...root.querySelectorAll("img")].filter((image) => !image.complete || image.naturalWidth === 0).map((image) => image.src);
-
-  return { unnamedButtons, smallText, smallFields, smallPixelText, nestedBorders, clippedText, brokenImages };
-}
-
 /** Elements that reach past the right edge of the root, which a phone would cut off or scroll sideways. */
 function overflowing(rootSelector) {
   const root = document.querySelector(rootSelector);
@@ -96,7 +51,7 @@ function overflowing(rootSelector) {
 }
 
 async function assertClean(page, rootSelector, label) {
-  const found = await page.evaluate(inspectGallery, rootSelector);
+  const found = await page.evaluate(inspectUi, rootSelector);
   for (const [rule, offenders] of Object.entries(found)) {
     assert.deepEqual(offenders, [], `${label}: ${rule}`);
   }
