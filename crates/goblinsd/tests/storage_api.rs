@@ -21,7 +21,10 @@ use std::{
     net::SocketAddr,
     path::Path,
     process::{Command, Stdio},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -762,8 +765,16 @@ fn a_disk_with(
     state: &std::path::Path,
     free_before: u64,
 ) -> impl Fn(&std::path::Path) -> Option<u64> + Send + Sync + 'static {
+    a_disk_reading(state, Arc::new(AtomicU64::new(free_before)))
+}
+
+fn a_disk_reading(
+    state: &std::path::Path,
+    free_before: Arc<AtomicU64>,
+) -> impl Fn(&std::path::Path) -> Option<u64> + Send + Sync + 'static {
     let state = state.to_path_buf();
     move |asked: &std::path::Path| {
+        let free_before = free_before.load(Ordering::SeqCst);
         assert_eq!(asked, state, "the free space of another folder was asked");
         let freed: u64 = OLDEST_FIRST
             .iter()
@@ -949,4 +960,93 @@ async fn at_the_owners_cap_with_the_disk_low_but_not_full_the_oldest_rebuildable
             );
         }
     }
+}
+
+fn next_due_ms(state: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(state.join("state.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT next_due_ms FROM housekeeping_v1 WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn when_the_disk_runs_low_between_passes_a_pass_begins_long_before_it_is_due_and_clears_the_oldest_rebuildable_data_only()
+ {
+    const FLOOR: u64 = GIGABYTE;
+    const COMFORTABLE: u64 = 4 * FLOOR;
+    const MINUTE_MS: i64 = 60 * 1000;
+    let fixture = Fixture::new().await;
+    let state = rebuildable_data_beside_protected_work(&fixture).await;
+    let (set, report) = fixture
+        .call(
+            "POST",
+            "/v2/storage/limit",
+            Some(json!({"regenerable_limit_bytes": 10 * GIGABYTE})),
+        )
+        .await;
+    let free = Arc::new(AtomicU64::new(COMFORTABLE));
+    let housekeeping = goblins_core::housekeeping::Housekeeping::new(
+        fixture.store.clone(),
+        &state,
+        fixture.application.projects.clone(),
+        fixture.application.tasks.clone(),
+        FLOOR,
+    )
+    .reading_free_space_with(a_disk_reading(&state, free.clone()));
+    let ended = now_ms();
+    let mut ticks = 0;
+    loop {
+        housekeeping.tick(ended).await.unwrap();
+        ticks += 1;
+        assert!(ticks <= 400, "the comfortable pass never finished");
+        if housekeeping_state(&state) == "idle" {
+            break;
+        }
+    }
+    let due = next_due_ms(&state);
+
+    free.store(COMFORTABLE - 1, Ordering::SeqCst);
+    housekeeping.tick(ended + 5 * MINUTE_MS).await.unwrap();
+    let within_the_gap = housekeeping_state(&state);
+    free.store(COMFORTABLE, Ordering::SeqCst);
+    housekeeping.tick(ended + 60 * MINUTE_MS).await.unwrap();
+    let comfortable_before_due = housekeeping_state(&state);
+    free.store(COMFORTABLE - 1, Ordering::SeqCst);
+    let low = ended + 60 * MINUTE_MS;
+    housekeeping.tick(low).await.unwrap();
+    let low_before_due = housekeeping_state(&state);
+    let mut ticks = 1;
+    while housekeeping_state(&state) != "idle" {
+        ticks += 1;
+        assert!(ticks <= 400, "the early pass never finished");
+        housekeeping.tick(low).await.unwrap();
+    }
+
+    assert_eq!(set, StatusCode::OK, "{report}");
+    assert_eq!(due, ended + goblins_core::housekeeping::PASS_EVERY_MS);
+    assert_eq!(within_the_gap, "idle");
+    assert_eq!(comfortable_before_due, "idle");
+    assert_ne!(low_before_due, "idle");
+    assert!(low < due - 4 * 60 * MINUTE_MS);
+    assert_eq!(logged(&state, "removed"), ["speech-tmp/first"]);
+    assert_eq!(logged(&state, "held"), [PROTECTED[0]]);
+    for (unit, _) in OLDEST_FIRST {
+        assert_eq!(
+            state.join(unit).join(marker_of(unit)).exists(),
+            unit != "speech-tmp/first",
+            "{unit}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(state.join(PROTECTED[0]).join("draft.txt")).unwrap(),
+        "unsaved\n"
+    );
+    assert_eq!(
+        next_due_ms(&state),
+        low + goblins_core::housekeeping::PASS_EVERY_MS
+    );
 }

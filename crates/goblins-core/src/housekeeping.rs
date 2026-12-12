@@ -45,6 +45,7 @@ pub const ENTRIES_PER_ACTION: u64 = 2_000;
 pub const BYTES_PER_ACTION: u64 = 8 * 1024 * 1024;
 pub const ROWS_PER_ACTION: i64 = 64;
 pub const PASS_EVERY_MS: i64 = storage::WALK_EVERY_MS;
+pub const EARLY_PASS_GAP_MS: i64 = 10 * 60 * 1000;
 const LOG_DAYS: i64 = 30;
 const TRASH: &str = ".trash";
 pub const DEPENDENCY_FOLDERS: [&str; 2] = ["node_modules", "target"];
@@ -138,6 +139,7 @@ pub struct Observed {
     pub progress: Option<Progress>,
     pub is_redis_configured: bool,
     pub bytes_to_free: u64,
+    pub disk_shortfall: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,9 +188,21 @@ pub enum Outcome {
     },
 }
 
+fn may_begin_early(state: &State, now_ms: i64) -> bool {
+    state.phase == Phase::Idle
+        && now_ms
+            >= state
+                .next_due_ms
+                .saturating_sub(PASS_EVERY_MS)
+                .saturating_add(EARLY_PASS_GAP_MS)
+}
+
 pub fn next(state: &State, observed: &Observed, policy: &Policy, now_ms: i64) -> Action {
     match (state.phase, state.phase.kind()) {
         (Phase::Idle, _) if now_ms >= state.next_due_ms => Action::Begin,
+        (Phase::Idle, _) if observed.disk_shortfall > 0 && may_begin_early(state, now_ms) => {
+            Action::Begin
+        }
         (Phase::Idle, _) => Action::Wait,
         (Phase::Archive, _) => Action::Archive {
             cursor: state.cursor.clone(),
@@ -856,8 +870,10 @@ impl Housekeeping {
     pub async fn tick(&self, now_ms: i64) -> Result<(), HousekeepingError> {
         let root = self.root.clone();
         let is_redis_configured = self.redis.is_some();
-        let phase = self.store.call(|db, _| load_state(db)).await?.phase;
-        let free_bytes = if phase == Phase::Limit {
+        let loaded = self.store.call(|db, _| load_state(db)).await?;
+        let is_disk_wanted = loaded.phase == Phase::Limit
+            || (now_ms < loaded.next_due_ms && may_begin_early(&loaded, now_ms));
+        let free_bytes = if is_disk_wanted {
             let (root, read) = (root.clone(), self.free_space.clone());
             tokio::task::spawn_blocking(move || read(&root)).await?
         } else {
@@ -1049,6 +1065,7 @@ fn observe(
 ) -> crate::state::Result<Observed> {
     let mut observed = Observed {
         is_redis_configured,
+        disk_shortfall: disk.shortfall(),
         ..Observed::default()
     };
     let kind = match (state.phase, state.phase.kind()) {
@@ -1612,6 +1629,64 @@ mod tests {
 
             assert_eq!(removed, expected_removed, "{case}");
             assert_eq!(held, expected_held, "{case}");
+        }
+    }
+
+    #[test]
+    fn an_idle_pass_begins_early_when_the_disk_falls_short_but_not_soon_after_the_last_pass_ended()
+    {
+        let policy = retention::seed().unwrap();
+        let ended = NOW;
+        let idle = State {
+            phase: Phase::Idle,
+            unit: None,
+            cursor: None,
+            next_due_ms: ended + PASS_EVERY_MS,
+        };
+        for (case, disk_shortfall, now_ms, expected) in [
+            (
+                "short on disk past the gap begins",
+                1,
+                ended + EARLY_PASS_GAP_MS,
+                Action::Begin,
+            ),
+            (
+                "short on disk an hour later begins",
+                400,
+                ended + 60 * 60 * 1000,
+                Action::Begin,
+            ),
+            (
+                "short on disk within the gap waits",
+                400,
+                ended + EARLY_PASS_GAP_MS - 1,
+                Action::Wait,
+            ),
+            (
+                "short on disk right after the pass waits",
+                400,
+                ended,
+                Action::Wait,
+            ),
+            (
+                "a comfortable disk waits until due",
+                0,
+                ended + PASS_EVERY_MS - 1,
+                Action::Wait,
+            ),
+            (
+                "a comfortable disk begins when due",
+                0,
+                ended + PASS_EVERY_MS,
+                Action::Begin,
+            ),
+        ] {
+            let observed = Observed {
+                disk_shortfall,
+                ..Observed::default()
+            };
+
+            assert_eq!(next(&idle, &observed, &policy, now_ms), expected, "{case}");
         }
     }
 
