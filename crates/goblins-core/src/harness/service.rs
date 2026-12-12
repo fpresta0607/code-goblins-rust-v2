@@ -578,9 +578,7 @@ impl ChatService {
         only_first: bool,
     ) -> Result<TurnRecord> {
         let _guard = self.operations.lock().await;
-        if self.store.shutdown.is_cancelled() {
-            return Err(HarnessError::Conflict("engine is stopping".into()));
-        }
+        self.sessions.ensure_accepting()?;
         self.turn_locked(chat_id, request, attachments, only_first, None)
             .await
     }
@@ -819,6 +817,7 @@ impl ChatService {
         validate_id(&request.operation_id)?;
         let request_digest = digest(&request)?;
         let _guard = self.operations.lock().await;
+        self.sessions.ensure_accepting()?;
         let mut chat = load_chat(&self.store, chat_id)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
@@ -1354,6 +1353,7 @@ impl ChatService {
 
     async fn turn_rows(
         &self,
+        table: &'static str,
         condition: &'static str,
         after: &TurnPosition,
         limit: i64,
@@ -1365,7 +1365,7 @@ impl ChatService {
                 let turns = format!(
                     "SELECT t.chat_id,t.ordinal,t.stored,COALESCE(json_extract(t.stored,'$.program'),json_extract(c.stored,'$.spec.executable')) AS program,
                        json_extract(t.stored,'$.record.updated_at_ms') AS updated_at_ms
-                     FROM harness_turns t JOIN harness_chats c ON c.id=t.chat_id WHERE {condition}"
+                     FROM {table} t JOIN harness_chats c ON c.id=t.chat_id WHERE {condition}"
                 );
                 let mut statement = db.prepare(&format!(
                     "SELECT chat_id,ordinal,stored,program FROM (
@@ -1409,19 +1409,20 @@ impl ChatService {
         E: From<HarnessError>,
     {
         let _guard = self.operations.lock().await;
-        let active = self
-            .turn_rows(
-                "json_extract(t.stored,'$.record.state') IN ('queued','running','cancelling','uncertain')",
-                &TurnPosition {
-                    updated_at_ms: i64::MIN,
-                    ..TurnPosition::default()
-                },
-                -1,
-            )
-            .await?
-            .into_iter()
-            .filter(|row| row.program.starts_with(home))
-            .map(|row| {
+        let mut active = Vec::new();
+        for (table, kind) in [("harness_turns", "turn"), ("harness_takeovers", "takeover")] {
+            let rows = self
+                .turn_rows(
+                    table,
+                    "json_extract(t.stored,'$.record.state') NOT IN ('completed','failed','cancelled')",
+                    &TurnPosition {
+                        updated_at_ms: i64::MIN,
+                        ..TurnPosition::default()
+                    },
+                    -1,
+                )
+                .await?;
+            for row in rows.into_iter().filter(|row| row.program.starts_with(home)) {
                 let state = serde_json::to_value(row.record.state)
                     .ok()
                     .and_then(|state| state.as_str().map(str::to_owned))
@@ -1431,12 +1432,12 @@ impl ChatService {
                 } else {
                     ""
                 };
-                format!(
-                    "turn {} of chat {} is {state}{owner}",
+                active.push(format!(
+                    "{kind} {} of chat {} is {state}{owner}",
                     row.record.id, row.position.chat_id
-                )
-            })
-            .collect();
+                ));
+            }
+        }
         then(active).await
     }
 
@@ -1465,6 +1466,7 @@ impl ChatService {
     pub async fn finished_turns(&self, after: &TurnPosition) -> Result<Vec<FinishedTurn>> {
         Ok(self
             .turn_rows(
+                "harness_turns",
                 "(json_extract(t.stored,'$.record.failure') IS NOT NULL OR json_extract(t.stored,'$.record.state')='completed')",
                 after,
                 256,
@@ -1515,6 +1517,9 @@ impl ChatService {
             for mut turn in open_executions(&self.store, &chat.spec.id).await? {
                 let saved = serde_json::to_string(&turn)?;
                 if let Err(error) = self.reconcile(&chat.spec.id, &mut turn).await {
+                    if matches!(error, HarnessError::Session(SessionError::Stopping)) {
+                        return Ok(());
+                    }
                     turn.record.error = Some(error.to_string());
                     if matches!(
                         error,

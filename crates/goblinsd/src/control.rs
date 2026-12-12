@@ -650,9 +650,10 @@ pub async fn serve(
         result = &mut servers => Some(result),
     };
     stopping.store(true, Ordering::Relaxed);
-    stop.token.cancel();
-    let mut stage = "listeners";
+    let mut stage = "scheduler";
     let drained = tokio::time::timeout(Duration::from_secs(10), async {
+        stop.stop_after_tick().await;
+        stage = "listeners";
         let finish = async {
             match served {
                 Some(result) => result,
@@ -831,7 +832,9 @@ fn session_error_status(error: &SessionError) -> StatusCode {
     match error {
         SessionError::Invalid(_) => StatusCode::BAD_REQUEST,
         SessionError::NotFound(_) => StatusCode::NOT_FOUND,
-        SessionError::Conflict(_) | SessionError::Uncertain(_) => StatusCode::CONFLICT,
+        SessionError::Stopping | SessionError::Conflict(_) | SessionError::Uncertain(_) => {
+            StatusCode::CONFLICT
+        }
         SessionError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }

@@ -178,9 +178,7 @@ impl ChatService {
         validate_message(&request, &attachments)?;
         let original_digest = message_digest(&request, &attachments)?;
         let _guard = self.operations.lock().await;
-        if self.store.shutdown.is_cancelled() {
-            return Err(HarnessError::Conflict("engine is stopping".into()));
-        }
+        self.sessions.ensure_accepting()?;
         let stored_chat = load_chat(&self.store, chat)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat.into()))?;

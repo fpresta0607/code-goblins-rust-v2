@@ -42,6 +42,11 @@ impl EngineStop {
         self.token.clone().cancelled_owned()
     }
 
+    pub async fn stop_after_tick(&self) {
+        let _paused = self.scheduler.lock().await;
+        self.token.cancel();
+    }
+
     pub async fn drain(&self) {
         self.tasks.close();
         self.tasks.wait().await;

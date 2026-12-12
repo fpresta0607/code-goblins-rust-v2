@@ -651,6 +651,87 @@ async fn engine_drain_waits_for_mutations_detached_from_core_requests() {
 }
 
 #[tokio::test]
+async fn signal_stop_waits_for_dispatch_and_the_next_start_launches_once() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let chats = &engine.application.chats;
+    chats
+        .grant_full_access("chat-one", root.path())
+        .await
+        .unwrap();
+    chats
+        .create(
+            serde_json::from_value(json!({
+                "id": "chat-one", "kind": "codex", "executable": "/bin/sh",
+                "cwd": root.path(), "options": {"sandbox": {"mode": "full_access"}},
+                "resources":{"memory_bytes":1048576,"cpu_slots":1}
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let turn = chats
+        .turn(
+            "chat-one",
+            TurnRequest {
+                id: "queued".into(),
+                text: "Work".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let held = engine.sessions.hold_admission().await;
+        let mut tick = Box::pin(goblinsd::control::tick(&engine.control));
+        assert!(futures_util::poll!(&mut tick).is_pending());
+        let mut signal = Box::pin(engine.application.engine_stop.stop_after_tick());
+        assert!(futures_util::poll!(&mut signal).is_pending());
+        drop(held);
+        tokio::join!(tick, signal);
+    })
+    .await
+    .unwrap();
+    assert!(engine.sessions.store.shutdown.is_cancelled());
+    engine.stop().await;
+    let restarted = Engine::start(root.path()).await;
+
+    assert_eq!(
+        restarted
+            .sessions
+            .status(&turn.session_id)
+            .await
+            .unwrap()
+            .launch_state,
+        "queued"
+    );
+    assert_eq!(
+        restarted
+            .application
+            .chats
+            .status("chat-one")
+            .await
+            .unwrap()
+            .turns[0]
+            .state,
+        goblins_core::harness::TurnState::Queued
+    );
+    restarted.sessions.tick().await.unwrap();
+    restarted.application.chats.tick().await.unwrap();
+    restarted.sessions.tick().await.unwrap();
+    assert_eq!(restarted.sessions.list().await.unwrap().len(), 1);
+    assert_eq!(
+        restarted
+            .sessions
+            .status(&turn.session_id)
+            .await
+            .unwrap()
+            .launch_state,
+        "running"
+    );
+}
+
+#[tokio::test]
 async fn quiet_stop_waits_for_an_already_running_tick() {
     let root = root();
     let engine = Engine::start(root.path()).await;
