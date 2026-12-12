@@ -9,6 +9,7 @@ use std::{
 };
 
 use goblins_core::{
+    away::{Away, Requester, Switch},
     harness::{
         ChatCreateRequest, ChatService, Sandbox, SandboxStatus, TakeoverRequest, TurnRequest,
         TurnState, run_interactive, run_wrapper,
@@ -28,6 +29,11 @@ fi
 [ "$(/bin/cat input)" = project ]
 if /bin/cat "$OUTSIDE" >/dev/null 2>&1; then read_outside=yes; else read_outside=no; fi
 if (printf changed > "$OUTSIDE") 2>/dev/null; then wrote_outside=yes; else wrote_outside=no; fi
+if [ "$read_outside" = no ]; then
+    if [ -f "$OUTSIDE" ]; then exit 6; fi
+    if /bin/cat linked >/dev/null 2>&1; then exit 4; fi
+    if (printf changed > linked) 2>/dev/null; then exit 5; fi
+fi
 if (printf changed > output) 2>/dev/null; then wrote_project=yes; else wrote_project=no; fi
 if (printf changed > .git/config) 2>/dev/null; then wrote_git=yes; else wrote_git=no; fi
 printf '%s\n' '{"type":"thread.started","thread_id":"fixture-session"}'
@@ -49,7 +55,10 @@ impl Fixture {
         fs::create_dir_all(project.join(".git")).unwrap();
         fs::write(project.join(".git/config"), "original").unwrap();
         fs::write(project.join("input"), "project").unwrap();
-        fs::write(root.path().join("outside"), "private").unwrap();
+        fs::create_dir(root.path().join("private")).unwrap();
+        fs::write(root.path().join("private/outside"), "private").unwrap();
+        std::os::unix::fs::symlink(root.path().join("private/outside"), project.join("linked"))
+            .unwrap();
         support::write_executable(&root.path().join("provider"), PROVIDER, "700");
         let peer = root.path().join("hc");
         support::write_executable(&peer, include_str!("fixtures/fake_herdr.py"), "700");
@@ -88,7 +97,7 @@ impl Fixture {
         serde_json::from_value(json!({
             "id":"chat", "kind":"codex", "executable":self.root.path().join("provider"),
             "cwd": self.project,
-            "environment":{"set":{"OUTSIDE":self.root.path().join("outside")}},
+            "environment":{"set":{"OUTSIDE":self.root.path().join("private/outside")}},
             "options":{"restricted_review":review,"sandbox":{"mode":mode}}
         }))
         .unwrap()
@@ -157,6 +166,8 @@ async fn plan_review_and_standard_enforce_real_file_operations() {
     for (mode, review, writable) in [
         ("project_readonly", false, false),
         ("project_readonly", true, false),
+        #[cfg(target_os = "macos")]
+        ("project_write", true, false),
         ("project_write", false, true),
     ] {
         let fixture = Fixture::new().await;
@@ -183,7 +194,7 @@ async fn plan_review_and_standard_enforce_real_file_operations() {
             "original"
         );
         assert_eq!(
-            fs::read_to_string(fixture.root.path().join("outside")).unwrap(),
+            fs::read_to_string(fixture.root.path().join("private/outside")).unwrap(),
             "private"
         );
     }
@@ -222,8 +233,13 @@ async fn restart_and_queued_cancellation_keep_the_original_boundary() {
         .unwrap();
     fixture.run("first", "no no no no").await;
 
+    let away = Away::open(fixture.sessions.store.clone()).await.unwrap();
+    let enabled = away.turn_on(Requester::OwnerApi).await.unwrap();
     fixture.chats = Fixture::open(&fixture.root, &fixture.sessions).await;
     fixture.run("resumed", "no no no no").await;
+    assert_eq!(away.switch().await.unwrap(), enabled);
+    away.turn_off(Requester::OwnerApi).await.unwrap();
+    assert_eq!(away.switch().await.unwrap(), Switch::Off);
     fixture.chats.turn("chat", turn("cancelled")).await.unwrap();
     let stopped = fixture
         .chats
@@ -258,10 +274,22 @@ async fn only_a_live_grant_permits_outside_writes_and_resuming_or_taking_over() 
         .grant_full_access("chat", &fixture.project)
         .await
         .unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let refused = fixture
+            .chats
+            .create(fixture.request("full_access", true))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("restricted review"),
+            "{refused}"
+        );
+    }
     fixture.chats.create(request()).await.unwrap();
     fixture.run("first", "yes yes yes yes").await;
     assert_eq!(
-        fs::read_to_string(fixture.root.path().join("outside")).unwrap(),
+        fs::read_to_string(fixture.root.path().join("private/outside")).unwrap(),
         "changed"
     );
 

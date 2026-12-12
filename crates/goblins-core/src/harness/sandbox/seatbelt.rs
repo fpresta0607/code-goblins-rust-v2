@@ -5,8 +5,8 @@ const BASE: &str = r#"(version 1)
 (deny default)
 (allow process-fork sysctl-read)
 (allow signal (target same-sandbox))
-(allow file-read-metadata)
-(allow file-read-data (literal "/"))
+(allow file-read-metadata (vnode-type DIRECTORY))
+(allow file-read* (literal "/"))
 (allow file-read* file-map-executable process-exec
     (subpath "/bin") (subpath "/sbin") (subpath "/usr/bin") (subpath "/usr/sbin")
     (subpath "/usr/lib") (subpath "/usr/libexec") (subpath "/usr/share")
@@ -67,14 +67,13 @@ async fn probe(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn check(path: &Path) -> SandboxStatus {
-    match probe(path).await {
-        Ok(()) => SandboxStatus::Ready,
-        Err(error) => unavailable(
+pub(super) async fn check(path: &Path) -> std::result::Result<(), SandboxStatus> {
+    probe(path).await.map_err(|error| {
+        unavailable(
             &format!("The macOS sandbox is unavailable: {error}"),
             "Restore the system sandbox and restart Goblins. Only an explicit full access grant permits running outside the sandbox",
-        ),
-    }
+        )
+    })
 }
 
 struct Profile {

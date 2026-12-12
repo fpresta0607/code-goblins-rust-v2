@@ -55,9 +55,14 @@ pub(crate) struct GateWorkspace<'a> {
     pub product_mounts: &'a [(PathBuf, PathBuf)],
 }
 
+#[derive(Debug)]
+pub(super) enum Backend {
+    Bubblewrap(PathBuf),
+    Seatbelt,
+}
+
 pub struct Sandbox {
-    status: SandboxStatus,
-    bwrap: Option<PathBuf>,
+    backend: std::result::Result<Backend, SandboxStatus>,
     owner_home: PathBuf,
     session_bus: Option<String>,
     display: Option<String>,
@@ -94,26 +99,26 @@ impl Sandbox {
         Self::start_on(std::env::consts::OS, program, owner_home).await
     }
 
-    pub async fn start_on(target: &str, bwrap: &Path, owner_home: PathBuf) -> Arc<Self> {
+    pub async fn start_on(target: &str, program: &Path, owner_home: PathBuf) -> Arc<Self> {
         let systemd_run = crate::resources::probe_enforcement().await.systemd_run;
-        Self::start_looking(target, bwrap, owner_home, look_now, systemd_run).await
+        Self::start_looking(target, program, owner_home, look_now, systemd_run).await
     }
 
     async fn start_looking(
         target: &str,
-        bwrap: &Path,
+        program: &Path,
         owner_home: PathBuf,
         look: fn() -> Seen,
         systemd_run: Option<PathBuf>,
     ) -> Arc<Self> {
         let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
         let display = std::env::var("DISPLAY").ok();
-        let (status, bwrap) = match target {
-            "macos" => (seatbelt::check(bwrap).await, None),
+        let backend = match target {
+            "macos" => seatbelt::check(program).await.map(|()| Backend::Seatbelt),
             "linux" => {
                 let seen = look();
-                match check(
-                    bwrap,
+                check(
+                    program,
                     session_bus.as_deref(),
                     display.as_deref(),
                     seen.sockets.as_deref(),
@@ -121,26 +126,19 @@ impl Sandbox {
                     Path::new(DISPLAY_FILES),
                 )
                 .await
-                {
-                    Ok(program) => (SandboxStatus::Ready, Some(program)),
-                    Err(status) => (status, None),
-                }
+                .map(Backend::Bubblewrap)
             }
-            _ => (
-                unavailable(
-                    "This system has no sandbox Goblins supports",
-                    "Run Goblins on Linux, macOS or in WSL",
-                ),
-                None,
-            ),
+            _ => Err(unavailable(
+                "This system has no sandbox Goblins supports",
+                "Run Goblins on Linux, macOS or in WSL",
+            )),
         };
-        let product_refusal = match &bwrap {
-            Some(program) => product_check(program).await,
-            None => None,
+        let product_refusal = match &backend {
+            Ok(Backend::Bubblewrap(program)) => product_check(program).await,
+            _ => None,
         };
         Arc::new(Self {
-            status,
-            bwrap,
+            backend,
             owner_home,
             session_bus,
             display,
@@ -152,23 +150,37 @@ impl Sandbox {
     }
 
     pub fn status(&self) -> &SandboxStatus {
-        &self.status
+        match &self.backend {
+            Ok(_) => &SandboxStatus::Ready,
+            Err(status) => status,
+        }
     }
 
     pub(super) fn owner_home(&self) -> &Path {
         &self.owner_home
     }
 
-    pub(super) fn program(&self) -> Result<PathBuf> {
-        if self.status == SandboxStatus::Ready && self.bwrap.is_none() {
-            return seatbelt::trusted_program(Path::new(seatbelt::PROGRAM));
+    fn bubblewrap(&self) -> Result<PathBuf> {
+        match self.program()? {
+            Backend::Bubblewrap(program) => Ok(program.clone()),
+            Backend::Seatbelt => Err(HarnessError::Invalid(
+                "this operation requires the Linux Bubblewrap sandbox".into(),
+            )),
         }
-        self.bubblewrap()
     }
 
-    fn bubblewrap(&self) -> Result<PathBuf> {
-        match (&self.bwrap, &self.status) {
-            (Some(program), SandboxStatus::Ready) => {
+    pub(super) fn program(&self) -> Result<&Backend> {
+        let backend = self.backend.as_ref().map_err(|status| {
+            HarnessError::Invalid(match status {
+                SandboxStatus::Unavailable { reason, step } => format!("{reason}. {step}"),
+                SandboxStatus::Ready => "the sandbox has no launcher".into(),
+            })
+        })?;
+        match backend {
+            Backend::Seatbelt => {
+                seatbelt::trusted_program(Path::new(seatbelt::PROGRAM))?;
+            }
+            Backend::Bubblewrap(_) => {
                 let seen = (self.look)();
                 if let Err(SandboxStatus::Unavailable { reason, step }) = exposure(
                     self.session_bus.as_deref(),
@@ -179,19 +191,13 @@ impl Sandbox {
                 ) {
                     return Err(HarnessError::Invalid(format!("{reason}. {step}")));
                 }
-                Ok(program.clone())
             }
-            (_, SandboxStatus::Unavailable { reason, step }) => {
-                Err(HarnessError::Invalid(format!("{reason}. {step}")))
-            }
-            (None, SandboxStatus::Ready) => Err(HarnessError::Invalid(
-                "this operation requires the Linux Bubblewrap sandbox".into(),
-            )),
         }
+        Ok(backend)
     }
 
     pub(crate) fn refusal(&self) -> Option<String> {
-        match &self.status {
+        match self.status() {
             SandboxStatus::Unavailable { reason, step } => Some(format!("{reason}. {step}")),
             SandboxStatus::Ready => None,
         }
@@ -845,7 +851,7 @@ pub(super) async fn contain(
     if options.sandbox.mode == SandboxMode::FullAccess {
         return Ok(Containment::Uncontained);
     }
-    let program = sandbox.program()?;
+    let backend = sandbox.program()?;
     let state = state.canonicalize()?;
     let mut readable = if options.sandbox.product.is_some() {
         admit_project(&state, cwd)?;
@@ -900,7 +906,7 @@ pub(super) async fn contain(
     } else {
         None
     };
-    if program == Path::new(seatbelt::PROGRAM) {
+    let Backend::Bubblewrap(program) = backend else {
         if screen.is_some() || options.sandbox.product.is_some() {
             return Err(HarnessError::Invalid(
                 "screen and product mounts require the Linux sandbox".into(),
@@ -911,9 +917,9 @@ pub(super) async fn contain(
             home,
             tools,
         });
-    }
+    };
     Ok(Containment::Bubblewrap {
-        program,
+        program: program.clone(),
         readable,
         home,
         tools,

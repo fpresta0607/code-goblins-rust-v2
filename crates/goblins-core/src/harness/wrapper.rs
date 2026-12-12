@@ -283,6 +283,14 @@ pub(super) fn validate_descriptor(value: &LaunchDescriptor) -> Result<()> {
     if value.interactive && (value.resume_id.is_none() || value.options.restricted_review) {
         return Err(HarnessError::Invalid("interactive takeover requires an explicit saved session and cannot weaken restricted-review options".into()));
     }
+    if cfg!(target_os = "macos")
+        && value.options.restricted_review
+        && value.options.sandbox.mode == SandboxMode::FullAccess
+    {
+        return Err(HarnessError::Invalid(
+            "restricted review requires a read-only sandbox".into(),
+        ));
+    }
     super::sandbox::validate(&value.options.sandbox, &value.cwd)?;
     validate_environment(&value.environment)
 }
