@@ -2276,6 +2276,34 @@ async fn a_policy_refresh_that_fails_never_leaves_a_turn_broader_than_its_chat()
 }
 
 #[tokio::test]
+async fn a_product_tester_has_no_project_folder_for_owner_commands() {
+    use goblins_core::{
+        decided_by::Client,
+        harness::{CommandRequest, HarnessError},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (_sessions, chats) = services(root.path()).await;
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let request = serde_json::from_value(json!({"id":"tester","kind":"codex",
+        "executable":executables().0,"cwd":project,
+        "options":{"sandbox":{"mode":"project_readonly","product":[]}}}))
+    .unwrap();
+    chats.create(request).await.unwrap();
+    let command = CommandRequest {
+        id: "read".into(),
+        command: "pwd".into(),
+    };
+
+    let result = chats.run_command("tester", command, Client::Desktop).await;
+
+    assert!(
+        matches!(result, Err(HarnessError::Forbidden(_))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_phone_cannot_run_a_command_in_a_chat_that_works_outside_the_sandbox() {
     let root = tempfile::tempdir().unwrap();
     let (_sessions, chats) = services(root.path()).await;

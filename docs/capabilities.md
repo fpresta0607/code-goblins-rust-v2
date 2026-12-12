@@ -39,6 +39,7 @@ This describes the implemented standalone workspace, not every possible feature 
   The phone can create sandboxed chats, see the CEO assignment and start the assigned CEO in a sandboxed chat.
   For a chat outside the sandbox, including the CEO's, the phone sees only its ID, name, state and sandbox setting.
   Only in a sandboxed chat can the phone send or steer a turn, manage its queue, read turn output and events, run a command, inspect or start a takeover, change the approval mode or see and answer permission requests.
+  A product-only tester has no project folder, so neither client can run a folder command in its chat.
   Only the desktop can grant Full access or let a chat work outside the sandbox.
   Both phone gateways show and accept answers to questions only when the engine can identify a sandboxed chat that asked them.
   This includes a held Away step, which belongs to the CEO chat that raised it.

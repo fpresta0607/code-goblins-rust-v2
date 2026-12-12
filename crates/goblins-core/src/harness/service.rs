@@ -1516,6 +1516,11 @@ impl ChatService {
         let chat = load_chat(&self.store, chat_id)
             .await?
             .ok_or_else(|| HarnessError::NotFound(chat_id.into()))?;
+        if chat.spec.options.sandbox.product.is_some() {
+            return Err(HarnessError::Forbidden(
+                "a product tester has no project folder for commands".into(),
+            ));
+        }
         if matches!(client, crate::decided_by::Client::Phone { .. })
             && chat.spec.options.sandbox.mode == SandboxMode::OutsideSandbox
         {
