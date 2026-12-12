@@ -199,7 +199,12 @@ An agent that asks to change its own mode (`switch_mode`) is always asked, even 
 A request that asks waits in `GET /v2/acp/permissions` as long as its turn runs, across an engine restart, and is never answered by a clock.
 It carries the exact command, the folder it runs in, the files it changes and a bounded part of each change.
 A request is marked `is_whole: false` and can only be declined when a command, folder or path was too long, too odd or unnamed, a diff was cut, left out or has more parts than a card shows, a path cannot be read, anything was redacted, or a character invisible on screen was found.
-An `execute` request that names no command is not whole.
+An `execute` request that names no command, and a delete or move that names no path, is not whole.
+Only the `rawInput` keys that belong to a kind are accepted, and any other key that holds a value makes the request not whole.
+An execute request accepts `command`, `cwd`, `args`, `env`, `stdin` and `input`, and the card shows them all as one line: the environment, the command, its arguments and what it is fed.
+An edit, delete or move accepts its paths (`path`, `paths`, `destination`, `new_path`) and the text it writes, and every path it names is shown and checked.
+A fetch, a mode change or any other kind shows everything its `rawInput` carries.
+The kind is decided by what the request carries, not by what the agent calls it: a request with a command is an execute request, a read that carries a change is an other request, and a read of a path outside the conversation's folder asks.
 The server refuses Allow once and Allow in this chat for such a request, as well as the web card.
 Invisible characters are shown as `\u{...}` escapes, and a backslash beside one is doubled, so literal text cannot imitate an escape.
 Answer it with the index of one option it offers:
@@ -212,11 +217,14 @@ curl -X POST -H "X-Goblins-Token: $TOKEN" -H "Origin: http://127.0.0.1:PORT" \
 
 `scope` is `once` by default.
 `chat` allows that one operation for the rest of the conversation, and only when it was shown whole.
-A command is allowed by its exact text and the folder it runs in, so another command, another folder or another letter case asks again.
+A command is allowed by its exact text and the folder it runs in, so another command, other arguments, another environment, other input, another folder or another letter case asks again.
 An edit, delete or move is allowed by the exact file, with links followed, inside the conversation's folder and outside its `.git`, so another file, a `..` path, a link that leaves the folder or another letter case asks again.
 A fetch is never allowed ahead of time.
-A conversation keeps at most 64 allowed operations, and choosing a mode clears them.
+A conversation keeps at most 64 allowed operations, and at most 512 KiB of them, so its policy file always fits; choosing a mode clears them.
+If a turn's policy file cannot be read anyway, its journal says so in one line and every request asks.
 The answer and its grant are written in one transaction, so a grant that cannot be kept leaves no answer and no recorded decider, and the request waits.
+If the answer file then cannot be written, a retry replaces what the first attempt granted, so a retry that declines leaves no grant behind.
+A paired phone cannot answer a request in a conversation that works outside the sandbox.
 While Away holds a request, an answer to it is refused even by a caller that knows its ID.
 The agent is always given its own single-use option, never one that saves its own consent, and it then runs the command itself; a decline reaches it as its reject option.
 A request from a conversation working outside the sandbox is a card like any other.
@@ -440,8 +448,9 @@ Sending the same ID again finds the same session, and the same ID with another c
 A command that holds what looks like a credential is refused with a line that points to Settings' environment variables, and is not recorded.
 The check is the one the engine already uses for credential-shaped text: private key markers, forge and provider tokens, signed tokens, access key IDs and a password inside an address.
 It does not catch a secret in another shape.
-A paired phone can send a command only to a conversation that works inside the sandbox.
+A paired phone can send a command only to a conversation that works inside the sandbox, and a stored command started outside the sandbox needs its grant to be live again when its ID is sent a second time.
 `POST /v2/sessions`, which takes a command and folder as given, is refused to a phone, so a phone cannot start a process of its own choosing.
+A phone can type into a session or attach a terminal to it only when the engine started it under a conversation's sandbox; a session of a conversation that works outside the sandbox, and a session started from a command and folder as given, are refused.
 
 `workflow submit --id checks --file examples/workflow.json` stores a dependency graph of sessions and explicit approvals.
 The controller no longer advances workflow graphs, so a stored graph does not start or continue its nodes, and every workflow reply carries `"scheduler": "stopped"`.
