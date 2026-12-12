@@ -195,15 +195,24 @@ The registry is fetched at most every fifteen minutes; when it cannot be fetched
 It carries no price or context size, because an agent does not report them.
 `GET /v2/agents/{id}/accounts/{account}/models` returns the same lists for one account, named as `GET /v2/accounts` names it.
 The first account and a key account show what the running version's probe found; a named account shows what its own last passing check found, labelled with the version that check ran, and nothing until it has passed one.
-A model that the account's provider lists in the cached public catalog carries the catalog's context size, and its price per million tokens when the provider's list names its source and currency; `price_list` then gives that source, the currency and the oldest date of the prices shown.
+A model that the account's provider lists in the cached public catalog, by its ID or its name, or that the maker lists when the ID is written `maker/model`, carries the catalog's context size, and its price per million tokens when the provider's list names its source and currency; `price_list` then gives that source, the currency and the oldest date of the prices shown.
+The catalog lists the Anthropic, OpenAI, Google, Groq, Mistral, xAI, DeepSeek and Moonshot AI models that call tools, with the prices and context sizes models.dev gave on December 11, 2026; these providers have no address in the catalog, so the decision model never calls them.
 Routing passes over a lane whose model or effort level the installed agent did not offer at its last probe, before anything is dispatched; a list the agent cut short, or a category the probe could not read, is not used to refuse a lane.
 The effort levels are those of the model selected at the probe, so they refuse only a lane that names that model; an agent ready only through named accounts offers what those accounts reported together, and nothing is refused when one of them has not reported.
+The reply also carries the owner's default model and effort for the agent and the effort levels a session can be started at.
+`POST /v2/agents/{id}/defaults` sets the model and effort a new session of the agent starts with, each among what the agent reported, and a default its running version no longer offers is left out of a new session.
+An agent reports its effort levels for the model it has selected only, so a model other than that one is saved without an effort and an effort saved beside another model starts nothing.
 `GET /v2/setup`, or `goblinsd setup`, reports Git, Node.js, npm, uv, Bubblewrap, Herdr Core and a system keyring as found or missing with the version each prints, whether a CEO is assigned and how many projects are registered.
 A program is looked for on PATH and asked for `--version`; nothing is installed or changed.
 Herdr Core is reported by asking the running core, and a keyring by the presence of its client program, `secret-tool` or the macOS `security` tool, without opening it; under WSL no keyring program is looked for, and the key store is reported as Goblins's own encrypted file.
 Herdr Core is current only at the pinned version; a core whose hello reports another version is reported out of date with that version, and the plan adds one step, `herdr_core`, that says to update Code Goblins, because the app carries the verified Herdr Core and no press here installs one. A core that does not answer, or answers at the pinned version but is refused for another reason, is reported with no version and no judgement, and nothing is planned for it.
-The browser is the Chromium that `GOBLINS_CHROMIUM` names, reported found or missing with its version; nothing pins its version yet, so it is never planned.
-The first run shows this report before the agents card when the plan has a step, and the agents card while it is read: one press sends `POST /v2/setup/prepare` with the `install` step, reads the setup again before the press ends, and the card says when the password was refused or the install failed. A missing program that no step prepares, such as the browser, is shown as optional and is not counted. A phone is refused setup with 403, and its first run goes straight to the agents card.
+The browser check reports the state of the engine's pinned Chromium install and its sandbox.
+Once the system packages are ready, Setup offers its own install step for Chromium when it is missing or fails verification.
+The first run shows this report before the agents card when the plan has a step, and shows the agents card while it reads that plan.
+One press sends `POST /v2/setup/prepare` with the `install` step and reads the setup again before the press ends.
+The card says when the password was refused or the install failed.
+A missing program with no preparation step is shown as optional and excluded from the count.
+A phone is refused setup with 403, and its first run goes straight to the agents card.
 The older registry listing at `GET /v2/acp/registry` is still sorted by name.
 
 A failure is told in plain words.

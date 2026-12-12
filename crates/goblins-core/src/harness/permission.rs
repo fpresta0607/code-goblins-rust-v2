@@ -274,6 +274,20 @@ mod tests {
     }
 
     #[test]
+    fn requests_in_the_same_millisecond_are_ordered_by_id() {
+        let (root, mut request) = fixture();
+        for number in (1..=8).rev() {
+            request.id = uuid::Uuid::from_u128(number).to_string();
+            create(root.path(), &request).unwrap();
+        }
+
+        let waiting = pending(root.path(), "turn").unwrap();
+
+        assert_eq!(waiting.len(), 9);
+        assert!(waiting.is_sorted_by(|left, right| left.id < right.id));
+    }
+
+    #[test]
     fn choices_are_durable_turn_bound_and_immutable() {
         let (root, request) = fixture();
         let choice = PermissionDecision {

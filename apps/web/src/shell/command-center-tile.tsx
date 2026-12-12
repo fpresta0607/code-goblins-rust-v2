@@ -20,6 +20,7 @@ import { QuestionDecisionCard } from "./question-decision-card";
 import { ElicitationDecisionCard } from "./elicitation-decision-card";
 import { UnreadableDecisionCard } from "./unreadable-decision-card";
 import { KeyDecisionCard } from "./key-decision-card";
+import { SpendDecisionCard } from "./spend-decision-card";
 import { SignInDecisionCard } from "./sign-in-decision-card";
 import { useShell } from "./shell-context";
 import { StatusLine } from "./status-line";
@@ -95,6 +96,7 @@ export function CommandCenterTile({ tileId }: { tileId: string }) {
             {current?.kind === "sign-in" && <SignInDecisionCard key={current.id} decision={current} pager={pager} />}
             {current?.kind === "key" && <KeyDecisionCard key={current.id} decision={current} pager={pager} />}
             {current?.kind === "elicitation" && <ElicitationDecisionCard key={current.id} decision={current} pager={pager} />}
+            {current?.kind === "spend" && <SpendDecisionCard key={current.id} decision={current} pager={pager} />}
             {current?.kind === "budget" && <BudgetDecisionCard key={current.id} decision={current} pager={pager} tileId={tileId} />}
             {current?.kind === "unreadable" && <UnreadableDecisionCard key={current.id} decision={current} pager={pager} />}
             {(failure || leftFailure) && <StatusLine tone="danger" text={failure || leftFailure} />}

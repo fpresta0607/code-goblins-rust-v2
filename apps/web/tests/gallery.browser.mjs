@@ -63,6 +63,18 @@ async function assertShown(scope, texts, label) {
   }
 }
 
+async function assertBrowserSetup(page, label) {
+  const card = (name) => page.getByRole("group", { name: `Setup: ${name}`, exact: true });
+  const unavailable = card("computer missing programs");
+  await assertShown(unavailable, ["Browser", "Browser previews are unavailable without a working Bubblewrap sandbox"], label);
+  assert.equal(await unavailable.getByRole("button", { name: "Download" }).count(), 0);
+  const combined = card("herdr core and browser missing");
+  await assertShown(combined, ["Install Herdr Core and the browser", "Install the pinned browser in Setup"], label);
+  await assertNamed(combined, "button", ["Download"], label);
+  await assertShown(card("browser digest mismatch"), ["The browser digest does not match the pinned release"], label);
+  await assertShown(card("computer ready"), ["Browser", "ready, 1.2.3"], label);
+}
+
 async function assertNamed(scope, role, names, label) {
   for (const name of names) {
     assert.ok(await scope.getByRole(role, { name, exact: true }).first().isVisible(), `${label}: no ${role} named "${name}"`);
@@ -83,14 +95,14 @@ async function assertSettingsContent(page, label) {
   const agents = await openSection("Agents");
   await assertShown(
     agents,
-    ["Claude Code", "team@atlas.example", "Max plan, 62% of week, resets Thursday", "Max plan, limit reached until Thursday", "Plus plan, 38% of week, resets Dec 18", "per use, $18.40 of $50", "2.1.228, plan, ready", "0.9.1, waiting", "More agents"],
+    ["Claude Code", "team@atlas.example", "Max plan, 62% of week, resets Thursday", "Max plan, limit reached until Thursday", "Plus plan, 38% of week, resets Dec 18", "per use, $18.40 of $50. Only a spending limit on this key at OpenRouter caps what you pay.", "2.1.228, plan, ready", "0.9.1, waiting", "More agents"],
     label,
   );
   assert.equal(await agents.getByText("dana@atlas.example", { exact: true }).count(), 3, `${label}: one account per provider for dana`);
   assert.equal(await agents.getByRole("button", { name: "Add an account" }).count(), 0, `${label}: an agent signs in as one account in this build, so no second one is offered`);
   await assertNamed(agents, "img", ["limit reached", "signed in"], label);
   const keys = await openSection("Keys");
-  await assertShown(keys, ["goblins-main ********, changed Dec 3, images and routing", "no key, voices"], label);
+  await assertShown(keys, ["goblins-main ********, changed Dec 3, images and routing. Only a spending limit on this key at OpenRouter caps what you pay.", "no key, voices. Only a spending limit on this key at ElevenLabs caps what you pay."], label);
   await assertNamed(keys, "button", ["Replace OpenRouter key", "Remove OpenRouter key", "Add key for ElevenLabs"], label);
   const about = await openSection("About");
   await assertShown(about, ["Goblins 2.0.0", "2.0.1 is ready, faster tile resize, needs a restart", "What's new", "Help", "Classic workspace"], label);
@@ -131,6 +143,11 @@ async function assertSettingsContent(page, label) {
   await assertShown(context, ["84%", "843K of 1M", "90%", "compacts at"], label);
   await assertNamed(context, "img", ["What fills the context of Login tests: Messages 772K, Tools 47K, System 11K, Skills 10K, Memory 3K, Free 157K"], label);
   await assertNamed(context, "button", ["Compact now"], label);
+
+  const spend = scene("Spend warning");
+  await assertShown(spend, ["Pi would start on your OpenRouter key, which OpenRouter charges for every token.", "GLM 5.4, $1.40 in and $4.40 out per million tokens, OpenRouter's public model list, Dec 8", "acme/new-model, price unknown", "Allow covers this quest with this agent, key and model"], label);
+  await assertNamed(spend, "button", ["Allow", "Decline"], label);
+  assert.equal(await spend.getByRole("textbox").count(), 1, `${label}: the only field in the spend scene is the CEO's composer, so nothing can be typed to allow a spend`);
 
   const list = state("Settings: the list");
   await assertNamed(list, "heading", ["Preferences", "Agents", "Projects", "This computer"], label);
@@ -198,7 +215,7 @@ async function assertSettingsContent(page, label) {
   assert.equal(await state("Settings: one account").getByText("dana@atlas.example").count(), 1, `${label}: one account`);
   await assertNamed(state("Settings: several accounts"), "button", ["Sign in dana@atlas.example"], label);
   await assertNamed(state("Settings: plan at its limit"), "img", ["limit reached"], label);
-  await assertShown(state("Settings: models"), ["Opus 5.5", "$5 in, $25 out", "200K", "Default, Plan, Accept edits", "Low, Medium, High", "Per million tokens, models.dev, Dec 1"], label);
+  await assertShown(state("Settings: models"), ["Opus 5.5", "1M context, $5 in, $25 out", "200K context, $1 in, $5 out", "Sonnet 5.5", "Default, Plan, Accept edits", "High", "Per million tokens, models.dev, Dec 11"], label);
   await assertNamed(state("Settings: update available"), "button", ["Update Codex", "Sign in Gemini CLI"], label);
   assert.deepEqual(
     await state("Settings: a press in flight").getByRole("button", { name: /^(Update|Sign in|Install) / }).evaluateAll((buttons) => buttons.map((button) => button.disabled)),
@@ -231,10 +248,15 @@ async function assertSettingsContent(page, label) {
   await assertNamed(state("Usage: empty"), "button", ["New quest"], label);
   assert.equal(await state("Usage: error").getByRole("alert").count(), 2, `${label}: usage error`);
   await assertShown(state("Usage: not served yet"), ["Usage is not reported yet", "Context is not reported yet"], label);
-  await assertShown(state("Usage: no documented source"), ["dana: no documented source", "voices-main: no documented source", "Minutes and cost: no documented source"], label);
+  await assertShown(state("Usage: no documented source"), ["dana: no documented source", "voices-main: no documented source", "GitHub Actions usage could not be read: gh is not signed in"], label);
   assert.equal(await state("Usage: no documented source").getByText(/\$/).count(), 0, `${label}: no money figure without a source`);
   await assertShown(state("Usage: context open"), ["912K of 1M", "compacts at"], label);
   await assertNamed(state("Goblin tile: context gauge"), "button", ["Context 91% full"], label);
+  const reported = state("Goblin tile: context as the agent reports it");
+  await assertNamed(reported, "button", ["Context 42% full"], label);
+  await assertShown(reported, ["84K of 200K", "The agent does not report what fills its context", "The agent reports no share at which it compacts"], label);
+  assert.ok(await reported.getByText(/^Last compacted /).first().isVisible(), `${label}: the last compaction is not shown`);
+  await assertNamed(reported, "img", ["What fills the context of Audit logs: Used 84K, Free 116K"], label);
 }
 
 async function assertSignInContent(page, label) {
@@ -275,7 +297,9 @@ async function assertSettingsBehavior(page, consoleLines) {
 
   const one = state("Settings: one account");
   await one.getByRole("button", { name: /dana@atlas\.example/ }).click();
-  await one.getByText("Per million tokens, models.dev, Dec 1").waitFor();
+  await one.getByText("Per million tokens, models.dev, Dec 11").waitFor();
+  await one.getByRole("radiogroup", { name: "Models", exact: true }).getByRole("radio", { name: /^Opus 5\.5/ }).click();
+  assert.equal(await one.getByRole("group", { name: "Model", exact: true }).getByText("Opus 5.5", { exact: true }).count(), 1, "a picked model becomes the default");
   await one.getByRole("button", { name: /dana@atlas\.example/ }).click();
   assert.equal(await one.getByText("Opus 5.5").count(), 0, "an open account closes on a second press");
 
@@ -600,6 +624,7 @@ try {
     await assertOverlapContent(page, theme);
     await assertTrainContent(page, theme);
     await assertSignInContent(page, theme);
+    await assertBrowserSetup(page, theme);
   }
   await assertSettingsBehavior(page, consoleLines);
   await assertClean(page, SETTINGS_SECTION, "after pressing");
@@ -627,6 +652,7 @@ try {
     await assertTrainContent(phone, label);
     await assertSettingsContent(phone, label);
     await assertSignInContent(phone, label);
+    await assertBrowserSetup(phone, label);
   }
   await phone.close();
 

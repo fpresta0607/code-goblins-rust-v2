@@ -185,10 +185,14 @@ export const agentModelsSchema = z.object({
   ),
   modes: boundedArray(choiceSchema, 24),
   efforts: boundedArray(choiceSchema, 24),
+  settable_efforts: boundedArray(id, 4),
+  selected: z.object({ model: id.nullable() }).optional(),
+  defaults: z.object({ model: id.optional(), effort: id.optional() }),
   /** Absent when no model has a known price. */
   price_list: z.object({ source: z.string().min(1), dated_ms: timestamp, currency }).optional(),
 });
 export type AgentModels = z.infer<typeof agentModelsSchema>;
+export type AgentDefaults = { model: string | null; effort: string | null };
 
 /* Provider keys. Proposed. The key itself is never returned. */
 
@@ -196,6 +200,7 @@ export const providerKeySchema = z.object({
   provider: id,
   provider_name: z.string().min(1),
   is_set: z.boolean(),
+  failure: z.string().min(1).optional(),
   /** The name the provider reports for the key. Optional: not every provider names keys. */
   name: z.string().min(1).optional(),
   used_for: boundedArray(z.string().min(1), 256),
@@ -217,8 +222,8 @@ export const ceoChoiceSchema = z.object({
 });
 export type CeoChoice = z.infer<typeof ceoChoiceSchema>;
 
-/* Usage this month. Proposed. A figure is absent where no documented
-   interface reports it, and the tile then says so. */
+/* Usage this month. A figure is absent where no documented interface
+   reports it, and the tile then says so. */
 
 export const usageReportSchema = z.object({
   /** The calendar month, as YYYY-MM. */
@@ -254,6 +259,7 @@ export const usageReportSchema = z.object({
       repositories: boundedArray(z.object({ repository: z.string().min(1), minutes: z.number().min(0), cost: z.number().min(0).optional() }), 4096),
     })
     .optional(),
+  actions_failure: z.string().min(1).optional(),
 });
 export type UsageReport = z.infer<typeof usageReportSchema>;
 
@@ -268,6 +274,7 @@ export const goblinContextSchema = z.object({
   cost: z.object({ amount: z.number().min(0), currency }).optional(),
   /** The share at which the agent compacts. Optional: not every agent reports it. */
   compacts_at_ratio: z.number().min(0).max(1).optional(),
+  compacted_at_ms: timestamp.optional(),
   parts: boundedArray(z.object({ kind: z.enum(["messages", "tools", "system", "skills", "memory"]), tokens: z.number().int().min(0) }), 5),
 });
 export type GoblinContext = z.infer<typeof goblinContextSchema>;
@@ -697,11 +704,14 @@ export function createSettingsClient(token: string) {
     signInLink: async (agentId: string, signal?: AbortSignal) => (await read(signInLinkSchema, `/agents/${segment(agentId)}/sign-in-link`, signal)).link,
     agentSignInStatus: async (agentId: string, signal?: AbortSignal) => (await read(agentSignInStatusSchema, `/agents/${segment(agentId)}`, signal)).agent,
 
-    /** Proposed. GET /v2/accounts */
+    /** Exists. GET /v2/accounts */
     accounts: async (signal?: AbortSignal) => (await read(z.object({ accounts: boundedArray(accountSchema, 1024) }), "/accounts", signal)).accounts,
     /** Exists. GET /v2/agents/{agent}/accounts/{account}/models */
     agentModels: (agentId: string, accountId: string, signal?: AbortSignal) =>
       read(agentModelsSchema, `/agents/${segment(agentId)}/accounts/${segment(accountId)}/models`, signal),
+    setAgentDefaults: async (agentId: string, defaults: AgentDefaults) => {
+      await write(z.object({ defaults: agentModelsSchema.shape.defaults }), `/agents/${segment(agentId)}/defaults`, defaults);
+    },
 
     /** Proposed. GET /v2/keys */
     keys: async (signal?: AbortSignal) => (await read(z.object({ keys: boundedArray(providerKeySchema, 1024) }), "/keys", signal)).keys,
@@ -723,7 +733,7 @@ export function createSettingsClient(token: string) {
     setCeoRunner: async (choice_id: string, operation_id: string) =>
       (await write(z.object({ choices: boundedArray(ceoChoiceSchema, 4096) }), "/portfolio/ceo/runner", { choice_id, operation_id })).choices,
 
-    /** Proposed. GET /v2/usage?month=YYYY-MM */
+    /** Exists. GET /v2/usage?month=YYYY-MM */
     usage: (month: string, signal?: AbortSignal) => read(usageReportSchema, `/usage?month=${segment(month)}`, signal),
     /** Proposed. GET /v2/usage/contexts */
     goblinContexts: async (signal?: AbortSignal) => (await read(z.object({ contexts: boundedArray(goblinContextSchema, 4096) }), "/usage/contexts", signal)).contexts,

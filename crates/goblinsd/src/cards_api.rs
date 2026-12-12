@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/cards", get(cards))
+        .route("/v2/cards/{id}/allow", post(allow))
+        .route("/v2/cards/{id}/withdraw", post(withdraw))
         .route("/v2/cards/{id}/decline", post(decline))
         .route("/v2/cards/{id}/answer", post(answer))
 }
@@ -88,6 +90,14 @@ async fn cards(
     cards.extend(
         c.app
             .agents
+            .spend_cards()
+            .await?
+            .into_iter()
+            .map(Card::Spend),
+    );
+    cards.extend(
+        c.app
+            .agents
             .sign_in_cards()
             .await?
             .into_iter()
@@ -95,7 +105,15 @@ async fn cards(
     );
     cards.extend(owner_cards::decisions(&c.sessions.store).await?);
     cards.truncate(MAX_CARDS);
-    Ok(Json(json!({ "cards": cards })))
+    let mut reply = json!({ "cards": cards });
+    if !is_phone {
+        let approvals = c.app.agents.spend_approvals().await?;
+        if !approvals.is_empty() {
+            reply["spend_approvals"] =
+                json!(approvals.into_iter().map(Card::Spend).collect::<Vec<_>>());
+        }
+    }
+    Ok(Json(reply))
 }
 
 async fn decline(
@@ -104,11 +122,33 @@ async fn decline(
     bytes: Bytes,
 ) -> ApiResult<Json<Value>> {
     body::<Nothing>(&bytes)?;
-    if id.starts_with("notice-") {
+    if id.starts_with("spend-") {
+        c.app.agents.decide_spend(&id, false).await?;
+    } else if id.starts_with("notice-") {
         owner_cards::dismiss(&c.sessions.store, id).await?;
-        return Ok(Json(json!({"declined":true})));
+    } else {
+        c.app.away.owners_step("Declining a key request").await?;
+        c.app.key_requests.decline(&id).await?;
     }
-    c.app.away.owners_step("Declining a key request").await?;
-    c.app.key_requests.decline(&id).await?;
     Ok(Json(json!({ "declined": true })))
+}
+
+async fn allow(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    body::<Nothing>(&bytes)?;
+    c.app.agents.decide_spend(&id, true).await?;
+    Ok(Json(json!({ "allowed": true })))
+}
+
+async fn withdraw(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    body::<Nothing>(&bytes)?;
+    c.app.agents.withdraw_spend(&id).await?;
+    Ok(Json(json!({ "withdrawn": true })))
 }

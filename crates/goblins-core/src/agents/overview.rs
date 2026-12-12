@@ -3,13 +3,14 @@
 //! every agent that could be installed. Both lists keep the registry's own
 //! order, so the first starter agent is the first one shown.
 
+use super::defaults::{AgentDefaults, startable_effort};
 use super::{
     AgentError, AgentFailure, AgentReport, AgentService, AgentState, Billing, Candidate,
     ConfigOption, FIRST_ACCOUNT, FailureCategory, PendingSignIn, Result, Stage, UpdateRecord,
     install, safe_id,
 };
 use crate::{
-    decision_model::{ModelCatalog, PriceList},
+    decision_model::{CatalogModel, CatalogProvider, ModelCatalog, PriceList},
     harness::SandboxStatus,
     integrations::host_platform,
 };
@@ -125,6 +126,8 @@ pub struct AccountModels {
     pub reported_at_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price_list: Option<PriceList>,
+    pub settable_efforts: Vec<String>,
+    pub defaults: AgentDefaults,
 }
 
 fn reported(
@@ -162,35 +165,88 @@ fn reported(
     models
 }
 
+pub(super) fn billed<'a>(
+    catalog: &'a ModelCatalog,
+    provider: &str,
+    id: &str,
+    name: &str,
+) -> Option<(&'a CatalogProvider, &'a CatalogModel)> {
+    let own = catalog.provider(provider)?;
+    let bare = id
+        .strip_prefix(provider)
+        .and_then(|rest| rest.strip_prefix('/'));
+    [Some(id), bare]
+        .into_iter()
+        .flatten()
+        .find_map(|key| own.model(key))
+        .or_else(|| {
+            own.models
+                .iter()
+                .find(|model| model.name.eq_ignore_ascii_case(name.trim()))
+        })
+        .map(|model| (own, model))
+}
+
+pub(super) fn listed<'a>(
+    catalog: &'a ModelCatalog,
+    provider: &str,
+    id: &str,
+    name: &str,
+) -> Option<(&'a CatalogProvider, &'a CatalogModel)> {
+    if catalog.provider(provider).is_some() {
+        return billed(catalog, provider, id, name);
+    }
+    let (maker, rest) = id.split_once('/')?;
+    let maker = catalog.provider(maker)?;
+    Some((maker, maker.model(rest)?))
+}
+
+pub(super) fn listed_price(
+    provider: &CatalogProvider,
+    model: &CatalogModel,
+) -> Option<((f64, f64), PriceList)> {
+    Some((
+        model.prices()?,
+        PriceList {
+            source: provider.price_source.clone()?,
+            dated_ms: model.dated_ms,
+            currency: provider.currency.clone()?,
+        },
+    ))
+}
+
 pub fn priced(
     reported: AgentModels,
     account_id: &str,
     provider: &str,
     catalog: &ModelCatalog,
 ) -> AccountModels {
-    let listed = catalog.provider(provider);
-    let dated = listed
-        .and_then(|provider| Some((provider.price_source.clone()?, provider.currency.clone()?)));
-    let mut oldest: Option<i64> = None;
+    let mut price_list: Option<PriceList> = None;
     let models = reported
         .models
         .into_iter()
         .map(|choice| {
-            let found = listed.and_then(|provider| provider.model(&choice.id));
+            let found = listed(catalog, provider, &choice.id, &choice.name);
             let prices = found
-                .and_then(|model| Some((model.prices()?, model.dated_ms)))
-                .filter(|_| dated.is_some());
-            if let Some((_, dated_ms)) = prices {
-                oldest = Some(oldest.map_or(dated_ms, |oldest| oldest.min(dated_ms)));
-            }
+                .and_then(|(provider, model)| listed_price(provider, model))
+                .filter(|(_, list)| {
+                    price_list.as_ref().is_none_or(|shown| {
+                        shown.source == list.source && shown.currency == list.currency
+                    })
+                })
+                .map(|(prices, list)| {
+                    let shown = price_list.get_or_insert_with(|| list.clone());
+                    shown.dated_ms = shown.dated_ms.min(list.dated_ms);
+                    prices
+                });
             PricedChoice {
                 id: choice.id,
                 name: choice.name,
                 context_tokens: found
-                    .and_then(|model| model.context_tokens)
+                    .and_then(|(_, model)| model.context_tokens)
                     .filter(|tokens| *tokens > 0),
-                input_price: prices.map(|((input, _), _)| input),
-                output_price: prices.map(|((_, output), _)| output),
+                input_price: prices.map(|(input, _)| input),
+                output_price: prices.map(|(_, output)| output),
             }
         })
         .collect();
@@ -199,17 +255,18 @@ pub fn priced(
         account_id: account_id.to_owned(),
         version: reported.version,
         models,
+        settable_efforts: reported
+            .efforts
+            .iter()
+            .filter(|choice| startable_effort(&choice.id).is_some())
+            .map(|choice| choice.id.clone())
+            .collect(),
         modes: reported.modes,
         efforts: reported.efforts,
         selected: reported.selected,
         reported_at_ms: reported.reported_at_ms,
-        price_list: dated
-            .zip(oldest)
-            .map(|((source, currency), dated_ms)| PriceList {
-                source,
-                dated_ms,
-                currency,
-            }),
+        price_list,
+        defaults: AgentDefaults::default(),
     }
 }
 
@@ -348,6 +405,9 @@ impl AgentService {
             }
             None => self.models(agent_id).await?,
         };
-        Ok(priced(offered, account_id, &view.provider, catalog))
+        Ok(AccountModels {
+            defaults: self.defaults(agent_id).await?,
+            ..priced(offered, account_id, &view.provider, catalog)
+        })
     }
 }

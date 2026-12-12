@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { boundedArray } from "./bounded-array.ts";
 import { createRequester } from "./client.ts";
-import { isPlainLine } from "./overlap-api.ts";
+import { byteLength, isPlainLine } from "./overlap-api.ts";
 
 export const MAX_CARDS = 64;
 export const MAX_TEXT_BYTES = 240;
@@ -104,6 +104,32 @@ const elicitationCardSchema = z
 export type ElicitationCard = z.infer<typeof elicitationCardSchema>;
 export type ElicitationAnswer = { action: "accept"; value?: string } | { action: "decline" } | { action: "cancel" };
 
+const questTitle = z.string()
+  .refine((title) => byteLength(title) <= MAX_LINE_BYTES && !title.includes("\0") && title.trim() !== "")
+  .transform((title) => title.replace(/\p{White_Space}+/gu, " ").replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").trim() || "Untitled quest")
+  .pipe(line);
+
+const spendCardSchema = z
+  .object({
+    kind: z.literal("spend"),
+    id,
+    task_id: id,
+    quest: questTitle,
+    chat_id: id,
+    agent_id: id,
+    agent_name: shown(MAX_AGENT_NAME_BYTES),
+    provider: id,
+    provider_name: shown(MAX_AGENT_NAME_BYTES),
+    model: shown(MAX_LINE_BYTES).optional(),
+    model_name: shown(MAX_LINE_BYTES).optional(),
+    input_price: z.number().min(0).optional(),
+    output_price: z.number().min(0).optional(),
+    price_list: z.object({ source: shown(MAX_AGENT_NAME_BYTES), dated_ms: time, currency: z.string().regex(/^[A-Z]{3}$/) }).strict().optional(),
+    created_at_ms: time,
+  })
+  .strict();
+export type SpendCard = z.infer<typeof spendCardSchema>;
+
 const event = { id, created_at_ms: time };
 const quest = { ...event, title: line, task_id: id };
 const eventSchema = z.discriminatedUnion("kind", [
@@ -114,7 +140,7 @@ const eventSchema = z.discriminatedUnion("kind", [
 ]);
 export type EventCard = z.infer<typeof eventSchema>;
 
-const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, budgetCardSchema, eventSchema]);
+const cardSchema = z.union([signInCardSchema, keyCardSchema, elicitationCardSchema, spendCardSchema, budgetCardSchema, eventSchema]);
 const listedCardSchema = z.unknown().refine((value) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return true;
   let count = 0;
@@ -128,7 +154,7 @@ const cardIdentitySchema = z.object({ id: z.unknown(), kind: z.unknown(), create
 export type UnreadableCard = {
   kind: "unreadable";
   id: string;
-  of: "sign_in" | "key" | "elicitation" | "budget_spent" | "missing_acceptance_checks" | null;
+  of: "sign_in" | "key" | "elicitation" | "spend" | "budget_spent" | "missing_acceptance_checks" | null;
   can_decline: boolean;
   created_at_ms: number;
 };
@@ -139,23 +165,37 @@ function readListed(value: unknown, index: number): OwnerCard {
   if (read.success) return read.data;
   const raw = cardIdentitySchema.safeParse(value).data ?? {};
   const named = id.safeParse(raw.id);
-  const of = z.enum(["sign_in", "key", "elicitation", "budget_spent", "missing_acceptance_checks"]).safeParse(raw.kind).data ?? null;
+  const of = z.enum(["sign_in", "key", "elicitation", "spend", "budget_spent", "missing_acceptance_checks"]).safeParse(raw.kind).data ?? null;
   return {
     kind: "unreadable",
     id: named.success ? named.data : `unreadable-${index}`,
     of,
-    can_decline: named.success && (of === "key" || of === "elicitation"),
+    can_decline: named.success && (of === "key" || of === "elicitation" || of === "spend"),
     created_at_ms: time.safeParse(raw.created_at_ms).data ?? 0,
   };
 }
 
-export function readCards(value: unknown): readonly OwnerCard[] {
+const approvalSchema = listedCardSchema.pipe(spendCardSchema.extend({ model: line }));
+const approvalIdentity = z.object({ id, task_id: id });
+
+function readApproval(value: unknown) {
+  const read = approvalSchema.safeParse(value);
+  if (read.success) return read.data;
+  const identity = approvalIdentity.safeParse(value);
+  return identity.success ? { kind: "unreadable" as const, ...identity.data } : null;
+}
+
+export function readCards(value: unknown) {
   const refusal = "The controller returned cards this screen does not understand.";
-  const reply = z.object({ cards: boundedArray(listedCardSchema, MAX_CARDS) }).strict().safeParse(value);
+  const reply = z.object({
+    cards: boundedArray(listedCardSchema, MAX_CARDS),
+    spend_approvals: boundedArray(z.unknown(), MAX_CARDS).default([]),
+  }).strict().safeParse(value);
   if (!reply.success) throw new Error(refusal);
   const cards = reply.data.cards.map(readListed);
   if (new Set(cards.map((card) => card.id)).size !== cards.length) throw new Error(refusal);
-  return cards;
+  const spendApprovals = reply.data.spend_approvals.map(readApproval).filter((approval) => approval !== null);
+  return { cards, spendApprovals };
 }
 
 const segment = encodeURIComponent;
@@ -165,6 +205,9 @@ export function createOwnerCardsClient(token: string) {
   const decline = async (cardId: string) => {
     await request(`/cards/${segment(cardId)}/decline`, {});
   };
+  const allow = async (cardId: string) => {
+    await request(`/cards/${segment(cardId)}/allow`, {});
+  };
   const answer = async (cardId: string, given: ElicitationAnswer) => {
     await request(`/cards/${segment(cardId)}/answer`, given);
   };
@@ -173,6 +216,9 @@ export function createOwnerCardsClient(token: string) {
     acknowledge: (card: Exclude<EventCard, { kind: "review" }>) => decline(card.id),
     approveMerge: (card: Extract<EventCard, { kind: "review" }>) => request(`/projects/${segment(card.project_id)}/rules/decisions`, { sha256: card.sha256 }),
     declineKey: (card: KeyCard) => decline(card.id),
+    allowSpend: (card: SpendCard) => allow(card.id),
+    declineSpend: (card: SpendCard) => decline(card.id),
+    withdrawSpend: (cardId: string) => request(`/cards/${segment(cardId)}/withdraw`, {}),
     answer: (card: ElicitationCard, given: ElicitationAnswer) => answer(card.id, given),
     dismiss: (card: UnreadableCard) => (card.of === "elicitation" ? answer(card.id, { action: "decline" }) : decline(card.id)),
   };

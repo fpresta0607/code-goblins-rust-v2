@@ -41,6 +41,8 @@ export function askedLine(decision: Decision): string {
       return "Add a key";
     case "elicitation":
       return `Answer ${decision.card.agent_name}`;
+    case "spend":
+      return `Spend on ${decision.card.provider_name}`;
     case "budget":
       return `${decision.card.kind === "missing_acceptance_checks" ? "Missing acceptance checks" : "Repairs used up"}: ${decision.card.title}`;
     case "unreadable":
@@ -92,6 +94,10 @@ export function summarizeDecision(decision: Decision, sources: CrewSources): Dec
     }
     case "elicitation":
       return { persona: "general", title: decision.card.agent_name, detail: "Asks for input" };
+    case "spend": {
+      const member = memberForChat(decision.card.chat_id, sources);
+      return { persona: member?.persona ?? "general", title: member?.title ?? decision.card.quest, detail: "Asks to spend on a key" };
+    }
     case "budget": {
       const task = sources.tasks.find((candidate) => candidate.id === decision.card.task_id);
       return { persona: task ? questMember(task, sources).persona : "general", title: decision.card.title, detail: decision.card.kind === "missing_acceptance_checks" ? "Planning stopped" : "Its repairs are used up" };

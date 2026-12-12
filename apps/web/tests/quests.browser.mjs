@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
-import { createFixtureController, isUnservedRoute, origin } from "./fixture-controller.mjs";
+import { createFixtureController, isUnservedRoute, origin, serveOwnerCards, spendCard } from "./fixture-controller.mjs";
 import { inspectUi } from "./inspect-ui.mjs";
 
 const output = process.env.GOBLINS_SCREENSHOT_DIR;
@@ -15,6 +15,11 @@ const EARLIER_COMMIT = "9b1d3e7a2c4f6a8b0d2e4f6a8c0e2a4b6d8f0a2c";
 
 const fixture = createFixtureController();
 const { chats, tasks, gates, questChecks, rules, requests } = fixture;
+const owner = serveOwnerCards(fixture);
+owner.approvals.push(
+  spendCard("spend-login", { task_id: "login-fix", quest: `Fix login ${String.fromCharCode(0x26a0, 0xfe0f)}` }),
+  spendCard("spend-checkout", { task_id: "checkout-retry", model: undefined }),
+);
 fixture.permissions = [];
 fixture.question.answer = { kind: "skip" };
 fixture.isScriptingTurns = true;
@@ -418,6 +423,14 @@ try {
   };
   await timelinePictures(true);
   await timelinePictures(false);
+  const withdraw = tile.getByRole("button", { name: "Withdraw approval", exact: true });
+  await expect(withdraw).toHaveCount(1);
+  await expect(tile).toContainText("Pi on OpenRouter");
+  await expect(tile).toContainText("GLM 5.4");
+  await withdraw.focus();
+  await withdraw.press("Enter");
+  await expect(withdraw).toHaveCount(0);
+  assert.deepEqual(owner.approvals.map((card) => card.id), ["spend-checkout"]);
 
   const motion = () =>
     map.evaluate((node) => ({
@@ -449,6 +462,11 @@ try {
   await tile.getByRole("group", { name: "Plan checks", exact: true }).getByText("Checks are not reported yet", { exact: true }).waitFor();
   await expect(checkoutStage("Plan").getByRole("img", { name: "Checks not reported", exact: true })).toBeAttached();
   await review("quest-not-reported");
+  await expect(tile.getByText("Spending approval details unavailable", { exact: true })).toBeVisible();
+  await expect(tile).not.toContainText("Pi on OpenRouter");
+  await withdraw.click();
+  await expect(withdraw).toHaveCount(0);
+  assert.deepEqual(owner.approvals, []);
 
   await questRow("Show the retry banner").click();
   await tile.getByText("No stages yet", { exact: true }).waitFor();
@@ -459,7 +477,10 @@ try {
   await expect(questRow("Write the release notes")).toHaveAttribute("aria-expanded", "true");
   await tile.getByText("No stages yet", { exact: true }).waitFor();
 
-  assert.deepEqual(requests, [], "the Quests tile reads and never writes");
+  assert.deepEqual(requests, [
+    { path: "/v2/cards/spend-login/withdraw", body: {} },
+    { path: "/v2/cards/spend-checkout/withdraw", body: {} },
+  ], "only explicit withdrawals write");
   assert.deepEqual(errors, []);
   console.log(
     "Quests browser check passed against the fixture controller: launcher and crew open the tile, quests and rules grouped by project, waiting reasons, a roadmap that branches and runs across or down by width, a stage finishing that extends the line live, checks as a timeline hanging from the chosen stage with evidence set apart, checks not reported yet, keyboard, reduced motion, both themes at desktop and phone width.",

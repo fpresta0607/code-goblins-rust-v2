@@ -15,6 +15,8 @@ pub struct Delivery {
     pub secrets: BTreeMap<String, SecretAddress>,
     #[serde(default)]
     pub store: Option<StoreLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spend_database: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Default)]

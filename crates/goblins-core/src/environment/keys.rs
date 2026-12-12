@@ -7,6 +7,7 @@ use serde_json::json;
 pub struct KeyStatus {
     pub provider: Provider,
     pub is_set: bool,
+    pub is_ready: bool,
     pub updated_at_ms: Option<i64>,
     pub agent_ids: Vec<String>,
 }
@@ -26,13 +27,19 @@ impl EnvironmentService {
     }
 
     async fn key_status(&self, provider: &Provider) -> Result<KeyStatus> {
-        let stored = self
-            .secrets
-            .find(&SecretAddress::provider(&provider.id))
-            .await?;
+        let address = SecretAddress::provider(&provider.id);
+        let stored = self.secrets.find(&address).await?;
+        let is_ready = self.store.call(move |db, _| {
+            Ok(db.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM credential_generations_v1 WHERE address=?1 AND NOT ready)",
+                [serde_json::to_string(&address)?],
+                |row| row.get(0),
+            )?)
+        }).await?;
         Ok(KeyStatus {
             provider: provider.clone(),
             is_set: stored.is_some(),
+            is_ready,
             updated_at_ms: stored.and_then(|stored| stored.modified_ms),
             agent_ids: self.signed_in_by(&provider.id).await?,
         })
@@ -46,9 +53,7 @@ impl EnvironmentService {
             ));
         }
         let _writing = self.writes.lock().await;
-        self.writable().await?;
-        self.secrets
-            .write(&SecretAddress::provider(&provider), secret)
+        self.change_secret(&SecretAddress::provider(&provider), Some(secret))
             .await?;
         self.journal("key.saved", provider, json!({})).await
     }
@@ -56,21 +61,20 @@ impl EnvironmentService {
     pub async fn remove_key(&self, provider: &str) -> Result<Vec<String>> {
         let provider = self.provider(provider)?.id.clone();
         let _writing = self.writes.lock().await;
-        self.writable().await?;
         let removed = self
-            .secrets
-            .delete(&SecretAddress::provider(&provider))
+            .change_secret(&SecretAddress::provider(&provider), None)
             .await?;
         let owned = provider.clone();
         let agents: Vec<String> = self
             .store
-            .call(move |connection, _| {
+            .call(move |connection, clock| {
                 let tx = connection.transaction()?;
                 let agents = tx
                     .prepare("SELECT agent_id FROM provider_key_agents WHERE provider=?1 ORDER BY agent_id")?
                     .query_map([&owned], |row| row.get(0))?
                     .collect::<std::result::Result<Vec<String>, _>>()?;
                 tx.execute("DELETE FROM provider_key_agents WHERE provider=?1", [&owned])?;
+                super::retire_spend(&tx, &SecretAddress::provider(&owned), clock.now_ms(), false)?;
                 tx.commit()?;
                 Ok(agents)
             })
@@ -127,6 +131,7 @@ impl EnvironmentService {
                      ON CONFLICT(provider,agent_id) DO NOTHING",
                     params![owned.0, owned.1, clock.now_ms()],
                 )?;
+                super::retire_spend(&tx, &SecretAddress::provider(&owned.0), clock.now_ms(), false)?;
                 tx.commit()?;
                 Ok(removed > 0)
             })

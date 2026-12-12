@@ -96,6 +96,7 @@ pub struct BridgeService {
     computer: std::sync::OnceLock<Arc<crate::computer::ComputerService>>,
     orchestration: std::sync::OnceLock<Arc<crate::orchestration::Orchestration>>,
     decision_model: std::sync::OnceLock<Arc<crate::decision_model::DecisionService>>,
+    agents: std::sync::OnceLock<Arc<crate::agents::AgentService>>,
     tasks: std::sync::Mutex<std::sync::Weak<TaskService>>,
     root: PathBuf,
     origin: String,
@@ -141,6 +142,7 @@ impl BridgeService {
             computer: std::sync::OnceLock::new(),
             orchestration: std::sync::OnceLock::new(),
             decision_model: std::sync::OnceLock::new(),
+            agents: std::sync::OnceLock::new(),
             tasks: std::sync::Mutex::new(std::sync::Weak::new()),
             store,
             projects,
@@ -166,6 +168,18 @@ impl BridgeService {
             "the decision model is already attached"
         );
         Ok(())
+    }
+
+    pub fn attach_agents(&self, agents: Arc<crate::agents::AgentService>) -> Result<()> {
+        ensure!(
+            self.agents.set(agents).is_ok(),
+            "the agents are already attached"
+        );
+        Ok(())
+    }
+
+    fn agents(&self) -> Result<&Arc<crate::agents::AgentService>> {
+        self.agents.get().context("agents are not attached")
     }
 
     pub fn attach_orchestration(
@@ -810,6 +824,16 @@ impl BridgeService {
                 };
                 Ok(json!({ "away": away }))
             }
+            "goblins_spend" => {
+                empty(args)?;
+                self.ensure_overseer(scope).await?;
+                let catalog = self
+                    .decision_model
+                    .get()
+                    .context("the decision model is not attached")?
+                    .catalog();
+                Ok(serde_json::to_value(self.agents()?.spend(catalog).await?)?)
+            }
             "goblins_away_decide" => {
                 self.ensure_away_decider(scope).await?;
                 let request: DecisionRequest = serde_json::from_value(args)?;
@@ -1300,8 +1324,14 @@ fn tools() -> Vec<Tool> {
             vec!["on", "owner_words"],
         ),
         (
+            "goblins_spend",
+            "Assigned CEO only: read what work would cost before it is proposed. per_use lists each agent signed in by the owner's saved key, which its provider charges for every token: the key's provider, the model a new session starts with and its price per million tokens in and out at that provider's rate with the dated price list it comes from, or no price when the list has none. plans_at_limit lists each plan account at its limit with the provider's own words and when it resets. requests lists the spend requests Goblins raised when a goblin's stage was about to start on such a key: each is an owner card with Allow and Decline, and only the owner's press allows it, or your own decision while Away is on. Reading grants no authority.",
+            json!({}),
+            vec![],
+        ),
+        (
             "goblins_away_decide",
-            "Assigned CEO only, while Away is on: decide what the owner would have been asked, act on it, and record it once with what had to be decided (question), the options you weighed (2 to 8), the one you chose (decided, exactly one of the options) and the evidence it stands on. subject is {kind:choice} for your own decision, {kind:goblin_question,project_id,question_id} to answer a goblin's question raised to you, whose choices in order are the options, from none to 12, and with none decided is your free answer, or {kind:proposal,proposal_id} for your own proposal raised to you, whose options are approve and decline. Set deletes_data to true when carrying it out deletes data: Goblins has no backup it has verified can be restored, so the step is left for the owner and nothing is decided. Keep id stable; repeating the identical call returns the record.",
+            "Assigned CEO only, while Away is on: decide what the owner would have been asked, act on it, and record it once with what had to be decided (question), the options you weighed (2 to 8), the one you chose (decided, exactly one of the options) and the evidence it stands on. subject is {kind:choice} for your own decision, {kind:goblin_question,project_id,question_id} to answer a goblin's question raised to you, whose choices in order are the options, from none to 12, and with none decided is your free answer, or {kind:proposal,proposal_id} for your own proposal raised to you, whose options are approve and decline, or {kind:spend,request_id} for a pending spend request from goblins_spend, whose options are allow and decline. Set deletes_data to true when carrying it out deletes data: Goblins has no backup it has verified can be restored, so the step is left for the owner and nothing is decided. Keep id stable; repeating the identical call returns the record.",
             json!({"id":string(),"question":string(),"options":{"type":"array","items":string()},"decided":string(),"evidence":string(),"deletes_data":{"type":"boolean"},"subject":{"type":"object"}}),
             vec![
                 "id",

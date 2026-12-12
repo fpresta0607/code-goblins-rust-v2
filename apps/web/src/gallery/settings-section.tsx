@@ -6,6 +6,7 @@ import { LiveStates } from "./live-states";
 import { NotificationsStates } from "./notifications-states";
 import { SettingsScene } from "./settings-scene";
 import { SettingsStates } from "./settings-states";
+import { SpendScene } from "./spend-scene";
 import { UpdatesStates } from "./updates-states";
 import { UsageScene } from "./usage-scene";
 import { UsageStates } from "./usage-states";
@@ -16,6 +17,7 @@ export function SettingsSection() {
     <GallerySection id="settings" title="Settings, usage and help">
       <SettingsScene />
       <UsageScene />
+      <SpendScene />
       <SettingsStates />
       <UpdatesStates />
       <NotificationsStates />

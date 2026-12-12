@@ -61,7 +61,7 @@ const FIXTURE_CASES: readonly (readonly [z.ZodType<unknown, z.ZodTypeDef, unknow
   ...each(providerKeySchema, fixtures.KEYS),
   ...each(ceoChoiceSchema, fixtures.CEO_RUNNER_CHOICES),
   ...each(usageReportSchema, [fixtures.USAGE, fixtures.USAGE_EMPTY, fixtures.USAGE_UNSOURCED]),
-  ...each(goblinContextSchema, fixtures.CONTEXTS),
+  ...each(goblinContextSchema, [...fixtures.CONTEXTS, fixtures.CONTEXT_AS_REPORTED]),
   ...each(storageReportSchema, [fixtures.STORAGE, fixtures.STORAGE_FILLING]),
   ...each(archivedPageSchema, [fixtures.ARCHIVE_LISTING.chat, fixtures.ARCHIVE_LISTING.turns]),
   ...each(archivedSchema, [fixtures.ARCHIVED_CHAT]),
@@ -464,10 +464,20 @@ test("the product test, security review and adversarial test stages of a deep or
   );
 });
 
+test("quest checks accept up to 48 skipped stages with their reasons", () => {
+  const skipped = Array(48).fill({ stage: "review", reason: "Not needed for this tier" });
+  const report = { ...questFixtures.QUEST_CHECKS, skipped };
+
+  assert.deepEqual(questChecksSchema.parse(report).skipped, skipped);
+  assert.equal(questChecksSchema.safeParse({ ...report, skipped: [...skipped, skipped[0]] }).success, false);
+});
+
 test("a product test's attachments reach the screen by name and digest, and a digest that is not one is refused", () => {
-  const attachments = [{ name: "fixture output", sha256: "a".repeat(64) }];
+  const attachments = Array(8).fill({ name: "fixture output", sha256: "a".repeat(64), is_picture: true });
   const tested = { id: "review:product-test", name: "Product test", result: "passed", ran_by: { kind: "goblin", step_id: "test" }, evidence: { receipt_id: "verify-1", findings: [], attachments } };
   assert.deepEqual(questChecksSchema.parse(stagesOf([{ ...PLAN_STAGE, checks: [tested] }])).stages[0].checks[0], tested);
+  const oversized = { ...tested, evidence: { ...tested.evidence, attachments: [...attachments, attachments[0]] } };
+  assert.equal(questChecksSchema.safeParse(stagesOf([{ ...PLAN_STAGE, checks: [oversized] }])).success, false);
   const forged = { ...tested, evidence: { ...tested.evidence, attachments: [{ name: "fixture output", sha256: "fixture ok" }] } };
   assert.equal(questChecksSchema.safeParse(stagesOf([{ ...PLAN_STAGE, checks: [forged] }])).success, false);
 });
@@ -780,4 +790,15 @@ test("agents are read under the names their owner gives them", () => {
   });
 
   assert.deepEqual([...read.agents, ...read.available].map((agent) => agent.name), ["Claude Code", "Pi"]);
+});
+
+test("models accept the four startable efforts and refuse a fifth before reading entries", () => {
+  const levels = ["low", "medium", "high", "xhigh"];
+  const oversized = [...levels, "another"];
+  Object.defineProperty(oversized, 0, { get: () => assert.fail("read an oversized effort list") });
+
+  const read = (settable_efforts: string[]) => agentModelsSchema.safeParse({ ...fixtures.MODELS, settable_efforts });
+
+  assert.equal(read(levels).success, true);
+  assert.equal(read(oversized).success, false);
 });

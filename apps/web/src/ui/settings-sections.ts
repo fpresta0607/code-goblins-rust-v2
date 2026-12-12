@@ -44,7 +44,11 @@ export const SETTINGS_GROUPS = [
         label: "Agents",
         icon: "sparkle",
         words: "accounts sign in install harness models provider",
-        settings: [{ target: "more-agents", name: "More agents", words: "add agent registry" }],
+        settings: [
+          { target: "agent-model", name: "Model", line: "A new goblin of this agent starts on it", words: "default price" },
+          { target: "agent-effort", name: "Effort", line: "How hard a new goblin of this agent thinks", words: "default reasoning thinking level" },
+          { target: "more-agents", name: "More agents", words: "add agent registry" },
+        ],
       },
       {
         id: "ceo",

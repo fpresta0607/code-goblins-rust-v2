@@ -6,10 +6,12 @@ import { GalleryGroup } from "./gallery-group";
 import { SetupAgentsFixture } from "./setup-agents-fixture";
 import { SetupCeoFixture } from "./setup-ceo-fixture";
 import {
+  MACHINE_BROWSER_MISMATCH,
   MACHINE_HERDR_INSTALLED,
   MACHINE_HERDR_OUT_OF_DATE,
   MACHINE_HERDR_SILENT,
   MACHINE_HERDR_UNPINNED,
+  MACHINE_PARTS_MISSING,
   MACHINE_READY,
   SetupMachineFixture,
 } from "./setup-machine-fixture";
@@ -35,6 +37,12 @@ export function SetupStates() {
         </SetupState>
         <SetupState name="computer install refused">
           <SetupMachineFixture failure="Not installed: the administrator password was not given, so nothing was installed" />
+        </SetupState>
+        <SetupState name="herdr core and browser missing">
+          <SetupMachineFixture machine={ready(setupMachine(MACHINE_PARTS_MISSING))} />
+        </SetupState>
+        <SetupState name="browser digest mismatch">
+          <SetupMachineFixture machine={ready(setupMachine(MACHINE_BROWSER_MISMATCH))} />
         </SetupState>
         <SetupState name="herdr core out of date">
           <SetupMachineFixture machine={ready(setupMachine(MACHINE_HERDR_OUT_OF_DATE))} />

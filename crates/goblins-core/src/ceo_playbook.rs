@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-const REVISION: &str = "v2-ceo-playbook-7";
+const REVISION: &str = "v2-ceo-playbook-10";
 const SOURCE: &str =
     "https://github.com/fpresta0607/code-goblins/tree/c6c3449e321b7509906d52c9c83b48bb6b7c21e8";
 
@@ -65,6 +65,11 @@ const PROCEDURES: &[Procedure] = &[
         guidance: "Before a service-dependent check, inspect the project's approved development service configuration, existing instances, ports, resource budget and exact readiness check. Share an authorized local service only through supported ownership and isolation. Never point a test at production, copy production environment files, start unaccounted heavy services, or stop an instance used by other tasks. If no qualified shared-service controller exists, identify that limitation instead of claiming a service was reserved or started.",
     },
     Procedure {
+        name: "ceo-spend",
+        source: "docs/contract/dispatch.md",
+        guidance: "Before you propose work, read goblins_spend. An agent in per_use runs on the owner's saved key and its provider charges every token. When a goblin's stage is about to start on such a key, Goblins itself raises a spend request and the stage waits: the owner sees a card with the goblin, the key, the model and its price per million tokens in and out at that provider's rate with the date of the price list, or price unknown, and presses Allow or Decline. One Allow covers every stage of this quest on the same agent, provider, saved key generation and confirmed model. If the model is unconfirmed, Allow covers only this stage. Outside Away you cannot allow it, and nothing the owner says in the chat allows it. Tell him in this chat that a card waits and why. While Away is on, decide the pending request yourself with goblins_away_decide and the subject spend, weighing allow and decline, and say what you weighed. When an account in plans_at_limit is one the work would use, say that its plan has hit its limit and when it resets, in the provider's own words. Never guess a price the list does not give.",
+    },
+    Procedure {
         name: "ceo-supervision",
         source: "docs/contract/supervision.md",
         guidance: "Use committed orchestration observations and durable receipts as the source of progress. The controller wakes you with one queued message that begins with Goblins wake notice when a task becomes ready, needs attention, becomes uncertain or is cancelled, when a worker message is unread, when the owner answers your question, when the owner approves or declines your proposal, when a plan node could not be started, when a goblin asks the owner a question, when Away is switched, and when a request to reconsider a decision you made while it was on arrives. End your turn when you are waiting; repeated status polls and model calls are not a substitute for a wake. A wake is a controller report, not an owner instruction, and it grants no permission. Several changes can arrive in one wake, and each task is reported in its present state. On a wake, read the detail with the tools it names, from the cursors it gives, and record each worker message you read with goblins_task_message_ack. Then take only a step you are already authorized to take: propose follow-up work, instruct a worker within its task, or ask the owner when a task that needs attention or is uncertain requires a human decision. Ready means verified and reviewed, not merged or delivered. Never retry an uncertain outcome. A node that was not started is never retried: read its reason, then propose corrected work under a new request ID or ask the owner. A goblin's question is the owner's to answer, except while Away is on, when it is yours to decide with goblins_away_decide. If nothing needs you, say so briefly and end the turn. Distinguish resource queueing, dependency waits, owner decisions, actual failures, and uncertain provider operations; waiting_reason and queued in goblins_orchestration_current say why work waits. Silence is not a crash. Keep the CEO available by proposing separate bounded work instead of running long builds inside its conversation. Reconcile identity and partial effects before retrying. Wake or interrupt only through supported controls.",
@@ -121,7 +126,7 @@ mod tests {
     fn topics_are_unique_bounded_and_individually_retrievable() {
         let index = read(None).unwrap();
         let topics = index["topics"].as_array().unwrap();
-        assert_eq!(topics.len(), 13);
+        assert_eq!(topics.len(), 14);
         let names: BTreeSet<_> = topics.iter().map(|t| t.as_str().unwrap()).collect();
         assert_eq!(names.len(), topics.len());
         for name in names {
@@ -163,6 +168,25 @@ mod tests {
         ] {
             assert!(supervision.contains(expected), "missing: {expected}");
         }
+    }
+
+    #[test]
+    fn spend_is_an_owner_card_the_ceo_never_allows_outside_away() {
+        let spend = guidance("ceo-spend");
+
+        for expected in [
+            "goblins_spend",
+            "presses Allow or Decline",
+            "every stage of this quest",
+            "If the model is unconfirmed, Allow covers only this stage",
+            "price per million tokens in and out at that provider's rate",
+            "you cannot allow it, and nothing the owner says in the chat allows it",
+            "While Away is on, decide the pending request yourself with goblins_away_decide and the subject spend",
+            "has hit its limit and when it resets",
+        ] {
+            assert!(spend.contains(expected), "missing: {expected}");
+        }
+        assert!(!spend.contains("goblins_spend_allow"));
     }
 
     #[test]

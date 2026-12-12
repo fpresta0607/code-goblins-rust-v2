@@ -74,6 +74,24 @@ Another account is signed in only by its own sign-in, and its sign-in check and 
 A turn run with full access uses the owner's own home and sign-in and takes no account, so a limit or a sign-out it meets changes no account's state.
 An account name is 1-64 lowercase letters, digits, `_` or `-`; `default` always names the first account, and the Windows device names `con`, `prn`, `aux`, `nul`, `com1` to `com9` and `lpt1` to `lpt9` are refused, so no two accounts share a home on a disk that ignores case.
 `/v2/usage` shows a plan at its limit with the provider's words and the reset time it stated, and never a used share that no provider reported.
+It also lists GitHub Actions minutes and net cost by repository for the month, read from GitHub's billing usage report through the owner's own `gh` sign-in at most every ten minutes; a read that fails is one plain line beside the last good figures.
+A stage of a quest that would start on a key charged per use waits as an owner card with Allow and Decline: it names the goblin, the key, the model that will run and its price per million tokens at that key's provider's rate with the date of the list, or says the price is unknown.
+Allow covers every stage of that quest on the same agent, provider, saved key generation and confirmed model until the quest ends.
+When the agent has not confirmed a model, the card says so and Allow covers only that stage.
+Restoring a backup retires all pending requests and approvals, and withdrawing a key or removing an agent from a secret variable's audience retires that agent's access and approvals for it.
+Another quest or a change to any of those choices needs its own approval, including a key replaced while a turn is queued.
+The approval covers the quest's work, including messages sent or edited from the owner's paired phone.
+Chat messages cannot approve spending.
+Like a permission card, the spend card warns you and records approval for agents that cooperate.
+An agent can keep a key in its writable account home after receiving it during a quest, a chat with you or a probe, and can use it later.
+Goblins does not broker each provider call, so it cannot take back a key the agent kept.
+To cap what you pay, set a spending limit on the key at its provider, as shown beside the key in Settings.
+The owner's own chats and the CEO's own turns are outside the quest warning because the owner chooses the CEO's account at setup.
+While Away is on, a new pending request wakes the CEO once and only the CEO can decide it through the Away decision record, which the return report lists.
+Outside Away the CEO can only read it.
+The rule for a quoted owner message that names Away or AFK is unchanged.
+The read of GitHub runs `gh` with the host pinned to github.com and no token from the environment, keeps only repository names written owner/name, and stores one of a few fixed lines when it fails, never what `gh` wrote.
+A goblin's context meter shows the use and window the agent reports with its usage updates and when the host last saw it compact; what fills the context and the share at which it compacts are shown only when the agent reports them, and the meter says so when it does not.
 Whenever an agent is probed, each of its other accounts held by a limit or a sign-out is checked again, so one whose limit stated no reset time comes back once the agent answers.
 When every account of an agent is held, a new chat on it is refused, and routing and a task waiting for it give one reason that names each held account and until when.
 Each account keeps its own sign-in link, which only that account's sign-in can write, and `GET /v2/agents/{id}/sign-in-link` names the account the link belongs to.
@@ -89,7 +107,24 @@ A reviewer sandbox has a private HOME.
 No request can add a credential or runtime mount to it.
 Mounting a project does not grant the whole user's home, the whole Goblins state directory, or Windows drives.
 
-Browser preview URLs are registered origins with sandboxed frames or external links. Some sites refuse embedding. Controlled browser actions require a configured MCP provider, such as Playwright MCP. A URL registration alone is not browser control. Changing preview origins requires reloading Home's origin policy.
+On Linux x86-64 and in WSL2, the Browser tile previews running local sites from the selected project for the owner.
+Setup installs a pinned Chrome for Testing headless shell and checks the archive's SHA-256 before unpacking.
+The engine verifies the installed files before a browser start and runs the browser in Bubblewrap.
+The sandbox can read its install, system libraries and fonts, and write only to a size-capped scratch profile and scratch folder that vanish when the browser stops.
+Up to four projects can run a browser at once.
+Each project runs a separate Chromium in its own network namespace with no route to the host, the local network, Tailscale, link-local addresses or the internet.
+Its only way out is a small relay on the namespace's loopback that hands each connection to the engine over a private unix socket.
+Each sandbox sees only its project's socket.
+The proxy checks the listener identity of each site granted to an open tab or picture capture before forwarding data.
+When the last grant ends, the proxy closes the site's connections.
+The browser stops when the last tab closes or its last viewed site stops and no picture is being taken.
+Every request a page makes is held until the engine has checked it, whatever its type.
+The seccomp filter uses a deny list for debugging, cross-process access, kernel modules, mounts, namespaces, system administration and other sensitive calls.
+For IPv4 and IPv6 it permits only stream and datagram sockets with the default protocol, TCP or UDP.
+Building an allow list from a trace of the pinned shell is future work.
+The browser cannot gain privileges, and its processes, open files and memory are capped.
+The tile stays unavailable when the install fails verification or its sandbox cannot start.
+Agent browser tools require a configured MCP provider such as Playwright MCP.
 
 ## What the sandbox does not buy
 

@@ -21,6 +21,7 @@ export function SettingsFixture({ data, initialSection = null, failures = {}, op
   const [section, setSection] = useState(initialSection);
   const [view, setView] = useState<SettingsView>({ openAccountId: openAccountId ?? null, isMoreAgentsOpen: false, scope: { kind: "all_projects" }, openArchived: null, isRemovingData: false });
   const [isAutoUpdate, setIsAutoUpdate] = useState(data.isAutoUpdate);
+  const [models, setModels] = useState(data.models);
   const actions: SettingsActions = {
     onRetry: noop,
     onApplyUpdate: noop,
@@ -30,6 +31,12 @@ export function SettingsFixture({ data, initialSection = null, failures = {}, op
     onSignInAgent: noop,
     onInstallAgent: noop,
     onToggleMoreAgents: () => setView((current) => ({ ...current, isMoreAgentsOpen: !current.isMoreAgentsOpen })),
+    onSetAgentDefaults: (_agentId, picked) =>
+      setModels((current) =>
+        current.status === "ready"
+          ? { status: "ready", data: { ...current.data, defaults: { ...(picked.model ? { model: picked.model } : {}), ...(picked.effort ? { effort: picked.effort } : {}) } } }
+          : current,
+      ),
     onChooseCeo: noop,
     onSaveKey: saved,
     onRemoveKey: noop,
@@ -49,7 +56,7 @@ export function SettingsFixture({ data, initialSection = null, failures = {}, op
     <SettingsPanel
       section={section}
       onSectionChange={setSection}
-      data={{ ...data, isAutoUpdate, environment }}
+      data={{ ...data, isAutoUpdate, environment, models }}
       view={view}
       failures={failures}
       actions={actions}

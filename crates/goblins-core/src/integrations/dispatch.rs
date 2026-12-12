@@ -2,10 +2,16 @@ use super::{route::environment_has_changes, types::*};
 use crate::harness::{ChatCreateRequest, ChildEnvironment, HarnessKind, HarnessOptions};
 use crate::session::SessionStartRequest;
 
+const ANTHROPIC_KEYS: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+const OPENAI_KEYS: &[&str] = &["CODEX_API_KEY", "OPENAI_API_KEY"];
+
+pub(crate) const PROVIDER_API_KEYS: &[(&str, &[&str])] =
+    &[("anthropic", ANTHROPIC_KEYS), ("openai", OPENAI_KEYS)];
+
 pub(super) fn competing_api_keys(vendor: HarnessVendor) -> &'static [&'static str] {
     match vendor {
-        HarnessVendor::ClaudeCode => &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
-        HarnessVendor::Codex => &["CODEX_API_KEY", "OPENAI_API_KEY"],
+        HarnessVendor::ClaudeCode => ANTHROPIC_KEYS,
+        HarnessVendor::Codex => OPENAI_KEYS,
         // Pi can use multiple providers. Its explicit environment profile and
         // prepared local provider configuration determine credential choice.
         HarnessVendor::Pi | HarnessVendor::Custom => &[],

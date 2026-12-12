@@ -17,12 +17,13 @@ type AgentsFixtureProps = {
 
 export function AgentsFixture({ agents, accounts = [], available = AVAILABLE_AGENTS, updates = [], steps, openAccountId, isMoreOpen = false, isBusy = false }: AgentsFixtureProps) {
   const [isOpen, setIsOpen] = useState(isMoreOpen);
+  const [models, setModels] = useState(MODELS);
   const [openId, setOpenId] = useState<string | null>(openAccountId ?? null);
   return (
     <AgentsSection
       agents={{ status: "ready", data: { agents: [...agents], available: [...available] } }}
       accounts={{ status: "ready", data: accounts }}
-      models={{ status: "ready", data: MODELS }}
+      models={{ status: "ready", data: models }}
       updates={updates}
       openAccountId={openId}
       isMoreAgentsOpen={isOpen}
@@ -31,6 +32,9 @@ export function AgentsFixture({ agents, accounts = [], available = AVAILABLE_AGE
       now={FIXTURE_NOW}
       onOpenAccount={setOpenId}
       onSignIn={noop}
+      onSetDefaults={(_agentId, picked) =>
+        setModels((current) => ({ ...current, defaults: { ...(picked.model ? { model: picked.model } : {}), ...(picked.effort ? { effort: picked.effort } : {}) } }))
+      }
       onApplyUpdate={noop}
       onInstall={noop}
       onToggleMoreAgents={() => setIsOpen((current) => !current)}

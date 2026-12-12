@@ -1,5 +1,5 @@
 import { GoblinContextFixture } from "./goblin-context-fixture";
-import { CONTEXTS, USAGE_EMPTY, USAGE_UNSOURCED } from "./settings-fixtures";
+import { CONTEXT_AS_REPORTED, CONTEXTS, USAGE_EMPTY, USAGE_UNSOURCED } from "./settings-fixtures";
 import { StateGrid } from "./state-grid";
 import { UsageStateTile } from "./usage-state-tile";
 
@@ -18,6 +18,7 @@ export function UsageStates() {
       <UsageStateTile detail="no documented source" usage={{ status: "ready", data: USAGE_UNSOURCED }} contexts={{ status: "ready", data: CONTEXTS.slice(3) }} />
       <UsageStateTile detail="context open" usage={{ status: "ready", data: USAGE_EMPTY }} contexts={{ status: "ready", data: CONTEXTS }} openChatId={DEPLOY.chat_id} />
       <GoblinContextFixture context={DEPLOY} />
+      <GoblinContextFixture context={CONTEXT_AS_REPORTED} name="context as the agent reports it" />
     </StateGrid>
   );
 }

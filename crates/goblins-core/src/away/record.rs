@@ -10,6 +10,7 @@ pub const MIN_OPTIONS: usize = 2;
 pub const MAX_OPTIONS: usize = 8;
 pub const MAX_REQUEST_ID_BYTES: usize = 96;
 pub const PROPOSAL_OPTIONS: [&str; 2] = ["approve", "decline"];
+pub const SPEND_OPTIONS: [&str; 2] = ["allow", "decline"];
 pub const MAX_RECORDS_PER_STRETCH: usize = 500;
 const MAX_GOBLIN_CHOICES: usize = 12;
 const MAX_GOBLIN_CHOICE_BYTES: usize = 1024;
@@ -29,6 +30,9 @@ pub enum Subject {
     },
     Landing {
         task_id: String,
+    },
+    Spend {
+        request_id: String,
     },
 }
 
@@ -169,15 +173,23 @@ impl DecisionRequest {
         bounded(&self.evidence, MAX_EVIDENCE_BYTES, "the evidence")?;
         match self.subject {
             Subject::GoblinQuestion { .. } => self.validate_goblin_answer()?,
-            Subject::Choice | Subject::Proposal { .. } | Subject::Landing { .. } => {
-                choices(&self.options, &self.decided, "a decision")?
-            }
+            Subject::Choice
+            | Subject::Proposal { .. }
+            | Subject::Landing { .. }
+            | Subject::Spend { .. } => choices(&self.options, &self.decided, "a decision")?,
         }
         if matches!(self.subject, Subject::Proposal { .. })
             && self.options.iter().map(String::as_str).ne(PROPOSAL_OPTIONS)
         {
             return Err(invalid(
                 "a decision on a proposal weighs exactly the options approve and decline",
+            ));
+        }
+        if matches!(self.subject, Subject::Spend { .. })
+            && self.options.iter().map(String::as_str).ne(SPEND_OPTIONS)
+        {
+            return Err(invalid(
+                "a decision on a spend request weighs exactly the options allow and decline",
             ));
         }
         Ok(())

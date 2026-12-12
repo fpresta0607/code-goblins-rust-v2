@@ -3,7 +3,10 @@ import { createDecisionModelClient } from "../decision-model-api";
 import { Icon } from "../Icon";
 import { createOverlapClient } from "../overlap-api";
 import { createSettingsClient } from "../settings-api";
+import { AccountLine } from "../ui/cards/account-line";
 import { mapLoadable } from "../ui/loadable";
+import { StateLine } from "../ui/state-line";
+import { TextButton } from "../ui/text-button";
 import type { QuestWorkView } from "../ui/quests/edit-types";
 import type { QuestDetailView, QuestGroupView } from "../ui/quests/quest-types";
 import { QuestsPanel } from "../ui/quests/quests-panel";
@@ -21,7 +24,7 @@ import { useQuestRoute } from "./use-quest-route";
 import { useReloadWhenChanged } from "./use-reload-when-changed";
 
 export function QuestsTile({ tileId, questId }: { tileId: string; questId: string | null }) {
-  const { token, crewSources, tiles, newQuest } = useShell();
+  const { token, crewSources, tiles, newQuest, decisions } = useShell();
   const client = useMemo(() => createSettingsClient(token), [token]);
   const tasksRevision = crewSources.tasks.map((task) => `${task.id}:${task.updated_at_ms}`).join();
   const plans = useLoadable(client.questPlans, "plans");
@@ -60,7 +63,21 @@ export function QuestsTile({ tileId, questId }: { tileId: string; questId: strin
     })),
     rules: group.projectId === null ? null : mapLoadable(data.rules, (projects) => projects.find((project) => project.projectId === group.projectId)?.rules ?? []),
   }));
-  const detail: QuestDetailView | null = open && (open.task ? questDetail(open.task, data.checks, data.receipts, crewSources) : { title: open.member.title, tier: null, rows: [] });
+  const detail: QuestDetailView | null = open && {
+    ...(open.task ? questDetail(open.task, data.checks, data.receipts, crewSources) : { title: open.member.title, tier: null, rows: [] }),
+    spendApprovals: decisions.spendApprovals.filter((card) => card.task_id === open.id).map((card) => (
+      <div key={card.id}>
+        <AccountLine
+          {...(card.kind === "spend"
+            ? { harness: card.provider, name: `${card.agent_name} on ${card.provider_name}`, detail: card.model_name ?? card.model }
+            : { lead: <Icon name="warning" className="mx-1 size-icon-lg text-muted" />, name: "Spending approval details unavailable" })}
+        >
+          <TextButton disabled={decisions.busyId !== null} onClick={() => void decisions.withdrawSpend(card.id)}>Withdraw approval</TextButton>
+        </AccountLine>
+        {decisions.failure?.id === card.id && <StateLine kind="error" text={decisions.failure.message} />}
+      </div>
+    )),
+  };
 
   return (
     <TileFrame tileId={tileId} data-feature="quests" lead={<Icon name="task" />} name="Quests">

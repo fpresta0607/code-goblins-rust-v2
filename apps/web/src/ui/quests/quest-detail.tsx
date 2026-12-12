@@ -30,6 +30,7 @@ export function QuestDetail({ quest, work, route, initialCheckId, onRetryChecks,
   const stage = stages.find((candidate) => candidate.id === chosenStageId) ?? stages.filter((candidate) => candidate.isReached).at(-1) ?? stages[0];
   return (
     <div data-feature="quest-stage-map" className="grid gap-3 py-2">
+      {quest.spendApprovals}
       {quest.tier && <p className="text-xs text-muted">{quest.tier}</p>}
       {work && <AssignmentLines assignment={work.assignment} waitsFor={work.waitsFor} onOpenQuest={onOpenQuest} />}
       {stage ? (

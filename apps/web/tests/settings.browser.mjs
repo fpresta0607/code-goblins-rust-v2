@@ -30,7 +30,20 @@ const ACCOUNTS = [
   account("openai-dana", "codex-acp", "openai", "OpenAI", "dana@atlas.example", { plan_name: "Plus", state: "signed_out" }),
   account("router-main", "pi-acp", "openrouter", "OpenRouter", "goblins-main", { billing: "per_use" }),
 ];
-const KEYS = [{ provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"] }];
+const choice = (id, name) => ({ id, name });
+const TEAM_MODELS = {
+  models: [
+    { id: "default", name: "Default (recommended)" },
+    { id: "sonnet", name: "Claude Sonnet 5.5", context_tokens: 1_000_000, input_price: 3, output_price: 15 },
+    { id: "opus", name: "Claude Opus 5.5", context_tokens: 1_000_000, input_price: 4, output_price: 20 },
+  ],
+  modes: [choice("default", "Default"), choice("plan", "Plan")],
+  efforts: [choice("low", "Low"), choice("high", "High"), choice("max", "Max")],
+  settable_efforts: ["low", "high"],
+  selected: { model: "default" },
+  price_list: { source: "models.dev", dated_ms: Date.UTC(2026, 11, 11, 12), currency: "USD" },
+};
+const KEYS = [{ provider: "openrouter", provider_name: "OpenRouter", is_set: true, used_for: ["routing"] }, { provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"], failure: "Key not ready. The keychain did not finish saving the change." }];
 const update = (kind, id, name, from, to) => ({ kind, id, name, installed_version: from, available_version: to, summary: "faster tile resize", state: "ready", is_restart_required: false });
 const UPDATES = { app_version: "2.0.0", checked_at_ms: NOW, updates: [update("app", "goblins", "Goblins", "2.0.0", "2.0.1"), update("agent", "codex-acp", "Codex", "0.147.0", "0.148.0")] };
 const GIGABYTE = 1_000_000_000;
@@ -124,15 +137,26 @@ try {
   serveShows(fixture);
   serveDecisionModel(fixture);
   let isKeysBroken = true;
+  let listedKeys = KEYS;
+  let teamDefaults = {};
   const archived = serveArchive();
   const backedUp = serveBackup();
   const page = await openPage(fixture, {
     ...archived.answers,
     ...backedUp.answers,
     "/v2/accounts": () => ({ body: { accounts: ACCOUNTS } }),
-    "/v2/keys": () => (isKeysBroken ? { status: 500, body: { error: "The keychain did not answer" } } : { body: { keys: KEYS } }),
+    "/v2/agents/claude-acp/accounts/anthropic-team/models": () => ({ body: { ...TEAM_MODELS, defaults: teamDefaults } }),
+    "/v2/keys": () => (isKeysBroken ? { status: 500, body: { error: "The keychain did not answer" } } : { body: { keys: listedKeys } }),
     "/v2/storage": () => ({ body: STORAGE }),
   });
+  await page.route(
+    (url) => url.pathname === "/v2/agents/claude-acp/defaults",
+    async (route) => {
+      const sent = route.request().postDataJSON();
+      teamDefaults = Object.fromEntries(Object.entries(sent).filter(([, value]) => value !== null));
+      await route.fulfill({ json: { defaults: teamDefaults } });
+    },
+  );
   const settings = settingsOf(page);
 
   await page.getByRole("button", { name: "Open", exact: true }).click();
@@ -160,6 +184,38 @@ try {
   await expect(agents.getByRole("button", { name: "Sign in dana@atlas.example", exact: true }), "a signed-out account carries the sign-in").toBeVisible();
   await expect(agents.getByRole("button", { name: "Sign in Codex", exact: true }), "so its agent does not offer it twice").toHaveCount(0);
   await bothThemes(page, "settings-agents-desktop");
+
+  const teamAccount = agents.getByRole("button", { name: /team@atlas\.example/ });
+  await teamAccount.click();
+  const models = agents.getByRole("radiogroup", { name: "Models", exact: true });
+  const sonnet = models.getByRole("radio", { name: /^Claude Sonnet 5\.5/ });
+  await expect(sonnet).toContainText("1M context, $3 in, $15 out");
+  await expect(models.getByRole("radio", { name: "Default (recommended)", exact: true }), "a model the price list does not name shows no figure").toBeVisible();
+  await expect(agents.getByText("Per million tokens, models.dev, Dec 11", { exact: true })).toBeVisible();
+  await expect(agents.getByRole("group", { name: "Model", exact: true }).getByText("Agent's own", { exact: true })).toBeVisible();
+  await expect(agents.getByRole("radiogroup", { name: "Efforts", exact: true }).getByRole("radio"), "only an effort a goblin can be started at is offered").toHaveText(["Low", "High"]);
+  const efforts = agents.getByRole("radiogroup", { name: "Efforts", exact: true });
+  const saveDefault = async (control, expected) => {
+    const saved = page.waitForResponse((response) => response.url().endsWith("/v2/agents/claude-acp/defaults") && response.request().method() === "POST", { timeout: 10_000 });
+    await control.click();
+    expect((await saved).request().postDataJSON()).toEqual(expected);
+  };
+  const high = efforts.getByRole("radio", { name: "High", exact: true });
+  const recommended = models.getByRole("radio", { name: "Default (recommended)", exact: true });
+  await saveDefault(high, { model: "default", effort: "high" });
+  await expect(recommended).toHaveAttribute("aria-checked", "true");
+  await saveDefault(sonnet, { model: "sonnet", effort: null });
+  await expect(sonnet).toHaveAttribute("aria-checked", "true");
+  await expect(efforts, "no effort is offered beside a model the agent did not confirm levels for").toHaveCount(0);
+  await expect(agents.getByText("The agent reported effort levels only for Default (recommended)", { exact: true })).toBeVisible();
+  await saveDefault(agents.getByRole("button", { name: "Reset Model", exact: true }), { model: null, effort: null });
+  await expect(sonnet).toHaveAttribute("aria-checked", "false");
+  await saveDefault(recommended, { model: "default", effort: null });
+  await saveDefault(high, { model: "default", effort: "high" });
+  await expect(agents.getByRole("group", { name: "Effort", exact: true }).getByText("High", { exact: true })).toBeVisible();
+  await sonnet.scrollIntoViewIfNeeded();
+  await bothThemes(page, "settings-agent-models-desktop");
+  await teamAccount.click();
 
   await agents.getByRole("button", { name: "More agents", exact: true }).click();
   await expect(agents.getByRole("button", { name: "Install OpenCode", exact: true })).toBeVisible();
@@ -204,6 +260,26 @@ try {
   isKeysBroken = false;
   await keys.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(keys.getByRole("button", { name: "Add key for ElevenLabs", exact: true })).toBeVisible();
+
+  for (const key of KEYS) {
+    await expect(keys.locator(`[data-setting="key:${key.provider}"]`)).toContainText(`Only a spending limit on this key at ${key.provider_name} caps what you pay`);
+  }
+  await expect(keys.locator('[data-setting="key:elevenlabs"]').getByRole("alert")).toHaveText(KEYS[1].failure);
+  await expect(keys.getByRole("alert")).toHaveCount(1);
+  await bothThemes(page, "settings-keys-desktop");
+
+  const router = keys.locator('[data-setting="key:openrouter"]');
+  await page.route("**/v2/keys/openrouter", async (route) => {
+    fixture.failedOnPurpose.add(route.request().url());
+    listedKeys = [{ ...KEYS[0], failure: KEYS[1].failure }, KEYS[1]];
+    await route.fulfill({ status: 500, json: { error: "Write refused" } });
+  });
+  await router.getByRole("button", { name: "Replace OpenRouter key" }).click();
+  await router.getByLabel("OpenRouter key", { exact: true }).fill(["example", "replacement"].join("-"));
+  await router.getByRole("button", { name: "Save" }).click();
+  await expect(router.getByRole("alert")).toHaveText(KEYS[1].failure);
+  await router.getByRole("button", { name: "Cancel" }).click();
+  await expect(router.getByRole("alert")).toHaveText(KEYS[1].failure);
 
   await navRow(settings, "Storage").click();
   const storage = section(settings, "Storage");
@@ -326,7 +402,7 @@ try {
   await page.setViewportSize(NARROW);
   await expect(section(settings, "Keys")).toBeVisible();
   await expect(settings.getByRole("navigation")).toBeHidden();
-  await picture(page, "settings-narrow-section");
+  await bothThemes(page, "settings-narrow-section");
   await settings.getByRole("button", { name: /^Settings\s*Back$/ }).click();
   await expect(navRow(settings, "Keys"), "back leaves focus on the section it came from").toBeFocused();
   await expect(settings.getByRole("heading", { name: "Keys", exact: true })).toBeHidden();
@@ -341,6 +417,10 @@ try {
   await expect(crewOf(page)).toHaveCount(0);
   await settings.getByRole("navigation").waitFor();
   await bothThemes(page, "settings-phone-list");
+  await navRow(settings, "Keys").press("Enter");
+  await expect(section(settings, "Keys").getByRole("heading", { name: "Keys", exact: true })).toBeFocused();
+  await bothThemes(page, "settings-phone-keys");
+  await settings.getByRole("button", { name: /^Settings\s*Back$/ }).click();
   await navRow(settings, "Agents").click();
   await expect(section(settings, "Agents").getByText("2.1.228, plan, ready", { exact: true })).toBeVisible();
   await bothThemes(page, "settings-phone-agents");

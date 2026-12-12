@@ -73,7 +73,7 @@ export function createSetup() {
       program("xvfb", "Xvfb", "21.1.11"),
       program("pasta", "pasta", null, { found: false, detail: "pasta was not found" }),
       program("herdr_core", "Herdr Core", "0.1.23", { detail: "requires 0.1.23", is_current: true }),
-      program("browser", "Browser", null, { found: false, detail: "GOBLINS_CHROMIUM is not set; this build carries no pinned browser with a published checksum, so Goblins cannot install one" }),
+      program("browser", "Browser", null, { found: false, detail: "Browser previews are unavailable without a working Bubblewrap sandbox" }),
       program("keyring", "System keyring", "0.12.0", { detail: "found its client program secret-tool; the keyring itself was not opened" }),
     ],
     preparation: [{ id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null }],
@@ -101,6 +101,10 @@ function answerSetup(fixture, url, method, body) {
   if (prepared.outcome === "installed") {
     for (const dependency of setup.dependencies) if (step.prepares.includes(dependency.id)) Object.assign(dependency, { found: true, version: "9.9.9", detail: null });
     setup.preparation = setup.preparation.filter((offered) => offered !== step);
+    if (step.prepares.includes("bubblewrap")) {
+      setup.dependencies.find((dependency) => dependency.id === "browser").detail = "Install the pinned browser in Setup";
+      setup.preparation.push({ id: "parts", title: "Install the browser", prepares: ["browser"], needs_administrator: false, by_hand: null });
+    }
   }
   return { prepared };
 }
@@ -113,9 +117,16 @@ function answerSetupParts(fixture, method, body) {
   assert.ok(step, "only a download the engine offers is pressed");
   const prepared = setup.partsOutcomes.shift() ?? { outcome: "installed" };
   if (prepared.outcome === "installed") {
-    for (const dependency of setup.dependencies) if (step.prepares.includes(dependency.id)) dependency.installed = "0.1.23";
-    const by_hand = "Herdr Core is installed in Goblins's own folder; close Code Goblins and open it again to use it";
-    setup.preparation = setup.preparation.map((offered) => (offered === step ? { id: "open_again", title: "Open Code Goblins again", prepares: step.prepares, needs_administrator: false, by_hand } : offered));
+    setup.preparation = setup.preparation.filter((offered) => offered !== step);
+    if (step.prepares.includes("browser")) {
+      const browser = setup.dependencies.find((dependency) => dependency.id === "browser");
+      Object.assign(browser, { found: true, version: "1.2.3", installed: "1.2.3", is_current: true, detail: "The pinned browser and its sandbox are ready" });
+    }
+    if (step.prepares.includes("herdr_core")) {
+      setup.dependencies.find((dependency) => dependency.id === "herdr_core").installed = "0.1.23";
+      const by_hand = "Herdr Core is installed in Goblins's own folder; close Code Goblins and open it again to use it";
+      setup.preparation.push({ id: "open_again", title: "Open Code Goblins again", prepares: ["herdr_core"], needs_administrator: false, by_hand });
+    }
   }
   return { prepared, dependencies: setup.dependencies, preparation: setup.preparation };
 }
@@ -362,18 +373,51 @@ export function elicitationCard(id, ask, parts = {}) {
   return { kind: "elicitation", id, agent_id: "gemini", agent_name: "Gemini CLI", account: "default", message: "Enter the code from your browser", ask, created_at_ms: Date.now() - 45_000, ...parts };
 }
 
+export function spendCard(id, parts = {}) {
+  return {
+    kind: "spend",
+    id,
+    task_id: "shop-rate-limit",
+    quest: "Add rate limiting to the shop API",
+    chat_id: "no-such-chat",
+    agent_id: "pi-acp",
+    agent_name: "Pi",
+    provider: "openrouter",
+    provider_name: "OpenRouter",
+    model: "z-ai/glm-5.4",
+    model_name: "GLM 5.4",
+    input_price: 1.4,
+    output_price: 4.4,
+    price_list: { source: "OpenRouter's public model list", dated_ms: Date.UTC(2026, 11, 8), currency: "USD" },
+    created_at_ms: Date.now() - 60_000,
+    ...parts,
+  };
+}
+
 export function serveOwnerCards(fixture, cards = []) {
-  fixture.ownerCards = { cards, answers: [], savedSecrets: [] };
+  fixture.ownerCards = { cards, answers: [], savedSecrets: [], approvals: [] };
   return fixture.ownerCards;
 }
 
 function answerOwnerCards(model, method, parts, body) {
-  if (method === "GET" && parts.length === 3) return { value: { cards: model.cards } };
+  if (method === "GET" && parts.length === 3) return { value: { cards: model.cards, spend_approvals: model.approvals } };
+  if (method === "POST" && parts[4] === "withdraw") {
+    assert.deepEqual(body, {});
+    const approval = model.approvals.findIndex((card) => card.id === parts[3]);
+    if (approval < 0) return { status: 409, error: "This approval is no longer active" };
+    model.approvals.splice(approval, 1);
+    return { value: { withdrawn: true } };
+  }
   const index = model.cards.findIndex((card) => card.id === decodeURIComponent(parts[3] ?? ""));
   const action = parts[4];
-  if (method !== "POST" || parts.length !== 5 || !["decline", "answer"].includes(action)) return { status: 404, error: "no such card route" };
+  if (method !== "POST" || parts.length !== 5 || !["decline", "answer", "allow"].includes(action)) return { status: 404, error: "no such card route" };
   if (index < 0) return { status: 404, error: "card does not exist" };
   const card = model.cards[index];
+  if (action === "allow") {
+    assert.deepEqual(body, {});
+    model.cards.splice(index, 1);
+    return { value: { allowed: true } };
+  }
   if (action === "decline") {
     assert.deepEqual(body, {});
     model.cards.splice(index, 1);
