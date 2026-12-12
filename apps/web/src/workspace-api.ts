@@ -260,6 +260,7 @@ export interface Merge {
   created_at_ms: number;
 }
 export interface ChatTurn {
+  owner_report?: string;
   id: string;
   session_id: string;
   state: string;

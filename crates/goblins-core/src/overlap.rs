@@ -104,6 +104,8 @@ pub(crate) const SCHEMA: Schema = Schema {
         "ALTER TABLE task_observations_v1 ADD COLUMN is_incomplete_woken INTEGER NOT NULL DEFAULT 0;
         CREATE INDEX task_observations_unwoken_v1 ON task_observations_v1(project_id)
             WHERE is_incomplete=1 AND is_incomplete_woken=0;",
+        "ALTER TABLE task_observations_v1 ADD COLUMN snapshot TEXT;
+        CREATE INDEX task_edits_latest_v1 ON task_edits_v1(task_id,seq);",
     ],
 };
 

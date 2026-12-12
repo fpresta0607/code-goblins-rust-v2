@@ -297,6 +297,35 @@ impl TaskService {
         idle.map_err(|error| format!("its worktree is not idle: {}", detail(&error)))
     }
 
+    pub(crate) async fn edit_snapshot(&self, repo: &Repo, base: &str) -> Result<String> {
+        let files = list(repo).await?;
+        let tree = self.snapshot_tree(repo, &files).await?;
+        ensure!(
+            list(repo).await?.fingerprint == files.fingerprint,
+            "worktree changed while taking the edit snapshot"
+        );
+        text(
+            stage_git(
+                repo,
+                StageGit {
+                    date: Some("1000000000 +0000"),
+                    ..StageGit::plain()
+                },
+                &[
+                    "commit-tree",
+                    "--no-gpg-sign",
+                    &tree,
+                    "-p",
+                    base,
+                    "-m",
+                    "Quest edits",
+                ],
+            )
+            .await?
+            .checked()?,
+        )
+    }
+
     async fn snapshot_tree(&self, repo: &Repo, listing: &WorkspaceListing) -> Result<String> {
         let folder = tempfile::Builder::new()
             .prefix("stage-index-")

@@ -83,6 +83,17 @@ pub enum Touched {
 }
 
 impl Touched {
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Lines(left), Self::Lines(right)) => left.iter().any(|a| {
+                right
+                    .iter()
+                    .any(|b| a.from.max(b.from) < a.to.min(b.to) || a == b)
+            }),
+            _ => false,
+        }
+    }
+
     pub fn from_stored(regions: Option<&str>) -> serde_json::Result<Self> {
         Ok(match regions {
             None => Self::WholeFile,
@@ -199,7 +210,12 @@ pub fn parse_hunks(diff: &[u8]) -> BTreeMap<String, Touched> {
         } else if let Some(found) = header_path(line, b"--- ") {
             old_path = found;
         } else if let Some(found) = header_path(line, b"+++ ") {
-            path = found.or_else(|| old_path.clone());
+            if found.is_none()
+                && let Some(old) = &old_path
+            {
+                files.insert(old.clone(), Touched::WholeFile);
+            }
+            path = found;
         } else if let Some((old_start, old_count, new_count)) = hunk_header(line) {
             old_left = old_count;
             new_left = new_count;
@@ -338,10 +354,7 @@ Binary files a/picture.png and b/picture.png differ\n";
         assert_eq!(
             files,
             BTreeMap::from([
-                (
-                    "gone.txt".to_owned(),
-                    Touched::Lines(vec![Region::new(0, 2).unwrap()])
-                ),
+                ("gone.txt".to_owned(), Touched::WholeFile),
                 (
                     "my file.txt".to_owned(),
                     Touched::Lines(vec![Region::new(0, 0).unwrap()])

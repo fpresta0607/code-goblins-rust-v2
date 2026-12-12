@@ -6,6 +6,7 @@ use super::{
 use crate::{
     projects::{CommandOutput, run_read},
     state::{Result as StateResult, StateStore},
+    tasks::TaskService,
     workspace::Repo,
 };
 use rusqlite::{OptionalExtension, params};
@@ -291,6 +292,7 @@ pub(crate) async fn observe(repo: &Repo, base: &str) -> Result<Observation, Stri
 }
 
 pub(crate) async fn observe_boundary(
+    tasks: &TaskService,
     store: &StateStore,
     repo: &Repo,
     base: &str,
@@ -299,6 +301,10 @@ pub(crate) async fn observe_boundary(
     chat_id: &str,
 ) -> StateResult<()> {
     let observation = observe(repo, base).await;
+    let snapshot = match &observation {
+        Ok(edits) if !edits.files.is_empty() => tasks.edit_snapshot(repo, base).await.map(Some),
+        _ => Ok(None),
+    };
     let (task_id, project_id, chat_id) = (
         task_id.to_owned(),
         project_id.to_owned(),
@@ -323,6 +329,15 @@ pub(crate) async fn observe_boundary(
                     return Ok(());
                 }
             };
+            let previous: Option<String> = tx.query_row(
+                "SELECT snapshot FROM task_observations_v1 WHERE task_id=?1",
+                [&task_id],
+                |row| row.get(0),
+            ).optional()?.flatten();
+            let (snapshot, left_for_landing) = match snapshot {
+                Ok(snapshot) => (snapshot, observation.left_for_landing()),
+                Err(_) => (None, Some("Git could not take a stable snapshot for the test merge. Only recorded lines can be compared.".to_owned())),
+            };
             let recorded: BTreeMap<String, Option<String>> = tx
                 .prepare("SELECT path,regions FROM task_edits_v1 WHERE task_id=?1")?
                 .query_map([&task_id], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -332,7 +347,7 @@ pub(crate) async fn observe_boundary(
                 observed.insert(path.clone(), touched.to_stored()?);
             }
             for (path, regions) in &recorded {
-                if observed.get(path) != Some(regions) {
+                if previous != snapshot || observed.get(path) != Some(regions) {
                     tx.execute(
                         "DELETE FROM task_edits_v1 WHERE task_id=?1 AND path=?2",
                         params![task_id, path],
@@ -340,19 +355,18 @@ pub(crate) async fn observe_boundary(
                 }
             }
             for (path, regions) in &observed {
-                if recorded.get(path) != Some(regions) {
+                if previous != snapshot || recorded.get(path) != Some(regions) {
                     tx.execute(
                         "INSERT INTO task_edits_v1(task_id,project_id,path,regions) VALUES(?1,?2,?3,?4)",
                         params![task_id, project_id, path, regions],
                     )?;
                 }
             }
-            let left_for_landing = observation.left_for_landing();
             tx.execute(
-                "INSERT INTO task_observations_v1(task_id,project_id,chat_id,observed_at_ms,files,is_incomplete,incomplete_reason)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7)
+                "INSERT INTO task_observations_v1(task_id,project_id,chat_id,observed_at_ms,files,is_incomplete,incomplete_reason,snapshot)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
                  ON CONFLICT(task_id) DO UPDATE SET chat_id=excluded.chat_id,observed_at_ms=excluded.observed_at_ms,
-                    files=excluded.files,is_incomplete=excluded.is_incomplete,incomplete_reason=excluded.incomplete_reason,
+                    snapshot=excluded.snapshot,files=excluded.files,is_incomplete=excluded.is_incomplete,incomplete_reason=excluded.incomplete_reason,
                     is_incomplete_woken=is_incomplete_woken AND excluded.is_incomplete",
                 params![
                     task_id,
@@ -361,7 +375,8 @@ pub(crate) async fn observe_boundary(
                     now,
                     observed.len() as i64,
                     left_for_landing.is_some(),
-                    left_for_landing
+                    left_for_landing,
+                    snapshot
                 ],
             )?;
             tx.commit()?;

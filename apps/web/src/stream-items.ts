@@ -24,6 +24,7 @@ export type PermissionState = "waiting" | "answered" | "cancelled" | "expired";
 export type NoticeSeverity = "info" | "warning" | "error";
 
 export type StreamItem =
+  | { kind: "report"; id: string; text: string }
   | { kind: "user"; id: string; text: string }
   | { kind: "text"; id: string; text: string }
   | { kind: "thought"; id: string; text: string; attachments: readonly Attachment[]; durationMs?: number; isStreaming: boolean }
@@ -42,7 +43,7 @@ export type StreamItem =
   | { kind: "unknown"; id: string; eventKind: string; count: number; text: string }
   | { kind: "working"; id: string; phase: WorkingPhase; activity: GoblinActivity };
 
-export type StreamTurn = Pick<ChatTurn, "id" | "text" | "state" | "error">;
+export type StreamTurn = Pick<ChatTurn, "id" | "text" | "state" | "error" | "owner_report">;
 export type StreamBlock = Exclude<StreamItem, ToolItem> | { kind: "tools"; id: string; tools: readonly ToolItem[] };
 
 // A settled turn folds a run of this many finished actions into one line.
@@ -623,7 +624,7 @@ export type FinishedMessage = { text: string; finishedAtMs: number };
 
 export function finishedMessage(turn: Pick<StreamTurn, "state">, items: readonly StreamItem[], events: readonly ChatEvent[]): FinishedMessage | null {
   const lastEvent = events.at(-1);
-  const text = items.flatMap((item) => (item.kind === "text" ? [item.text] : [])).join("\n\n");
+  const text = items.flatMap((item) => (item.kind === "text" || item.kind === "report" ? [item.text] : [])).join("\n\n");
   return turn.state === "completed" && lastEvent && text ? { text, finishedAtMs: lastEvent.created_at_ms } : null;
 }
 
@@ -680,7 +681,9 @@ export function turnStreamItems(turn: StreamTurn, events: readonly ChatEvent[], 
   });
 
   const opening: StreamItem = turn.id.startsWith(WAKE_TURN_PREFIX)
-    ? { kind: "note", id: `${turn.id}:wake`, tone: "muted", text: "Wake report" }
+    ? turn.owner_report
+      ? { kind: "report", id: `${turn.id}:wake`, text: turn.owner_report }
+      : { kind: "note", id: `${turn.id}:wake`, tone: "muted", text: "Wake report" }
     : { kind: "user", id: `${turn.id}:user`, text: turn.text };
   const items: StreamItem[] = [opening, ...(isActive ? reply : foldFinishedRuns(reply))];
   const hasNote = (text: string) => reply.some((item) => item.kind === "note" && item.text === text);
@@ -690,7 +693,7 @@ export function turnStreamItems(turn: StreamTurn, events: readonly ChatEvent[], 
   }
   if (turn.state === "uncertain") items.push({ kind: "note", id: `${turn.id}:uncertain`, tone: "danger", text: "Ended without a confirmed result" });
   if (turn.state === "cancelled") items.push({ kind: "note", id: `${turn.id}:cancelled`, tone: "muted", text: "Stopped" });
-  if (turn.state === "completed" && reply.length === 0) items.push({ kind: "note", id: `${turn.id}:empty`, tone: "muted", text: "No reply recorded" });
+  if (turn.state === "completed" && opening.kind !== "report" && reply.length === 0) items.push({ kind: "note", id: `${turn.id}:empty`, tone: "muted", text: "No reply recorded" });
   const phase = activityPhase(turn.state, drafts, step);
   if (phase) items.push({ kind: "working", id: `${turn.id}:working`, phase, activity: goblinActivity(turn.state, events.at(-1)) });
   return items;

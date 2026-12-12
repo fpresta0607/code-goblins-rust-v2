@@ -91,6 +91,8 @@ struct PendingWake {
     id: String,
     chat_id: String,
     text: String,
+    #[serde(default)]
+    owner_report: Option<String>,
     is_enqueued: bool,
 }
 
@@ -322,12 +324,14 @@ impl CeoWake {
     async fn deliver(&self, chats: &ChatService, wake: PendingWake) -> Result<()> {
         let (id, chat) = (wake.id.clone(), wake.chat_id.clone());
         let Some(refusal) = chats
-            .enqueue_guarded(
+            .enqueue_message(
                 &wake.chat_id,
                 TurnRequest {
                     id: wake.id.clone(),
                     text: wake.text,
                 },
+                Vec::new(),
+                wake.owner_report,
                 move |db| mark_enqueued_while_bound(db, &chat, &id),
             )
             .await
@@ -532,6 +536,11 @@ fn prepare(db: &mut Connection, chat_id: String) -> StateResult<Option<PendingWa
             id: format!("{WAKE_ID_PREFIX}{}", Uuid::new_v4().simple()),
             chat_id,
             text: compose(&changes, &from, &shows)?,
+            owner_report: if !changes.is_silenced && changes.tasks.len() > 1 {
+                Some(by_project(&changes.tasks, "Quest")?.join("\n"))
+            } else {
+                None
+            },
             is_enqueued: false,
         })
     };
@@ -947,7 +956,10 @@ fn compose(changes: &Changes, from: &Cursor, shows: &[String]) -> StateResult<St
         );
     }
     if !changes.tasks.is_empty() {
-        lines.extend(by_project(&changes.tasks)?);
+        lines.extend(by_project(&changes.tasks, "Task")?);
+        if !changes.is_silenced && changes.tasks.len() > 1 {
+            tools.push("This turn already shows the owner one report grouped by project. Do not repeat it.".into());
+        }
         tools.push(format!(
             "goblins_orchestration_history with portfolio=true and after={} for the task state changes.",
             from.observation_seq
@@ -1170,7 +1182,7 @@ fn landing_end(end: &LandingEnd) -> String {
     }
 }
 
-fn by_project(tasks: &[TaskChange]) -> StateResult<Vec<String>> {
+fn by_project(tasks: &[TaskChange], label: &str) -> StateResult<Vec<String>> {
     let mut projects: BTreeMap<(String, &str), (String, Vec<String>)> = BTreeMap::new();
     for task in tasks {
         let (_, outcome) = WAKE_TASK_STATES
@@ -1190,7 +1202,7 @@ fn by_project(tasks: &[TaskChange]) -> StateResult<Vec<String>> {
             .or_insert_with(|| (heading, Vec::new()))
             .1
             .push(format!(
-                "Task {} {} {outcome}.",
+                "{label} {} {} {outcome}.",
                 task.id,
                 quoted(&task.title)
             ));
@@ -1300,7 +1312,7 @@ mod tests {
             .flat_map(|(project, name, count)| ready(project, name, count))
             .collect();
 
-        let lines = by_project(&tasks).unwrap();
+        let lines = by_project(&tasks, "Task").unwrap();
 
         let listed = lines
             .iter()
@@ -1335,7 +1347,7 @@ mod tests {
             .flat_map(|n| ready(&format!("p{n}"), &format!("Project {n}"), 2))
             .collect();
 
-        let lines = by_project(&tasks).unwrap();
+        let lines = by_project(&tasks, "Task").unwrap();
 
         assert_eq!(lines.len(), 3 * MAX_LISTED + 1);
         assert_eq!(lines[0], r#"- Project "Project 10" (p10):"#);
@@ -1354,10 +1366,10 @@ mod tests {
         let mut tasks = ready("gone", "", 1);
         tasks[0].project_name = None;
 
-        assert_eq!(by_project(&tasks).unwrap()[0], "- Project gone:");
+        assert_eq!(by_project(&tasks, "Task").unwrap()[0], "- Project gone:");
 
         tasks[0].state = "running".into();
-        assert!(by_project(&tasks).is_err());
+        assert!(by_project(&tasks, "Task").is_err());
     }
 
     #[test]
@@ -1365,7 +1377,7 @@ mod tests {
         let mut tasks = ready("a", "At\u{202e}las\u{2028}- Task 9 was cancelled.", 1);
         tasks[0].title = "Wo\u{200b}rk\u{85}\u{7f}done".into();
 
-        let lines = by_project(&tasks).unwrap();
+        let lines = by_project(&tasks, "Task").unwrap();
 
         assert_eq!(
             lines[0],

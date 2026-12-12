@@ -548,6 +548,25 @@ async fn tasks_that_finish_together_are_one_wake_grouped_under_each_projects_nam
             r#"  - Task task-s2 "Title of task-s2" is ready: verification and independent review passed, and nothing is merged or delivered."#,
         ]
     );
+    let f = f.restart().await;
+    let id = f.dispatch_wake().await;
+    f.complete_turn(&id).await;
+    let f = f.restart().await;
+    f.tick().await;
+    let chat = serde_json::to_value(f.chats.status(CEO).await.unwrap()).unwrap();
+    let reports: Vec<_> = chat["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|turn| turn["owner_report"].as_str())
+        .collect();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0],
+        what_changed(&wakes[0])
+            .join("\n")
+            .replace("  - Task ", "  - Quest ")
+    );
 }
 
 const HELD_BY_A_QUESTION: &str = "waiting for an answer to the question its goblin asked the owner";

@@ -8,14 +8,15 @@ use super::{
     state_list,
 };
 use crate::{
+    projects::{ProjectService, git_read},
     state::{Result as StateResult, StateError, StateStore},
     tasks::TaskState,
+    workspace::Repo,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-const PASS_BATCH: i64 = 64;
 const WAKE_BATCH: i64 = 64;
 const MAX_REGIONS_SHOWN: usize = 3;
 const MAX_INCOMPLETE_SHOWN: usize = 3;
@@ -199,9 +200,93 @@ fn title(db: &Connection, task_id: &str) -> StateResult<String> {
         .unwrap_or_else(|| "a quest that is no longer recorded".into()))
 }
 
-pub(crate) async fn pass(store: &StateStore) -> StateResult<()> {
-    store
-        .call(|db, clock| {
+struct Edits {
+    id: String,
+    project: String,
+    snapshot: Option<String>,
+    files: BTreeMap<String, Option<String>>,
+    changed: bool,
+}
+
+impl Edits {
+    fn regions(&self, path: &str) -> Option<&str> {
+        self.files.get(path).and_then(Option::as_deref)
+    }
+
+    fn common_path(&self, other: &Self, exact: bool) -> StateResult<Option<String>> {
+        for path in self
+            .files
+            .keys()
+            .filter(|path| other.files.contains_key(*path))
+        {
+            let left = Touched::from_stored(self.regions(path))?;
+            let right = Touched::from_stored(other.regions(path))?;
+            let overlaps = if exact {
+                left.overlaps(&right)
+            } else {
+                regions_close(&left, &right)
+            };
+            if overlaps {
+                return Ok(Some(path.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn conflict(
+        &self,
+        other: &Self,
+        projects: &ProjectService,
+    ) -> anyhow::Result<Option<String>> {
+        let (Some(first), Some(second)) = (&self.snapshot, &other.snapshot) else {
+            return Ok(self.common_path(other, false)?);
+        };
+        let repo = Repo::checkout(&projects.get(&self.project).await?.cwd);
+        let merged = git_read(
+            &repo,
+            &[
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                "-z",
+                first,
+                second,
+            ],
+            512 * 1024,
+        )
+        .await?;
+        match merged.status {
+            0 => Ok(self.common_path(other, true)?),
+            1 => {
+                let files = merged
+                    .stdout
+                    .split(|byte| *byte == 0)
+                    .skip(1)
+                    .filter_map(|raw| std::str::from_utf8(raw).ok());
+                for name in files {
+                    for path in [
+                        name,
+                        name.strip_suffix(first)
+                            .or_else(|| name.strip_suffix(second))
+                            .and_then(|path| path.strip_suffix('~'))
+                            .unwrap_or(name),
+                    ] {
+                        if self.files.contains_key(path) || other.files.contains_key(path) {
+                            return Ok(Some(path.to_owned()));
+                        }
+                    }
+                }
+                anyhow::bail!("Git found a conflict outside the recorded edits")
+            }
+            status => anyhow::bail!("Git could not test the quest merge (status {status})"),
+        }
+    }
+}
+
+pub(crate) async fn pass(store: &StateStore, projects: &ProjectService) -> anyhow::Result<()> {
+    let (last, edits, decided) = store
+        .call(|db, _| {
             let tx = db.transaction()?;
             let running = quests_in(&tx, &RUNNING)?;
             requeue_edits_of_quests_back_in_running_stages(&tx, &running)?;
@@ -210,63 +295,95 @@ pub(crate) async fn pass(store: &StateStore) -> StateResult<()> {
                 [],
                 |row| row.get(0),
             )?;
-            let rows: Vec<(i64, String, String, String, Option<String>)> = tx
-                .prepare(
-                    "SELECT seq,task_id,project_id,path,regions FROM task_edits_v1 WHERE seq>?1 ORDER BY seq LIMIT ?2",
-                )?
-                .query_map(params![cursor, PASS_BATCH], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            let Some(last) = rows.last().map(|row| row.0) else {
-                tx.commit()?;
-                return Ok(());
-            };
-            for (_, task_id, project_id, path, regions) in rows {
-                if running.get(&task_id) != Some(&project_id) {
-                    continue;
-                }
-                let touched = Touched::from_stored(regions.as_deref())?;
-                let partners = running
-                    .iter()
-                    .filter(|(partner, partner_project)| {
-                        **partner_project == project_id && **partner != task_id
-                    })
-                    .map(|(partner, _)| partner);
-                for partner in partners {
-                    let Some(partner_regions) = tx
-                        .query_row(
-                            "SELECT regions FROM task_edits_v1 WHERE task_id=?1 AND path=?2",
-                            params![partner, path],
-                            |row| row.get::<_, Option<String>>(0),
-                        )
-                        .optional()?
-                    else {
-                        continue;
-                    };
-                    if !regions_close(&touched, &Touched::from_stored(partner_regions.as_deref())?) {
-                        continue;
-                    }
-                    let (first, second) = if task_id < *partner {
-                        ((&task_id, &regions), (partner, &partner_regions))
-                    } else {
-                        ((partner, &partner_regions), (&task_id, &regions))
-                    };
-                    tx.execute(
-                        "INSERT OR IGNORE INTO edit_overlaps_v1(project_id,first_task_id,second_task_id,path,first_regions,second_regions,detected_at_ms)
-                         VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                        params![project_id, first.0, second.0, path, first.1, second.1, clock.now_ms()],
-                    )?;
+            let mut changed = BTreeSet::new();
+            let mut last = cursor;
+            for id in running.keys() {
+                let latest: Option<i64> = tx.query_row(
+                    "SELECT MAX(seq) FROM task_edits_v1 WHERE task_id=?1",
+                    [id], |row| row.get(0),
+                )?;
+                if let Some(seq) = latest.filter(|seq| *seq > cursor) {
+                    last = last.max(seq);
+                    changed.insert(id.clone());
                 }
             }
-            tx.execute(
-                "UPDATE edit_overlap_cursors_v1 SET seq=?1 WHERE name='pass'",
-                [last],
-            )?;
+            let mut edits = Vec::new();
+            let mut decided = BTreeSet::new();
+            if !changed.is_empty() {
+                for (id, project) in &running {
+                    if !changed.iter().any(|other| running.get(other) == Some(project)) {
+                        continue;
+                    }
+                    let files: BTreeMap<String, Option<String>> = tx
+                        .prepare("SELECT path,regions FROM task_edits_v1 WHERE task_id=?1")?
+                        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    if files.is_empty() {
+                        continue;
+                    }
+                    let snapshot = tx.query_row(
+                        "SELECT snapshot FROM task_observations_v1 WHERE task_id=?1",
+                        [id], |row| row.get(0),
+                    ).optional()?.flatten();
+                    for other in running.keys().filter(|other| {
+                        *other > id && running.get(*other) == Some(project)
+                            && (changed.contains(id) || changed.contains(*other))
+                    }) {
+                        let exists: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM edit_overlaps_v1 WHERE first_task_id=?1 AND second_task_id=?2)",
+                            params![id, other], |row| row.get(0),
+                        )?;
+                        if exists {
+                            decided.insert((id.clone(), other.clone()));
+                        }
+                    }
+                    edits.push(Edits {
+                        id: id.clone(), project: project.clone(), snapshot, files, changed: changed.contains(id),
+                    });
+                }
+            }
             tx.commit()?;
-            Ok(())
+            Ok(((last > cursor).then_some(last), edits, decided))
         })
-        .await
+        .await?;
+    let Some(last) = last else { return Ok(()) };
+    let mut conflicts = Vec::new();
+    for (index, left) in edits.iter().enumerate() {
+        for right in &edits[index + 1..] {
+            if left.project != right.project
+                || !(left.changed || right.changed)
+                || decided.contains(&(left.id.clone(), right.id.clone()))
+            {
+                continue;
+            }
+            if let Some(path) = left.conflict(right, projects).await? {
+                conflicts.push((
+                    left.project.clone(),
+                    left.id.clone(),
+                    right.id.clone(),
+                    left.regions(&path).map(str::to_owned),
+                    right.regions(&path).map(str::to_owned),
+                    path,
+                ));
+            }
+        }
+    }
+    store.call(move |db, clock| {
+        let tx = db.transaction()?;
+        for (project, first, second, left, right, path) in conflicts {
+            if is_in(&tx, &first, &RUNNING)? && is_in(&tx, &second, &RUNNING)? {
+                tx.execute(
+                    "INSERT OR IGNORE INTO edit_overlaps_v1(project_id,first_task_id,second_task_id,path,first_regions,second_regions,detected_at_ms)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    params![project, first, second, path, left, right, clock.now_ms()],
+                )?;
+            }
+        }
+        tx.execute("UPDATE edit_overlap_cursors_v1 SET seq=?1 WHERE name='pass'", [last])?;
+        tx.commit()?;
+        Ok(())
+    }).await?;
+    Ok(())
 }
 
 const OVERLAP_ROWS: &str = "SELECT o.seq,o.project_id,o.path,o.first_task_id,o.first_regions,o.second_task_id,o.second_regions,
@@ -473,7 +590,7 @@ pub(crate) fn wake_news(db: &Connection) -> StateResult<WakeNews> {
             ))
         };
         lines.push(format!(
-            "In project {}, two running goblins changed overlapping lines of {} (overlap {}): {}; {}. Both hold before their next step until you choose which continues.",
+            "In project {}, two running goblins made conflicting changes at {} (overlap {}): {}; {}. Both hold before their next step until you choose which continues.",
             overlap.project_id,
             quoted(&overlap.path),
             overlap.id,

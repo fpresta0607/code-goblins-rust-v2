@@ -331,6 +331,8 @@ pub struct TurnRecord {
     pub id: String,
     pub session_id: String,
     pub state: TurnState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_report: Option<String>,
     pub text: String,
     pub provider_session_id: Option<String>,
     pub exit_code: Option<i32>,

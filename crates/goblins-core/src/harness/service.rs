@@ -758,6 +758,9 @@ impl ChatService {
             directory,
             session_request,
             record: TurnRecord {
+                owner_report: queued
+                    .as_ref()
+                    .and_then(|message| message.owner_report.clone()),
                 id: request.id,
                 session_id,
                 state: TurnState::Queued,
@@ -943,6 +946,7 @@ impl ChatService {
             directory,
             session_request,
             record: TurnRecord {
+                owner_report: None,
                 id: request.operation_id,
                 session_id,
                 state: TurnState::Queued,

@@ -25,10 +25,10 @@ export function TurnStream({ chatId, turn, step, speaker, pointsToCards, onPickC
   const projectId = projectOfChat(chats.find((chat) => chat.id === chatId), projects);
   const { events, error } = useTurnObservation(api, chatId, turn);
   const { blocks, finished } = useMemo(() => {
-    const reported = { id: turn.id, text: turn.text, state: turn.state, error: turn.error };
+    const reported = { owner_report: turn.owner_report, id: turn.id, text: turn.text, state: turn.state, error: turn.error };
     const items = turnStreamItems(reported, events, step);
     return { blocks: streamBlocks(items), finished: finishedMessage(reported, items, events) };
-  }, [turn.id, turn.text, turn.state, turn.error, events, step]);
+  }, [turn.id, turn.owner_report, turn.text, turn.state, turn.error, events, step]);
   // A lost connection never leaves a turn looking busy.
   const shown = isFresh ? blocks : blocks.filter((block) => block.kind !== "working");
   return (

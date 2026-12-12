@@ -37,11 +37,11 @@ pub fn overlap_hold(task_id: &str, overlaps: &[OverlapView]) -> Option<Hold> {
         let reason = match overlap.continues.as_deref() {
             Some(continues) if continues == task_id => return None,
             Some(_) => format!(
-                "held before its next step: after it and {quest} changed overlapping lines of {path}, {chooser} chose {quest} to continue (overlap {}); this quest waits until that one leaves its running stages",
+                "held before its next step: after it and {quest} made conflicting changes at {path}, {chooser} chose {quest} to continue (overlap {}); this quest waits until that one leaves its running stages",
                 overlap.id
             ),
             None => format!(
-                "held before its next step: it and {quest} changed overlapping lines of {path}; the CEO is choosing which continues (overlap {})",
+                "held before its next step: it and {quest} made conflicting changes at {path}; the CEO is choosing which continues (overlap {})",
                 overlap.id
             ),
         };

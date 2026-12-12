@@ -1163,7 +1163,7 @@ impl TaskService {
                 self.start_pack(&id, order)?;
             }
         }
-        crate::overlap::pass(&self.store).await?;
+        crate::overlap::pass(&self.store, &self.projects).await?;
         self.reap_builds(false).await
     }
 
@@ -1949,6 +1949,7 @@ impl TaskService {
                             )
                             .await?;
                         crate::overlap::observe_boundary(
+                            self,
                             &self.store,
                             &worktree,
                             &task.spec.base,

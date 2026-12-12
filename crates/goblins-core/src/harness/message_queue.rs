@@ -16,6 +16,8 @@ const ADVERTISED_TURNS: usize = 8;
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct StoredMessage {
     pub(super) record: QueuedMessage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) owner_report: Option<String>,
     original_digest: String,
     ordinal: i64,
     explicit_resume: bool,
@@ -149,7 +151,7 @@ impl ChatService {
         request: TurnRequest,
         attachments: Vec<String>,
     ) -> Result<QueuedMessage> {
-        self.enqueue_message(chat, request, attachments, |_| Ok(()))
+        self.enqueue_message(chat, request, attachments, None, |_| Ok(()))
             .await
             .map(|(message, ())| message)
     }
@@ -163,7 +165,7 @@ impl ChatService {
     where
         F: FnOnce(&rusqlite::Connection) -> crate::state::Result<()> + Send + 'static,
     {
-        self.enqueue_message(chat, request, Vec::new(), guard)
+        self.enqueue_message(chat, request, Vec::new(), None, guard)
             .await
             .map(|(message, ())| message)
     }
@@ -173,6 +175,7 @@ impl ChatService {
         chat: &str,
         request: TurnRequest,
         attachments: Vec<String>,
+        owner_report: Option<String>,
         guard: F,
     ) -> Result<(QueuedMessage, T)>
     where
@@ -235,6 +238,7 @@ impl ChatService {
         };
         let now = now_ms();
         let message = StoredMessage {
+            owner_report,
             record: QueuedMessage {
                 id: request.id,
                 text: request.text,

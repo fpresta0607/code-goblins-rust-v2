@@ -32,6 +32,18 @@ test("a wake the engine sends the CEO opens with a quiet note, never as the owne
   assert.deepEqual(kinds(reply(items)), ["text"]);
 });
 
+test("one grouped report survives replay without exposing the wake or repeating the owner", () => {
+  const report = '- Project "Atlas" (atlas):\n  - Quest a is ready.\n- Project "Beta" (beta):\n  - Quest b was cancelled.';
+  const wake: StreamTurn = { ...TURN, id: "ceo-wake-group", text: "Internal wake instructions", owner_report: report };
+  for (const events of [[], journal([{ kind: "message", text: "Checking the next quest." }])]) {
+    const items = turnStreamItems(wake, events);
+    assert.deepEqual(items[0], { kind: "report", id: "ceo-wake-group:wake", text: report });
+    assert.equal(items.filter((item) => item.kind === "report").length, 1);
+    assert.ok(!JSON.stringify(items).includes(wake.text));
+    assert.ok(!items.some((item) => item.kind === "user"));
+  }
+});
+
 test("only a turn whose id starts with the wake prefix is a wake", () => {
   for (const id of ["wake-ceo-1", "ceo-wakes", "owner-ceo-wake-1"]) {
     assert.equal(turnStreamItems({ ...TURN, id }, [])[0].kind, "user", id);

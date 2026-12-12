@@ -45,8 +45,10 @@ const task = (id, title, parts) => ({
 const ran = (id, name, summary, evidence) => ({ id, name, result: "passed", summary, ran_by: { kind: "engine" }, commit: COMMIT, evidence: { receipt_id: `receipt-${id}`, findings: [], ...evidence } });
 const notRun = (id, name, stepId) => ({ id, name, result: "not_run", ran_by: { kind: "goblin", step_id: stepId } });
 
+const recap = '- Project "Atlas" (atlas):\n  - Quest one is ready.\n  - Quest two was cancelled.\n- Project "Studio" (studio):\n  - Quest three is ready.';
+const wake = { ...turn("ceo-wake-batch", "completed"), text: "Internal wake instructions", owner_report: recap };
 chats.push(
-  { ...chat("ceo-chat", null, "claude_code", "completed"), title: "Goblin CEO", turns: [{ ...turn("ceo-startup-v1", "completed"), text: "Start the workshop." }] },
+  { ...chat("ceo-chat", null, "claude_code", "completed"), title: "Goblin CEO", turns: [{ ...turn("ceo-startup-v1", "completed"), text: "Start the workshop." }, wake] },
   chat("planner-chat", "Iris", "claude_code", "completed"),
   chat("pip-chat", "Pip", "codex", "completed"),
   chat("moss-chat", "Moss", "claude_code", "running"),
@@ -58,6 +60,7 @@ chats.push(
   chat("polish-plan", null, "codex", "completed"),
 );
 fixture.ceoFixture = { project_id: "atlas", chat_id: "ceo-chat" };
+fixture.turnEvents.set(wake.id, []);
 fixture.turnEvents.set("ceo-startup-v1", [{ seq: 1, turn_id: "ceo-startup-v1", kind: "message", text: "The workshop is open.", data: {}, created_at_ms: 1 }]);
 
 const login = task("login-fix", "Login timeout fix", {
@@ -231,6 +234,9 @@ const box = async (locator) => locator.boundingBox();
 try {
   await page.goto(origin);
   await page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true }).waitFor();
+  await crew.getByRole("button", { name: /^CEO/ }).click();
+  await expect(page.getByText(recap, { exact: true })).toBeVisible();
+  await expect(page.getByText(wake.text)).toHaveCount(0);
   await expect(crew.getByRole("button", { name: /^Login timeout fix,/ })).toHaveCount(3);
   if (output) {
     await mkdir(output, { recursive: true });

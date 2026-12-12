@@ -33,6 +33,8 @@ type StreamBlockViewProps = {
 export function StreamBlockView({ block, chatId, turnId, pointsToCards, projectId, onPickChoice }: StreamBlockViewProps) {
   const { waitingCount, openCommandCenter, tiles } = useShell();
   switch (block.kind) {
+    case "report":
+      return <div className="whitespace-pre-wrap wrap-anywhere">{block.text}</div>;
     case "user":
       return <UserMessage>{block.text}</UserMessage>;
     case "text":

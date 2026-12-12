@@ -372,7 +372,7 @@ impl QuestionInbox {
         let files = attachments.clone();
         let now = self.0.now_ms();
         let (_, author) = chats
-            .enqueue_message(&chat, message, attachments, move |db| {
+            .enqueue_message(&chat, message, attachments, None, move |db| {
                 let Some(expected) = previous else {
                     return decide(
                         db,
