@@ -238,9 +238,9 @@ try {
 
   await tile.getByRole("button", { name: "Close tile", exact: true }).click();
   const attachedBeforeReload = attachments();
-  await page.evaluate(() => {
-    localStorage.setItem("goblins-tiles", JSON.stringify({ root: { type: "tile", tile: { id: "gone", content: { kind: "terminal", sessionId: "terminal-gone" } } }, maximizedId: null }));
-  });
+  const keptLayout = await page.evaluate(() => localStorage.getItem("goblins-tiles"));
+  await expect.poll(() => fixture.uiState.get("goblins-tiles") ?? null).toBe(keptLayout);
+  fixture.uiState.set("goblins-tiles", JSON.stringify({ root: { type: "tile", tile: { id: "gone", content: { kind: "terminal", sessionId: "terminal-gone" } } }, maximizedId: null }));
   await page.reload();
   await tile.getByText("Terminal not found", { exact: true }).waitFor();
   assert.equal(attachments(), attachedBeforeReload, "a terminal the engine does not know is never attached");

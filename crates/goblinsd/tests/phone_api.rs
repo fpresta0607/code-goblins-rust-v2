@@ -1471,6 +1471,159 @@ async fn a_phone_answer_and_a_different_desktop_answer_record_once() {
 }
 
 #[tokio::test]
+async fn a_phone_queuing_a_ceo_message_during_shutdown_gets_a_conflict() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    f.register_project().await;
+    f.assign_ceo().await;
+    let (issued, ticket) = f
+        .owner(
+            "POST",
+            "/v2/mobile/pairing/ceo",
+            Some(json!({"label":"Phone","project_ids":["project"]})),
+        )
+        .await;
+    assert_eq!(issued, StatusCode::OK);
+    let (paired, headers, _) = f
+        .phone(
+            "POST",
+            "/api/pair",
+            &[],
+            Some(json!({"code":ticket["ticket"]["code"]})),
+        )
+        .await;
+    assert_eq!(paired, StatusCode::OK);
+    let cookie = headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    f.application.engine_stop.stop_after_tick().await;
+    let message = json!({"id":"mobile-stop","text":"Continue the backlog"});
+
+    let (status, _, body) = f
+        .phone(
+            "POST",
+            "/api/ceo/queue",
+            &[("cookie", cookie)],
+            Some(message.clone()),
+        )
+        .await;
+    let (owner_status, _) = f.owner("POST", "/v2/chats/ceo/queue", Some(message)).await;
+    f.application.phone.stop().await;
+
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json_of(&body)["error"], "engine is stopping");
+    assert_eq!(owner_status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn phone_and_legacy_mobile_requests_in_flight_finish_during_shutdown() {
+    let f = Fixture::new().await;
+    let port = f.set_up_phone().await;
+    f.register_project().await;
+    let mut requests = Vec::new();
+    for (owner, gateway, field) in [
+        ("/v2/phone/pairing", "/v2/device/pair", "pairing"),
+        ("/v2/mobile/pairing", "/api/pair", "ticket"),
+    ] {
+        let mut input = json!({"label":"Phone"});
+        if field == "ticket" {
+            input["project_ids"] = json!(["project"]);
+        }
+        let (status, ticket) = f.owner("POST", owner, Some(input)).await;
+        assert_eq!(status, StatusCode::OK);
+        let body = json!({"code":ticket[field]["code"]}).to_string();
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let request = format!(
+            "POST {gateway} HTTP/1.1\r\nHost: {PHONE_HOST}\r\nOrigin: {PHONE_ORIGIN}\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let head = tokio::time::timeout(std::time::Duration::from_secs(5), read_head(&mut stream))
+            .await
+            .unwrap();
+        assert!(head.starts_with("HTTP/1.1 100"));
+        requests.push((stream, body, gateway));
+    }
+
+    let (stopped, answer) = f.owner("POST", "/v2/engine/stop-if-quiet", None).await;
+    f.application.phone.stop().await;
+
+    assert_eq!(stopped, StatusCode::OK, "{answer}");
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+    );
+    for (mut stream, body, gateway) in requests {
+        stream.write_all(body.as_bytes()).await.unwrap();
+        let head = tokio::time::timeout(std::time::Duration::from_secs(5), read_head(&mut stream))
+            .await
+            .unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{gateway} did not finish");
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        f.application.engine_stop.drain(),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_phone_request_that_never_sends_its_body_does_not_delay_a_quiet_stop() {
+    let f = Fixture::new().await;
+    f.set_up_phone().await;
+    let phone = f.pair_phone("Pixel").await;
+    f.register_project().await;
+    let router = goblinsd::phone::router(f.control.clone(), CancellationToken::new());
+    let endless = |path: &str, headers: &[(&str, &str)]| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("Host", PHONE_HOST)
+            .header("Origin", PHONE_ORIGIN)
+            .header("Content-Type", "application/json");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request
+            .body(Body::from_stream(futures_util::stream::pending::<
+                Result<axum::body::Bytes, std::io::Error>,
+            >()))
+            .unwrap()
+    };
+    let unpaired = endless("/v2/device/pair", &[]);
+    let paired = endless(
+        "/v2/projects/project/questions/ship/answer",
+        &phone.credential(),
+    );
+    let (first, second) = (router.clone(), router);
+    let held = [
+        tokio::spawn(async move { first.oneshot(unpaired).await }),
+        tokio::spawn(async move { second.oneshot(paired).await }),
+    ];
+    tokio::task::yield_now().await;
+
+    let stopped = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        f.owner("POST", "/v2/engine/stop-if-quiet", None),
+    )
+    .await;
+
+    let (status, answer) = stopped.expect("the stop does not wait for bodies that never come");
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    for request in held {
+        request.abort();
+    }
+    f.application.phone.stop().await;
+}
+
+#[tokio::test]
 async fn a_repeated_answer_after_a_lost_reply_wakes_the_ceo_once() {
     let f = Fixture::new().await;
     f.set_up_phone().await;

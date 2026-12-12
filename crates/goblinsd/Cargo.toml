@@ -22,7 +22,7 @@ reqwest_registry = { package = "reqwest", version = "0.13", default-features = f
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["rt"] }
 uuid.workspace = true
 url = "2"
 qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }

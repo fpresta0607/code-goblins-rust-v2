@@ -285,7 +285,12 @@ pub async fn refuse(socket: WebSocket, reason: &str) {
     let _ = tokio::time::timeout(SEND_LIMIT, sink.close()).await;
 }
 
-pub async fn serve(socket: WebSocket, source: Arc<dyn FrameSource>, limits: FrameLimits) {
+pub async fn serve(
+    socket: WebSocket,
+    source: Arc<dyn FrameSource>,
+    limits: FrameLimits,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
     let (mut sink, mut inbound) = socket.split();
     let (width, height) = source.size();
     let mut driver = source.driver();
@@ -325,6 +330,8 @@ pub async fn serve(socket: WebSocket, source: Arc<dyn FrameSource>, limits: Fram
                 working = Some(work(&*source, next, is_driving));
             }
             tokio::select! {
+                biased;
+                () = shutdown.cancelled() => break 'session "engine_stopping",
                 message = inbound.next() => {
                     let Some(Ok(message)) = message else { break 'session "closed_by_viewer" };
                     if counted_since.elapsed() >= Duration::from_secs(1) {
@@ -633,13 +640,25 @@ mod tests {
     type Viewer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
     async fn viewer(source: Arc<dyn FrameSource>, limits: FrameLimits) -> Viewer {
-        let app = axum::Router::new().route(
-            "/",
-            axum::routing::get(move |upgrade: axum::extract::WebSocketUpgrade| {
-                let source = source.clone();
-                async move { upgrade.on_upgrade(move |socket| serve(socket, source, limits)) }
-            }),
-        );
+        viewer_until(source, limits, Default::default()).await
+    }
+
+    async fn viewer_until(
+        source: Arc<dyn FrameSource>,
+        limits: FrameLimits,
+        shutdown: tokio_util::sync::CancellationToken,
+    ) -> Viewer {
+        let app =
+            axum::Router::new().route(
+                "/",
+                axum::routing::get(move |upgrade: axum::extract::WebSocketUpgrade| {
+                    let source = source.clone();
+                    let shutdown = shutdown.clone();
+                    async move {
+                        upgrade.on_upgrade(move |socket| serve(socket, source, limits, shutdown))
+                    }
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -648,6 +667,21 @@ mod tests {
             .await
             .unwrap()
             .0
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_a_connected_viewer_without_waiting_for_input() {
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let mut viewer = viewer_until(
+            StillSource::showing(vec![1; 8]),
+            TEST_LIMITS,
+            shutdown.clone(),
+        )
+        .await;
+
+        shutdown.cancel();
+
+        assert_eq!(closed_reason(&mut viewer).await, "engine_stopping");
     }
 
     async fn closed_reason(viewer: &mut Viewer) -> Value {
