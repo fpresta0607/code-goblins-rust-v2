@@ -2,6 +2,7 @@
 //! explicit per-server allowlists and durable operation identities.
 
 use crate::{
+    controller::ensure_private_dir,
     integrations::{
         ArgumentTemplate, AuthKind, AuthReadiness, BrowserControlProtocol, BrowserKind,
         CatalogDocument, EnvironmentMode, EnvironmentValue, IntegrationService,
@@ -42,6 +43,8 @@ use std::{
 use tokio::{process::Command, sync::Mutex};
 
 const MAX_RESULT: usize = 4 * 1024 * 1024;
+const LAUNCH_PREFIX: &str = "mcp-stdio-";
+const LAUNCH_RANDOM_CHARS: usize = 16;
 type Peer = RunningService<RoleClient, ()>;
 struct Connection {
     peer: Peer,
@@ -96,6 +99,28 @@ impl McpService {
         catalog: Arc<IntegrationService>,
         projects: Arc<ProjectService>,
     ) -> Result<Arc<Self>> {
+        let state_dir = projects.state_dir().to_owned();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            ensure_private_dir(&state_dir)?;
+            for entry in std::fs::read_dir(state_dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(suffix) = name
+                    .to_str()
+                    .and_then(|name| name.strip_prefix(LAUNCH_PREFIX))
+                else {
+                    continue;
+                };
+                if suffix.len() == LAUNCH_RANDOM_CHARS
+                    && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    && ensure_private_dir(&entry.path()).is_ok()
+                {
+                    std::fs::remove_dir_all(entry.path())?;
+                }
+            }
+            Ok(())
+        })
+        .await??;
         store.call(|db,_| {
             let mut statement=db.prepare("SELECT data FROM mcp_operations_v1")?;
             let saved=statement.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
@@ -513,9 +538,16 @@ impl McpService {
                 arguments,
             } => {
                 let program = crate::controller::executable_path(executable, cwd)?;
-                let directory = tempfile::Builder::new()
-                    .prefix("mcp-")
-                    .tempdir_in(self.projects.state_dir())?;
+                let mut builder = tempfile::Builder::new();
+                builder
+                    .prefix(LAUNCH_PREFIX)
+                    .rand_bytes(LAUNCH_RANDOM_CHARS);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    builder.permissions(std::fs::Permissions::from_mode(0o700));
+                }
+                let directory = builder.tempdir_in(self.projects.state_dir())?;
                 ensure!(
                     !directory.path().starts_with(cwd),
                     "MCP launcher directory cannot be in the project"
@@ -523,7 +555,6 @@ impl McpService {
                 tokio::fs::write(directory.path().join("package.json"), b"{}").await?;
                 let mut command = Command::new(program);
                 command.current_dir(directory.path());
-                launch_dir = Some(directory);
                 for (name, _) in std::env::vars_os() {
                     let key = name.to_string_lossy();
                     if key.starts_with("GOBLINS_")
@@ -595,10 +626,13 @@ impl McpService {
                 let (transport, _) = TokioChildProcess::builder(command)
                     .stderr(Stdio::null())
                     .spawn()?;
-                tokio::time::timeout(Duration::from_secs(15), ().serve(transport))
+                let working_dir = directory.path().display();
+                let peer = tokio::time::timeout(Duration::from_secs(15), ().serve(transport))
                     .await
-                    .context("MCP handshake timed out")?
-                    .map_err(|_| anyhow::anyhow!("MCP stdio handshake failed"))?
+                    .with_context(|| format!("MCP stdio handshake timed out in working directory {working_dir}"))?
+                    .map_err(|_| anyhow::anyhow!("MCP stdio handshake failed in working directory {working_dir}. Use an absolute path for script arguments."))?;
+                launch_dir = Some(directory);
+                peer
             }
             McpTransport::Http { url } => {
                 ensure!(

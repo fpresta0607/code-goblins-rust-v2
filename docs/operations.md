@@ -143,6 +143,9 @@ Credentials belong in the provider's own login storage, a private credential fil
 
 Goblins uses the official MCP SDK client over stdio or streamable HTTP.
 Each stdio server starts in a fresh working directory under the engine state directory.
+If a registered project contains the state directory, Goblins refuses to start any stdio server for that project.
+This can happen when you register your entire home folder, so register the repository folder instead.
+Use an absolute path for a server script, since relative arguments such as `node server.js` and project-local modules such as `python -m local_module` depend on the working directory.
 Use a `{"kind":"project_dir"}` argument to pass the project path explicitly.
 A server whose program lives inside a project runs code that goblins can edit.
 Even listing tools starts the server, so keep trusted programs outside the project.

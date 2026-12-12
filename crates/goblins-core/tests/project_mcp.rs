@@ -1028,6 +1028,77 @@ async fn an_approval_names_its_decider_before_the_tool_runs() {
 }
 
 #[tokio::test]
+async fn stdio_refuses_a_project_containing_the_engine_state() {
+    let fixture = Fixture::new().await;
+    fixture
+        .projects
+        .register(RegisterProject {
+            id: "parent".into(),
+            name: "Parent".into(),
+            cwd: fixture.root.path().into(),
+        })
+        .await
+        .unwrap();
+    let mut snapshot = fixture.catalog.catalog().await.unwrap();
+    snapshot.document.mcp_servers[0].project_roots = vec![fixture.root.path().into()];
+    fixture
+        .catalog
+        .replace(snapshot.revision, snapshot.document)
+        .await
+        .unwrap();
+
+    let error = fixture.mcp.tools("parent", "fixture").await.unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("MCP launcher directory cannot be in the project")
+    );
+}
+
+#[tokio::test]
+async fn stdio_startup_removes_only_private_launch_directories_without_following_links() {
+    let fixture = Fixture::new().await;
+    let state = fixture.root.path().join("state");
+    fixture.mcp.tools("project", "fixture").await.unwrap();
+    let stale = fs::read_dir(&state)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.join("package.json").is_file())
+        .unwrap();
+    let saved = fixture.root.path().join("saved");
+    fs::rename(&stale, &saved).unwrap();
+    drop(fixture.mcp);
+    fs::rename(saved, &stale).unwrap();
+
+    let unrelated = state.join("mcp-server");
+    let shared = state.join("mcp-stdio-1234567890abcdef");
+    let link = state.join("mcp-stdio-0123456789abcdef");
+    let file = state.join("mcp-stdio-abcdef0123456789");
+    fs::create_dir(&unrelated).unwrap();
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(unrelated.join("package.json"), "{}").unwrap();
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(&file, "").unwrap();
+    symlink(&unrelated, &link).unwrap();
+    symlink(&fixture.project, stale.join("external")).unwrap();
+    let keep = fixture.project.join("keep");
+    fs::write(&keep, "").unwrap();
+
+    McpService::open(fixture.state, fixture.catalog, fixture.projects)
+        .await
+        .unwrap();
+
+    assert!(!stale.exists());
+    assert!(unrelated.join("package.json").is_file());
+    assert!(shared.is_dir());
+    assert!(file.is_file());
+    assert!(link.is_symlink());
+    assert!(keep.is_file());
+}
+
+#[tokio::test]
 async fn stdio_python_module_lookup_does_not_run_project_code() {
     let fixture = Fixture::new().await;
     let module = fixture.project.join("planted_server");
@@ -1055,7 +1126,16 @@ async fn stdio_python_module_lookup_does_not_run_project_code() {
     let error = fixture.mcp.tools("project", "python").await.unwrap_err();
 
     assert!(!module.join("started").exists());
-    assert!(error.to_string().contains("MCP stdio handshake failed"));
+    let message = error.to_string();
+    assert!(message.contains("MCP stdio handshake failed"));
+    assert!(
+        message.contains(&format!(
+            "working directory {}/mcp-",
+            fixture.root.path().join("state").display()
+        )),
+        "{message}"
+    );
+    assert!(message.contains("absolute path"));
 }
 
 #[tokio::test]
