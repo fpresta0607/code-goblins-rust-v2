@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MAX_KEPT_VALUE_BYTES } from "../kept-limits.ts";
+import { createAttachmentStore } from "../chat-attachments.ts";
 import { createDraftStore, DRAFT_STORAGE_KEY, STORED_DRAFT_COUNT } from "../chat-drafts.ts";
 import { engineKeeper, openKeptPreferences, type KeptEngine } from "./kept-preferences.ts";
 import type { PreferenceStorage } from "./preferences.ts";
@@ -469,6 +470,41 @@ test("recovering hydration keeps an offline edit beside a different saved draft"
   assert.deepEqual(fake.sent, []);
   assert.match(preferences.conflict()?.mine ?? "", /offline/);
   assert.match(preferences.conflict()?.saved ?? "", /saved/);
+});
+
+test("a late upload and edit from old stores preserve chats recovered during hydration", { timeout: 5000 }, async () => {
+  const file = { id: "saved", name: "saved.txt", bytes: 4, kind: "text" } as const;
+  const kept = new Map([
+    ["files.other", stored(1, ["other", [file]])],
+    ["edits.other", stored(2, ["other", "queued", "saved", 3])],
+  ]);
+  let offline = true;
+  const keeper: KeptEngine = {
+    read: async () => {
+      if (offline) throw new Error("offline");
+      return Object.fromEntries(kept);
+    },
+    keep: async (key, value) => { if (value) kept.set(key, value); else kept.delete(key); },
+  };
+  const preferences = await openKeptPreferences(keeper, memory(), () => {});
+  const uploads = createAttachmentStore(preferences.storage);
+  const edits = createDraftStore(preferences.storage);
+  uploads.begin("mine", { key: "pending", name: "mine.txt", bytes: 7 });
+  offline = false;
+  await preferences.flush();
+
+  uploads.settle("mine", "pending", { ...file, name: "mine.txt", id: "mine", bytes: 7 });
+  edits.writeEdit("mine", "own", { text: "late", revision: 1 });
+  await preferences.flush();
+  const restored = await openKeptPreferences(keeper, memory(), () => {});
+
+  assert.deepEqual([...kept.keys()].sort(), ["edits.mine", "edits.other", "files.mine", "files.other"]);
+  for (const storage of [preferences.storage, restored.storage]) {
+    assert.equal(createAttachmentStore(storage).read("other")[0]?.id, "saved");
+    assert.equal(createDraftStore(storage).readEdits("other").get("queued")?.text, "saved");
+    assert.equal(createAttachmentStore(storage).read("mine")[0]?.id, "mine");
+    assert.equal(createDraftStore(storage).readEdits("mine").get("own")?.text, "late");
+  }
 });
 
 test("an offline edit to a hashed chat waits for the owner after hydration", { timeout: 5000 }, async () => {
