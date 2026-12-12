@@ -918,3 +918,27 @@ async fn while_away_the_owners_press_is_refused_and_the_ceo_decides_the_request_
         .collect();
     assert_eq!(decided, ["allow", "decline"]);
 }
+
+#[tokio::test]
+async fn only_the_owner_can_withdraw_a_standing_spend_approval_once() {
+    let fixture = Fixture::new().await;
+    fixture.raise_spend("spend-1");
+    let path = "/v2/cards/spend-1/withdraw";
+
+    let pending = fixture.post(path, json!({})).await.0;
+    let allowed = fixture.post("/v2/cards/spend-1/allow", json!({})).await.0;
+    let unsigned = fixture.call("POST", path, None, Some(json!({}))).await.0;
+    let (_, before) = fixture.get("/v2/cards").await;
+    let withdrawn = fixture.post(path, json!({})).await.0;
+    let again = fixture.post(path, json!({})).await.0;
+    let (_, after) = fixture.get("/v2/cards").await;
+
+    assert_eq!(pending, StatusCode::CONFLICT);
+    assert_eq!(allowed, StatusCode::OK);
+    assert_eq!(unsigned, StatusCode::FORBIDDEN);
+    assert_eq!(before["spend_approvals"][0]["id"], "spend-1");
+    assert_eq!(withdrawn, StatusCode::OK);
+    assert_eq!(again, StatusCode::CONFLICT);
+    assert_eq!(fixture.spend_state("spend-1").0, "consumed");
+    assert!(after.get("spend_approvals").is_none());
+}

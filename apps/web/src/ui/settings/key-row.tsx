@@ -22,6 +22,7 @@ export function KeyRow({ providerKey, isEntryOpen = false, onSave, onRemove }: K
   const [entry, setEntry] = useState<"closed" | "seeded" | "opened">(isEntryOpen ? "seeded" : "closed");
   const [isSaving, setIsSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const message = providerKey.failure ?? failure;
   const save = (secret: string) => {
     setFailure(null);
     setIsSaving(true);
@@ -52,7 +53,7 @@ export function KeyRow({ providerKey, isEntryOpen = false, onSave, onRemove }: K
           }}
         />
       )}
-      {failure && <StateLine kind="error" text={failure} />}
+      {message && <StateLine kind="error" text={message} />}
     </>
   );
 }

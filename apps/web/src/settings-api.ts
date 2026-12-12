@@ -198,6 +198,7 @@ export const providerKeySchema = z.object({
   provider: id,
   provider_name: z.string().min(1),
   is_set: z.boolean(),
+  failure: z.string().min(1).optional(),
   /** The name the provider reports for the key. Optional: not every provider names keys. */
   name: z.string().min(1).optional(),
   used_for: z.array(z.string().min(1)),

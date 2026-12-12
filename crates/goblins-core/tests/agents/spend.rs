@@ -316,6 +316,7 @@ async fn a_queued_session_cannot_launch_with_a_replaced_key() {
     assert!(fixture.terminals().is_empty());
     let replacement = fixture.only_card().await;
     assert_ne!(replacement, original);
+    assert!(fixture.service.spend_approvals().await.unwrap().is_empty());
     fixture
         .service
         .decide_spend(&replacement, true)
@@ -718,4 +719,62 @@ async fn changing_an_unreported_agent_default_requires_approval_for_the_next_sta
     );
     let defaults = fs::read_to_string(fixture.agent_state("defaults.jsonl")).unwrap();
     assert!(defaults.ends_with("\"preset\"\n\"chosen\"\n"));
+}
+
+#[tokio::test]
+async fn quest_spend_checks_provider_sources_case_and_competing_names() {
+    let (fixture, _) = Fixture::installed("agent-ready").await;
+    fixture.quest("quest", &["source", "lower", "codex", "anthropic"]);
+    let mut refused = Vec::new();
+    for (chat, name, environment) in [
+        ("source", "OPENROUTER_API_KEY", json!({"secret_environment":{"PROFILE_VALUE":"OPENROUTER_API_KEY"}})),
+        ("lower", "openrouter_api_key", json!({"inherit":["openrouter_api_key"]})),
+        ("codex", "CODEX_API_KEY", json!({"inherit":["CODEX_API_KEY"]})),
+        ("anthropic", "ANTHROPIC_AUTH_TOKEN", json!({"inherit":["ANTHROPIC_AUTH_TOKEN"]})),
+    ] {
+        fixture.open_environment(chat, None, environment).await;
+
+        let result = fixture.start(chat, "start").await;
+
+        if matches!(result, Err(HarnessError::AccountsHeld(reason)) if reason.starts_with(name)) {
+            refused.push(chat);
+        }
+    }
+    assert_eq!(refused, ["source", "lower", "codex", "anthropic"]);
+}
+
+#[tokio::test]
+async fn concurrent_spend_on_two_stages_shares_one_confirmed_approval() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    let approved = fixture.approved_stage().await;
+    fixture.open_chat("second").await;
+    fixture.open_chat("third").await;
+
+    let (second, third) = tokio::try_join!(
+        fixture.start("second", "start"),
+        fixture.start("third", "start")
+    ).unwrap();
+
+    assert_ne!(second.session_id, third.session_id);
+    let view = fixture.service.spend(ModelCatalog::embedded()).await.unwrap();
+    assert_eq!(view.requests.len(), 1);
+    assert_eq!(view.requests[0].card.id, approved);
+    assert_eq!(view.requests[0].state, SpendState::Approved);
+}
+
+#[tokio::test]
+async fn withdrawing_spend_keeps_the_finished_stage_and_holds_the_next_for_fresh_approval() {
+    let (fixture, _) = Fixture::installed("agent-key").await;
+    let approved = fixture.approved_stage().await;
+    let launch = fixture.launch_path().await;
+    let finished = fixture.finish_turn("first", &launch).await;
+    fixture.open_chat("second").await;
+
+    fixture.service.withdraw_spend(&approved).await.unwrap();
+    let next = fixture.start("second", "start").await;
+
+    assert_eq!(finished.state, TurnState::Completed);
+    assert!(matches!(next, Err(HarnessError::AccountsHeld(_))));
+    assert_ne!(fixture.only_card().await, approved);
+    assert!(fixture.service.spend_approvals().await.unwrap().is_empty());
 }

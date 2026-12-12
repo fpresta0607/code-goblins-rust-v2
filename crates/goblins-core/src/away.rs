@@ -911,6 +911,10 @@ impl Away {
                 Transition::Unchanged => return Ok(current),
                 Transition::TurnOn { stretch } => {
                     spend_owners_message(&tx, &stretch.turned_on_by, &stretch, now)?;
+                    tx.execute(
+                        "UPDATE spend_requests_v1 SET wake_stretch=?1 WHERE state='pending'",
+                        [&stretch.id],
+                    )?;
                     let next = Switch::On {
                         stretch: stretch.clone(),
                     };

@@ -32,6 +32,7 @@ export type QuestStageView = {
 
 export type QuestDetailView = {
   title: string;
+  spendApprovals?: ReactNode;
   tier: string | null;
   rows: readonly (readonly QuestStageView[])[];
 };

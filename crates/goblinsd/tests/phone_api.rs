@@ -1002,6 +1002,7 @@ async fn the_phone_cannot_reach_keys_environment_secret_store_agents_setup_worke
     let phone = f.pair_phone("Pixel").await;
     let named = [
         ("POST", "/v2/cards/{id}/allow"),
+        ("POST", "/v2/cards/{id}/withdraw"),
         ("POST", "/v2/cards/{id}/decline"),
         ("POST", "/v2/cards/{id}/answer"),
         ("GET", "/v2/keys"),
@@ -2124,4 +2125,44 @@ async fn a_phone_sees_only_the_host_of_an_address_an_agent_asks_to_open() {
     assert_eq!(signed, StatusCode::OK);
     f.application.phone.stop().await;
     writable(f.root.path());
+}
+
+#[tokio::test]
+async fn phone_usage_reads_only_stored_figures_even_for_the_current_month() {
+    #[derive(Default)]
+    struct BillingReader(AtomicBool);
+
+    impl goblins_core::decision_model::GhReader for BillingReader {
+        fn read<'a>(&'a self, _: &'a Path, args: Vec<String>) -> goblins_core::decision_model::GhFuture<'a> {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(if args[3] == "user" { b"octo-owner".to_vec() } else { b"[]".to_vec() })
+            })
+        }
+    }
+
+    let reader = Arc::new(BillingReader::default());
+    let config = AgentConfig { gh: reader.clone(), ..AgentConfig::default() };
+    let fixture = Fixture::open(tempfile::tempdir().unwrap(), Vec::new(), Some(config)).await;
+    fixture.set_up_phone().await;
+    let phone = fixture.pair_phone("Pixel").await;
+    let month = goblinsd::usage_api::utc_month(goblins_core::state::now_ms());
+    let path = format!("/v2/usage?month={month}");
+
+    let (status, _, empty) = fixture.phone("GET", &path, &phone.credential(), None).await;
+    let started_read = reader.0.swap(false, std::sync::atomic::Ordering::SeqCst);
+    let (_, desktop) = fixture.owner("GET", &path, None).await;
+    let refreshed = reader.0.swap(false, std::sync::atomic::Ordering::SeqCst);
+    rusqlite::Connection::open(fixture.service.state_dir.join("state.sqlite3")).unwrap()
+        .execute("UPDATE actions_usage_v1 SET asked_at_ms=0", []).unwrap();
+    let (_, _, cached) = fixture.phone("GET", &path, &phone.credential(), None).await;
+    fixture.application.phone.stop().await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(!started_read);
+    assert!(json_of(&empty).get("actions").is_none());
+    assert!(refreshed);
+    assert!(desktop["actions"].is_object());
+    assert_eq!(json_of(&cached)["actions"], desktop["actions"]);
+    assert!(!reader.0.load(std::sync::atomic::Ordering::SeqCst));
 }

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const MAX_PENDING: i64 = 16;
+const MAX_PENDING_PER_QUEST: i64 = 4;
 
 pub(super) const SPEND_REQUESTS: &str = "CREATE TABLE IF NOT EXISTS spend_requests_v1(id TEXT PRIMARY KEY NOT NULL,chat_id TEXT NOT NULL,turn_id TEXT NOT NULL,task_id TEXT NOT NULL,agent_id TEXT NOT NULL,provider TEXT NOT NULL,credential_revision TEXT NOT NULL,model TEXT NOT NULL,detail TEXT NOT NULL CHECK(json_valid(detail)),state TEXT NOT NULL CHECK(state IN ('pending','approved','declined','consumed')),decided_by TEXT,created_at_ms INTEGER NOT NULL,decided_at_ms INTEGER,consumed_at_ms INTEGER);";
 
@@ -219,11 +220,16 @@ pub(crate) fn gate_in(
                 serde_json::from_str::<SpendCard>(&detail)?,
             ),
             None => {
-                let pending: i64 = db.query_row(
-                    "SELECT COUNT(*) FROM spend_requests_v1 WHERE state='pending'",
-                    [],
-                    |row| row.get(0),
+                let (pending, for_quest): (i64, i64) = db.query_row(
+                    "SELECT COUNT(*),COUNT(*) FILTER (WHERE task_id=?1) FROM spend_requests_v1 WHERE state='pending'",
+                    [&task_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
+                if for_quest >= MAX_PENDING_PER_QUEST {
+                    return Ok(SpendGate::Held(format!(
+                        "{MAX_PENDING_PER_QUEST} spend requests already wait for this quest"
+                    )));
+                }
                 if pending >= MAX_PENDING {
                     return Ok(SpendGate::Held(format!(
                         "{MAX_PENDING} spend requests already wait for the owner"
@@ -355,6 +361,39 @@ impl AgentService {
             .into_iter()
             .map(|request| request.card)
             .collect())
+    }
+
+    pub async fn spend_approvals(&self) -> Result<Vec<SpendCard>> {
+        Ok(self.store.call(|db, _| {
+            let mut query = db.prepare(
+                "SELECT detail FROM spend_requests_v1 WHERE state='approved' AND model<>'' ORDER BY task_id,provider,id"
+            )?;
+            let mut rows = query.query([])?;
+            let mut cards = Vec::new();
+            while let Some(row) = rows.next()? {
+                cards.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
+            }
+            Ok(cards)
+        }).await?)
+    }
+
+    pub async fn withdraw_spend(&self, id: &str) -> Result<()> {
+        let id = id.to_owned();
+        self.store.call(move |db, clock| {
+            let tx = db.transaction()?;
+            if let Err(refusal) = crate::away::read_switch(&tx)?.owners_step("Withdrawing a spend approval") {
+                return Ok(Err(AgentError::Conflict(refusal.to_string())));
+            }
+            let changed = tx.execute(
+                "UPDATE spend_requests_v1 SET state='consumed',consumed_at_ms=?2 WHERE id=?1 AND state='approved' AND model<>''",
+                params![id, clock.now_ms()],
+            )?;
+            if changed == 0 {
+                return Ok(Err(AgentError::Conflict("This approval is no longer active".into())));
+            }
+            tx.commit()?;
+            Ok(Ok(()))
+        }).await?
     }
 
     pub async fn decide_spend(&self, id: &str, is_allowed: bool) -> Result<()> {
@@ -520,6 +559,24 @@ mod tests {
         let mut every = requests_in(db, false).unwrap();
         assert_eq!(every.len(), 1);
         every.remove(0)
+    }
+
+    #[test]
+    fn pending_spend_reserves_room_for_other_quests_and_keeps_the_global_limit() {
+        let db = database();
+        let keys: Vec<_> = (0..5).map(|index| key(&format!("provider-{index}"), "r1")).collect();
+
+        for index in 0..5 {
+            let chat = format!("chat-{index}");
+            quest(&db, &format!("other-{index}"), &[&chat]);
+            held(gate(&db, &chat, "start", None, &keys));
+        }
+
+        let pending = requests_in(&db, true).unwrap();
+        assert_eq!(pending.len(), 16);
+        for index in 0..4 {
+            assert_eq!(pending.iter().filter(|request| request.card.task_id == format!("other-{index}")).count(), 4);
+        }
     }
 
     #[test]

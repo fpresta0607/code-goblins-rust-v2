@@ -7,6 +7,7 @@ use serde_json::json;
 pub struct KeyStatus {
     pub provider: Provider,
     pub is_set: bool,
+    pub is_ready: bool,
     pub updated_at_ms: Option<i64>,
     pub agent_ids: Vec<String>,
 }
@@ -26,13 +27,19 @@ impl EnvironmentService {
     }
 
     async fn key_status(&self, provider: &Provider) -> Result<KeyStatus> {
-        let stored = self
-            .secrets
-            .find(&SecretAddress::provider(&provider.id))
-            .await?;
+        let address = SecretAddress::provider(&provider.id);
+        let stored = self.secrets.find(&address).await?;
+        let is_ready = self.store.call(move |db, _| {
+            Ok(db.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM credential_generations_v1 WHERE address=?1 AND NOT ready)",
+                [serde_json::to_string(&address)?],
+                |row| row.get(0),
+            )?)
+        }).await?;
         Ok(KeyStatus {
             provider: provider.clone(),
             is_set: stored.is_some(),
+            is_ready,
             updated_at_ms: stored.and_then(|stored| stored.modified_ms),
             agent_ids: self.signed_in_by(&provider.id).await?,
         })

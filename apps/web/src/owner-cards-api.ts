@@ -135,13 +135,16 @@ function readListed(value: unknown, index: number): OwnerCard {
   };
 }
 
-export function readCards(value: unknown): readonly OwnerCard[] {
+export function readCards(value: unknown) {
   const refusal = "The controller returned cards this screen does not understand.";
-  const reply = z.object({ cards: z.array(z.unknown()).max(MAX_CARDS) }).strict().safeParse(value);
+  const reply = z.object({
+    cards: z.array(z.unknown()).max(MAX_CARDS),
+    spend_approvals: z.array(spendCardSchema.extend({ model: line })).default([]),
+  }).strict().safeParse(value);
   if (!reply.success) throw new Error(refusal);
   const cards = reply.data.cards.map(readListed);
   if (new Set(cards.map((card) => card.id)).size !== cards.length) throw new Error(refusal);
-  return cards;
+  return { cards, spendApprovals: reply.data.spend_approvals };
 }
 
 const segment = encodeURIComponent;
@@ -162,6 +165,7 @@ export function createOwnerCardsClient(token: string) {
     declineKey: (card: KeyCard) => decline(card.id),
     allowSpend: (card: SpendCard) => allow(card.id),
     declineSpend: (card: SpendCard) => decline(card.id),
+    withdrawSpend: (card: SpendCard) => request(`/cards/${segment(card.id)}/withdraw`, {}),
     answer: (card: ElicitationCard, given: ElicitationAnswer) => answer(card.id, given),
     dismiss: (card: UnreadableCard) => (card.of === "elicitation" ? answer(card.id, { action: "decline" }) : decline(card.id)),
   };

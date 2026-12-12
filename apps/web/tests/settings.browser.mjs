@@ -43,7 +43,7 @@ const TEAM_MODELS = {
   selected: { model: "default" },
   price_list: { source: "models.dev", dated_ms: Date.UTC(2026, 11, 11, 12), currency: "USD" },
 };
-const KEYS = [{ provider: "openrouter", provider_name: "OpenRouter", is_set: true, used_for: ["routing"] }, { provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"] }];
+const KEYS = [{ provider: "openrouter", provider_name: "OpenRouter", is_set: true, used_for: ["routing"] }, { provider: "elevenlabs", provider_name: "ElevenLabs", is_set: false, used_for: ["voices"], failure: "Key not ready. The keychain did not finish saving the change." }];
 const update = (kind, id, name, from, to) => ({ kind, id, name, installed_version: from, available_version: to, summary: "faster tile resize", state: "ready", is_restart_required: false });
 const UPDATES = { app_version: "2.0.0", checked_at_ms: NOW, updates: [update("app", "goblins", "Goblins", "2.0.0", "2.0.1"), update("agent", "codex-acp", "Codex", "0.147.0", "0.148.0")] };
 const GIGABYTE = 1_000_000_000;
@@ -137,11 +137,12 @@ try {
   serveShows(fixture);
   serveDecisionModel(fixture);
   let isKeysBroken = true;
+  let listedKeys = KEYS;
   let teamDefaults = {};
   const page = await openPage(fixture, {
     "/v2/accounts": () => ({ body: { accounts: ACCOUNTS } }),
     "/v2/agents/claude-acp/accounts/anthropic-team/models": () => ({ body: { ...TEAM_MODELS, defaults: teamDefaults } }),
-    "/v2/keys": () => (isKeysBroken ? { status: 500, body: { error: "The keychain did not answer" } } : { body: { keys: KEYS } }),
+    "/v2/keys": () => (isKeysBroken ? { status: 500, body: { error: "The keychain did not answer" } } : { body: { keys: listedKeys } }),
     "/v2/storage": () => ({ body: STORAGE }),
   });
   await page.route(
@@ -259,7 +260,22 @@ try {
   for (const key of KEYS) {
     await expect(keys.locator(`[data-setting="key:${key.provider}"]`)).toContainText(`Only a spending limit on this key at ${key.provider_name} caps what you pay`);
   }
+  await expect(keys.locator('[data-setting="key:elevenlabs"]').getByRole("alert")).toHaveText(KEYS[1].failure);
+  await expect(keys.getByRole("alert")).toHaveCount(1);
   await bothThemes(page, "settings-keys-desktop");
+
+  const router = keys.locator('[data-setting="key:openrouter"]');
+  await page.route("**/v2/keys/openrouter", async (route) => {
+    fixture.failedOnPurpose.add(route.request().url());
+    listedKeys = [{ ...KEYS[0], failure: KEYS[1].failure }, KEYS[1]];
+    await route.fulfill({ status: 500, json: { error: "Write refused" } });
+  });
+  await router.getByRole("button", { name: "Replace OpenRouter key" }).click();
+  await router.getByLabel("OpenRouter key", { exact: true }).fill(["example", "replacement"].join("-"));
+  await router.getByRole("button", { name: "Save" }).click();
+  await expect(router.getByRole("alert")).toHaveText(KEYS[1].failure);
+  await router.getByRole("button", { name: "Cancel" }).click();
+  await expect(router.getByRole("alert")).toHaveText(KEYS[1].failure);
 
   await navRow(settings, "Storage").click();
   const storage = section(settings, "Storage");

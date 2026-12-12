@@ -43,17 +43,17 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
   }, POLL_INTERVAL_MS);
   useReloadWhenChanged(String(decisionModel.version), modelProposals.refresh);
   const ownerCardsServed = useRef(false);
-  const owned = usePolled(async (signal): Promise<readonly OwnerCard[]> => {
+  const owned = usePolled(async (signal) => {
     try {
       const cards = await ownerCards.cards(signal);
       ownerCardsServed.current = true;
       return cards;
     } catch (error) {
-      if (loadableFromError(error).status === "unavailable" && !ownerCardsServed.current) return NO_OWNER_CARDS;
+      if (loadableFromError(error).status === "unavailable" && !ownerCardsServed.current) return { cards: NO_OWNER_CARDS, spendApprovals: [] };
       throw new Error(failureWithStatus(error));
     }
   }, POLL_INTERVAL_MS);
-  const allOwnerCards = owned.value ?? NO_OWNER_CARDS;
+  const allOwnerCards = owned.value?.cards ?? NO_OWNER_CARDS;
   const signIns: readonly SignInCard[] = useMemo(() => allOwnerCards.filter((card): card is SignInCard => card.kind === "sign_in"), [allOwnerCards]);
   const keys: readonly KeyCard[] = useMemo(() => allOwnerCards.filter((card): card is KeyCard => card.kind === "key"), [allOwnerCards]);
   const elicitations: readonly ElicitationCard[] = useMemo(() => allOwnerCards.filter((card): card is ElicitationCard => card.kind === "elicitation"), [allOwnerCards]);
@@ -108,6 +108,8 @@ export function useDecisions(api: WorkspaceClient, intents: OperationIntents, de
     modelError: modelProposals.error,
     cardsError: owned.error,
     refreshCards: owned.refresh,
+    spendApprovals: owned.value?.spendApprovals ?? [],
+    withdrawSpend: (card: SpendCard) => answer(card.id, () => ownerCards.withdrawSpend(card)),
     busyId,
     failure,
     reviewDrafts,

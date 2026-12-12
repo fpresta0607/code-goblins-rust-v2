@@ -1,6 +1,6 @@
 use crate::control::{ApiError, ApiResult, Control};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     routing::{get, post},
 };
@@ -70,6 +70,7 @@ async fn account_models(
 async fn usage(
     State(c): State<Control>,
     Query(query): Query<UsageQuery>,
+    phone: Option<Extension<crate::phone::PhoneCaller>>,
 ) -> ApiResult<Json<Value>> {
     if !is_month(&query.month) {
         return Err(ApiError(anyhow::anyhow!("the month is written as YYYY-MM")));
@@ -110,7 +111,7 @@ async fn usage(
     let actions = c
         .app
         .agents
-        .actions_usage(&query.month, is_this_month)
+        .actions_usage(&query.month, is_this_month && phone.is_none())
         .await?;
     if let Some(usage) = actions.usage {
         report["actions"] = serde_json::to_value(usage)?;

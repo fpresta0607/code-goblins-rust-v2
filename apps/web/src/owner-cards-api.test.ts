@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readCards, type ElicitationCard, type KeyCard, type SignInCard, type SpendCard } from "./owner-cards-api.ts";
 
 const character = (code: number) => String.fromCharCode(code);
-const isUnreadable = (card: unknown) => assert.deepEqual(readCards({ cards: [card] }).map((read) => read.kind), ["unreadable"]);
+const isUnreadable = (card: unknown) => assert.deepEqual(readCards({ cards: [card] }).cards.map((read) => read.kind), ["unreadable"]);
 
 const SIGN_IN: SignInCard = {
   kind: "sign_in",
@@ -18,8 +18,8 @@ const SIGN_IN: SignInCard = {
 };
 
 test("a sign-in card is read as the engine lists it", () => {
-  assert.deepEqual(readCards({ cards: [SIGN_IN] }), [SIGN_IN]);
-  assert.deepEqual(readCards({ cards: [{ ...SIGN_IN, session_id: "agent-sign-in-codex" }] }), [{ ...SIGN_IN, session_id: "agent-sign-in-codex" }]);
+  assert.deepEqual(readCards({ cards: [SIGN_IN] }).cards, [SIGN_IN]);
+  assert.deepEqual(readCards({ cards: [{ ...SIGN_IN, session_id: "agent-sign-in-codex" }] }).cards, [{ ...SIGN_IN, session_id: "agent-sign-in-codex" }]);
 });
 
 const SIGN_IN_REFUSED: readonly (readonly [string, unknown])[] = [
@@ -53,13 +53,13 @@ test("an agent's address as long as the engine takes is read", () => {
   const url = `https://login.example.com/${"a".repeat(4000)}`;
   const address: ElicitationCard = { ...CODE, ask: { kind: "address", url, host: "login.example.com" } };
 
-  assert.deepEqual(readCards({ cards: [address] }), [address]);
+  assert.deepEqual(readCards({ cards: [address] }).cards, [address]);
 });
 
 test("an agent's request for a field or an address is read as the engine lists it", () => {
   const address: ElicitationCard = { ...CODE, id: "ask-2", ask: { kind: "address", url: "https://login.example.com/device", host: "login.example.com" } };
 
-  assert.deepEqual(readCards({ cards: [CODE, address] }), [CODE, address]);
+  assert.deepEqual(readCards({ cards: [CODE, address] }).cards, [CODE, address]);
 });
 
 const ASK_REFUSED: readonly (readonly [string, unknown])[] = [
@@ -97,13 +97,13 @@ test("a key card is read for a provider key and for a project secret", () => {
   const secret: KeyCard = { ...KEY, id: "key-payments", need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: ["claude-code"] } };
   const shared: KeyCard = { ...KEY, id: "key-shared", need: { kind: "project_secret", variable: "PAYMENTS_SECRET", agent_ids: [] } };
 
-  assert.deepEqual(readCards({ cards: [KEY, secret, shared] }), [KEY, secret, shared]);
+  assert.deepEqual(readCards({ cards: [KEY, secret, shared] }).cards, [KEY, secret, shared]);
 });
 
 test("a reason keeps the accents a letter takes", () => {
   const accented: KeyCard = { ...KEY, why: `Vie${character(0x302)}${character(0x323)}t` };
 
-  assert.deepEqual(readCards({ cards: [accented] }), [accented]);
+  assert.deepEqual(readCards({ cards: [accented] }).cards, [accented]);
 });
 
 const KEY_REFUSED: readonly (readonly [string, unknown])[] = [
@@ -126,7 +126,7 @@ for (const [name, card] of KEY_REFUSED) {
 test("one card that cannot be read leaves the others readable and can still be declined", () => {
   const bad = { ...KEY, id: "key-bad", why: `Check${character(0x2065)} the build` };
 
-  assert.deepEqual(readCards({ cards: [bad, KEY] }), [{ kind: "unreadable", id: "key-bad", of: "key", can_decline: true, created_at_ms: 9 }, KEY]);
+  assert.deepEqual(readCards({ cards: [bad, KEY] }).cards, [{ kind: "unreadable", id: "key-bad", of: "key", can_decline: true, created_at_ms: 9 }, KEY]);
 });
 
 const UNREADABLE: readonly (readonly [string, unknown, Record<string, unknown>])[] = [
@@ -139,7 +139,7 @@ const UNREADABLE: readonly (readonly [string, unknown, Record<string, unknown>])
 
 for (const [name, card, expected] of UNREADABLE) {
   test(`an unreadable ${name} says what can be done with it`, () => {
-    const [read] = readCards({ cards: [card] });
+    const [read] = readCards({ cards: [card] }).cards;
 
     assert.deepEqual(Object.fromEntries(Object.keys(expected).map((key) => [key, (read as Record<string, unknown>)[key]])), expected);
   });
@@ -170,7 +170,7 @@ const SPEND: SpendCard = {
 
 test("a spend card is read as the engine lists it, with or without a price", () => {
   const unpriced = { ...SPEND, id: "spend-9a1b", model_name: undefined, input_price: undefined, output_price: undefined, price_list: undefined };
-  assert.deepEqual(readCards({ cards: [SPEND, unpriced] }), [SPEND, unpriced]);
+  assert.deepEqual(readCards({ cards: [SPEND, unpriced] }).cards, [SPEND, unpriced]);
 });
 
 const SPEND_REFUSED: readonly (readonly [string, unknown])[] = [
@@ -189,5 +189,13 @@ for (const [name, card] of SPEND_REFUSED) {
 }
 
 test("an unreadable spend card is dismissed by declining it", () => {
-  assert.deepEqual(readCards({ cards: [{ ...SPEND, state: "approved" }] }), [{ kind: "unreadable", id: "spend-4f2c", of: "spend", can_decline: true, created_at_ms: 9 }]);
+  assert.deepEqual(readCards({ cards: [{ ...SPEND, state: "approved" }] }).cards, [{ kind: "unreadable", id: "spend-4f2c", of: "spend", can_decline: true, created_at_ms: 9 }]);
+});
+
+test("standing approvals stay out of the decision queue and require a confirmed model", () => {
+  const listed = readCards({ cards: [KEY], spend_approvals: [SPEND] });
+
+  assert.deepEqual(listed.cards, [KEY]);
+  assert.deepEqual(listed.spendApprovals, [SPEND]);
+  assert.throws(() => readCards({ cards: [], spend_approvals: [{ ...SPEND, model: undefined }] }), /does not understand/);
 });

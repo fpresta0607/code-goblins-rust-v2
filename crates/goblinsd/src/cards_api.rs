@@ -20,6 +20,7 @@ pub fn routes() -> Router<Control> {
     Router::new()
         .route("/v2/cards", get(cards))
         .route("/v2/cards/{id}/allow", post(allow))
+        .route("/v2/cards/{id}/withdraw", post(withdraw))
         .route("/v2/cards/{id}/decline", post(decline))
         .route("/v2/cards/{id}/answer", post(answer))
 }
@@ -100,7 +101,14 @@ async fn cards(
             .map(Card::SignIn),
     );
     cards.truncate(MAX_CARDS);
-    Ok(Json(json!({ "cards": cards })))
+    let mut reply = json!({ "cards": cards });
+    if !is_phone {
+        let approvals = c.app.agents.spend_approvals().await?;
+        if !approvals.is_empty() {
+            reply["spend_approvals"] = json!(approvals.into_iter().map(Card::Spend).collect::<Vec<_>>());
+        }
+    }
+    Ok(Json(reply))
 }
 
 async fn decline(
@@ -126,4 +134,14 @@ async fn allow(
     body::<Nothing>(&bytes)?;
     c.app.agents.decide_spend(&id, true).await?;
     Ok(Json(json!({ "allowed": true })))
+}
+
+async fn withdraw(
+    State(c): State<Control>,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    body::<Nothing>(&bytes)?;
+    c.app.agents.withdraw_spend(&id).await?;
+    Ok(Json(json!({ "withdrawn": true })))
 }

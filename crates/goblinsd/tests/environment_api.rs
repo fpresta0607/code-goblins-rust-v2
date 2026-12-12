@@ -66,6 +66,7 @@ impl Fetch for LocalFetch {
 #[derive(Default)]
 struct MemoryKeyring {
     locked: AtomicBool,
+    should_fail_write: AtomicBool,
     items: Mutex<BTreeMap<SecretAddress, SecretValue>>,
 }
 
@@ -114,6 +115,9 @@ impl Keyring for MemoryKeyring {
     ) -> KeyringFuture<'a, ()> {
         Box::pin(async move {
             self.unlocked()?;
+            if self.should_fail_write.load(Ordering::SeqCst) {
+                return Err(SecretError::Store("unavailable".into()));
+            }
             self.items
                 .lock()
                 .unwrap()
@@ -1220,4 +1224,27 @@ async fn a_key_request_for_a_credential_or_for_no_one_agent_is_refused() {
         );
     }
     assert!(f.key_cards().await.is_empty());
+}
+
+#[tokio::test]
+async fn failed_keychain_write_marks_only_that_key_not_ready_until_saved() {
+    let keyring = Arc::new(MemoryKeyring::default());
+    let fixture = Fixture::new(Some(keyring.clone())).await;
+    let path = "/v2/keys/openrouter";
+    let body = || Some(json!({"secret": ACCEPTED_VALUE}));
+    assert_eq!(fixture.call("POST", path, body()).await.0, StatusCode::OK);
+    keyring.should_fail_write.store(true, Ordering::SeqCst);
+
+    let (failed, _) = fixture.call("POST", path, body()).await;
+    let (_, keys) = fixture.call("GET", "/v2/keys", None).await;
+    keyring.should_fail_write.store(false, Ordering::SeqCst);
+    let (saved, _) = fixture.call("POST", path, body()).await;
+    let (_, repaired) = fixture.call("GET", "/v2/keys", None).await;
+
+    assert!(!failed.is_success());
+    assert_eq!(key_row(&keys, "openrouter")["failure"], "Key not ready. The keychain did not finish saving the change.");
+    assert!(key_row(&keys, "anthropic").get("failure").is_none());
+    assert_eq!(saved, StatusCode::OK);
+    assert!(key_row(&repaired, "openrouter").get("failure").is_none());
+    fixture.assert_never_shown(ACCEPTED_VALUE);
 }

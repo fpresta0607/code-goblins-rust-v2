@@ -7,6 +7,7 @@ use crate::{
     controller::{private_dir, write_json},
     decision_model::ModelCatalog,
     environment::{self, ResolvedEnvironment},
+    integrations::{HarnessVendor, competing_api_keys},
     secrets::SecretAddress,
     state::{Result as StateResult, StateError, now_ms},
 };
@@ -152,19 +153,30 @@ fn prepare(
     };
     let providers = environment::seeded_providers()
         .map_err(|error| StateError::InvalidInput(error.to_string()))?;
-    let variables: BTreeMap<_, _> = providers
-        .iter()
-        .flat_map(|provider| provider.variables.iter().map(|name| (name, &provider.id)))
-        .collect();
+    let mut variables = BTreeMap::new();
+    for provider in &providers {
+        for name in &provider.variables {
+            variables.insert(name.to_ascii_uppercase(), provider.id.as_str());
+        }
+    }
+    for (vendor, provider) in [
+        (HarnessVendor::ClaudeCode, "anthropic"),
+        (HarnessVendor::Codex, "openai"),
+    ] {
+        for name in competing_api_keys(vendor) {
+            variables.insert((*name).to_owned(), provider);
+        }
+    }
     let plan = &descriptor.environment;
     if let Some(name) = plan
         .secret_files
         .keys()
         .chain(plan.secret_environment.keys())
+        .chain(plan.secret_environment.values())
         .chain(plan.inherit.iter())
         .chain(plan.set.keys())
         .chain(descriptor.delivered.plain.keys())
-        .find(|name| variables.contains_key(*name))
+        .find(|name| variables.contains_key(&name.to_ascii_uppercase()))
     {
         return Ok(Admission::Held(format!(
             "{name} must come from a saved key or secret variable for this quest"
@@ -180,14 +192,17 @@ fn prepare(
         descriptor
             .environment
             .unset
-            .extend(variables.keys().copied().cloned());
+            .extend(variables.keys().cloned());
+    }
+    if descriptor.interactive {
+        return Ok(Admission::Clear(None));
     }
     let mut sources = BTreeMap::<String, BTreeSet<SecretAddress>>::new();
     let mut other_secrets = BTreeSet::new();
     for (name, address) in &descriptor.delivered.secrets {
-        if let Some(provider) = variables.get(name) {
+        if let Some(provider) = variables.get(&name.to_ascii_uppercase()) {
             sources
-                .entry((*provider).clone())
+                .entry((*provider).to_owned())
                 .or_default()
                 .insert(address.clone());
         } else {
@@ -220,7 +235,7 @@ fn prepare(
         .retain(|provider, _| approved.iter().any(|(allowed, _)| allowed == provider));
     descriptor.delivered.secrets.retain(|name, _| {
         variables
-            .get(name)
+            .get(&name.to_ascii_uppercase())
             .is_none_or(|provider| launch.sources.contains_key(*provider))
     });
     descriptor.model = launch.model.clone();

@@ -209,8 +209,12 @@ impl AgentService {
         actions_by_repository(&items).map_err(|_| UnexpectedReport.into())
     }
 
-    pub async fn actions_usage(&self, month: &str, is_this_month: bool) -> Result<ActionsReading> {
-        let _one_read_at_a_time = self.reading_actions.lock().await;
+    pub async fn actions_usage(&self, month: &str, should_refresh: bool) -> Result<ActionsReading> {
+        let _one_read_at_a_time = if should_refresh {
+            Some(self.reading_actions.lock().await)
+        } else {
+            None
+        };
         let key = month.to_owned();
         let kept: Option<Kept> = self
             .store
@@ -235,7 +239,7 @@ impl AgentService {
         let is_fresh = kept
             .as_ref()
             .is_some_and(|kept| now - kept.asked_at_ms < READ_AGAIN_AFTER_MS);
-        if !is_this_month || is_fresh {
+        if !should_refresh || is_fresh {
             return Ok(match kept {
                 Some(kept) => ActionsReading {
                     usage: kept

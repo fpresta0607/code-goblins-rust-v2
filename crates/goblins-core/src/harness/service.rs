@@ -917,7 +917,6 @@ impl ChatService {
         .await?;
         let nonce = Uuid::new_v4().to_string();
         let directory = self.directory.join(&chat.instance_id).join(&nonce);
-        private_dir(&directory)?;
         let descriptor = LaunchDescriptor {
             version: 1,
             interactive: true,
@@ -939,7 +938,9 @@ impl ChatService {
             containment,
             attachments: files,
         };
+        let (descriptor, _) = self.spend_gate(chat_id, descriptor).await?;
         wrapper::validate_descriptor(&descriptor)?;
+        private_dir(&directory)?;
         let descriptor_path = directory.join("launch.json");
         write_json(&descriptor_path, &descriptor)?;
         let session_id = format!("takeover-{nonce}");

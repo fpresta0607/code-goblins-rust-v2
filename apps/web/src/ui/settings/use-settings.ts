@@ -118,8 +118,11 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
         ceo.reload();
       }),
     onSaveKey: async (provider, secret) => {
-      await client.saveKey(provider, secret);
-      keys.reload();
+      try {
+        await client.saveKey(provider, secret);
+      } finally {
+        keys.reload();
+      }
     },
     onRemoveKey: (provider) =>
       press("keys", `remove:${provider}`, async () => {

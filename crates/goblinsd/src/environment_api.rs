@@ -87,6 +87,9 @@ async fn key_row(control: &Control, key: KeyStatus) -> ApiResult<Value> {
         "is_set": key.is_set,
         "used_for": used_for,
     });
+    if !key.is_ready {
+        row["failure"] = json!("Key not ready. The keychain did not finish saving the change.");
+    }
     if let Some(updated_at_ms) = key.updated_at_ms {
         row["updated_at_ms"] = json!(updated_at_ms);
     }

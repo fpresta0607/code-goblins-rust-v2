@@ -299,12 +299,19 @@ export function spendCard(id, parts = {}) {
 }
 
 export function serveOwnerCards(fixture, cards = []) {
-  fixture.ownerCards = { cards, answers: [], savedSecrets: [] };
+  fixture.ownerCards = { cards, answers: [], savedSecrets: [], approvals: [] };
   return fixture.ownerCards;
 }
 
 function answerOwnerCards(model, method, parts, body) {
-  if (method === "GET" && parts.length === 3) return { value: { cards: model.cards } };
+  if (method === "GET" && parts.length === 3) return { value: { cards: model.cards, spend_approvals: model.approvals } };
+  if (method === "POST" && parts[4] === "withdraw") {
+    assert.deepEqual(body, {});
+    const approval = model.approvals.findIndex((card) => card.id === parts[3]);
+    if (approval < 0) return { status: 409, error: "This approval is no longer active" };
+    model.approvals.splice(approval, 1);
+    return { value: { withdrawn: true } };
+  }
   const index = model.cards.findIndex((card) => card.id === decodeURIComponent(parts[3] ?? ""));
   const action = parts[4];
   if (method !== "POST" || parts.length !== 5 || !["decline", "answer", "allow"].includes(action)) return { status: 404, error: "no such card route" };
