@@ -73,11 +73,26 @@ const CALL = { operation_id: "o", project_id: "p", server_id: "s", tool: "read",
 const COMMIT = { id: "abcdef0", subject: "Change", author: "owner", committed_at_ms: 1 };
 const SESSION = { id: "s", cwd: "/", address: null, launch_state: "queued", last_error: null, created_at_ms: 1 };
 const QUESTION = { id: "q", project_id: "p", prompt: "Which one?", choices: ["First"], recommended: null, answer: null, created_at_ms: 1 };
+const PERMISSION = {
+  id: "read", chat_id: "chat", turn_id: "turn", title: "Read", tool_kind: "read", command: null, raw_input: null, folder: "/project",
+  paths: [], paths_unknown: false, changes: [], is_whole: true, has_hidden_characters: false, is_outside_sandbox: false, can_allow_in_chat: false,
+  options: [{ index: 0, kind: "reject_once", label: "Decline" }], created_at_ms: 1,
+};
+const approvals = (count: number) => ({ mode: "supervised", allowed_in_chat: Array(count).fill("read") });
 const REQUESTS: readonly [string, number, (count: number) => unknown, () => Promise<unknown>][] = [
   ["connector calls", 200, (count) => ({ operations: Array(count).fill(CALL) }), () => createConnectionsClient(OWNER).calls("p")],
   ["phones", 1024, (count) => ({ listener: { port: 47100, origin: null, running: false }, push: { enabled: false }, devices: Array.from({ length: count }, (_, index) => ({ ...DEVICE, id: String(index) })) }), () => createPhoneClient(OWNER).phone()],
   ["history", 200, (count) => ({ commits: Array(count).fill(COMMIT), truncated: false }), () => createProjectClient(OWNER).history("p")],
   ["queue reasons", 64, (count) => ({ sessions: [{ ...SESSION, queue_reasons: Array(count).fill({ code: "busy", message: "Busy" }) }] }), () => createTerminalClient(OWNER).sessions()],
+  ["permission requests", 10_000, (count) => ({ permissions: Array(count).fill(PERMISSION) }), () => createWorkspaceClient(OWNER).acpPermissions()],
+  ["permission paths", 64, (count) => ({ permissions: [{ ...PERMISSION, paths: Array(count).fill("a.txt") }] }), () => createWorkspaceClient(OWNER).acpPermissions()],
+  ["permission changes", 4, (count) => ({ permissions: [{ ...PERMISSION, changes: Array(count).fill({ path: "a.txt", old_text: null, new_text: "", is_cut: false }) }] }), () => createWorkspaceClient(OWNER).acpPermissions()],
+  ["permission options", 16, (count) => ({ permissions: [{ ...PERMISSION, options: Array(count).fill(PERMISSION.options[0]) }] }), () => createWorkspaceClient(OWNER).acpPermissions()],
+  ["remembered approvals", 64, (count) => ({ permissions: approvals(count) }), () => createWorkspaceClient(OWNER).setPermissionMode("chat", "supervised")],
+  ["chat summaries", 10_000, (count) => ({ chats: Array(count).fill({ id: "chat", permissions: approvals(0) }) }), () => createWorkspaceClient(OWNER).chats()],
+  ["listed chat approvals", 64, (count) => ({ chats: [{ id: "chat", permissions: approvals(count) }] }), () => createWorkspaceClient(OWNER).chats()],
+  ["received chat approvals", 64, (count) => ({ chat: { id: "chat", permissions: approvals(count) } }), () => createWorkspaceClient(OWNER).chat("chat")],
+  ["created chat approvals", 64, (count) => ({ chat: { id: "chat", permissions: approvals(count) } }), () => createWorkspaceClient(OWNER).createChat({ id: "chat", title: "Test", project_id: "p", selection: { mode: "auto" } })],
   ["owner questions", 10_000, (count) => ({ questions: Array(count).fill(QUESTION) }), () => createWorkspaceClient(OWNER).questions()],
   ["question choices", 12, (count) => ({ questions: [{ ...QUESTION, choices: Array(count).fill("First") }] }), () => createWorkspaceClient(OWNER).questions()],
   ["answer corrections", 1024, (count) => ({ questions: [{ ...QUESTION, chat_id: "c", answer: { kind: "skip" },

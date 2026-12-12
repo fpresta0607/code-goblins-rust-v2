@@ -372,39 +372,49 @@ export interface McpCall {
   result: unknown;
   error: string | null;
 }
-export interface FileChange {
-  path: string;
-  old_text: string | null;
-  new_text: string | null;
-  is_cut: boolean;
-}
+const fileChangeSchema = z.object({
+  path: z.string(),
+  old_text: z.string().nullable(),
+  new_text: z.string().nullable(),
+  is_cut: z.boolean(),
+});
 
-export interface AcpPermission {
-  id: string;
-  chat_id: string;
-  turn_id: string;
-  title: string;
-  tool_kind: string;
-  command: string | null;
-  raw_input: string | null;
-  folder: string;
-  paths: string[];
-  paths_unknown: boolean;
-  changes: FileChange[];
-  is_whole: boolean;
-  has_hidden_characters: boolean;
-  is_outside_sandbox: boolean;
-  can_allow_in_chat: boolean;
-  options: { index: number; kind: "allow_once" | "reject_once"; label: string }[];
-  created_at_ms: number;
-}
+const permissionSchema = z.object({
+  id: z.string(),
+  chat_id: z.string(),
+  turn_id: z.string(),
+  title: z.string(),
+  tool_kind: z.string(),
+  command: z.string().nullable(),
+  raw_input: z.string().nullable(),
+  folder: z.string(),
+  paths: boundedArray(z.string(), 64),
+  paths_unknown: z.boolean(),
+  changes: boundedArray(fileChangeSchema, 4),
+  is_whole: z.boolean(),
+  has_hidden_characters: z.boolean(),
+  is_outside_sandbox: z.boolean(),
+  can_allow_in_chat: z.boolean(),
+  options: boundedArray(z.object({ index: z.number().int().nonnegative(), kind: z.enum(["allow_once", "reject_once"]), label: z.string() }), 16),
+  created_at_ms: z.number(),
+});
 
-export type ApprovalMode = "supervised" | "auto_accept_edits" | "full_access";
+const chatPermissionsSchema = z.object({
+  mode: z.enum(["supervised", "auto_accept_edits", "full_access"]),
+  allowed_in_chat: boundedArray(z.string(), 64),
+});
+
+export type FileChange = z.infer<typeof fileChangeSchema>;
+export type AcpPermission = z.infer<typeof permissionSchema>;
+export type ChatPermissions = z.infer<typeof chatPermissionsSchema>;
+export type ApprovalMode = ChatPermissions["mode"];
 export type DecisionScope = "once" | "chat";
 
-export interface ChatPermissions {
-  mode: ApprovalMode;
-  allowed_in_chat: string[];
+const chatPermissionFields = z.object({ permissions: chatPermissionsSchema.optional() });
+
+function checkChatPermissions(chat: Chat) {
+  checked(chatPermissionFields, chat);
+  return chat;
 }
 
 export interface CommandRecord {
@@ -607,11 +617,11 @@ export function createWorkspaceClient(token: string) {
     revokeMobileDevice: async (id: string) =>
       record<MobileDevice>(await request(`/mobile/devices/${segment(id)}/revoke`, {}), "device"),
     acpPermissions: async (signal?: AbortSignal) =>
-      list<AcpPermission>(await request("/acp/permissions", undefined, signal), "permissions"),
+      checked(z.object({ permissions: boundedArray(permissionSchema, 10_000) }), await request("/acp/permissions", undefined, signal)).permissions,
     decideAcpPermission: async (permission: AcpPermission, option_index: number | null, scope: DecisionScope = "once") =>
       request(`/chats/${segment(permission.chat_id)}/turns/${segment(permission.turn_id)}/permissions/${segment(permission.id)}`, scope === "once" ? { option_index } : { option_index, scope }),
     setPermissionMode: async (chat: string, mode: ApprovalMode) =>
-      record<ChatPermissions>(await request(`/chats/${segment(chat)}/permission-mode`, { mode }), "permissions"),
+      checked(z.object({ permissions: chatPermissionsSchema }), await request(`/chats/${segment(chat)}/permission-mode`, { mode })).permissions,
     runCommand: async (chat: string, input: { id: string; command: string }) =>
       record<CommandRecord>(await request(`/chats/${segment(chat)}/commands`, input), "command"),
     acpDoctor: async (signal?: AbortSignal) =>
@@ -794,21 +804,22 @@ export function createWorkspaceClient(token: string) {
         await request(`/projects/${segment(id)}/ship/${segment(operation)}`),
         "ship",
       ),
-    chats: async (signal?: AbortSignal) =>
-      list<Chat>(await request("/chats", undefined, signal), "chats"),
+    chats: async (signal?: AbortSignal) => {
+      const chats = list<Chat>(await request("/chats", undefined, signal), "chats");
+      checked(boundedArray(chatPermissionFields, 10_000), chats);
+      return chats;
+    },
     createChat: async (input: {
       id: string;
       title: string;
       project_id: string;
       selection: RouteSelection;
+      sandbox?: { mode: "project_readonly" | "project_write" };
       execution_target?: ExecutionTarget;
       model?: string;
-    }) => record<Chat>(await request("/chats", input), "chat"),
+    }) => checkChatPermissions(record<Chat>(await request("/chats", input), "chat")),
     chat: async (id: string, signal?: AbortSignal) =>
-      record<Chat>(
-        await request(`/chats/${segment(id)}`, undefined, signal),
-        "chat",
-      ),
+      checkChatPermissions(record<Chat>(await request(`/chats/${segment(id)}`, undefined, signal), "chat")),
     sendTurn: async (id: string, turn: { id: string; text: string }) =>
       record<ChatTurn>(
         await request(`/chats/${segment(id)}/turns`, turn),
