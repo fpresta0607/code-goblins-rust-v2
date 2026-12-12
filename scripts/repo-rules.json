@@ -227,7 +227,7 @@
     "crates/goblins-core/src/orchestration.rs": 12,
     "crates/goblins-core/src/playbooks.rs": 7,
     "crates/goblins-core/src/portfolio_queue.rs": 26,
-    "crates/goblins-core/src/projects.rs": 17,
+    "crates/goblins-core/src/projects.rs": 15,
     "crates/goblins-core/src/questions.rs": 2,
     "crates/goblins-core/src/repository_index.rs": 6,
     "crates/goblins-core/src/resources.rs": 37,

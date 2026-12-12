@@ -2335,8 +2335,6 @@ fn validate_relative(value: &str, allow_empty: bool) -> Result<()> {
     Ok(())
 }
 
-/// `main` and `master` are always protected; the remote's own default branch
-/// is protected too when `origin/HEAD` is known.
 async fn administrative_directory(source: &Path, worktree: &Path) -> Result<PathBuf> {
     let common = git_read(
         &Repo::checkout(source),
@@ -2368,21 +2366,54 @@ async fn administrative_directory(source: &Path, worktree: &Path) -> Result<Path
 }
 
 pub(crate) async fn is_default_branch(repo: &Repo, branch: &str) -> Result<bool> {
-    if ["main", "master"].contains(&branch) {
-        return Ok(true);
+    Ok(default_branches(repo)
+        .await?
+        .iter()
+        .any(|name| name == branch))
+}
+
+async fn default_branches(repo: &Repo) -> Result<Vec<String>> {
+    let conventional = || vec!["main".to_owned(), "master".to_owned()];
+    let remotes = git_read(repo, &["remote"], 64 * 1024).await?.checked()?;
+    if !String::from_utf8_lossy(&remotes)
+        .lines()
+        .any(|name| name == "origin")
+    {
+        return Ok(conventional());
     }
-    let remote_head = git_read(
+    let mut listing = Command::from(repo.git_command());
+    listing.args(["ls-remote", "--symref", "origin", "HEAD"]);
+    let listed = run_read(&mut listing, 64 * 1024, REMOTE_TIMEOUT)
+        .await
+        .context(UNREACHABLE_ORIGIN)?;
+    ensure!(listed.status == 0, UNREACHABLE_ORIGIN);
+    if let Some(branch) = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("ref: refs/heads/")?
+                .strip_suffix("\tHEAD")
+        })
+    {
+        return Ok(vec![branch.to_owned()]);
+    }
+    let cached = git_read(
         repo,
-        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
         4096,
     )
     .await?;
-    Ok(remote_head.status == 0
-        && String::from_utf8_lossy(&remote_head.stdout)
+    if cached.status == 0
+        && let Some(branch) = String::from_utf8_lossy(&cached.stdout)
             .trim()
-            .strip_prefix("origin/")
-            == Some(branch))
+            .strip_prefix("refs/remotes/origin/")
+    {
+        return Ok(vec![branch.to_owned()]);
+    }
+    Ok(conventional())
 }
+
+const REMOTE_TIMEOUT: Duration = Duration::from_secs(120);
+const UNREACHABLE_ORIGIN: &str = "origin did not answer when asked for its default branch, so the default branch guard refuses every branch until origin can be reached";
 
 pub(crate) struct CommandOutput {
     pub status: i32,
@@ -2468,6 +2499,138 @@ pub(crate) async fn run_with_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn git_in(directory: &Path, args: &[&str]) -> String {
+        let identity = [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        let all: Vec<&str> = identity.iter().chain(args).copied().collect();
+        let output = git_read(&Repo::checkout(directory), &all, 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            output.status,
+            0,
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn folder(root: &Path, name: &str) -> PathBuf {
+        let path = root.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    async fn clone_of_a_trunk_remote(root: &Path) -> PathBuf {
+        let remote = folder(root, "remote.git");
+        git_in(&remote, &["init", "-q", "--bare", "--initial-branch=trunk"]).await;
+        let seed = folder(root, "seed");
+        git_in(&seed, &["init", "-q", "--initial-branch=trunk"]).await;
+        git_in(&seed, &["commit", "-q", "--allow-empty", "-m", "base"]).await;
+        let url = remote.to_str().unwrap();
+        for target in ["trunk", "main", "master"] {
+            git_in(
+                &seed,
+                &["push", "-q", url, &format!("HEAD:refs/heads/{target}")],
+            )
+            .await;
+        }
+        git_in(root, &["clone", "-q", url, "work"]).await;
+        root.join("work")
+    }
+
+    async fn defaults(repository: &Path, names: &[&str]) -> Vec<bool> {
+        let repo = Repo::checkout(repository);
+        let mut found = Vec::new();
+        for name in names {
+            found.push(is_default_branch(&repo, name).await.unwrap());
+        }
+        found
+    }
+
+    #[tokio::test]
+    async fn the_remote_names_its_default_branch_over_main_master_and_a_stale_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let work = clone_of_a_trunk_remote(root.path()).await;
+        let names = ["trunk", "main", "master", "goblins/task"];
+        assert_eq!(defaults(&work, &names).await, [true, false, false, false]);
+
+        git_in(
+            &work,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        )
+        .await;
+        assert_eq!(defaults(&work, &names).await, [true, false, false, false]);
+    }
+
+    #[tokio::test]
+    async fn a_repository_without_a_remote_protects_main_and_master() {
+        let root = tempfile::tempdir().unwrap();
+        let local = folder(root.path(), "local");
+        git_in(&local, &["init", "-q", "--initial-branch=trunk"]).await;
+        assert_eq!(
+            defaults(&local, &["main", "master", "trunk"]).await,
+            [true, true, false]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_origin_that_names_no_default_falls_back_to_its_cached_head() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = folder(root.path(), "empty.git");
+        git_in(&remote, &["init", "-q", "--bare"]).await;
+        let local = folder(root.path(), "local");
+        git_in(&local, &["init", "-q", "--initial-branch=trunk"]).await;
+        git_in(
+            &local,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        )
+        .await;
+        let names = ["main", "master", "trunk"];
+        assert_eq!(defaults(&local, &names).await, [true, true, false]);
+
+        git_in(
+            &local,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        )
+        .await;
+        assert_eq!(defaults(&local, &names).await, [false, false, true]);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_origin_refuses_every_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let work = clone_of_a_trunk_remote(root.path()).await;
+        let missing = root.path().join("missing.git");
+        git_in(
+            &work,
+            &["remote", "set-url", "origin", missing.to_str().unwrap()],
+        )
+        .await;
+        let repo = Repo::checkout(&work);
+        for name in ["goblins/task", "trunk", "main"] {
+            let refused = is_default_branch(&repo, name).await.unwrap_err();
+            assert!(
+                refused.to_string().contains("default branch"),
+                "{refused:#}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn note_heads_are_cut_in_bytes_at_a_character_boundary() {
