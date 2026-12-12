@@ -732,3 +732,45 @@ async fn over_the_owners_limit_the_oldest_leftovers_go_first_until_under_and_unl
         .collect();
     assert!(held.contains(&"worktrees/shop/unlanded"), "{after}");
 }
+
+#[tokio::test]
+async fn the_storage_report_counts_the_ceo_turns_the_archive_keeps_live() {
+    let fixture = Fixture::new().await;
+    let db = rusqlite::Connection::open(fixture.root.path().join("state/state.sqlite3")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute(
+        "INSERT INTO harness_chats(id,stored) VALUES('ceo','{\"instance_id\":\"instance-ceo\"}')",
+        [],
+    )
+    .unwrap();
+    for (ordinal, turn) in ["turn-1", "turn-2", "turn-3"].iter().enumerate() {
+        db.execute(
+            "INSERT INTO harness_turns(chat_id,id,ordinal,stored) VALUES('ceo',?1,?2,'{\"record\":{\"state\":\"completed\",\"updated_at_ms\":0}}')",
+            rusqlite::params![turn, ordinal as i64],
+        )
+        .unwrap();
+    }
+    for turn in ["turn-1", "turn-2", "gone"] {
+        db.execute(
+            "INSERT INTO archive_kept_turns_v1(chat_id,turn_id,why,kept_at_ms) VALUES('ceo',?1,'a file is a link',0)",
+            [turn],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    fixture.measured().await;
+    let (status, report) = fixture.call("GET", "/v2/storage", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let kept: Vec<&Value> = report["held"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["what"] == "ceo_turns")
+        .collect();
+    assert_eq!(kept.len(), 1, "{report}");
+    let why = kept[0]["why"].as_str().unwrap();
+    assert!(why.starts_with("2 CEO turns stay in the CEO chat"), "{why}");
+    assert!(why.contains("7 days"), "{why}");
+}
