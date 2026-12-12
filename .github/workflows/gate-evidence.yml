@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: gate-evidence-${{ github.event.pull_request.number || inputs.commit }}
@@ -69,6 +70,8 @@ jobs:
           npm run build
           npx --no-install playwright install --with-deps chromium
       - name: Run named Rust, browser and script fixtures
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/check-gate-results.py --commit "$TESTED_COMMIT" --collect
       - name: Retain sanitized counts only
         if: always()

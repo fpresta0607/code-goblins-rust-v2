@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from gate_obligations import HOSTED_JOBS, OBLIGATIONS
 
@@ -29,7 +29,11 @@ def check_main(commit):
 
 
 def github(resource):
-    with urlopen("https://api.github.com/repos/" + resource, timeout=30) as response:
+    headers = {"Accept": "application/vnd.github+json"}
+    if token := os.environ.get("GITHUB_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    request = Request("https://api.github.com/repos/" + resource, headers=headers)
+    with urlopen(request, timeout=30) as response:
         return json.load(response)
 
 
@@ -173,7 +177,7 @@ def execute(tests):
         for test in members:
             count, skipped = counts(test, output) if invocation else (0, 1)
             passed = bool(invocation and process.returncode == 0 and count > 0 and skipped == 0)
-            if invocation and not passed:
+            if invocation and (process.returncode != 0 or count == 0):
                 failed = True
             result = "PASS" if passed else "FAIL"
             results[test] = dict(result=result, executed=count, skipped=skipped)
@@ -239,8 +243,9 @@ def main(argv=None):
                 raise ValueError("Expected a nonempty result matrix")
             rows.extend(matrix)
         lines = candidates(rows, args.gate, args.commit, jobs)
-    except (KeyError, TypeError, OSError, subprocess.CalledProcessError):
-        print("Invalid matrix, unavailable job or incomplete repository", file=sys.stderr)
+    except (KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
+        print(f"Invalid matrix, unavailable job or incomplete repository: {type(error).__name__}: {error}",
+              file=sys.stderr)
         return 1
     except ValueError as error:
         print(error, file=sys.stderr)

@@ -229,6 +229,13 @@ class GateResultsTests(unittest.TestCase):
             self.assertTrue(failed)
             self.assertEqual(results["browser:artifacts"]["result"], "FAIL")
 
+    def test_a_skipped_test_is_a_failed_row_but_not_a_failed_collection(self):
+        process = subprocess.CompletedProcess([], 0, b"test result: ok. 3 passed; 0 failed; 1 ignored;")
+        with patch.object(CHECK.subprocess, "run", return_value=process), redirect_stdout(io.StringIO()):
+            results, failed = CHECK.execute({"core:landing"})
+        self.assertFalse(failed)
+        self.assertEqual(results["core:landing"], {"result": "FAIL", "executed": 3, "skipped": 1})
+
     def test_collection_selects_exact_job_from_this_run_attempt(self):
         self.github.return_value = {"jobs": [dict(self.job, name="Other"), self.job]}
         with patch.dict(os.environ, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2"):
@@ -237,3 +244,21 @@ class GateResultsTests(unittest.TestCase):
             self.github.return_value = {"jobs": [self.job, self.job]}
             with self.assertRaises(ValueError):
                 CHECK.fixture_job("example/project", COMMIT)
+
+
+class GitHubRequestTests(unittest.TestCase):
+    def test_api_calls_carry_the_workflow_token_only_when_one_is_given(self):
+        value = "workflow-token-placeholder"
+        for environment, expected in (({"GITHUB_TOKEN": value}, f"Bearer {value}"), ({}, None)):
+            with self.subTest(token=expected is not None), patch.dict(os.environ, environment, clear=True), \
+                    patch.object(CHECK, "urlopen", return_value=io.BytesIO(b'{"jobs": []}')) as opened:
+                self.assertEqual(CHECK.github("example/project/actions/jobs/456"), {"jobs": []})
+                request = opened.call_args.args[0]
+                self.assertEqual(request.full_url, "https://api.github.com/repos/example/project/actions/jobs/456")
+                self.assertEqual(request.get_header("Authorization"), expected)
+
+    def test_an_unavailable_job_names_its_cause(self):
+        with patch.object(CHECK, "collect", side_effect=OSError("HTTP Error 403: rate limit exceeded")), \
+                redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(CHECK.main(["--commit", COMMIT, "--collect"]), 1)
+        self.assertIn("OSError: HTTP Error 403: rate limit exceeded", errors.getvalue())
