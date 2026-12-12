@@ -182,7 +182,9 @@ pub(super) fn pending(directory: &Path, turn_id: &str) -> Result<Vec<PermissionR
             requests.push(request);
         }
     }
-    requests.sort_by_key(|request| request.created_at_ms);
+    requests.sort_by(|left, right| {
+        (left.created_at_ms, &left.id).cmp(&(right.created_at_ms, &right.id))
+    });
     Ok(requests)
 }
 
