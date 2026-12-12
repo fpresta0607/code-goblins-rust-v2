@@ -108,7 +108,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: semantic-baseline-${{ github.sha }}
-          path: crates/goblins-core/tests/fixtures/semantic-baseline.json
+          path: crates/goblins-core/tests/fixtures/semantic-baseline*.json
           if-no-files-found: error
       - name: Keyring and sandbox test dependencies
         if: env.QUALIFICATION == 'release'

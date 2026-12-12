@@ -70,11 +70,22 @@ struct Embedder {
 
 impl Embedder {
     fn configured() -> Result<Option<Self>> {
-        let Ok(model) = std::env::var("GOBLINS_EMBED_MODEL") else {
+        Self::from_settings(
+            std::env::var("GOBLINS_EMBED_MODEL").ok(),
+            std::env::var("GOBLINS_EMBED_DIGEST").ok(),
+            std::env::var("GOBLINS_EMBED_PORT").ok(),
+        )
+    }
+
+    fn from_settings(
+        model: Option<String>,
+        digest: Option<String>,
+        port: Option<String>,
+    ) -> Result<Option<Self>> {
+        let Some(model) = model else {
             return Ok(None);
         };
-        let digest = std::env::var("GOBLINS_EMBED_DIGEST")
-            .context("pin GOBLINS_EMBED_DIGEST to the installed model SHA-256")?;
+        let digest = digest.context("pin GOBLINS_EMBED_DIGEST to the installed model SHA-256")?;
         ensure!(
             !model.is_empty()
                 && model.len() <= 128
@@ -84,9 +95,7 @@ impl Embedder {
             "invalid embedding model name"
         );
         ensure!(is_digest(&digest), "invalid embedding model digest");
-        let port = std::env::var("GOBLINS_EMBED_PORT")
-            .unwrap_or_else(|_| "11434".into())
-            .parse::<u16>()?;
+        let port = port.as_deref().unwrap_or("11434").parse::<u16>()?;
         ensure!(port > 0, "invalid embedding port");
         let client = reqwest_mcp::Client::builder()
             .no_proxy()
@@ -116,9 +125,12 @@ impl Embedder {
         let models = value["models"]
             .as_array()
             .context("invalid local model list")?;
-        Ok(models.iter().any(|m| {
-            m["name"].as_str() == Some(&self.model) && m["digest"].as_str() == Some(&self.digest)
-        }))
+        Ok(models.iter().any(|model| self.matches_pin(model)))
+    }
+
+    fn matches_pin(&self, model: &serde_json::Value) -> bool {
+        model["name"].as_str() == Some(&self.model)
+            && model["digest"].as_str() == Some(&self.digest)
     }
 
     async fn check_model(&self) -> Result<()> {
