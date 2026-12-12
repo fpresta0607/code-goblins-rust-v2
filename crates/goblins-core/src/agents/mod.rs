@@ -34,7 +34,7 @@ pub use cards::{ACCOUNT, SignInCard, SignInCause};
 pub use elicitation::{ElicitationAnswer, ElicitationAsk, ElicitationCard};
 pub use failure::{AgentFailure, FailureCategory, utc_time};
 pub(crate) use failure::{TurnFailureReport, from_agent as from_agent_error, plain as plain_words};
-pub use install::{Fetch, FetchFuture, HttpsFetch};
+pub use install::{Fetch, FetchFuture, HttpsFetch, unpack_tar_gz};
 pub(crate) use install::{sha256, tree_digest};
 pub use life::{Candidate, CandidateStage, Stage, UpdateOutcome, UpdateRecord, stage};
 use life::{Event, Finding, TurnOutcome};

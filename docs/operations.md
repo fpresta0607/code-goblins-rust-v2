@@ -148,7 +148,10 @@ Tools requiring approval appear in Home's approval flow.
 The scoped provider bridge is generated automatically for chats and never receives the global controller token.
 Agent browser actions use the configured MCP browser server and its supported tools.
 
-For local-site previews on Linux x86-64 and WSL2, open Setup and install the Browser when offered.
+For local-site previews on Linux x86-64 and WSL2, choose Download on the **This computer** card in Setup.
+The same press installs Herdr Core when it is missing or out of date and has a pinned download.
+The Browser is ready as soon as its files pass verification, even when Herdr Core needs the app to reopen.
+Where the sandbox is unavailable, Setup reports that previews are unavailable and offers no browser download.
 Setup downloads the pinned Chrome for Testing headless shell into the engine's private `browser` folder and checks its SHA-256 before unpacking.
 The archive hash was computed from Google's official Linux x86-64 download when the release was pinned.
 Setup reports when the Browser is missing, installing, ready, has a digest mismatch, or cannot start its sandbox.

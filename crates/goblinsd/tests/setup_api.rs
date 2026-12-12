@@ -11,19 +11,26 @@ use axum::{
     http::{Request, StatusCode},
 };
 use goblins_core::{
-    agents::AgentConfig, resources::ResourcePolicy, secrets::StoreChoice, session::SessionService,
+    agents::{AgentConfig, Fetch, FetchFuture},
+    herdr::PINNED_VERSION,
+    resources::ResourcePolicy,
+    secrets::StoreChoice,
+    session::SessionService,
     workflow::WorkflowService,
 };
 use goblinsd::{
     control::{ConnectionInfo, Control, router},
-    setup::{Installer, Machine, Platform},
+    setup::{Installer, Machine, Parts, Pinned, Platform},
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -58,9 +65,56 @@ fn executable(path: &Path, body: &str) {
     written(path, &format!("#!/bin/sh\n{body}\n"));
 }
 
+#[derive(Default)]
+struct FileFetch {
+    fetched: AtomicUsize,
+}
+
+impl Fetch for FileFetch {
+    fn fetch<'a>(&'a self, url: &'a str, destination: &'a Path, _limit: u64) -> FetchFuture<'a> {
+        Box::pin(async move {
+            self.fetched.fetch_add(1, Ordering::SeqCst);
+            let source = url
+                .strip_prefix("file://")
+                .ok_or_else(|| anyhow::anyhow!("the fixture serves only file addresses"))?;
+            fs::copy(source, destination)?;
+            Ok(())
+        })
+    }
+}
+
+fn pinned_herdr(root: &Path) -> Pinned {
+    let packed = root.join("herdr-content");
+    fs::create_dir(&packed).unwrap();
+    executable(
+        &packed.join("herdr-core"),
+        &format!("echo herdr-core {PINNED_VERSION}"),
+    );
+    let archive = root.join("herdr.tar.gz");
+    let made = std::process::Command::new("tar")
+        .args(["--format=ustar", "-czf"])
+        .arg(&archive)
+        .arg("-C")
+        .arg(&packed)
+        .arg("herdr-core")
+        .status()
+        .unwrap();
+    assert!(made.success());
+    Pinned {
+        version: PINNED_VERSION.into(),
+        url: format!("file://{}", archive.display()),
+        sha256: hex::encode(aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA256,
+            &fs::read(&archive).unwrap(),
+        )),
+        program: PathBuf::from("herdr-core"),
+    }
+}
+
 struct Fixture {
     root: TempDir,
     app: Router,
+    fetch: Arc<FileFetch>,
 }
 
 impl Fixture {
@@ -83,6 +137,8 @@ impl Fixture {
             &path("tools/apt-get"),
             &PLACES_PACKAGES.replace("BIN", &path("bin").display().to_string()),
         );
+        let fetch = Arc::new(FileFetch::default());
+        let herdr = pinned_herdr(root.path());
         let service = SessionService::open(
             &path("state"),
             &path("tools/hc"),
@@ -100,10 +156,7 @@ impl Fixture {
         .await
         .unwrap();
         #[cfg(target_os = "linux")]
-        let browser = {
-            let archive = chromium::FixtureArchive::stand_in();
-            chromium::chromium(&service.state_dir, archive.release, archive)
-        };
+        let browser = chromium::file_browser(&service.state_dir, fetch.clone());
         #[cfg(not(target_os = "linux"))]
         let browser = goblins_core::browser::Chromium::new(&service.state_dir);
         let application = goblinsd::application::Application::open_with_browser(
@@ -121,6 +174,7 @@ impl Fixture {
                     apt_get: path("tools/apt-get"),
                     pkexec: path("tools/pkexec"),
                 }),
+                parts: Parts::new(path("parts"), Some(herdr), fetch.clone()),
             },
             browser,
         )
@@ -139,7 +193,7 @@ impl Fixture {
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
         });
-        Self { root, app }
+        Self { root, app, fetch }
     }
 
     async fn send(
@@ -209,19 +263,20 @@ async fn the_setup_names_what_is_missing_and_one_press_installs_it_as_administra
     assert_eq!(listed, StatusCode::OK, "{before}");
     assert_eq!(untouched, "", "looking installed nothing");
     assert_eq!(
-        before["preparation"],
-        json!([{
+        before["preparation"][0],
+        json!({
             "id": "install",
             "title": "Install Bubblewrap, Xvfb and pasta",
             "prepares": ["bubblewrap", "xvfb", "pasta"],
             "needs_administrator": true,
             "by_hand": null
-        }])
+        })
     );
     assert!(!found(&before, "pasta"));
     assert_eq!(dependency(&before, "herdr_core")["version"], "0.1.23");
     assert_eq!(dependency(&before, "herdr_core")["is_current"], true);
     assert_eq!(dependency(&before, "browser")["name"], "Browser");
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 0);
     assert_eq!(pressed, StatusCode::OK, "{prepared}");
     assert_eq!(prepared["prepared"], json!({"outcome": "installed"}));
     assert!(
@@ -260,17 +315,6 @@ async fn a_step_that_is_not_offered_or_a_caller_without_the_owner_token_is_refus
     let present = ["git", "node", "npm", "uv", "bwrap", "Xvfb", "pasta"];
     let fixture = Fixture::new(&present, RUNS_WHAT_IT_IS_GIVEN).await;
 
-    let (_, setup) = fixture.call("GET", "/v2/setup", None).await;
-    if setup["preparation"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|step| step["prepares"] == json!(["browser"]))
-    {
-        let (installed, reply) = fixture.press("install").await;
-        assert_eq!(installed, StatusCode::OK, "{reply}");
-        assert_eq!(reply["prepared"]["outcome"], "installed");
-    }
     let (nothing_missing, conflict) = fixture.press("install").await;
     let (by_hand, refused) = fixture.press("by_hand").await;
     let (unknown_field, _) = fixture
@@ -297,14 +341,43 @@ async fn a_step_that_is_not_offered_or_a_caller_without_the_owner_token_is_refus
 }
 
 #[tokio::test]
-async fn an_out_of_date_herdr_core_is_named_with_its_one_step_and_no_press_installs_it() {
+async fn an_out_of_date_herdr_core_is_one_press_that_installs_the_pinned_one_and_then_asks_to_open_again()
+ {
     let present = ["git", "node", "npm", "uv", "bwrap", "Xvfb", "pasta"];
     let older = PEER.replace("'version': '0.1.23'", "'version': '0.1.20'");
     assert_ne!(older, PEER, "the fixture peer names its version");
     let fixture = Fixture::with_herdr(&present, RUNS_WHAT_IT_IS_GIVEN, &older).await;
 
     let (listed_status, setup) = fixture.call("GET", "/v2/setup", None).await;
-    let (pressed, refused) = fixture.press("herdr_core").await;
+    let (old_step, refused) = fixture.press("herdr_core").await;
+    let (without_token, _) = fixture
+        .send(
+            "POST",
+            "/v2/setup/parts",
+            Some(json!({"operation_id": "press-1"})),
+            None,
+        )
+        .await;
+    let (unknown_field, _) = fixture
+        .call(
+            "POST",
+            "/v2/setup/parts",
+            Some(json!({"operation_id": "press-1", "url": "https://example.invalid/x.tar.gz"})),
+        )
+        .await;
+    let body = json!({"operation_id": "press-1"});
+    let (pressed, answer) = fixture
+        .call("POST", "/v2/setup/parts", Some(body.clone()))
+        .await;
+    let (repeated, again) = fixture.call("POST", "/v2/setup/parts", Some(body)).await;
+    let (fresh, nothing) = fixture
+        .call(
+            "POST",
+            "/v2/setup/parts",
+            Some(json!({"operation_id": "press-2"})),
+        )
+        .await;
+    let (_, after) = fixture.call("GET", "/v2/setup", None).await;
 
     assert_eq!(listed_status, StatusCode::OK, "{setup}");
     let herdr = dependency(&setup, "herdr_core");
@@ -314,20 +387,58 @@ async fn an_out_of_date_herdr_core_is_named_with_its_one_step_and_no_press_insta
         herdr["detail"].as_str().unwrap().contains("0.1.20"),
         "{herdr}"
     );
-    assert_eq!(setup["preparation"][0]["id"], "herdr_core");
-    assert_eq!(setup["preparation"][0]["title"], "Update Herdr Core");
-    assert_eq!(setup["preparation"][0]["needs_administrator"], false);
-    assert!(
-        setup["preparation"][0]["by_hand"]
-            .as_str()
-            .unwrap()
-            .contains("update Code Goblins")
+    let has_browser = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    let (title, prepares) = if has_browser {
+        (
+            "Install Herdr Core and the browser",
+            json!(["herdr_core", "browser"]),
+        )
+    } else {
+        ("Update Herdr Core", json!(["herdr_core"]))
+    };
+    assert_eq!(
+        setup["preparation"],
+        json!([{
+            "id": "parts", "title": title, "prepares": prepares,
+            "needs_administrator": false, "by_hand": null
+        }])
     );
-    assert_eq!(pressed, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(found(&answer, "browser"), has_browser);
+    assert_eq!(answer["preparation"][0]["prepares"], json!(["herdr_core"]));
+    assert_eq!(old_step, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(without_token, StatusCode::FORBIDDEN);
+    assert_eq!(unknown_field, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(pressed, StatusCode::OK, "{answer}");
+    assert_eq!(answer["prepared"], json!({"outcome": "installed"}));
+    assert_eq!(answer["preparation"][0]["id"], "open_again", "{answer}");
+    assert_eq!(
+        dependency(&answer, "herdr_core")["installed"],
+        PINNED_VERSION,
+        "the machine check runs again after the press"
+    );
+    assert_eq!(
+        (repeated, &again["prepared"]),
+        (StatusCode::OK, &answer["prepared"])
+    );
+    assert_eq!(fresh, StatusCode::CONFLICT, "{nothing}");
+    assert_eq!(
+        fixture.fetch.fetched.load(Ordering::SeqCst),
+        1 + usize::from(has_browser)
+    );
+    assert_eq!(after["preparation"], answer["preparation"]);
+    assert!(
+        fixture
+            .root
+            .path()
+            .join("parts/herdr-core")
+            .join(PINNED_VERSION)
+            .join("herdr-core")
+            .is_file()
+    );
     assert_eq!(fixture.asked_for_the_password(), "");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
 async fn one_setup_action_installs_the_browser_without_an_administrator() {
     let present = ["git", "node", "npm", "uv", "bwrap", "Xvfb", "pasta"];
@@ -340,14 +451,72 @@ async fn one_setup_action_installs_the_browser_without_an_administrator() {
     );
     assert_eq!(before["preparation"][0]["prepares"], json!(["browser"]));
     assert_eq!(before["preparation"][0]["needs_administrator"], false);
+    assert_eq!(before["preparation"][0]["id"], "parts");
+    let body = json!({"operation_id": "browser-only"});
+    let (legacy, _) = fixture.press("install").await;
+    let (unauthorized, _) = fixture
+        .send("POST", "/v2/setup/parts", Some(body.clone()), None)
+        .await;
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 0);
 
-    let (status, installed) = fixture.press("install").await;
+    let (status, installed) = fixture
+        .call("POST", "/v2/setup/parts", Some(body.clone()))
+        .await;
+    let (repeated, replay) = fixture.call("POST", "/v2/setup/parts", Some(body)).await;
     let (_, after) = fixture.call("GET", "/v2/setup", None).await;
 
+    assert_eq!(legacy, StatusCode::CONFLICT);
+    assert_eq!(unauthorized, StatusCode::FORBIDDEN);
     assert_eq!(status, StatusCode::OK, "{installed}");
+    assert_eq!(repeated, StatusCode::OK);
+    assert_eq!(replay["prepared"], installed["prepared"]);
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 1);
+    assert_eq!(dependency(&installed, "browser")["installed"], "fixture");
+    assert_eq!(dependency(&after, "browser")["is_current"], true);
+    assert!(fixture.root.path().join("state/browser/fixture").is_dir());
+    assert!(!fixture.root.path().join("parts/browser").exists());
     assert_eq!(installed["prepared"]["outcome"], "installed");
     assert!(found(&after, "browser"));
     assert_eq!(dependency(&after, "browser")["version"], "fixture");
     assert_eq!(after["preparation"], json!([]));
     assert_eq!(fixture.asked_for_the_password(), "");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn setup_checks_the_installed_browser_tree_and_repairs_only_on_a_new_press() {
+    let present = ["git", "node", "npm", "uv", "bwrap", "Xvfb", "pasta"];
+    let fixture = Fixture::new(&present, RUNS_WHAT_IT_IS_GIVEN).await;
+    let first = json!({"operation_id": "original"});
+    let (_, answer) = fixture
+        .call("POST", "/v2/setup/parts", Some(first.clone()))
+        .await;
+    assert!(found(&answer, "browser"));
+    let file = fixture.root.path().join("state/browser/fixture/dash");
+    fs::write(&file, b"changed").unwrap();
+
+    let (_, report) = fixture.call("GET", "/v2/setup", None).await;
+    let (_, replay) = fixture.call("POST", "/v2/setup/parts", Some(first)).await;
+
+    assert!(!found(&report, "browser"));
+    assert_eq!(
+        dependency(&report, "browser")["detail"],
+        "The browser digest does not match the pinned release"
+    );
+    assert_eq!(report["preparation"][0]["prepares"], json!(["browser"]));
+    assert_eq!(replay["prepared"], answer["prepared"]);
+    assert!(!found(&replay, "browser"));
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 1);
+
+    let (_, repaired) = fixture
+        .call(
+            "POST",
+            "/v2/setup/parts",
+            Some(json!({"operation_id": "repair"})),
+        )
+        .await;
+
+    assert!(found(&repaired, "browser"));
+    assert_eq!(repaired["preparation"], json!([]));
+    assert_eq!(fixture.fetch.fetched.load(Ordering::SeqCst), 2);
 }

@@ -8,7 +8,11 @@ use crate::{
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{cmp::Ordering, future::Future};
+use std::{
+    cmp::Ordering,
+    future::Future,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 pub const APP_ID: &str = "goblins";
 pub const TERMINAL_SERVICE_ID: &str = "herdr_core";
@@ -28,6 +32,7 @@ const NO_CONNECTORS: &str = "Goblins installs no connector yet, so none is check
 const NEEDS_SIGN_IN: &str = "the new version needs a sign-in before it takes over";
 const DID_NOT_TAKE_OVER: &str = "the new version did not pass its check";
 const UNPROVEN: &str = "the installed version has not passed its check yet, so it cannot be updated until it is signed in or installed again";
+const NOT_BY_ITSELF: &str = "Not updated by itself";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -639,6 +644,46 @@ pub fn note_refusals(report: &mut UpdatesReport, refused: Vec<Refused>) {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct AutomaticRefusals(Arc<Mutex<Vec<PendingUpdate>>>);
+
+impl AutomaticRefusals {
+    pub fn record(&self, pass: &AutomaticPass) {
+        let refused = pass
+            .refused
+            .iter()
+            .map(|Refused { update, error }| PendingUpdate {
+                state: UpdateState::Failed,
+                reason: Some(format!("{NOT_BY_ITSELF}: {error}")),
+                ..update.clone()
+            })
+            .collect();
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = refused;
+    }
+
+    pub fn note(&self, report: &mut UpdatesReport) {
+        let mut refused = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        refused.retain(|failed| {
+            let row = report.updates.iter_mut().find(|row| {
+                row.kind == failed.kind
+                    && row.id == failed.id
+                    && row.part == failed.part
+                    && row.installed_version == failed.installed_version
+                    && row.available_version == failed.available_version
+            });
+            match row {
+                Some(row) if row.state == UpdateState::Ready => {
+                    row.state = UpdateState::Failed;
+                    row.reason.clone_from(&failed.reason);
+                    true
+                }
+                Some(_) => true,
+                None => false,
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1007,6 +1052,71 @@ mod tests {
 
         assert_eq!(live, ["codex"]);
         assert!(ready_for_all(&overview("starter")).is_empty());
+    }
+
+    #[test]
+    fn an_automatic_refusal_shows_on_its_row_until_the_update_is_gone_or_the_next_pass_clears_it() {
+        let checked = report(
+            &[agent("1.0.0", Some("1.1.0"))],
+            "live",
+            TerminalService::Pinned,
+        );
+        let ready = checked.updates[0].clone();
+        let refusals = AutomaticRefusals::default();
+        refusals.record(&AutomaticPass {
+            refused: vec![Refused {
+                update: ready,
+                error: AgentError::Failed("the probe crashed".into()),
+            }],
+            ..AutomaticPass::default()
+        });
+
+        let mut shown = checked.clone();
+        refusals.note(&mut shown);
+        let mut applied_by_hand = report(
+            &[agent("1.1.0", Some("1.1.0"))],
+            "live",
+            TerminalService::Pinned,
+        );
+        refusals.note(&mut applied_by_hand);
+        let mut offered_again = checked.clone();
+        refusals.note(&mut offered_again);
+
+        assert_eq!(shown.updates[0].state, UpdateState::Failed);
+        assert_eq!(
+            shown.updates[0].reason.as_deref(),
+            Some("Not updated by itself: the probe crashed")
+        );
+        assert!(
+            applied_by_hand
+                .updates
+                .iter()
+                .all(|row| row.state != UpdateState::Failed)
+        );
+        assert_eq!(offered_again, checked);
+    }
+
+    #[test]
+    fn a_pass_that_refuses_nothing_clears_what_the_last_one_refused() {
+        let checked = report(
+            &[agent("1.0.0", Some("1.1.0"))],
+            "live",
+            TerminalService::Pinned,
+        );
+        let refusals = AutomaticRefusals::default();
+        refusals.record(&AutomaticPass {
+            refused: vec![Refused {
+                update: checked.updates[0].clone(),
+                error: AgentError::Failed("the probe crashed".into()),
+            }],
+            ..AutomaticPass::default()
+        });
+        refusals.record(&AutomaticPass::default());
+
+        let mut shown = checked.clone();
+        refusals.note(&mut shown);
+
+        assert_eq!(shown, checked);
     }
 
     #[test]

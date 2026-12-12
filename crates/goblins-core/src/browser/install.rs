@@ -113,9 +113,10 @@ impl InstallStatus {
             Self::Installing => "Installing the pinned browser",
             Self::Ready => "The pinned browser and its sandbox are ready",
             Self::DigestMismatch => "The browser digest does not match the pinned release",
-            Self::SandboxUnavailable => {
-                "The browser sandbox is unavailable. It needs working Bubblewrap"
+            Self::SandboxUnavailable if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
+                "Browser previews are unavailable without a working Bubblewrap sandbox"
             }
+            Self::SandboxUnavailable => "Browser previews are unavailable on this platform",
             Self::Failed(reason) => reason,
         }
     }

@@ -60,7 +60,8 @@ These pictures show sample data from the test fixture controller, captured from 
 
 ### Agents and keys
 
-- **Agents from the registry**: Settings, Agents, More agents installs an agent from the ACP agent registry into a folder of its own, and the engine probes each new agent and gives it no quest until the probe passes.
+- **Agents from the registry**: Settings, Agents, More agents installs an agent in its own folder and probes it to see what it can do.
+  A passing probe lets the engine assign work, but it does not show that the agent can finish a quest.
 - **Agent sign-in**: Sign in uses the methods the agent itself reports, either finishing in a terminal tile that runs the agent's own login or offering the https sign-in address the agent gives to open in your browser.
 - **Provider keys**: a key entered once under Settings, Keys is stored encrypted, is never shown again, and signs in each installed agent that reads that provider's key once a probe with the key passes.
 - **Plan limits**: the Usage tile shows when a plan is at its limit and when it resets, only as its provider reports it.
@@ -121,10 +122,10 @@ Your machine will be its first live run.
 
 Install **Codex**, the registry's `codex-acp` entry ("ACP adapter for OpenAI's coding assistant"), the same way.
 It installs from npm (`@agentclientprotocol/codex-acp`) inside Ubuntu with package scripts turned off, and it is probed before any work.
-Sign in works as for Claude Agent, with the methods Codex reports, and nothing in this build is specific to a ChatGPT sign-in or a device code.
+Sign in offers the methods Codex reports, with no special handling for a ChatGPT sign-in or a device code.
 The only key it reads is `OPENAI_API_KEY`, so a saved OpenAI key signs it in per use while it still needs a sign-in.
-The release contract qualifies Claude Code, Codex and Pi live for 2.0.
-This build has no qualified state yet, so Codex, like every agent, is given work once its probe passes.
+The 2.0 release requires a live run for Claude Code, Codex and Pi, and none has a recorded pass yet.
+In this build Codex can be given work once its probe passes.
 Your machine will be its first live run.
 
 ### Pi with an OpenRouter key
@@ -134,7 +135,7 @@ Save your OpenRouter key in Settings, Keys: press Add key on the OpenRouter row,
 On Windows the engine keeps keys in its own owner-only encrypted file inside Ubuntu and never in the Linux keyring, and the app never shows a saved key again.
 Saving the key probes each installed agent that reads `OPENROUTER_API_KEY` and still needs a sign-in, Pi among them, with the key.
 When that probe passes, the engine records that the key signs in Pi, the OpenRouter row says so, and Pi's sessions start with the key in their environment.
-Installing Pi after saving the key works too, because when an agent's first probe asks for a sign-in, the engine tries the saved keys.
+If you install Pi after saving the key, the engine tries the saved keys when the first probe asks for a sign-in.
 If Pi's probe passes without asking for a sign-in, the key is not linked to it, so check that the OpenRouter row lists Pi.
 Where `goblinsd` is on your path, as in a source build, `goblinsd --state-dir <state folder> key save openrouter` does the same from a terminal: it asks for the key at a prompt that hides what you type, saves it through the running engine and prints which agents it signs in.
 On Windows the desktop app does not put `goblinsd` on the path inside Ubuntu, so use Settings there.
@@ -181,7 +182,7 @@ These are on the integration branch and not in 2.0.0-2.
 - A first run that offers Claude Code, Codex and Pi first, finds your projects folder, and shows what the computer lacks with one press to install it on Linux and macOS.
 - Cards that finish or renew an agent's sign-in, pass on what an agent asks you for, and ask for a provider key or a project secret.
 - Standard AG-UI events from the engine, read in the app through the official AG-UI client, with a reconnect that resumes after the last event it saw.
-- The Browser tile previewing a project's running local sites, with a picture of each and a reload when a goblin changes the site, through a Chromium you name in `GOBLINS_CHROMIUM`.
+- The Browser tile previewing a project's running local sites, with a picture of each and a reload when a goblin changes the site, through the pinned Chromium that Setup verifies and installs on Linux x86-64 and WSL2.
 - One Git tile with sections for pull requests, the merge train, issues and changes, read from GitHub through `gh`.
 - Models, modes and effort levels listed per agent and account, with context sizes and prices from the dated catalog where it has them, and routing that passes over a model the agent does not offer.
 - Stages that start from the verified work of the stages before them.
@@ -211,7 +212,7 @@ These are in open pull requests.
 - Moving a stalled quest to another agent, and permission requests that last across a restart.
 - A network of its own for each sandbox.
 - Watching and taking over a goblin's own screen from the app.
-- The Browser tile's own pinned Chromium, with a profile per project and site approval.
+- Site approval in the Browser tile.
 - The phone's screens for its new pairing, with notifications and private access over Tailscale.
 - The app's own updater with rollback, and a tray that keeps the app running after its last window closes.
 - The macOS sandbox, so agents run on a Mac.

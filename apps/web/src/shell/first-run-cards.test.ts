@@ -4,7 +4,7 @@ import { AGENT_SIGNING_IN } from "../gallery/settings-fixtures.ts";
 import type { FolderEntry } from "../folders-api.ts";
 import type { AgentOverview, AvailableAgent, InstalledAgent } from "../settings-api.ts";
 import type { SetupDependency } from "../setup-api.ts";
-import { ceoRunners, isCeoRunning, machineLoadable, recentRepositories, repositories, setupAgents, setupMachine } from "./first-run-cards.ts";
+import { ceoRunners, isCeoRunning, machineLoadable, partsPress, recentRepositories, repositories, setupAgents, setupMachine } from "./first-run-cards.ts";
 
 const installed = (id: string, name: string, state: InstalledAgent["state"] = "ready"): InstalledAgent => ({ id, name, version: "1", state, reason: null, sign_in: null });
 const offered = (id: string, name: string, changes: Partial<AvailableAgent> = {}): AvailableAgent => ({
@@ -142,7 +142,7 @@ for (const { name, ceo, chat, isRunning } of RUNNING_CASES) {
   });
 }
 
-const dependency = (id: string, changes: Partial<SetupDependency> = {}): SetupDependency => ({ id, name: id, found: true, version: "1.0.0", detail: null, is_current: null, ...changes });
+const dependency = (id: string, changes: Partial<SetupDependency> = {}): SetupDependency => ({ id, name: id, found: true, version: "1.0.0", detail: null, is_current: null, installed: null, ...changes });
 const installStep = { id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null };
 const herdrStep = { id: "herdr_core", title: "Update Herdr Core", prepares: ["herdr_core"], needs_administrator: false, by_hand: "update Code Goblins" };
 
@@ -208,4 +208,64 @@ test("a step that only says how to do it by hand offers no install press", () =>
   assert.equal(view.install, null);
   assert.deepEqual(view.byHand, [byHand]);
   assert.equal(view.isWaiting, true);
+});
+
+const partsStep = { id: "parts", title: "Update Herdr Core", prepares: ["herdr_core"], needs_administrator: false, by_hand: null };
+
+test("an out-of-date Herdr Core with a pinned download is one press of its own, not a step by hand", () => {
+  const view = setupMachine({ dependencies: [dependency("git"), dependency("herdr_core", { version: "0.1.20", is_current: false })], preparation: [partsStep] });
+  assert.equal(view.parts, partsStep);
+  assert.equal(view.install, null);
+  assert.deepEqual(view.byHand, []);
+  assert.equal(view.isWaiting, true);
+  assert.deepEqual(view.rows.map((row) => [row.id, row.state]), [["herdr_core", "outdated"]]);
+  assert.equal(partsPress(partsStep), "Update");
+  assert.equal(partsPress({ ...partsStep, title: "Install Herdr Core and the browser" }), "Download");
+});
+
+test("a part installed and waiting for the app to open again is a step by hand and still not ready", () => {
+  const openAgain = { id: "open_again", title: "Open Code Goblins again", prepares: ["herdr_core"], needs_administrator: false, by_hand: "close Code Goblins and open it again" };
+  const view = setupMachine({ dependencies: [dependency("herdr_core", { version: "0.1.20", is_current: false, installed: "0.1.23" })], preparation: [openAgain] });
+  assert.equal(view.parts, null);
+  assert.deepEqual(view.byHand, [openAgain]);
+  assert.deepEqual(view.lit, [false]);
+});
+
+test("an optional program says what is missing, and a counted one keeps only its state", () => {
+  const said = "Browser previews are unavailable on this computer";
+  const view = setupMachine({
+    dependencies: [dependency("browser", { found: false, version: null, detail: said }), dependency("pasta", { found: false, version: null, detail: "pasta was not found" })],
+    preparation: [{ ...installStep, prepares: ["pasta"] }],
+  });
+  assert.deepEqual(
+    view.rows.map((row) => [row.id, row.detail]),
+    [
+      ["pasta", null],
+      ["browser", said],
+    ],
+  );
+});
+
+test("the browser row keeps the engine's install result and shares the download with Herdr Core", () => {
+  const step = { ...partsStep, title: "Install Herdr Core and the browser", prepares: ["herdr_core", "browser"] };
+  const detail = "The browser digest does not match the pinned release";
+  const view = setupMachine({
+    dependencies: [dependency("herdr_core", { is_current: false }), dependency("browser", { found: false, version: null, detail })],
+    preparation: [step],
+  });
+
+  assert.equal(view.parts, step);
+  assert.equal(view.install, null);
+  assert.deepEqual(view.lit, [false, false]);
+  assert.equal(view.rows[1].detail, detail);
+});
+
+test("a verified browser shows its version and needs no restart", () => {
+  const browser = dependency("browser", { is_current: true, installed: "1.0.0", detail: "The pinned browser and its sandbox are ready" });
+  const view = setupMachine({ dependencies: [browser], preparation: [] });
+
+  assert.deepEqual(view.rows.map((row) => [row.state, row.version]), [["ready", "1.0.0"]]);
+  assert.equal(view.readyCount, 1);
+  assert.equal(view.isWaiting, false);
+  assert.equal(view.parts, null);
 });

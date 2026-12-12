@@ -1,6 +1,6 @@
 import { useEffect, useRef, type HTMLAttributes } from "react";
 import { Icon } from "../../Icon";
-import type { MachineRow, MachineState, MachineView } from "../../shell/first-run-cards";
+import { partsPress, type MachineRow, type MachineState, type MachineView } from "../../shell/first-run-cards";
 import { DialogueFrame } from "../dialogue-frame";
 import { Keycap } from "../keycap";
 import type { Loadable } from "../loadable";
@@ -12,6 +12,14 @@ import { TextButton } from "../text-button";
 import { AccountLine } from "./account-line";
 import { CardFoot } from "./card-foot";
 import { CardHeader } from "./card-header";
+
+const PARTS_DETAIL = "Checks each download against its pinned SHA-256 before installing";
+
+function rowDetail(row: MachineRow): string {
+  if (row.id === "browser" && row.detail) return row.detail;
+  const state = row.version ? `${STATE_TEXT[row.state]}, ${row.version}` : STATE_TEXT[row.state];
+  return row.detail ? `${state}: ${row.detail}` : state;
+}
 
 const STATE_TEXT: Readonly<Record<MachineState, string>> = {
   ready: "ready",
@@ -26,22 +34,36 @@ type SetupMachineCardProps = Pick<HTMLAttributes<HTMLDivElement>, "data-feature"
   isInstalling: boolean;
   isBusy: boolean;
   failure?: string;
+  progress?: string;
   onInstall: () => void;
+  onInstallParts: () => void;
   onRetry: () => void;
   onContinue: () => void;
 };
 
 function MachineLine({ row }: { row: MachineRow }) {
+  const icon = row.state === "ready" ? "check" : row.state === "optional" ? "minus" : "warning";
   return (
     <AccountLine
-      lead={<Icon name={row.state === "optional" ? "minus" : "warning"} className="mx-1 size-icon-lg text-muted" />}
+      lead={<Icon name={icon} className="mx-1 size-icon-lg text-muted" />}
       name={row.name}
-      detail={row.version ? `${STATE_TEXT[row.state]}, ${row.version}` : STATE_TEXT[row.state]}
+      detail={rowDetail(row)}
     />
   );
 }
 
-export function SetupMachineCard({ machine, isInstalling, isBusy, failure, onInstall, onRetry, onContinue, "data-feature": feature }: SetupMachineCardProps) {
+export function SetupMachineCard({
+  machine,
+  isInstalling,
+  isBusy,
+  failure,
+  progress = "Installing",
+  onInstall,
+  onInstallParts,
+  onRetry,
+  onContinue,
+  "data-feature": feature,
+}: SetupMachineCardProps) {
   const view = machine.status === "ready" ? machine.data : null;
   const isReady = view !== null && !view.isWaiting;
   const continueRef = useRef<HTMLButtonElement>(null);
@@ -55,10 +77,11 @@ export function SetupMachineCard({ machine, isInstalling, isBusy, failure, onIns
       <CardHeader persona="ceo" state={isInstalling ? "working" : "idle"} title="This computer" />
       <div className="-m-1 grid min-h-0 content-start gap-3 overflow-y-auto p-1">
         <Loaded state={machine} unavailable="Setup is not reported yet" onRetry={onRetry}>
-          {({ rows, lit, readyCount, byHand }) => (
+          {({ rows, lit, readyCount, byHand, parts }) => (
             <>
               <BlockMeter lit={lit} label={`${readyCount} of ${lit.length} ready`} />
               {rows.length === 0 ? <StateLine kind="note" text="All ready" /> : <div className="grid">{rows.map((row) => <MachineLine key={row.id} row={row} />)}</div>}
+              {parts && <AccountLine lead={<Icon name="download" className="mx-1 size-icon-lg text-muted" />} name={parts.title} detail={PARTS_DETAIL} />}
               {byHand.map((step) => (
                 <AccountLine key={step.id} lead={<Icon name="wrench" className="mx-1 size-icon-lg text-muted" />} name={step.title} detail={step.by_hand} />
               ))}
@@ -72,7 +95,7 @@ export function SetupMachineCard({ machine, isInstalling, isBusy, failure, onIns
             <span aria-hidden="true">
               <Pips label="installing" />
             </span>
-            Installing
+            {progress}
           </>
         )}
       </p>
@@ -88,6 +111,11 @@ export function SetupMachineCard({ machine, isInstalling, isBusy, failure, onIns
               Continue
             </TextButton>
             <span className="flex-1" />
+            {view?.parts && (
+              <Keycap icon="download" disabled={isBusy} onClick={onInstallParts}>
+                {partsPress(view.parts)}
+              </Keycap>
+            )}
             {view?.install && (
               <Keycap icon={view.install.needs_administrator ? "shield" : "download"} disabled={isBusy} onClick={onInstall}>
                 Install

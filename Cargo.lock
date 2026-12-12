@@ -1130,6 +1130,7 @@ dependencies = [
  "goblins-core",
  "hex",
  "libc",
+ "proc-macro2",
  "redis",
  "regex",
  "reqwest 0.13.5",
@@ -1140,6 +1141,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "syn 2.0.119",
  "sysinfo",
  "tempfile",
  "thiserror",
@@ -1149,6 +1151,17 @@ dependencies = [
  "uuid",
  "x11rb",
  "zeroize",
+]
+
+[[package]]
+name = "goblins-desktop-update"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "minisign-verify",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1821,6 +1834,12 @@ name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"

@@ -108,6 +108,18 @@ async function assertShown(scope, texts, label) {
   }
 }
 
+async function assertBrowserSetup(page, label) {
+  const card = (name) => page.getByRole("group", { name: `Setup: ${name}`, exact: true });
+  const unavailable = card("computer missing programs");
+  await assertShown(unavailable, ["Browser", "Browser previews are unavailable without a working Bubblewrap sandbox"], label);
+  assert.equal(await unavailable.getByRole("button", { name: "Download" }).count(), 0);
+  const combined = card("herdr core and browser missing");
+  await assertShown(combined, ["Install Herdr Core and the browser", "Install the pinned browser in Setup"], label);
+  await assertNamed(combined, "button", ["Download"], label);
+  await assertShown(card("browser digest mismatch"), ["The browser digest does not match the pinned release"], label);
+  await assertShown(card("computer ready"), ["Browser", "ready, 1.2.3"], label);
+}
+
 async function assertNamed(scope, role, names, label) {
   for (const name of names) {
     assert.ok(await scope.getByRole(role, { name, exact: true }).first().isVisible(), `${label}: no ${role} named "${name}"`);
@@ -203,6 +215,9 @@ async function assertSettingsContent(page, label) {
   await assertShown(state("Settings: not served yet"), ["Accounts are not reported yet", "Agents are not reported yet"], label);
   await assertNamed(state("Settings: storage"), "img", ["Disk use: Worktrees 8.1 GB, Build caches 6.4 GB, Package stores 3.9 GB, Agents 1.2 GB, Logs 310 MB, History 2.2 GB"], label);
   await assertShown(state("Settings: storage"), ["11 GB can be rebuilt"], label);
+  await assertShown(state("Settings: backup"), ["Backed up 14 MB in /media/disk/goblins-backup", "it holds commits that have not landed in its project"], label);
+  await assertNamed(state("Settings: backup"), "button", ["Back up", "Copy command"], label);
+  await assertShown(state("Settings: backing up"), ["Backing up"], label);
   await assertShown(state("Settings: archived chat"), ["Pip", "Fix the lint warnings in the billing page and keep the tests passing", "done, Nov 4, 2026, 12:00 PM", "the agent stopped answering"], label);
   await assertNamed(state("Settings: archived chat"), "button", ["Delete archive through November 2026"], label);
 
@@ -635,6 +650,7 @@ try {
     await assertOverlapContent(page, theme);
     await assertTrainContent(page, theme);
     await assertSignInContent(page, theme);
+    await assertBrowserSetup(page, theme);
   }
   await assertSettingsBehavior(page, consoleLines);
   await assertClean(page, SETTINGS_SECTION, "after pressing");
@@ -662,6 +678,7 @@ try {
     await assertTrainContent(phone, label);
     await assertSettingsContent(phone, label);
     await assertSignInContent(phone, label);
+    await assertBrowserSetup(phone, label);
   }
   await phone.close();
 

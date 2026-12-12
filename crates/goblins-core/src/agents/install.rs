@@ -522,6 +522,15 @@ fn tree_entries(root: &Path, folder: &Path, hasher: &mut Sha256) -> Result<()> {
     Ok(())
 }
 
+pub fn unpack_tar_gz(archive: &Path, into: &Path, deadline: std::time::Instant) -> Result<()> {
+    archive::unpack(
+        Packing::TarGzip,
+        std::fs::File::open(archive)?,
+        into,
+        deadline,
+    )
+}
+
 pub(crate) fn tree_digest(root: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     tree_entries(root, root, &mut hasher)?;

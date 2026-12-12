@@ -73,11 +73,12 @@ export function createSetup() {
       program("xvfb", "Xvfb", "21.1.11"),
       program("pasta", "pasta", null, { found: false, detail: "pasta was not found" }),
       program("herdr_core", "Herdr Core", "0.1.23", { detail: "requires 0.1.23", is_current: true }),
-      program("browser", "Browser", null, { found: false, detail: "The browser sandbox is unavailable. It needs working Bubblewrap" }),
+      program("browser", "Browser", null, { found: false, detail: "Browser previews are unavailable without a working Bubblewrap sandbox" }),
       program("keyring", "System keyring", "0.12.0", { detail: "found its client program secret-tool; the keyring itself was not opened" }),
     ],
     preparation: [{ id: "install", title: "Install Bubblewrap and pasta", prepares: ["bubblewrap", "pasta"], needs_administrator: true, by_hand: null }],
     outcomes: [],
+    partsOutcomes: [],
     gate: null,
     readGate: null,
     reads: 0,
@@ -90,6 +91,7 @@ function answerSetup(fixture, url, method, body) {
   if (url.pathname === "/v2/setup" && method === "GET") {
     return { dependencies: setup.dependencies, preparation: setup.preparation, ceo: { assigned: false, project_id: null, chat_id: null }, projects: { registered: fixture.projects.length } };
   }
+  if (url.pathname === "/v2/setup/parts") return answerSetupParts(fixture, method, body);
   assert.equal(url.pathname, "/v2/setup/prepare");
   assert.equal(method, "POST");
   assert.deepEqual(body, { step: "install" }, "a press names the install step and nothing else");
@@ -99,9 +101,36 @@ function answerSetup(fixture, url, method, body) {
   if (prepared.outcome === "installed") {
     for (const dependency of setup.dependencies) if (step.prepares.includes(dependency.id)) Object.assign(dependency, { found: true, version: "9.9.9", detail: null });
     setup.preparation = setup.preparation.filter((offered) => offered !== step);
+    if (step.prepares.includes("bubblewrap")) {
+      setup.dependencies.find((dependency) => dependency.id === "browser").detail = "Install the pinned browser in Setup";
+      setup.preparation.push({ id: "parts", title: "Install the browser", prepares: ["browser"], needs_administrator: false, by_hand: null });
+    }
   }
   return { prepared };
 }
+function answerSetupParts(fixture, method, body) {
+  const setup = fixture.setup;
+  assert.equal(method, "POST");
+  assert.deepEqual(Object.keys(body), ["operation_id"], "a press for Herdr Core and the browser carries its operation alone");
+  assert.match(body.operation_id, /^[0-9a-f-]{36}$/);
+  const step = setup.preparation.find((offered) => offered.id === "parts");
+  assert.ok(step, "only a download the engine offers is pressed");
+  const prepared = setup.partsOutcomes.shift() ?? { outcome: "installed" };
+  if (prepared.outcome === "installed") {
+    setup.preparation = setup.preparation.filter((offered) => offered !== step);
+    if (step.prepares.includes("browser")) {
+      const browser = setup.dependencies.find((dependency) => dependency.id === "browser");
+      Object.assign(browser, { found: true, version: "1.2.3", installed: "1.2.3", is_current: true, detail: "The pinned browser and its sandbox are ready" });
+    }
+    if (step.prepares.includes("herdr_core")) {
+      setup.dependencies.find((dependency) => dependency.id === "herdr_core").installed = "0.1.23";
+      const by_hand = "Herdr Core is installed in Goblins's own folder; close Code Goblins and open it again to use it";
+      setup.preparation.push({ id: "open_again", title: "Open Code Goblins again", prepares: ["herdr_core"], needs_administrator: false, by_hand });
+    }
+  }
+  return { prepared, dependencies: setup.dependencies, preparation: setup.preparation };
+}
+
 const UNSERVED_ROUTES = [
   /^\/v2\/setup(\/|$)/,
   /^\/v2\/updates(\/|$)/,
@@ -279,6 +308,40 @@ export function serveArchive() {
     "/v2/storage/archive/delete": remove,
   };
   return { archive, answers };
+}
+
+export const BACKUP_STATE_DIR = "/home/dana/.goblins";
+
+export function serveBackup() {
+  const unlanded = `${BACKUP_STATE_DIR}/worktrees/atlas/quest-7`;
+  const backup = { taken: [], plans: [] };
+  const take = (request) => {
+    const body = request.postDataJSON();
+    assert.deepEqual(Object.keys(body).sort(), ["operation_id", "path"], "a backup names its operation and its path alone");
+    backup.taken.push(body);
+    return {
+      body: {
+        operation_id: body.operation_id,
+        backup: body.path,
+        state_dir: BACKUP_STATE_DIR,
+        bytes: 14_000_000,
+        files: [{ path: "state.sqlite3", bytes: 14_000_000 }],
+        created_at_ms: Date.now(),
+        left_out: ["secrets"],
+        keys: "Saved keys are not in a backup.",
+      },
+    };
+  };
+  const plan = (request) => {
+    const isRemovingData = new URL(request.url()).searchParams.get("remove_data") === "true";
+    backup.plans.push(isRemovingData);
+    const removes = isRemovingData ? [{ path: `${BACKUP_STATE_DIR}/state.sqlite3`, what: "the engine's database; it is in the backup" }] : [];
+    const keeps = isRemovingData
+      ? [{ path: unlanded, why: "it holds commits that have not landed in its project" }]
+      : [{ path: BACKUP_STATE_DIR, why: "all engine data stays; --remove-data removes what the backup holds" }];
+    return { body: { state_dir: BACKUP_STATE_DIR, install_dir: null, remove_data: isRemovingData, removes, keeps, notes: ["No branch is removed in any repository."] } };
+  };
+  return { backup, unlanded, answers: { "/v2/storage/backup": take, "/v2/storage/uninstall-plan": plan } };
 }
 
 const galleryJson = (name) => JSON.parse(readFileSync(new URL(`../src/gallery/${name}`, import.meta.url), "utf8"));

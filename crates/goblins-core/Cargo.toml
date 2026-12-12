@@ -39,11 +39,13 @@ rmcp = { version = "3", default-features = false, features = ["client", "server"
 
 tempfile.workspace = true
 
-[dev-dependencies]
-goblins-core = { path = ".", features = ["test-support"] }
-
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+
+[dev-dependencies]
+goblins-core = { path = ".", features = ["test-support"] }
+proc-macro2 = "1"
+syn = { version = "2", features = ["full"] }

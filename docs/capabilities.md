@@ -168,6 +168,11 @@ Keys, sign-ins and the transcripts of quests not yet archived stay because a bac
 A registered project's files, branches and commits are never changed; Git drops a removed worktree's entry from the Git data of the project it belongs to.
 It refuses while an engine holds the state directory.
 
+Settings, under Storage, takes the same backup while the engine runs through `POST /v2/storage/backup`, which only the owner's token reaches.
+It takes a full path of a new folder outside the state directory whose parent exists, refuses a path that exists, a relative path, a path with `.` or `..` and one whose parent resolves into the state directory, and answers a repeated press under the same operation once; that memory of operations lasts until the engine restarts.
+Settings shows the exact `goblinsd restore` and `goblinsd uninstall --backup <new path> --confirm` commands to run with Goblins quit, and the uninstall's list from `GET /v2/storage/uninstall-plan`, read by the running engine and read again by the uninstall itself.
+No route restores or uninstalls from inside the running engine, and removing the package comes after the uninstall command.
+
 These commands were run by automated tests on Linux in temporary directories.
 No uninstall or restore was run on a real macOS machine or inside WSL on a real Windows machine.
 The one-step directory swap on macOS is compiled and was not run.

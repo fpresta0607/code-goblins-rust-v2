@@ -322,6 +322,17 @@ impl Fetch for FixtureArchive {
     }
 }
 
+pub fn file_browser(state_dir: &Path, fetch: Arc<dyn Fetch>) -> Arc<Chromium> {
+    let archive = FixtureArchive::new("#!/chromium/dash\nexit 0\n", "");
+    let source = state_dir.join("fixture.zip");
+    std::fs::copy(archive.directory.path().join("fixture.zip"), &source).unwrap();
+    let release = ChromiumRelease {
+        url: format!("file://{}", source.display()).leak(),
+        ..archive.release
+    };
+    chromium(state_dir, release, fetch)
+}
+
 pub fn relay() -> Relay {
     match option_env!("CARGO_BIN_EXE_goblinsd") {
         Some(engine) => Relay::new(engine, vec![INTERNAL_COMMAND.into()]),
