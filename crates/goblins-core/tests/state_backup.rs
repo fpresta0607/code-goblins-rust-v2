@@ -336,7 +336,7 @@ async fn a_backup_leaves_keys_and_run_time_records_out_and_says_which() {
     );
     assert!(!fixture.backup.join("chats/chat/turn/launch.json").exists());
     for name in [backup::IDENTITY, backup::MANIFEST, backup::DATABASE] {
-        let bytes = fs::read(fixture.backup.join(&name)).unwrap();
+        let bytes = fs::read(fixture.backup.join(name)).unwrap();
         assert!(
             !bytes
                 .windows(marker.len())
