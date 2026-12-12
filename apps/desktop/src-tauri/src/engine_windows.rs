@@ -67,7 +67,6 @@ pub struct Engine {
     plan_lines: Mutex<Vec<String>>,
     /// The distribution and user of the engine this shell last reached.
     reached: Mutex<Option<Target>>,
-    /// A shipped version that failed to start and was rolled back in this run.
     rolled_back: Mutex<Option<String>>,
     watching: AtomicBool,
 }

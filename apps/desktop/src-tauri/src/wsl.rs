@@ -840,8 +840,6 @@ pub enum Plan {
     Nothing,
 }
 
-/// `rolled_back` is a shipped version that failed to start earlier in this
-/// run of the shell; it is not selected a second time.
 pub fn plan(shipped: Option<Shipped>, selected: Option<&str>, rolled_back: Option<&str>) -> Plan {
     match (shipped, selected) {
         (None, None) => Plan::Nothing,
