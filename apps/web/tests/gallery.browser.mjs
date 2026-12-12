@@ -203,6 +203,8 @@ async function assertSettingsContent(page, label) {
   await assertShown(state("Settings: not served yet"), ["Accounts are not reported yet", "Agents are not reported yet"], label);
   await assertNamed(state("Settings: storage"), "img", ["Disk use: Worktrees 8.1 GB, Build caches 6.4 GB, Package stores 3.9 GB, Agents 1.2 GB, Logs 310 MB, History 2.2 GB"], label);
   await assertShown(state("Settings: storage"), ["11 GB can be rebuilt"], label);
+  await assertShown(state("Settings: archived chat"), ["Pip", "Fix the lint warnings in the billing page and keep the tests passing", "done, Nov 4, 2026, 12:00 PM", "the agent stopped answering"], label);
+  await assertNamed(state("Settings: archived chat"), "button", ["Delete archive through November 2026"], label);
 
   await assertShown(state("Settings: nothing pending"), ["Goblins 2.0.0", "up to date, checked 2 hours ago"], label);
   assert.equal(await state("Settings: nothing pending").locator("[data-keycap]").count(), 0, `${label}: no keycap with nothing pending`);
