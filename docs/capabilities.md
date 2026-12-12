@@ -98,7 +98,10 @@ The proxy checks the listener identity of each site granted to an open tab or pi
 When the last grant ends, the proxy closes the site's connections.
 The browser stops when the last tab closes or its last viewed site stops and no picture is being taken.
 Every request a page makes is held until the engine has checked it, whatever its type.
-A system-call filter denies debugging, key, kernel-module, mount, namespace and similar calls, the browser cannot gain privileges, and its processes, open files and memory are capped.
+The seccomp filter uses a deny list for debugging, cross-process access, kernel modules, mounts, namespaces, system administration and other sensitive calls.
+For IPv4 and IPv6 it permits only stream and datagram sockets with the default protocol, TCP or UDP.
+Building an allow list from a trace of the pinned shell is future work.
+The browser cannot gain privileges, and its processes, open files and memory are capped.
 The tile stays unavailable when the install fails verification or its sandbox cannot start.
 Agent browser tools require a configured MCP provider such as Playwright MCP.
 

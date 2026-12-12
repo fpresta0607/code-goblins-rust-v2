@@ -186,6 +186,23 @@ while True:
     result = {}
     if method == 'Browser.getVersion':
         result = {'product': 'Stand-in/1'}
+    elif method == 'Probe.garbage':
+        import fcntl
+        locked = open('/chromium/dash', 'rb')
+        fcntl.flock(locked, fcntl.LOCK_EX)
+        outgoing.write(b'invalid\0')
+        continue
+    elif method == 'Probe.restrictions':
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        for number in params['numbers']:
+            code = libc.syscall(number, -1, -1, -1, -1, -1, -1)
+            result[str(number)] = ctypes.get_errno() if code < 0 else 0
+        for family, kind, protocol in params['sockets']:
+            descriptor = libc.socket(family, kind, protocol)
+            result[f'{family}/{kind}/{protocol}'] = ctypes.get_errno() if descriptor < 0 else 0
+            if descriptor >= 0:
+                os.close(descriptor)
     elif method == 'Probe.calls':
         result = {'calls': calls}
     elif method == 'Probe.arguments':

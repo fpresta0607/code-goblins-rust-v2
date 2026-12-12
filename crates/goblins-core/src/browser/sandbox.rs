@@ -136,8 +136,8 @@ impl BrowserSandbox {
                 if libc::dup2(copies[pipes], SECCOMP_DESCRIPTOR) < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                for copy in copies.iter().take(sources.len()) {
-                    libc::close(*copy);
+                if libc::syscall(libc::SYS_close_range, SECCOMP_DESCRIPTOR + 1, u32::MAX, 0) != 0 {
+                    return Err(io::Error::last_os_error());
                 }
                 if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                     return Err(io::Error::last_os_error());

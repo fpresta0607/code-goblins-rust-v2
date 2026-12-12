@@ -139,6 +139,108 @@ async fn a_denied_syscall_fails_with_a_permission_error_while_ordinary_ones_run(
 }
 
 #[tokio::test]
+async fn the_filter_rejects_privileged_and_cross_process_calls() {
+    let sandboxed = Sandboxed::new().await;
+    let calls = [
+        ("pidfd_getfd", 438),
+        ("pidfd_open", 434),
+        ("kcmp", 312),
+        ("syslog", 103),
+        ("process_madvise", 440),
+        ("memfd_secret", 447),
+        ("landlock_create_ruleset", 444),
+        ("landlock_add_rule", 445),
+        ("landlock_restrict_self", 446),
+        ("acct", 163),
+        ("quotactl", 179),
+        ("quotactl_fd", 443),
+        ("settimeofday", 164),
+        ("clock_settime", 227),
+        ("clock_adjtime", 305),
+        ("adjtimex", 159),
+        ("sethostname", 170),
+        ("setdomainname", 171),
+        ("modify_ldt", 154),
+        ("iopl", 172),
+        ("ioperm", 173),
+        ("personality", 135),
+        ("fanotify_init", 300),
+        ("name_to_handle_at", 303),
+        ("vhangup", 153),
+        ("lookup_dcookie", 212),
+        ("nfsservctl", 180),
+        ("uselib", 134),
+    ];
+
+    let report = sandboxed
+        .probe(
+            "Probe.restrictions",
+            json!({"numbers":calls.map(|(_, number)| number), "sockets":[]}),
+        )
+        .await;
+
+    let missed: Vec<_> = calls
+        .into_iter()
+        .filter(|(_, number)| report[number.to_string()] != libc::EPERM)
+        .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[tokio::test]
+async fn internet_sockets_require_stream_or_datagram_and_a_permitted_protocol() {
+    let sandboxed = Sandboxed::new().await;
+    let cases = [
+        (libc::SOCK_STREAM | libc::SOCK_CLOEXEC, libc::IPPROTO_TCP, 0),
+        (
+            libc::SOCK_DGRAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            libc::IPPROTO_UDP,
+            0,
+        ),
+        (libc::SOCK_RAW, libc::IPPROTO_TCP, libc::EPROTONOSUPPORT),
+        (libc::SOCK_STREAM, libc::IPPROTO_SCTP, libc::EPROTONOSUPPORT),
+        (libc::SOCK_DGRAM, libc::IPPROTO_ICMP, libc::EPROTONOSUPPORT),
+        (libc::SOCK_SEQPACKET, 0, libc::EPROTONOSUPPORT),
+    ];
+    for family in [libc::AF_INET, libc::AF_INET6] {
+        let sockets = cases.map(|(kind, protocol, _)| [family, kind, protocol]);
+
+        let report = sandboxed
+            .probe(
+                "Probe.restrictions",
+                json!({"numbers":[], "sockets":sockets}),
+            )
+            .await;
+
+        for (kind, protocol, expected) in cases {
+            assert_eq!(
+                report[format!("{family}/{kind}/{protocol}")],
+                expected,
+                "{report}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_inheritable_descriptor_does_not_reach_the_browser() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let sandboxed = Sandboxed::new().await;
+    let file = tempfile::tempfile().unwrap();
+    let descriptor = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 128) };
+    assert!(descriptor >= 128);
+    let inherited = unsafe { OwnedFd::from_raw_fd(descriptor) };
+    let path = format!("/proc/self/fd/{descriptor}");
+
+    let report = sandboxed
+        .probe("Probe.sandbox", json!({"paths":[path]}))
+        .await;
+    drop(inherited);
+
+    assert_eq!(report["visible"], json!([]));
+}
+
+#[tokio::test]
 async fn only_local_and_ip_socket_families_are_available() {
     let sandboxed = Sandboxed::new().await;
     let report = sandboxed.probe("Probe.sandbox", json!({})).await;

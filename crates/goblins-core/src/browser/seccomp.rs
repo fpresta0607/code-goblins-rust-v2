@@ -3,6 +3,9 @@ const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 const OFFSET_ARCHITECTURE: u32 = 4;
 const OFFSET_SYSCALL: u32 = 0;
 const OFFSET_FIRST_ARGUMENT: u32 = 16;
+const OFFSET_SECOND_ARGUMENT: u32 = OFFSET_FIRST_ARGUMENT + 8;
+const OFFSET_THIRD_ARGUMENT: u32 = OFFSET_SECOND_ARGUMENT + 8;
+const BITWISE_AND: u16 = 0x54;
 const CLONE_NEWTIME: i32 = 0x80;
 const NAMESPACE_FLAGS: u32 = (CLONE_NEWTIME
     | libc::CLONE_NEWNS
@@ -30,6 +33,34 @@ const DENIED: &[(&str, u32)] = &[
     ("io_uring_register", 427),
     ("userfaultfd", 323),
     ("ptrace", 101),
+    ("pidfd_getfd", 438),
+    ("pidfd_open", 434),
+    ("kcmp", 312),
+    ("syslog", 103),
+    ("process_madvise", 440),
+    ("memfd_secret", 447),
+    ("landlock_create_ruleset", 444),
+    ("landlock_add_rule", 445),
+    ("landlock_restrict_self", 446),
+    ("acct", 163),
+    ("quotactl", 179),
+    ("quotactl_fd", 443),
+    ("settimeofday", 164),
+    ("clock_settime", 227),
+    ("clock_adjtime", 305),
+    ("adjtimex", 159),
+    ("sethostname", 170),
+    ("setdomainname", 171),
+    ("modify_ldt", 154),
+    ("iopl", 172),
+    ("ioperm", 173),
+    ("personality", 135),
+    ("fanotify_init", 300),
+    ("name_to_handle_at", 303),
+    ("vhangup", 153),
+    ("lookup_dcookie", 212),
+    ("nfsservctl", 180),
+    ("uselib", 134),
     ("process_vm_readv", 310),
     ("process_vm_writev", 311),
     ("add_key", 248),
@@ -87,12 +118,26 @@ pub(super) fn program() -> Vec<u8> {
         instruction(RETURN, 0, 0, DENY_WITH_PERMISSION_ERROR),
         instruction(RETURN, 0, 0, ALLOW),
         instruction(JUMP_IF_EQUAL, 1, 0, SOCKET),
-        instruction(JUMP_IF_EQUAL, 0, 6, SOCKETPAIR),
+        instruction(JUMP_IF_EQUAL, 0, 15, SOCKETPAIR),
         instruction(LOAD_WORD, 0, 0, OFFSET_FIRST_ARGUMENT),
-        instruction(JUMP_IF_EQUAL, 3, 0, libc::AF_UNIX as u32),
+        instruction(JUMP_IF_EQUAL, 12, 0, libc::AF_UNIX as u32),
         instruction(JUMP_IF_EQUAL, 2, 0, libc::AF_INET as u32),
         instruction(JUMP_IF_EQUAL, 1, 0, libc::AF_INET6 as u32),
         instruction(RETURN, 0, 0, 0x0005_0000 | libc::EAFNOSUPPORT as u32),
+        instruction(LOAD_WORD, 0, 0, OFFSET_SECOND_ARGUMENT),
+        instruction(
+            BITWISE_AND,
+            0,
+            0,
+            !(libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK) as u32,
+        ),
+        instruction(JUMP_IF_EQUAL, 1, 0, libc::SOCK_STREAM as u32),
+        instruction(JUMP_IF_EQUAL, 0, 4, libc::SOCK_DGRAM as u32),
+        instruction(LOAD_WORD, 0, 0, OFFSET_THIRD_ARGUMENT),
+        instruction(JUMP_IF_EQUAL, 3, 0, 0),
+        instruction(JUMP_IF_EQUAL, 2, 0, libc::IPPROTO_TCP as u32),
+        instruction(JUMP_IF_EQUAL, 1, 0, libc::IPPROTO_UDP as u32),
+        instruction(RETURN, 0, 0, 0x0005_0000 | libc::EPROTONOSUPPORT as u32),
         instruction(RETURN, 0, 0, ALLOW),
     ];
     for (index, (_, number)) in DENIED.iter().enumerate() {
