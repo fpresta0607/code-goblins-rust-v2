@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use goblins_core::{
     browser::Chromium,
     projects::{ProjectService, RegisterProject},
@@ -20,7 +22,6 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, BufRead, BufReader},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -210,12 +211,10 @@ impl Fixture {
     async fn with_kernel(kernel: Arc<dyn Kernel>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let peer = root.path().join("hc-fixture");
-        fs::write(&peer, HERDR).unwrap();
-        fs::set_permissions(&peer, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&peer, HERDR, "500");
         let stand_in = root.path().join("browser").join("chromium");
         fs::create_dir(stand_in.parent().unwrap()).unwrap();
-        fs::write(&stand_in, STAND_IN).unwrap();
-        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&stand_in, STAND_IN, "500");
         let clock = Arc::new(TestClock(AtomicI64::new(START_MS)));
         let sessions = SessionService::open_with_clock(
             &root.path().join("state"),
