@@ -59,8 +59,9 @@ function homeBlocker(data: ShellData, ceoChat: Chat | undefined): HomeBlocker | 
 export function ShellApp() {
   const [token] = useState(() => ownerToken());
   const [api] = useState(() => createWorkspaceClient(token));
-  const [drafts] = useState(() => createDraftStore(PREFERENCES));
-  const [attachments] = useState(() => createAttachmentStore(PREFERENCES));
+  const generation = useSyncExternalStore(unsavedPreferences.subscribe, unsavedPreferences.generation);
+  const drafts = useMemo(() => createDraftStore(PREFERENCES), [generation]);
+  const attachments = useMemo(() => createAttachmentStore(PREFERENCES), [generation]);
   const [intents] = useState(() => createOperationIntents(() => `operation-${crypto.randomUUID()}`));
   const [commandIntents] = useState(() => createOperationIntents(() => ownerTerminalId(crypto.randomUUID())));
   const [showsClient] = useState(() => createShowsClient(token));

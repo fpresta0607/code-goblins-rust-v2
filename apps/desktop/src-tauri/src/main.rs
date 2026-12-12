@@ -31,9 +31,11 @@ mod wsl;
 use std::{
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
     },
     thread,
+    time::Duration,
 };
 use tauri::{
     AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -57,6 +59,8 @@ struct Shell {
     opening: Arc<Mutex<Option<Url>>>,
     busy: Arc<AtomicBool>,
     keeps_in_tray: AtomicBool,
+    quitting: AtomicBool,
+    saving: Mutex<Option<(u64, mpsc::Sender<bool>)>>,
 }
 
 fn show(app: &AppHandle, page: Url, title: &str) {
@@ -71,6 +75,8 @@ enum Lifecycle {
     Connect { is_pressed: bool },
     RestartController,
     StopEngine,
+    Reload,
+    Quit,
 }
 
 const CONNECTED: &str = "Code Goblins";
@@ -82,14 +88,93 @@ fn refresh(app: &AppHandle, is_pressed: bool) {
     drive(app, Lifecycle::Connect { is_pressed });
 }
 
+fn saved(app: &AppHandle) -> bool {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let shell = app.state::<Shell>();
+    let Some(window) = app.get_webview_window("workshop") else {
+        return false;
+    };
+    let Ok(page) = window.url() else {
+        return false;
+    };
+    let connected = shell
+        .origin
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if connected.is_none() {
+        return true;
+    }
+    if !connection::is_engine_page(&page, connected.as_ref()) {
+        return connection::allowed_navigation(&page, connected.as_ref());
+    }
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (send, receive) = mpsc::channel();
+    *shell
+        .saving
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((id, send));
+    let script = format!(
+        r#"window.dispatchEvent(new CustomEvent("goblins-save", {{ detail: saved => {{
+        document.title = "goblins-save:{id}:" + saved;
+    }} }}))"#
+    );
+    let accepted =
+        window.eval(script).is_ok() && receive.recv_timeout(Duration::from_secs(6)) == Ok(true);
+    shell
+        .saving
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    accepted
+}
+
+fn acknowledge(saving: &Mutex<Option<(u64, mpsc::Sender<bool>)>>, title: &str) {
+    let mut pending = saving
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((id, sender)) = pending.as_ref()
+        && let Some(answer) = title.strip_prefix(&format!("goblins-save:{id}:"))
+        && let Ok(saved) = answer.parse::<bool>()
+    {
+        let _ = sender.send(saved);
+        pending.take();
+    }
+}
+
 fn drive(app: &AppHandle, action: Lifecycle) {
     if app.state::<Shell>().busy.swap(true, Ordering::AcqRel) {
         return;
     }
     let app = app.clone();
     thread::spawn(move || {
-        let engine = app.state::<Shell>().engine.clone();
+        let shell = app.state::<Shell>();
+        let engine = shell.engine.clone();
+        if !saved(&app) {
+            report(&app, None, "Drafts and layout are unsaved");
+            return;
+        }
         match action {
+            Lifecycle::Reload => {
+                if let Some(window) = app.get_webview_window("workshop") {
+                    let _ = window.reload();
+                }
+                shell.busy.store(false, Ordering::Release);
+            }
+            Lifecycle::Quit => {
+                if let Some(line) = engine.shell_exited() {
+                    dialog::ask(
+                        &app,
+                        &dialog::Prompt {
+                            title: "Quit desktop",
+                            body: line,
+                            confirm: None,
+                        },
+                    );
+                }
+                shell.quitting.store(true, Ordering::Release);
+                app.exit(0);
+            }
             Lifecycle::Connect { is_pressed } => connect(&app, &engine, is_pressed, CONNECTED),
             Lifecycle::RestartController => {
                 let plan = dialog::plan(Action::RestartController, engine.work());
@@ -161,6 +246,7 @@ fn report(app: &AppHandle, stopped: Option<Problem>, line: &str) {
                 &title,
             );
         } else if let Some(window) = main.get_webview_window("workshop") {
+            let _ = window.eval("document.documentElement.inert = false");
             let _ = window.set_title(&title);
         }
         reveal(&main);
@@ -336,6 +422,8 @@ fn main() {
                 opening,
                 busy: Arc::new(AtomicBool::new(false)),
                 keeps_in_tray: AtomicBool::new(false),
+                quitting: AtomicBool::new(false),
+                saving: Mutex::new(None),
             });
             let workshop = SubmenuBuilder::new(app, "Workshop")
                 .text("reconnect", "Reconnect")
@@ -382,6 +470,9 @@ fn main() {
                 .title("Code Goblins | Connecting")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(680.0, 480.0)
+                .on_document_title_changed(|window, title| {
+                    acknowledge(&window.state::<Shell>().saving, &title);
+                })
                 .on_navigation(move |url| {
                     let live = navigating.get().and_then(|window| window.url().ok());
                     let connected = navigation.lock().ok().and_then(|origin| origin.clone());
@@ -464,16 +555,10 @@ fn main() {
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "reconnect" => refresh(app, false),
-            "reload" => {
-                if let Some(window) = app.get_webview_window("workshop") {
-                    let _ = window.reload();
-                }
-            }
+            "reload" => drive(app, Lifecycle::Reload),
             "restart-controller" => drive(app, Lifecycle::RestartController),
             "stop-engine" => drive(app, Lifecycle::StopEngine),
-            // Never signals a Herdr job. What becomes of the controller is
-            // each platform's `shell_exited`.
-            "quit" => app.exit(0),
+            "quit" => drive(app, Lifecycle::Quit),
             _ => {}
         })
         .build(tauri::generate_context!())
@@ -484,7 +569,19 @@ fn main() {
                 .is_some_and(|shell| shell.keeps_in_tray.load(Ordering::Acquire));
             hide_on_close(app, &event, is_in_tray);
             match event {
-                RunEvent::Exit => app.state::<Shell>().engine.shell_exited(),
+                RunEvent::WindowEvent {
+                    event: WindowEvent::CloseRequested { api, .. },
+                    ..
+                } if !is_in_tray => {
+                    api.prevent_close();
+                    drive(app, Lifecycle::Quit);
+                }
+                RunEvent::ExitRequested { api, .. }
+                    if !app.state::<Shell>().quitting.load(Ordering::Acquire) =>
+                {
+                    api.prevent_exit();
+                    drive(app, Lifecycle::Quit);
+                }
                 #[cfg(target_os = "macos")]
                 RunEvent::Reopen { .. } => reveal(app),
                 _ => {}
@@ -499,6 +596,19 @@ mod tests {
         Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
         test::{mock_builder, mock_context, noop_assets},
     };
+
+    #[test]
+    fn only_the_pending_save_can_release_navigation() {
+        let (send, receive) = std::sync::mpsc::channel();
+        let saving = Mutex::new(Some((2, send)));
+
+        super::acknowledge(&saving, "goblins-save:1:true");
+        super::acknowledge(&saving, "Code Goblins");
+        super::acknowledge(&saving, "goblins-save:2:false");
+        super::acknowledge(&saving, "goblins-save:2:true");
+
+        assert_eq!(receive.try_iter().collect::<Vec<_>>(), [false]);
+    }
 
     fn does_closing_end_the_app(is_in_tray: bool) -> bool {
         let app = mock_builder().build(mock_context(noop_assets())).unwrap();

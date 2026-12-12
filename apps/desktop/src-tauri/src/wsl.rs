@@ -781,20 +781,6 @@ pub fn work(answers: &Answers) -> Checked {
     }
 }
 
-/// The shell stops only an engine it installed, and only when that engine
-/// reports no running and no queued job.
-pub fn should_stop(state: &EngineState) -> bool {
-    matches!(
-        state,
-        EngineState::Running {
-            is_ours: true,
-            active_jobs: 0,
-            queued_jobs: 0,
-            ..
-        }
-    )
-}
-
 fn is_commit(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
         && value
@@ -1877,24 +1863,29 @@ mod tests {
         assert!(launched(home, &told(&format!("code={code}\n"))).is_some());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn only_an_idle_engine_of_ours_is_stopped() {
-        let running = |is_ours, active_jobs, queued_jobs| EngineState::Running {
-            address: "127.0.0.1:41873".parse().unwrap(),
-            is_ours,
-            active_jobs,
-            queued_jobs,
-        };
-        for (state, expected) in [
-            (running(true, 0, 0), true),
-            (running(true, 1, 0), false),
-            (running(true, 0, 1), false),
-            (running(false, 0, 0), false),
-            (EngineState::Unanswered, false),
-            (EngineState::Unverifiable, false),
-            (EngineState::Stopped, false),
-        ] {
-            assert_eq!(should_stop(&state), expected, "{state:?}");
+    fn quit_checks_ownership_and_asks_the_engine_about_waiting_messages() {
+        for (owner, expected) in [("desktop", "quiet=busy"), ("other", "quiet=not-owned")] {
+            let script = format!(
+                r#"{}
+locate() {{ engine=found; owner={owner}; pid=99999999; binary=client; }}
+timeout() {{
+    [ "$5 $6" = "stop --when-quiet" ] || exit 1
+    echo '{{"turns":0,"queued_messages":1,"active_jobs":0,"queued_jobs":0}}'
+    return 75
+}}
+ACTION=stop
+main"#,
+                HOST_SCRIPT.trim_end().strip_suffix("main").unwrap()
+            );
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            let reply = String::from_utf8(output.stdout).unwrap();
+            assert!(reply.contains(expected), "{reply}");
+            assert_eq!(reply.contains("queued_messages=1"), owner == "desktop");
         }
     }
 

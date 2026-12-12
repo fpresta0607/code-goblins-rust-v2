@@ -301,11 +301,42 @@ try {
   await expect.poll(() => JSON.stringify(fixture.keptEntries("draft.")), { message: "the engine keeps the drafts, one entry for each chat" }).toContain(DRAFT);
   const nextPort = await browser.newPage({ viewport: VIEWPORTS.desktop, serviceWorkers: "block" });
   nextPort.on("pageerror", (error) => errors.push(error.message));
+  await nextPort.addInitScript(() => {
+    const request = window.fetch;
+    window.fetch = (path, options) => {
+      if (path === "/v2/ui-state" && options?.keepalive && options.body.includes("Final words")) {
+        sessionStorage.setItem("final-sequence", String(JSON.parse(options.body).sequence));
+      }
+      return request(path, options);
+    };
+  });
   await fixture.install(nextPort);
   await nextPort.goto(origin);
   const nextPip = nextPort.getByRole("region", { name: "Login tests", exact: true });
   await nextPip.getByText(PIP_LINE, { exact: true }).waitFor();
   await expect(nextPip.getByRole("textbox", { name: "Message Pip", exact: true }), "the draft is back on the next origin").toHaveValue(DRAFT);
+  const held = Promise.withResolvers();
+  const firstWrite = nextPort.waitForRequest((request) => request.method() === "PUT" && request.postDataJSON().value.includes("Held write"), { timeout: 5000 });
+  await nextPort.route(origin + "/v2/ui-state", async (route) => {
+    if (route.request().method() === "PUT" && route.request().postDataJSON().value.includes("Held write")) {
+      await held.promise;
+      await route.abort();
+    } else if (route.request().method() === "PUT" && route.request().postDataJSON().value.includes("Final words")) {
+      await route.fulfill({ status: 204, body: "" });
+    } else await route.fallback();
+  });
+  const pendingField = nextPip.getByRole("textbox", { name: "Message Pip", exact: true });
+  await pendingField.fill("Held write");
+  await firstWrite;
+  await pendingField.fill("Final words");
+  try {
+    await nextPort.goto("about:blank");
+  } finally {
+    held.resolve();
+  }
+  await nextPort.goto(origin);
+  assert.ok(Number(await nextPort.evaluate(() => sessionStorage.getItem("final-sequence"))) > (await firstWrite).postDataJSON().sequence);
+  await nextPip.getByText(PIP_LINE, { exact: true }).waitFor();
   const nextLayout = {
     pip: await nextPip.boundingBox(),
     center: await nextPort.getByRole("region", { name: "Command Center", exact: true }).boundingBox(),
@@ -327,6 +358,8 @@ try {
   await expect.poll(() => JSON.stringify(fixture.keptEntries("draft.")), { message: "the engine takes the older copy" }).toBe(keptDrafts);
   await expect.poll(() => legacy.evaluate(() => localStorage.getItem("goblins-drafts")), { message: "the browser copy is removed once the engine has it" }).toBeNull();
   await legacy.context().close();
+  await page.reload();
+  await expect(pipField).toHaveValue(DRAFT);
 
   const unsaved = page.locator('[data-note="unsaved"]');
   fixture.isRefusingUiState = true;
@@ -346,6 +379,13 @@ try {
   await expect
     .poll(() => fixture.keptEntries("draft.").map(([, text]) => text).sort(), { message: "two windows editing different chats keep both drafts" })
     .toEqual(["From the second window", `${DRAFT} edited`].sort());
+  const competing = secondWindow.getByRole("textbox", { name: "Message Pip", exact: true });
+  await competing.fill("Competing draft");
+  const conflict = secondWindow.getByRole("alert", { name: "Draft conflict" });
+  await expect(conflict).toContainText("Competing draft");
+  await expect(conflict).toContainText(`${DRAFT} edited`);
+  await conflict.getByRole("button", { name: "Keep saved" }).click();
+  await expect(competing).toHaveValue(`${DRAFT} edited`);
   await secondWindow.context().close();
   await pipField.fill(DRAFT);
 

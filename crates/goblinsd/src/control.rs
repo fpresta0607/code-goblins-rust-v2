@@ -517,6 +517,11 @@ async fn static_file(
 /// the later steps still run. Workflow graphs are not advanced here: tasks and
 /// portfolio plans are the single orchestration path.
 pub async fn tick(control: &Control) {
+    let stop = &control.app.engine_stop;
+    let _tick = stop.scheduler.lock().await;
+    if stop.token.is_cancelled() {
+        return;
+    }
     if let Err(error) = control.sessions.tick().await {
         eprintln!("admission: {error:#}");
     }
@@ -607,14 +612,20 @@ pub async fn serve(
     };
     let servers = async { tokio::join!(desktop, worker).0 };
     tokio::pin!(servers);
-    let scheduler = async {
+    let scheduled = control.clone();
+    stop.tasks.spawn(async move {
+        let stop = &scheduled.app.engine_stop;
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            interval.tick().await;
-            tick(&control).await;
+            tokio::select! {
+                biased;
+                () = stop.requested() => break,
+                _ = interval.tick() => {}
+            }
+            tick(&scheduled).await;
         }
-    };
+    });
     let shutdown = async {
         #[cfg(unix)]
         {
@@ -637,10 +648,10 @@ pub async fn serve(
         biased;
         () = shutdown => None,
         result = &mut servers => Some(result),
-        () = scheduler => unreachable!(),
     };
     stopping.store(true, Ordering::Relaxed);
     stop.token.cancel();
+    let mut stage = "listeners";
     let drained = tokio::time::timeout(Duration::from_secs(10), async {
         let finish = async {
             match served {
@@ -649,18 +660,24 @@ pub async fn serve(
             }
         };
         let (result, ()) = tokio::join!(finish, control.app.phone.stop());
+        stage = "background tasks";
         stop.drain().await;
-        result
+        stage = "screen connectors";
+        control.app.computer.screens().stop_all().await?;
+        result.context("serve Goblins")
     })
     .await;
     // Viewer/controller shutdown leaves Herdr-owned terminals intact.
     let _ = std::fs::remove_file(sessions.state_dir.join("connection.json"));
     match drained {
-        Ok(result) => result.context("serve Goblins"),
-        Err(_) => {
-            eprintln!("shutdown deadline reached, dropping unfinished requests and tasks");
-            Ok(())
+        Ok(result) => {
+            result?;
+            write_json(&sessions.state_dir.join("stopped.json"), &stop.id)
         }
+        Err(_) => anyhow::bail!(
+            "incomplete stop after ten seconds waiting for {stage} ({} tracked tasks)",
+            stop.tasks.len()
+        ),
     }
 }
 

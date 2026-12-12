@@ -496,7 +496,7 @@ impl Application {
             projects.clone(),
             goblins_core::browser::Chromium::from_environment(),
         );
-        let engine_stop = crate::engine_api::EngineStop::default();
+        let engine_stop = crate::engine_api::EngineStop::new(&sessions.store);
         Ok(Arc::new(Self {
             github: GitHubReads::new(sessions.store.clone(), projects.clone()),
             site_tabs: goblins_core::site_tabs::SiteTabs::new(sites.clone()),

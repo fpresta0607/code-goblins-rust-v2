@@ -51,10 +51,14 @@ struct Unpacking<'a> {
     members: usize,
     bytes: u64,
     deadline: Instant,
+    shutdown: tokio_util::sync::CancellationToken,
 }
 
 impl Unpacking<'_> {
     fn on_time(&self) -> Result<()> {
+        if self.shutdown.is_cancelled() {
+            return Err(AgentError::Install("the engine is stopping".into()));
+        }
         if Instant::now() >= self.deadline {
             return Err(AgentError::Install(OUT_OF_TIME.into()));
         }
@@ -414,12 +418,14 @@ pub(super) fn unpack(
     archive: fs::File,
     into: &Path,
     deadline: Instant,
+    shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<()> {
     let mut unpacking = Unpacking {
         root: into,
         members: 0,
         bytes: 0,
         deadline,
+        shutdown,
     };
     match packing {
         Packing::Zip => unzip(archive, &mut unpacking),
@@ -462,6 +468,7 @@ mod tests {
             root: folder.path(),
             members: 0,
             bytes: 0,
+            shutdown: Default::default(),
             deadline: Instant::now() + std::time::Duration::from_secs(60),
         };
         let mut reader = stream;
@@ -568,6 +575,7 @@ mod tests {
             fs::File::open(&archive).unwrap(),
             &into,
             deadline,
+            Default::default(),
         );
         (folder, result)
     }
@@ -598,6 +606,28 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_stops_unpack_before_the_next_member() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut unpacking = Unpacking {
+            root: folder.path(),
+            members: 0,
+            bytes: 0,
+            deadline: Instant::now() + std::time::Duration::from_secs(60),
+            shutdown: Default::default(),
+        };
+        unpacking.admit(1).unwrap();
+        unpacking.shutdown.cancel();
+
+        assert!(
+            unpacking
+                .admit(1)
+                .unwrap_err()
+                .to_string()
+                .contains("stopping")
+        );
+    }
+
+    #[test]
     fn records_count_against_the_budget_and_the_deadline_stops_the_reader() {
         let endless: Vec<(&str, u8, &[u8])> = vec![("global", b'g', b"10 a=bcdef\n"); 64];
         let stream = tar(&endless);
@@ -606,12 +636,14 @@ mod tests {
             root: folder.path(),
             members: MAX_MEMBERS - 10,
             bytes: 0,
+            shutdown: Default::default(),
             deadline: Instant::now() + std::time::Duration::from_secs(60),
         };
         let mut late = Unpacking {
             root: folder.path(),
             members: 0,
             bytes: 0,
+            shutdown: Default::default(),
             deadline: Instant::now(),
         };
 

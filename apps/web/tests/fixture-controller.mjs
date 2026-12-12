@@ -869,6 +869,7 @@ export function createFixtureController() {
     playbooks: [],
     updates: null,
     uiState: new Map(),
+    uiVersions: new Map(),
     keptEntries: (prefix) =>
       [...fixture.uiState]
         .filter(([key]) => key.startsWith(prefix))
@@ -1341,14 +1342,22 @@ export function createFixtureController() {
           sessions.push(session);
           value = { session };
         } else if (url.pathname === "/v2/resources") value = resources;
-        else if (url.pathname === "/v2/ui-state" && method === "GET") value = { entries: Object.fromEntries(fixture.uiState) };
+        else if (url.pathname === "/v2/ui-state" && method === "GET") value = { entries: Object.fromEntries(fixture.uiState), revisions: Object.fromEntries([...fixture.uiVersions].map(([key, change]) => [key, change.writer + ":" + change.sequence])) };
         else if (url.pathname === "/v2/ui-state" && method === "PUT") {
           if (fixture.isRefusingUiState) {
             fixture.failedOnPurpose.add(url.href);
             await route.fulfill({ status: 503, json: { error: "the engine is stopping and takes no new work" } });
             return;
           }
-          assert.deepEqual(Object.keys(body).sort(), ["key", "value"]);
+          assert.deepEqual(Object.keys(body).sort(), ["base", "key", "sequence", "value", "writer"]);
+          const previous = fixture.uiVersions.get(body.key);
+          const revision = previous ? previous.writer + ":" + previous.sequence : "";
+          if (body.base !== revision && !(previous?.writer === body.writer && previous.base === body.base && previous.sequence < body.sequence)) {
+            fixture.failedOnPurpose.add(url.href);
+            await route.fulfill({ status: 409, json: { error: "another window saved this entry" } });
+            return;
+          }
+          fixture.uiVersions.set(body.key, body);
           if (body.value === "") fixture.uiState.delete(body.key);
           else fixture.uiState.set(body.key, body.value);
           await route.fulfill({ status: 204, body: "" });

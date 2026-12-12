@@ -274,6 +274,10 @@ impl SessionService {
         Ok(self.herdr.hello().await?.version)
     }
 
+    pub async fn hold_admission(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.operations.lock().await
+    }
+
     pub async fn resources(&self) -> Result<ResourceOverview> {
         let sessions = store::all(&self.store).await?;
         let active = reservations(&sessions);

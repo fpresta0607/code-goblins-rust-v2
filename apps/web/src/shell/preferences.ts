@@ -50,10 +50,17 @@ export const PREFERENCES: PreferenceStorage = {
 export async function keepPreferencesInEngine(engine: KeptEngine): Promise<void> {
   kept = await openKeptPreferences(engine, LOCAL, forgetLocal);
   current = kept.storage;
-  window.addEventListener("pagehide", kept.flush);
+  window.addEventListener("pagehide", kept.unload);
 }
 
 export const unsavedPreferences = {
+  flush: async () => {
+    await kept?.flush();
+    return !kept?.isUnsaved();
+  },
+  generation: () => kept?.generation() ?? 0,
+  conflict: () => kept?.conflict(),
+  resolve: (choice: NonNullable<ReturnType<KeptPreferences["conflict"]>>, useMine: boolean) => kept?.resolve(choice, useMine),
   isUnsaved: () => kept?.isUnsaved() ?? false,
   subscribe: (listener: () => void) => kept?.subscribe(listener) ?? (() => {}),
 };

@@ -319,7 +319,7 @@ test("entries do not wait for each other", async () => {
 
 test("the engine keeper sends the owner token and refuses an answer that is not the contract", async () => {
   const asked: { path: string; init: RequestInit }[] = [];
-  const answers = [new Response(JSON.stringify({ entries: { "goblins-tiles": "{}" } })), new Response(null, { status: 204 }), new Response(JSON.stringify({ entries: [1] })), new Response("{}", { status: 503 })];
+  const answers = [new Response(JSON.stringify({ entries: { "goblins-tiles": "{}" }, revisions: { "goblins-tiles": "other:1" } })), new Response(null, { status: 204 }), new Response(JSON.stringify({ entries: [1] })), new Response("{}", { status: 503 })];
   const fetcher = (async (path: string, init: RequestInit) => {
     asked.push({ path, init });
     return answers.shift()!;
@@ -340,5 +340,115 @@ test("the engine keeper sends the owner token and refuses an answer that is not 
       ["/v2/ui-state", "PUT", "owner-token"],
     ],
   );
-  assert.equal(asked[1].init.body, JSON.stringify({ key: "goblins-drafts", value: "[]" }));
+  const change = JSON.parse(String(asked[1].init.body));
+  assert.ok(change.writer);
+  assert.deepEqual(change, { key: "goblins-drafts", value: "[]", base: "", sequence: 1, writer: change.writer });
+});
+
+test("a transient read failure restores the saved layout before an edit", { timeout: 5000 }, async () => {
+  const fake = engine({ "goblins-tiles": "saved" });
+  const read = fake.keeper.read;
+  let calls = 0;
+  fake.keeper.read = async () => {
+    calls += 1;
+    if (calls === 1) throw new Error("offline");
+    return read();
+  };
+  const local = memory();
+  const preferences = await openKeptPreferences(fake.keeper, local, local.forget);
+  const initial = preferences.storage.getItem("goblins-tiles");
+  preferences.storage.setItem("goblins-tiles", "edited");
+  await fake.answer();
+
+  assert.equal(initial, "saved");
+  assert.deepEqual(fake.sent, [["goblins-tiles", "edited"]]);
+  assert.equal(preferences.isUnsaved(), false);
+});
+
+test("a failed hydration suppresses mount writes", async () => {
+  const fake = engine();
+  fake.keeper.read = async () => { throw new Error("offline"); };
+  const local = memory();
+  const preferences = await openKeptPreferences(fake.keeper, local, local.forget);
+
+  preferences.storage.setItem("goblins-tiles", "default");
+  await settled();
+
+  assert.deepEqual(fake.sent, []);
+  assert.equal(preferences.isUnsaved(), true);
+});
+
+test("a differing legacy draft stays available for an explicit choice", async () => {
+  const legacy = '[["ceo","local words"]]';
+  const local = memory({ [DRAFT_STORAGE_KEY]: legacy });
+  const { preferences, sent } = await opened({ "draft.ceo": stored(1, ["ceo","engine words"]) }, local);
+
+  assert.equal(local.getItem(DRAFT_STORAGE_KEY), legacy);
+  assert.equal(preferences.isUnsaved(), true);
+  assert.deepEqual(sent, []);
+  const choice = preferences.conflict();
+  assert.ok(choice);
+  preferences.resolve(choice, false);
+  assert.equal(local.getItem(DRAFT_STORAGE_KEY), null);
+  assert.equal(createDraftStore(preferences.storage).read("ceo"), "engine words");
+});
+
+test("unloading sends every latest entry before earlier writes answer", async () => {
+  const { preferences, sent } = await opened();
+  const drafts = createDraftStore(preferences.storage);
+  drafts.write("pip", "first");
+  drafts.write("pip", "last");
+  drafts.write("ceo", "mine");
+
+  preferences.unload();
+
+  assert.deepEqual(sent.slice(-2).map(([key, value]) => [key, JSON.parse(value).entries[0][1]]).sort(), [["draft.ceo", "mine"], ["draft.pip", "last"]]);
+});
+
+test("the shell cannot leave until the last acknowledged edit", { timeout: 5000 }, async () => {
+  const { preferences, answer, kept } = await opened();
+  const drafts = createDraftStore(preferences.storage);
+  drafts.write("ceo", "held");
+  drafts.write("ceo", "final");
+  let hasLeft = false;
+
+  const leaving = preferences.flush().then(() => { hasLeft = true; });
+  await answer();
+  assert.equal(hasLeft, false);
+  await answer();
+  await leaving;
+
+  assert.equal(hasLeft, true);
+  assert.deepEqual(JSON.parse(kept.get("draft.ceo") ?? "{}").entries, [["ceo", "final"]]);
+});
+
+test("keeping the local draft waits for an acknowledgement before removing it", { timeout: 5000 }, async () => {
+  const local = memory({ [DRAFT_STORAGE_KEY]: '[["ceo","local"]]' });
+  const { preferences, answer, kept } = await opened({ "draft.ceo": stored(5, ["ceo","other"]) }, local);
+  const choice = preferences.conflict();
+  assert.ok(choice);
+
+  preferences.resolve(choice, true);
+  assert.ok(local.getItem(DRAFT_STORAGE_KEY));
+  await answer();
+
+  assert.equal(local.getItem(DRAFT_STORAGE_KEY), null);
+  assert.deepEqual(JSON.parse(kept.get("draft.ceo") ?? "{}").entries, [["ceo","local"]]);
+  assert.equal(preferences.isUnsaved(), false);
+});
+
+test("recovering hydration keeps an offline edit beside a different saved draft", { timeout: 5000 }, async () => {
+  const fake = engine({ "draft.ceo": stored(5, ["ceo", "saved"]) });
+  const read = fake.keeper.read;
+  fake.keeper.read = async () => { throw new Error("offline"); };
+  const local = memory();
+  const preferences = await openKeptPreferences(fake.keeper, local, local.forget);
+  createDraftStore(preferences.storage).write("ceo", "offline");
+
+  fake.keeper.read = read;
+  await preferences.flush();
+
+  assert.deepEqual(fake.sent, []);
+  assert.match(preferences.conflict()?.mine ?? "", /offline/);
+  assert.match(preferences.conflict()?.saved ?? "", /saved/);
 });

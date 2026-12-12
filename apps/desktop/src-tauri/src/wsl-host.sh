@@ -171,23 +171,6 @@ start() {
     --state-dir "$state" --hc "$herdr" >>"$state/desktop-engine.log" 2>&1 </dev/null
 }
 
-# SIGTERM is the controller's own clean shutdown: it removes its record and
-# leaves Herdr-owned terminals alone.
-stop() {
-  locate
-  if [ "$engine" != found ] || [ "$owner" != desktop ]; then
-    echo "stopped=no"
-    return
-  fi
-  kill -TERM "$pid" 2>/dev/null
-  tries=0
-  while [ -e "/proc/$pid" ] && [ "$tries" -lt 50 ]; do
-    sleep 0.2
-    tries=$((tries + 1))
-  done
-  if [ -e "/proc/$pid" ]; then echo "stopped=timeout"; else echo "stopped=yes"; fi
-}
-
 read_counts() {
   python3 -c 'import json, sys
 value = json.load(sys.stdin)
@@ -228,6 +211,10 @@ quiet_stop() {
     echo "quiet=unconfirmed"
     return
   fi
+  if [ "$ACTION" = stop ] && [ "$owner" != desktop ]; then
+    echo "quiet=not-owned"
+    return
+  fi
   answer=$(timeout 40 "$binary" --state-dir "$state" stop --when-quiet 2>/dev/null </dev/null)
   code=$?
   if [ "$code" -eq 0 ]; then
@@ -261,7 +248,7 @@ main() {
     herdr) place_herdr ;;
     rollback) rollback ;;
     start) start ;;
-    stop) stop ;;
+    stop) quiet_stop ;;
     quiet-stop) quiet_stop ;;
     work) work ;;
     *) fail "unknown action" ;;

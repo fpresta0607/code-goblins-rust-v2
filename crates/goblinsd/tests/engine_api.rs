@@ -52,6 +52,7 @@ fn write_executable(path: &Path, contents: &str) {
 struct Engine {
     sessions: Arc<SessionService>,
     application: Arc<Application>,
+    control: Control,
     app: Router,
     address: SocketAddr,
 }
@@ -95,15 +96,17 @@ impl Engine {
             pid: std::process::id(),
         };
         write_json(&root.join("state/connection.json"), &connection).unwrap();
-        let app = router(Control {
+        let control = Control {
             app: application.clone(),
             sessions: service.clone(),
             workflows: WorkflowService::open(service.clone()).await.unwrap(),
             connection,
             stopping: Arc::new(AtomicBool::new(false)),
             ui_dist: None,
-        });
+        };
+        let app = router(control.clone());
         Self {
+            control,
             sessions: service,
             application,
             app,
@@ -148,6 +151,15 @@ impl Engine {
     }
 
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut body = body;
+        if path == "/v2/ui-state"
+            && let Some(entry) = &mut body
+            && entry.get("base").is_none()
+        {
+            entry["base"] = json!("");
+            entry["writer"] = json!("home");
+            entry["sequence"] = json!(1);
+        }
         self.send(method, path, body, Some(OWNER_TOKEN)).await
     }
 
@@ -191,7 +203,7 @@ async fn drafts_and_the_tile_layout_survive_an_engine_restart_on_a_new_port() {
     assert_eq!(status, StatusCode::OK, "{read}");
     assert_eq!(
         read,
-        json!({"entries": {"goblins-drafts": drafts, "goblins-tiles": layout}})
+        json!({"entries": {"goblins-drafts": drafts, "goblins-tiles": layout},"revisions":{"goblins-drafts":"home:1","goblins-tiles":"home:1"}})
     );
 }
 
@@ -222,7 +234,7 @@ async fn home_state_is_the_owners_alone_and_a_bad_entry_is_refused() {
     assert_eq!(written, StatusCode::FORBIDDEN);
     assert_eq!(named, StatusCode::BAD_REQUEST, "{refusal}");
     assert!(refusal["error"].as_str().unwrap().contains("Home entry"));
-    assert_eq!(entries, json!({"entries": {}}));
+    assert_eq!(entries, json!({"entries": {}, "revisions":{}}));
 }
 
 #[tokio::test]
@@ -517,7 +529,7 @@ async fn each_chats_draft_is_its_own_entry_and_an_empty_value_forgets_it() {
             .call(
                 "PUT",
                 "/v2/ui-state",
-                Some(json!({"key": key, "value": value})),
+                Some(json!({"key": key, "value": value, "base":if value.is_empty() {"home:1"} else {""}, "writer":"home", "sequence":if value.is_empty() {2} else {1}})),
             )
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -525,5 +537,111 @@ async fn each_chats_draft_is_its_own_entry_and_an_empty_value_forgets_it() {
 
     let (_, read) = engine.call("GET", "/v2/ui-state", None).await;
 
-    assert_eq!(read, json!({"entries": {"draft.pip": "{\"at\":2}"}}));
+    assert_eq!(read["entries"], json!({"draft.pip": "{\"at\":2}"}));
+}
+
+#[tokio::test]
+async fn quiet_stop_counts_direct_admission_and_pauses_launch_until_refusal() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let mut stopping = Box::pin(engine.call("POST", STOP, None));
+    let mut ticking = Box::pin(goblinsd::control::tick(&engine.control));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        engine
+            .application
+            .chats
+            .when_quiet(Path::new("/"), |_| async {
+                assert!(futures_util::poll!(&mut stopping).is_pending());
+                engine
+                    .sessions
+                    .start(
+                        serde_json::from_value(json!({
+                            "id":"racing-job","cwd":root.path(),"argv":["/bin/true"],
+                            "resources":{"memory_bytes":1048576,"cpu_slots":1}
+                        }))
+                        .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(futures_util::poll!(&mut ticking).is_pending());
+                engine.sessions.list().await.unwrap();
+                Ok::<_, goblins_core::harness::HarnessError>(())
+            })
+            .await
+            .unwrap();
+
+        let (status, counts) = stopping.await;
+        assert_eq!(status, StatusCode::CONFLICT, "{counts}");
+        assert_eq!(counts["queued_jobs"], 1);
+        ticking.await;
+        assert_ne!(
+            engine.sessions.list().await.unwrap()[0].launch_state,
+            "queued"
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn engine_drain_waits_for_mutations_detached_from_core_requests() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let held = engine.sessions.store.tasks.token();
+    let mut draining = Box::pin(engine.application.engine_stop.drain());
+
+    assert!(futures_util::poll!(&mut draining).is_pending());
+    drop(held);
+
+    tokio::time::timeout(Duration::from_secs(5), draining)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn quiet_stop_waits_for_an_already_running_tick() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let mut ticking = Box::pin(goblinsd::control::tick(&engine.control));
+    assert!(futures_util::poll!(&mut ticking).is_pending());
+    let mut stopping = Box::pin(engine.call("POST", STOP, None));
+    assert!(futures_util::poll!(&mut stopping).is_pending());
+    engine.sessions.list().await.unwrap();
+
+    assert!(futures_util::poll!(&mut stopping).is_pending());
+    tokio::time::timeout(Duration::from_secs(10), ticking)
+        .await
+        .unwrap();
+    assert_eq!(stopping.await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn same_chat_rejects_an_old_window_and_out_of_order_unload() {
+    let root = root();
+    let engine = Engine::start(root.path()).await;
+    let write =
+        |writer: &str, sequence: u64, base: &str, value: &str| {
+            engine.call("PUT", "/v2/ui-state", Some(json!({
+            "key":"draft.ceo", "value":value, "base":base, "writer":writer, "sequence":sequence
+        })))
+        };
+    let first = write("one", 1, "", "first").await;
+    let latest = write("one", 3, "", "latest").await;
+    let late = write("one", 2, "", "older").await;
+    let other = write("two", 1, "", "competing").await;
+    let clear = write("two", 2, "one:1", "").await;
+    let (_, read) = engine.call("GET", "/v2/ui-state", None).await;
+
+    assert_eq!(first.0, StatusCode::NO_CONTENT);
+    assert_eq!(latest.0, StatusCode::NO_CONTENT);
+    for refused in [late, other, clear] {
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+    }
+    assert_eq!(read["entries"]["draft.ceo"], "latest");
+    assert_eq!(read["revisions"]["draft.ceo"], "one:3");
+    assert_eq!(write("two", 3, "one:3", "").await.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        write("one", 4, "one:3", "stale").await.0,
+        StatusCode::CONFLICT
+    );
 }

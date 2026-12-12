@@ -165,6 +165,8 @@ pub fn now_ms() -> i64 {
 type Job = Box<dyn FnOnce(&mut Connection, &dyn Clock) + Send>;
 #[derive(Clone)]
 pub struct StateStore {
+    pub tasks: tokio_util::task::TaskTracker,
+    pub shutdown: tokio_util::sync::CancellationToken,
     sender: mpsc::Sender<Job>,
     clock: Arc<dyn Clock>,
     steps: Arc<AtomicU64>,
@@ -230,6 +232,8 @@ impl StateStore {
             })?;
         receive_ready.recv().map_err(|_| StateError::Closed)??;
         Ok(Self {
+            tasks: Default::default(),
+            shutdown: Default::default(),
             sender,
             clock,
             steps,

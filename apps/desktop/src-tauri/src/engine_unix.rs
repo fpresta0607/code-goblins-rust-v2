@@ -135,7 +135,9 @@ impl Engine {
     }
 
     /// The controller is this user's own process here and outlives the shell.
-    pub fn shell_exited(&self) {}
+    pub fn shell_exited(&self) -> Option<String> {
+        None
+    }
 
     pub fn work(&self) -> Checked {
         self.work_within(QUIET_STOP)

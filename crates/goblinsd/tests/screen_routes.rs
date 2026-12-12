@@ -519,7 +519,7 @@ async fn test_releasing_or_closing_lets_go_of_every_held_key_and_button() {
     std::thread::spawn(move || report_presses(&watched, reporter));
     assert_eq!(next_press(&mut presses).await, "watching");
 
-    for is_closing in [false, true] {
+    for action in ["release", "close", "shutdown"] {
         while presses.try_recv().is_ok() {}
         let mut viewer = f.view(&f.owner_ticket().await, true).await.unwrap();
         send(&mut viewer, json!({"type": "take"})).await;
@@ -543,10 +543,22 @@ async fn test_releasing_or_closing_lets_go_of_every_held_key_and_button() {
             .await
             .unwrap();
 
-        if is_closing {
-            viewer.close(None).await.unwrap();
-        } else {
-            send(&mut viewer, json!({"type": "release"})).await;
+        match action {
+            "shutdown" => {
+                let (status, reply) = f
+                    .owner(reqwest::Method::POST, "/v2/engine/stop-when-quiet", true)
+                    .await;
+                assert_eq!(status, 200, "{reply}");
+                tokio::time::timeout(WAIT, f.application.engine_stop.drain())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    next_text(&mut viewer, "closed").await["reason"],
+                    "engine_stopping"
+                );
+            }
+            "close" => viewer.close(None).await.unwrap(),
+            _ => send(&mut viewer, json!({"type": "release"})).await,
         }
         tokio::time::timeout(
             WAIT,
@@ -563,8 +575,8 @@ async fn test_releasing_or_closing_lets_go_of_every_held_key_and_button() {
             .await
             .unwrap();
 
-        assert!(was_held, "closing: {is_closing}");
-        assert!(!is_held, "closing: {is_closing}");
+        assert!(was_held, "{action}");
+        assert!(!is_held, "{action}");
     }
 }
 

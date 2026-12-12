@@ -589,7 +589,7 @@ async fn the_compiled_daemon_stops_when_quiet_and_its_next_start_keeps_home_stat
         .put(format!("{}/v2/ui-state", daemon.origin()))
         .header("Origin", daemon.origin())
         .header("X-Goblins-Token", &daemon.info().instance)
-        .json(&json!({"key": "goblins-drafts", "value": "[[\"ceo\",\"kept\"]]"}))
+        .json(&json!({"key": "goblins-drafts", "value": "[[\"ceo\",\"kept\"]]", "writer":"home", "sequence":1, "base":""}))
         .send()
         .await
         .unwrap()
@@ -627,7 +627,7 @@ async fn the_compiled_daemon_stops_when_quiet_and_its_next_start_keeps_home_stat
     assert!(exited.success(), "{}", daemon.log());
     assert_eq!(
         kept,
-        json!({"entries": {"goblins-drafts": "[[\"ceo\",\"kept\"]]"}})
+        json!({"entries": {"goblins-drafts": "[[\"ceo\",\"kept\"]]"},"revisions":{"goblins-drafts":"home:1"}})
     );
 }
 
@@ -639,7 +639,8 @@ async fn desktop_shutdown_finishes_an_in_flight_write_and_bounds_a_stalled_one()
 
     let mut daemon = Daemon::start().await;
     let address = daemon.info().address;
-    let body = json!({"key":"draft.ceo","value":"last"}).to_string();
+    let body = json!({"key":"draft.ceo","value":"last","writer":"home","sequence":1,"base":""})
+        .to_string();
     let request = format!(
         "PUT /v2/ui-state HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nX-Goblins-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
         daemon.info().instance,
@@ -675,7 +676,7 @@ async fn desktop_shutdown_finishes_an_in_flight_write_and_bounds_a_stalled_one()
     .expect("the engine must drop stalled requests at the shutdown deadline")
     .unwrap();
 
-    assert_eq!(stopped, json!({"stopped":true}));
+    assert!(stopped["stopping"].is_string());
     assert!(reply.starts_with("HTTP/1.1 204"));
     assert!(unfinished.is_empty());
     assert!(TcpStream::connect(address).await.is_err());
@@ -688,7 +689,8 @@ async fn desktop_shutdown_finishes_an_in_flight_write_and_bounds_a_stalled_one()
     .unwrap()
     .unwrap()
     .unwrap();
-    assert!(exited.success());
+    assert!(!exited.success());
+    assert!(daemon.log().contains("incomplete stop"), "{}", daemon.log());
     daemon.connection = None;
     daemon.spawn().await;
     let kept = daemon.request(Method::GET, "/v2/ui-state", None).await;

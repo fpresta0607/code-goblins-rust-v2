@@ -389,8 +389,16 @@ enum SessionCommand {
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run());
+    if result.is_err() {
+        runtime.shutdown_background();
+    }
+    result
+}
+
+async fn run() -> Result<()> {
     let mut arguments: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if arguments
         .first()
@@ -877,7 +885,15 @@ async fn stop_when_quiet(state_dir: &Path) -> Result<()> {
     })
     .await
     .context("the engine agreed to stop and is still running after 20 seconds")??;
-    show(value)
+    let receipt: Uuid = serde_json::from_slice(
+        &std::fs::read(state_dir.join("stopped.json"))
+            .context("incomplete stop: no drain receipt")?,
+    )?;
+    ensure!(
+        value["stopping"] == json!(receipt),
+        "incomplete stop: the engine did not finish draining"
+    );
+    show(json!({"stopped":true}))
 }
 
 async fn call(state_dir: &Path, method: &str, path: &str, body: Option<Value>) -> Result<Value> {

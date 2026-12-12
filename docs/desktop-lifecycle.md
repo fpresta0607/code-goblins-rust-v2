@@ -4,11 +4,19 @@ Status: required for the native shell release. The browser build includes Help &
 On Windows and macOS closing the last window hides it and the app stays in the tray, where a click brings it back; on Linux, where not every desktop shows a tray, closing the last window quits the shell and leaves the engine running.
 Restart controller and Stop engine first read what the engine is running, then ask in a native dialog that shows the running and queued counts.
 While a turn, a waiting message or a job is running or queued the dialog only names it and the engine is left running; draining and cancelling that work from the dialog are not built.
-After confirmation the engine checks the counts again and refuses to stop if any work is running or queued.
+After confirmation the engine pauses scheduling, lets a tick already running finish, then checks the counts under the session and chat locks.
+It resumes scheduling and refuses to stop if any work is running or queued.
 A quiet stop ends scheduling and closes the desktop, phone (including legacy mobile) and optional worker listeners to new connections.
-Requests in flight and background tasks share ten seconds to finish before the engine exits.
+Requests in flight, upgraded connections, background tasks and screen cleanup share ten seconds to finish.
+The engine reports an incomplete stop if that deadline expires.
+The stop client checks the completion record for that engine after its state lock is released.
 Messages queued during shutdown stay in the database for the next start.
 Drafts and the tile layout are kept by the engine, so they survive an engine restart on a new port.
+Home reads them before writing, and offers both copies when two windows change the same draft or an older browser copy differs.
+Before the shell leaves Home or stops the engine, it waits up to six seconds for Home to confirm its saves.
+If Home cannot confirm them the window stays open and reports unsaved changes.
+On ordinary browser navigation Home sends each pending entry separately with keepalive and a revision.
+Delivery on unload is best effort and subject to the browser's limit on outstanding keepalive bytes.
 At launch it reaches the running engine or starts it without a menu choice, on every platform.
 The window shows one line per step, then Home, or the reason and the one action to take.
 On Windows that line sits in a short list of what the shell is preparing, under a block meter.
@@ -66,9 +74,9 @@ Home opens with the launch code in the address fragment, and the page redeems it
 On Linux and macOS the shell reads the record itself, checks the token against the engine and mints the code the same way.
 When the page has no session, Try again asks the shell for a new code.
 Closing the last window hides it in the tray and leaves the engine running.
-Quitting leaves the engine running while it has a running or queued job.
-With no job, the shell stops an engine that was started from its own install folder, so that WSL can release its memory.
-It stops that engine with SIGTERM, never signals a Herdr-owned terminal, and never stops an engine started any other way.
+Quitting asks an engine started from the shell's own installation to stop when quiet, so that WSL can release its memory.
+The engine refuses while turns, messages or jobs are running or queued and the shell reports the reason.
+Quit never signals a Herdr-owned terminal or stops an engine started any other way.
 The preparation is exercised only through its ports with recorded and published `wsl.exe` output; no machine without WSL or without Ubuntu has run it.
 The shell never unlocks the Linux keyring: on Windows the engine keeps keys in its own owner-only encrypted file inside WSL, so nothing is asked when WSL starts.
 Not yet built or tested: the signed Windows installer package (MSI) with the engine archive inside it, code signing, a run on a machine without WSL or without Ubuntu, the consent prompt and restart on a real machine, a stopped distribution, and update checks.
@@ -102,7 +110,7 @@ Expose platform-appropriate application menu items, keyboard shortcuts and acces
 | Help & setup | Reopen onboarding, connection diagnostics, usage guide, keyboard shortcuts, troubleshooting and redacted support export. |
 | Restart UI | Restore workspace layout, drafts, tiles, selected conversations and scoped views; do not start another agent. |
 | Restart controller | Confirm current active/queued work and compatible runtime ownership. Preserve Herdr jobs when the qualified environment supports it; otherwise offer a safe drain or decline. Fence scheduling and reconcile uncertain operations. Reconnect to the new controller instance before showing success. |
-| Close window / Quit app | Close the client, normally leaving the authorized backend running; clearly disclose any platform where that is not possible. On Windows the shell stops an engine it installed when that engine has no running or queued job, and leaves it running otherwise. Closing a mobile client is never a task cancellation. |
+| Close window / Quit app | Close the client, normally leaving the authorized backend running; clearly disclose any platform where that is not possible. On Windows the shell stops an engine it installed when it reports no running or queued turns, messages or jobs, and leaves it running otherwise. Closing a mobile client is never a task cancellation. |
 | Stop engine | Separate explicit action with current running/queued counts, safe drain or supported cancellation options and confirmation. Do not stop shared Herdr sessions, unrelated workers or another user's process. |
 | Start engine | Reconnect if already running; launch only the owned instance otherwise. Surface diagnostics on failure, never launch repeatedly after an ambiguous response. |
 | Check for updates | Fetch signed release metadata, show channel, versions, compatibility, notes, and download/apply choice. |

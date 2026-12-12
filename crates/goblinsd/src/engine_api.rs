@@ -6,8 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use goblins_core::ui_state::{UiState, UiStateError};
-use serde::Deserialize;
+use goblins_core::ui_state::{Change, UiState, UiStateError};
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio::sync::Mutex;
@@ -22,12 +21,23 @@ pub fn routes() -> Router<Control> {
 
 #[derive(Clone, Default)]
 pub struct EngineStop {
+    pub(crate) scheduler: std::sync::Arc<Mutex<()>>,
+    pub(crate) id: uuid::Uuid,
     attempt: std::sync::Arc<Mutex<()>>,
     pub(crate) token: CancellationToken,
     pub(crate) tasks: TaskTracker,
 }
 
 impl EngineStop {
+    pub(crate) fn new(store: &goblins_core::state::StateStore) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4(),
+            tasks: store.tasks.clone(),
+            token: store.shutdown.clone(),
+            ..Self::default()
+        }
+    }
+
     pub fn requested(&self) -> impl Future<Output = ()> + Send + 'static {
         self.token.clone().cancelled_owned()
     }
@@ -44,6 +54,7 @@ fn refusal(status: StatusCode, message: &str) -> Response {
 
 fn ui_failure(error: UiStateError) -> Response {
     let status = match error {
+        UiStateError::Conflict => StatusCode::CONFLICT,
         UiStateError::Invalid(_) => StatusCode::BAD_REQUEST,
         UiStateError::State(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -55,21 +66,14 @@ fn kept(control: &Control) -> UiState {
 }
 
 async fn ui_state(State(control): State<Control>) -> Response {
-    match kept(&control).entries().await {
-        Ok(entries) => Json(json!({ "entries": entries })).into_response(),
+    match kept(&control).snapshot().await {
+        Ok(entries) => Json(entries).into_response(),
         Err(error) => ui_failure(error),
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KeepEntry {
-    key: String,
-    value: String,
-}
-
-async fn keep_ui_state(State(control): State<Control>, Json(entry): Json<KeepEntry>) -> Response {
-    match kept(&control).put(&entry.key, &entry.value).await {
+async fn keep_ui_state(State(control): State<Control>, Json(entry): Json<Change>) -> Response {
+    match kept(&control).put(entry).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => ui_failure(error),
     }
@@ -78,7 +82,7 @@ async fn keep_ui_state(State(control): State<Control>, Json(entry): Json<KeepEnt
 async fn stop_when_quiet(State(control): State<Control>) -> Response {
     let stop = &control.app.engine_stop;
     if stop.token.is_cancelled() {
-        return Json(json!({ "stopped": true })).into_response();
+        return Json(json!({ "stopping": stop.id })).into_response();
     }
     let Ok(_attempt) = stop.attempt.try_lock() else {
         return refusal(
@@ -86,11 +90,9 @@ async fn stop_when_quiet(State(control): State<Control>) -> Response {
             "another stop is being decided",
         );
     };
-    match work(&control).await {
-        Ok((true, _)) => {
-            stop.token.cancel();
-            Json(json!({ "stopped": true })).into_response()
-        }
+    let _paused = stop.scheduler.lock().await;
+    match work(&control, true).await {
+        Ok((true, _)) => Json(json!({ "stopping": stop.id })).into_response(),
         Ok((false, mut busy)) => {
             busy["error"] = json!("the engine keeps running while work is running or queued");
             (StatusCode::CONFLICT, Json(busy)).into_response()
@@ -99,34 +101,37 @@ async fn stop_when_quiet(State(control): State<Control>) -> Response {
     }
 }
 
-async fn work(control: &Control) -> anyhow::Result<(bool, Value)> {
-    let resources = control.sessions.resources().await?;
-    let (turns, messages) = control
+async fn work(control: &Control, should_stop: bool) -> anyhow::Result<(bool, Value)> {
+    control
         .app
         .chats
         .when_quiet(Path::new("/"), |turns| async move {
+            let _admission = control.sessions.hold_admission().await;
             let messages = control.app.chats.pending_messages().await?;
-            Ok::<_, goblins_core::harness::HarnessError>((turns, messages))
+            let resources = control.sessions.resources().await?;
+            let is_quiet = turns.is_empty()
+                && messages.is_empty()
+                && resources.active_jobs == 0
+                && resources.queued_jobs == 0;
+            if should_stop && is_quiet {
+                control.app.engine_stop.token.cancel();
+            }
+            Ok((
+                is_quiet,
+                json!({
+                    "turns": turns.len(),
+                    "queued_messages": messages.len(),
+                    "active_jobs": resources.active_jobs,
+                    "queued_jobs": resources.queued_jobs,
+                    "waiting_for": turns.into_iter().chain(messages).collect::<Vec<_>>(),
+                }),
+            ))
         })
-        .await?;
-    let is_quiet = turns.is_empty()
-        && messages.is_empty()
-        && resources.active_jobs == 0
-        && resources.queued_jobs == 0;
-    Ok((
-        is_quiet,
-        json!({
-            "turns": turns.len(),
-            "queued_messages": messages.len(),
-            "active_jobs": resources.active_jobs,
-            "queued_jobs": resources.queued_jobs,
-            "waiting_for": turns.into_iter().chain(messages).collect::<Vec<_>>(),
-        }),
-    ))
+        .await
 }
 
 async fn engine_work(State(control): State<Control>) -> Response {
-    match work(&control).await {
+    match work(&control, false).await {
         Ok((_, counts)) => Json(counts).into_response(),
         Err(error) => refusal(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
