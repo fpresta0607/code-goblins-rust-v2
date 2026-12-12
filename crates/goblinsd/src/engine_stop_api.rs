@@ -5,7 +5,7 @@ use goblins_core::engine_stop::Stop;
 pub const PATH: &str = "/v2/engine/stop-when-quiet";
 
 pub fn routes() -> Router<Control> {
-    Router::new().route(PATH, post(stop_when_quiet))
+    Router::new().route("/v2/engine/stop-when-quiet", post(stop_when_quiet))
 }
 
 async fn stop_when_quiet(State(c): State<Control>) -> ApiResult<Json<Stop>> {
