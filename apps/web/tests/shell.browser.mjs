@@ -146,6 +146,175 @@ const placement = async (subject, anchor) => {
   return "elsewhere";
 };
 
+async function checkStreaming(page, fixture, reducedMotion) {
+  const ceoChat = fixture.chats.find((chat) => chat.id === "ceo-chat");
+  const ceo = page.getByRole("region", { name: "CEO", exact: true });
+  const heroField = page.getByRole("textbox", { name: "Tell the CEO what to build", exact: true });
+  const posts = (suffix) => fixture.requests.filter((request) => request.path.endsWith(suffix));
+  const checkActivity = async (line, activity, label) => {
+    const goblin = line.getByRole("img", { name: label, exact: true });
+    await expect(line).toHaveText(label);
+    await expect(goblin).toBeVisible();
+    await expect(goblin).toHaveAttribute("data-activity", activity);
+    if (reducedMotion === "reduce") {
+      await expect(goblin.locator("svg")).toHaveAttribute("viewBox", "0 0 16 16");
+      assert.equal(await line.evaluate((node) => node.getAnimations({ subtree: true }).length), 0);
+    } else {
+      await line.page().waitForFunction((sprite) => sprite.getAnimations({ subtree: true }).length === 1, await goblin.elementHandle(), { timeout: 5000 });
+    }
+  };
+
+  // A streaming CEO turn that finishes.
+  await heroField.fill("Fix the failing login tests on atlas.");
+  await page.keyboard.press("Enter");
+  await ceo.getByText("Fix the failing login tests on atlas.").waitFor();
+  assert.deepEqual(posts("/chats/ceo-chat/queue").map((request) => request.body.text), ["Fix the failing login tests on atlas."]);
+  const ceoTurn = ceoChat.turns.at(-1);
+  assert.equal(ceoTurn.state, "running");
+  const working = ceo.getByRole("status").filter({ hasText: "Working" });
+  await working.waitFor();
+  const dockField = ceo.getByRole("textbox", { name: "Tell the CEO", exact: true });
+  await expect(dockField).toHaveValue("");
+  const ceoJournal = [row(ceoTurn, 1, "text_delta", "On it. Pip has the fix ")];
+  fixture.turnEvents.set(ceoTurn.id, ceoJournal);
+  await ceo.getByText("On it. Pip has the fix", { exact: true }).waitFor();
+  await checkActivity(working, "thinking", "Working");
+  ceoJournal.push(
+    row(ceoTurn, 2, "text_delta", "and Moss will check the patch."),
+    row(ceoTurn, 3, "tool_start", null, { id: "t1", name: "Read" }, 1000),
+    row(ceoTurn, 4, "tool_end", null, { id: "t1" }, 1800),
+    row(ceoTurn, 5, "tool_start", null, { id: "t2", name: "mcp__github__search_issues" }, 2000),
+  );
+  await ceo.getByText("On it. Pip has the fix and Moss will check the patch.", { exact: true }).waitFor();
+  await ceo.getByText("0.8s", { exact: true }).waitFor();
+  await ceo.getByText("Search issues", { exact: true }).waitFor();
+  await expect(working).toBeVisible();
+  await checkActivity(working, "searching", "Working");
+  await page.mouse.move(0, 0);
+  await review(`ceo-streaming-${reducedMotion}`, page);
+  const slashMenu = ceo.getByRole("listbox", { name: "Skills and commands", exact: true });
+  await dockField.fill("/");
+  await expect(dockField).toHaveAttribute("aria-expanded", "false");
+  ceoJournal.push(row(ceoTurn, 6, "available_commands", null, { commands: [{ name: "review", description: "Check the current changes", input_hint: "path" }, { name: "compact", description: "Free up context" }] }));
+  await expect(slashMenu.getByRole("option")).toHaveText([/^\/review\s*Check the current changes$/, /^\/compact\s*Free up context$/]);
+  await expect(dockField).toHaveAttribute("aria-expanded", "true");
+  await page.mouse.move(0, 0);
+  await review(`slash-menu-${reducedMotion}`, page);
+  await dockField.fill("/comp");
+  await expect(slashMenu.getByRole("option")).toHaveCount(1);
+  await dockField.press("Enter");
+  await expect(dockField).toHaveValue("/compact ");
+  await expect(slashMenu).toHaveCount(0);
+  await dockField.fill("/");
+  await dockField.press("ArrowDown");
+  await expect(slashMenu.getByRole("option", { selected: true })).toContainText("/compact");
+  await dockField.press("Escape");
+  await expect(slashMenu).toHaveCount(0);
+  await expect(dockField).toHaveValue("/");
+  await dockField.fill("");
+  assert.equal(posts("/queue").length, 1, "picking a command sends nothing");
+  assert.equal(posts("/cancel").length, 0, "Escape on the menu stops nothing");
+  ceoJournal.push(
+    row(ceoTurn, 7, "tool_end", null, { id: "t2" }, 2400),
+    row(ceoTurn, 8, "tool_start", null, { id: "t3", name: "Bash" }, 2500),
+    row(ceoTurn, 9, "tool_end", null, { id: "t3" }, 5900),
+    row(ceoTurn, 10, "thought_chunk", "A kind this build does not know."),
+    row(ceoTurn, 11, "message", "Pip found the cause: the session token refreshes after it has already expired.", {}, FOUND_AT),
+  );
+  const feet = ceo.locator("[data-feature='message-foot']");
+  await expect(feet, "the turn that runs has no foot; the finished one before it has").toHaveCount(1);
+  ceoTurn.state = "completed";
+  await ceo.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
+  await working.waitFor({ state: "hidden" });
+  await expect(feet, "one foot per finished message, not one per tool row").toHaveCount(2);
+  await expect(feet.last().locator("time")).toHaveAttribute("datetime", new Date(FOUND_AT).toISOString());
+  await expect(feet.last().getByRole("img", { name: "CEO", exact: true })).toBeVisible();
+  await expect(feet.last().getByRole("button", { name: "Copy", exact: true })).toBeVisible();
+  assert.doesNotMatch(await feet.last().innerText(), /[·•]/, "the foot has no dot or bullet separators");
+  // A settled turn folds its finished actions to one line with their count, and an unknown event kind stays visible by name.
+  await ceo.getByRole("button", { name: "3 actions", exact: true }).click();
+  await ceo.getByText("3.4s", { exact: true }).waitFor();
+  await ceo.getByText("Thought chunk").waitFor();
+  await ceo.getByText("GitHub", { exact: true }).waitFor();
+  assert.equal(posts("/queue").length, 1, "a turn is sent once");
+
+  const atWork = fixtureFor("ceo-working");
+  const workPage = await openPage(atWork, { reducedMotion });
+  await workPage.goto(origin);
+  await workPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^CEO/ }).click();
+  const workingCeo = workPage.getByRole("region", { name: "CEO", exact: true });
+  const reportedStep = workingCeo.getByRole("status").filter({ hasText: CEO_STEP });
+  await reportedStep.waitFor();
+  await checkActivity(reportedStep, "reading", CEO_STEP);
+  await expect(workingCeo.getByText("tests/login.rs", { exact: true })).toBeVisible();
+  if (reducedMotion === "reduce") assert.equal(await workingCeo.evaluate((node) => node.getAnimations({ subtree: true }).length), 0);
+  await expect(workingCeo.getByRole("status").filter({ hasText: /^Working$/ }), "the engine's step replaces the plain word").toHaveCount(0);
+  await expect(workingCeo.locator("[data-feature='message-foot']"), "only the finished message has a foot while a turn runs").toHaveCount(1);
+  const workingTurn = atWork.chats.find((chat) => chat.id === "ceo-chat").turns.at(-1);
+  atWork.turnEvents.get(workingTurn.id).push(row(workingTurn, 3, "message", "Pip has the fix.", {}, FOUND_AT));
+  workingTurn.state = "completed";
+  await workingCeo.getByText("Pip has the fix.", { exact: true }).waitFor();
+  await expect(workingCeo.locator("[data-feature='working-line']"), "no working line once the CEO's turn ends").toHaveCount(0);
+  await expect(workingCeo.locator("[data-activity]"), "no working goblin once the CEO's turn ends").toHaveCount(0);
+  await expect.poll(() => workingCeo.evaluate((node) => node.getAnimations({ subtree: true }).length), { message: "nothing keeps moving in the CEO's chat when no turn runs" }).toBe(0);
+  await expect(workingCeo.locator("[data-feature='message-foot']")).toHaveCount(2);
+  await workPage.close();
+
+  const rowsFixture = fixtureFor("crew");
+  const rowsTurn = rowsFixture.chats.find((chat) => chat.id === "pip-chat").turns.at(-1);
+  const THOUGHT = "The refresh has to move ahead of the expiry.";
+  rowsFixture.turnEvents.set(rowsTurn.id, [
+    row(rowsTurn, 1, "thought_delta", "The refresh has to move ", {}, 1000),
+    row(rowsTurn, 2, "thought_delta", "ahead of the expiry.", {}, 4000),
+    row(rowsTurn, 3, "tool_start", null, { id: "edit", kind: "edit", name: "Edit src/auth/session.rs" }, 4000),
+    row(rowsTurn, 4, "tool_end", null, { id: "edit", content: [{ type: "diff", path: "src/auth/session.rs", old_text: "let refresh_at = token.expiry();\n", new_text: "let refresh_at = token.expiry().saturating_sub(60);\ntracing::debug!(refresh_at);\n" }] }, 4900),
+    row(rowsTurn, 5, "tool_start", null, { id: "issues", name: "mcp__github__search_issues" }, 5000),
+    row(rowsTurn, 6, "tool_end", null, { id: "issues", content: [{ type: "text", text: "2 open issues mention the refresh" }] }, 5600),
+    row(rowsTurn, 7, "tool_start", null, { id: "suite", name: "Run cargo test login" }, 6000),
+  ]);
+  const rowsPage = await openPage(rowsFixture, { reducedMotion });
+  await rowsPage.goto(origin);
+  await rowsPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Login tests/ }).click();
+  const rowsTile = rowsPage.getByRole("region", { name: "Login tests", exact: true });
+  const thoughtFold = rowsTile.getByRole("button", { name: "Thought 3.0s", exact: true });
+  await thoughtFold.waitFor();
+  await expect(thoughtFold, "thinking is one folded line with its duration").toHaveAttribute("aria-expanded", "false");
+  await expect(rowsTile.getByText(THOUGHT, { exact: true })).toHaveCount(0);
+  const editRow = rowsTile.getByRole("button", { name: /^Edit\s*src\/auth\/session\.rs/ });
+  await expect(editRow, "an edit says how much it changed on its row").toContainText("+2");
+  await expect(editRow).toContainText("-1");
+  const editDiff = rowsTile.getByRole("figure", { name: "Changes to src/auth/session.rs", exact: true });
+  await expect(editDiff).toHaveCount(0);
+  const connectorRow = rowsTile.getByRole("button", { name: /^GitHub\s*Search issues/ });
+  const connectorLogo = await connectorRow.locator("span[aria-hidden='true']").first().evaluate((mark) => ({ mask: mark.style.maskImage, width: mark.getBoundingClientRect().width }));
+  const githubDrawing = /d=["']([^"']{24})/.exec(readFileSync(new URL("../src/design-system/art/providers/github.svg", import.meta.url), "utf8"))[1];
+  assert.ok(connectorLogo.mask.includes(githubDrawing.replaceAll(" ", "%20")), "a connector's call wears that connector's logo");
+  assert.ok(connectorLogo.width >= 16, "the logo is drawn at icon size");
+  await expect(rowsTile.getByRole("button", { name: /^Run\s*cargo test login/ }), "a call that reported nothing is a row, not a control").toHaveCount(0);
+  await expect(rowsTile.getByText("cargo test login", { exact: true })).toBeVisible();
+  await checkActivity(rowsTile.locator('[data-feature="working-line"]'), "running", "Working");
+  if (reducedMotion === "reduce") {
+    await expect(editRow).toHaveCSS("transition-duration", "0s");
+    await expect(connectorRow).toHaveCSS("transition-duration", "0s");
+    await expect(rowsTile.getByRole("img", { name: "working", exact: true }).last()).toBeVisible();
+    assert.equal(await rowsTile.evaluate((node) => node.getAnimations({ subtree: true }).length), 0);
+  }
+  await rowsPage.mouse.move(0, 0);
+  await review(`chat-rows-folded-${reducedMotion}`, rowsPage);
+  await thoughtFold.click();
+  await expect(thoughtFold).toHaveAttribute("aria-expanded", "true");
+  await expect(rowsTile.getByText(THOUGHT, { exact: true })).toBeVisible();
+  await editRow.click();
+  await expect(editDiff.locator("pre > span")).toHaveText(["- let refresh_at = token.expiry();", "+ let refresh_at = token.expiry().saturating_sub(60);", "+ tracing::debug!(refresh_at);"]);
+  const [removedTone, addedTone] = await editDiff.locator("pre > span").evaluateAll((lines) => [lines[0], lines[1]].map((line) => getComputedStyle(line).backgroundColor));
+  assert.notEqual(removedTone, addedTone, "a removed line and an added line are told apart by their own tones");
+  await connectorRow.click();
+  await expect(rowsTile.getByText("2 open issues mention the refresh", { exact: true })).toBeVisible();
+  await rowsPage.mouse.move(0, 0);
+  await review(`chat-rows-open-${reducedMotion}`, rowsPage);
+  await rowsPage.close();
+}
+
 try {
   const setup = createFixtureController();
   setup.permissions = [];
@@ -556,100 +725,13 @@ try {
   await heroField.waitFor();
   await expect(page.getByRole("alert").filter({ hasText: unreadable })).toHaveCount(0);
 
-  // A streaming CEO turn that finishes.
-  await heroField.fill("Fix the failing login tests on atlas.");
-  await page.keyboard.press("Enter");
-  await ceo.getByText("Fix the failing login tests on atlas.").waitFor();
-  assert.deepEqual(posts("/chats/ceo-chat/queue").map((request) => request.body.text), ["Fix the failing login tests on atlas."]);
-  const ceoTurn = ceoChat.turns.at(-1);
-  assert.equal(ceoTurn.state, "running");
-  const working = ceo.getByRole("status").filter({ hasText: "Working" });
-  await working.waitFor();
-  const dockField = ceo.getByRole("textbox", { name: "Tell the CEO", exact: true });
-  await expect(dockField).toHaveValue("");
-  const ceoJournal = [row(ceoTurn, 1, "text_delta", "On it. Pip has the fix ")];
-  fixture.turnEvents.set(ceoTurn.id, ceoJournal);
-  await ceo.getByText("On it. Pip has the fix", { exact: true }).waitFor();
-  const workingGoblin = working.locator("[data-activity]");
-  await expect(workingGoblin).toHaveAttribute("data-activity", "thinking");
-  ceoJournal.push(
-    row(ceoTurn, 2, "text_delta", "and Moss will check the patch."),
-    row(ceoTurn, 3, "tool_start", null, { id: "t1", name: "Read" }, 1000),
-    row(ceoTurn, 4, "tool_end", null, { id: "t1" }, 1800),
-    row(ceoTurn, 5, "tool_start", null, { id: "t2", name: "mcp__github__search_issues" }, 2000),
-  );
-  await ceo.getByText("On it. Pip has the fix and Moss will check the patch.", { exact: true }).waitFor();
-  await ceo.getByText("0.8s", { exact: true }).waitFor();
-  await ceo.getByText("Search issues", { exact: true }).waitFor();
-  await expect(working).toBeVisible();
-  await expect(workingGoblin).toHaveAttribute("data-activity", "searching");
-  await page.mouse.move(0, 0);
-  await review("ceo-streaming");
-  const slashMenu = ceo.getByRole("listbox", { name: "Skills and commands", exact: true });
-  await dockField.fill("/");
-  await expect(dockField).toHaveAttribute("aria-expanded", "false");
-  ceoJournal.push(row(ceoTurn, 6, "available_commands", null, { commands: [{ name: "review", description: "Check the current changes", input_hint: "path" }, { name: "compact", description: "Free up context" }] }));
-  await expect(slashMenu.getByRole("option")).toHaveText([/^\/review\s*Check the current changes$/, /^\/compact\s*Free up context$/]);
-  await expect(dockField).toHaveAttribute("aria-expanded", "true");
-  await page.mouse.move(0, 0);
-  await review("slash-menu");
-  await dockField.fill("/comp");
-  await expect(slashMenu.getByRole("option")).toHaveCount(1);
-  await dockField.press("Enter");
-  await expect(dockField).toHaveValue("/compact ");
-  await expect(slashMenu).toHaveCount(0);
-  await dockField.fill("/");
-  await dockField.press("ArrowDown");
-  await expect(slashMenu.getByRole("option", { selected: true })).toContainText("/compact");
-  await dockField.press("Escape");
-  await expect(slashMenu).toHaveCount(0);
-  await expect(dockField).toHaveValue("/");
-  await dockField.fill("");
-  assert.equal(posts("/queue").length, 1, "picking a command sends nothing");
-  assert.equal(posts("/cancel").length, 0, "Escape on the menu stops nothing");
-  ceoJournal.push(
-    row(ceoTurn, 7, "tool_end", null, { id: "t2" }, 2400),
-    row(ceoTurn, 8, "tool_start", null, { id: "t3", name: "Bash" }, 2500),
-    row(ceoTurn, 9, "tool_end", null, { id: "t3" }, 5900),
-    row(ceoTurn, 10, "thought_chunk", "A kind this build does not know."),
-    row(ceoTurn, 11, "message", "Pip found the cause: the session token refreshes after it has already expired.", {}, FOUND_AT),
-  );
-  const feet = ceo.locator("[data-feature='message-foot']");
-  await expect(feet, "the turn that runs has no foot; the finished one before it has").toHaveCount(1);
-  ceoTurn.state = "completed";
-  await ceo.getByText("Pip found the cause: the session token refreshes after it has already expired.", { exact: true }).waitFor();
-  await working.waitFor({ state: "hidden" });
-  await expect(feet, "one foot per finished message, not one per tool row").toHaveCount(2);
-  await expect(feet.last().locator("time")).toHaveAttribute("datetime", new Date(FOUND_AT).toISOString());
-  await expect(feet.last().getByRole("img", { name: "CEO", exact: true })).toBeVisible();
-  await expect(feet.last().getByRole("button", { name: "Copy", exact: true })).toBeVisible();
-  assert.doesNotMatch(await feet.last().innerText(), /[·•]/, "the foot has no dot or bullet separators");
-  // A settled turn folds its finished actions to one line with their count, and an unknown event kind stays visible by name.
-  await ceo.getByRole("button", { name: "3 actions", exact: true }).click();
-  await ceo.getByText("3.4s", { exact: true }).waitFor();
-  await ceo.getByText("Thought chunk").waitFor();
-  await ceo.getByText("GitHub", { exact: true }).waitFor();
-  assert.equal(posts("/queue").length, 1, "a turn is sent once");
-
-  const atWork = fixtureFor("ceo-working");
-  const workPage = await openPage(atWork);
-  await workPage.goto(origin);
-  await workPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^CEO/ }).click();
-  const workingCeo = workPage.getByRole("region", { name: "CEO", exact: true });
-  const reportedStep = workingCeo.getByRole("status").filter({ hasText: CEO_STEP });
-  await reportedStep.waitFor();
-  await expect(reportedStep.locator("[data-activity]"), "the working goblin acts out what the turn last reported").toHaveAttribute("data-activity", "reading");
-  await expect(workingCeo.getByRole("status").filter({ hasText: /^Working$/ }), "the engine's step replaces the plain word").toHaveCount(0);
-  await expect(workingCeo.locator("[data-feature='message-foot']"), "only the finished message has a foot while a turn runs").toHaveCount(1);
-  const workingTurn = atWork.chats.find((chat) => chat.id === "ceo-chat").turns.at(-1);
-  atWork.turnEvents.get(workingTurn.id).push(row(workingTurn, 3, "message", "Pip has the fix.", {}, FOUND_AT));
-  workingTurn.state = "completed";
-  await workingCeo.getByText("Pip has the fix.", { exact: true }).waitFor();
-  await expect(workingCeo.locator("[data-feature='working-line']"), "no working line once the CEO's turn ends").toHaveCount(0);
-  await expect(workingCeo.locator("[data-activity]"), "no working goblin once the CEO's turn ends").toHaveCount(0);
-  await expect.poll(() => workingCeo.evaluate((node) => node.getAnimations({ subtree: true }).length), { message: "nothing keeps moving in the CEO's chat when no turn runs" }).toBe(0);
-  await expect(workingCeo.locator("[data-feature='message-foot']")).toHaveCount(2);
-  await workPage.close();
+  await checkStreaming(page, fixture, "no-preference");
+  const reducedFixture = fixtureFor("ready");
+  reducedFixture.nextTurnState = "running";
+  const reducedPage = await openPage(reducedFixture, { reducedMotion: "reduce" });
+  await reducedPage.goto(origin);
+  await checkStreaming(reducedPage, reducedFixture, "reduce");
+  await reducedPage.close();
 
   const asking = fixtureFor("waiting-question");
   const askingPage = await openPage(asking);
@@ -701,53 +783,6 @@ try {
   await readingPage.getByRole("region", { name: "New tile", exact: true }).getByRole("textbox", { name: "Search", exact: true }).press("Control+Equal");
   assert.deepEqual(await conversationSizes(), ["16px", "14px"], "outside a conversation the keys are left to the browser");
   await readingPage.close();
-
-  const rowsFixture = fixtureFor("crew");
-  const rowsTurn = rowsFixture.chats.find((chat) => chat.id === "pip-chat").turns.at(-1);
-  const THOUGHT = "The refresh has to move ahead of the expiry.";
-  rowsFixture.turnEvents.set(rowsTurn.id, [
-    row(rowsTurn, 1, "thought_delta", "The refresh has to move ", {}, 1000),
-    row(rowsTurn, 2, "thought_delta", "ahead of the expiry.", {}, 4000),
-    row(rowsTurn, 3, "tool_start", null, { id: "edit", kind: "edit", name: "Edit src/auth/session.rs" }, 4000),
-    row(rowsTurn, 4, "tool_end", null, { id: "edit", content: [{ type: "diff", path: "src/auth/session.rs", old_text: "let refresh_at = token.expiry();\n", new_text: "let refresh_at = token.expiry().saturating_sub(60);\ntracing::debug!(refresh_at);\n" }] }, 4900),
-    row(rowsTurn, 5, "tool_start", null, { id: "issues", name: "mcp__github__search_issues" }, 5000),
-    row(rowsTurn, 6, "tool_end", null, { id: "issues", content: [{ type: "text", text: "2 open issues mention the refresh" }] }, 5600),
-    row(rowsTurn, 7, "tool_start", null, { id: "suite", name: "Run cargo test login" }, 6000),
-  ]);
-  const rowsPage = await openPage(rowsFixture);
-  await rowsPage.goto(origin);
-  await rowsPage.getByRole("complementary", { name: "Crew" }).getByRole("button", { name: /^Login tests/ }).click();
-  const rowsTile = rowsPage.getByRole("region", { name: "Login tests", exact: true });
-  const thoughtFold = rowsTile.getByRole("button", { name: "Thought 3.0s", exact: true });
-  await thoughtFold.waitFor();
-  await expect(thoughtFold, "thinking is one folded line with its duration").toHaveAttribute("aria-expanded", "false");
-  await expect(rowsTile.getByText(THOUGHT, { exact: true })).toHaveCount(0);
-  const editRow = rowsTile.getByRole("button", { name: /^Edit\s*src\/auth\/session\.rs/ });
-  await expect(editRow, "an edit says how much it changed on its row").toContainText("+2");
-  await expect(editRow).toContainText("-1");
-  const editDiff = rowsTile.getByRole("figure", { name: "Changes to src/auth/session.rs", exact: true });
-  await expect(editDiff).toHaveCount(0);
-  const connectorRow = rowsTile.getByRole("button", { name: /^GitHub\s*Search issues/ });
-  const connectorLogo = await connectorRow.locator("span[aria-hidden='true']").first().evaluate((mark) => ({ mask: mark.style.maskImage, width: mark.getBoundingClientRect().width }));
-  const githubDrawing = /d=["']([^"']{24})/.exec(readFileSync(new URL("../src/design-system/art/providers/github.svg", import.meta.url), "utf8"))[1];
-  assert.ok(connectorLogo.mask.includes(githubDrawing.replaceAll(" ", "%20")), "a connector's call wears that connector's logo");
-  assert.ok(connectorLogo.width >= 16, "the logo is drawn at icon size");
-  await expect(rowsTile.getByRole("button", { name: /^Run\s*cargo test login/ }), "a call that reported nothing is a row, not a control").toHaveCount(0);
-  await expect(rowsTile.getByText("cargo test login", { exact: true })).toBeVisible();
-  await rowsPage.mouse.move(0, 0);
-  await review("chat-rows-folded", rowsPage);
-  await thoughtFold.click();
-  await expect(thoughtFold).toHaveAttribute("aria-expanded", "true");
-  await expect(rowsTile.getByText(THOUGHT, { exact: true })).toBeVisible();
-  await editRow.click();
-  await expect(editDiff.locator("pre > span")).toHaveText(["- let refresh_at = token.expiry();", "+ let refresh_at = token.expiry().saturating_sub(60);", "+ tracing::debug!(refresh_at);"]);
-  const [removedTone, addedTone] = await editDiff.locator("pre > span").evaluateAll((lines) => [lines[0], lines[1]].map((line) => getComputedStyle(line).backgroundColor));
-  assert.notEqual(removedTone, addedTone, "a removed line and an added line are told apart by their own tones");
-  await connectorRow.click();
-  await expect(rowsTile.getByText("2 open issues mention the refresh", { exact: true })).toBeVisible();
-  await rowsPage.mouse.move(0, 0);
-  await review("chat-rows-open", rowsPage);
-  await rowsPage.close();
 
   // A goblin at work appears in the crew. Clicking it opens its session as a tile right of the CEO.
   const pipTurn = { id: "pip-turn", session_id: "pip-session", state: "running", text: "Fix the failing login tests.", created_at_ms: 1, updated_at_ms: 1 };

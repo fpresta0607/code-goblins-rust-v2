@@ -41,6 +41,24 @@ function build(steps: readonly (readonly [string, string | null, "right" | "down
   return steps.reduce((layout, [id, anchorId, direction]) => insertTile(layout, goblin(id), anchorId, direction, createId), EMPTY_LAYOUT);
 }
 
+test("an artifact restores the exact stream block alongside its goblin", () => {
+  const artifact: Tile = { id: "result", content: { kind: "artifact", chatId: "chat-a", turnId: "turn", blockId: "turn:2:1" } };
+  const layout = openTile(build([["a", null, "right"]]), artifact, "a", "right", ids());
+
+  const restored = readTileLayout(serializeTileLayout(layout));
+
+  assert.deepEqual(listTiles(restored), [goblin("a"), artifact]);
+});
+
+for (const invalid of [{ chatId: "" }, { turnId: null }, { blockId: 3 }]) {
+  test(`an artifact refuses an invalid reference ${JSON.stringify(invalid)}`, () => {
+    const content = { kind: "artifact", chatId: "chat-a", turnId: "turn", blockId: "turn:2:1", ...invalid };
+    const root = { type: "tile", tile: { id: "result", content } };
+
+    assert.deepEqual(readTileLayout(JSON.stringify({ root })), EMPTY_LAYOUT);
+  });
+}
+
 test("the first tile fills the area", () => {
   assert.equal(sketch(build([["a", null, "right"]]).root), "a");
 });

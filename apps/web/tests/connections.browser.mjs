@@ -134,17 +134,22 @@ try {
   await expect(tools.getByText("Create issue", { exact: true })).toBeVisible();
   await expect(detail.getByText(/^[a-z]+(?:_[a-z]+)+$/), "no tool is shown as its identifier").toHaveCount(0);
   const past = detail.getByRole("group", { name: "Tool calls", exact: true });
-  await expect(past.getByText(/^(Search issues|Create issue|List pull requests)$/)).toHaveText(["Search issues", "List pull requests", "Create issue", "Create issue", "Create issue"]);
-  await expect(past.getByText(/^(Atlas|Studio),/)).toHaveText(["Atlas, just now", "Atlas, 10m ago", "Atlas, 30m ago", "Studio, 3h ago", "Atlas, 2d ago"]);
-  const endings = await past.evaluate((group) =>
-    [...group.children]
-      .filter((child) => child.tagName !== "H3")
-      .map((line) => {
-        const last = line.lastElementChild;
-        return last.getAttribute("role") === "img" ? `mark ${last.getAttribute("aria-label")}` : `word ${last.textContent}`;
-      }),
-  );
-  assert.deepEqual(endings, ["mark waiting", "mark working", "mark done", "word denied", "word outcome unknown"], "every call ends in a named state mark, or a word where no mark exists");
+  for (const reducedMotion of ["no-preference", "reduce"]) {
+    await page.emulateMedia({ reducedMotion });
+    await expect(past.getByText(/^(Search issues|Create issue|List pull requests)$/)).toHaveText(["Search issues", "List pull requests", "Create issue", "Create issue", "Create issue"]);
+    await expect(past.getByText(/^(Atlas|Studio),/)).toHaveText(["Atlas, just now", "Atlas, 10m ago", "Atlas, 30m ago", "Studio, 3h ago", "Atlas, 2d ago"]);
+    const endings = await past.evaluate((group) =>
+      [...group.children]
+        .filter((child) => child.tagName !== "H3")
+        .map((line) => {
+          const last = line.lastElementChild;
+          return last.getAttribute("role") === "img" ? `mark ${last.getAttribute("aria-label")}` : `word ${last.textContent}`;
+        }),
+    );
+    assert.deepEqual(endings, ["mark waiting", "mark working", "mark done", "word denied", "word outcome unknown"], "every call ends in a named state mark, or a word where no mark exists");
+    if (reducedMotion === "reduce") assert.equal(await past.evaluate((group) => group.getAnimations({ subtree: true }).length), 0);
+  }
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   const leaked = await page.evaluate(() => document.body.innerHTML);
   assert.ok(!leaked.includes("not-for-the-screen") && !leaked.includes("/secret/github-token") && !leaked.includes("<script>"), "nothing about where a connector lives or what it answered reaches the screen");
   assert.equal(await page.evaluate(() => "owned" in window), false);

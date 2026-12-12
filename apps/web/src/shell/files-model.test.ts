@@ -62,7 +62,8 @@ const KIND_CASES: readonly (readonly [string, ReturnType<typeof fileKind>])[] = 
   ["shot.jpg", { kind: "picture" }],
   ["manual.pdf", { kind: "other", name: "PDF document" }],
   ["release.zip", { kind: "other", name: "ZIP archive" }],
-  ["intro.webp", { kind: "other", name: "WebP picture" }],
+  ["intro.webp", { kind: "picture" }],
+  ["docs/preview.GIF", { kind: "picture" }],
   ["font.woff2", { kind: "other", name: "Font" }],
 ];
 
