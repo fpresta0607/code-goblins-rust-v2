@@ -441,7 +441,7 @@ async function assertToolsContent(page, label) {
   await assertNamed(browserState("unexpected message"), "button", ["Reconnect"], label);
   const connections = page.locator(CONNECTIONS_SECTION);
   const open = connections.getByRole("group", { name: "Connections: row open", exact: true });
-  await assertShown(open, ["Needs you to sign in", "Runs on a remote server", "Asks you before each call", "List pull requests", "Tool calls", "Atlas, just now", "denied", "outcome unknown", "3 tools, 1 waiting", "Adding connectors and signing in are not reported yet"], label);
+  await assertShown(open, ["Needs you to sign in", "Runs on a remote server", "Asks you before each call", "List pull requests", "Tool calls", "Atlas, just now", "denied", "outcome unknown", "3 tools, 1 waiting", "Signing in is not available yet"], label);
   await assertNamed(open, "img", ["waiting", "working", "done"], label);
   assert.equal(await open.getByText(/^[a-z]+_[a-z_]+$/).count(), 0, `${label}: no tool is shown as its identifier`);
   await assertShown(connections.getByRole("group", { name: "Connections: nothing yet", exact: true }), ["No tools allowed", "No calls yet"], label);
