@@ -279,8 +279,6 @@ fn present<'a>(input: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a V
     input?.get(key).filter(|value| !value.is_null())
 }
 
-/// Everything in the request that changes what runs, as one line a shell
-/// would read: environment, the command, its arguments and what it is fed.
 fn execute_line(input: &Map<String, Value>) -> Option<String> {
     let mut line = String::new();
     if let Some(env) = present(Some(input), "env") {
