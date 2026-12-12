@@ -1687,6 +1687,30 @@ mod tests {
     }
 
     #[test]
+    fn the_wire_preserves_only_permission_input_and_rejects_duplicate_envelope_keys() {
+        for (method, duplicate, expected) in [
+            ("session/update", "", json!({"value":1})),
+            ("session/request_permission", "", json!(r#"{"value":1}"#)),
+            ("session/request_permission", "message", json!(false)),
+            ("session/request_permission", "params", json!(false)),
+            ("session/request_permission", "tool", json!(false)),
+        ] {
+            let extra = |name| if duplicate == name { r#""id":2,"# } else { "" };
+            let mut line = format!(
+                r#"{{"params":{{"toolCall":{{"rawInput":{{"value":1}},{}"id":1}},{}"id":1}},{}"id":1,"method":"{method}"}}"#,
+                extra("tool"),
+                extra("params"),
+                extra("message")
+            );
+
+            preserve_raw_input(&mut line);
+
+            let message: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(message["params"]["toolCall"]["rawInput"], expected);
+        }
+    }
+
+    #[test]
     fn raw_input_is_bounded_before_parsing_or_display() {
         let limit = 64 * 1024;
         let mut input = format!("{{{}}}", " ".repeat(limit - 2));

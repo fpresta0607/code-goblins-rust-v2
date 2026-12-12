@@ -1341,14 +1341,6 @@ async fn a_chat_saved_with_caller_mounts_or_no_sandbox_opens_sandboxed_without_t
 
 #[tokio::test]
 async fn plan_standard_and_full_map_to_the_three_modes() {
-    let root = tempfile::tempdir().unwrap();
-    let (sessions, chats) = services(root.path()).await;
-    let project = root.path().join("project");
-    fs::create_dir(&project).unwrap();
-    chats
-        .grant_outside_sandbox("chat-full", &project)
-        .await
-        .unwrap();
     for (id, sandbox, mode, contained) in [
         ("chat-unsaid", json!({}), "project_write", true),
         (
@@ -1370,6 +1362,13 @@ async fn plan_standard_and_full_map_to_the_three_modes() {
             false,
         ),
     ] {
+        let root = tempfile::tempdir().unwrap();
+        let (sessions, chats) = services(root.path()).await;
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        if !contained {
+            chats.grant_outside_sandbox(id, &project).await.unwrap();
+        }
         let request: ChatCreateRequest = serde_json::from_value(json!({"id": id, "kind": "codex",
             "executable": executables().0, "cwd": project, "options": {"sandbox": sandbox}}))
         .unwrap();

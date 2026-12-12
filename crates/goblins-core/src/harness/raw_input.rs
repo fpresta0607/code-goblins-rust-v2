@@ -1,43 +1,67 @@
 use serde::{
     Deserialize, Deserializer, Serialize,
-    de::{MapAccess, Visitor},
+    de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor},
 };
 use serde_json::value::RawValue;
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
-type Fields<'a> = BTreeMap<String, &'a RawValue>;
-
-struct Object<'a> {
-    fields: Fields<'a>,
+#[derive(Default)]
+struct Wire<'a> {
+    is_permission: bool,
+    input: Option<&'a RawValue>,
     has_duplicates: bool,
 }
 
-impl<'de> Deserialize<'de> for Object<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ReadObject;
+enum Layer {
+    Message,
+    Params,
+    Tool,
+}
 
-        impl<'de> Visitor<'de> for ReadObject {
-            type Value = Object<'de>;
+impl<'de> DeserializeSeed<'de> for Layer {
+    type Value = Wire<'de>;
 
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("an object with unique keys")
-            }
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
 
-            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut fields = BTreeMap::new();
-                let mut has_duplicates = false;
-                while let Some((key, value)) = map.next_entry()? {
-                    if fields.insert(key, value).is_some() {
-                        has_duplicates = true;
-                    }
+impl<'de> Visitor<'de> for Layer {
+    type Value = Wire<'de>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("an ACP object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut seen = BTreeSet::new();
+        let mut wire = Wire::default();
+        while let Some(key) = map.next_key::<String>()? {
+            match (&self, key.as_str()) {
+                (Self::Message, "method") => {
+                    wire.is_permission =
+                        map.next_value::<String>()? == "session/request_permission";
                 }
-                Ok(Object {
-                    fields,
-                    has_duplicates,
-                })
+                (Self::Message, "params") | (Self::Params, "toolCall") => {
+                    let layer = match self {
+                        Self::Message => Self::Params,
+                        _ => Self::Tool,
+                    };
+                    let child = map.next_value_seed(layer)?;
+                    wire.input = child.input;
+                    wire.has_duplicates |= child.has_duplicates;
+                }
+                (Self::Tool, "rawInput") => wire.input = Some(map.next_value()?),
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
             }
+            wire.has_duplicates |= !seen.insert(key);
         }
-        deserializer.deserialize_map(ReadObject)
+        Ok(wire)
     }
 }
 
@@ -139,43 +163,19 @@ impl Input<'_> {
 }
 
 pub(in crate::harness) fn preserve_raw_input(line: &mut String) {
-    let Ok(message) = serde_json::from_str::<Object>(line) else {
+    let mut parser = serde_json::Deserializer::from_str(line);
+    let Ok(wire) = Layer::Message.deserialize(&mut parser) else {
         return;
     };
-    let Some(method) = message
-        .fields
-        .get("method")
-        .and_then(|value| serde_json::from_str::<String>(value.get()).ok())
-    else {
-        return;
-    };
-    if method != "session/request_permission" {
+    if !wire.is_permission || parser.end().is_err() {
         return;
     }
-    let Some(params) = message
-        .fields
-        .get("params")
-        .and_then(|value| serde_json::from_str::<Object>(value.get()).ok())
-    else {
-        return;
-    };
-    let Some(tool) = params
-        .fields
-        .get("toolCall")
-        .and_then(|value| serde_json::from_str::<Object>(value.get()).ok())
-    else {
-        return;
-    };
-    let Some(input) = tool.fields.get("rawInput") else {
+    let Some(input) = wire.input else {
         return;
     };
     let start = input.get().as_ptr().addr() - line.as_ptr().addr();
     let end = start + input.get().len();
-    let serialized = if input.get().len() > MAX_RAW_INPUT
-        || message.has_duplicates
-        || params.has_duplicates
-        || tool.has_duplicates
-    {
+    let serialized = if input.get().len() > MAX_RAW_INPUT || wire.has_duplicates {
         "false".into()
     } else {
         serde_json::Value::String(input.get().to_owned()).to_string()
