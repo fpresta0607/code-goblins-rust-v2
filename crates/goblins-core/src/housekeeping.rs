@@ -781,6 +781,8 @@ fn log(
     Ok(())
 }
 
+type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+
 pub struct Housekeeping {
     store: StateStore,
     root: PathBuf,
@@ -789,6 +791,7 @@ pub struct Housekeeping {
     archive: Archive,
     redis: Option<Redis>,
     floor_bytes: u64,
+    free_space: FreeSpace,
 }
 
 impl Housekeeping {
@@ -807,7 +810,16 @@ impl Housekeeping {
             tasks,
             redis: Redis::configured(),
             floor_bytes,
+            free_space: Arc::new(free_bytes_at),
         }
+    }
+
+    pub fn reading_free_space_with(
+        mut self,
+        read: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static,
+    ) -> Self {
+        self.free_space = Arc::new(read);
+        self
     }
 
     pub async fn apply_limit(&self) -> Result<(), HousekeepingError> {
@@ -846,8 +858,8 @@ impl Housekeeping {
         let is_redis_configured = self.redis.is_some();
         let phase = self.store.call(|db, _| load_state(db)).await?.phase;
         let free_bytes = if phase == Phase::Limit {
-            let root = root.clone();
-            tokio::task::spawn_blocking(move || free_bytes_at(&root)).await?
+            let (root, read) = (root.clone(), self.free_space.clone());
+            tokio::task::spawn_blocking(move || read(&root)).await?
         } else {
             None
         };
