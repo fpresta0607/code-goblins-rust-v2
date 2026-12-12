@@ -182,7 +182,9 @@ pub(super) fn pending(directory: &Path, turn_id: &str) -> Result<Vec<PermissionR
             requests.push(request);
         }
     }
-    requests.sort_by_key(|request| request.created_at_ms);
+    requests.sort_by(|left, right| {
+        (left.created_at_ms, &left.id).cmp(&(right.created_at_ms, &right.id))
+    });
     Ok(requests)
 }
 
@@ -269,6 +271,20 @@ mod tests {
         };
         create(root.path(), &request).unwrap();
         (root, request)
+    }
+
+    #[test]
+    fn requests_in_the_same_millisecond_are_ordered_by_id() {
+        let (root, mut request) = fixture();
+        for number in (1..=8).rev() {
+            request.id = uuid::Uuid::from_u128(number).to_string();
+            create(root.path(), &request).unwrap();
+        }
+
+        let waiting = pending(root.path(), "turn").unwrap();
+
+        assert_eq!(waiting.len(), 9);
+        assert!(waiting.is_sorted_by(|left, right| left.id < right.id));
     }
 
     #[test]
