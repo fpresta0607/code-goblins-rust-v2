@@ -270,6 +270,7 @@ impl StageFixture {
         reviewer.id = format!("{id}-reviewer");
         reviewer.model = Some("fixture-reviewer".into());
         CreateTask {
+            stage: None,
             id: id.into(),
             project_id: "source".into(),
             title: title.into(),

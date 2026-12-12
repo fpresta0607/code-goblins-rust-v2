@@ -2353,6 +2353,9 @@ async fn playbooks_are_listed_with_stages_and_connectors_to_authenticated_client
     let design = playbooks.iter().find(|p| p["id"] == "design-work").unwrap();
     assert_eq!(design["default_tier"], "deep");
     assert_eq!(design["stages"][0]["role"], "plan");
+    assert_eq!(design["stages"][0]["requested_lane"], "build");
+    assert_eq!(design["stages"][1]["skills"], json!(["frontend-design"]));
+    assert_eq!(design["stages"][1]["depends_on"], json!(["research"]));
     assert_eq!(design["stages"][0]["connectors"][0]["id"], "mobbin");
     assert_eq!(design["stages"][0]["connectors"][0]["is_optional"], true);
 
@@ -2493,14 +2496,73 @@ async fn the_ceo_proposes_a_playbook_through_the_same_owner_review_path_as_a_gra
     for node in spec["nodes"].as_array().unwrap() {
         let mut task = node["task"].clone();
         task["id"] = json!("playbook-validation");
-        serde_json::from_value::<goblinsd::application::TaskRequest>(task).unwrap();
+        let parsed =
+            serde_json::from_value::<goblinsd::application::TaskRequest>(task.clone()).unwrap();
+        let stage = parsed.stage.unwrap();
+        let summary = design["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == node["id"])
+            .unwrap();
+        assert_eq!(json!(stage.role), summary["role"]);
+        assert_eq!(json!(stage.requested_lane), summary["requested_lane"]);
+        assert_eq!(json!(stage.connectors), summary["connectors"]);
+        assert_eq!(task["skills"], summary["skills"]);
     }
     assert_eq!(
         f.call("GET", "/v2/portfolio/plans", None).await.1["plans"],
         json!([])
     );
-    let (status, submitted) = f.call("POST", "/v2/portfolio/plans", Some(spec)).await;
+    let approve = format!("/v2/portfolio/proposals/{id}/approve");
+    for (path, body) in [
+        (approve.as_str(), None),
+        ("/v2/portfolio/plans", Some(spec.clone())),
+    ] {
+        let (status, refused) = f.call("POST", path, body).await;
+        assert!(!status.is_success(), "{refused}");
+        for name in [
+            "frontend-design",
+            "shadcn",
+            "web-design-guidelines",
+            "design-loop",
+        ] {
+            assert!(refused.to_string().contains(name), "{refused}");
+        }
+    }
+    assert_eq!(
+        f.call("GET", "/v2/portfolio/plans", None).await.1["plans"],
+        json!([])
+    );
+    let mut skills = json!({});
+    for (name, role) in [
+        ("frontend-design", "plan"),
+        ("shadcn", "implement"),
+        ("web-design-guidelines", "review"),
+        ("design-loop", "review"),
+    ] {
+        skills[name] =
+            json!({"projects":["project"],"stages":[role],"body":"Use approved tokens."});
+    }
+    goblins_core::controller::write_json(
+        &f.service.state_dir.join("dispatch-policy.json"),
+        &json!({
+            "default_lane":"build","review_lane":"build","escalation_lane":"build",
+            "lanes":{"build":{"profile_id":"fixture","model":"fixture-worker"}},"skills":skills
+        }),
+    )
+    .unwrap();
+    let mut invalid = spec.clone();
+    invalid["nodes"][0]["task"]["stage"]["requested_lane"] = json!("debug");
+    assert!(
+        !f.call("POST", "/v2/portfolio/plans", Some(invalid))
+            .await
+            .0
+            .is_success()
+    );
+    let (status, submitted) = f.call("POST", &approve, Some(json!({"revision":1}))).await;
     assert_eq!(status, StatusCode::OK, "{submitted}");
+    assert_eq!(submitted["proposal"]["spec"], spec);
     assert_eq!(
         submitted["plan"]["runs"][0]["nodes"]
             .as_array()

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_OBJECTIVE_BYTES: usize = 4096;
 const MAX_TITLE_BYTES: usize = 128;
 const MAX_SKILLS: usize = 16;
+const MAX_CONNECTORS: usize = 16;
 const MAX_RULES: usize = 24;
 const MAX_RULE_BYTES: usize = 512;
 /// Stages are scheduled one at a time; the project's own gate is chosen by the
@@ -96,6 +97,59 @@ pub struct Connector {
     pub fallback: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StageIntent {
+    pub role: TaskStepKind,
+    pub requested_lane: TaskClass,
+    pub connectors: Vec<Connector>,
+}
+
+impl Stage {
+    fn intent(&self) -> StageIntent {
+        StageIntent {
+            role: self.role,
+            requested_lane: self.task_class,
+            connectors: self.connectors.clone(),
+        }
+    }
+}
+
+impl StageIntent {
+    pub fn validate(&self, skills: &[String]) -> Result<(), &'static str> {
+        if skills.len() > MAX_SKILLS
+            || skills.iter().collect::<BTreeSet<_>>().len() != skills.len()
+            || skills.iter().any(|name| validate_id(name).is_err())
+        {
+            return Err("stage skills are repeated, invalid or too many");
+        }
+        if !matches!(
+            self.role,
+            TaskStepKind::Plan
+                | TaskStepKind::Implement
+                | TaskStepKind::Review
+                | TaskStepKind::Verify
+        ) {
+            return Err("unsupported playbook stage role");
+        }
+        let ids: BTreeSet<_> = self.connectors.iter().map(|c| &c.id).collect();
+        if ids.len() > MAX_CONNECTORS
+            || ids.len() != self.connectors.len()
+            || self.connectors.iter().any(|connector| {
+                validate_id(&connector.id).is_err()
+                    || connector.fallback.len() > MAX_RULE_BYTES
+                    || connector.fallback.contains('\0')
+                    || (connector.is_optional && connector.fallback.trim().is_empty())
+            })
+        {
+            return Err(
+                "use at most 16 unique connectors with bounded fallbacks for optional ones",
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PlaybookSummary {
     pub id: String,
@@ -110,8 +164,10 @@ pub struct PlaybookSummary {
 pub struct StageSummary {
     pub id: String,
     pub title: String,
-    pub role: TaskStepKind,
-    pub connectors: Vec<Connector>,
+    pub depends_on: Vec<String>,
+    pub skills: Vec<String>,
+    #[serde(flatten)]
+    pub intent: StageIntent,
 }
 
 impl Playbook {
@@ -128,8 +184,9 @@ impl Playbook {
                 .map(|stage| StageSummary {
                     id: stage.id.clone(),
                     title: stage.title.clone(),
-                    role: stage.role,
-                    connectors: stage.connectors.clone(),
+                    depends_on: stage.depends_on.clone(),
+                    skills: stage.skills.clone(),
+                    intent: stage.intent(),
                 })
                 .collect(),
         }
@@ -181,24 +238,7 @@ fn validate(playbook: &Playbook) -> Result<(), PlaybookError> {
         {
             return Err(invalid("stage title or instruction is empty or too long"));
         }
-        let skills: BTreeSet<_> = stage.skills.iter().collect();
-        if stage.skills.len() > MAX_SKILLS
-            || skills.len() != stage.skills.len()
-            || stage.skills.iter().any(|skill| validate_id(skill).is_err())
-        {
-            return Err(invalid("stage skills are repeated, invalid or too many"));
-        }
-        let connectors: BTreeSet<_> = stage.connectors.iter().map(|c| &c.id).collect();
-        if connectors.len() != stage.connectors.len()
-            || stage.connectors.iter().any(|connector| {
-                validate_id(&connector.id).is_err()
-                    || (connector.is_optional && connector.fallback.trim().is_empty())
-            })
-        {
-            return Err(invalid(
-                "connectors need a unique ID and optional ones need a fallback",
-            ));
-        }
+        stage.intent().validate(&stage.skills).map_err(invalid)?;
         let dependencies: BTreeSet<_> = stage.depends_on.iter().collect();
         if dependencies.len() != stage.depends_on.len() {
             return Err(invalid("a stage repeats a dependency"));
@@ -347,6 +387,7 @@ pub fn instantiate(
                 "skills": stage.skills,
                 "touches": fill.touches,
                 "class": stage.task_class,
+                "stage": stage.intent(),
                 "tier_floor": playbook.default_tier,
             }),
             follows: None,
@@ -569,6 +610,15 @@ mod tests {
                 |e| matches!(e, PlaybookError::Invalid { .. }),
             ),
             (
+                "internal repair role",
+                document(vec![{
+                    let mut value = stage("a", &[]);
+                    value["role"] = json!("repair");
+                    value
+                }]),
+                |e| matches!(e, PlaybookError::Invalid { .. }),
+            ),
+            (
                 "unknown role",
                 document(vec![{
                     let mut value = stage("a", &[]);
@@ -653,6 +703,9 @@ mod tests {
             assert_eq!(task["title"], stage.title.as_str());
             assert_eq!(task["skills"], json!(stage.skills));
             assert_eq!(task["class"], json!(stage.task_class));
+            assert_eq!(task["stage"]["role"], json!(stage.role));
+            assert_eq!(task["stage"]["requested_lane"], task["class"]);
+            assert_eq!(task["stage"]["connectors"], json!(stage.connectors));
             assert_eq!(task["tier_floor"], json!(design.default_tier));
             assert!(!task["gate"]["argv"].as_array().unwrap().is_empty());
             let instruction = task["instruction"].as_str().unwrap();

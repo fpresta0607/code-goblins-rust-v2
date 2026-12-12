@@ -43,6 +43,13 @@ async fn every_built_in_playbook_passes_proposal_and_submission_validation() {
             .await
             .unwrap();
         assert_eq!(proposal.spec, spec);
+        for (node, stage) in proposal.spec.nodes.iter().zip(&playbook.stages) {
+            let intent: goblins_core::playbooks::StageIntent =
+                serde_json::from_value(node.task["stage"].clone()).unwrap();
+            assert_eq!(intent.role, stage.role);
+            assert_eq!(intent.connectors, stage.connectors);
+            assert_eq!(intent.requested_lane, stage.task_class);
+        }
 
         let plan = queue.submit(spec).await.unwrap();
         assert_eq!(

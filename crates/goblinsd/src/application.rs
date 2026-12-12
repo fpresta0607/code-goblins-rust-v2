@@ -232,6 +232,7 @@ fn default_base() -> String {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskRequest {
+    pub stage: Option<goblins_core::playbooks::StageIntent>,
     pub id: String,
     pub project_id: String,
     pub title: String,
@@ -254,6 +255,33 @@ pub struct TaskRequest {
     #[serde(default)]
     pub parent: Option<String>,
 }
+impl TaskRequest {
+    pub(crate) fn missing_stage_skills(
+        &self,
+        policy: Option<&DispatchPolicy>,
+    ) -> Result<Vec<String>> {
+        let Some(stage) = &self.stage else {
+            return Ok(Vec::new());
+        };
+        stage.validate(&self.skills).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            Some(stage.requested_lane) == self.class,
+            "stage lane must match its task class"
+        );
+        let available = available_skills(policy, &self.project_id);
+        let mut missing = Vec::new();
+        for name in &self.skills {
+            if !available
+                .iter()
+                .any(|skill| skill.name == *name && skill.stages.contains(&stage.role))
+            {
+                missing.push(format!("{} / {} ({:?})", self.project_id, name, stage.role));
+            }
+        }
+        Ok(missing)
+    }
+}
+
 impl TaskAgent {
     fn automatic(&self) -> bool {
         matches!(&self.selection, RouteSelection::Auto)
@@ -935,6 +963,12 @@ impl Application {
         predecessors: Vec<String>,
     ) -> Result<goblins_core::tasks::TaskRecord> {
         let policy = DispatchPolicy::load(&self.dispatch_policy_path)?;
+        let missing = request.missing_stage_skills(policy.as_ref())?;
+        anyhow::ensure!(
+            missing.is_empty(),
+            "approve these project skills before dispatch: {}",
+            missing.join(", ")
+        );
         let skills = freeze_skills(policy.as_ref(), &request.project_id, &request.skills)?;
         let auto_worker = request.worker.automatic();
         // Resolve the registered project before allowing any optional model call.
@@ -1119,6 +1153,7 @@ impl Application {
         self.tasks
             .create_with_predecessors(
                 CreateTask {
+                    stage: request.stage,
                     id: request.id,
                     project_id: request.project_id,
                     title: request.title,

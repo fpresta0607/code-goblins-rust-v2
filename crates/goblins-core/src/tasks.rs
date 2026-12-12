@@ -142,6 +142,8 @@ impl Default for RepairBudget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<crate::playbooks::StageIntent>,
     pub id: String,
     pub project_id: String,
     pub title: String,
@@ -665,6 +667,8 @@ pub enum CleanupState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<crate::playbooks::StageIntent>,
     pub id: String,
     pub project_id: String,
     pub title: String,
@@ -957,6 +961,7 @@ impl TaskService {
         let now = now_ms();
         let worktree_project_id = format!("task-{}", Uuid::new_v4().simple());
         let record = TaskRecord {
+            stage: request.stage.clone(),
             id: request.id.clone(),
             project_id: request.project_id.clone(),
             title: request.title.clone(),
@@ -3620,6 +3625,7 @@ mod tests {
 
     fn spec() -> CreateTask {
         CreateTask {
+            stage: None,
             id: "task".into(),
             project_id: "project".into(),
             title: "Task".into(),

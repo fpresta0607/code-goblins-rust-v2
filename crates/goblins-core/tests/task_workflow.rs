@@ -298,6 +298,7 @@ impl Fixture {
         adversary.id = "adversary-template".into();
         adversary.model = Some("fixture-adversary".into());
         CreateTask {
+            stage: None,
             id: "task".into(),
             project_id: "source".into(),
             title: "Build a fixture feature".into(),
@@ -1969,6 +1970,11 @@ async fn frozen_role_models_and_skills_reach_the_actual_delivery_stages() {
 
     let fixture = Fixture::new().await;
     let mut request = fixture.request();
+    request.stage = Some(goblins_core::playbooks::StageIntent {
+        role: TaskStepKind::Implement,
+        requested_lane: goblins_core::delivery_policy::TaskClass::Build,
+        connectors: Vec::new(),
+    });
     request.worker.model = Some("fixture-lead".into());
     request.worker.options.effort = Some(Effort::High);
     let mut implementer = request.worker.clone();
@@ -1980,6 +1986,7 @@ async fn frozen_role_models_and_skills_reach_the_actual_delivery_stages() {
     request.skills = freeze_skills(None, "source", &[]).unwrap();
     let record = fixture.tasks.create(request).await.unwrap();
     assert_eq!(record.skill_digests.len(), 3);
+    assert_eq!(record.stage.unwrap().role, TaskStepKind::Implement);
 
     fixture.wait_running(TaskStepKind::Plan).await;
     let plan = fixture.stored_task()["actions"]

@@ -801,6 +801,12 @@ async fn portfolio_plans(State(c): State<Control>) -> ApiResult<Json<Value>> {
 /// The typed checks every plan passes before admission, whether the owner
 /// submits it directly or approves a stored proposal.
 async fn validate_task_templates(c: &Control, spec: &PlanSpec) -> anyhow::Result<()> {
+    let mut missing = Vec::new();
+    let policy = if spec.nodes.iter().any(|node| !node.task["stage"].is_null()) {
+        c.app.dispatch_policy()?
+    } else {
+        None
+    };
     for node in &spec.nodes {
         ensure!(
             node.task.is_object() && node.task.get("id").is_none(),
@@ -820,6 +826,17 @@ async fn validate_task_templates(c: &Control, spec: &PlanSpec) -> anyhow::Result
         let task: TaskRequest =
             serde_json::from_value(template).context("invalid portfolio task template")?;
         c.app.projects.get(&task.project_id).await?;
+        if task.stage.is_some() {
+            let approvals = task.missing_stage_skills(policy.as_ref())?;
+            if approvals.is_empty() {
+                goblins_core::delivery_policy::freeze_skills(
+                    policy.as_ref(),
+                    &task.project_id,
+                    &task.skills,
+                )?;
+            }
+            missing.extend(approvals);
+        }
         ensure!(
             !task.title.trim().is_empty()
                 && !task.instruction.trim().is_empty()
@@ -827,6 +844,11 @@ async fn validate_task_templates(c: &Control, spec: &PlanSpec) -> anyhow::Result
             "task requires a title, instruction, and verification command"
         );
     }
+    ensure!(
+        missing.is_empty(),
+        "approve these project skills before starting the plan: {}",
+        missing.join(", ")
+    );
     Ok(())
 }
 async fn submit_portfolio_plan(

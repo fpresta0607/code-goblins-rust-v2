@@ -590,6 +590,7 @@ impl Fixture {
             options: Default::default(),
         };
         CreateTask {
+            stage: None,
             id: id.into(),
             project_id: "project".into(),
             title: "Check the notes".into(),

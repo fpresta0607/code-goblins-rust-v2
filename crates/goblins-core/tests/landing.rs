@@ -551,6 +551,7 @@ impl Fixture {
     ) -> TaskRecord {
         self.tasks
             .create(CreateTask {
+                stage: None,
                 id: task_id.into(),
                 project_id: project_id.into(),
                 title: "Write the notes".into(),
