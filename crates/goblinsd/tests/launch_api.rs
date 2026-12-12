@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use aws_lc_rs::hmac;
 use axum::{
     Router,
@@ -19,7 +21,6 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, atomic::AtomicBool},
@@ -37,8 +38,7 @@ fn herdr(root: &Path) -> PathBuf {
     let tools = root.join("tools");
     fs::create_dir_all(&tools).unwrap();
     let hc = tools.join("hc");
-    fs::write(&hc, PEER.replace("\r\n", "\n")).unwrap();
-    fs::set_permissions(&hc, fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_executable(&hc, PEER.replace("\r\n", "\n"), "700");
     hc
 }
 
@@ -635,8 +635,7 @@ async fn open_hands_codes_out_only_in_the_address_fragment_and_nothing_logs_them
             "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n",
             opened.display()
         );
-        fs::write(&opener, script).unwrap();
-        fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_executable(&opener, script, "700");
     }
     let cli = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_goblinsd"));
@@ -847,8 +846,7 @@ async fn an_agent_the_engine_sandboxes_finds_no_owner_credential_and_every_attem
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
     let attacker = root.join("tools/attacker");
-    fs::write(&attacker, ATTACKER).unwrap();
-    fs::set_permissions(&attacker, fs::Permissions::from_mode(0o500)).unwrap();
+    support::write_executable(&attacker, ATTACKER, "500");
     as_owner(
         &client,
         &connection,

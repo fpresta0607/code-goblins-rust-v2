@@ -1,14 +1,13 @@
 #![cfg(target_os = "linux")]
 
+mod support;
+
 use goblins_core::herdr::{
     Herdr, HerdrError, InputState, ListRequest, RunRequest, SendRequest, SubscribeRequest,
     TerminalIdentity,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::OnceLock,
-    time::Duration,
-};
+use std::{collections::BTreeMap, fs, path::PathBuf, sync::OnceLock, time::Duration};
 use tempfile::TempDir;
 
 // A protocol peer, not an agent or terminal runtime. It records requests and
@@ -94,8 +93,7 @@ fn peer_executable() -> PathBuf {
             .tempdir()
             .unwrap();
         let executable = directory.path().join("hc-fixture");
-        fs::write(&executable, PEER).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&executable, PEER, "500");
         directory
     });
     // Publish one closed, immutable executable before any fixture can spawn.
