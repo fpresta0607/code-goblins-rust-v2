@@ -63,6 +63,27 @@ struct Shell {
     saving: Mutex<Option<(u64, mpsc::Sender<bool>)>>,
 }
 
+fn workshop_page(
+    window: &WebviewWindow,
+    scope: &tauri::ipc::CommandScope<String>,
+    shell: &Shell,
+) -> Result<Url, &'static str> {
+    let page = window.url().map_err(|_| "Workshop unavailable")?;
+    let connected = shell
+        .origin
+        .lock()
+        .map_err(|_| "Engine unavailable")?
+        .clone();
+    let origin = page.origin().ascii_serialization();
+    if window.label() != "workshop"
+        || !connection::is_engine_page(&page, connected.as_ref())
+        || !scope.allows().iter().any(|allowed| **allowed == origin)
+    {
+        return Err("Workshop unavailable");
+    }
+    Ok(page)
+}
+
 fn show(app: &AppHandle, page: Url, title: &str) {
     if let Some(window) = app.get_webview_window("workshop") {
         let _ = window.navigate(page);
@@ -461,7 +482,11 @@ fn main() {
         serve_page(context.app_handle(), request.uri().path())
     });
     builder
-        .invoke_handler(tauri::generate_handler![project_file::open_project_file])
+        .invoke_handler(tauri::generate_handler![
+            project_file::open_project_file,
+            app_update::check_app_update,
+            app_update::install_app_update,
+        ])
         .setup(|app| {
             let resources = app.path().resource_dir()?;
             let local_data = app.path().app_local_data_dir()?;

@@ -431,6 +431,31 @@ const PINNED_HERDR: &str = "echo herdr-core 0.1.23";
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
+async fn an_update_press_installs_only_the_chosen_part_once() {
+    use goblins_core::updates::Kind;
+
+    let fixture = Pressing::new(PINNED_HERDR);
+    for kind in [Kind::TerminalService, Kind::TerminalService, Kind::Browser] {
+        let result = fixture
+            .machine
+            .parts
+            .press_selected(
+                "one",
+                goblinsd::setup::herdr_core(Err(older())),
+                &fixture.browser,
+                Some(kind),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(result, Prepared::Installed);
+        assert!(fixture.folder("herdr-core").join(PINNED_VERSION).is_dir());
+        assert_eq!(fixture.browser.is_installed(), kind == Kind::Browser);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
 async fn one_press_installs_a_missing_herdr_core_and_browser_into_the_apps_own_folder_and_the_check_passes()
  {
     let fixture = Pressing::new(PINNED_HERDR);

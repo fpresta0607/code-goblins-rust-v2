@@ -10,7 +10,7 @@ use tauri::{
     ipc::{CapabilityBuilder, CommandScope},
 };
 
-use crate::{Shell, connection};
+use crate::Shell;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,7 +25,8 @@ pub fn capability(page: &Url) -> CapabilityBuilder {
         .window("workshop")
         .local(false)
         .remote(origin.clone())
-        .permission_scoped("allow-open-project-file", vec![origin], vec![])
+        .permission_scoped("allow-open-project-file", vec![origin.clone()], vec![])
+        .permission_scoped("allow-app-update", vec![origin], vec![])
 }
 
 fn is_relative(relative: &str) -> bool {
@@ -150,19 +151,7 @@ pub async fn open_project_file(
     path: String,
     action: Action,
 ) -> Result<(), &'static str> {
-    let page = window.url().map_err(|_| "Workshop unavailable")?;
-    let connected = shell
-        .origin
-        .lock()
-        .map_err(|_| "Engine unavailable")?
-        .clone();
-    let origin = page.origin().ascii_serialization();
-    if window.label() != "workshop"
-        || !connection::is_engine_page(&page, connected.as_ref())
-        || !scope.allows().iter().any(|allowed| **allowed == origin)
-    {
-        return Err("Workshop unavailable");
-    }
+    let page = crate::workshop_page(&window, &scope, &shell)?;
     if !is_relative(&path) {
         return Err("File outside project or unavailable");
     }

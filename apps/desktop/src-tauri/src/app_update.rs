@@ -10,7 +10,7 @@ use std::{
     },
     thread,
 };
-use tauri::{AppHandle, Manager, Url};
+use tauri::{AppHandle, Manager, State, Url, WebviewWindow, ipc::CommandScope};
 use tauri_plugin_updater::{Error, UpdaterExt};
 
 const CONFIG: &str = include_str!("../tauri.conf.json");
@@ -60,23 +60,59 @@ fn tell(app: &AppHandle, line: &str) {
     });
 }
 
+#[tauri::command]
+pub async fn check_app_update(
+    window: WebviewWindow,
+    scope: CommandScope<String>,
+    shell: State<'_, crate::Shell>,
+) -> Result<Option<Version>, String> {
+    crate::workshop_page(&window, &scope, &shell)?;
+    let app = window.app_handle();
+    let state = app.state::<AppUpdate>();
+    let offer = updater(app, state.recorded.shell())?
+        .check()
+        .await
+        .map_err(|error| format!("Update not checked: {error}"))?;
+    offer
+        .map(|offer| Version::try_from(offer.version))
+        .transpose()
+}
+
+#[tauri::command]
+pub fn install_app_update(
+    window: WebviewWindow,
+    scope: CommandScope<String>,
+    shell: State<'_, crate::Shell>,
+    version: Version,
+) -> Result<(), String> {
+    crate::workshop_page(&window, &scope, &shell)?;
+    begin(window.app_handle(), Some(version))
+}
+
 pub fn press(app: &AppHandle) {
+    if let Err(reason) = begin(app, None) {
+        tell(app, &reason);
+    }
+}
+
+fn begin(app: &AppHandle, expected: Option<Version>) -> Result<(), String> {
     let Some(update) = app.try_state::<AppUpdate>() else {
-        return;
+        return Err("Desktop updater unavailable".into());
     };
     if update.busy.swap(true, Ordering::AcqRel) {
-        return;
+        return Err("An update is already under way".into());
     }
     let app = app.clone();
     thread::spawn(move || {
         let state = app.state::<AppUpdate>();
-        let line = match run(&app, &state) {
+        let line = match run(&app, &state, expected.as_ref()) {
             Err(line) => line,
             Ok(never) => match never {},
         };
         tell(&app, &line);
         state.busy.store(false, Ordering::Release);
     });
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -95,26 +131,36 @@ fn refuse(recorded: &Recorded, event: Event, line: String) -> String {
     }
 }
 
-fn run(app: &AppHandle, state: &AppUpdate) -> Result<Infallible, String> {
-    let recorded = &state.recorded;
-    let shell = recorded.shell().clone();
-    let key = key::from_config(CONFIG).map_err(|problem| format!("Update refused: {problem}"))?;
-    let addresses = manifest::addresses(&shell)
+fn updater(app: &AppHandle, shell: &Version) -> Result<tauri_plugin_updater::Updater, String> {
+    let addresses = manifest::addresses(shell)
         .iter()
         .map(|address| Url::parse(address))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("Update not checked: {error}"))?;
-    let updater = app
-        .updater_builder()
+    app.updater_builder()
         .endpoints(addresses)
         .and_then(|builder| builder.build())
-        .map_err(|error| format!("Update not checked: {error}"))?;
+        .map_err(|error| format!("Update not checked: {error}"))
+}
+
+fn run(
+    app: &AppHandle,
+    state: &AppUpdate,
+    expected: Option<&Version>,
+) -> Result<Infallible, String> {
+    let recorded = &state.recorded;
+    let shell = recorded.shell().clone();
+    let key = key::from_config(CONFIG).map_err(|problem| format!("Update refused: {problem}"))?;
+    let updater = updater(app, &shell)?;
     tell(app, "Looking for a signed update");
     let offer = tauri::async_runtime::block_on(updater.check())
         .map_err(|error| format!("Update not checked: {error}"))?
         .ok_or_else(|| format!("Code Goblins {shell} is the newest version"))?;
     let offered =
         Version::try_from(offer.version.clone()).map_err(|why| format!("Update refused: {why}"))?;
+    if expected.is_some_and(|version| version != &offered) {
+        return Err("The offered release changed. Check for updates again.".into());
+    }
     let asked = recorded
         .apply(Event::Asked {
             version: offered.clone(),

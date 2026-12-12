@@ -2,3 +2,8 @@
 identifier = "allow-open-project-file"
 description = "Open a registered project file from the workshop."
 commands.allow = ["open_project_file"]
+
+[[permission]]
+identifier = "allow-app-update"
+description = "Check for and request a specific signed desktop release from the workshop."
+commands.allow = ["check_app_update", "install_app_update"]

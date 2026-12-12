@@ -7,6 +7,15 @@ use serde_json::json;
 
 impl AgentService {
     pub async fn update(&self, agent_id: &str, operation_id: &str) -> Result<AgentStatus> {
+        self.update_offer(agent_id, operation_id, None).await
+    }
+
+    pub async fn update_offer(
+        &self,
+        agent_id: &str,
+        operation_id: &str,
+        available_version: Option<&str>,
+    ) -> Result<AgentStatus> {
         safe_id(agent_id)?;
         let _guard = self.mutations.lock().await;
         let request = json!({});
@@ -25,6 +34,13 @@ impl AgentService {
         }
         let registry = self.registry().await?;
         let agent = offered(&registry, agent_id)?;
+        if let Some(expected) = available_version
+            && (registry.source != "live" || agent.version != expected)
+        {
+            return Err(AgentError::Conflict(format!(
+                "The offer for {agent_id} {expected} changed. Check for updates again."
+            )));
+        }
         self.begin(operation_id, agent_id, "update", &request)
             .await?;
         let result = self.update_locked(status, agent, registry.source).await;

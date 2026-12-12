@@ -110,11 +110,22 @@ export function useSettings(client: SettingsClient, openTerminal: (sessionId: st
       reloads[section]();
     },
     onApplyUpdate: (update) =>
-      press("updates", `apply:${update.kind}:${update.id}:${update.available_version}`, async (operationId) => {
+      press("updates", `apply:${update.kind}:${update.id}:${update.part}:${update.available_version}`, async (operationId) => {
         await client.applyUpdate(update, operationId);
         updates.reload();
       }),
-    onApplyAllUpdates: () => press("updates", "apply-all", async (operationId) => updates.replace(await client.applyAllUpdates(operationId))),
+    onApplyAllUpdates: () => {
+      if (updates.state.status !== "ready") return;
+      const offers = updates.state.data.updates.filter((update) => update.state === "ready");
+      press("updates", "apply-all", async (operationId) => {
+        const report = await client.applyAllUpdates(operationId, offers);
+        updates.replace(report);
+        const app = offers.find((offer) => offer.kind === "app");
+        if (app && !report.updates.some((item) => item.kind !== "app" && item.state === "failed")) {
+          await client.applyUpdate(app, operationId);
+        }
+      });
+    },
     onSetAutoUpdate: (isAutomatic) => press("updates", `automatic:${isAutomatic}`, async () => preference.replace(await client.setUpdatePreference(isAutomatic))),
     onOpenAccount: (openAccountId) => setView((current) => ({ ...current, openAccountId })),
     onSignInAgent: (agentId) => signIn.signIn(agentId),

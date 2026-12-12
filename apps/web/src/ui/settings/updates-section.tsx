@@ -28,6 +28,7 @@ type UpdatesSectionProps = {
     tile's keycap on its own row; several share one keycap that applies them all. */
 export function UpdatesSection({ updates, isAutoUpdate, failure, isBusy = false, now, onApply, onApplyAll, onSetAutoUpdate, onRetry }: UpdatesSectionProps) {
   const autoUpdate = settingRow("auto-update");
+  const ready = updates.status === "ready" ? readyUpdates(updates.data.updates) : [];
   return (
     <>
       <div data-setting="version" className="grid gap-1">
@@ -42,6 +43,14 @@ export function UpdatesSection({ updates, isAutoUpdate, failure, isBusy = false,
                 {ordered.map((update) => (
                   <UpdateRow key={updateKey(update)} update={update} isPrimary={applicable.length === 1} isBusy={isBusy} onApply={() => onApply(update)} />
                 ))}
+                {report.unchecked?.filter((item) => item.kind !== "app").map((item) => (
+                  <AccountLine
+                    key={`${item.kind}-${item.id}-${item.part}`}
+                    lead={<UpdateMark kind={item.kind} id={item.id} />}
+                    name={[item.name, item.kind === "agent" && item.part, item.installed_version].filter(Boolean).join(" ")}
+                    detail={item.reason}
+                  />
+                ))}
               </>
             );
           }}
@@ -53,7 +62,7 @@ export function UpdatesSection({ updates, isAutoUpdate, failure, isBusy = false,
         </SettingRow>
       )}
       {failure && <StateLine kind="error" text={failure} />}
-      {updates.status === "ready" && readyUpdates(updates.data.updates).length > 1 && (
+      {ready.length > 1 && (
         <CardFoot>
           <span className="flex-1" />
           <Keycap icon="refresh" disabled={isBusy} onClick={onApplyAll}>

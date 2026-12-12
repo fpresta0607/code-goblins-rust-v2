@@ -7,6 +7,7 @@ use goblins_core::{
     browser::{Chromium, InstallStatus},
     herdr::PINNED_VERSION,
     state::StateError,
+    updates::Kind,
 };
 use std::{
     collections::HashMap,
@@ -53,7 +54,7 @@ pub struct Parts {
     pub folder: PathBuf,
     pub herdr_core: Option<Pinned>,
     pub fetch: Arc<dyn Fetch>,
-    pressed: Arc<tokio::sync::Mutex<HashMap<String, Prepared>>>,
+    pressed: Arc<tokio::sync::Mutex<HashMap<(String, Option<Kind>), Prepared>>>,
 }
 
 impl std::fmt::Debug for Parts {
@@ -221,14 +222,29 @@ impl Parts {
         herdr: Dependency,
         chromium: &Chromium,
     ) -> Result<Prepared> {
+        self.press_selected(operation_id, herdr, chromium, None)
+            .await
+    }
+
+    pub async fn press_selected(
+        &self,
+        operation_id: &str,
+        herdr: Dependency,
+        chromium: &Chromium,
+        selected: Option<Kind>,
+    ) -> Result<Prepared> {
         operation(operation_id)?;
+        let key = (operation_id.to_owned(), selected);
         let mut pressed = self.pressed.lock().await;
-        if let Some(recorded) = pressed.get(operation_id) {
+        if let Some(recorded) = pressed.get(&key) {
             return Ok(recorded.clone());
         }
         let core = self.inspect(herdr).await;
-        let download = self.core_download(&core);
-        let needs_browser = should_offer_browser_install(&chromium.status().await);
+        let download = self
+            .core_download(&core)
+            .filter(|_| selected.is_none_or(|kind| kind == Kind::TerminalService));
+        let needs_browser = selected.is_none_or(|kind| kind == Kind::Browser)
+            && should_offer_browser_install(&chromium.status().await);
         if download.is_none() && !needs_browser {
             return Err(StateError::Conflict(
                 "neither Herdr Core nor the browser is missing or out of date with a pinned download on this machine".into(),
@@ -251,7 +267,7 @@ impl Parts {
                 };
             }
         }
-        pressed.insert(operation_id.to_owned(), prepared.clone());
+        pressed.insert(key, prepared.clone());
         Ok(prepared)
     }
 

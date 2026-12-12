@@ -51,11 +51,17 @@ const pendingUpdateSchema = z.object({
 });
 export type PendingUpdate = z.infer<typeof pendingUpdateSchema>;
 
+const uncheckedPartSchema = pendingUpdateSchema.pick({ kind: true, id: true, name: true, part: true }).extend({
+  installed_version: id.nullable(),
+  reason: id,
+});
+
 export const updatesReportSchema = z.object({
   app_version: z.string().min(1),
   /** When the checker last finished. Null before its first run. */
   checked_at_ms: timestamp.nullable(),
   updates: boundedArray(pendingUpdateSchema, 1024),
+  unchecked: boundedArray(uncheckedPartSchema, 4096).optional(),
 });
 export type UpdatesReport = z.infer<typeof updatesReportSchema>;
 
@@ -664,6 +670,27 @@ function environmentPath(scope: EnvironmentScope): string {
   return scope.kind === "project" ? `/projects/${segment(scope.project_id)}/environment` : "/environment";
 }
 
+async function desktopOffer(report: UpdatesReport): Promise<UpdatesReport> {
+  const desktop = typeof window === "undefined" ? undefined : window.__TAURI_INTERNALS__;
+  if (!desktop) return report;
+  const previous = report.updates.find((item) => item.kind === "app");
+  const unchecked = report.unchecked?.filter((item) => item.kind !== "app") ?? [];
+  let version: string | null;
+  try {
+    version = id.nullable().parse(await desktop.invoke("check_app_update"));
+  } catch {
+    if (!previous) unchecked.push({ kind: "app", id: "goblins", part: "release", name: "Goblins", installed_version: report.app_version, reason: "Could not check for a signed release" });
+    return { ...report, unchecked };
+  }
+  if (!version || previous?.available_version === version) return { ...report, unchecked };
+  const offer: PendingUpdate = {
+    kind: "app", id: "goblins", part: "release", name: "Goblins",
+    installed_version: report.app_version, available_version: version,
+    summary: "", state: "ready", is_restart_required: true,
+  };
+  return { ...report, unchecked, updates: [offer, ...report.updates.filter((item) => item.kind !== "app")] };
+}
+
 export function createSettingsClient(token: string) {
   const request = createRequester(token);
   const read = async <Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, path: string, signal?: AbortSignal) =>
@@ -676,12 +703,21 @@ export function createSettingsClient(token: string) {
 
   return {
     /** Proposed. GET /v2/updates */
-    updates: (signal?: AbortSignal) => read(updatesReportSchema, "/updates", signal),
+    updates: (signal?: AbortSignal) => read(updatesReportSchema, "/updates", signal).then(desktopOffer),
     /** Proposed. POST /v2/updates/{kind}/{id}/apply {operation_id} */
-    applyUpdate: async (update: Pick<PendingUpdate, "kind" | "id">, operation_id: string) =>
-      (await write(z.object({ update: pendingUpdateSchema }), `/updates/${segment(update.kind)}/${segment(update.id)}/apply`, { operation_id })).update,
+    applyUpdate: async (update: PendingUpdate, operation_id: string) => {
+      if (update.kind === "app" && typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+        await window.__TAURI_INTERNALS__.invoke("install_app_update", { version: update.available_version });
+        return { ...update, state: "applying" as const };
+      }
+      return (await write(z.object({ update: pendingUpdateSchema }), `/updates/${segment(update.kind)}/${segment(update.id)}/apply`, { operation_id, available_version: update.available_version })).update;
+    },
     /** Proposed. POST /v2/updates/apply {operation_id} */
-    applyAllUpdates: (operation_id: string) => write(updatesReportSchema, "/updates/apply", { operation_id }),
+    applyAllUpdates: (operation_id: string, offers: PendingUpdate[]) =>
+      write(updatesReportSchema, "/updates/apply", {
+        operation_id,
+        offers: offers.filter((item) => item.kind !== "app").map(({ kind, id, available_version }) => ({ kind, id, available_version })),
+      }).then(desktopOffer),
     /** Proposed. GET /v2/updates/preference */
     updatePreference: (signal?: AbortSignal) => read(updatePreferenceSchema, "/updates/preference", signal),
     /** Proposed. POST /v2/updates/preference {is_automatic} */

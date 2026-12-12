@@ -7,7 +7,7 @@ import { usePolled } from "../use-polled";
 const UPDATE_READ_INTERVAL_MS = 5 * 60_000;
 const NO_UPDATES: readonly PendingUpdate[] = [];
 
-const noticeKey = (update: PendingUpdate) => `${update.kind}:${update.id}:${update.available_version}`;
+const noticeKey = (update: PendingUpdate) => `${update.kind}:${update.id}:${update.part}:${update.available_version}`;
 
 export function useUpdateNotice(token: string) {
   const client = useMemo(() => createSettingsClient(token), [token]);

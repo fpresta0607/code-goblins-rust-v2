@@ -347,7 +347,7 @@ async fn the_report_has_the_web_shape_and_names_each_part_it_could_not_check() {
     );
     assert_eq!(report["updates"], json!([]));
     assert_eq!(parts(&report, "app", "goblins"), ["release"]);
-    assert_eq!(parts(&report, "connector", "connectors"), ["program"]);
+    assert!(parts(&report, "connector", "connectors").is_empty());
     assert_eq!(parts(&report, "browser", "browser"), ["program"]);
     assert!(
         parts(&report, "terminal_service", "herdr_core").is_empty(),
@@ -470,6 +470,25 @@ async fn an_installed_agent_lists_its_adapter_update_and_never_reads_as_current_
 }
 
 #[tokio::test]
+async fn a_changed_offer_cannot_replace_the_adapter_the_owner_chose() {
+    let fixture = Fixture::installed("agent-ready").await;
+    fixture.publish(json!([fixture_agent("agent-ready", "1.2.0")]));
+
+    let (status, answer) = fixture
+        .post(
+            "/v2/updates/agent/fixture-agent/apply",
+            json!({"operation_id": "stale", "available_version": "1.1.0"}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(
+        fixture.get("/v2/agents").await.1["agents"][0]["version"],
+        "1.0.0"
+    );
+}
+
+#[tokio::test]
 async fn an_update_the_automatic_pass_refused_shows_on_its_row_with_the_reason() {
     let fixture = Fixture::recorded(packaged()).await;
     fixture.publish(json!([fixture_agent("agent-ready", "1.1.0")]));
@@ -576,6 +595,35 @@ async fn applying_everything_updates_each_pending_agent_once_per_press() {
     assert_eq!(agents["agents"][0]["version"], "1.1.0");
     assert_eq!(fresh, StatusCode::OK, "{applied}");
     assert_eq!(applied["updates"], json!([]));
+}
+
+#[tokio::test]
+async fn update_all_does_not_take_an_unselected_or_changed_offer() {
+    let fixture = Fixture::installed("agent-ready").await;
+    fixture.publish(json!([fixture_agent("agent-ready", "1.2.0")]));
+
+    let (status, report) = fixture
+        .post(
+            "/v2/updates/apply",
+            json!({"operation_id": "empty", "offers": []}),
+        )
+        .await;
+    let (changed, _) = fixture
+        .post(
+            "/v2/updates/apply",
+            json!({"operation_id": "old", "offers": [
+                {"kind":"agent", "id":"fixture-agent", "available_version":"1.1.0"}
+            ]}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["updates"][0]["installed_version"], "1.0.0");
+    assert_eq!(changed, StatusCode::CONFLICT);
+    assert_eq!(
+        fixture.get("/v2/agents").await.1["agents"][0]["version"],
+        "1.0.0"
+    );
 }
 
 #[tokio::test]

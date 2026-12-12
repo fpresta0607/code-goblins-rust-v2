@@ -62,6 +62,13 @@ test("appStatus says when the checker last looked while nothing is pending", () 
   assert.equal(appStatus({ ...UPDATES_NONE, checked_at_ms: null }, NOW), "not checked yet");
 });
 
+test("an unchecked app shows why even beside a ready adapter", () => {
+  const report = { ...UPDATES_NONE, updates: [AGENT_UPDATE], unchecked: [
+    { kind: "app" as const, id: "goblins", name: "Goblins", part: "release" as const, installed_version: "2.0.0-3", reason: "The manifest was unavailable" },
+  ] };
+  assert.equal(appStatus(report, NOW), "The manifest was unavailable");
+});
+
 test("appStatus says only that the app is up to date while other parts have updates", () => {
   assert.equal(appStatus({ ...UPDATES_NONE, updates: [AGENT_UPDATE] }, NOW), "up to date");
 });
@@ -77,6 +84,14 @@ test("updateNotice counts several updates and names them in order", () => {
 test("updateNotice is silent when nothing is ready to apply", () => {
   assert.equal(updateNotice([]), null);
   assert.equal(updateNotice(UPDATES_IN_FLIGHT.updates), null);
+});
+
+test("the pinned tools have their own update actions", () => {
+  for (const kind of ["terminal_service", "browser"] as const) {
+    const tool = { ...part(kind, "Tool"), part: "program" as const };
+    assert.equal(updateActionLabel(tool), "Update");
+    assert.deepEqual(readyUpdates([tool]), [tool]);
+  }
 });
 
 test("an agent's program names both versions and what updates it, and offers no action", () => {

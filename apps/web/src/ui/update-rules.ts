@@ -10,7 +10,7 @@ const STATE_LABELS: Readonly<Record<UpdateState, string>> = { ready: "ready", ap
 const ACTION_LABELS: Readonly<Record<UpdateState, string | null>> = { ready: "Update", applying: null, waiting: null, failed: "Retry", elsewhere: null };
 
 export function isAppliedElsewhere(update: PendingUpdate): boolean {
-  return update.state === "elsewhere" || update.part === "program";
+  return update.state === "elsewhere" || (update.kind === "agent" && update.part === "program");
 }
 
 export function updateKey(update: PendingUpdate): string {
@@ -40,6 +40,7 @@ export function updateDetail(update: PendingUpdate): string {
     case "applying":
       return `installing ${update.available_version}`;
     case "waiting":
+      if (update.kind === "terminal_service" && update.is_restart_required) return `${update.available_version} installed, reopen Goblins`;
       return `${update.available_version} waits for a quiet moment`;
     case "failed":
       return [`${update.available_version} rolled back`, update.reason ?? ""].filter(Boolean).join(", ");
@@ -50,6 +51,8 @@ export function updateDetail(update: PendingUpdate): string {
 
 /** The app row's line when the app itself has no update. */
 export function appStatus(report: UpdatesReport, now: number): string {
+  const unchecked = report.unchecked?.find((part) => part.kind === "app");
+  if (unchecked) return unchecked.reason;
   if (report.updates.length > 0) return "up to date";
   return report.checked_at_ms === null ? "not checked yet" : `up to date, checked ${formatAgo(report.checked_at_ms, now)}`;
 }

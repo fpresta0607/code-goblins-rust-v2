@@ -4,7 +4,6 @@ use crate::{
         ProgramReading, UpdateOutcome, program_finding,
     },
     auto_update::{Activity, Pending, UpdateOf, UpdatePreference, may_apply_now},
-    browser::PINNED_CHROMIUM,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -30,13 +29,13 @@ const PACKAGES_NOT_TRACKED: &str =
     "Goblins does not yet track this agent's own packages and model lists";
 const NOT_LISTED: &str = "the agent registry no longer lists this agent";
 const STARTER_REGISTRY: &str = "the agent registry could not be fetched, so the adapter was compared only with the copy of the registry this build carries";
-const NO_CONNECTORS: &str = "Goblins installs no connector yet, so none is checked";
+const NO_CONNECTORS: &str = "This connector has no verified installer";
 const NEEDS_SIGN_IN: &str = "the new version needs a sign-in before it takes over";
 const DID_NOT_TAKE_OVER: &str = "the new version did not pass its check";
 const UNPROVEN: &str = "the installed version has not passed its check yet, so it cannot be updated until it is signed in or installed again";
 const NOT_BY_ITSELF: &str = "Not updated by itself";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     App,
@@ -199,7 +198,14 @@ pub fn is_newer(offered: &str, installed: &str) -> Option<bool> {
         (Ordering::Equal, None, Some(_)) => Some(true),
         (Ordering::Equal, _, None) => Some(false),
         (Ordering::Equal, Some(offered), Some(installed)) => {
-            (offered == installed).then_some(false)
+            if offered == installed {
+                return Some(false);
+            }
+            let number = |text: &str| {
+                let value = text.parse::<u64>().ok()?;
+                (value.to_string() == text).then_some(value)
+            };
+            Some(number(offered)? > number(installed)?)
         }
     }
 }
@@ -249,25 +255,6 @@ pub fn check(sources: Sources<'_>) -> UpdatesReport {
             &reason,
         ));
     }
-    parts.push(unchecked(
-        Kind::Connector,
-        "connectors",
-        "Connectors",
-        Part::Program,
-        None,
-        NO_CONNECTORS,
-    ));
-    parts.push(unchecked(
-        Kind::Browser,
-        "browser",
-        "Browser",
-        Part::Program,
-        None,
-        &format!(
-            "Goblins pins Chromium {} and changes it with engine releases",
-            PINNED_CHROMIUM.version
-        ),
-    ));
     UpdatesReport {
         app_version: sources.app_version.to_owned(),
         checked_at_ms: Some(sources.checked_at_ms),
@@ -471,8 +458,11 @@ pub async fn apply_agent(
     agents: &AgentService,
     agent_id: &str,
     operation_id: &str,
+    available_version: Option<&str>,
 ) -> Result<Applied, AgentError> {
-    agents.update(agent_id, operation_id).await?;
+    agents
+        .update_offer(agent_id, operation_id, available_version)
+        .await?;
     let overview = agents.overview().await?;
     let is_live = overview.registry.source == LIVE_REGISTRY;
     overview
@@ -500,14 +490,22 @@ pub fn ready_for_all(overview: &AgentOverview) -> Vec<PendingUpdate> {
 pub async fn apply_all(
     agents: &AgentService,
     operation_id: &str,
+    offers: &[PendingUpdate],
 ) -> Result<Vec<Refused>, AgentError> {
     valid_operation(operation_id)?;
-    let overview = agents.overview().await?;
     let mut refused = Vec::new();
-    for update in ready_for_all(&overview) {
+    for update in offers.iter().filter(|row| {
+        row.kind == Kind::Agent && row.part == Part::Adapter && row.state == UpdateState::Ready
+    }) {
         let operation = part_operation(operation_id, &update.id)?;
-        if let Err(error) = agents.update(&update.id, &operation).await {
-            refused.push(Refused { update, error });
+        if let Err(error) = agents
+            .update_offer(&update.id, &operation, Some(&update.available_version))
+            .await
+        {
+            refused.push(Refused {
+                update: update.clone(),
+                error,
+            });
         }
     }
     Ok(refused)
@@ -601,7 +599,15 @@ where
             break;
         }
         let applying = match automatic_operation(checked_at_ms, &update.id) {
-            Ok(operation) => apply_agent(agents, &update.id, &operation).await,
+            Ok(operation) => {
+                apply_agent(
+                    agents,
+                    &update.id,
+                    &operation,
+                    Some(&update.available_version),
+                )
+                .await
+            }
             Err(error) => Err(error),
         };
         match applying {
@@ -816,9 +822,12 @@ mod tests {
         );
         assert_eq!(checked.checked_at_ms, Some(42));
         assert_eq!(parts_of(&checked, APP_ID), [(Part::Release, Some("2.0.0"))]);
-        for kind in [Kind::Connector, Kind::Browser] {
-            assert!(checked.unchecked.iter().any(|part| part.kind == kind));
-        }
+        assert!(
+            checked
+                .unchecked
+                .iter()
+                .all(|part| matches!(part.kind, Kind::Agent | Kind::App))
+        );
     }
 
     #[test]
@@ -1007,6 +1016,9 @@ mod tests {
         assert_eq!(is_newer("1.0.0-rc.1", "1.0.0"), Some(false));
         assert_eq!(is_newer("1.0.1+build", "1.0.0"), Some(true));
         assert_eq!(is_newer("1.0.0-rc.2", "1.0.0-rc.1"), None);
+        assert_eq!(is_newer("2.0.0-4", "2.0.0-3"), Some(true));
+        assert_eq!(is_newer("2.0.0-10", "2.0.0-9"), Some(true));
+        assert_eq!(is_newer("2.0.0-3", "2.0.0-4"), Some(false));
         assert_eq!(is_newer("latest", "1.0.0"), None);
         assert_eq!(is_newer("1..0", "1.0.0"), None);
     }

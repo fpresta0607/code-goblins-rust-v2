@@ -1,4 +1,7 @@
-use crate::control::{ApiResult, Control};
+use crate::{
+    control::{ApiResult, Control},
+    setup::{self, Prepared},
+};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -8,12 +11,14 @@ use axum::{
 };
 use goblins_core::{
     auto_update::UpdatePreferences,
-    herdr::{HerdrError, PINNED_VERSION},
+    browser::InstallStatus,
+    herdr::PINNED_VERSION,
     owner_cards::record_updates,
+    state::StateError,
     state::now_ms,
     updates::{
-        self, AppReport, AppReportRefused, AutomaticPass, Kind, Sources, TerminalService,
-        UpdatesReport,
+        self, AppReport, AppReportRefused, AutomaticPass, Kind, Part, PendingUpdate, Sources,
+        TerminalService, Unchecked, UpdateState, UpdatesReport,
     },
 };
 use serde::Deserialize;
@@ -31,24 +36,108 @@ pub fn routes() -> Router<Control> {
 #[serde(deny_unknown_fields)]
 struct Operation {
     operation_id: String,
+    available_version: Option<String>,
 }
 
 async fn check(control: &Control) -> ApiResult<UpdatesReport> {
     let overview = control.app.agents.overview().await?;
     let programs = control.app.agents.read_programs(&overview.agents).await;
-    let terminal_service = match control.sessions.runtime_version().await {
-        Ok(_) => TerminalService::Pinned,
-        Err(HerdrError::Incompatible { reason, .. }) => TerminalService::OtherVersion(reason),
-        Err(error) => TerminalService::Silent(error.to_string()),
-    };
-    Ok(updates::check(Sources {
+    let parts = &control.app.machine.parts;
+    let core = parts
+        .inspect(setup::herdr_core(control.sessions.runtime_version().await))
+        .await;
+    let chromium = control.app.sites.chromium();
+    let status = chromium.status().await;
+    let mut report = updates::check(Sources {
         app_version: env!("CARGO_PKG_VERSION"),
         agents: &overview.agents,
         programs: &programs,
         registry_source: overview.registry.source,
-        terminal_service,
+        terminal_service: match (&core.detail, core.is_current) {
+            (Some(detail), None) if core.found => TerminalService::Silent(detail.clone()),
+            (Some(detail), Some(false)) if parts.herdr_core.is_none() => {
+                TerminalService::OtherVersion(detail.clone())
+            }
+            _ => TerminalService::Pinned,
+        },
         checked_at_ms: now_ms(),
-    }))
+    });
+    if !core.found || core.is_current == Some(false) && parts.herdr_core.is_some() {
+        let installed = core.version.as_deref();
+        let is_staged = core.installed.as_deref() == Some(PINNED_VERSION);
+        if parts.herdr_core.is_some() && core.is_current == Some(false) {
+            report.updates.push(PendingUpdate {
+                kind: Kind::TerminalService,
+                id: core.id.into(),
+                name: core.name.into(),
+                part: Part::Program,
+                installed_version: installed.unwrap_or("unknown").into(),
+                available_version: PINNED_VERSION.into(),
+                summary: "Open Code Goblins again to use the new version".into(),
+                state: if is_staged {
+                    UpdateState::Waiting
+                } else {
+                    UpdateState::Ready
+                },
+                reason: None,
+                is_restart_required: true,
+            });
+        } else {
+            report.unchecked.push(Unchecked {
+                kind: Kind::TerminalService,
+                id: core.id.into(),
+                name: core.name.into(),
+                part: Part::Program,
+                installed_version: core.version,
+                reason: core
+                    .detail
+                    .unwrap_or_else(|| format!("Requires {PINNED_VERSION}")),
+            });
+        }
+    }
+    if matches!(
+        status,
+        InstallStatus::DigestMismatch | InstallStatus::Failed(_)
+    ) {
+        report.updates.push(PendingUpdate {
+            kind: Kind::Browser,
+            id: "browser".into(),
+            name: "Chromium".into(),
+            part: Part::Program,
+            installed_version: "unverified".into(),
+            available_version: chromium.version().into(),
+            summary: status.detail().into(),
+            state: UpdateState::Ready,
+            reason: None,
+            is_restart_required: false,
+        });
+    } else if status != InstallStatus::Ready {
+        report.unchecked.push(Unchecked {
+            kind: Kind::Browser,
+            id: "browser".into(),
+            name: "Chromium".into(),
+            part: Part::Program,
+            installed_version: None,
+            reason: format!("{} (requires {})", status.detail(), chromium.version()),
+        });
+    }
+    let catalog = control.app.catalog.catalog().await?;
+    for server in catalog.document.mcp_servers {
+        let version = server
+            .is_registry_import
+            .then(|| server.label.rsplit_once(' '))
+            .flatten()
+            .map(|(_, version)| version.to_owned());
+        report.unchecked.push(Unchecked {
+            kind: Kind::Connector,
+            id: server.id,
+            name: server.label,
+            part: Part::Program,
+            installed_version: version,
+            reason: "No newer version has been verified for this connector".into(),
+        });
+    }
+    Ok(report)
 }
 
 pub fn tick(control: &Control) {
@@ -152,20 +241,105 @@ async fn app_report(State(c): State<Control>, Json(record): Json<AppReport>) -> 
     }
 }
 
+async fn install_part(
+    control: &Control,
+    update: &PendingUpdate,
+    operation_id: &str,
+) -> anyhow::Result<()> {
+    let herdr = setup::herdr_core(control.sessions.runtime_version().await);
+    let result = control
+        .app
+        .machine
+        .parts
+        .press_selected(
+            operation_id,
+            herdr,
+            control.app.sites.chromium(),
+            Some(update.kind),
+        )
+        .await?;
+    match result {
+        Prepared::Installed => Ok(()),
+        Prepared::Failed { reason } | Prepared::Refused { reason } => {
+            Err(StateError::Conflict(reason).into())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    operation_id: String,
+    offers: Option<Vec<Offer>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offer {
+    kind: Kind,
+    id: String,
+    available_version: String,
+}
+
 async fn apply_all(
     State(c): State<Control>,
-    Json(request): Json<Operation>,
+    Json(request): Json<Selection>,
 ) -> ApiResult<Json<UpdatesReport>> {
     c.app.away.owners_step("Updating agents").await?;
-    let agents = c.app.agents.clone();
-    let refused = c
+    let mut before = check(&c).await?;
+    before.updates.retain(|row| row.state == UpdateState::Ready);
+    if let Some(offers) = request.offers {
+        let matches = |offer: &Offer, row: &PendingUpdate| {
+            offer.kind == row.kind
+                && offer.id == row.id
+                && offer.available_version == row.available_version
+        };
+        if offers.len() > 1024
+            || offers
+                .iter()
+                .any(|offer| !before.updates.iter().any(|row| matches(offer, row)))
+        {
+            return Err(
+                StateError::Conflict("An offer changed. Check for updates again.".into()).into(),
+            );
+        }
+        before
+            .updates
+            .retain(|row| offers.iter().any(|offer| matches(offer, row)));
+    }
+    let control = c.clone();
+    let (refused, failures) = c
         .app
         .engine_stop
         .tasks
-        .spawn(async move { updates::apply_all(&agents, &request.operation_id).await })
+        .spawn(async move {
+            let refused =
+                updates::apply_all(&control.app.agents, &request.operation_id, &before.updates)
+                    .await?;
+            let mut failures = Vec::new();
+            for update in before.updates {
+                if matches!(update.kind, Kind::TerminalService | Kind::Browser)
+                    && update.state == UpdateState::Ready
+                    && let Err(error) = install_part(&control, &update, &request.operation_id).await
+                {
+                    failures.push(PendingUpdate {
+                        state: UpdateState::Failed,
+                        reason: Some(error.to_string()),
+                        ..update
+                    });
+                }
+            }
+            Ok::<_, anyhow::Error>((refused, failures))
+        })
         .await??;
     let mut report = check(&c).await?;
     updates::note_refusals(&mut report, refused);
+    for failure in failures {
+        report.updates.retain(|row| row.kind != failure.kind);
+        report.unchecked.retain(|row| row.kind != failure.kind);
+        report.updates.push(failure);
+    }
+    c.app.last_app_update.note(&mut report);
     record_updates(&c.sessions.store, &report).await?;
     Ok(Json(report))
 }
@@ -193,6 +367,35 @@ async fn apply(
                 "the app's signed update is applied from the desktop app's Update Code Goblins menu item".into(),
             ));
         }
+        Kind::Browser | Kind::TerminalService if request.available_version.is_some() => {
+            c.app.away.owners_step("Updating a dependency").await?;
+            let offered = check(&c).await?.updates.into_iter().find(|row| {
+                row.kind == kind
+                    && row.id == id
+                    && row.state == UpdateState::Ready
+                    && Some(&row.available_version) == request.available_version.as_ref()
+            });
+            let Some(mut update) = offered else {
+                return Ok(refused(
+                    StatusCode::CONFLICT,
+                    "This offer changed. Check for updates again.".into(),
+                ));
+            };
+            let control = c.clone();
+            let installed = c
+                .app
+                .engine_stop
+                .tasks
+                .spawn(async move {
+                    install_part(&control, &update, &request.operation_id).await?;
+                    update
+                        .installed_version
+                        .clone_from(&update.available_version);
+                    Ok::<_, anyhow::Error>(update)
+                })
+                .await??;
+            return Ok(Json(json!({ "update": installed })).into_response());
+        }
         Kind::TerminalService => {
             return Ok(refused(
                 StatusCode::CONFLICT,
@@ -214,7 +417,15 @@ async fn apply(
         .app
         .engine_stop
         .tasks
-        .spawn(async move { updates::apply_agent(&agents, &id, &request.operation_id).await })
+        .spawn(async move {
+            updates::apply_agent(
+                &agents,
+                &id,
+                &request.operation_id,
+                request.available_version.as_deref(),
+            )
+            .await
+        })
         .await??;
     if let Err(error) = report(State(c)).await {
         eprintln!(

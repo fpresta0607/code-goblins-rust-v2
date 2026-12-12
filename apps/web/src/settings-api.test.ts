@@ -155,7 +155,7 @@ test("an update is applied by kind and id with its operation", async () => {
   await withResponses([{ body: { update: { ...fixtures.AGENT_UPDATE, state: "applying" } } }], async (calls) => {
     const update = await createSettingsClient("token").applyUpdate(fixtures.AGENT_UPDATE, "operation-1");
     assert.equal(calls[0].path, "/v2/updates/agent/codex/apply");
-    assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "operation-1" });
+    assert.deepEqual(JSON.parse(String(calls[0].options.body)), { operation_id: "operation-1", available_version: fixtures.AGENT_UPDATE.available_version });
     assert.equal(update.state, "applying");
   });
 });
