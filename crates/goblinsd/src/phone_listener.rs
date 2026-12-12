@@ -230,15 +230,20 @@ impl PhoneListener {
 }
 
 fn serve(control: &Control, listener: TcpListener) -> Serving {
-    let stop = CancellationToken::new();
+    let stop = control.app.engine_stop.token.child_token();
     let router = crate::phone::router(control.clone(), stop.clone());
     Serving {
-        task: tokio::spawn(crate::phone_server::serve(
-            listener,
-            router,
-            crate::phone_server::MAX_OPEN_CONNECTIONS,
-            stop.clone(),
-        )),
+        task: control
+            .app
+            .engine_stop
+            .tasks
+            .spawn(crate::phone_server::serve(
+                listener,
+                router,
+                crate::phone_server::MAX_OPEN_CONNECTIONS,
+                stop.clone(),
+                control.app.engine_stop.tasks.clone(),
+            )),
         stop,
     }
 }

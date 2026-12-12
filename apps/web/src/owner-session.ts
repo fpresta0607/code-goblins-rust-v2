@@ -16,6 +16,18 @@ export type OwnerPage = {
 
 const redeemed = z.object({ token: z.string().min(1) });
 let heldToken = "";
+let isShell = false;
+let isExpired = false;
+
+export function ownerSessionRefused(): string {
+  isExpired = true;
+  return isShell ? "The engine restarted. Choose Reconnect." : "The engine restarted. Run goblinsd open.";
+}
+
+export function expiredSession() {
+  if (!isExpired) return null;
+  return isShell ? "shell" : "browser";
+}
 
 function browserPage(): OwnerPage {
   return { location: window.location, history: window.history, storage: window.sessionStorage, fetch: window.fetch.bind(window) };
@@ -84,7 +96,8 @@ export async function openOwnerSession(page: OwnerPage = browserPage()): Promise
   heldToken = "";
   const launch = takeLaunch(page);
   if (launch.isShell) storeUnlessRefused(page.storage, SHELL_KEY, SHELL_MARK);
-  const isShell = launch.isShell || page.storage.getItem(SHELL_KEY) === SHELL_MARK;
+  isExpired = false;
+  isShell = launch.isShell || page.storage.getItem(SHELL_KEY) === SHELL_MARK;
   const token = await findToken(page, launch.code);
   if (token === null) return { isOpen: false, isShell };
   heldToken = token;

@@ -29,14 +29,16 @@ impl DeviceLife {
 }
 
 pub struct PhoneSessions {
+    engine: crate::engine_api::EngineStop,
     clock: Arc<dyn Clock>,
     devices: Mutex<HashMap<String, Arc<DeviceLife>>>,
 }
 
 impl PhoneSessions {
-    pub fn new(clock: Arc<dyn Clock>) -> Self {
+    pub fn new(clock: Arc<dyn Clock>, engine: crate::engine_api::EngineStop) -> Self {
         Self {
             clock,
+            engine,
             devices: Mutex::new(HashMap::new()),
         }
     }
@@ -79,7 +81,11 @@ impl PhoneSessions {
         self.seen(device);
         let life = self.life(&device.id);
         if !life.is_watched.swap(true, Ordering::SeqCst) {
-            tokio::spawn(watch(self.clock.clone(), life.clone()));
+            let stopped = self.engine.requested();
+            let watcher = watch(self.clock.clone(), life.clone());
+            self.engine.tasks.spawn(async move {
+                tokio::select! { () = stopped => {}, () = watcher => {} }
+            });
         }
         life.ended.clone()
     }
@@ -134,7 +140,10 @@ mod tests {
     }
 
     fn sessions() -> PhoneSessions {
-        PhoneSessions::new(Arc::new(PausedClock(tokio::time::Instant::now())))
+        PhoneSessions::new(
+            Arc::new(PausedClock(tokio::time::Instant::now())),
+            Default::default(),
+        )
     }
 
     fn device(expires_at_ms: i64, idle_expires_at_ms: i64) -> PhoneDevice {

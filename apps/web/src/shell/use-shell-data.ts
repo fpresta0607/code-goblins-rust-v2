@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { ApiError } from "../client";
+import { ownerSessionRefused } from "../owner-session";
 import type { ShowsClient } from "../shows-api";
 import { usePolled } from "../use-polled";
 import type { Chat, CeoBinding, Project, TaskRecord, WorkspaceClient } from "../workspace-api";
@@ -39,7 +40,7 @@ export function useShellData(api: WorkspaceClient, showsClient: ShowsClient) {
       isServingShows.current = shows !== null;
       return { projects, chats, ceo: status.ceo, wakeError: status.wakeError, tasks, shows };
     } catch (error) {
-      if (error instanceof ApiError && error.status === 403) throw new Error("The engine restarted. Reload to reconnect.");
+      if (error instanceof ApiError && error.status === 403) throw new Error(ownerSessionRefused());
       throw error;
     }
   }, POLL_INTERVAL_MS);
