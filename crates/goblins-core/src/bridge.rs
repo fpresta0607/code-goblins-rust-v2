@@ -7,7 +7,7 @@ use crate::{
     away::{Away, DecisionRequest, HoldRequest, ProposalRouting, Requester, RoutedKind},
     controller::{private_dir, write_json},
     mcp::{McpCallRequest, McpService},
-    portfolio_queue::ProposalStatus,
+    portfolio_queue::{GraphChoice, ProposalStatus},
     projects::{ProjectService, validate_id},
     state::{Schema, StateError, StateStore},
     task_messages::{AcknowledgeMessage, TaskMessages},
@@ -482,8 +482,19 @@ impl BridgeService {
         scope: &BridgeScope,
         request_id: &str,
         plan: crate::portfolio_queue::PlanSpec,
+        choice: Option<GraphChoice>,
     ) -> Result<Value> {
         let id = scoped_question_id(&scope.chat_id, request_id)?;
+        if let Some(choice) = &choice {
+            ensure!(
+                choice.catalog_revision == crate::playbooks::catalog_revision(&id),
+                "consult goblins_playbooks for this request id and use its current catalog_revision"
+            );
+            ensure!(
+                crate::overlap::is_plain_line(&choice.reason, crate::overlap::MAX_REASON_BYTES),
+                "explain the playbook choice or why none fits in one line of 1 to 512 bytes"
+            );
+        }
         let queue = crate::portfolio_queue::PortfolioQueue::open(self.store.clone()).await?;
         let mut routes = Vec::new();
         if queue
@@ -516,7 +527,9 @@ impl BridgeService {
                 routes.push(route);
             }
         }
-        let proposal = queue.propose(id, scope.chat_id.clone(), plan).await?;
+        let proposal = queue
+            .propose(id, scope.chat_id.clone(), plan, choice)
+            .await?;
         Ok(match proposal.status {
             ProposalStatus::Pending | ProposalStatus::Revising => {
                 let status = match self.away.proposal_routing(proposal.id.clone()).await? {
@@ -556,9 +569,16 @@ impl BridgeService {
                 crate::ceo_playbook::read(a.topic.as_deref())
             }
             "goblins_playbooks" => {
-                empty(args)?;
-                self.observation_scope(scope, true).await?;
-                Ok(json!({"playbooks":crate::playbooks::builtin_summaries()?}))
+                self.ensure_graph_proposer(scope).await?;
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    id: String,
+                }
+                let a: Args = serde_json::from_value(args)?;
+                let id = scoped_question_id(&scope.chat_id, &a.id)?;
+                Ok(json!({"playbooks":crate::playbooks::builtin_summaries()?,
+                    "catalog_revision":crate::playbooks::catalog_revision(&id)}))
             }
             "goblins_propose_graph" => {
                 self.ensure_graph_proposer(scope).await?;
@@ -567,9 +587,16 @@ impl BridgeService {
                 struct Args {
                     id: String,
                     plan: crate::portfolio_queue::PlanSpec,
+                    catalog_revision: String,
+                    reason: String,
                 }
                 let a: Args = serde_json::from_value(args)?;
-                self.propose_plan(scope, &a.id, a.plan).await
+                let choice = GraphChoice {
+                    catalog_revision: a.catalog_revision,
+                    playbook_id: None,
+                    reason: a.reason,
+                };
+                self.propose_plan(scope, &a.id, a.plan, Some(choice)).await
             }
             "goblins_propose_playbook" => {
                 self.ensure_graph_proposer(scope).await?;
@@ -578,6 +605,8 @@ impl BridgeService {
                 struct Args {
                     id: String,
                     playbook_id: String,
+                    catalog_revision: String,
+                    reason: String,
                     project_id: String,
                     objective: String,
                 }
@@ -588,7 +617,12 @@ impl BridgeService {
                     .context("unknown playbook")?;
                 let plan =
                     crate::playbooks::instantiate(&playbook, &a.id, &a.project_id, &a.objective)?;
-                self.propose_plan(scope, &a.id, plan).await
+                let choice = GraphChoice {
+                    catalog_revision: a.catalog_revision,
+                    playbook_id: Some(a.playbook_id),
+                    reason: a.reason,
+                };
+                self.propose_plan(scope, &a.id, plan, Some(choice)).await
             }
             "goblins_propose_follow_up" => {
                 self.ensure_graph_proposer(scope).await?;
@@ -628,7 +662,7 @@ impl BridgeService {
                     repeat: None,
                     questions: Vec::new(),
                 };
-                self.propose_plan(scope, &a.id, plan).await
+                self.propose_plan(scope, &a.id, plan, None).await
             }
             "goblins_land" => {
                 ensure!(
@@ -1241,21 +1275,28 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "goblins_propose_graph",
-            "Assigned CEO only: propose an owner-reviewed development DAG. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). Tasks use separate worktrees; dependencies are scheduling readiness, not code integration. A node with follows set to an existing task ID is a follow-up to held work instead: its task has only project_id, title and instruction, and it continues that goblin's own conversation and worktree. A follow-up that cannot be routed returns not_routed with the reason and stores nothing. A node's task names what it will touch in touches: folders or files of the project, or feature:<name> where the project has a feature map; no touches means the whole project. Give each node an assignment {choice, behind, reason}: join adds the work to the session that holds the overlapping quest (set follows and behind to that quest), queue waits behind the quest named in behind, and new starts its own session; reason is one plain line saying why. Whatever you choose, a node whose touches overlap a running quest's touches or its recorded changes waits and names that quest. No job is launched. Keep the request ID stable; the owner approves or declines the proposal in Home, and repeating the identical call returns that recorded decision.",
-            json!({"id":string(),"plan":{"type":"object"}}),
-            vec!["id", "plan"],
+            "Assigned CEO only: propose a custom DAG only if no saved graph fits. Use the catalog_revision returned by goblins_playbooks for this id and give one plain line in reason explaining why none fits. The plan has id, title, max_active, and nodes; each node has id, depends_on, priority, and a task template (project_id, title, instruction, base, worker, reviewer, gate argv). New stages start from the verified heads of their dependencies in the same project. Cross-project dependencies order work only. A node with follows set to an existing task ID is a follow-up to held work instead: its task has only project_id, title and instruction, and it continues that goblin's own conversation and worktree. A follow-up that cannot be routed returns not_routed with the reason and stores nothing. A node's task names what it will touch in touches: folders or files of the project, or feature:<name> where the project has a feature map; no touches means the whole project. Give each node an assignment {choice, behind, reason}: join adds the work to the session that holds the overlapping quest (set follows and behind to that quest), queue waits behind the quest named in behind, and new starts its own session; reason is one plain line saying why. Whatever you choose, a node whose touches overlap a running quest's touches or its recorded changes waits and names that quest. No job is launched. Keep the request ID stable; the owner approves or declines the proposal in Home, and repeating the identical call returns that recorded decision.",
+            json!({"id":string(),"plan":{"type":"object"},"catalog_revision":string(),"reason":string()}),
+            vec!["id", "plan", "catalog_revision", "reason"],
         ),
         (
             "goblins_playbooks",
-            "Assigned CEO only: list the saved graphs (playbooks) for kinds of work. Each has an id, title, when_to_use, default checking tier, and its stages with their roles and connectors; a connector marked is_optional has a free fallback. Prefer a playbook that fits the request over writing a new graph. Listing grants no authority.",
-            json!({}),
-            vec![],
+            "Assigned CEO only: list the saved graphs (playbooks) for kinds of work. Each has an id, title, when_to_use, default checking tier, and its stages with their roles and connectors; a connector marked is_optional has a free fallback. Consult this list for every new piece of work, passing the proposal id. Return its catalog_revision with that proposal. Listing grants no authority.",
+            json!({"id":string()}),
+            vec!["id"],
         ),
         (
             "goblins_propose_playbook",
-            "Assigned CEO only: propose a saved graph for owner review, filled in with the project and the objective. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner approves or declines it in Home. The id names the proposal and the plan; keep it stable, and repeat the identical call to read the recorded decision. Say which playbook you chose and why.",
-            json!({"id":string(),"playbook_id":string(),"project_id":string(),"objective":string()}),
-            vec!["id", "playbook_id", "project_id", "objective"],
+            "Assigned CEO only: propose a saved graph for owner review, filled in with the project and the objective. It is checked and stored exactly like goblins_propose_graph, so no job is launched and the owner approves or declines it in Home. The id names the proposal and the plan; keep it stable, and repeat the identical call to read the recorded decision. Use the catalog_revision from goblins_playbooks for this id and explain the fit in one plain line in reason.",
+            json!({"id":string(),"playbook_id":string(),"project_id":string(),"objective":string(),"catalog_revision":string(),"reason":string()}),
+            vec![
+                "id",
+                "playbook_id",
+                "project_id",
+                "objective",
+                "catalog_revision",
+                "reason",
+            ],
         ),
         (
             "goblins_propose_follow_up",
@@ -1575,7 +1616,7 @@ impl ServerHandler for LocalBridge {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("goblins",env!("CARGO_PKG_VERSION")))
-            .with_instructions("Tools are limited to this chat's registered project. External tool requests may await approval in Goblins. Keep each operation_id stable across uncertainty and inspect its status; never assume a timeout means it did not run. The assigned CEO can discover and read applicable operating procedures with goblins_ceo_playbook; guidance never grants authority. The assigned CEO can list saved graphs with goblins_playbooks and propose one with goblins_propose_playbook, and hands a follow-up to the goblin that holds ready work with goblins_propose_follow_up. Any goblin shows the owner a visual, a major decision with its reason or a teaching explanation with goblins_show; routine progress is not a show. The assigned CEO reads the crew with goblins_crew and a quest with goblins_quest, and puts a show in the owner's chat in its own words with goblins_shows and goblins_present.")
+            .with_instructions("Tools are limited to this chat's registered project. External tool requests may await approval in Goblins. Keep each operation_id stable across uncertainty and inspect its status; never assume a timeout means it did not run. The assigned CEO can discover and read applicable operating procedures with goblins_ceo_playbook; guidance never grants authority. The assigned CEO routes held work with goblins_propose_follow_up. For new work consult goblins_playbooks with the proposal id and use goblins_propose_playbook when a graph fits. Any goblin shows the owner a visual, a major decision with its reason or a teaching explanation with goblins_show; routine progress is not a show. The assigned CEO reads the crew with goblins_crew and a quest with goblins_quest, and puts a show in the owner's chat in its own words with goblins_shows and goblins_present.")
     }
     async fn list_tools(
         &self,

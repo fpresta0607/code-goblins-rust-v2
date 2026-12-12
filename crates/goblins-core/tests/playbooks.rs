@@ -20,6 +20,7 @@ async fn every_built_in_playbook_passes_proposal_and_submission_validation() {
                 format!("{}-proposal", playbook.id),
                 "chat".into(),
                 spec.clone(),
+                None,
             )
             .await
             .unwrap();

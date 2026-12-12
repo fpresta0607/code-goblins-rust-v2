@@ -445,7 +445,7 @@ impl Fixture {
         let proposed = self
             .ceo_tool(
                 "goblins_propose_graph",
-                json!({"id":format!("{id}-request"),"plan":{"id":id,"title":"Requested work","max_active":max_active,"nodes":nodes}}),
+                json!({"id":format!("{id}-request"),"catalog_revision":self.ceo_tool("goblins_playbooks",json!({"id":format!("{id}-request")})).await["catalog_revision"],"reason":"These requests need a combined graph.","plan":{"id":id,"title":"Requested work","max_active":max_active,"nodes":nodes}}),
             )
             .await;
         assert_eq!(proposed["status"], "owner_review_required", "{proposed}");
@@ -1076,7 +1076,7 @@ async fn fifty_requests_across_three_projects_stay_bounded_and_land_follow_ups_i
             let reply = f
                 .ceo_tool(
                     "goblins_propose_graph",
-                    json!({"id":format!("{project}-more-request"),"plan":{"id":format!("{project}-more"),"title":"More requested work","max_active":PLAN_MAX_ACTIVE_ABOVE_THE_MACHINE,"nodes":nodes}}),
+                    json!({"id":format!("{project}-more-request"),"catalog_revision":f.ceo_tool("goblins_playbooks",json!({"id":format!("{project}-more-request")})).await["catalog_revision"],"reason":"These requests need a combined graph.","plan":{"id":format!("{project}-more"),"title":"More requested work","max_active":PLAN_MAX_ACTIVE_ABOVE_THE_MACHINE,"nodes":nodes}}),
                 )
                 .await;
             if reply["status"] == "owner_review_required" {

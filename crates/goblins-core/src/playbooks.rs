@@ -288,6 +288,17 @@ fn task_instruction(rules: &[String], stage: &Stage, project_id: &str, objective
     text
 }
 
+pub(crate) fn catalog_revision(proposal_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    digest.update(proposal_id);
+    for document in BUILTIN_DOCUMENTS {
+        digest.update(document.as_bytes());
+    }
+    hex::encode(digest.finalize())
+}
+
 pub fn builtin_summaries() -> Result<Vec<PlaybookSummary>, PlaybookError> {
     Ok(load_builtin()?.iter().map(Playbook::summary).collect())
 }

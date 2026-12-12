@@ -1255,7 +1255,7 @@ async fn an_owner_answer_to_a_proposal_wakes_the_ceo() {
     ] {
         let f = Fixture::started().await;
         f.proposals
-            .propose("proposal-1".into(), CEO.into(), plan())
+            .propose("proposal-1".into(), CEO.into(), plan(), None)
             .await
             .unwrap();
         f.tick().await;
@@ -1488,7 +1488,7 @@ async fn answers_to_what_a_predecessor_asked_and_proposed_reach_the_successor() 
     let f = Fixture::started().await;
     f.tick().await;
     f.proposals
-        .propose("proposal-1".into(), CEO.into(), plan())
+        .propose("proposal-1".into(), CEO.into(), plan(), None)
         .await
         .unwrap();
     f.tool(

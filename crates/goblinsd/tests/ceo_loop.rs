@@ -507,13 +507,20 @@ impl Fixture {
         .await
     }
 
+    async fn custom_graph(&self, mut request: Value) -> (StatusCode, Value) {
+        let (status, catalog) = self
+            .ceo_tool("goblins_playbooks", json!({"id": request["id"]}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{catalog}");
+        request["catalog_revision"] = catalog["catalog_revision"].clone();
+        request["reason"] = json!("The requested fixture needs its own stage order.");
+        self.ceo_tool("goblins_propose_graph", request).await
+    }
+
     /// The CEO proposes `plan(plan_id)` and the proposal's stored ID is returned.
     async fn propose(&self, plan_id: &str) -> String {
         let (status, proposed) = self
-            .ceo_tool(
-                "goblins_propose_graph",
-                json!({"id":format!("{plan_id}-request"),"plan":plan(plan_id)}),
-            )
+            .custom_graph(json!({"id":format!("{plan_id}-request"),"plan":plan(plan_id)}))
             .await;
         assert_eq!(status, StatusCode::OK, "{proposed}");
         assert_eq!(proposed["status"], "owner_review_required");
@@ -572,10 +579,7 @@ async fn approving_a_proposal_admits_exactly_the_stored_plan() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(f.listed_state(&proposal).await, "approved");
     let (_, reread) = f
-        .ceo_tool(
-            "goblins_propose_graph",
-            json!({"id":"ceo-plan-request","plan":plan("ceo-plan")}),
-        )
+        .custom_graph(json!({"id":"ceo-plan-request","plan":plan("ceo-plan")}))
         .await;
     assert_eq!(reread["status"], "approved");
     assert_eq!(reread["plan_id"], "ceo-plan");
@@ -601,10 +605,7 @@ async fn declining_a_proposal_records_the_note_and_admits_nothing() {
     assert!(f.plans().await.is_empty());
     assert_eq!(f.listed_state(&proposal).await, "declined");
     let (_, reread) = f
-        .ceo_tool(
-            "goblins_propose_graph",
-            json!({"id":"ceo-plan-request","plan":plan("ceo-plan")}),
-        )
+        .custom_graph(json!({"id":"ceo-plan-request","plan":plan("ceo-plan")}))
         .await;
     assert_eq!(reread["status"], "declined");
     assert_eq!(reread["owner_note"], "Split this into two plans");
@@ -705,10 +706,7 @@ async fn approval_checks_task_templates_like_a_direct_submission() {
     let mut unregistered = plan("ceo-plan");
     unregistered["nodes"][0]["task"]["project_id"] = json!("unregistered");
     let (_, proposed) = f
-        .ceo_tool(
-            "goblins_propose_graph",
-            json!({"id":"ceo-plan-request","plan":unregistered}),
-        )
+        .custom_graph(json!({"id":"ceo-plan-request","plan":unregistered}))
         .await;
     let proposal = proposed["proposal_id"].as_str().unwrap();
 
@@ -1125,7 +1123,7 @@ async fn the_owner_hands_the_ceo_role_to_a_successor_and_keeps_the_earlier_conve
         .send(
             "POST",
             "/v2/agent/tools/call",
-            Some(json!({"name":"goblins_playbooks","arguments":{}})),
+            Some(json!({"name":"goblins_playbooks","arguments":{"id":"earlier"}})),
             Some(("Authorization", format!("Bearer {earlier_capability}"))),
         )
         .await;
@@ -1198,10 +1196,7 @@ fn plan_notes(operation_id: &str, revision: u32) -> Value {
 impl Fixture {
     async fn propose_questioned(&self) -> String {
         let (status, proposed) = self
-            .ceo_tool(
-                "goblins_propose_graph",
-                json!({"id":"asked-request","plan":questioned_plan("asked")}),
-            )
+            .custom_graph(json!({"id":"asked-request","plan":questioned_plan("asked")}))
             .await;
         assert_eq!(status, StatusCode::OK, "{proposed}");
         proposed["proposal_id"].as_str().unwrap().to_owned()
@@ -1256,10 +1251,7 @@ async fn test_proposals_report_revision_and_questions() {
         json!([order_question()])
     );
     let (_, unasked) = f
-        .ceo_tool(
-            "goblins_propose_graph",
-            json!({"id":"plain-request","plan":plan("plain")}),
-        )
+        .custom_graph(json!({"id":"plain-request","plan":plan("plain")}))
         .await;
     let plain = f
         .call(
@@ -1314,10 +1306,7 @@ async fn test_plan_questions_refuse_unknown_node() {
         let mut asked = plan("asked");
         asked["questions"] = questions.clone();
         let (status, answer) = f
-            .ceo_tool(
-                "goblins_propose_graph",
-                json!({"id":"asked-request","plan":asked}),
-            )
+            .custom_graph(json!({"id":"asked-request","plan":asked}))
             .await;
 
         assert_eq!(status, StatusCode::BAD_REQUEST, "{questions}: {answer}");
@@ -1362,10 +1351,7 @@ async fn test_revise_takes_the_away_guard_and_leaves_an_act_as_resolve_does() {
     let f = Fixture::new().await;
     let proposal = f.propose_questioned().await;
     let (_, other) = f
-        .ceo_tool(
-            "goblins_propose_graph",
-            json!({"id":"other-request","plan":questioned_plan("other")}),
-        )
+        .custom_graph(json!({"id":"other-request","plan":questioned_plan("other")}))
         .await;
     let other = other["proposal_id"].as_str().unwrap().to_owned();
 
@@ -1529,11 +1515,8 @@ async fn test_revise_repeat_returns_recorded_reply() {
     let (_, first) = f.revise(&proposal, plan_notes("notes-1", 1)).await;
     let mut revised = questioned_plan("asked");
     revised["title"] = json!("Proposed work, split");
-    f.ceo_tool(
-        "goblins_propose_graph",
-        json!({"id":"asked-request","plan":revised}),
-    )
-    .await;
+    f.custom_graph(json!({"id":"asked-request","plan":revised}))
+        .await;
 
     let (status, repeated) = f.revise(&proposal, plan_notes("notes-1", 1)).await;
     let mut other = plan_notes("notes-1", 1);
@@ -1561,10 +1544,7 @@ async fn test_propose_while_revising_becomes_next_revision() {
     revised["title"] = json!("Proposed work, split");
 
     let (status, proposed) = f
-        .ceo_tool(
-            "goblins_propose_graph",
-            json!({"id":"asked-request","plan":revised}),
-        )
+        .custom_graph(json!({"id":"asked-request","plan":revised}))
         .await;
 
     assert_eq!(status, StatusCode::OK, "{proposed}");
@@ -1577,10 +1557,7 @@ async fn test_propose_while_revising_becomes_next_revision() {
     );
     assert_eq!(listed["title"], "Proposed work, split");
     let (_, repeated) = f
-        .ceo_tool(
-            "goblins_propose_graph",
-            json!({"id":"asked-request","plan":revised}),
-        )
+        .custom_graph(json!({"id":"asked-request","plan":revised}))
         .await;
     assert_eq!(repeated["status"], "owner_review_required");
     assert_eq!(f.listed(&proposal).await["revision"], 2);
@@ -1594,10 +1571,7 @@ async fn test_propose_same_id_refused_while_pending() {
     changed["title"] = json!("Proposed work, changed unseen");
 
     let (status, refused) = f
-        .ceo_tool(
-            "goblins_propose_graph",
-            json!({"id":"asked-request","plan":changed}),
-        )
+        .custom_graph(json!({"id":"asked-request","plan":changed}))
         .await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
@@ -1629,11 +1603,8 @@ async fn test_approve_refuses_stale_revision() {
     assert_eq!(revising, StatusCode::CONFLICT, "{refused}");
     let mut revised = questioned_plan("asked");
     revised["title"] = json!("Proposed work, split");
-    f.ceo_tool(
-        "goblins_propose_graph",
-        json!({"id":"asked-request","plan":revised}),
-    )
-    .await;
+    f.custom_graph(json!({"id":"asked-request","plan":revised}))
+        .await;
     let (shown, approved) = f.call("POST", &path, Some(json!({"revision":2}))).await;
     assert_eq!(shown, StatusCode::OK, "{approved}");
     assert_eq!(approved["proposal"]["state"], "approved");
@@ -1645,10 +1616,7 @@ async fn test_approve_and_decline_keep_revision_optional_until_the_web_sends_it(
     let f = Fixture::new().await;
     let approved_proposal = f.propose_questioned().await;
     let (_, other) = f
-        .ceo_tool(
-            "goblins_propose_graph",
-            json!({"id":"other-request","plan":questioned_plan("other")}),
-        )
+        .custom_graph(json!({"id":"other-request","plan":questioned_plan("other")}))
         .await;
     let declined_proposal = other["proposal_id"].as_str().unwrap().to_owned();
 
@@ -2706,4 +2674,95 @@ async fn test_turn_refuses_attachment_from_other_project() {
     }
     let chat = f.application.chats.status("ceo").await.unwrap();
     assert!(chat.message_queue.is_empty() && chat.turns.is_empty());
+}
+
+#[tokio::test]
+async fn new_work_needs_a_request_specific_catalog_read_and_one_reason() {
+    let f = Fixture::new().await;
+    let mut request = json!({"id":"inventory","plan":plan("inventory")});
+    let tool = "goblins_propose_graph";
+
+    let (status, _) = f.ceo_tool(tool, request.clone()).await;
+    assert!(!status.is_success());
+    let (status, catalog) = f
+        .ceo_tool("goblins_playbooks", json!({"id":"inventory"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    request["catalog_revision"] = catalog["catalog_revision"].clone();
+    for reason in [
+        json!(null),
+        json!(" "),
+        json!("two\nlines"),
+        json!("x".repeat(513)),
+    ] {
+        request["reason"] = reason;
+        assert!(!f.ceo_tool(tool, request.clone()).await.0.is_success());
+    }
+    request["reason"] = json!("A read-only inventory needs no build or audit.");
+    request["id"] = json!("another");
+    assert!(!f.ceo_tool(tool, request.clone()).await.0.is_success());
+    request["id"] = json!("inventory");
+    request["plan"]["nodes"][0]["task"]["instruction"] = json!("List the shipped manuals.");
+    let (status, answer) = f.ceo_tool(tool, request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer, f.ceo_tool(tool, request.clone()).await.1);
+    let id = answer["proposal_id"].as_str().unwrap();
+    let saved = f
+        .call("GET", &format!("/v2/portfolio/proposals/{id}"), None)
+        .await
+        .1;
+    let choice = &saved["proposal"]["choice"];
+    assert!(choice["playbook_id"].is_null());
+    assert_eq!(choice["reason"], request["reason"]);
+    assert_eq!(choice["catalog_revision"], catalog["catalog_revision"]);
+    request["reason"] = json!("Changed reason.");
+    assert!(!f.ceo_tool(tool, request).await.0.is_success());
+    assert!(f.plans().await.is_empty());
+}
+
+#[tokio::test]
+async fn scripted_ceo_matches_unlabelled_requests_using_the_catalog_guidance() {
+    let f = Fixture::new().await;
+    for (index, (objective, expected)) in [
+        ("Rework the settings screen.", "design-work"),
+        ("The export button is broken.", "bug-fix"),
+        ("Add a new capability for importing orders.", "new-feature"),
+        ("Give me an audit of sign-in.", "security-review"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("request-{index}");
+        let (_, catalog) = f.ceo_tool("goblins_playbooks", json!({"id":id})).await;
+        let entry = catalog["playbooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| {
+                let guidance = entry["when_to_use"].as_str().unwrap().to_lowercase();
+                ["screen", "broken", "new capability", "audit"]
+                    .iter()
+                    .any(|term| objective.contains(term) && guidance.contains(term))
+            })
+            .unwrap();
+        let request = json!({"id":id,"catalog_revision":catalog["catalog_revision"],
+            "reason":entry["when_to_use"],"playbook_id":entry["id"],"project_id":"project","objective":objective});
+
+        let (status, answer) = f.ceo_tool("goblins_propose_playbook", request).await;
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let proposal = answer["proposal_id"].as_str().unwrap();
+        let saved = f
+            .call("GET", &format!("/v2/portfolio/proposals/{proposal}"), None)
+            .await
+            .1;
+        assert_eq!(saved["proposal"]["choice"]["playbook_id"], expected);
+        assert_eq!(saved["proposal"]["choice"]["reason"], entry["when_to_use"]);
+        assert_eq!(saved["proposal"]["state"], "pending");
+        assert_eq!(
+            saved["proposal"]["spec"]["nodes"].as_array().unwrap().len(),
+            entry["stages"].as_array().unwrap().len()
+        );
+    }
+    assert!(f.plans().await.is_empty());
 }

@@ -808,7 +808,7 @@ async fn a_proposal_made_while_away_is_the_ceos_to_decide_and_never_an_owner_car
         "task":{"project_id":PROJECT,"title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}}]});
 
     let proposed = f
-        .ceo("goblins_propose_graph", json!({"id":"plan-1","plan":plan}))
+        .ceo("goblins_propose_graph", json!({"id":"plan-1","catalog_revision":f.ceo("goblins_playbooks", json!({"id":"plan-1"})).await["catalog_revision"],"reason":"Only one inventory step is needed.","plan":plan}))
         .await;
     let listed_while_away = f.proposals.proposals().await.unwrap();
     let approved = f
@@ -1134,7 +1134,7 @@ async fn an_unreadable_switch_decides_and_lands_nothing_until_the_owner_resets_i
     let proposed = f
         .ceo(
             "goblins_propose_graph",
-            json!({"id":"plan-1","plan":{"id":"plan-1","title":"Portfolio","max_active":1,"nodes":[{"id":"work","depends_on":[],"priority":0,
+            json!({"id":"plan-1","catalog_revision":f.ceo("goblins_playbooks", json!({"id":"plan-1"})).await["catalog_revision"],"reason":"Only one inventory step is needed.","plan":{"id":"plan-1","title":"Portfolio","max_active":1,"nodes":[{"id":"work","depends_on":[],"priority":0,
                 "task":{"project_id":PROJECT,"title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}}]}}),
         )
         .await;

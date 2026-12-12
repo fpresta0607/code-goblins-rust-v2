@@ -349,8 +349,14 @@ async fn native_chat_routes_all_three_vendors_through_server_owned_configuration
     )
     .unwrap();
     let plan = json!({"id":"ceo-proposed","title":"Proposed work","max_active":1,"nodes":[{"id":"work","task":{"project_id":"project","title":"work","instruction":"test","worker":{},"reviewer":{},"gate":{"argv":["true"]}}}]});
-    let body =
-        json!({"name":"goblins_propose_graph","arguments":{"id":"plan-request","plan":plan}});
+    let (_, catalog) = agent_tool(
+        &f,
+        descriptor["capability_token"].as_str().unwrap(),
+        "goblins_playbooks",
+        json!({"id":"plan-request"}),
+    )
+    .await;
+    let body = json!({"name":"goblins_propose_graph","arguments":{"id":"plan-request","plan":plan,"catalog_revision":catalog["catalog_revision"],"reason":"This is a single inventory step."}});
     let request = Request::builder()
         .method("POST")
         .uri("/v2/agent/tools/call")
@@ -2412,23 +2418,41 @@ async fn the_ceo_proposes_a_playbook_through_the_same_owner_review_path_as_a_gra
         tokens.push(descriptor["capability_token"].as_str().unwrap().to_owned());
     }
     let (ceo, worker, reviewer) = (&tokens[0], &tokens[1], &tokens[2]);
-    let request = json!({"id":"design-request","playbook_id":"design-work","project_id":"project","objective":"Rework the pricing page"});
+    let mut request = json!({"reason":"The pricing screen needs a new layout.","id":"design-request","playbook_id":"design-work","project_id":"project","objective":"Rework the pricing page"});
 
     let (_, listing) = f.call("GET", "/v2/playbooks", None).await;
-    let (status, tool_listing) = agent_tool(&f, ceo, "goblins_playbooks", json!({})).await;
+    let (status, tool_listing) =
+        agent_tool(&f, ceo, "goblins_playbooks", json!({"id":"design-request"})).await;
     assert_eq!(status, StatusCode::OK, "{tool_listing}");
-    assert_eq!(tool_listing, listing);
+    assert_eq!(tool_listing["playbooks"], listing["playbooks"]);
+    assert!(
+        !agent_tool(&f, ceo, "goblins_propose_playbook", request.clone())
+            .await
+            .0
+            .is_success()
+    );
+    request["catalog_revision"] = tool_listing["catalog_revision"].clone();
     for token in [worker, reviewer] {
-        let (status, _) = agent_tool(&f, token, "goblins_playbooks", json!({})).await;
+        let (status, _) = agent_tool(
+            &f,
+            token,
+            "goblins_playbooks",
+            json!({"id":"design-request"}),
+        )
+        .await;
         assert!(!status.is_success());
         let (status, _) = agent_tool(&f, token, "goblins_propose_playbook", request.clone()).await;
         assert!(!status.is_success());
     }
-    for bad in [
-        json!({"id":"a","playbook_id":"missing","project_id":"project","objective":"x"}),
-        json!({"id":"a","playbook_id":"bug-fix","project_id":"project","objective":" "}),
-        json!({"id":"a","playbook_id":"bug-fix","project_id":"project","objective":"x","approved":true}),
+    for (key, value) in [
+        ("playbook_id", json!("missing")),
+        ("objective", json!(" ")),
+        ("approved", json!(true)),
+        ("reason", json!("")),
+        ("catalog_revision", json!("stale")),
     ] {
+        let mut bad = request.clone();
+        bad[key] = value;
         let (status, _) = agent_tool(&f, ceo, "goblins_propose_playbook", bad).await;
         assert!(!status.is_success());
     }

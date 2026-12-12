@@ -368,12 +368,12 @@ async fn ceo_proposal_is_immutable_and_does_not_authorize_dispatch() {
     let store = StateStore::open(dir.path().join("db")).unwrap();
     let queue = PortfolioQueue::open(store.clone()).await.unwrap();
     let proposal = queue
-        .propose("proposal".into(), "ceo".into(), spec())
+        .propose("proposal".into(), "ceo".into(), spec(), None)
         .await
         .unwrap();
     assert_eq!(
         queue
-            .propose("proposal".into(), "ceo".into(), spec())
+            .propose("proposal".into(), "ceo".into(), spec(), None)
             .await
             .unwrap(),
         proposal
@@ -382,7 +382,7 @@ async fn ceo_proposal_is_immutable_and_does_not_authorize_dispatch() {
     changed.max_active = 2;
     assert!(
         queue
-            .propose("proposal".into(), "ceo".into(), changed)
+            .propose("proposal".into(), "ceo".into(), changed, None)
             .await
             .is_err()
     );
@@ -413,7 +413,7 @@ async fn proposed(dir: &tempfile::TempDir) -> PortfolioQueue {
         .await
         .unwrap();
     queue
-        .propose("proposal".into(), "ceo".into(), spec())
+        .propose("proposal".into(), "ceo".into(), spec(), None)
         .await
         .unwrap();
     queue
@@ -602,7 +602,10 @@ async fn proposal_listing_shows_the_resolution_state_across_restart() {
     for id in ["waiting", "accepted", "refused"] {
         let mut plan = spec();
         plan.id = format!("plan-{id}");
-        queue.propose(id.into(), "ceo".into(), plan).await.unwrap();
+        queue
+            .propose(id.into(), "ceo".into(), plan, None)
+            .await
+            .unwrap();
     }
     queue
         .resolve(
@@ -652,14 +655,14 @@ async fn approval_applies_submit_validation_and_leaves_a_refused_proposal_pendin
     expiring.id = "expiring-plan".into();
     expiring.deadline_ms = Some(2_000);
     queue
-        .propose("expiring".into(), "ceo".into(), expiring)
+        .propose("expiring".into(), "ceo".into(), expiring, None)
         .await
         .unwrap();
     let mut edited = spec();
     edited.max_active = 2;
     queue.submit(edited).await.unwrap();
     queue
-        .propose("taken".into(), "ceo".into(), spec())
+        .propose("taken".into(), "ceo".into(), spec(), None)
         .await
         .unwrap();
     clock.0.store(2_000, Ordering::SeqCst);
@@ -737,6 +740,7 @@ async fn answered_proposals_do_not_count_against_the_proposal_limit() {
             format!("proposal-{number}"),
             "ceo".into(),
             single_node_plan(&format!("plan-{number}")),
+            None,
         )
     };
     for number in 0..64 {
@@ -788,7 +792,7 @@ async fn the_proposal_listing_keeps_every_pending_proposal_and_the_latest_answer
     for number in 0..70 {
         let id = format!("answered-{number:02}");
         queue
-            .propose(id.clone(), "ceo".into(), single_node_plan(&id))
+            .propose(id.clone(), "ceo".into(), single_node_plan(&id), None)
             .await
             .unwrap();
         queue
@@ -804,7 +808,7 @@ async fn the_proposal_listing_keeps_every_pending_proposal_and_the_latest_answer
     for number in 0..3 {
         let id = format!("pending-{number}");
         queue
-            .propose(id.clone(), "ceo".into(), single_node_plan(&id))
+            .propose(id.clone(), "ceo".into(), single_node_plan(&id), None)
             .await
             .unwrap();
     }

@@ -256,6 +256,13 @@ pub struct Observed {
     pub session_limit: usize,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GraphChoice {
+    pub catalog_revision: String,
+    pub playbook_id: Option<String>,
+    pub reason: String,
+}
+
 /// A CEO-authored graph is a proposal only. Its immutable task templates do
 /// not create reservations, grant credentials, or authorize execution.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -264,6 +271,8 @@ pub struct PlanProposal {
     pub chat_id: String,
     pub created_at_ms: i64,
     pub spec: PlanSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice: Option<GraphChoice>,
     pub revision: u32,
     #[serde(flatten)]
     pub status: ProposalStatus,
@@ -280,6 +289,7 @@ struct StoredProposal {
     chat_id: String,
     created_at_ms: i64,
     spec: PlanSpec,
+    choice: Option<GraphChoice>,
     #[serde(default = "first_revision")]
     revision: u32,
 }
@@ -724,6 +734,7 @@ fn read_proposal(db: &Connection, row: &rusqlite::Row<'_>) -> Result<PlanProposa
         chat_id: stored.chat_id,
         created_at_ms: stored.created_at_ms,
         spec: stored.spec,
+        choice: stored.choice,
         revision: stored.revision,
         status,
         decided_by,
@@ -915,11 +926,12 @@ impl PortfolioQueue {
         id: String,
         chat_id: String,
         spec: PlanSpec,
+        choice: Option<GraphChoice>,
     ) -> Result<PlanProposal> {
         validate_id(&id).map_err(|_| invalid("invalid proposal ID"))?;
         validate_id(&chat_id).map_err(|_| invalid("invalid proposal chat ID"))?;
         validate(&spec)?;
-        if serde_json::to_vec(&spec)?.len() > MAX_PROPOSAL_BYTES {
+        if serde_json::to_vec(&(&spec, &choice))?.len() > MAX_PROPOSAL_BYTES {
             return Err(invalid("portfolio proposal exceeds 64 KiB"));
         }
         self.0
@@ -935,6 +947,7 @@ impl PortfolioQueue {
                             chat_id,
                             created_at_ms: proposal.created_at_ms,
                             spec,
+                            choice,
                             revision: proposal.revision + 1,
                         };
                         tx.execute(
@@ -950,11 +963,12 @@ impl PortfolioQueue {
                         )?;
                         tx.commit()?;
                         proposal.spec = stored.spec;
+                        proposal.choice = stored.choice;
                         proposal.revision = stored.revision;
                         proposal.status = ProposalStatus::Pending;
                         return Ok(proposal);
                     }
-                    if proposal.spec != spec {
+                    if proposal.spec != spec || proposal.choice != choice {
                         return Err(invalid("proposal ID already identifies another graph"));
                     }
                     return Ok(proposal);
@@ -974,6 +988,7 @@ impl PortfolioQueue {
                     chat_id,
                     created_at_ms: clock.now_ms(),
                     spec,
+                    choice,
                     revision: first_revision(),
                 };
                 tx.execute(
@@ -993,6 +1008,7 @@ impl PortfolioQueue {
                     chat_id: stored.chat_id,
                     created_at_ms: stored.created_at_ms,
                     spec: stored.spec,
+                    choice: stored.choice,
                     revision: stored.revision,
                     status: ProposalStatus::Pending,
                     decided_by: None,
