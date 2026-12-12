@@ -1,7 +1,7 @@
 use crate::{
     decision_model::{Gh, GhReader},
     projects::{MAX_TEXT, ProjectService, git_read, validate_relative},
-    shows::visible,
+    shows::{is_hidden, visible},
     state::StateStore,
     tasks::shipped_quests,
 };
@@ -479,7 +479,7 @@ impl GitHubReads {
             .find(|address| {
                 address.len() <= 2048
                     && address.starts_with("https://")
-                    && !address.chars().any(char::is_control)
+                    && !address.chars().any(is_hidden)
                     && url::Url::parse(address).is_ok_and(|url| {
                         url.has_host() && url.username().is_empty() && url.password().is_none()
                     })
@@ -1407,6 +1407,7 @@ mod tests {
         node["commits"]["nodes"][0]["commit"]["deployments"] = json!({"nodes":[
             {"latestStatus":{"environmentUrl":"https://preview.example.org/7"}},
             {"latestStatus":{"environmentUrl":"file:///outside"}},
+            {"latestStatus":{"environmentUrl":"https://preview.example.org/\u{202e}7"}},
             {"latestStatus":null}
         ]});
         node["comments"] = json!({ "nodes": [{ "author": { "login": "someone" }, "body": "Looks right.", "createdAt": "2026-12-09T11:00:00Z", "url": "https://github.com/acme/atlas/pull/7#issuecomment-1" }] });

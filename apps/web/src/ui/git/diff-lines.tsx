@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { diffRows, wholeFileLines, type DiffRow } from "../../shell/git-model";
 import { PREFERENCES } from "../../shell/preferences";
 import { Icon } from "../../Icon";
@@ -6,6 +6,7 @@ import { IconButton } from "../icon-button";
 import { joinClasses } from "../join-classes";
 import { ready } from "../loadable";
 import { Loaded } from "../loaded";
+import { StateLine } from "../state-line";
 import { useLoadable } from "../use-loadable";
 import { FoldLine } from "../stream/fold-line";
 import type { DiffLine, LineRange, NoteView, ReviewFile } from "./git-types";
@@ -41,9 +42,21 @@ export function DiffLines({ label, path, lines, notes, readFile }: DiffLinesProp
   const isDeleted = !lines.some((line) => line.tone !== "skip" && line.newLine !== null);
   const active = view === "Whole file" && isDeleted ? "Unified" : view;
   const isSplit = active === "Split";
-  const isReading = active === "Whole file" && readFile !== undefined;
+  const container = useRef<HTMLDivElement>(null);
+  const [shownPath, setShownPath] = useState<string | null>(null);
+  const isWhole = active === "Whole file" && readFile !== undefined;
+  useEffect(() => {
+    if (!isWhole || shownPath === path || !container.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setShownPath(path);
+    });
+    observer.observe(container.current);
+    return () => observer.disconnect();
+  }, [isWhole, path, shownPath]);
+  const isReading = isWhole && shownPath === path;
   const file = useLoadable(isReading ? async (signal) => wholeFileLines(await readFile(path, signal), lines) : null, `${active}:${path}`);
-  const state = isReading ? file.state : ready(lines);
+  const isLoading = isReading && file.state.status === "loading";
+  const state = isReading && !isLoading ? file.state : ready(lines);
   const content = state.status === "ready" ? state.data : [];
   const rows = useMemo(() => diffRows(content, isSplit), [content, isSplit]);
   const shown = isAllShown ? rows : rows.slice(0, DIFF_PAGE_LINES);
@@ -81,7 +94,7 @@ export function DiffLines({ label, path, lines, notes, readFile }: DiffLinesProp
   };
 
   return (
-    <div className="grid min-w-0 gap-1">
+    <div ref={container} className="grid min-w-0 gap-1">
       <div role="group" aria-label="Diff view" className="flex flex-wrap gap-1 text-xs">
         {VIEWS.map((item) => (
           <button
@@ -99,6 +112,7 @@ export function DiffLines({ label, path, lines, notes, readFile }: DiffLinesProp
           </button>
         ))}
       </div>
+      {isLoading && <StateLine kind="loading" text="Loading whole file" />}
       <Loaded state={state} unavailable="Whole file unavailable" onRetry={file.reload}>
         {() => (
           <div role="group" aria-label={label} className="min-w-0 rounded-control bg-sunk py-2 font-mono text-xs leading-relaxed">

@@ -127,6 +127,14 @@ fn refresh(app: &AppHandle, is_pressed: bool) {
                     pending.clone_from(&url);
                 }
                 if let Ok(mut allowed) = origin.lock() {
+                    if let Some(connected) = url.as_ref()
+                        && !connection::is_engine_page(connected, allowed.as_ref())
+                        && main
+                            .add_capability(project_file::capability(connected))
+                            .is_err()
+                    {
+                        eprintln!("desktop connection: project files unavailable");
+                    }
                     *allowed = url;
                 }
                 show(&main, page, &title);

@@ -1732,6 +1732,27 @@ async fn test_note_range_must_be_ordered_bounded_and_inside_the_file() {
 }
 
 #[tokio::test]
+async fn test_ranges_count_lines_beyond_the_preview_limit_and_in_non_utf8_files() {
+    let f = Fixture::new().await;
+    review_file(&f);
+    let head = project_git(&f, &["rev-parse", "HEAD"]);
+    let file = f.root.path().join("project/src/main.rs");
+    let mut large = vec![b'a'; 512 * 1024];
+    large.extend_from_slice(b"\nb\nc\nd");
+    let mut results = Vec::new();
+    for (id, bytes) in [("large", large), ("bytes", b"\xff\nb\nc\nd\n".to_vec())] {
+        fs::write(&file, bytes).unwrap();
+        let mut note = review_note(id, &head, "Here.");
+        note["end_line"] = json!(4);
+        results.push(f.add_note(note.clone()).await.0);
+        note["operation_id"] = json!(format!("{id}-past"));
+        note["end_line"] = json!(5);
+        assert_eq!(f.add_note(note).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(results, [StatusCode::OK; 2]);
+}
+
+#[tokio::test]
 async fn test_notes_list_only_current_head() {
     let f = Fixture::new().await;
     review_file(&f);

@@ -16,6 +16,7 @@ export function FileActions({ projectId, folder, path }: { projectId: string; fo
   const [isBusy, setIsBusy] = useState(false);
   const desktop = window.__TAURI_INTERNALS__;
   const fullPath = `${folder.endsWith("/") ? folder : folder + "/"}${path}`;
+  if (!desktop && /\p{Cc}/u.test(fullPath)) return <StateLine kind="error" text="Path contains control characters" />;
   const open = async (action: Action) => {
     if (!desktop) return;
     setIsBusy(true);

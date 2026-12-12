@@ -13,14 +13,15 @@ import { MarkdownText } from "./markdown-text";
 import { useShell } from "./shell-context";
 
 type GitPullRequestPageProps = { client: GitHostingClient; projectId: string; number: number };
-type SentNote = { path: string; line: number; note: NoteView };
+type OpenNote = LineRange & { path: string; head: string };
+type SentNote = OpenNote & { note: NoteView };
 
 export function GitPullRequestPage({ client, projectId, number }: GitPullRequestPageProps) {
   const { projects, crewSources, tiles, ceoChat, api, refresh } = useShell();
   const read = useLoadable((signal) => client.pullRequest(projectId, number, signal), `pull-request:${projectId}:${number}`);
   const sending = useOperationPress<"note">();
   const [sent, setSent] = useState<readonly SentNote[]>([]);
-  const [open, setOpen] = useState<LineRange & { path: string } | null>(null);
+  const [open, setOpen] = useState<OpenNote | null>(null);
   const [draft, setDraft] = useState("");
   const now = Date.now();
   const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? id;
@@ -44,6 +45,7 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
   const state = read.state;
   const found = state.status === "ready" ? state.data : null;
   const page = found?.page ?? null;
+  const hasMoved = open !== null && page !== null && open.head !== page.head;
   const shown: Loadable<PullRequestPageView> =
     state.status !== "ready" ? state : state.data.page === null ? { status: "error", message: state.data.error ?? "GitHub could not be read" } : ready(view(state.data.page));
 
@@ -52,11 +54,18 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
     setDraft("");
   };
 
-  const send = (shownPage: Page, at: LineRange & { path: string }, text: string) => {
+  const send = (shownPage: Page, at: OpenNote, text: string) => {
+    if (shownPage.head !== at.head) return;
     const location = at.end_line ? `lines ${at.line}-${at.end_line}` : `line ${at.line}`;
-    const message = `Note on ${shownPage.row.repository}#${shownPage.row.number} at ${shownPage.head.slice(0, 7)}, ${at.path} ${location}: ${text}`;
-    void sending.press({ key: `note:${projectId}:${number}:${shownPage.head}:${at.path}:${location}:${text}`, scope: "note" }, async (operationId) => {
+    const message = `Note on ${shownPage.row.repository}#${shownPage.row.number} at ${at.head.slice(0, 7)}, ${at.path} ${location}: ${text}`;
+    void sending.press({ key: `note:${projectId}:${number}:${at.head}:${at.path}:${location}:${text}`, scope: "note" }, async (operationId) => {
       if (!ceoChat) throw new Error("The CEO is not running.");
+      const latest = await client.pullRequest(projectId, number);
+      if (!latest.page || latest.error) throw new Error("Could not confirm the pull request revision. Try again.");
+      if (latest.page.head !== at.head) {
+        read.replace(latest);
+        return;
+      }
       await api.enqueueMessage(ceoChat.id, { id: operationId, text: message });
       setSent((current) => [...current, { ...at, note: { id: operationId, text, end_line: at.end_line } }]);
       clearNote();
@@ -67,15 +76,15 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
   const notes = (path: string): NoteControls | undefined => {
     if (!ceoChat || page === null) return undefined;
     const byLine = new Map<number, NoteView[]>();
-    for (const { line, note } of sent.filter((entry) => entry.path === path)) byLine.set(line, [...(byLine.get(line) ?? []), note]);
+    for (const { line, note } of sent.filter((entry) => entry.path === path && entry.head === page.head)) byLine.set(line, [...(byLine.get(line) ?? []), note]);
     return {
       byLine,
-      selection: open?.path === path ? open : null,
+      selection: !hasMoved && open?.path === path ? open : null,
       draft,
       isBusy: sending.busy !== null,
       onOpen: (range) => {
-        if (open?.path !== path) setDraft("");
-        setOpen({ path, ...range });
+        if (hasMoved || open?.path !== path) setDraft("");
+        setOpen({ path, head: page.head, ...range });
       },
       onDraftChange: setDraft,
       onCancel: clearNote,
@@ -92,7 +101,7 @@ export function GitPullRequestPage({ client, projectId, number }: GitPullRequest
       readFile={page ? (path, signal) => client.pullRequestFile(projectId, number, page.head, path, signal) : undefined}
       staleLine={found && page !== null ? staleLine(found, now) : null}
       notes={notes}
-      noteFailure={sending.failure?.message}
+      noteFailure={hasMoved ? "The pull request changed. Select the lines again." : sending.failure?.message}
       onOpenQuest={(taskId) => tiles.open({ kind: "quests", questId: taskId })}
       onRetry={read.reload}
     />

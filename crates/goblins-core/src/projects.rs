@@ -1320,36 +1320,8 @@ impl ProjectService {
         let relative = relative.to_owned();
         tokio::task::spawn_blocking(move || {
             use std::io::Read;
-            let mut root_options = std::fs::OpenOptions::new();
-            root_options.read(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                root_options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
-            }
-            let root = root_options
-                .open(&project.cwd)
-                .context("open registered project root")?;
-            ensure!(
-                root.metadata()?.is_dir(),
-                "project root must be a directory"
-            );
-            let directory = cap_std::fs::Dir::from_std_file(root);
-            let mut options = cap_std::fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(unix)]
-            {
-                use cap_std::fs::OpenOptionsExt;
-                // Opening a FIFO must not block before we can reject its type.
-                options.custom_flags(libc::O_NONBLOCK);
-            }
-            // Directory capabilities keep symlink resolution beneath this root,
-            // including when another process changes a path during the open.
-            let mut file = directory
-                .open_with(&relative, &options)
-                .context("file must stay inside the selected project")?;
+            let mut file = open_project_file(&project.cwd, &relative)?;
             let metadata = file.metadata()?;
-            ensure!(metadata.is_file(), "only regular project files can be read");
             ensure!(
                 metadata.len() <= limit as u64,
                 "file exceeds the preview size limit"
@@ -1681,7 +1653,19 @@ impl ProjectService {
             "a note's head is a commit id"
         );
         let project = self.get(id).await?;
-        let file = self.read_file(id, &request.path).await;
+        let cwd = project.cwd.clone();
+        let path = request.path.clone();
+        let is_in_file = tokio::task::spawn_blocking(move || -> Result<bool> {
+            use std::io::{BufRead, BufReader};
+            let mut file = BufReader::new(open_project_file(&cwd, &path)?);
+            for _ in 1..end {
+                if file.skip_until(b'\n')? == 0 {
+                    return Ok(false);
+                }
+            }
+            Ok(!file.fill_buf()?.is_empty())
+        })
+        .await?;
         let head = self.head(&project.cwd).await?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
         let project_id = id.to_owned();
@@ -1710,8 +1694,7 @@ impl ProjectService {
                             .into(),
                     ));
                 }
-                let file = file.map_err(|error| StateError::InvalidInput(error.to_string()))?;
-                if file.content.lines().count() < end as usize {
+                if !is_in_file.map_err(|error| StateError::InvalidInput(error.to_string()))? {
                     return Err(StateError::InvalidInput(
                         "a note must stay inside the file".into(),
                     ));
@@ -2407,6 +2390,43 @@ pub(crate) fn bounded_text(value: &str, max: usize, allow_empty: bool) -> Result
     );
     Ok(())
 }
+
+fn open_project_file(cwd: &Path, relative: &str) -> Result<cap_std::fs::File> {
+    let mut root_options = std::fs::OpenOptions::new();
+    root_options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        root_options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let root = root_options
+        .open(cwd)
+        .context("open registered project root")?;
+    ensure!(
+        root.metadata()?.is_dir(),
+        "project root must be a directory"
+    );
+    let directory = cap_std::fs::Dir::from_std_file(root);
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        // Opening a FIFO must not block before we can reject its type.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    // Directory capabilities keep symlink resolution beneath this root,
+    // including when another process changes a path during the open.
+    let file = directory
+        .open_with(relative, &options)
+        .context("file must stay inside the selected project")?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "only regular project files can be read"
+    );
+    Ok(file)
+}
+
 pub(crate) fn validate_relative(value: &str, allow_empty: bool) -> Result<()> {
     bounded_text(value, 4096, allow_empty)?;
     ensure!(

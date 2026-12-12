@@ -179,12 +179,13 @@ impl Engine {
         }
     }
 
-    pub fn project_root(&self, page: &Url, project_id: &str) -> Option<PathBuf> {
+    pub fn project_file(&self, page: &Url, project_id: &str, relative: &str) -> Option<PathBuf> {
         let engine = record::connect(&self.state).ok()?;
         if !record::serves(&engine, page) {
             return None;
         }
-        record::project_root(&engine, project_id)
+        let root = record::project_root(&engine, project_id)?;
+        crate::project_file::inside(&root, relative)
     }
 
     fn stop_previous_when_quiet(&self, update: &Update, bundled: &Path) {

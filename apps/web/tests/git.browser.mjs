@@ -176,7 +176,13 @@ try {
   fixture.notes.set(QUEST_PROJECT, []);
   fixture.editing.set(QUEST_PROJECT, true);
   addQuestHistory(fixture);
+  fixture.changes.get(QUEST_PROJECT).summary += ' M "src/odd\\nname.rs"\n';
   await openQuestWorktree();
+  await changes.getByRole("button", { name: /^odd name\.rs/ }).click();
+  await expect(detail.getByRole("heading", { name: "src/odd name.rs" })).toBeVisible();
+  await expect(view("Copy path")).toHaveCount(0);
+  await expect(detail.getByText("Path contains control characters")).toBeVisible();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "/worktrees/task-login-fix/src/auth/session.rs");
 
   await expect(history.getByRole("button")).toHaveText([/^Read the token expiry once4f2a91cPip2h ago$/, /^Start the login timeout fix9c1e44bMoss1d ago$/]);
   await expect(history.getByText("goblins-bot"), "a commit a named goblin made shows its name, not the author").toHaveCount(0);

@@ -263,7 +263,7 @@ try {
   const queued = requests.filter((request) => request.path === "/v2/chats/ceo-chat/queue");
   assert.equal(queued.length, 2);
   assert.equal(queued[1].body.text, "Note on acme/atlas#48 at 4f4f4f4, src/export.rs lines 11-13: Check the last chunk");
-  await pullRequest.getByRole("button", { name: "Unified", exact: true }).click();
+  const fileReads = () => gitCalls.filter((call) => call.endsWith("/file")).length;
 
   await page.setViewportSize(PHONE);
   await expect(pullRequests, "on a phone the page covers the list").toBeHidden();
@@ -272,9 +272,46 @@ try {
   await page.setViewportSize(DESKTOP);
 
   hostedPage.deploy_url = null;
+  const hostedRead = hosting.pages.get("atlas/48");
+  hostedRead.error = "GitHub could not be reached";
+  hostedPage.diff = [
+    "diff --git a/src/export.rs b/src/export.rs", "--- a/src/export.rs", "+++ b/src/export.rs", "@@ -0,0 +2,99 @@",
+    ...Array(99).fill("+export"),
+    "diff --git a/src/next.rs b/src/next.rs", "--- a/src/next.rs", "+++ b/src/next.rs", "@@ -1 +1 @@", "-before", "+after", "",
+  ].join("\n");
+  fixture.fileContents.set("src/export.rs", ["first file", ...Array(99).fill("export")].join("\n"));
+  fixture.fileContents.set("src/next.rs", "after\nsecond file");
+  const initialReads = fileReads();
   await first.click();
   await expect(pullRequest.getByText("Deploy unavailable", { exact: true })).toBeVisible();
   await expect(pullRequest.getByRole("link", { name: "Open deploy" })).toHaveCount(0);
+  await diff.getByText("first file", { exact: true }).waitFor();
+  const next = pullRequest.getByText("src/next.rs", { exact: true });
+  await expect(next).not.toBeInViewport();
+  assert.equal(fileReads() - initialReads, 1, "only the visible file is fetched");
+  await next.scrollIntoViewIfNeeded();
+  await pullRequest.getByText("second file", { exact: true }).waitFor();
+  assert.equal(fileReads() - initialReads, 2);
+  await pullRequest.getByRole("button", { name: "Unified", exact: true }).first().click();
+  await diff.getByRole("button", { name: "Add a note on line 11", exact: true }).click();
+  await diff.getByRole("button", { name: "End note on line 13", exact: true }).click();
+  await range.fill("Draft from the old revision");
+  hostedRead.error = null;
+  hostedPage.head = "ab".repeat(20);
+  await pullRequest.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(pullRequest.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+  await expect(pullRequest.getByRole("button", { name: "Send note" })).toHaveCount(0);
+  await expect(pullRequest.getByText("The pull request changed. Select the lines again.")).toBeVisible();
+  assert.equal(requests.filter((request) => request.path === "/v2/chats/ceo-chat/queue").length, 2);
+  await diff.getByRole("button", { name: "Add a note on line 11", exact: true }).click();
+  await diff.getByRole("button", { name: "End note on line 13", exact: true }).click();
+  await expect(range).toHaveValue("");
+  await range.fill("Check this revision");
+  hostedPage.head = "cd".repeat(20);
+  await range.press("Enter");
+  await expect(pullRequest.getByText("The pull request changed. Select the lines again.")).toBeVisible();
+  await expect(range).toHaveCount(0);
+  assert.equal(requests.filter((request) => request.path === "/v2/chats/ceo-chat/queue").length, 2);
   await page.setViewportSize(PHONE);
   await page.getByRole("button", { name: /^Pull requests/ }).first().click();
   await pullRequests.waitFor();
