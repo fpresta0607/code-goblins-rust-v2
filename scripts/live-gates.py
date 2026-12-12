@@ -25,7 +25,15 @@ Before booking the owner
      Each reads the numbered request, writes the matching numbered result once
      with its own observed binding, unique receipt digest and UTC epoch seconds.
      Transfer only these sanitized observations from the two installations.
-     A one-prompt challenge, manual pass or missing exporter cannot qualify.
+     Harness item 8 runs all six steps. Harness item 9 exports each sanitized
+     qualification to <phase>-NN-result.json beside its numbered request.
+     For example, pre-removal-02-result.json holds the first qualification.
+     Keep binding, request_id, receipt_sha256, observed, checks and measurements.
+     Use the observed build, adapter, program, account alias, platform and scenario.
+     For acp-six-step-v1, checks must contain exactly start, stream, tool_once,
+     cancel, loaded_turn and connector, all true. Measurements must include
+     cost_microusd, billing and qualified_until. The fixture uses this same format.
+     A single challenge or manual pass cannot qualify.
 
 Owner session (allow 3 to 4 hours plus approval, checks and signing)
   1. Have Claude Code, Codex, Pi with capped OpenRouter access, a second
@@ -76,6 +84,8 @@ PLATFORMS = {"original": "live-linux", "upgrade": "live-linux",
              "ubuntu": "live-linux", "windows": "live-wsl"}
 REVISION = "live-gates-v1"
 QUALIFICATION = "start stream tool_once cancel loaded_turn connector"
+SCENARIO_REQUIRED = "harness item 8 (qualification-scenario) requires all six successful ACP steps"
+EXPORT_REQUIRED = "harness item 9 (qualification-records) requires the bound six-step receipt export"
 DISCOVERY = "rules_in_git global_links one_line lazy_read scoped frozen no_ambient_grants"
 CEO = "single_ceo single_wake scoped_notes"
 SIGN_IN = "Sign in locally in Settings, probe the selected account and check the billing type."
@@ -186,9 +196,13 @@ def sequence(phase):
                 yield install, account, "discovery", "Recheck Git rules and global skills after clean setup.", DISCOVERY
 
 
+class GateError(ValueError):
+    pass
+
+
 def require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise GateError(message)
 
 
 def distinct(pairs):
@@ -209,8 +223,8 @@ def write(path, value):
         stream.write("\n")
 
 
-def fields(value, keys):
-    require(isinstance(value, dict) and value.keys() == set(keys.split()), "missing or unexpected fields")
+def fields(value, keys, message="missing or unexpected fields"):
+    require(isinstance(value, dict) and value.keys() == set(keys.split()), message)
 
 
 def digest(value):
@@ -296,8 +310,19 @@ def measurements(scenario):
 
 
 def validate_result(result, request, seen, continuity, now):
-    fields(result, "binding request_id receipt_sha256 observed checks measurements")
     target = request["binding"]
+    scenario = target["scenario"]
+    is_qualification = scenario == "qualify"
+    export_error = EXPORT_REQUIRED if is_qualification else "missing or unexpected result fields"
+    step_error = SCENARIO_REQUIRED if is_qualification else "failed or partial scenario"
+    require(isinstance(result, dict), export_error)
+    if is_qualification:
+        require("outcome" not in result, SCENARIO_REQUIRED)
+    checks = result.get("checks")
+    require(isinstance(checks, dict), export_error)
+    fields(checks, QUALIFICATION if is_qualification else request["checks"], step_error)
+    require(all(value is True for value in checks.values()), step_error)
+    fields(result, "binding request_id receipt_sha256 observed checks measurements", export_error)
     require(result["binding"] == target and result["request_id"] == request["request_id"],
             "wrong session, scenario, build or agent")
     receipt = result["receipt_sha256"]
@@ -305,13 +330,9 @@ def validate_result(result, request, seen, continuity, now):
     require(receipt not in seen, "duplicate receipt")
     observed = result["observed"]
     require(type(observed) is int and request["issued"] <= observed <= now, "stale observation")
-    checks = result["checks"]
-    fields(checks, request["checks"])
-    require(all(value is True for value in checks.values()), "failed or partial scenario")
-    scenario = target["scenario"]
     account = target["account_alias"]
     data = result["measurements"]
-    fields(data, measurements(scenario))
+    fields(data, measurements(scenario), export_error)
     for key, value in data.items():
         if key.endswith("_sha256"):
             check_hash(value)
@@ -379,7 +400,8 @@ def fixture_turn(mode):
             require(messages[0]["result"]["protocolVersion"] == 1 and
                     messages[-1]["result"]["stopReason"] == ("cancelled" if mode == "cancel" else "end_turn"),
                     "fixture turn failed")
-    updates = [message["params"]["update"] for message in messages
+    setup = next(index for index, message in enumerate(messages) if message.get("id") == 1 and "result" in message)
+    updates = [message["params"]["update"] for message in messages[setup + 1:]
                if message.get("method") == "session/update" and message["params"]["sessionId"] == "saved-acp"]
     if mode == "files-image":
         echoed = json.loads(updates[0]["content"]["text"])
@@ -389,11 +411,10 @@ def fixture_turn(mode):
 
 def fixture_result(request):
     target = request["binding"]
+    require(target["label"] == "fixture", "fixture cannot produce live evidence")
     scenario = target["scenario"]
     mode = {"compaction": "usage", "session-continuity": "resume", "generated-artifacts": "shows",
             "model-effort": "config-resume", "image-challenge": "files-image"}.get(scenario, "updates")
-    if scenario == "qualify":
-        fixture_turn("cancel")
     updates = fixture_turn(mode)
     kinds = {update["sessionUpdate"] for update in updates}
     if scenario == "compaction":
@@ -401,17 +422,22 @@ def fixture_result(request):
                     for update in updates), "fixture compaction missing")
     else:
         require("agent_message_chunk" in kinds, "fixture failed to stream")
-    if scenario == "generated-artifacts":
+    if scenario in ("qualify", "generated-artifacts"):
         require("tool_call_update" in kinds, "fixture tool artifact missing")
+    if scenario == "qualify":
+        fixture_turn("cancel")
+        resumed = fixture_turn("resume")
+        require(any(event["sessionUpdate"] == "agent_message_chunk" for event in resumed), "fixture reload missing")
     billing = {"pi": "per-use", "non-starter": "local"}.get(target["account_alias"], "plan")
     sample = {"remaining_percent": 37, "floor_percent": 38, "routed_alias": "claude-second",
               "next_tokens": 2000, "budget_tokens": 200000, "skills": SKILLS, "notes_bytes": 256, "pending_seconds": 301,
               "cost_microusd": 0, "billing": billing,
               "qualified_until": request["issued"] + 3600, "advertised": False, "delivered": "queued"}
     data = {key: sample.get(key, digest(key)) for key in measurements(scenario).split()}
+    checks = QUALIFICATION if scenario == "qualify" else request["checks"]
     return {"binding": target, "request_id": request["request_id"], "observed": int(time.time()),
             "receipt_sha256": digest(request["request_id"]), "measurements": data,
-            "checks": dict.fromkeys(request["checks"].split(), True)}
+            "checks": dict.fromkeys(checks.split(), True)}
 
 
 def fixture_plan(phase):
@@ -441,7 +467,8 @@ def fingerprint(value):
 
 
 def run(folder, phase, label):
-    require(folder.is_dir() and not folder.is_symlink() and not folder.resolve().is_relative_to(ROOT),
+    require(folder.is_dir(), f"missing coordinator directory and receipts. {EXPORT_REQUIRED}")
+    require(not folder.is_symlink() and not folder.resolve().is_relative_to(ROOT),
             "use a private directory outside the repository")
     if os.name == "posix":
         require(folder.stat().st_uid == os.geteuid() and not folder.stat().st_mode & 0o077,
@@ -449,7 +476,9 @@ def run(folder, phase, label):
     phases = PHASES if phase == "final" else PHASES[:1]
     plans = {}
     for checkpoint in phases:
-        plan = read(folder / f"{checkpoint}.json")
+        plan_path = folder / f"{checkpoint}.json"
+        require(plan_path.exists(), f"missing {plan_path.name} build pins. {EXPORT_REQUIRED}")
+        plan = read(plan_path)
         validate_plan(plan, checkpoint, label)
         plans[checkpoint] = plan
     if phase == "final":
@@ -462,7 +491,7 @@ def run(folder, phase, label):
                 "expected a new candidate on the original installation")
     session_file = folder / "session.json"
     if not session_file.exists():
-        require(phase == PHASES[0], "missing pre-removal checkpoint")
+        require(phase == PHASES[0], f"missing pre-removal checkpoint. {EXPORT_REQUIRED}")
         write(session_file, {"id": secrets.token_hex(16), "started": int(time.time()), "label": label})
     session = read(session_file)
     fields(session, "id started label")
@@ -477,13 +506,18 @@ def run(folder, phase, label):
     for checkpoint, plan in plans.items():
         complete = folder / f"{checkpoint}-complete.json"
         sealed = complete.exists()
-        require(sealed or checkpoint == phase, "missing pre-removal checkpoint")
+        require(sealed or checkpoint == phase, f"missing pre-removal checkpoint. {EXPORT_REQUIRED}")
         steps = list(sequence(checkpoint))
         ordered = [f"{checkpoint}-{number:02d}-{kind}.json"
                    for number in range(1, len(steps) + 1) for kind in ("request", "result")]
         present = {path.name for path in folder.glob(f"{checkpoint}-*.json") if path != complete}
-        require(not sealed or len(present) == len(ordered), "missing completed result")
-        require(present == set(ordered[:len(present)]), "extra or out-of-order receipt")
+        expected_files = ordered if sealed else ordered[:len(present)]
+        for index, name in enumerate(expected_files):
+            if name not in present:
+                if name.endswith("-result.json") and steps[index // 2][2] == "qualify":
+                    raise GateError(f"missing completed result {name}. {EXPORT_REQUIRED}")
+                raise GateError("missing completed result or out-of-order receipt")
+        require(present == set(expected_files), "extra receipt")
         for number, step in enumerate(steps, 1):
             install, account, scenario, action, checks = step
             prefix = f"{checkpoint}-{number:02d}"
@@ -512,9 +546,22 @@ def run(folder, phase, label):
                     write(result_path, fixture_result(request))
                 else:
                     print(action if is_new else "Pending action. Reconcile locally before continuing. " + action)
-                    input("Wait for the local result, then press Enter here. Never enter credentials. ")
-            result = read(result_path)
-            validate_result(result, request, seen, continuity, int(time.time()))
+                    try:
+                        input("Wait for the local result, then press Enter here. Never enter credentials. ")
+                    except EOFError:
+                        if scenario != "qualify":
+                            raise
+            if scenario == "qualify":
+                require(result_path.is_file(), f"missing {result_path.name}. {EXPORT_REQUIRED}")
+            try:
+                result = read(result_path)
+                validate_result(result, request, seen, continuity, int(time.time()))
+            except GateError as error:
+                raise GateError(f"{result_path.name} failed validation. {error}") from None
+            except (OSError, ValueError, RecursionError):
+                if scenario == "qualify":
+                    raise GateError(f"cannot read {result_path.name}. {EXPORT_REQUIRED}") from None
+                raise
             if scenario == "qualify":
                 deadline = min(deadline, result["measurements"]["qualified_until"])
             rows.append(result)
@@ -564,6 +611,8 @@ def main():
             folder = args.directory or Path.home() / ".goblins-live"
             results = run(folder, args.phase, "live")
             print(f"{args.phase} complete. {len(results)} observations await independent review.")
+    except GateError as error:
+        parser.exit(1, f"Stopped. {error}. No automatic retry.\n")
     except (OSError, EOFError, KeyboardInterrupt, subprocess.SubprocessError, ValueError, RecursionError):
         parser.exit(1, "Stopped. Check the last request, local receipts, expiry and build pins. No automatic retry.\n")
 

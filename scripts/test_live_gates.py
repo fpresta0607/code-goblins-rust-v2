@@ -38,6 +38,12 @@ class LiveGateTests(unittest.TestCase):
         self.assertIn("No live evidence", result.stdout)
         report = LIVE.read(self.folder / "final-complete.json")
         self.assertEqual(report["label"], "fixture")
+        qualifications = [row for row in report["observations"] if row["binding"]["scenario"] == "qualify"]
+        self.assertEqual(len(qualifications), 10)
+        for row in qualifications:
+            self.assertEqual(row["binding"]["label"], "fixture")
+            self.assertEqual(row["checks"], dict.fromkeys(LIVE.QUALIFICATION.split(), True))
+            self.assertEqual(set(row["measurements"]), {"cost_microusd", "billing", "qualified_until"})
         for text in ("private prompt", "old history", "foreign output", "final answer", "raw-input-marker"):
             self.assertNotIn(text, json.dumps(report) + result.stdout + result.stderr)
         with self.assertRaises(ValueError):
@@ -96,7 +102,7 @@ class LiveGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing completed"):
             LIVE.run(self.folder, "final", "fixture")
 
-    def test_interrupted_sign_in_waits_and_resumes_without_repeating_completed_actions(self):
+    def prepare_sign_in(self):
         plan = LIVE.fixture_plan("pre-removal")
         plan["label"] = "live"
         for agent in plan["installations"]["original"]["agents"].values():
@@ -108,14 +114,58 @@ class LiveGateTests(unittest.TestCase):
             fake.assert_not_called()
         first = LIVE.read(self.folder / "pre-removal-01-request.json")
         self.assertEqual(first["binding"]["scenario"], "sign-in")
-        LIVE.write(self.folder / "pre-removal-01-result.json", LIVE.fixture_result(first))
-        with patch("builtins.input", side_effect=EOFError) as pause, self.assertRaises(EOFError):
+        with self.assertRaisesRegex(ValueError, "fixture cannot"):
+            LIVE.fixture_result(first)
+        LIVE.write(self.folder / "pre-removal-01-result.json", {
+            "binding": first["binding"], "request_id": first["request_id"], "observed": first["issued"],
+            "checks": {"signed_in": True, "probed": True}, "measurements": {}, "receipt_sha256": LIVE.digest("sign-in"),
+        })
+        return first
+
+    def test_interrupted_sign_in_waits_and_resumes_without_repeating_completed_actions(self):
+        first = self.prepare_sign_in()
+        with patch("builtins.input", side_effect=EOFError) as pause, self.assertRaisesRegex(ValueError, "harness item 9"):
             LIVE.run(self.folder, "pre-removal", "live")
         pause.assert_called_once()
         self.assertEqual(first, LIVE.read(self.folder / "pre-removal-01-request.json"))
         second = LIVE.read(self.folder / "pre-removal-02-request.json")
         self.assertEqual(second["binding"]["scenario"], "qualify")
         self.assertFalse((self.folder / "pre-removal-complete.json").exists())
+
+    def test_owner_cli_identifies_the_missing_harness_item_without_echoing_input(self):
+        self.prepare_sign_in()
+        command = [sys.executable, str(SCRIPT), "--phase", "pre-removal", "--directory", str(self.folder)]
+        result_path = self.folder / "pre-removal-02-result.json"
+        for payload, item in (
+            (None, 9),
+            ({"outcome": "challenge_passed", "scope": "private detail"}, 8),
+            ({"checks": {"stream": True}}, 8),
+            ({"checks": dict.fromkeys(LIVE.QUALIFICATION.split(), True)}, 9),
+        ):
+            if payload is not None:
+                result_path.write_text(json.dumps(payload))
+            with self.subTest(item=item, payload=payload):
+                result = subprocess.run(command, input="\n", text=True, capture_output=True,
+                                        env={}, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"harness item {item}", result.stderr)
+                self.assertIn("pre-removal-02-result.json", result.stderr)
+                self.assertNotIn("private detail", result.stdout + result.stderr)
+                self.assertFalse((self.folder / "pre-removal-03-request.json").exists())
+                self.assertFalse((self.folder / "pre-removal-complete.json").exists())
+
+    def test_each_qualification_step_is_required_even_if_the_request_is_altered(self):
+        LIVE.rehearse(self.folder)
+        request = LIVE.read(self.folder / "pre-removal-02-request.json")
+        receipt = LIVE.read(self.folder / "pre-removal-02-result.json")
+        steps = {"start", "stream", "tool_once", "cancel", "loaded_turn", "connector"}
+        self.assertEqual(receipt["checks"], dict.fromkeys(steps, True))
+        self.assertEqual(receipt["binding"]["qualification_revision"], "acp-six-step-v1")
+        for step in steps:
+            remaining = {key: True for key in steps - {step}}
+            with self.subTest(step=step), self.assertRaisesRegex(ValueError, "harness item 8"):
+                LIVE.validate_result(dict(receipt, checks=remaining), dict(request, checks=" ".join(remaining)),
+                                     set(), {}, time.time())
 
     def test_wrong_build_agent_or_session_never_qualifies(self):
         LIVE.rehearse(self.folder)
