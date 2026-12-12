@@ -1172,8 +1172,7 @@ async fn stdio_launchers_cannot_see_project_bins_or_parent_configuration() {
     let launchers = ["npx", "uvx", "docker", "ordinary"];
     for launcher in launchers {
         let executable = fixture.root.path().join(launcher);
-        fs::write(&executable, &probe).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+        support::write_executable(&executable, &probe, "500");
         snapshot.document.mcp_servers.push(
             serde_json::from_value(json!({
                 "id":launcher,"label":launcher,"enabled":true,
