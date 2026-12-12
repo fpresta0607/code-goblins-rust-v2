@@ -459,7 +459,18 @@ mod tests {
                     .unwrap();
                 assert!(written.success());
             }
-            super::Engine { state, resources }
+            let update = crate::app_update::AppUpdate::open(
+                state.clone(),
+                resources.clone(),
+                env!("CARGO_PKG_VERSION"),
+            )
+            .unwrap()
+            .recorded;
+            super::Engine {
+                state,
+                resources,
+                update,
+            }
         };
         let cases = [
             (
