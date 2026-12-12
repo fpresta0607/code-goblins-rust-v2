@@ -2382,7 +2382,8 @@ impl TaskService {
                 .store
                 .call(move |db, _| {
                     Ok(db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM product_runs_v1 WHERE chat_id=?1 AND is_memory_capped=0)",
+                        "SELECT EXISTS(SELECT 1 FROM product_runs_v1
+                         WHERE chat_id=?1 AND is_memory_capped=0 AND exit_code IS NOT NULL)",
                         [chat],
                         |row| row.get(0),
                     )?)

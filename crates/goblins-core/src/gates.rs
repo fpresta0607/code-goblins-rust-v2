@@ -57,7 +57,7 @@ pub struct MergeHeld {
 struct PushRejected(String);
 
 use crate::{
-    harness::ChatService,
+    harness::{ChatService, run_product_command},
     projects::{ProjectService, bounded_text, git_read, is_default_branch, run_read, validate_id},
     resources::ResourceRequest,
     session::{SessionService, SessionStartRequest},
@@ -627,25 +627,22 @@ impl GateService {
             .through(move || product::verify(&checked, &expected))
             .await?;
         let launch = product::command(&snapshot, path, arguments)?;
-        let is_memory_capped = self.chats.sandbox().caps_product_memory();
         let sandbox = self.chats.sandbox().product_launch(&snapshot, launch)?;
-        let mut command = crate::agents::async_agent_process(&sandbox.executable);
-        command.args(sandbox.args);
-        let result = run_read(&mut command, MAX_PRODUCT_STREAM, Duration::from_secs(30))
-            .await
-            .and_then(|ran| {
-                for stream in [&ran.stdout, &ran.stderr] {
-                    let text = String::from_utf8_lossy(stream);
-                    if !text.is_empty() {
-                        bounded_text(&text, MAX_PRODUCT_STREAM, false)?;
-                        ensure!(
-                            serde_json::to_vec(&text)?.len() <= MAX_PRODUCT_STREAM + 2,
-                            "product output cannot fit in a text attachment after JSON encoding"
-                        );
-                    }
+        let ran = run_product_command(sandbox, MAX_PRODUCT_STREAM, Duration::from_secs(30)).await;
+        let is_memory_capped = ran.is_ok() && self.chats.sandbox().caps_product_memory();
+        let result = ran.and_then(|ran| {
+            for stream in [&ran.stdout, &ran.stderr] {
+                let text = String::from_utf8_lossy(stream);
+                if !text.is_empty() {
+                    bounded_text(&text, MAX_PRODUCT_STREAM, false)?;
+                    ensure!(
+                        serde_json::to_vec(&text)?.len() <= MAX_PRODUCT_STREAM + 2,
+                        "product output cannot fit in a text attachment after JSON encoding"
+                    );
                 }
-                Ok(ran)
-            });
+            }
+            Ok(ran)
+        });
         let receipt = Uuid::new_v4().to_string();
         let id = receipt.clone();
         let project = project_id.to_owned();

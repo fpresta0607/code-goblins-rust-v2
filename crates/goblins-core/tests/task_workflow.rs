@@ -5094,7 +5094,7 @@ async fn a_task_moved_to_a_base_without_a_product_stops_instead_of_testing_nothi
 
 #[tokio::test]
 async fn a_product_test_says_in_its_checks_when_no_cgroup_capped_its_memory() {
-    for is_capped in [true, false] {
+    for (is_capped, has_unstarted_run) in [(true, false), (false, false), (true, true)] {
         let fixture = Fixture::new().await;
         fixture.reviewed_at(CheckingTier::Deep).await;
         let run = fixture.run_product().await.unwrap();
@@ -5112,6 +5112,16 @@ async fn a_product_test_says_in_its_checks_when_no_cgroup_capped_its_memory() {
                 [is_capped],
             )
             .unwrap();
+        if has_unstarted_run {
+            database
+                .execute(
+                    "INSERT INTO product_runs_v1
+                     SELECT 'never-started',project_id,chat_id,gate_id,product_digest,command,NULL,NULL,NULL,NULL,finished_at_ms,0
+                     FROM product_runs_v1",
+                    [],
+                )
+                .unwrap();
+        }
         let mut approval: Value = serde_json::from_str(PRODUCT_TESTED).unwrap();
         approval["attachments"][0]["receipt_id"] = run["receipt_id"].clone();
 

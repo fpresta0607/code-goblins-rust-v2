@@ -222,7 +222,9 @@ Each run has no network and a read-only root, and `/tmp`, `/run` and `/dev/shm` 
 It cannot create a user namespace, and one process gets at most 4 GiB of address space, 256 open files and files of 64 MiB, with 64 processes in all.
 Where the engine's user has a systemd user manager with delegated controllers, each run also has its own scope with 1 GiB of memory, no swap and 64 tasks, so a run that goes past it is killed and reports exit code 137.
 On a machine without one, the mounts and limits still apply but nothing caps the run's total memory: the run is recorded with `memory_capped` false and the product test in the Checks section says memory was not capped by a cgroup on this machine.
-The controller looks for the user manager once, when it starts.
+The controller looks for the user manager once, when it starts, and uses its `systemd-run` only when only root can change that file.
+It also starts the product sandbox once at startup, and where that fails, such as with Bubblewrap older than 0.8 or a setuid one, product runs are refused with the reason.
+A later run whose sandbox or scope does not start is answered as an error, not as the product's exit code, and is not recorded as memory capped.
 An engine running as root refuses product runs unless that scope is available, because the process limit does not bind root.
 
 This example shows both forms for a program that prints `fixture ok` and a newline.

@@ -29,6 +29,7 @@ const PRODUCT_ADDRESS_SPACE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const PRODUCT_FILE_BYTES: u64 = PRODUCT_TMP_BYTES;
 const PRODUCT_OPEN_FILES: u32 = 256;
 const PRODUCT_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
+const PRODUCT_STARTED: &str = "goblins-product-started";
 pub(crate) const LINK_OUTBOX: &str = "/run/goblins/links";
 const TERMINAL_PROGRAM: [&str; 2] = ["/usr/bin/env", "--default-signal=INT,QUIT"];
 const OWNER_VARIABLES: [&str; 6] = [
@@ -60,6 +61,7 @@ pub struct Sandbox {
     display: Option<String>,
     look: fn() -> Seen,
     memory_scope: Option<PathBuf>,
+    product_refusal: Option<String>,
     user_id: u32,
 }
 
@@ -100,7 +102,8 @@ impl Sandbox {
     }
 
     pub async fn start_on(target: &str, bwrap: &Path, owner_home: PathBuf) -> Arc<Self> {
-        Self::start_looking(target, bwrap, owner_home, look_now).await
+        let systemd_run = crate::resources::probe_enforcement().await.systemd_run;
+        Self::start_looking(target, bwrap, owner_home, look_now, systemd_run).await
     }
 
     async fn start_looking(
@@ -108,6 +111,7 @@ impl Sandbox {
         bwrap: &Path,
         owner_home: PathBuf,
         look: fn() -> Seen,
+        systemd_run: Option<PathBuf>,
     ) -> Arc<Self> {
         let session_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
         let display = std::env::var("DISPLAY").ok();
@@ -130,6 +134,10 @@ impl Sandbox {
                 }
             }
         };
+        let product_refusal = match &bwrap {
+            Some(program) => product_check(program).await,
+            None => None,
+        };
         Arc::new(Self {
             status,
             bwrap,
@@ -137,7 +145,8 @@ impl Sandbox {
             session_bus,
             display,
             look,
-            memory_scope: crate::resources::probe_enforcement().await.systemd_run,
+            memory_scope: systemd_run.filter(|program| only_root_can_replace(program)),
+            product_refusal,
             user_id: unsafe { libc::geteuid() },
         })
     }
@@ -569,47 +578,18 @@ impl Sandbox {
         command: Vec<String>,
     ) -> Result<SandboxedCommand> {
         let executable = self.program()?;
+        if let Some(reason) = &self.product_refusal {
+            return Err(HarnessError::Invalid(reason.clone()));
+        }
         if self.user_id == 0 && self.memory_scope.is_none() {
             return Err(HarnessError::Invalid(
                 "product code does not run as root without a systemd user scope, because the process limit does not bind root".into(),
             ));
         }
-        let mut args = sized_arguments(SandboxNetwork::Disabled, true, Some(PRODUCT_TMP_BYTES));
-        args.extend([
-            "--disable-userns".into(),
-            "--size".into(),
-            PRODUCT_TMP_BYTES.to_string(),
-            "--tmpfs".into(),
-            "/dev/shm".into(),
-        ]);
-        args.push("--clearenv".into());
-        args.extend(["--dir".into(), INSTALL_HOME.into()]);
-        home_arguments(&mut args, Path::new(INSTALL_HOME));
-        args.extend(["--setenv".into(), "PATH".into(), "/usr/bin:/bin".into()]);
-        bind(&mut args, snapshot, Path::new("/product"), false);
-        args.extend(
-            [
-                "--chdir",
-                "/product",
-                "--remount-ro",
-                "/dev",
-                "--remount-ro",
-                "/",
-            ]
-            .map(str::to_owned),
-        );
-        let limited = [
-            "/usr/bin/prlimit".to_owned(),
-            format!("--nproc={PRODUCT_PROCESSES}"),
-            format!("--as={PRODUCT_ADDRESS_SPACE_BYTES}"),
-            format!("--fsize={PRODUCT_FILE_BYTES}"),
-            format!("--nofile={PRODUCT_OPEN_FILES}"),
-            "--".to_owned(),
-        ];
         let mut launch = SandboxedCommand::contained(
             executable,
-            args,
-            limited.into_iter().chain(command).collect(),
+            product_arguments(snapshot),
+            product_program(command),
             false,
         );
         if let Some(systemd_run) = &self.memory_scope {
@@ -618,6 +598,7 @@ impl Sandbox {
                 "--scope".to_owned(),
                 "--quiet".to_owned(),
                 "--collect".to_owned(),
+                "--description=Goblins product run".to_owned(),
                 "--expand-environment=no".to_owned(),
                 format!("--property=MemoryMax={PRODUCT_MEMORY_BYTES}"),
                 "--property=MemorySwapMax=0".to_owned(),
@@ -1039,6 +1020,96 @@ fn project_arguments(args: &mut Vec<String>, cwd: &Path, policy: &SandboxPolicy)
     Ok(())
 }
 
+fn product_arguments(snapshot: &Path) -> Vec<String> {
+    let mut args = sized_arguments(SandboxNetwork::Disabled, true, Some(PRODUCT_TMP_BYTES));
+    args.extend([
+        "--disable-userns".into(),
+        "--size".into(),
+        PRODUCT_TMP_BYTES.to_string(),
+        "--tmpfs".into(),
+        "/dev/shm".into(),
+    ]);
+    args.push("--clearenv".into());
+    args.extend(["--dir".into(), INSTALL_HOME.into()]);
+    home_arguments(&mut args, Path::new(INSTALL_HOME));
+    args.extend(["--setenv".into(), "PATH".into(), "/usr/bin:/bin".into()]);
+    bind(&mut args, snapshot, Path::new("/product"), false);
+    args.extend(
+        [
+            "--chdir",
+            "/product",
+            "--remount-ro",
+            "/dev",
+            "--remount-ro",
+            "/",
+        ]
+        .map(str::to_owned),
+    );
+    args
+}
+
+fn product_program(command: Vec<String>) -> Vec<String> {
+    let mut program = vec![
+        "/usr/bin/prlimit".to_owned(),
+        format!("--nproc={PRODUCT_PROCESSES}"),
+        format!("--as={PRODUCT_ADDRESS_SPACE_BYTES}"),
+        format!("--fsize={PRODUCT_FILE_BYTES}"),
+        format!("--nofile={PRODUCT_OPEN_FILES}"),
+        "--".to_owned(),
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        format!("echo {PRODUCT_STARTED} >&2; exec \"$@\""),
+        "goblins-product".to_owned(),
+    ];
+    program.extend(command);
+    program
+}
+
+async fn product_check(bwrap: &Path) -> Option<String> {
+    let mut arguments = product_arguments(Path::new("/usr"));
+    arguments.push("--".into());
+    arguments.extend(product_program(vec!["/bin/true".into()]));
+    let run = crate::agents::async_agent_process(bwrap)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    let failure = match tokio::time::timeout(START_CHECK_TIMEOUT, run).await {
+        Ok(Ok(output)) if output.status.success() => return None,
+        Ok(Ok(output)) => said(&output.stderr),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "it did not finish in time".into(),
+    };
+    Some(format!(
+        "Product tests cannot run on this machine, because the product sandbox did not start: {failure}. Install Bubblewrap 0.8 or newer that is not setuid, then restart Goblins"
+    ))
+}
+
+pub(crate) async fn run_product_command(
+    launch: SandboxedCommand,
+    limit: usize,
+    timeout: Duration,
+) -> anyhow::Result<crate::projects::CommandOutput> {
+    let mut process = crate::agents::async_agent_process(&launch.executable);
+    process.args(launch.args);
+    let mut ran = crate::projects::run_read(&mut process, limit, timeout).await?;
+    let marker = format!("{PRODUCT_STARTED}\n");
+    let Some(at) = ran
+        .stderr
+        .windows(marker.len())
+        .position(|window| window == marker.as_bytes())
+    else {
+        anyhow::bail!(
+            "the product sandbox did not start, so the product did not run: {}",
+            said(&ran.stderr)
+        );
+    };
+    ran.stderr.drain(..at + marker.len());
+    Ok(ran)
+}
+
 fn base_arguments(network: SandboxNetwork, is_own_session: bool) -> Vec<String> {
     sized_arguments(network, is_own_session, None)
 }
@@ -1410,8 +1481,14 @@ mod tests {
     #[tokio::test]
     async fn a_display_that_starts_listening_after_the_engine_refuses_the_next_launch() {
         let home = tempfile::tempdir().unwrap();
-        let sandbox =
-            Sandbox::start_looking("linux", Path::new("bwrap"), home.path().into(), looking).await;
+        let sandbox = Sandbox::start_looking(
+            "linux",
+            Path::new("bwrap"),
+            home.path().into(),
+            looking,
+            None,
+        )
+        .await;
         let before = sandbox.program();
 
         IS_DISPLAY_LISTENING.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1893,6 +1970,94 @@ print('all of it was held')";
 
             assert_eq!(launch.is_ok(), is_allowed, "{user_id} {scope:?}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_systemd_run_your_account_could_replace_is_never_wrapped_around_a_product() {
+        let root = tempfile::tempdir().unwrap();
+        let replaceable = root.path().join("systemd-run");
+        std::fs::write(&replaceable, "").unwrap();
+
+        for (found, is_used) in [(replaceable, false), (PathBuf::from("/usr/bin/true"), true)] {
+            let sandbox = Sandbox::start_looking(
+                "linux",
+                Path::new("bwrap"),
+                root.path().into(),
+                look_now,
+                Some(found.clone()),
+            )
+            .await;
+
+            assert_eq!(sandbox.caps_product_memory(), is_used, "{found:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn product_runs_are_refused_where_the_product_sandbox_does_not_start() {
+        let root = tempfile::tempdir().unwrap();
+        let mut sandbox = product_sandbox(root.path()).await;
+        assert_eq!(sandbox.product_refusal, None);
+
+        sandbox.product_refusal = product_check(Path::new("/bin/false")).await;
+        let refused = sandbox.product_launch(root.path(), vec!["/bin/true".into()]);
+
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .contains("Product tests cannot run on this machine")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_product_that_never_started_is_an_error_and_not_its_exit_code() {
+        let root = tempfile::tempdir().unwrap();
+        let mut sandbox = product_sandbox(root.path()).await;
+        let command: Vec<String> = ["/bin/sh", "-c", "echo said >&2; exit 1"]
+            .map(str::to_owned)
+            .to_vec();
+
+        let started = sandbox
+            .product_launch(root.path(), command.clone())
+            .unwrap();
+        let ran = run_product_command(started, 1024, SANDBOX_HANG_LIMIT)
+            .await
+            .unwrap();
+        sandbox.memory_scope = Some("/bin/false".into());
+        let never_started = sandbox.product_launch(root.path(), command).unwrap();
+        let refused = run_product_command(never_started, 1024, SANDBOX_HANG_LIMIT).await;
+
+        assert_eq!((ran.status, ran.stderr.as_slice()), (1, &b"said\n"[..]));
+        assert!(
+            refused
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("the product did not run")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_product_scope_is_described_by_its_own_name_and_not_by_the_command() {
+        let root = tempfile::tempdir().unwrap();
+        let mut sandbox = product_sandbox(root.path()).await;
+        sandbox.memory_scope = Some("/usr/bin/systemd-run".into());
+
+        let launch = sandbox
+            .product_launch(root.path(), vec!["/bin/true".into()])
+            .unwrap();
+
+        let scope: Vec<&String> = launch.args.iter().take_while(|arg| *arg != "--").collect();
+        assert!(
+            scope
+                .iter()
+                .any(|arg| *arg == "--description=Goblins product run"),
+            "{scope:?}"
+        );
     }
 
     #[test]
